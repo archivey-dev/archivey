@@ -8,6 +8,13 @@ name: Review loop
 # verdict decides what the closing comment asks for: when the reviewer wants to see the
 # fixes, the implementer pushes them and adds the label again; otherwise nobody does.
 #
+# The PR dashboard (`pr_dashboard.py`, `start_owed_rounds`) adds the label too, when
+# fixes have sat for a while with the round they need not queued. A label it adds with
+# the workflow's own token starts no workflow, so it also runs this one by hand
+# (`workflow_dispatch`, the one event GitHub lets that token start) with the pull
+# request's number. That run reads the pull request from the API instead of the event,
+# and the gate takes it as an agent's request, since the label is the dashboard's.
+#
 # Who adds the label is the implementing agent when its pull request is ready and again
 # after each round of fixes (`address-review-findings`), or a person at any time. Only
 # someone with triage access can label a pull request, so the label is also the
@@ -28,9 +35,19 @@ name: Review loop
 # `scripts/review/review_loop_gate.py` makes the decisions and writes the closing comment, and
 # is unit tested. `dev-docs/review-loop.md` is the prose version.
 
+# The pull request in the run's name, so the PR dashboard finds a dispatched run (which
+# has no pull request and runs on `main`) after the label comes off (`runs_by_pr`).
+run-name: "Review loop #${{ github.event.pull_request.number || inputs.pr }}"
+
 on:
   pull_request:
     types: [labeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "The pull request whose `review` label to act on"
+        required: true
+        type: number
 
 permissions:
   contents: read
@@ -43,7 +60,7 @@ permissions:
 # is in the group because GitHub keeps one pending run per group and cancels the older:
 # without it, adding any other label during a round would cancel a queued review.
 concurrency:
-  group: review-loop-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
+  group: review-loop-${{ github.event.pull_request.number || inputs.pr }}-${{ github.event.label.name || 'review' }}
   cancel-in-progress: false
 
 jobs:
@@ -51,15 +68,16 @@ jobs:
     name: Review round
     # Screened here so that every other label, and a fork, costs no runner. A fork's
     # `pull_request` run has no secrets and a read-only token, so it could neither
-    # review nor take the label off.
+    # review nor take the label off. A dispatched run checks the fork in its first step.
     if: >-
-      github.event.label.name == 'review' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'review' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      PR: ${{ github.event.pull_request.number }}
+      PR: ${{ github.event.pull_request.number || inputs.pr }}
     steps:
       # The head now, not the event's. A round queued behind another (the concurrency
       # group above) starts minutes after its label, and the event still carries the
@@ -67,13 +85,28 @@ jobs:
       # its reviewer read one pushed as it waited, so the approval named a commit nobody
       # read. Every later step reads this one commit: the checkout, the
       # gate, the prompt that pins the reviewer to it, and the close that compares the
-      # head again at the end.
+      # head again at the end. A dispatched run has no pull request in its event, so
+      # it reads the base and the update time from here too, and stops on a fork's
+      # pull request, which the job's `if` screens for a label's run.
       - name: Read the head
         id: head
+        env:
+          EVENT_BASE: ${{ github.event.pull_request.base.ref }}
+          # Labelling bumps it, so it dates the label this run is for.
+          EVENT_SINCE: ${{ github.event.pull_request.updated_at }}
         run: |
           set -euo pipefail
-          sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > /tmp/pull.json
+          if [ "$(jq -r .head.repo.full_name /tmp/pull.json)" != "$GITHUB_REPOSITORY" ]; then
+            echo "Not reviewed: the head is not in $GITHUB_REPOSITORY." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          sha="$(jq -r .head.sha /tmp/pull.json)"
+          {
+            echo "sha=$sha"
+            echo "base=${EVENT_BASE:-$(jq -r .base.ref /tmp/pull.json)}"
+            echo "since=${EVENT_SINCE:-$(jq -r .updated_at /tmp/pull.json)}"
+          } >> "$GITHUB_OUTPUT"
           echo "Head: $sha" >> "$GITHUB_STEP_SUMMARY"
 
       # The head commit itself, not the event's merge with the base: the base's
@@ -95,7 +128,7 @@ jobs:
         id: tier
         continue-on-error: true
         env:
-          BASE: ${{ github.event.pull_request.base.ref }}
+          BASE: ${{ steps.head.outputs.base }}
         run: |
           set -euo pipefail
           # Each copy runs at the depth it came from, since it finds the repository
@@ -119,8 +152,7 @@ jobs:
         env:
           SENDER_TYPE: ${{ github.event.sender.type }}
           SENDER_LOGIN: ${{ github.event.sender.login }}
-          # Labelling bumps it, so it dates the label this run is for.
-          LABEL_SINCE: ${{ github.event.pull_request.updated_at }}
+          LABEL_SINCE: ${{ steps.head.outputs.since }}
           # The head when the run started, which the checkout above is. A push after
           # that moves the live head but not this; the round records this one, and
           # its closing comment names any later commits.
@@ -273,7 +305,8 @@ jobs:
           # agent adds the label as a bot. Named rather than `*`, so an unexpected bot
           # cannot spend review credits. The action reports the actor with and without
           # the `[bot]` suffix depending on the code path, so both spellings are listed.
-          allowed_bots: "claude,claude[bot],cursor,cursor[bot]"
+          # `github-actions` is the PR dashboard's dispatched run (`start_owed_rounds`).
+          allowed_bots: "claude,claude[bot],cursor,cursor[bot],github-actions,github-actions[bot]"
           # Opus for every round of a standard or deep pull request, the first look and
           # the rounds that re-read fixes; Sonnet, at about an eighth of the cost, for a
           # light pull request (`OPUS_PASS_TIERS`).
@@ -314,7 +347,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: review-trace-${{ github.event.pull_request.number }}-round-${{ steps.gate.outputs.round }}-${{ github.run_attempt }}
+          name: review-trace-${{ env.PR }}-round-${{ steps.gate.outputs.round }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/review-trace.jsonl
           if-no-files-found: ignore
           retention-days: 30

@@ -781,10 +781,25 @@ is created at its final name, and the entry there SHALL NOT be removed. Where `l
 fails for another reason (a filesystem without hard links, the link-count limit), the
 landing SHALL fall back to `os.replace()`, which does not see such a writer.
 
-SYMLINK and DIRECTORY replacement SHALL remove the existing entry and create fresh,
-because neither can be staged: a symlink MUST be created at its final name for the
-escape re-validation's cycle check to resolve, and a directory cannot be renamed
-over a non-directory at all. `RENAME` is the exception for a DIRECTORY member: when its
+SYMLINK replacement of a file or a symlink SHALL leave the existing entry in place until
+the new link has passed the escape re-validation and been created. The check is made
+from the link's folder before the entry is removed, and a walk that reaches the entry
+being replaced is refused as a loop, as it would reach the link itself once it lands
+(`sym A -> a` over the file `a` on a case-insensitive filesystem, or `sym a -> a/../b`
+over the file `a`, whose walk passes through `a` before `..`). The link is then created
+under a temporary name beside the destination, so a platform that refuses to create it
+(Windows without the symlink privilege) fails the member with the entry intact, and
+moved onto the destination: by `os.replace()`, or on Windows, where the new link or the
+entry is a directory link, by removing the entry and renaming the link. The check runs
+again once the link has landed. On Windows the check before landing cannot follow every
+walk (the platform resolves links itself); a link the second check refuses is removed,
+and archivey tries to create again a symlink it replaced, at the destination's spelling
+(on a case-insensitive filesystem, the new member's). If that fails, the old symlink
+stays absent and a warning is logged; the refused member still reports `BLOCKED`, and an
+earlier member that wrote the old symlink reports `OVERWRITTEN`. DIRECTORY replacement
+SHALL remove the existing entry and create fresh, as a directory cannot be renamed over
+a non-directory, and a SYMLINK landing on an empty directory removes the directory
+first, as a FILE does. `RENAME` is the exception for a DIRECTORY member: when its
 destination holds a file or a symlink (a symlink to a directory included, as it is never
 written through), that entry SHALL NOT be removed, and the directory SHALL be written
 under a derived name (see the cross-platform name-safety requirement). Every later member

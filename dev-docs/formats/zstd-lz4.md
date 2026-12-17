@@ -111,12 +111,13 @@ and block checksums when present. A frame that ends early is `TruncatedError`; a
 
 **Legacy LZ4.** `lz4.frame` does not read the legacy stream, so a stream that starts with
 its magic decodes block by block with `lz4.block` instead
-(`internal/streams/codecs/lz4_legacy.py`); the first four bytes of each stream pick the decoder, so
-legacy and modern streams can follow each other in one file, as the `lz4` command allows.
-Each block was compressed on its own from at most 8 MiB, so it decodes into an 8 MiB
-buffer and nothing carries between blocks. The stream has no end mark: it ends where the
-input does, at a zero size (zeros after it are padding), or at a size no writer could
-produce (over `LZ4_COMPRESSBOUND(8 MiB)`, 8 421 520 bytes), which is how the `lz4`
+(`Lz4LegacyDecompressor` in `internal/streams/codecs/lz4_codec.py`); the first four
+bytes of each stream pick the decoder, so legacy and modern streams can follow each
+other in one file, as the `lz4` command allows. Each block was compressed on its own
+from at most 8 MiB, so it decodes into an 8 MiB buffer and nothing carries between
+blocks. The stream has no end mark: it ends where the input does, at a zero size (zeros
+after it are padding), or at a size no writer could produce (over
+`LZ4_COMPRESSBOUND(8 MiB)`, 8 421 520 bytes), which is how the `lz4`
 command finds the next frame. Whatever follows is the next stream or trailing data. A
 block that fails to decode, or decodes to more than 8 MiB, is `CorruptionError`; input
 that ends inside a size field or a block is `TruncatedError`. Input that ends exactly
@@ -187,8 +188,10 @@ The legacy format is what Linux kernel images and initramfs files compressed wit
 
 **mozlz4** (`ArchiveFormat.MOZLZ4`, `mozlz4_codec.py`) is a separate format on the same
 library: Firefox's `mozLz40\0`, a 4-byte little-endian decoded size, then one raw LZ4 block
-to the end of the file, with no checksum and no end mark. archivey detects it by the magic,
-so a Firefox `addonStartup.json.lz4` reads as mozlz4 (the extension's LZ4 claim is logged as
+to the end of the file, with no checksum and no end mark. The block decodes through
+`call.native()` (`mozlz4_worker.Lz4Block`), so `ProcessIsolation.NATIVE_DECODERS` puts
+it in a decoder child. archivey detects it by the magic, so a Firefox
+`addonStartup.json.lz4` reads as mozlz4 (the extension's LZ4 claim is logged as
 a format conflict). The size is listed from the header and enforced: the block must decode
 to exactly that many bytes. The block decodes only at the end of the input, so a pipe gives
 its first byte when the writer closes. The decode holds the buffer, python-lz4's copy of
@@ -318,8 +321,10 @@ formats; `tests/streams_util.py::make_seekable_zstd` adds a seek table. `zstd`, 
 - Decisions: [ADR 0009](../decisions/0009-zstd-stdlib-backports.md) ·
   [ADR 0008](../decisions/0008-single-accelerator-rapidgzip.md) ·
   [`library-analysis.md`](../library-analysis.md) §zstd, §lz4
-- Code: `internal/streams/codecs/zstd_codec.py` (`ZstdCodec`), `lz4_codec.py` (`Lz4Codec`) ·
-  `internal/streams/codecs/zstd_framing.py` · `internal/streams/codecs/zstd_seek_table.py` ·
-  `internal/streams/codecs/lz4_legacy.py` · `internal/streams/codecs/mozlz4_codec.py`
+- Code: `internal/streams/codecs/zstd_codec.py` (`ZstdCodec`), `lz4_codec.py`
+  (`Lz4Handler`, public names only) · `internal/streams/codecs/zstd_framing.py` ·
+  `internal/streams/codecs/zstd_seek_table.py` · `internal/streams/codecs/lz4_worker.py`
+  · `internal/streams/codecs/mozlz4_codec.py` ·
+  `internal/streams/codecs/mozlz4_worker.py`
 - Handbook: [`single-file.md`](single-file.md) · [`zip.md`](zip.md) (zstd method) ·
   [`7z.md`](7z.md) (LZ4 coder) · [`tar.md`](tar.md)

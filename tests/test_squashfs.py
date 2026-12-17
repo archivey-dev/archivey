@@ -35,7 +35,7 @@ from archivey.internal.backends import squashfs_reader
 from archivey.internal.backends.squashfs_reader import SquashfsReader
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
 from archivey.internal.listing_limits import member_metadata_bytes
-from archivey.internal.streams.codecs import deps, lzo_decoder as archivey_lzo
+from archivey.internal.streams.codecs import deps, lzo_codec as archivey_lzo
 from archivey.types import OptionalLibrary
 from tests.memory_util import traced_peak
 
@@ -1194,7 +1194,7 @@ def test_the_internal_names_the_reader_imports() -> None:
         "archivey.internal.streams.codecs.deps",
         "archivey.internal.streams.codecs.isolated.Natives",
         "archivey.internal.streams.codecs.isolated.natives_for",
-        "archivey.internal.streams.codecs.lz4_codec.LZ4_REQUIREMENT",
+        "archivey.internal.streams.codecs.core_handler.LZ4_REQUIREMENT",
         "archivey.terminal.quoted",
     }
 

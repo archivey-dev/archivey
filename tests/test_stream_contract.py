@@ -78,6 +78,8 @@ from tests.test_stream_bases import (
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
 
+    from archivey.internal.nesting import NestDraws
+
 DATA = bytes(range(256)) * 4
 
 # A factory builds the stream over ``inner``; the classes that ignore it are in
@@ -831,8 +833,118 @@ class _ShortFailsOnceMidway(_FailsOnceMidway):
 _RETRY_CASES = [(0, 1), (0, 100), (0, len(DATA) // 2), (0, 900), (5, 0), (100, 0)]
 
 
+class _Unseekable(io.RawIOBase):
+    """``inner`` that says it cannot seek, so a source over it replays a peek."""
+
+    def __init__(self, inner: BinaryIO) -> None:
+        super().__init__()
+        self._inner = inner
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1, /) -> bytes:
+        return self._inner.read(n)
+
+    def readinto(self, b: WriteableBuffer, /) -> int:
+        return self._inner.readinto(b)
+
+    def seekable(self) -> bool:
+        return False
+
+
+def _blocks_over(inner: BinaryIO) -> io.IOBase:
+    def read_block(index: int) -> bytes:
+        inner.seek(index * 64)
+        block = b""
+        while len(block) < 64 and (part := inner.read(64 - len(block))):
+            block += part
+        return block
+
+    return BlockStream(len(DATA), 64, read_block)
+
+
+def _replaying_source(inner: BinaryIO) -> io.IOBase:
+    from archivey.internal.source import ArchiveSource
+
+    source = ArchiveSource.for_stream(cast("BinaryIO", _Unseekable(inner)))
+    # Detection's peek, which the next reads replay. Not a read of the test's.
+    armed = getattr(inner, "armed", False)
+    if armed:
+        cast("_FailsOnceMidway", inner).armed = False
+    source.peek(10)
+    if armed:
+        cast("_FailsOnceMidway", inner).armed = True
+    return source
+
+
+def _draining_source(inner: BinaryIO) -> io.IOBase:
+    from archivey.internal.source import ArchiveSource
+
+    return ArchiveSource.for_stream(cast("BinaryIO", _Unseekable(inner)))
+
+
+class _Unsized(_Unseekable):
+    """``inner``, seekable, with no length a source can take as a fact."""
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        return self._inner.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._inner.tell()
+
+
+def _draining_seekable_source(inner: BinaryIO) -> io.IOBase:
+    from archivey.internal.source import ArchiveSource
+
+    return ArchiveSource.for_stream(cast("BinaryIO", _Unsized(inner)))
+
+
+class _RoomyBudget:
+    """A nest budget with room left, so a read to the end goes in drawn steps."""
+
+    def _check_bytes_left(self) -> None:
+        pass
+
+    def _bytes_room(self) -> int:
+        return 1 << 20
+
+    def _draw_bytes(self, n: int) -> None:
+        pass
+
+    def _read_cap(self, n: int) -> int:
+        return n
+
+
+def _budget_draws(inner: BinaryIO) -> io.IOBase:
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    return BudgetDrawStream(inner, cast("NestDraws", _RoomyBudget()))
+
+
+# Builds the readall rows add to the matrix's: each reaches a read-to-the-end loop
+# that the matrix's own build of the class does not.
+_RETRY_ONLY: dict[str, Factory] = {
+    "BlockStream-over-inner": _blocks_over,
+    "ArchiveSource-replay": _replaying_source,
+    "ArchiveSource-drain": _draining_source,
+    "ArchiveSource-seekable-drain": _draining_seekable_source,
+    "BudgetDrawStream": _budget_draws,
+}
+
+
+def _retry_params() -> list[ParameterSet]:
+    return _params(skip=_NO_INNER) + [
+        pytest.param(None, factory, id=name)
+        for name, factory in sorted(_RETRY_ONLY.items())
+    ]
+
+
 @pytest.mark.parametrize(("prefix", "at"), _RETRY_CASES)
-@pytest.mark.parametrize(("cls", "factory"), _params(skip=_NO_INNER))
+@pytest.mark.parametrize(("cls", "factory"), _retry_params())
 def test_a_readall_that_raised_loses_no_bytes(
     cls: type, factory: Factory, prefix: int, at: int
 ) -> None:
@@ -844,7 +956,7 @@ def test_a_readall_that_raised_loses_no_bytes(
 
 
 @pytest.mark.parametrize(("prefix", "at"), _RETRY_CASES)
-@pytest.mark.parametrize(("cls", "factory"), _params(skip=_NO_INNER))
+@pytest.mark.parametrize(("cls", "factory"), _retry_params())
 def test_a_readall_over_short_reads_that_raised_loses_no_bytes(
     cls: type, factory: Factory, prefix: int, at: int
 ) -> None:
@@ -910,3 +1022,275 @@ def test_replay_keeps_its_head_when_the_source_read_raises() -> None:
     with pytest.raises(OSError, match="transient"):
         stream.readall()
     assert stream.readall() == b"HEAD" + DATA
+
+
+class _FailsOnceAtEnd(io.BytesIO):
+    """An inner whose first read at its end fails once, taking nothing."""
+
+    failed = False
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if n != 0 and not self.failed and self.tell() == len(self.getbuffer()):
+            self.failed = True
+            raise OSError("transient")
+        return super().read(n)
+
+
+def test_a_sized_respawn_readall_whose_end_probe_raised_loses_no_bytes() -> None:
+    """The one-byte probe past a known size is part of the read to the end, so its
+    failure keeps the bytes before it for the retry."""
+    stream = RespawnStream(
+        lambda: io.BytesIO(DATA), _FailsOnceAtEnd(DATA), size=len(DATA), what="member"
+    )
+    with pytest.raises(OSError, match="transient"):
+        stream.readall()
+    assert stream.tell() == 0
+    assert stream.readall() == DATA
+
+
+def test_a_program_stream_raises_its_exit_status_again_on_a_retry() -> None:
+    """A read at the end that raised the program's exit status raises it again: a
+    retry must not take the end for a clean one after the bytes were dropped."""
+    import subprocess
+    import sys
+
+    from archivey.internal.external import cli
+
+    class _Stream(cli.ProcessOutputStream):
+        def _raise_for_returncode(self, rc: int) -> None:
+            if rc:
+                raise OSError(f"exit {rc}")
+
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.buffer.write(bytes(range(256)) * 4); sys.exit(3)",
+        ],
+        stdout=subprocess.PIPE,
+    )
+    assert proc.stdout is not None
+    stream = _Stream(cast("BinaryIO", proc.stdout), proc)
+    try:
+        with pytest.raises(OSError, match="exit 3"):
+            stream.readall()
+        with pytest.raises(OSError, match="exit 3") as again:
+            stream.readall()
+        with pytest.raises(OSError, match="exit 3") as third:
+            stream.readall()
+        # A fresh copy each time: raising the kept instance again would add each
+        # retry's frames to its traceback and keep them alive.
+        assert third.value is not again.value
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+class _FailsOnceFrom(io.BytesIO):
+    """An inner whose first read from offset ``at`` on fails once, taking nothing."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self.failed = False
+        self._at = at
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if n != 0 and not self.failed and self.tell() >= self._at:
+            self.failed = True
+            raise OSError("transient")
+        return super().read(n)
+
+    def readinto(self, b: WriteableBuffer, /) -> int:
+        if not self.failed and self.tell() >= self._at:
+            self.failed = True
+            raise OSError("transient")
+        return super().readinto(b)
+
+
+@pytest.mark.parametrize("wrap", [_Unseekable, _Unsized], ids=["pipe", "seekable"])
+def test_a_source_drain_that_raised_gives_its_chunks_back(
+    wrap: Callable[[BinaryIO], io.RawIOBase],
+) -> None:
+    """A source of unknown length reads to its end in steps; when a later step
+    raises, the earlier ones are given back, so the retry returns every byte."""
+    from archivey.internal.source import ArchiveSource
+
+    data = bytes(range(256)) * 1024
+    inner = _FailsOnceFrom(data, at=len(data) - 1000)
+    source = ArchiveSource.for_stream(cast("BinaryIO", wrap(cast("BinaryIO", inner))))
+    with pytest.raises(OSError, match="transient"):
+        source.read()
+    assert inner.failed
+    assert source.read() == data
+
+
+class _MovesThenFails(io.BytesIO):
+    """A seekable inner whose first read past ``at`` moves half way, then raises
+    ``KeyboardInterrupt``; it counts its seeks."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._at = at
+        self.failed = False
+        self.seeks = 0
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self.seeks += 1
+        return super().seek(offset, whence)
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if not self.failed and n and n > 0 and self.tell() + n > self._at:
+            self.failed = True
+            super().read(n // 2)
+            raise KeyboardInterrupt
+        return super().read(n)
+
+
+def test_an_interrupted_seekable_source_read_seeks_back_only_on_the_next_read() -> None:
+    """An interrupt reaches the caller with no I/O on the way: the source is sent
+    back to the read's start only when the next read relies on it."""
+    from archivey.internal.source import ArchiveSource
+
+    data = bytes(range(256)) * 64
+    inner = _MovesThenFails(data, at=5000)
+    source = ArchiveSource.for_stream(cast("BinaryIO", inner))
+    assert source.read(4096) == data[:4096]
+    seeks = inner.seeks
+    with pytest.raises(KeyboardInterrupt):
+        source.read(4096)
+    assert inner.failed
+    assert inner.seeks == seeks
+    assert source.read(4096) == data[4096:8192]
+
+
+class _ShortPipe(io.RawIOBase):
+    """A non-blocking pipe whose reads return at most ``chunk`` bytes, and whose
+    first two reads from ``at`` on find nothing ready (``None``): a stall, after
+    which the caller reads again. Two, so a buffer over it that asks once more after
+    a ``None`` meets one too."""
+
+    def __init__(self, data: bytes, *, chunk: int, at: int) -> None:
+        super().__init__()
+        self._inner = io.BytesIO(data)
+        self._chunk = chunk
+        self._at = at
+        self._stalls = 2
+        self.failed = False
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b: WriteableBuffer, /) -> int | None:  # type: ignore[override]
+        if self._stalls and self._inner.tell() >= self._at:
+            self._stalls -= 1
+            self.failed = True
+            return None
+        # Every view released here: PyPy frees an unreleased one late, and the
+        # bytearray ``RawIOBase.read`` passes is resized after this returns.
+        with memoryview(b) as view, view.cast("B") as flat:
+            data = self._inner.read(min(len(flat), self._chunk))
+            flat[: len(data)] = data
+        return len(data)
+
+
+@pytest.mark.parametrize(
+    ("size", "buffered"),
+    [(1 << 20, False), (-1, False), (1 << 20, True)],
+    ids=["sized", "drain", "buffered-readinto"],
+)
+def test_a_pipe_source_read_retried_after_a_stall_has_no_hole(
+    size: int, buffered: bool
+) -> None:
+    """Review K1, K4: a full-count read over short pipe reads that stalls after
+    taking some chunks gives them back, so reads retried after it return every byte.
+    A buffered pipe is read by ``readinto``, which re-asks in its own loop."""
+    from archivey.internal.source import ArchiveSource
+
+    data = bytes(range(256)) * (12 << 10)  # 3 MiB
+    pipe = _ShortPipe(data, chunk=5_000, at=(5 << 19) + 7)  # 2.5 MiB + 7
+    inner: io.IOBase = io.BufferedReader(pipe, 1 << 16) if buffered else pipe
+    source = ArchiveSource.for_stream(cast("BinaryIO", inner))
+    got = b""
+    while True:
+        try:
+            if buffered:
+                buf = bytearray(size)
+                part = bytes(buf[: source.readinto(buf)])
+            else:
+                part = source.read(size)
+        except BlockingIOError:
+            continue
+        if not part:
+            break
+        got += part
+    assert pipe.failed
+    assert got == data
+
+
+def test_bytes_a_failed_pipe_read_gives_back_are_reported() -> None:
+    """Review K2: bytes a failed read took from a pipe and put back for the retry
+    count toward ``on_source_read`` once, as a peek's do."""
+    from archivey.internal.source import ArchiveSource
+
+    data = bytes(range(256)) * 4096  # 1 MiB
+    pipe = _ShortPipe(data, chunk=1 << 16, at=len(data) - 1000)
+    source = ArchiveSource.for_stream(cast("BinaryIO", pipe))
+    seen: list[int] = []
+    source.report_reads(lambda p: seen.append(p.bytes_read))
+    with pytest.raises(BlockingIOError):
+        source.read()
+    with pytest.raises(BlockingIOError):  # the second stalled read
+        source.read()
+    assert source.read() == data
+    assert seen
+    assert seen[-1] == len(data)
+
+
+@pytest.mark.parametrize(
+    ("offset", "whence", "target"),
+    [
+        (-100, io.SEEK_END, 64 * 256 - 100),
+        (10, io.SEEK_CUR, 4106),
+        (50, io.SEEK_SET, 50),
+    ],
+    ids=["end", "cur", "set"],
+)
+def test_a_seek_after_an_interrupted_read_seeks_once(
+    offset: int, whence: int, target: int
+) -> None:
+    """A seek after a read that raised makes one seek of the reader: a relative one
+    counts from the caller's position, with no seek back first."""
+    from archivey.internal.source import ArchiveSource
+
+    data = bytes(range(256)) * 64
+    inner = _MovesThenFails(data, at=5000)
+    source = ArchiveSource.for_stream(cast("BinaryIO", inner))
+    assert source.read(4096) == data[:4096]
+    with pytest.raises(KeyboardInterrupt):
+        source.read(4096)
+    seeks = inner.seeks
+    assert source.seek(offset, whence) == target
+    assert inner.seeks == seeks + 1
+    assert source.read(10) == data[target : target + 10]
+
+
+def test_a_relative_seek_keeps_the_caller_stream_s_own_rules() -> None:
+    """A relative seek goes to the caller's stream as it is: ``BytesIO`` clamps a
+    seek before the start to 0, and so does the source over it, after a failed read
+    too."""
+    from archivey.internal.source import ArchiveSource
+
+    source = ArchiveSource.for_stream(io.BytesIO(b"abc"))
+    assert source.seek(-1, io.SEEK_CUR) == 0
+    assert source.read(1) == b"a"
+
+    data = bytes(range(256)) * 64
+    inner = _MovesThenFails(data, at=5000)
+    source = ArchiveSource.for_stream(cast("BinaryIO", inner))
+    assert source.read(4096) == data[:4096]
+    with pytest.raises(KeyboardInterrupt):
+        source.read(4096)
+    assert source.seek(-5000, io.SEEK_CUR) == 0
+    assert source.read(10) == data[:10]

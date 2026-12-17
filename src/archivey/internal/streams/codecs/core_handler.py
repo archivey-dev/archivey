@@ -6,8 +6,8 @@ manifest's codec entry (``openspec/changes/plugin-platform``, step 1): the entry
 what detection and the stream rules read (the stream format, the magic, the flags),
 and names the handler by ``"module:Class"``. The handler's module imports
 ``archivey.formats``, which the registry cannot import while it loads, so the handler
-is loaded on the first decode. ``tests/test_unix_compress_handler.py`` checks that an
-entry declares what its handler does.
+is loaded on the first decode. ``tests/test_core_handler_entries.py`` checks that
+every entry declares what its handler does.
 
 A handler here keeps a built-in stream format and codec id, so detection, the format
 lists and ``FormatInfo.from_plugin`` do not change; ``register_codec`` would refuse
@@ -19,11 +19,13 @@ block states checked as plain values.
 from __future__ import annotations
 
 import importlib
-from typing import TYPE_CHECKING, ClassVar
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from archivey.exceptions import ArchiveyError
 from archivey.internal.config import StreamConfig
 from archivey.internal.overrides import override
+from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.base import (
     Codec,
     CodecParams,
@@ -33,13 +35,37 @@ from archivey.internal.streams.codecs.base import (
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
+    BlockStart,
     ContainerFormat,
     MagicSignature,
+    MissingComponent,
+    OptionalLibrary,
     StreamFormat,
 )
 
 if TYPE_CHECKING:
     from archivey.formats import CodecHandler, Decompressor
+    from archivey.internal.streams.codecs.framed_decoder import (
+        FrameCheck,
+        StreamIndex,
+        StreamStart,
+    )
+
+
+# What an LZ4 stream or block needs, shared with mozlz4 and the SquashFS reader's LZ4
+# blocks.
+LZ4_REQUIREMENT = MissingComponent(
+    OptionalLibrary.LZ4,
+    "pip install archivey[recommended]",
+    ("lz4",),
+    reason=deps.unused_reason(OptionalLibrary.LZ4),
+)
+
+
+# What a bzip3 file needs.
+BZIP3_REQUIREMENT = MissingComponent(
+    OptionalLibrary.BZIP3, "pip install archivey[bzip3]", ("bzip3",)
+)
 
 
 class CoreHandlerCodec(StreamCodec):
@@ -64,11 +90,40 @@ class CoreHandlerCodec(StreamCodec):
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
         from archivey.internal.codec_adapter import handler_decompressor
 
-        return handler_decompressor(self.handler, params, config)
+        return handler_decompressor(self.handler, params, config, self.stream_name)
+
+    @override
+    def decompressor_factory(
+        self, params: CodecParams, config: StreamConfig
+    ) -> Callable[[BlockStart | None], Decompressor]:
+        from archivey.internal.codec_adapter import handler_decompressor_factory
+
+        return handler_decompressor_factory(self, self.handler, params, config)
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
         return self.handler.translate_exception(exc)
+
+    @override
+    def stream_index(
+        self, params: CodecParams, config: StreamConfig
+    ) -> StreamIndex | None:
+        from archivey.internal.codec_adapter import handler_stream_index
+
+        del params
+        return handler_stream_index(self.handler, config, self.stream_name)
+
+    @override
+    def frame_check(self) -> FrameCheck | None:
+        from archivey.internal.codec_adapter import handler_frame_check
+
+        return handler_frame_check(self, self.handler)
+
+    @override
+    def stream_start(self, params: CodecParams) -> StreamStart:
+        from archivey.internal.codec_adapter import handler_stream_start
+
+        return handler_stream_start(self, self.handler, params)
 
     @override
     def extract_metadata(self, ctx: MetadataContext, member: ArchiveMember) -> None:
@@ -86,9 +141,25 @@ def core_handler_codec(
     concatenated: bool,
     restart_points: bool,
     holds_back_errors: bool,
+    extension_aliases: tuple[str, ...] = (),
+    requirement: MissingComponent | None = None,
+    backend_present: Callable[[], bool] | None = None,
+    checks_frames: bool = False,
+    checks_content: bool = False,
+    missing_speedups: Callable[
+        [frozenset[OptionalLibrary]], tuple[MissingComponent, ...]
+    ]
+    | None = None,
+    script_payload_check: Callable[..., Any] | None = None,
 ) -> CoreHandlerCodec:
     """The registry's entry for ``handler``, with what detection and the stream rules
-    read: each ``magic`` at offset 0, and the handler's flags."""
+    read: each ``magic`` at offset 0, and the handler's flags. A codec that needs an
+    optional package gives its ``requirement`` and ``backend_present``, whether the
+    package can be used here. ``checks_frames`` and ``checks_content`` repeat the
+    handler's ``frame_check`` (set or not) and ``checks_content``, for listing without
+    loading it; ``missing_speedups`` gives the speed-ups ``faster_with`` lists, with
+    core's own install hints; ``script_payload_check`` is the
+    codec's test for a payload inside a shell script (LZ4)."""
     fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
     attrs: dict[str, object] = {
         "handler_path": handler,
@@ -98,7 +169,19 @@ def core_handler_codec(
         "concatenated": concatenated,
         "restart_points": restart_points,
         "holds_back_errors": holds_back_errors,
+        "extension_aliases": extension_aliases,
+        "requirement": requirement,
+        "checks_frames": checks_frames,
+        "checks_content": checks_content,
     }
+    if missing_speedups is not None:
+        attrs["missing_speedups"] = lambda self, excluded, config: missing_speedups(
+            excluded
+        )
+    if script_payload_check is not None:
+        attrs["script_payload_check"] = staticmethod(script_payload_check)
+    if backend_present is not None:
+        attrs["_backend_present"] = lambda self: backend_present()
     name = handler.rpartition(":")[2]
     return type(f"{name}Codec", (CoreHandlerCodec,), attrs)()
 
@@ -126,4 +209,92 @@ def pbzx() -> CoreHandlerCodec:
         concatenated=False,
         restart_points=False,
         holds_back_errors=False,
+    )
+
+
+def lz4() -> CoreHandlerCodec:
+    """LZ4 frames and legacy streams, which need lz4."""
+    from archivey.internal.streams.codecs.script_payload import check_lz4
+
+    return core_handler_codec(
+        "archivey.internal.streams.codecs.lz4_codec:Lz4Handler",
+        codec=Codec.LZ4,
+        stream_format=StreamFormat.LZ4,
+        magic=(b"\x04\x22\x4d\x18", b"\x02\x21\x4c\x18"),
+        concatenated=True,
+        restart_points=True,
+        holds_back_errors=False,
+        requirement=LZ4_REQUIREMENT,
+        backend_present=lambda: (
+            deps.lz4_frame is not None and deps.lz4_block is not None
+        ),
+        checks_frames=True,
+        script_payload_check=check_lz4,
+    )
+
+
+def bzip3() -> CoreHandlerCodec:
+    """bzip3 files, which need the bzip3 package (imported as ``bz3``)."""
+    return core_handler_codec(
+        "archivey.internal.streams.codecs.bzip3_codec:Bzip3Handler",
+        codec=Codec.BZIP3,
+        stream_format=StreamFormat.BZIP3,
+        magic=(b"BZ3v1",),
+        concatenated=False,
+        restart_points=True,
+        holds_back_errors=True,
+        requirement=BZIP3_REQUIREMENT,
+        backend_present=lambda: deps.bzip3.available(),
+        checks_content=True,
+    )
+
+
+def lzop() -> CoreHandlerCodec:
+    """lzop's ``.lzo`` files: no package needed, compress-utils speeds them up."""
+    from archivey.internal.streams.codecs import speedups
+
+    return core_handler_codec(
+        "archivey.internal.streams.codecs.lzop_codec:LzopHandler",
+        codec=Codec.LZOP,
+        stream_format=StreamFormat.LZOP,
+        magic=(b"\x89LZO\x00\r\n\x1a\n",),
+        concatenated=True,
+        restart_points=True,
+        holds_back_errors=True,
+        # Core's own text and install hint, as before the port.
+        missing_speedups=speedups.missing_lzo_native,
+    )
+
+
+def snappy() -> CoreHandlerCodec:
+    """Snappy framed streams: no package needed, four optional speed-ups."""
+    from archivey.internal.streams.codecs import speedups
+
+    return core_handler_codec(
+        "archivey.internal.streams.codecs.snappy_codec:SnappyHandler",
+        codec=Codec.SNAPPY,
+        stream_format=StreamFormat.SNAPPY,
+        magic=(b"\xff\x06\x00\x00sNaPpY",),
+        concatenated=False,
+        restart_points=True,
+        holds_back_errors=False,
+        checks_content=True,
+        # Core's own text and install hints for the two jobs, as before the port.
+        missing_speedups=speedups.missing_snappy_native,
+    )
+
+
+def mozlz4() -> CoreHandlerCodec:
+    """Firefox's mozlz4 files, which need lz4."""
+    return core_handler_codec(
+        "archivey.internal.streams.codecs.mozlz4_codec:MozLz4Handler",
+        codec=Codec.MOZLZ4,
+        stream_format=StreamFormat.MOZLZ4,
+        magic=(b"mozLz40\x00",),
+        concatenated=False,
+        restart_points=False,
+        holds_back_errors=False,
+        extension_aliases=(".jsonlz4", ".baklz4"),
+        requirement=LZ4_REQUIREMENT,
+        backend_present=lambda: deps.lz4_block is not None,
     )

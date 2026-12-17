@@ -952,7 +952,9 @@ Four more calls cover work a reader does outside the walk and the member streams
 
 - `check_decoder_memory(declared, what=...)` refuses a decoder allocation the archive
   declares, such as a window size, when it passes `max_decoder_memory`. Call it before
-  making the decoder, with the size the header gives.
+  making the decoder, with the size the header gives. For a count worked out from
+  header values, `counted_from=` names them, and the message says the count is counted
+  from them.
 - A table the reader keeps for as long as it is open, read on first use, is not a
   `charge_metadata` charge. Count its bytes yourself against
   `config.listing_limits.max_metadata_bytes` and, past it, raise
@@ -1171,8 +1173,12 @@ archivey raises `TruncatedError`.
 - `size` and `properties`: what a format reader passed to `ReaderContext.decompress`.
   `size` is the most the data may decode to. Both are `None` for a file of the format.
 - `limits`: the caller's `DecoderLimits`. When the data declares a working set (a window,
-  a dictionary, a block size), refuse one over `limits.max_decoder_memory` with
-  `ResourceLimitError` before allocating it. archivey applies the ratio limits itself.
+  a dictionary, a block size), call `call.check_decoder_memory(declared, what=...)`
+  before allocating it: it notes the declaration in the reader's resource usage and
+  raises `ResourceLimitError` past `limits.max_decoder_memory`. For a count worked out
+  from header values, say which with `counted_from=` ("twice the size the header
+  declares"). A call your own tests build notes nowhere. archivey applies the ratio
+  limits itself.
 - `probe_bound`: set while detection decodes the start of the data, as the most output
   it reads. A decoder that would reserve much more than that may raise
   `ResourceLimitError`, which detection reads as "can't tell".
@@ -1239,14 +1245,29 @@ the data follows the rules of archivey's own codecs:
 - After a stream's end, zeros are padding.
 - When `concatenated` is true (the default), bytes that start with a `magic` at offset 0
   begin a further stream, and its output follows the first's, as for `cat a.gz b.gz`. A
-  codec with no magic at offset 0 reads one stream.
+  codec with no magic at offset 0 reads one stream. A format whose further streams start
+  with other magics too lists them all in `further_stream_magic`: LZ4 gives its frame
+  magic, its legacy magic and the 16 skippable-frame magics, and its decoder reads a
+  skippable frame as a stream with no output. Bytes one byte off any of them raise
+  `CorruptionError`, since they look like a damaged stream.
 - Any other byte after the end ends the data. A file of the format reports it as
   `ARCHIVE_TRAILING_DATA`.
 
 `eof` must become true only once the decoder has returned all its output: while a
 `max_length` holds output back, it stays false, as in the standard library's
 decoders. A decoder that checks every byte against a checksum the format requires sets
-`checks_content`, which a stream's verification level reads. The decoder's own errors go
+`checks_content`, which a stream's verification level reads. A format whose check is
+optional per frame, as LZ4's content checksum is, sets `frame_check` instead: a
+`FrameCheck(head, judge)`, where `judge` gets each frame's first `head` bytes and answers
+`True` (the frame carries a check its decoder verifies), `False` (it carries none) or
+`None` (the frame holds no content). A frame shorter than `head` is not judged,
+except one whose output fills a whole read before its end, which is judged on bytes past
+its end; a short frame with content counts as unchecked either way. A read reaches
+`Verification.CHECKSUM` only when every frame it read was checked. A failed checksum over
+a whole stream, rather than one
+block, is a `StreamChecksumError` from `translate_exception`: archivey keeps it when it
+would otherwise ignore damage after the end of an archive's data, because the bytes it
+covers were already handed out. The decoder's own errors go
 through `translate_exception`; an `EOFError` that it leaves untranslated becomes
 `TruncatedError`. Detection decodes the start of a stream your magic or probe matched,
 to look for a TAR or a sequential format inside it. If your decoder raises an exception
@@ -1265,6 +1286,75 @@ A decoder that meets bad data may first return every good byte before the damage
 raise only on a later call. Set `holds_back_errors` on the handler when it does: on a
 source that can seek, archivey otherwise decodes that part again to find those bytes
 before it raises (unless `recover_partial_data` is `OFF` for a stream).
+
+### A native decoder library
+
+A codec whose decoder is a native library names its decoder object in `native`, as
+`"module:Name"`, and builds it with `call.native(...)`. archivey builds it in this
+process, or in a decoder child process when the caller's `process_isolation` asks for
+one; `native_isolation = "known_crashes"` asks for a child under the default setting
+too, for a library with a history of memory-safety bugs. The exception types listed in
+`native_errors` reach `translate_exception` as one `NativeError(type_name, message)`,
+wherever the object ran. For a library that is not one decoder object, name a small
+class in a module of your package that imports only that library.
+
+A library that only speeds up a decoder you also have in Python goes in `speedups`, not
+`requires`: without it the format stays readable and `format_availability` lists it in
+`faster_with`. `call.native(optional=True)` then returns `None` when none of the
+`speedups` is installed and allowed by the caller's library policy, or when the object
+must run in a decoder child and none can start, so the handler uses its Python decoder.
+Otherwise it builds the object with `libraries=`, the ones it may use, in the order the
+handler lists them. archivey finds them without importing them, so one may still fail to
+import (a broken build): the class imports each inside `try: ... except Exception` and
+skips the ones that fail, or that lack what it needs. Give it a `libraries_used()`
+method that returns the ones it imported and uses: archivey lists those in
+`backends_used`, and `call.native(optional=True)` returns `None` when it uses none (a
+library can import and still be unusable, such as a build without the algorithm).
+Without the method, every library passed is listed. A `libraries_failed()` method may
+also return a dict of each one that failed to import, to why: archivey warns about each
+once, in your caller's process (a decoder child's own log is not kept), and stops
+passing it for the rest of the process to objects that run where it failed. A library
+that failed in a decoder child is still passed to objects in the caller's process, and
+the other way round, so each place warns once:
+
+```python
+class FastHandler(CodecHandler):
+    native = "mypackage.fast_worker:FastBlocks"
+    speedups = ("fastlib", "otherlib")  # either one decodes blocks faster
+
+    def decompressor(self, call):
+        fast = call.native(optional=True)  # FastBlocks(libraries=...) or None
+        return MyDecoder(fast.decode_block if fast else decode_block_python)
+
+
+# mypackage/fast_worker.py
+import importlib
+
+
+class FastBlocks:
+    def __init__(self, libraries):
+        self.decode_block = None
+        self.used = []
+        self.failed = {}
+        for name in libraries:
+            try:
+                module = importlib.import_module(name)
+            except Exception as exc:  # found but broken: skip it, say why
+                self.failed[name] = repr(exc)
+                continue
+            decode_block = getattr(module, "decode_block", None)
+            if not callable(decode_block):
+                continue  # a build without the block decoder
+            self.decode_block = decode_block
+            self.used.append(name)
+            break
+
+    def libraries_used(self):
+        return self.used
+
+    def libraries_failed(self):
+        return self.failed
+```
 
 ### Reporting what the header stores
 
@@ -1354,6 +1444,41 @@ A decoder that does not match the handler's setting, one with no `block_starts()
 handler with `restart_points` or the other way round, raises `ArchiveyUsageError`. While
 detection probes the data (`call.probe_bound` is set), `decompressor()` may return a plain
 decoder: detection never seeks.
+
+A decoder reports only the blocks it passes. Two hooks give seek points before a decode
+gets there:
+
+- `further_stream_restarts(head)`: for a `concatenated` codec, whether a decode can start
+  at a further stream, given its first bytes (at least the magic). archivey then keeps
+  that stream's start as a seek point, and a seek there builds a decoder with no
+  `restart`. Answer `False` for a stream that has no output, such as an LZ4 skippable
+  frame, and for one whose first block the decoder reports itself.
+- `seek_index(source)`: for a format whose headers say where each block is, such as bzip3's
+  block headers, a generator that reads the compressed data without decoding it, yields a
+  `BlockStart` for each block as it reads the header, and returns the decoded size when the
+  headers prove it, else `None`. `source` is at the start of the data, and the offsets count
+  from there. archivey calls it
+  once, only when the caller asked for seeking, so that a seek forward starts at the block it
+  lands in. It takes the blocks one at a time and keeps a spaced subset when there are very many,
+  so yield each block rather than build a list: a crafted file of millions of tiny blocks then
+  costs no more memory than an honest one. Of blocks at one output offset (an empty block),
+  archivey keeps the last. Read only headers, and stop at the first one that looks wrong: the
+  blocks before it stand, and the decode raises when it gets there. archivey checks the blocks
+  as it checks those a decoder reports and refuses a bad one with `ArchiveyUsageError`, as it
+  does a result that is not an iterator and a returned size that is not a non-negative `int`. A
+  decode that then reports another input offset or state for an indexed block raises
+  `CorruptionError`. An `ArchiveyError`, or an error `translate_exception` maps, raised from
+  the walk drops the whole index and reports `SEEK_INDEX_DEGRADED`; any other error
+  propagates.
+
+```python
+    def seek_index(self, source):
+        out = 0
+        for at, size in walk_block_headers(source):  # your header walk
+            yield BlockStart(at, out, None)
+            out += size
+        return out
+```
 
 ## Registration and trust
 

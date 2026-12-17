@@ -887,6 +887,7 @@ class ZipReader(BaseArchiveReader):
         )
         self._source = source
         self._passwords = passwords or _PasswordCandidates()
+        self._watch_provider_of(passwords)
         self._encoding = encoding
         self._stream_config = stream_config_from_archivey(
             self._config,

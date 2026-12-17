@@ -1758,6 +1758,13 @@ class BaseArchiveReader(ArchiveReader):
             if cleanup is not None:
                 cleanup()
 
+    def _watch_provider_of(self, passwords: _PasswordCandidates | None) -> None:
+        """:meth:`_watch_provider_reentry` for a built-in reader given ``passwords``,
+        when they include a provider: listing finalization may ask it for a link
+        target's password while it holds the walk lock."""
+        if passwords is not None and passwords.has_provider():
+            self._watch_provider_reentry(passwords.in_provider_call_on)
+
     def _watch_provider_reentry(self, check: Callable[[int | None], bool]) -> None:
         """Refuse a wait from inside a password provider its holder runs: on the
         reader state's waits and on the walk lock (``ProviderAwareRLock``)."""
@@ -3771,16 +3778,25 @@ class BaseArchiveReader(ArchiveReader):
         member._name_fallback_reported = True
 
     def _emit_name_encoding_mismatch(
-        self, member: ArchiveMember, member_id: int, *, codec: str
+        self,
+        member: ArchiveMember,
+        member_id: int,
+        *,
+        codec: str,
+        declared: str = "ZIP member name has its UTF-8 flag set",
+        how: str | None = None,
     ) -> None:
-        """Report ``MEMBER_NAME_ENCODING_MISMATCH`` on ``member``: its ZIP UTF-8 flag is
-        set over a name whose bytes are not valid UTF-8, which ``codec`` decoded as an
-        unflagged name. ``member_id`` is the walk position."""
+        """Report ``MEMBER_NAME_ENCODING_MISMATCH`` on ``member``: the archive declares
+        its name UTF-8 (by default, a set ZIP UTF-8 flag), its bytes are not valid
+        UTF-8, and ``codec`` decoded it. ``declared`` and ``how`` word the message;
+        ``how`` defaults to ZIP's decode as an unflagged name. ``member_id`` is the walk
+        position."""
+        if how is None:
+            how = f"decoded as an unflagged name with {codec!r}"
         self._diagnostics_collector.emit(
             code=DiagnosticCode.MEMBER_NAME_ENCODING_MISMATCH,
             message=(
-                "ZIP member name has its UTF-8 flag set, but its bytes are not UTF-8; "
-                f"decoded as an unflagged name with {codec!r}: {quoted(member.name)}"
+                f"{declared}, but its bytes are not UTF-8; {how}: {quoted(member.name)}"
             ),
             context=NameEncodingContext(
                 archive_name=self._archive_name,

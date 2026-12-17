@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "review" / "pr_dashboard.py"
@@ -76,7 +80,7 @@ def node(
     mergeable: str = "MERGEABLE",
     merge_state: str = "CLEAN",
     commits: list[str] | None = None,
-    labeled: list[tuple[str, str]] | None = None,
+    labeled: list[tuple[str, ...]] | None = None,
     unlabeled: list[tuple[str, ...]] | None = None,
     draft: bool = False,
     checks: list[dict] | None = None,
@@ -109,6 +113,13 @@ def node(
             "nodes": [
                 {
                     "commit": {
+                        "checkSuites": {
+                            "nodes": [
+                                {"createdAt": f"2026-11-2{len(commits) - 1}T00:00:00Z"}
+                            ]
+                            if commits
+                            else []
+                        },
                         "statusCheckRollup": {
                             "contexts": {
                                 "nodes": checks
@@ -117,15 +128,20 @@ def node(
                             }
                         }
                         if ci or checks
-                        else None
+                        else None,
                     }
                 }
             ]
         },
         "timelineItems": {
             "nodes": [
-                {"__typename": "LabeledEvent", "createdAt": at, "label": {"name": n}}
-                for n, at in labeled or []
+                {
+                    "__typename": "LabeledEvent",
+                    "createdAt": e[1],
+                    "label": {"name": e[0]},
+                    "actor": {"login": e[2] if len(e) > 2 else "davitf"},
+                }
+                for e in labeled or []
             ]
             + [
                 {
@@ -1052,6 +1068,19 @@ def test_next_on_a_deep_pr_goes_proof_then_a_second_model() -> None:
     # The proof pass read SHAS[3] and its fixes were pushed: Opus reads them.
     unsettled = [OPUS_OK, proof_marker(SHAS[3])]
     assert next_of(labels=deep, comments=unsettled) == "opus"
+    # Five rounds before the proof pass belong to the last phase: Opus reads the fixes.
+    # Once the agents' share of the ceiling is spent, only the maintainer's `review`
+    # starts it.
+    used = [
+        opus_round(n, SHAS[2], "approved", f"2026-11-24T{n:02d}:00:00Z")
+        for n in range(1, dash.LOOP_AGENT_TOTAL + 1)
+    ]
+    five = used[: dash.LOOP_AGENT_ROUNDS]
+    assert next_of(labels=deep, comments=[*five, proof_marker(SHAS[3])]) == "opus"
+    assert next_of(labels=deep, comments=[*used, proof_marker(SHAS[3])]) == (
+        "maintainer"
+    )
+    assert next_of(labels=deep, comments=[*used[:-1], proof_marker(SHAS[3])]) == "opus"
     # The proof pass read the head and nothing has been pushed: with its threads open
     # the implementer is fixing them; with none, the first cold read is next.
     clean = [OPUS_OK, proof_marker(SHAS[4])]
@@ -1085,6 +1114,23 @@ def test_next_after_a_second_model_s_findings() -> None:
     ]
     assert next_of(labels=deep, comments=[OPUS_OK, proof], reviews=spent) == (
         "maintainer"
+    )
+    # Fixes pushed after Codex read SHAS[3], but the loop's agent rounds are spent:
+    # only the maintainer's `review` label runs the Opus round the recheck waits on
+    # (#2102 sat at `next: opus` with nothing able to start it).
+    # (Per review phase: five rounds before Codex's review do not spend it; the
+    # agents' share of the ceiling does.)
+    used = [
+        opus_round(n, SHAS[2], "approved", f"2026-11-24T{n:02d}:00:00Z")
+        for n in range(1, dash.LOOP_AGENT_TOTAL + 1)
+    ]
+    five = used[: dash.LOOP_AGENT_ROUNDS]
+    assert next_of(labels=deep, comments=[*five, proof], reviews=[codex3]) == "opus"
+    assert (
+        next_of(labels=deep, comments=[*used, proof], reviews=[codex3]) == "maintainer"
+    )
+    assert (
+        next_of(labels=deep, comments=[*used[:-1], proof], reviews=[codex3]) == "opus"
     )
 
 
@@ -1337,3 +1383,844 @@ def test_a_commit_at_github_s_status_cap_is_left_as_it_is(monkeypatch, capsys) -
     assert "failure (0/1 approvals; needs opus)" in done[0]
     assert "push a new head commit" in done[0]
     assert "::warning::" in capsys.readouterr().err
+
+
+# --- the external-review gate (`external_gate.py`) ------------------------------------
+
+
+def gate_comment(sha: str, decision: str) -> dict:
+    return {
+        "author": {"login": "github-actions"},
+        "body": f"<!-- archivey-external-gate sha={sha} decision={decision} -->\nx",
+        "createdAt": "2026-11-25T07:00:00Z",
+    }
+
+
+def test_the_gate_decides_where_a_first_read_would_be_queued() -> None:
+    """The gate runs once per head, at the point a first read would be queued, and a
+    `second-model: not needed` label a person took off means they asked for the read."""
+    ready = {
+        "labels": ("risk: deep", "ok:opus"),
+        "comments": [OPUS_OK, proof_marker(SHAS[4])],
+    }
+    assert dash.gate_due(node(**ready))
+    # Not yet: no proof pass, a round queued, not deep, already read by Codex.
+    assert not dash.gate_due(node(labels=ready["labels"], comments=[OPUS_OK]))
+    assert not dash.gate_due(
+        node(**{**ready, "labels": ("risk: deep", "ok:opus", "review")})
+    )
+    assert not dash.gate_due(node(**{**ready, "labels": ("risk: standard", "ok:opus")}))
+    read = node(
+        **ready,
+        reviews=[
+            review("Codex", "🔄 Request Changes", SHAS[4], "2026-11-26T00:00:00Z")
+        ],
+    )
+    assert not dash.gate_due(read)
+    # Once per head: a decision at the head stands; one at an older head does not.
+    decided = {
+        **ready,
+        "comments": [*ready["comments"], gate_comment(SHAS[4], "needed")],
+    }
+    assert not dash.gate_due(node(**decided))
+    older = {**ready, "comments": [*ready["comments"], gate_comment(SHAS[3], "needed")]}
+    assert dash.gate_due(node(**older))
+    # A person took the gate's label off: the read is owed, the gate stays out.
+    asked = node(**ready, unlabeled=[(dash.GATE_LABEL, "2026-11-26T00:00:00Z")])
+    assert not dash.gate_due(asked)
+    assert dash.label_changes(asked) == [("add", CODEX_READY)]
+    # Its own removal (after Opus's approval went away) is not such a choice.
+    own = node(
+        **ready,
+        unlabeled=[(dash.GATE_LABEL, "2026-11-26T00:00:00Z", "github-actions")],
+    )
+    assert dash.gate_due(own)
+    # A person took the first read's ready label off (to hold the read): the gate does
+    # not decide either, so the held pull request does not become mergeable.
+    held = node(**ready, unlabeled=[(CODEX_READY, "2026-11-26T00:00:00Z")])
+    assert dash.first_read_label_additions(held) == []
+    assert not dash.gate_due(held)
+
+
+def test_the_gate_s_label_counts_as_the_second_approval() -> None:
+    """With `second-model: not needed`, a deep pull request needs Opus alone, no first
+    read is queued, and an early ready label comes off."""
+    gated = node(
+        labels=("risk: deep", "ok:opus", dash.GATE_LABEL),
+        comments=[OPUS_OK, proof_marker(SHAS[4]), gate_comment(SHAS[4], "not-needed")],
+    )
+    row = dash.summarize(gated)
+    assert row.needed == ["opus"]
+    assert row.approved
+    assert dash.label_changes(gated) == []
+    assert row.next == "merge"
+    early = node(
+        labels=("risk: deep", "ok:opus", dash.GATE_LABEL, CODEX_READY),
+        comments=[OPUS_OK, proof_marker(SHAS[4])],
+        labeled=[(CODEX_READY, "2026-11-25T07:00:00Z")],
+    )
+    assert dash.label_changes(early) == [("remove", CODEX_READY)]
+
+
+def test_the_gate_s_label_comes_off_with_opus_s_approval() -> None:
+    """The implementer takes `ok:opus` off after a significant change; the gate then
+    decides again on the head Opus approves next."""
+    withdrawn = node(labels=("risk: deep", dash.GATE_LABEL))
+    assert ("remove", dash.GATE_LABEL) in dash.label_changes(withdrawn)
+    kept = node(labels=("risk: deep", "ok:opus", dash.GATE_LABEL))
+    assert ("remove", dash.GATE_LABEL) not in dash.label_changes(kept)
+
+
+def _run_gate(monkeypatch, decision, *, fail_post: bool = False) -> tuple[list, list]:
+    """Run `main` on one pull request at the gate, with `evaluate` returning
+    `decision` (or raising it, when it is an exception), and record the comments posted
+    and the label changes asked for."""
+    import subprocess
+
+    pr = node(
+        labels=("risk: deep", "ok:opus"), comments=[OPUS_OK, proof_marker(SHAS[4])]
+    )
+    posted: list[str] = []
+    labelled: list[tuple[str, str]] = []
+
+    def evaluate(repo: str, number: int):
+        if isinstance(decision, Exception):
+            raise decision
+        return decision
+
+    def gh(*args: str, stdin: str | None = None) -> str:
+        if fail_post:
+            raise subprocess.CalledProcessError(1, ["gh", *args])
+        posted.append(args[-1])
+        return ""
+
+    def sync(repo: str, number: int, changes):
+        labelled.extend(changes)
+        return changes, []
+
+    monkeypatch.setattr(dash, "fetch", lambda repo: [pr])
+    monkeypatch.setattr(dash, "fetch_runs", lambda repo: ([], None))
+    monkeypatch.setattr(dash.external_gate, "evaluate", evaluate)
+    monkeypatch.setattr(dash, "_gh", gh)
+    monkeypatch.setattr(dash, "sync_labels", sync)
+    monkeypatch.setattr(dash, "write", lambda repo, body: "updated https://x")
+    monkeypatch.setattr(dash, "post_statuses", lambda *a: ([], []))
+    dash.main(["--repo", "o/r"])
+    return posted, labelled
+
+
+def test_main_posts_the_gate_s_decision_then_labels_or_queues_the_read(
+    monkeypatch,
+) -> None:
+    gate = dash.external_gate
+    # Not needed: one comment, the gate's label, and no Codex read in the same run.
+    posted, labelled = _run_gate(monkeypatch, gate.Decision(needed=False))
+    assert len(posted) == 1 and "decision=not-needed" in posted[0]
+    assert ("add", dash.GATE_LABEL) in labelled
+    assert ("add", CODEX_READY) not in labelled
+    # Needed: one comment, no gate label, and the read is queued in the same run.
+    posted, labelled = _run_gate(
+        monkeypatch, gate.Decision(needed=True, reasons=["size"])
+    )
+    assert len(posted) == 1 and "decision=needed" in posted[0]
+    assert ("add", dash.GATE_LABEL) not in labelled
+    assert ("add", CODEX_READY) in labelled
+
+
+def test_a_failed_gate_falls_back_to_the_read(monkeypatch) -> None:
+    """When the gate cannot decide or cannot post, the pull request gets the read: the
+    safe direction."""
+    gate = dash.external_gate
+    posted, labelled = _run_gate(monkeypatch, ValueError("no files"))
+    assert posted == [] and ("add", dash.GATE_LABEL) not in labelled
+    assert ("add", CODEX_READY) in labelled
+    posted, labelled = _run_gate(
+        monkeypatch, gate.Decision(needed=False), fail_post=True
+    )
+    assert ("add", dash.GATE_LABEL) not in labelled
+    assert ("add", CODEX_READY) in labelled
+
+
+#: A day after the node's last commit (dated 2026-11-24).
+QUIET = "2026-11-25T12:00:00Z"
+
+
+def _round_owed(**kw) -> dict:
+    """Round 1 asked for changes at `SHAS[3]`; the fixes are `SHAS[4]`."""
+    fields = {
+        "labels": ("risk: standard",),
+        "comments": [
+            {**marker(1, SHAS[3], "changes"), "createdAt": "2026-11-23T12:00:00Z"}
+        ],
+    }
+    fields.update(kw)
+    return node(**fields)
+
+
+def _owed_now(pr: dict, now: str = QUIET) -> bool:
+    return dash.review_round_owed(pr, dash.summarize(pr, now=now), now)
+
+
+def test_the_dashboard_starts_an_owed_opus_round() -> None:
+    """2026-12-16: on #2084 a fix round's commits set `next: opus` at 02:57Z, and no
+    round ran until the maintainer added `review` by hand at 14:01Z."""
+    pr = _round_owed()
+    assert dash.summarize(pr, now=QUIET).next == "opus"
+    assert _owed_now(pr)
+
+
+def test_no_owed_round_while_the_head_may_still_move() -> None:
+    # Pushed minutes ago: the implementer may push more.
+    assert not _owed_now(_round_owed(), now="2026-11-24T00:10:00Z")
+    # Someone is on it.
+    working = _round_owed(
+        labels=("risk: standard", "working: fixes"),
+        labeled=[("working: fixes", "2026-11-25T11:00:00Z")],
+    )
+    assert not _owed_now(working)
+
+
+def test_no_owed_round_when_none_is_owed() -> None:
+    # Already queued.
+    assert not _owed_now(_round_owed(labels=("risk: standard", "review")))
+    # No round yet: the first one is the implementer's call.
+    assert not _owed_now(_round_owed(comments=[]))
+    # Nothing pushed since the round read the head.
+    assert not _owed_now(_round_owed(commits=SHAS[:4]))
+    # Approved, and `ok:opus` on.
+    approved = _round_owed(
+        labels=("risk: standard", "ok:opus"),
+        comments=[{**marker(1, SHAS[4], "clean"), "createdAt": "2026-11-24T12:00:00Z"}],
+    )
+    assert not _owed_now(approved)
+
+
+def test_no_owed_round_past_the_agent_rounds() -> None:
+    rounds = [
+        {**marker(n, SHAS[3], "changes"), "createdAt": f"2026-11-23T1{n}:00:00Z"}
+        for n in range(1, dash.LOOP_AGENT_ROUNDS + 1)
+    ]
+    assert not _owed_now(_round_owed(comments=rounds))
+
+
+def test_a_person_s_removal_of_review_stops_the_owed_round() -> None:
+    taken = _round_owed(
+        labeled=[("review", "2026-11-24T13:00:00Z")],
+        unlabeled=[("review", "2026-11-24T13:01:00Z")],
+    )
+    assert not _owed_now(taken)
+    # The loop takes its own label off as a round starts: that is no choice.
+    own = _round_owed(
+        labeled=[("review", "2026-11-23T11:00:00Z")],
+        unlabeled=[("review", "2026-11-23T11:01:00Z", "github-actions[bot]")],
+    )
+    assert _owed_now(own)
+
+
+def test_starting_an_owed_round_labels_and_dispatches(monkeypatch) -> None:
+    """A label put on with the workflow's own token starts no workflow, so the dashboard
+    also asks for a run of the review loop (`workflow_dispatch` is GitHub's exception)."""
+    calls = []
+    monkeypatch.setattr(dash, "_gh", lambda *a, stdin=None: calls.append(a) or "{}")
+    pr = _round_owed()
+    started, errors = dash.start_owed_rounds(
+        "o/r", [pr], dash.summarize_all([pr], now=QUIET), QUIET
+    )
+    assert started == [100] and errors == []
+    assert calls == [
+        (
+            "api",
+            "--method",
+            "POST",
+            "repos/o/r/issues/100/labels",
+            "-f",
+            "labels[]=review",
+        ),
+        (
+            "api",
+            "--method",
+            "POST",
+            f"repos/o/r/actions/workflows/{dash.REVIEW_WORKFLOW}/dispatches",
+            "-f",
+            "ref=main",
+            "-f",
+            "inputs[pr]=100",
+        ),
+    ]
+
+
+def test_the_dashboard_starts_at_most_one_round_per_head() -> None:
+    """K1 on #2129: a round the dashboard started that did not finish, or never
+    started, leaves `next: opus` and no `review` label; starting again would only meet
+    the gate's refusal, every cycle. Its own `review` label after the last commit marks
+    the head as already tried."""
+    tried = _round_owed(
+        comments=[
+            {**marker(1, SHAS[3], "changes"), "createdAt": "2026-11-23T12:00:00Z"},
+            {
+                "author": {"login": "github-actions"},
+                "body": f"<!-- archivey-review-attempt n=2 sha={SHAS[4]} -->",
+                "createdAt": "2026-11-24T01:00:00Z",
+            },
+        ],
+        labeled=[("review", "2026-11-24T00:40:00Z", "github-actions[bot]")],
+        unlabeled=[("review", "2026-11-24T00:41:00Z", "github-actions[bot]")],
+    )
+    assert dash.summarize(tried, now=QUIET).next == "opus"
+    assert not _owed_now(tried)
+    # Its label for an older head does not count.
+    older = _round_owed(
+        labeled=[("review", "2026-11-23T11:00:00Z", "github-actions[bot]")],
+        unlabeled=[("review", "2026-11-23T11:01:00Z", "github-actions[bot]")],
+    )
+    assert _owed_now(older)
+
+
+def test_a_stale_working_marker_does_not_hold_the_owed_round() -> None:
+    """K2 on #2129: a session that died leaves its marker on; `next_step` already reads
+    a stale one as nobody working."""
+    stale = _round_owed(
+        labels=("risk: standard", "working: fixes"),
+        labeled=[("working: fixes", "2026-11-24T00:30:00Z")],
+    )
+    assert _owed_now(stale)
+
+
+# --- the owed proof pass -----------------------------------------------------------------
+
+
+def _proof_owed(**kw) -> dict:
+    """A deep pull request whose Opus loop approved the head (`OPUS_OK`), with no
+    proof pass yet."""
+    fields = {"labels": ("risk: deep", "ok:opus"), "comments": [OPUS_OK]}
+    fields.update(kw)
+    return node(**fields)
+
+
+def _proof_owed_now(pr: dict, now: str = QUIET) -> bool:
+    return dash.proof_pass_owed(pr, dash.summarize(pr, now=now), now)
+
+
+def test_the_dashboard_starts_an_owed_proof_pass() -> None:
+    """2026-12-14: 19 deep pull requests sat at `next: proof` because no implementer
+    added `proof`; the maintainer asked (2026-12-16) that the process run by itself."""
+    pr = _proof_owed()
+    assert dash.summarize(pr, now=QUIET).next == "proof"
+    assert _proof_owed_now(pr)
+
+
+def test_no_owed_proof_pass_when_none_is_owed() -> None:
+    # Already queued.
+    assert not _proof_owed_now(_proof_owed(labels=("risk: deep", "ok:opus", "proof")))
+    # A pass already ran: a pull request gets one.
+    assert not _proof_owed_now(_proof_owed(comments=[OPUS_OK, proof_marker(SHAS[4])]))
+    # Not deep: no proof pass.
+    assert not _proof_owed_now(_proof_owed(labels=("risk: standard", "ok:opus")))
+    # Opus has not approved yet.
+    assert not _proof_owed_now(_proof_owed(labels=("risk: deep",), comments=[]))
+
+
+def test_no_owed_proof_pass_while_the_head_may_still_move() -> None:
+    assert not _proof_owed_now(_proof_owed(), now="2026-11-24T00:10:00Z")
+    working = _proof_owed(
+        labels=("risk: deep", "ok:opus", "working: fixes"),
+        labeled=[("working: fixes", "2026-11-25T11:00:00Z")],
+    )
+    assert not _proof_owed_now(working)
+
+
+def test_the_dashboard_starts_at_most_one_proof_pass_per_head() -> None:
+    """Its own `proof` label after the last commit marks the head as tried: a pass that
+    did not finish is for the implementer or a person, not a retry every cycle."""
+    tried = _proof_owed(
+        labeled=[("proof", "2026-11-25T01:00:00Z", "github-actions[bot]")],
+        unlabeled=[("proof", "2026-11-25T01:01:00Z", "github-actions[bot]")],
+    )
+    assert not _proof_owed_now(tried)
+
+
+def test_a_person_s_removal_of_proof_stops_the_owed_pass() -> None:
+    taken = _proof_owed(
+        labeled=[("proof", "2026-11-25T01:00:00Z")],
+        unlabeled=[("proof", "2026-11-25T01:01:00Z")],
+    )
+    assert not _proof_owed_now(taken)
+
+
+def test_starting_an_owed_proof_pass_labels_and_dispatches(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(dash, "_gh", lambda *a, stdin=None: calls.append(a) or "{}")
+    pr = _proof_owed()
+    started, errors = dash.start_owed_proofs(
+        "o/r", [pr], dash.summarize_all([pr], now=QUIET), QUIET
+    )
+    assert started == [100] and errors == []
+    assert calls == [
+        (
+            "api",
+            "--method",
+            "POST",
+            "repos/o/r/issues/100/labels",
+            "-f",
+            "labels[]=proof",
+        ),
+        (
+            "api",
+            "--method",
+            "POST",
+            f"repos/o/r/actions/workflows/{dash.PROOF_WORKFLOW}/dispatches",
+            "-f",
+            "ref=main",
+            "-f",
+            "inputs[pr]=100",
+        ),
+    ]
+
+
+def test_the_proof_pass_runs_when_dispatched() -> None:
+    """The label the dashboard puts on starts nothing, so the workflow takes a
+    `workflow_dispatch` with the pull request's number, reads the head and base from the
+    API, refuses a fork's pull request, and lets the dashboard's bot start the session."""
+    text = (ROOT / ".github/workflows/proof-pass.yml").read_text(encoding="utf-8")
+    assert "  workflow_dispatch:\n    inputs:\n      pr:" in text
+    assert "PR: ${{ github.event.pull_request.number || inputs.pr }}" in text
+    assert "github.event_name == 'workflow_dispatch' ||" in text
+    assert ".head.repo.full_name" in text and "exit 1" in text
+    assert "github-actions[bot]" in text.split("allowed_bots:")[1].splitlines()[0]
+    # K1 on #2131: another label's run in the same group would cancel a queued pass.
+    assert (
+        "group: proof-pass-${{ github.event.pull_request.number || inputs.pr }}"
+        "-${{ github.event.label.name || 'proof' }}" in text
+    )
+    for line in text.splitlines():
+        if "github.event.pull_request." in line and "inputs.pr" not in line:
+            assert line.strip().startswith(
+                ("EVENT_", "github.event.pull_request.head.repo")
+            ), line
+
+
+def test_a_dispatched_run_is_matched_by_its_run_name() -> None:
+    """A1 on #2131: a `workflow_dispatch` run on `main` has no pull request and head
+    branch `main`, so once its label comes off the dashboard lost it. Both dispatched
+    workflows name the pull request in `run-name`, which GitHub returns as
+    `display_title`."""
+    pr = node(100)
+    run = {
+        "name": "Proof pass",
+        "display_title": "Proof pass #100",
+        "status": "in_progress",
+        "head_branch": "main",
+        "pull_requests": [],
+        "run_started_at": "2026-11-25T00:00:00Z",
+    }
+    assert dash.runs_by_pr([run], [pr]) == {100: [("proof", "2026-11-25T00:00:00Z")]}
+    # A label run's title is the pull request's title: no number is read from it.
+    titled = {**run, "display_title": "Fix #7 crash", "head_branch": "feature"}
+    assert dash.runs_by_pr([titled], [pr]) == {100: [("proof", "2026-11-25T00:00:00Z")]}
+    for wf, prefix in (
+        ("proof-pass.yml", "Proof pass"),
+        ("review-loop.yml", "Review loop"),
+    ):
+        text = (ROOT / ".github/workflows" / wf).read_text(encoding="utf-8")
+        assert (
+            f'run-name: "{prefix} #${{{{ github.event.pull_request.number || inputs.pr }}}}"'
+            in text
+        ), wf
+
+
+# --- the loop's agent rounds count per review phase ------------------------------------
+
+
+def test_agent_rounds_count_since_the_last_proof_pass_or_second_model() -> None:
+    """2026-12-17, #2102: five Opus rounds across the loop, the proof pass's fixes and a
+    second model's findings spent the agent rounds, so the dashboard sent the next round
+    to the maintainer. Like the gate (`review_loop_gate.phase_rounds`), it now counts
+    the rounds since the latest proof pass or second-model review."""
+    early = [
+        opus_round(n, SHAS[1], "findings", f"2026-11-22T0{n}:00:00Z")
+        for n in range(1, dash.LOOP_AGENT_ROUNDS + 1)
+    ]
+    proof = proof_marker(SHAS[2], at="2026-11-22T10:00:00Z")
+    # After the proof pass, one round asked for changes at SHAS[3]; SHAS[4] has the
+    # fixes and has sat still.
+    later = opus_round(6, SHAS[3], "findings", "2026-11-23T12:00:00Z")
+    pr = node(labels=("risk: deep",), comments=[*early, proof, later])
+    row = dash.summarize(pr, now=QUIET)
+    assert (row.rounds, row.phase_rounds) == (6, 1)
+    assert row.next == "opus"
+    assert dash.review_round_owed(pr, row, QUIET)
+    # A second model's review starts a phase too.
+    codex = review("codex", "changes", SHAS[3], at="2026-11-23T13:00:00Z")
+    assert (
+        dash.summarize(node(comments=[*early, later], reviews=[codex])).phase_rounds
+        == 0
+    )
+    # Cursor's cold read too: it is one of `SECOND_MODELS`.
+    cursor = review(
+        "Cursor", "changes", SHAS[3], at="2026-11-23T13:00:00Z", author="cursor[bot]"
+    )
+    assert (
+        dash.summarize(node(comments=[*early, later], reviews=[cursor])).phase_rounds
+        == 0
+    )
+    # Past the agents' share of the ceiling, every phase is spent.
+    many = dash.summarize(node(comments=[*early, later], reviews=[codex]))
+    assert not many.agent_rounds_spent
+    many.rounds = dash.LOOP_AGENT_TOTAL
+    assert many.agent_rounds_spent
+    # Without either, every round counts and the maintainer's label is the way on.
+    spent = node(labels=("risk: deep",), comments=[*early, later])
+    assert dash.summarize(spent, now=QUIET).next == "maintainer"
+
+
+# --- held pull requests and the auto-queue -----------------------------------------------
+
+
+def test_a_held_pull_request_is_never_ready_to_merge() -> None:
+    """The maintainer, 2026-12-17: "we have to be careful not to merge PRs we're
+    intentionally holding back, e.g. for the next minor". Reviews still run on a held
+    pull request; only the merge waits, and the `approvals` status fails (which keeps
+    the queue shut once `approvals` is a required check)."""
+    ok = {"labels": ("risk: standard", "ok:opus"), "comments": [OPUS_OK]}
+    assert next_of(**ok) == "merge"
+    held = {**ok, "labels": (*ok["labels"], dash.HOLD_LABEL)}
+    assert next_of(**held) == "hold"
+    row = dash.summarize(node(**held))
+    state, text = dash.approvals_status(row)
+    assert state == "failure" and dash.HOLD_LABEL in text
+    # Before approval the hold changes nothing: the next step is still the review's.
+    assert next_of(labels=("risk: standard", dash.HOLD_LABEL)) == "opus"
+
+
+def _queue_owed(**kw) -> bool:
+    fields = {"labels": ("risk: standard", "ok:opus"), "comments": [OPUS_OK]}
+    fields.update(kw)
+    pr = node(**fields)
+    return dash.auto_merge_owed(pr, dash.summarize(pr))
+
+
+def test_the_dashboard_queues_a_pull_request_an_agent_may_merge() -> None:
+    assert _queue_owed()
+
+
+def test_the_dashboard_queues_nothing_it_may_not() -> None:
+    base = ("risk: standard", "ok:opus")
+    # Held, the maintainer's merge, or not yet approved.
+    assert not _queue_owed(labels=(*base, dash.HOLD_LABEL))
+    assert not _queue_owed(labels=(*base, "merge: maintainer"))
+    assert not _queue_owed(labels=("risk: standard",), comments=[])
+    # Stacked: GitHub queues only pull requests into `main`.
+    assert not _queue_owed(base="claude/other")
+    # Already queued.
+    pr = node(labels=base, comments=[OPUS_OK])
+    pr["autoMergeRequest"] = {"enabledAt": "2026-11-25T00:00:00Z"}
+    assert not dash.auto_merge_owed(pr, dash.summarize(pr))
+
+
+def test_the_dashboard_queues_a_head_at_most_once() -> None:
+    """Any auto-merge or queue event since the head's last commit marks it as tried: a
+    person who turned auto-merge off, or a queue run that failed, is not overridden
+    every 30 minutes."""
+    pr = node(labels=("risk: standard", "ok:opus"), comments=[OPUS_OK])
+    pr["timelineItems"]["nodes"].append(
+        {
+            "__typename": "AutoMergeEvent",
+            "createdAt": "2026-11-25T01:00:00Z",
+            "label": {"name": ""},
+            "actor": {"login": "davitf"},
+        }
+    )
+    assert not dash.auto_merge_owed(pr, dash.summarize(pr))
+    # An event before the last commit is about an older head.
+    pr["timelineItems"]["nodes"][-1]["createdAt"] = "2026-11-23T01:00:00Z"
+    assert dash.auto_merge_owed(pr, dash.summarize(pr))
+
+
+def test_queueing_uses_the_queue_token_and_pins_the_head(monkeypatch) -> None:
+    calls = []
+
+    def gh(*args, stdin=None, token=None):
+        calls.append((args, token))
+        return "{}"
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    pr = node(labels=("risk: standard", "ok:opus"), comments=[OPUS_OK])
+    pr["id"] = "PR_node"
+    rows = dash.summarize_all([pr])
+    assert dash.enable_owed_auto_merge([pr], rows, "") == ([], [])
+    assert calls == []
+    queued, errors = dash.enable_owed_auto_merge([pr], rows, "app-token")
+    assert (queued, errors) == ([100], [])
+    ((args, token),) = calls
+    assert token == "app-token"
+    text = " ".join(args)
+    assert "enablePullRequestAutoMerge" in text and "SQUASH" in text
+    assert "pullRequestId=PR_node" in args and f"head={SHAS[-1]}" in args
+
+
+def test_the_auto_merge_events_are_read_with_the_label_events(monkeypatch) -> None:
+    page = [
+        {
+            "event": "labeled",
+            "created_at": "t1",
+            "label": {"name": "x"},
+            "actor": {"login": "a"},
+        },
+        {"event": "auto_merge_enabled", "created_at": "t2", "actor": {"login": "b"}},
+        {
+            "event": "removed_from_merge_queue",
+            "created_at": "t3",
+            "actor": {"login": "c"},
+        },
+        {"event": "commented", "created_at": "t4", "actor": {"login": "d"}},
+    ]
+    monkeypatch.setattr(dash, "_gh", lambda *a, **k: json.dumps(page))
+    kinds = [e["__typename"] for e in dash.label_events("o/r", 1)]
+    assert kinds == ["LabeledEvent", "AutoMergeEvent", "AutoMergeEvent"]
+
+
+def _queue_check(
+    tmp_path: Path, head_ref: str, labels: list[str], fail: bool = False
+) -> int:
+    """Run the merge-queue `approvals` job's script, under ``bash -e`` as the runner
+    does, with a stub `gh` that answers the pull request's labels (or fails)."""
+    text = (ROOT / ".github/workflows/approvals-merge-queue.yml").read_text("utf-8")
+    script = text.split("        run: |\n", 1)[1]
+    script = "\n".join(line.removeprefix("          ") for line in script.splitlines())
+    stub = tmp_path / "gh"
+    body = (
+        "echo 'HTTP 502' >&2\nexit 1\n"
+        if fail
+        else "".join(f"echo {n}\n" for n in labels)
+    )
+    stub.write_text("#!/bin/sh\n" + body)
+    stub.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "HEAD_REF": head_ref,
+        "REPO": "o/r",
+    }
+    return subprocess.run(["bash", "-e", "-c", script], env=env, check=False).returncode
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the job's bash script")
+def test_the_merge_queue_refuses_a_held_pull_request(tmp_path: Path) -> None:
+    """K1 on #2142: `hold` put on after a pull request entered the queue must still stop
+    the merge, so the queue's own `approvals` check reads the label."""
+    ref = "refs/heads/gh-readonly-queue/main/pr-2142-" + "a" * 40
+    assert _queue_check(tmp_path, ref, ["risk: deep", "ok:opus"]) == 0
+    assert _queue_check(tmp_path, ref, ["ok:opus", dash.HOLD_LABEL]) != 0
+    # A ref it cannot read is a failure, not a pass; so is a label read that fails.
+    assert _queue_check(tmp_path, "refs/heads/elsewhere", []) != 0
+    assert _queue_check(tmp_path, ref, [dash.HOLD_LABEL], fail=True) != 0
+
+
+def test_taking_hold_off_lets_the_dashboard_queue_the_head_again() -> None:
+    """K1 on #2142: the hold took the pull request out of the queue (an auto-merge
+    event after the last commit); once `hold` comes off, that head is owed again."""
+    pr = node(
+        labels=("risk: standard", "ok:opus"),
+        comments=[OPUS_OK],
+        labeled=[(dash.HOLD_LABEL, "2026-11-25T01:10:00Z")],
+        unlabeled=[(dash.HOLD_LABEL, "2026-11-25T02:00:00Z")],
+    )
+    for at in ("2026-11-25T01:00:00Z", "2026-11-25T01:20:00Z"):
+        pr["timelineItems"]["nodes"].append(
+            {
+                "__typename": "AutoMergeEvent",
+                "createdAt": at,
+                "label": {"name": ""},
+                "actor": {"login": "github-merge-queue[bot]"},
+            }
+        )
+    assert dash.auto_merge_owed(pr, dash.summarize(pr))
+
+
+def test_putting_hold_on_takes_a_queued_pull_request_out(monkeypatch) -> None:
+    """K4 on #2142: the queue's `approvals` job reads `hold` once, when the group is
+    built, so a hold put on during the queue's CI must take the pull request out."""
+    calls = []
+
+    def gh(*args, stdin=None, token=None):
+        calls.append((" ".join(args), token))
+        return "{}"
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    held = node(
+        labels=("risk: standard", "ok:opus", dash.HOLD_LABEL), comments=[OPUS_OK]
+    )
+    held["id"] = "PR_held"
+    held["isInMergeQueue"] = True
+    held["autoMergeRequest"] = {"enabledAt": "2026-11-25T00:00:00Z"}
+    free = node(101, labels=("risk: standard", "ok:opus"), comments=[OPUS_OK])
+    free["id"] = "PR_free"
+    free["isInMergeQueue"] = True
+    free["autoMergeRequest"] = {"enabledAt": "2026-11-25T00:00:00Z"}
+    prs = [held, free]
+    rows = dash.summarize_all(prs)
+    assert dash.release_held(prs, rows, "") == ([], [])
+    assert calls == []
+    released, errors = dash.release_held(prs, rows, "app-token")
+    assert (released, errors) == ([100], [])
+    texts = [c for c, _ in calls]
+    assert all(t == "app-token" for _, t in calls)
+    assert any("dequeuePullRequest" in c and "id=PR_held" in c for c in texts)
+    assert any("disablePullRequestAutoMerge" in c for c in texts)
+    assert not any("PR_free" in c for c in texts)
+
+
+def test_a_failed_auto_merge_turn_off_still_counts_the_dequeue(monkeypatch) -> None:
+    """K9 on #2142: each step of taking a held pull request out is reported on its own,
+    so a dequeue that worked is not reported as a failure of the whole release."""
+
+    def gh(*args, stdin=None, token=None):
+        if any("disablePullRequestAutoMerge" in a for a in args):
+            raise subprocess.CalledProcessError(1, "gh")
+        return "{}"
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    held = node(
+        labels=("risk: standard", "ok:opus", dash.HOLD_LABEL), comments=[OPUS_OK]
+    )
+    held["id"] = "PR_held"
+    held["isInMergeQueue"] = True
+    held["autoMergeRequest"] = {"enabledAt": "2026-11-25T00:00:00Z"}
+    prs = [held]
+    released, errors = dash.release_held(prs, dash.summarize_all(prs), "app-token")
+    assert released == [100]
+    assert len(errors) == 1
+    assert errors[0].startswith("#100: dequeued, but could not turn auto-merge off")
+
+
+def test_release_owed_names_what_a_dry_run_would_take_out() -> None:
+    """K8 on #2142: `release_owed` is the one test `release_held` and the dry run share."""
+    held = node(
+        labels=("risk: standard", "ok:opus", dash.HOLD_LABEL), comments=[OPUS_OK]
+    )
+    held["isInMergeQueue"] = True
+    idle = node(101, labels=("risk: standard", dash.HOLD_LABEL), comments=[OPUS_OK])
+    free = node(102, labels=("risk: standard", "ok:opus"), comments=[OPUS_OK])
+    free["autoMergeRequest"] = {"enabledAt": "2026-11-25T00:00:00Z"}
+    owed = [
+        p["number"]
+        for p in (held, idle, free)
+        if dash.release_owed(p, dash.summarize(p))
+    ]
+    assert owed == [100]
+
+
+def _auto_merge_event(at: str, actor: str) -> dict:
+    return {
+        "__typename": "AutoMergeEvent",
+        "createdAt": at,
+        "label": {"name": ""},
+        "actor": {"login": actor},
+    }
+
+
+def test_the_queue_window_opens_when_the_head_reached_github() -> None:
+    """P3 on #2142: the commit's own date is the committer's clock, not when the head
+    was pushed, so the window opens at the head's first check suite."""
+    fields = {"labels": ("risk: standard", "ok:opus"), "comments": [OPUS_OK]}
+    # Committed 10:00, a queue run of the old head failed at 10:20, pushed 10:40.
+    pr = node(**fields)
+    pr["commits"]["nodes"][-1]["commit"]["committedDate"] = "2026-11-25T10:00:00Z"
+    suites = pr["headCommit"]["nodes"][0]["commit"]["checkSuites"]["nodes"]
+    suites[:] = [{"createdAt": "2026-11-25T10:40:00Z"}]
+    pr["timelineItems"]["nodes"].append(
+        _auto_merge_event("2026-11-25T10:20:00Z", "github-merge-queue[bot]")
+    )
+    assert dash.auto_merge_owed(pr, dash.summarize(pr))
+    # The committer's clock runs a day ahead; a person turned auto-merge off since.
+    pr = node(**fields)
+    pr["commits"]["nodes"][-1]["commit"]["committedDate"] = "2026-12-18T00:00:00Z"
+    suites = pr["headCommit"]["nodes"][0]["commit"]["checkSuites"]["nodes"]
+    suites[:] = [{"createdAt": "2026-11-25T10:00:00Z"}]
+    pr["timelineItems"]["nodes"].append(
+        _auto_merge_event("2026-11-25T12:00:00Z", "davitf")
+    )
+    assert not dash.auto_merge_owed(pr, dash.summarize(pr))
+    # No check suite: when the head arrived is unknown, so nothing is queued.
+    pr = node(**fields)
+    pr["headCommit"]["nodes"][0]["commit"]["checkSuites"]["nodes"] = []
+    assert not dash.auto_merge_owed(pr, dash.summarize(pr))
+
+
+def test_the_dashboards_own_queue_events_do_not_block_a_requeue() -> None:
+    """P2 on #2142: `hold` came off before the run that saw it landed its dequeue. The
+    App's own dequeue and disable are not a person or the queue saying no."""
+    pr = node(
+        labels=("risk: standard", "ok:opus"),
+        comments=[OPUS_OK],
+        labeled=[(dash.HOLD_LABEL, "2026-11-25T12:00:00Z")],
+        unlabeled=[(dash.HOLD_LABEL, "2026-11-25T12:00:40Z")],
+    )
+    for at in ("2026-11-25T11:00:00Z", "2026-11-25T12:01:10Z", "2026-11-25T12:01:11Z"):
+        pr["timelineItems"]["nodes"].append(
+            _auto_merge_event(at, "archivey-queue[bot]")
+        )
+    row = dash.summarize(pr)
+    assert not dash.auto_merge_owed(pr, row)
+    assert dash.auto_merge_owed(pr, row, own_login="archivey-queue[bot]")
+    # Someone else's event still counts.
+    pr["timelineItems"]["nodes"].append(
+        _auto_merge_event("2026-11-25T12:02:00Z", "github-merge-queue[bot]")
+    )
+    assert not dash.auto_merge_owed(pr, row, own_login="archivey-queue[bot]")
+
+
+def test_a_failed_dequeue_still_turns_auto_merge_off(monkeypatch) -> None:
+    """A1 on #2142: the two release steps are independent. A held pull request that
+    left the queue on its own makes the dequeue fail; auto-merge must still go off."""
+    calls = []
+
+    def gh(*args, stdin=None, token=None):
+        calls.append(" ".join(args))
+        if any("dequeuePullRequest" in a for a in args):
+            raise subprocess.CalledProcessError(1, "gh")
+        return "{}"
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    held = node(
+        labels=("risk: standard", "ok:opus", dash.HOLD_LABEL), comments=[OPUS_OK]
+    )
+    held["id"] = "PR_held"
+    held["isInMergeQueue"] = True
+    held["autoMergeRequest"] = {"enabledAt": "2026-11-25T00:00:00Z"}
+    prs = [held]
+    released, errors = dash.release_held(prs, dash.summarize_all(prs), "app-token")
+    assert any("disablePullRequestAutoMerge" in c for c in calls)
+    assert released == [100]
+    assert len(errors) == 1
+    assert errors[0].startswith("#100: held, but could not take it out of the queue")
+
+
+def test_a_pull_request_in_the_queue_is_not_queued_again() -> None:
+    """A2 on #2142: in the queue with no auto-merge request, after the App's own
+    events only, the head is already queued."""
+    pr = node(labels=("risk: standard", "ok:opus"), comments=[OPUS_OK])
+    pr["isInMergeQueue"] = True
+    pr["timelineItems"]["nodes"].append(
+        _auto_merge_event("2026-11-25T01:00:00Z", "archivey-queue[bot]")
+    )
+    assert not dash.auto_merge_owed(
+        pr, dash.summarize(pr), own_login="archivey-queue[bot]"
+    )
+
+
+def test_a_held_maintainer_pull_request_does_not_wait_on_the_merge() -> None:
+    """A3 on #2142: held means nobody merges it yet, not even the maintainer."""
+    labels = ("risk: standard", "ok:opus", "merge: maintainer", dash.HOLD_LABEL)
+    row = dash.summarize(node(labels=labels, comments=[OPUS_OK]))
+    assert row.next == "hold"
+    assert "merge" not in row.waits
+
+
+def test_a_check_suite_without_a_time_is_skipped() -> None:
+    """A4 on #2142: one suite with no ``createdAt`` must not hide the others."""
+    pr = node()
+    pr["headCommit"]["nodes"][0]["commit"]["checkSuites"]["nodes"] = [
+        {"createdAt": None},
+        {"createdAt": "2026-11-25T10:00:00Z"},
+    ]
+    assert dash.head_arrived(pr) == "2026-11-25T10:00:00Z"

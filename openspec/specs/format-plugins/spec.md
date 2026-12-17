@@ -233,11 +233,15 @@ its digest SHALL emit `ENCRYPTED_MEMBER_UNVERIFIED`.
 
 ### Requirement: A plugin checks the limits of work outside the walk and the member streams
 
-`ReaderContext.check_decoder_memory(declared, what=)` SHALL note `declared` in the
-reader's resource usage and SHALL raise `ResourceLimitError` when it passes
-`DecoderLimits.max_decoder_memory`. `ReaderContext.metadata_limit_error(detail)` SHALL
-return the listing-limit `ResourceLimitError` for `max_metadata_bytes`, stamped as the
-reader's own refusal, and SHALL raise `ArchiveyUsageError` when that limit is `None`.
+`ReaderContext.check_decoder_memory(declared, what=, counted_from=)` SHALL note
+`declared` in the reader's resource usage and SHALL raise `ResourceLimitError` when it
+passes `DecoderLimits.max_decoder_memory`; with `counted_from`, the message SHALL say
+the count is counted from those values. `CodecCall.check_decoder_memory` SHALL do the
+same for a codec, against the call's `limits`, noting in the usage of the reader the
+call decodes for; a call built by hand SHALL note nowhere.
+`ReaderContext.metadata_limit_error(detail)` SHALL return the listing-limit
+`ResourceLimitError` for `max_metadata_bytes`, stamped as the reader's own refusal, and
+SHALL raise `ArchiveyUsageError` when that limit is `None`.
 `ReaderContext.skip_decoded(read, n)` SHALL decode up to `n` bytes through `read`, draw
 each read's bytes from the nest's `max_nest_decoded_bytes`, ask at most one byte past
 what the cap leaves, and return the bytes skipped. `ReaderContext.mark_checked(member)`
@@ -248,6 +252,7 @@ SHALL make the member's listed `verifiable` `CHECKSUM`.
 | Case | Expected |
 | --- | --- |
 | `max_decoder_memory=64 KiB`, declared 128 KiB | `ResourceLimitError` naming `what`; usage notes 128 KiB |
+| A codec's call, `max_decoder_memory=64 KiB`, declared 128 KiB | `ResourceLimitError`; the reader's usage notes 128 KiB |
 | `max_metadata_bytes=100`, `metadata_limit_error("d")` | `max_metadata_bytes=100 (d)`, the reader's own refusal |
 | `max_nest_decoded_bytes=50`, skip 200 | One read of 51 bytes, then `ResourceLimitError` |
 | `read` returns `b""` after 50 of 70 bytes | Returns 50 |
@@ -596,6 +601,117 @@ built-in bzip2, bzip3, lzop, LZ4 and Snappy codecs SHALL use the same declaratio
 | a restart call with a plain-value state | pickles and round-trips |
 | `holds_back_errors = True`, damaged block, `seekable=True` | the error raises after the good bytes, with no second decode before it |
 | the same, `holds_back_errors = False` | one second decoder is built to find the bytes before the damage |
+
+### Requirement: A codec's optional native speed-ups
+
+A `CodecHandler` MAY list modules that only speed it up in `speedups`, a tuple of
+non-empty import names sharing none with `requires`; registration SHALL refuse any
+other value with `ArchiveyUsageError`. A missing `speedups` module SHALL leave the
+format's support unchanged and SHALL be listed in `FormatAvailability.faster_with`, and
+one the library policy turns off SHALL be listed with the policy as its reason.
+`CodecCall.native(optional=True)` SHALL return `None` when none of `speedups` is
+installed and allowed, SHALL otherwise build the `native` object with `libraries=`
+those that are, in the handler's order, here or in a decoder child alike, and SHALL
+raise `ArchiveyUsageError` for a handler with no `speedups` or a caller that passes
+`libraries=`. When the object has a `libraries_used()` method, archivey SHALL list what
+it returns in `backends_used` and SHALL return `None` when it returns none; without
+the method, archivey SHALL list every library passed. A detection probe's decode SHALL
+list none. When the object has a `libraries_failed()` method, archivey SHALL log a
+warning, once per process and place (a decoder child or the caller's process), for
+each library it names among those passed, and SHALL pass that library to no later
+object that runs in the place where it failed; objects in the other place SHALL still
+get it.
+
+#### Scenario: optional speed-ups
+
+| Case | Expected |
+| --- | --- |
+| `speedups` = installed, missing, installed, installed | the object gets the three installed, in order |
+| one turned off by the policy | the object gets the others |
+| none installed, or all turned off | `None` |
+| `libraries_used()` returns the first | `backends_used` lists that one |
+| `libraries_used()` returns none | `None` |
+| no `libraries_used()` | `backends_used` lists every library passed |
+| `libraries_failed()` names one | one warning; later objects in the same place are not passed it |
+| it failed in a decoder child, then an object runs in the caller's process | that object is passed it |
+| a missing speed-up | `FULL`, listed in `faster_with` |
+| a speed-up the policy turns off | listed in `faster_with` with a reason |
+| a list, an empty name, or a module also in `requires` | `ArchiveyUsageError` at registration |
+
+### Requirement: A codec declares further-stream magics and per-frame checks
+
+A `concatenated` `CodecHandler` MAY set `further_stream_magic`, a non-empty tuple of
+non-empty `bytes`; archivey SHALL then start a further stream at bytes that begin with
+any of them, instead of the offset-0 magics of `magic`, and SHALL raise
+`CorruptionError` for bytes one byte off any of them. A handler MAY set `frame_check`
+to a `FrameCheck(head, judge)`; archivey SHALL call `judge` with a frame's first
+`head` bytes once they are known to be that frame's own, and SHALL NOT call it for a
+frame shorter than `head`, except one that fills a whole read before its end. A frame
+shorter than `head` that has content SHALL count as one without a check. archivey SHALL
+count a read at `Verification.CHECKSUM` only when every frame with content was judged
+`True`; frames judged `None` are ignored. Registration SHALL refuse with
+`ArchiveyUsageError` a `further_stream_magic` that is not such a tuple, a `frame_check`
+that is not a `FrameCheck` with a positive `int` `head` and a callable `judge`, and a
+handler with both `frame_check` and `checks_content`. A `StreamChecksumError` from
+`translate_exception` SHALL be handled as core's own whole-stream checksum failures are.
+The built-in LZ4 codec SHALL use these declarations.
+
+#### Scenario: frames and further magics
+
+| Case | Expected |
+| --- | --- |
+| frame, skip frame, frame, with the skip magic in `further_stream_magic` | both frames' output |
+| the same without `further_stream_magic` | the first frame's output; the rest ends the data |
+| a further magic one byte off | `CorruptionError` |
+| two checked frames, or with a skip frame between | `CHECKSUM` |
+| one frame unchecked | `LENGTH` |
+| a checked frame shorter than `head`, between checked frames | `LENGTH`, under any read size |
+| a bad declaration | `ArchiveyUsageError` at registration |
+
+### Requirement: A codec gives seek points a decode has not reached
+
+A `restart_points` codec MAY override `CodecHandler.further_stream_restarts(head)`. For
+each further stream of a `concatenated` codec, archivey SHALL call it with the stream's
+first bytes (at least its magic) when the stream keeps seek points, and SHALL keep the
+stream's start as a seek point where it returns `True`; a seek there SHALL build a
+decompressor with no `restart`.
+
+A `restart_points` codec MAY override `CodecHandler.seek_index(source)` with a
+generator that yields a `BlockStart` for each block in the compressed data's headers
+and returns the decoded size, or `None`. archivey SHALL call it at most once per
+stream, only when the stream keeps seek points and a seek needs the index, and SHALL
+NOT call it otherwise. archivey SHALL hand the hook `source` at offset 0 of the
+compressed data and SHALL restore the source's position afterwards, also when the walk
+raises. archivey SHALL take the blocks one at a time, so the walk's memory stays at the
+seek-table caps (points and block-state bytes) whatever the block count. The blocks SHALL become
+seek points as decoder reports do, under the same checks, thinning and
+`SEEK_TABLE_THINNED` report; of blocks at one output offset, archivey SHALL keep the
+last. A returned size SHALL give the stream's size. A result that is not an iterator,
+a block whose offsets are not non-negative `int`s or out of order, a state that breaks
+the `BlockStart` rule, a bad size, or a block past the size SHALL raise
+`ArchiveyUsageError`. A decode that reports another input offset or state for an
+indexed block SHALL raise `CorruptionError`. An `ArchiveyError` or an error
+`translate_exception` maps, raised from the call or the walk, SHALL drop the whole
+index and report `SEEK_INDEX_DEGRADED`; any other error SHALL propagate.
+
+#### Scenario: seek points before the decode
+
+| Case | Expected |
+| --- | --- |
+| `seek_index` walks the headers, `seekable=True`, seek forward into block 5 | the hook runs once; after the decompressor opened at the start, the next one is built with `restart` at block 5 |
+| the same, `seek(0, SEEK_END)` | the index's size |
+| `seekable=False`, read to the end | the hook is not called |
+| the hook raises `CorruptionError` or a mapped error, at the call or after 6 blocks | no index, `SEEK_INDEX_DEGRADED`; the seek decodes from the start and the bytes match |
+| the hook raises an unmapped error | the error propagates |
+| blocks out of order, a negative offset, a bad state, a bad size, a block past the size, or a list | `ArchiveyUsageError` |
+| an empty block between blocks 2 and 3, seek to 40 or to 5 | the bytes match; no `CorruptionError` |
+| more blocks than the seek-table cap | a spaced subset, `SEEK_TABLE_THINNED`; memory stays at the cap |
+| the index gives block 5 another state than the decode reports, read through it | `CorruptionError` |
+| the index gives block 5 an input offset one byte off, same state, read through it | `CorruptionError` |
+| `read(10)`, then a seek to the middle of 2,000 blocks | the bytes match; no `CorruptionError` |
+| `read(10)`, a seek whose walk reads the source and raises an unmapped error, then `seek(10)` and read | the error propagates; the later read's bytes match |
+| block states past the 16 MiB state cap | a spaced subset within half the cap; `SEEK_TABLE_THINNED` names the state bytes |
+| two concatenated streams, `further_stream_restarts` true, read to the end, seek into the second | the decompressor is built at the second stream's start with no `restart` |
 
 ### Requirement: A codec that wraps xz decodes it with archivey's xz decoder
 

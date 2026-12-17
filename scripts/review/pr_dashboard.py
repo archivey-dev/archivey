@@ -22,7 +22,10 @@ One row per pull request:
   `ok:opus`), else the model's latest approving review's, else the label's time by
   commit date. Light and standard need `ok:opus`;
   deep also needs one of `SECOND_MODELS`, unless the maintainer put `WAIVER_LABEL` on
-  or the implementer put `SWEEP_LABEL` on (`SWEPT_LABEL` once the sweep has read it).
+  or the implementer put `SWEEP_LABEL` on (`SWEPT_LABEL` once the sweep has read it),
+  or the external-review gate put `GATE_LABEL` on (`external_gate.py`; it runs first,
+  once per head, where a first read would be queued, and posts its decision as a
+  comment; `gate_due`).
 - **CI**, **conflict** or **behind** `main`, and **stacked on** (a base other than
   main).
 - **Maintainer**: what waits on the maintainer: a review requested from them, a
@@ -43,7 +46,14 @@ findings (`recheck_label_additions`), so the recheck waits on nobody. The
 
 After the rows it keeps one `NEXT_PREFIX` label on each pull request, the step it
 waits for next (`next_step`; `dev-docs/review-loop.md`, "The next-step label"), and
-shows it in the Next column.
+shows it in the Next column. When that step is an Opus round owed for fixes that have
+sat still, it puts `review` on and runs the review loop (`start_owed_rounds`); when it
+is a deep pull request's proof pass and the head has sat still, it puts `proof` on and
+runs the proof pass (`start_owed_proofs`). When the step is the merge, it enables
+squash auto-merge with the merge-queue App's token (``QUEUE_TOKEN``;
+`enable_owed_auto_merge`); a `HOLD_LABEL` pull request gets ``hold`` instead and is
+never queued; one already queued is taken out of the queue and its auto-merge turned
+off, with the same token (`release_held`).
 
 The Now column shows who is on each pull request: the `WORKING_PREFIX` markers
 sessions put on with `pr_activity.py`, and the queued or running `WORKING_RUNS`
@@ -51,11 +61,12 @@ workflow runs, with their age; one past its role's `WORKING_STALE_HOURS` is flag
 and listed under "Stale markers".
 
 It also keeps the `STATUS_CONTEXT` commit status on each head: success once the
-labels cover what the tier needs (`approvals_status`), which branch protection can
-require. It posts only when the status would change.
+labels cover what the tier needs and `HOLD_LABEL` is off (`approvals_status`), which
+branch protection can require. It posts only when the status would change.
 
 Stdlib only; GitHub is reached through ``gh``: one GraphQL query for the pull
-requests, and REST for each one's label events (`label_events`). ``--dry-run`` prints
+requests, REST for each one's label, auto-merge and merge-queue events
+(`label_events`), and the ``enablePullRequestAutoMerge`` mutation. ``--dry-run`` prints
 the body and changes nothing. The parsing is in pure functions, tested by
 `scripts/tests/test_pr_dashboard.py`.
 """
@@ -70,7 +81,11 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import external_gate
 
 MARKER = "<!-- archivey-pr-dashboard -->"
 TITLE = "PR dashboard"
@@ -113,6 +128,13 @@ SWEEP_LABEL = "second-model: sweep"
 #: Replaces `SWEEP_LABEL` once the sweep has read the pull request (on its hub), so
 #: an open pull request keeps the exemption and a label query lists only owed reads.
 SWEPT_LABEL = "second-model: swept"
+#: Put on by this script when `external_gate.py` decides a deep pull request needs no
+#: second model's read (`gate_due`). It counts as the second approval, like
+#: `WAIVER_LABEL`. Anyone who takes it off asks for the read, and it does not go back
+#: on.
+GATE_LABEL = "second-model: not needed"
+#: The labels that excuse a deep pull request from a second model's per-PR read.
+EXEMPT_LABELS = frozenset({WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL, GATE_LABEL})
 #: The label the PR dashboard puts on (the implementer, for Antigravity's first read)
 #: when a pull request's head is ready for that model's cold round
 #: (`dev-docs/review-loop.md`, "Second-model reviews");
@@ -132,8 +154,10 @@ PROOF_MARKER = "<!-- archivey-proof-pass sha="
 NEXT_PREFIX = "next: "
 #: Each next step, and the description its label carries in the repository.
 NEXT_STEPS = {
-    "opus": "An Opus round of the review loop: queued, or the implementer adds `review`",
-    "proof": "The proof pass: running, or the implementer adds `proof`",
+    "opus": "An Opus round of the review loop: queued, or the implementer adds `review` "
+    "(after fixes, the dashboard does once the head sits still)",
+    "proof": "The proof pass: running, or the dashboard starts it once the head sits "
+    "still",
     "cold-review": "A second model's first read: the dashboard queues Codex, unless a "
     "person took a ready label off",
     "codex": "Codex's cold read or recheck (`cold-review: codex`)",
@@ -141,8 +165,20 @@ NEXT_STEPS = {
     "fixes": "The implementer: fix findings, answer or resolve threads, or merge main",
     "ci": "CI: pending or red",
     "maintainer": "The maintainer: a decision, a review, spent rounds or the merge",
-    "merge": "Approved and green: an agent enables auto-merge, or the queue merges it",
+    "merge": "Approved and green: the dashboard queues it (`enable_owed_auto_merge`), "
+    "or an agent enables auto-merge",
+    "hold": "Approved and green, but held (`hold` label, e.g. for the next minor): "
+    "merges once the maintainer takes the label off",
 }
+#: The label that holds an approved pull request back from the merge, e.g. for the next
+#: minor release (davitf, 2026-12-17). Reviews still run; `next_step` gives ``hold``
+#: instead of ``merge``, `approvals_status` fails (which keeps it out of the queue once
+#: `approvals` is a required check on `main`), `auto_merge_owed` never queues it,
+#: `release_held` takes a queued one out on the label's event (with the queue token),
+#: and the queue's own `approvals` job (`approvals-merge-queue.yml`) fails a held one
+#: when it builds the group. Without the queue token, a hold put on during the queue's
+#: CI needs a manual dequeue.
+HOLD_LABEL = "hold"
 #: The prefix of the in-progress marker a session puts on with `pr_activity.py`.
 WORKING_PREFIX = "working: "
 #: Each marker's role, and how many hours it may stay on before the dashboard calls it
@@ -162,9 +198,15 @@ WORKING_RUNS = {"Review loop": "opus", "Proof pass": "proof"}
 #: The words in a title that mark a pull request that never merges (sweep hubs, design
 #: drafts), as `batch_cold_review.select_reason` reads them.
 NEVER_MERGE = ("never merge", "do not merge")
-#: The review loop's rounds an agent can ask for; past them only a person's `review`
-#: label runs one (`review_loop_gate.py`'s `MAX_ROUNDS`).
+#: The review loop's rounds an agent can ask for in one review phase; past them only a
+#: person's `review` label runs one (`review_loop_gate.py`'s `MAX_ROUNDS`). A phase
+#: starts after a finished proof pass and after each second model's review
+#: (`_phase_rounds`).
 LOOP_AGENT_ROUNDS = 5
+#: The loop's rounds on a pull request past which an agent's label runs none, whatever
+#: the phase: the ceiling less the rounds kept for a person (`review_loop_gate.py`'s
+#: ``MAX_FORCED_ROUNDS - PERSON_SPARE_ROUNDS``).
+LOOP_AGENT_TOTAL = 15
 #: How many reviews `QUERY` reads per pull request (the newest ones; its `last:`).
 REVIEW_WINDOW = 100
 #: The page size `label_events` reads the REST events in (the API's most).
@@ -269,6 +311,8 @@ class Row:
     #: The `STATUS_CONTEXT` status on the head now, as ``(state, description)``.
     status: tuple[str, str] | None
     maintainer_merges: bool
+    #: `HOLD_LABEL` is on.
+    held: bool = False
     waits: list[str] = field(default_factory=list)
     stacked_on: str = ""
     #: A deep pull request whose second model reads it at the feature sweep.
@@ -280,6 +324,17 @@ class Row:
     next: str | None = None
     #: Who is on it now (`Working`).
     working: list[Working] = field(default_factory=list)
+    #: The loop's rounds in the current review phase (`_phase_rounds`), which the
+    #: agent rounds (`LOOP_AGENT_ROUNDS`) count; ``None``: every round counts.
+    phase_rounds: int | None = None
+
+    @property
+    def agent_rounds_spent(self) -> bool:
+        """The loop's agent rounds are spent, for this phase (`LOOP_AGENT_ROUNDS`) or in
+        all (`LOOP_AGENT_TOTAL`): only a person's `review` label starts another
+        (`review_loop_gate.py`, `MAX_ROUNDS` and `PERSON_SPARE_ROUNDS`)."""
+        n = self.rounds if self.phase_rounds is None else self.phase_rounds
+        return n >= LOOP_AGENT_ROUNDS or self.rounds >= LOOP_AGENT_TOTAL
 
     @property
     def missing(self) -> list[str]:
@@ -429,6 +484,7 @@ def label_changes(pr: dict) -> list[tuple[str, str]]:
             changes.append(("remove", label))
     return (
         changes
+        + gate_label_removals(pr)
         + ready_label_removals(pr)
         + recheck_label_additions(pr)
         + first_read_label_additions(pr)
@@ -460,6 +516,30 @@ def _opus_approved_at(pr: dict) -> str:
     head that only adds a conditional approval's fixes needs no new round."""
     last = _last_round(pr)
     return last[0] if last and _approves(last[1]) else ""
+
+
+def _phase_rounds(pr: dict) -> int:
+    """The loop's rounds posted after the latest finished proof pass and the latest
+    second model's review: the rounds of the current review phase, which the agent
+    rounds count (#2102; `review_loop_gate.phase_rounds` is the gate's copy)."""
+    proof = _proof_pass(pr)
+    # Every second model starts a phase, Cursor included; `_latest_cold_review` keeps
+    # to the `COLD_REVIEWERS` that the cold-review labels drive.
+    second = [
+        r.get("submittedAt") or ""
+        for r in _nodes(pr, "reviews")
+        if _login(r) in TRUSTED_REVIEWERS
+        and (parsed := parse_review(r.get("body") or ""))
+        and parsed[0] in SECOND_MODELS
+    ]
+    since = max([proof[0] if proof else "", *second])
+    return sum(
+        1
+        for c in _nodes(pr, "comments")
+        if _login(c) in WORKFLOW_AUTHORS
+        and (c.get("body") or "").startswith(ROUND_MARKER + " ")
+        and (c.get("createdAt") or "") > since
+    )
 
 
 def _proof_pass(pr: dict) -> tuple[str, str] | None:
@@ -500,7 +580,7 @@ def _first_read_unready(pr: dict, labels: set[str]) -> bool:
     proof = _proof_pass(pr)
     return (
         "ok:opus" not in labels
-        or bool(labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL})
+        or bool(labels & EXEMPT_LABELS)
         or any(f"ok:{m}" in labels for m in SECOND_MODELS)
         or not proof_settled(pr)
         or (
@@ -590,7 +670,7 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
         "risk: deep" not in labels
         or "ok:opus" not in labels
         or "review" in labels
-        or labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL}
+        or labels & EXEMPT_LABELS
         or any(f"ok:{m}" in labels for m in SECOND_MODELS)
     ):
         return []
@@ -634,6 +714,14 @@ def first_read_label_additions(pr: dict) -> list[tuple[str, str]]:
     A ready label a person ever took off on this pull request means someone chose:
     nothing goes on. So does a label taken off whose removal the events do not show
     yet (its last visible event still puts it on)."""
+    if not _first_read_due(pr):
+        return []
+    return [("add", ready_label(FIRST_READ_MODEL))]
+
+
+def _first_read_due(pr: dict) -> bool:
+    """The guards `first_read_label_additions` and `gate_due` share, so that the gate
+    decides exactly where a first read would be queued."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     ready = {ready_label(m) for m in COLD_REVIEWERS}
     if (
@@ -643,13 +731,50 @@ def first_read_label_additions(pr: dict) -> list[tuple[str, str]]:
         or _latest_cold_review(pr) is not None
         or _first_read_unready(pr, labels)
     ):
-        return []
+        return False
     on = _label_times(pr, "LabeledEvent")
     off_all = _label_times(pr, "UnlabeledEvent")
     off_person = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
-    if any(off_person.get(r) or on.get(r, "") > off_all.get(r, "") for r in ready):
-        return []
-    return [("add", ready_label(FIRST_READ_MODEL))]
+    return not any(
+        off_person.get(r) or on.get(r, "") > off_all.get(r, "") for r in ready
+    )
+
+
+def _gate_decided_at_head(pr: dict) -> bool:
+    """Whether `external_gate.py` already posted its decision for this head."""
+    for c in _nodes(pr, "comments"):
+        if _login(c) not in WORKFLOW_AUTHORS:
+            continue
+        marker = external_gate.read_marker(c.get("body") or "")
+        if marker and _is_head(pr, marker[0]):
+            return True
+    return False
+
+
+def gate_due(pr: dict) -> bool:
+    """Whether `external_gate.py` decides this head now: the point where
+    `first_read_label_additions` would queue a first read (deep, `ok:opus`, a settled
+    proof pass with no open thread at its head, no exempting or second model's `ok:`
+    label, no ready label, no second model's review yet, no `review` label, no ready
+    label a person took off: `_first_read_due`), once per head. A `GATE_LABEL` a person
+    took off means they asked for the read: the gate does not decide again, and the
+    first read is queued as before."""
+    off_person = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
+    return (
+        _first_read_due(pr)
+        and GATE_LABEL not in off_person
+        and not _gate_decided_at_head(pr)
+    )
+
+
+def gate_label_removals(pr: dict) -> list[tuple[str, str]]:
+    """`GATE_LABEL` comes off once `ok:opus` is off: the implementer took Opus's
+    approval away after a significant change, so the gate decides again on the head
+    Opus approves next."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    if GATE_LABEL in labels and "ok:opus" not in labels:
+        return [("remove", GATE_LABEL)]
+    return []
 
 
 def apply_label_changes(pr: dict, changes: list[tuple[str, str]]) -> None:
@@ -740,7 +865,7 @@ def summarize(
     )
     head = _nodes(pr, "headCommit")
     rollup = (head[0]["commit"].get("statusCheckRollup") if head else None) or {}
-    deep = tier == "deep" and not labels & {WAIVER_LABEL, SWEEP_LABEL, SWEPT_LABEL}
+    deep = tier == "deep" and not labels & EXEMPT_LABELS
     needed = ["opus", "second model"] if deep else ["opus"]
     # The commit's own status for `STATUS_CONTEXT`: the rollup lists only its first
     # 100 contexts, and a head with more check runs hid it, so every run posted again
@@ -768,6 +893,7 @@ def summarize(
         draft=bool(pr.get("isDraft")),
         tier=tier,
         rounds=rounds,
+        phase_rounds=_phase_rounds(pr),
         review_in_flight="review" in labels,
         open_threads=sum(
             1 for t in _nodes(pr, "reviewThreads") if not t.get("isResolved")
@@ -783,6 +909,7 @@ def summarize(
         head_sha=pr.get("headRefOid", ""),
         status=current,
         maintainer_merges="merge: maintainer" in labels,
+        held=HOLD_LABEL in labels,
         sweep=tier == "deep" and SWEEP_LABEL in labels and WAIVER_LABEL not in labels,
         cold_ready=[m for m in COLD_REVIEWERS if ready_label(m) in labels],
     )
@@ -801,6 +928,7 @@ def summarize(
         row.waits.append("rounds")
     if (
         row.maintainer_merges
+        and not row.held
         and row.approved
         and row.ci == "success"
         and not row.conflict
@@ -819,14 +947,27 @@ def _fixes_or_opus(pr: dict, read_sha: str) -> str:
     return "fixes" if _is_head(pr, read_sha) else "opus"
 
 
+def _owed_round(pr: dict, row: Row, read_sha: str) -> str:
+    """`_fixes_or_opus`, except that an Opus round past the loop's agent rounds of this
+    review phase (`Row.agent_rounds_spent`) is ``maintainer``: the gate refuses an
+    agent's round there, so only the maintainer's `review` label starts it. That holds
+    for the fixes of a second model's findings too, whose recheck waits on that round
+    (#2102), and for a proof pass's fixes (`next_step` checks those itself)."""
+    step = _fixes_or_opus(pr, read_sha)
+    if step == "opus" and row.agent_rounds_spent:
+        return "maintainer"
+    return step
+
+
 def next_step(pr: dict, row: Row) -> str | None:
     """What the pull request waits for next, a key of `NEXT_STEPS`, from the order in
     `dev-docs/review-loop.md`: the Opus loop until it approves; for a deep pull request
     with no sweep or waiver label, the proof pass, its fixes approved, then a second
     model's cold read, its fixes approved and its recheck; then open threads, CI and
-    the merge. What waits on the maintainer, and a conflict, come first; then a queued
-    or running round or proof pass (`review` or `proof` label, a `WORKING_RUNS` run),
-    and a `working:` marker that is not stale, which gives its role's step. ``None``
+    the merge, or ``hold`` for a `HOLD_LABEL` pull request. What waits on the
+    maintainer, and a conflict, come first; then a queued or running round or proof
+    pass (`review` or `proof` label, a `WORKING_RUNS` run), and a `working:` marker
+    that is not stale, which gives its role's step. ``None``
     for a draft or a pull request that never merges."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     title = row.title.lower()
@@ -850,16 +991,15 @@ def next_step(pr: dict, row: Row) -> str | None:
         last = _last_round(pr)
         if last is None or _approves(last[1]):
             return "opus"
-        step = _fixes_or_opus(pr, last[1].get("sha", "").rstrip("->"))
-        if step == "opus" and row.rounds >= LOOP_AGENT_ROUNDS:
-            return "maintainer"
-        return step
+        return _owed_round(pr, row, last[1].get("sha", "").rstrip("->"))
     if "second model" in row.missing:
         proof = _proof_pass(pr)
         if proof is None:
             return "proof"
         if not proof_settled(pr):
-            return "opus"
+            # The proof pass's fixes: an owed round, like `_owed_round`'s, but the
+            # proof pass may have read the head with its fixes still to come.
+            return "maintainer" if row.agent_rounds_spent else "opus"
         if row.open_threads and _is_head(pr, proof[1]):
             return "fixes"
         for model in row.cold_ready:
@@ -870,11 +1010,13 @@ def next_step(pr: dict, row: Row) -> str | None:
         model, at, sha = latest
         if _opus_approved_at(pr) > at:
             return "fixes" if _conditional_fixes_pending(pr) else model
-        return _fixes_or_opus(pr, sha)
+        return _owed_round(pr, row, sha)
     if row.open_threads:
         return "fixes"
     if row.ci in ("failure", "pending"):
         return "ci"
+    if row.held:
+        return "hold"
     return "maintainer" if row.maintainer_merges else "merge"
 
 
@@ -907,6 +1049,340 @@ def next_label_changes(pr: dict, row: Row) -> list[tuple[str, str]]:
     return changes
 
 
+#: How old the last commit must be before the dashboard starts an owed Opus round or
+#: proof pass (`_quiet_and_free`, for `review_round_owed` and `proof_pass_owed`): an
+#: implementer may push fixes in several commits.
+QUIET_MINUTES = 30
+#: The review loop's workflow file, which `start_owed_rounds` asks GitHub to run.
+REVIEW_WORKFLOW = "review-loop.yml"
+
+
+def review_round_owed(pr: dict, row: Row, now: str) -> bool:
+    """Whether the dashboard should start the Opus round the pull request waits for
+    (#2084 sat at `next: opus` for eleven hours after its fixes, since nobody added
+    `review`).
+
+    The round is owed when the next step is ``opus``, a round has run before (the first
+    is the implementer's call) and the head is not the commit it read, so fixes came
+    after it. It waits while the head may still move: the last commit is less than
+    `QUIET_MINUTES` old (by its commit date, not its push, so a session that tests for
+    longer before pushing keeps its `working: fixes` marker on), or anyone is on it (a
+    `working:` marker or a running round or proof pass that is not stale, as
+    `next_step` reads them). The loop's agent rounds (`LOOP_AGENT_ROUNDS`) must not be
+    spent, and a `review` label a person took off since the last round was their
+    choice: nothing starts. The loop's own removal (it takes the label off as a round
+    starts) does not count.
+
+    It starts at most one round per head: a `review` label the dashboard put on after
+    the last commit was its own start for this head, and whatever became of that round
+    (refused, did not start, did not finish) is for the implementer or a person."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    last = _last_round(pr)
+    if (
+        row.next != "opus"
+        or "review" in labels
+        or last is None
+        or _is_head(pr, last[1].get("sha", "").rstrip("->"))
+        or row.agent_rounds_spent
+        or not _quiet_and_free(pr, row, now)
+        or _own_label_after(pr, "review", _last_commit_date(pr))
+    ):
+        return False
+    off = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
+    return off.get("review", "") <= last[0]
+
+
+def _start(repo: str, number: int, label: str, workflow: str) -> str | None:
+    """Put `label` on and ask GitHub to run `workflow` for the pull request: ``None``,
+    or the error. The label alone would start nothing: GitHub starts no workflow for an
+    event made with a workflow's own token, except a ``workflow_dispatch``. The review
+    loop's gate reads the label, so it is on before the run starts; for the proof pass
+    the label only shows the queued run on the dashboard until the run takes it off."""
+    try:
+        _gh(
+            "api",
+            "--method",
+            "POST",
+            f"repos/{repo}/issues/{number}/labels",
+            "-f",
+            f"labels[]={label}",
+        )
+        _gh(
+            "api",
+            "--method",
+            "POST",
+            f"repos/{repo}/actions/workflows/{workflow}/dispatches",
+            "-f",
+            "ref=main",
+            "-f",
+            f"inputs[pr]={number}",
+        )
+    except subprocess.CalledProcessError as exc:
+        # A label with no run behind it would read as a queued run forever.
+        try:
+            _gh(
+                "api",
+                "--method",
+                "DELETE",
+                f"repos/{repo}/issues/{number}/labels/{label}",
+            )
+        except subprocess.CalledProcessError:
+            pass
+        return str(exc)
+    return None
+
+
+def start_owed_rounds(
+    repo: str, prs: list[dict], rows: list[Row], now: str
+) -> tuple[list[int], list[str]]:
+    """Start each owed round (`review_round_owed`): ``(started, errors)``. It puts
+    `review` on and runs `REVIEW_WORKFLOW` (`_start`)."""
+    started, errors = [], []
+    for pr, row in zip(prs, rows, strict=True):
+        if not review_round_owed(pr, row, now):
+            continue
+        error = _start(repo, pr["number"], "review", REVIEW_WORKFLOW)
+        if error:
+            errors.append(
+                f"#{pr['number']}: could not start the owed Opus round: {error}"
+            )
+        else:
+            started.append(pr["number"])
+    return started, errors
+
+
+#: The proof pass's workflow file, which `start_owed_proofs` asks GitHub to run.
+PROOF_WORKFLOW = "proof-pass.yml"
+
+
+def _quiet_and_free(pr: dict, row: Row, now: str) -> bool:
+    """Whether the head has sat still: the last commit is `QUIET_MINUTES` old (by its
+    commit date) and nobody is on the pull request (a `working:` marker or a running
+    round or pass that is not stale)."""
+    if any(not w.stale for w in row.working):
+        return False
+    last_commit = _last_commit_date(pr)
+    return bool(last_commit) and _minutes(last_commit, now) >= QUIET_MINUTES
+
+
+def _last_commit_date(pr: dict) -> str:
+    return max(
+        (c["commit"].get("committedDate") or "" for c in _nodes(pr, "commits")),
+        default="",
+    )
+
+
+def _own_label_after(pr: dict, label: str, after: str) -> bool:
+    """Whether the dashboard (a `WORKFLOW_AUTHORS` actor) put `label` on after
+    `after`: its own start for this head."""
+    return any(
+        ev.get("__typename") == "LabeledEvent"
+        and (ev.get("label") or {}).get("name") == label
+        and ((ev.get("actor") or {}).get("login") or "") in WORKFLOW_AUTHORS
+        and (ev.get("createdAt") or "") > after
+        for ev in _nodes(pr, "timelineItems")
+    )
+
+
+def proof_pass_owed(pr: dict, row: Row, now: str) -> bool:
+    """Whether the dashboard should start the proof pass a deep pull request waits for
+    (2026-12-14: 19 deep pull requests sat at `next: proof` since no implementer added
+    `proof`; maintainer, 2026-12-16: "the whole process should run automatically as
+    much as possible").
+
+    It is owed when the next step is ``proof``, the pull request is deep, no pass has
+    finished (a pull request gets one) and `proof` is not on. It waits while the head
+    may still move (`_quiet_and_free`). It starts at most one pass per head: a `proof`
+    label the dashboard put on after the last commit was its own start, and whatever
+    became of that run is for the implementer or a person. A `proof` label a person
+    took off was their choice: nothing starts again. The workflow's own removal (it
+    takes the label off as it starts) does not count."""
+    labels = {lb["name"] for lb in _nodes(pr, "labels")}
+    if (
+        row.next != "proof"
+        or "risk: deep" not in labels
+        or "proof" in labels
+        or _proof_pass(pr) is not None
+        or not _quiet_and_free(pr, row, now)
+        or _own_label_after(pr, "proof", _last_commit_date(pr))
+    ):
+        return False
+    off = _label_times(pr, "UnlabeledEvent", skip_actors=WORKFLOW_AUTHORS)
+    return "proof" not in off
+
+
+def start_owed_proofs(
+    repo: str, prs: list[dict], rows: list[Row], now: str
+) -> tuple[list[int], list[str]]:
+    """Start each owed proof pass (`proof_pass_owed`): ``(started, errors)``. It puts
+    `proof` on and runs `PROOF_WORKFLOW` (`_start`)."""
+    started, errors = [], []
+    for pr, row in zip(prs, rows, strict=True):
+        if not proof_pass_owed(pr, row, now):
+            continue
+        error = _start(repo, pr["number"], "proof", PROOF_WORKFLOW)
+        if error:
+            errors.append(
+                f"#{pr['number']}: could not start the owed proof pass: {error}"
+            )
+        else:
+            started.append(pr["number"])
+    return started, errors
+
+
+#: The branch GitHub's merge queue serves; a pull request into another is stacked.
+QUEUE_BRANCH = "main"
+
+ENABLE_AUTO_MERGE = """
+mutation($pullRequestId: ID!, $head: GitObjectID!) {
+  enablePullRequestAutoMerge(input: {
+    pullRequestId: $pullRequestId, mergeMethod: SQUASH, expectedHeadOid: $head
+  }) { clientMutationId }
+}
+"""
+
+
+def head_arrived(pr: dict) -> str:
+    """When the head reached GitHub: its first check suite's ``createdAt``, or ``""``
+    when it has none. Not the commit's ``committedDate``: that is the committer's
+    clock, which can be ahead, or behind by however long the commit waited to be
+    pushed."""
+    head = _nodes(pr, "headCommit")
+    suites = (
+        (head[0]["commit"].get("checkSuites") or {}).get("nodes") or [] if head else []
+    )
+    return min((t for s in suites if (t := s.get("createdAt"))), default="")
+
+
+def auto_merge_owed(pr: dict, row: Row, own_login: str = "") -> bool:
+    """Whether the dashboard should enable auto-merge: the pull request waits only for
+    the merge (`next_step` gives ``merge``, so it is approved, green, not held and not
+    the maintainer's), its base is `QUEUE_BRANCH`, auto-merge is off and it is not in
+    the queue, and no auto-merge or queue event happened since the head reached GitHub
+    (`head_arrived`), or since `HOLD_LABEL` last came off if that is later. That last
+    rule makes it once per head: a person who turned auto-merge off, or a queue run
+    that failed, is not overridden every cycle. Events by `own_login` (the merge-queue
+    App) do not count: the dashboard's own enable, dequeue or disable is nobody saying
+    no, and ``autoMergeRequest`` already says whether auto-merge is on now."""
+    if row.next != "merge" or row.base != QUEUE_BRANCH:
+        return False
+    if pr.get("autoMergeRequest") or pr.get("isInMergeQueue"):
+        return False
+    arrived = head_arrived(pr)
+    if not arrived:
+        return False
+    # The window opens when the head arrived, or later when `HOLD_LABEL` came off: a
+    # hold put on after queueing takes the pull request out, and that removal must not
+    # count once the hold is lifted.
+    since = max(arrived, _label_times(pr, "UnlabeledEvent").get(HOLD_LABEL, ""))
+    return not any(
+        ev.get("__typename") == "AutoMergeEvent"
+        and (ev.get("createdAt") or "") >= since
+        and not (own_login and (ev.get("actor") or {}).get("login") == own_login)
+        for ev in _nodes(pr, "timelineItems")
+    )
+
+
+def enable_owed_auto_merge(
+    prs: list[dict], rows: list[Row], token: str, own_login: str = ""
+) -> tuple[list[int], list[str]]:
+    """Enable squash auto-merge on each pull request `auto_merge_owed` names, with
+    `token`: ``(queued, errors)``. Nothing without a token. It must not be
+    ``GITHUB_TOKEN``: a pull request queued with it gets no ``merge_group`` run, so the
+    queue waits for checks that never start; the workflow passes a GitHub App's token.
+    ``expectedHeadOid`` pins the head this run read, so a push in between is not
+    queued unreviewed."""
+    if not token:
+        return [], []
+    queued, errors = [], []
+    for pr, row in zip(prs, rows, strict=True):
+        if not auto_merge_owed(pr, row, own_login):
+            continue
+        try:
+            _gh(
+                "api",
+                "graphql",
+                "-f",
+                f"query={ENABLE_AUTO_MERGE}",
+                "-f",
+                f"pullRequestId={pr.get('id', '')}",
+                "-f",
+                f"head={pr.get('headRefOid', '')}",
+                token=token,
+            )
+        except subprocess.CalledProcessError as exc:
+            errors.append(f"#{pr['number']}: could not enable auto-merge: {exc}")
+        else:
+            queued.append(pr["number"])
+    return queued, errors
+
+
+DEQUEUE = """
+mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }
+"""
+DISABLE_AUTO_MERGE = """
+mutation($id: ID!) {
+  disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId }
+}
+"""
+
+
+def release_owed(pr: dict, row: Row) -> bool:
+    """Whether `release_held` has work on this pull request: it carries `HOLD_LABEL`
+    and is in the merge queue or has auto-merge on."""
+    return row.held and bool(pr.get("isInMergeQueue") or pr.get("autoMergeRequest"))
+
+
+def release_held(
+    prs: list[dict], rows: list[Row], token: str
+) -> tuple[list[int], list[str]]:
+    """Take each `HOLD_LABEL` pull request out of the merge queue and turn its
+    auto-merge off, with `token`: ``(released, errors)``. The queue's own `approvals`
+    job reads `hold` only when it builds the group, so a hold put on while the group's
+    CI runs (half an hour or more) is caught here, on the label's own event. Nothing
+    without a token: then a hold on a queued pull request needs a manual dequeue.
+    Taking `hold` off later re-queues the head (`auto_merge_owed`). The two steps are
+    independent and each is tried and reported on its own: a pull request that left the
+    queue by itself makes the dequeue fail, and auto-merge must still go off. One step
+    that worked counts the pull request as released."""
+    if not token:
+        return [], []
+    released, errors = [], []
+    for pr, row in zip(prs, rows, strict=True):
+        if not release_owed(pr, row):
+            continue
+        steps = [
+            (DEQUEUE, pr.get("isInMergeQueue"), "could not take it out of the queue"),
+            (
+                DISABLE_AUTO_MERGE,
+                pr.get("autoMergeRequest"),
+                "could not turn auto-merge off",
+            ),
+        ]
+        done = []
+        for query, due, failure in steps:
+            if not due:
+                continue
+            try:
+                _gh(
+                    "api",
+                    "graphql",
+                    "-f",
+                    f"query={query}",
+                    "-f",
+                    f"id={pr.get('id', '')}",
+                    token=token,
+                )
+            except subprocess.CalledProcessError as exc:
+                prefix = "dequeued, but" if DEQUEUE in done else "held, but"
+                errors.append(f"#{pr['number']}: {prefix} {failure}: {exc}")
+                continue
+            done.append(query)
+        if done:
+            released.append(pr["number"])
+    return released, errors
+
+
 def approvals_status(row: Row) -> tuple[str, str]:
     """The `STATUS_CONTEXT` commit status: success once the `ok:` labels cover what the
     tier needs. Commits made since an approval do not fail it: the implementer takes a
@@ -915,6 +1391,8 @@ def approvals_status(row: Row) -> tuple[str, str]:
     text = f"{_got_of_needed(row)} approvals"
     if got:
         text += ": " + ", ".join(got)
+    if row.held:
+        return "failure", f"{text}; held: take `{HOLD_LABEL}` off to merge"
     if row.approved:
         if row.sweep:
             text += "; second model at the feature sweep"
@@ -938,7 +1416,9 @@ def status_change(row: Row) -> tuple[str, str] | None:
 
 def runs_by_pr(runs: list[dict], prs: list[dict]) -> dict[int, list[tuple[str, str]]]:
     """The `WORKING_RUNS` runs queued or running, per pull request: by the run's
-    pull request list, else by its head branch."""
+    pull request list, else by its head branch, else by its `run-name` ("<workflow>
+    #<n>"). A run the dashboard dispatched on `main` has no pull request and head
+    branch `main`, so only its name ties it to the pull request (#2131 A1)."""
     by_head = {pr.get("headRefName", ""): pr["number"] for pr in prs}
     out: dict[int, list[tuple[str, str]]] = {}
     for run in runs:
@@ -948,6 +1428,11 @@ def runs_by_pr(runs: list[dict], prs: list[dict]) -> dict[int, list[tuple[str, s
         numbers = [p["number"] for p in run.get("pull_requests") or []]
         if not numbers and run.get("head_branch") in by_head:
             numbers = [by_head[run["head_branch"]]]
+        if not numbers:
+            title = run.get("display_title") or ""
+            prefix = f"{run.get('name', '')} #"
+            if title.startswith(prefix) and title[len(prefix) :].isdigit():
+                numbers = [int(title[len(prefix) :])]
         since = run.get("run_started_at") or run.get("created_at") or ""
         for n in numbers:
             out.setdefault(n, []).append((role, since))
@@ -1101,7 +1586,8 @@ def render(rows: list[Row], updated: str) -> str:
         + "). "
         "Rounds: review-loop rounds run (+1 = `review` label on). Approvals: got/needed "
         "from the `ok:` labels, then who and (+N) commits since; deep needs Opus plus one of "
-        f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}`, `{SWEEP_LABEL}` or `{SWEPT_LABEL}`. "
+        f"{', '.join(SECOND_MODELS)} unless `{WAIVER_LABEL}`, `{SWEEP_LABEL}`, `{SWEPT_LABEL}` "
+        f"or `{GATE_LABEL}` (`external_gate.py` found no need for the read). "
         "Maintainer: decision, review (requested from the maintainer), rounds (a second "
         f"model's {COLD_REVIEW_ROUNDS} automatic rounds spent without its approval), "
         "merge (`merge: maintainer`, approved, green), merges (the maintainer's to merge, "
@@ -1129,7 +1615,8 @@ query($owner: String!, $name: String!, $after: String) {
     pullRequests(states: OPEN, first: 20, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number title url isDraft baseRefName headRefName headRefOid mergeable mergeStateStatus
+        id number title url isDraft baseRefName headRefName headRefOid mergeable mergeStateStatus
+        autoMergeRequest { enabledAt } isInMergeQueue
         labels(first: 50) { nodes { name } }
         reviewRequests(first: 20) {
           nodes { requestedReviewer { ... on User { login } } }
@@ -1141,6 +1628,7 @@ query($owner: String!, $name: String!, $after: String) {
         headCommit: commits(last: 1) {
           nodes {
             commit {
+              checkSuites(first: 20) { nodes { createdAt } }
               status { context(name: "approvals") { state description } }
               statusCheckRollup {
                 contexts(first: 100) {
@@ -1161,10 +1649,17 @@ query($owner: String!, $name: String!, $after: String) {
 """
 
 
-def _gh(*args: str, stdin: str | None = None) -> str:
-    """Run `gh`; on failure its stderr is printed and kept on the exception."""
+def _gh(*args: str, stdin: str | None = None, token: str | None = None) -> str:
+    """Run `gh`; on failure its stderr is printed and kept on the exception. `token`
+    replaces ``GH_TOKEN`` for this call."""
+    env = {**os.environ, "GH_TOKEN": token} if token else None
     run = subprocess.run(
-        ["gh", *args], input=stdin, capture_output=True, text=True, check=False
+        ["gh", *args],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
     )
     if run.returncode:
         sys.stderr.write(run.stderr)
@@ -1201,10 +1696,21 @@ def fetch(repo: str) -> list[dict]:
     return prs
 
 
+#: The REST issue events that say auto-merge or the merge queue acted on the pull
+#: request; `label_events` keeps them as ``AutoMergeEvent`` (`auto_merge_owed`).
+AUTO_MERGE_EVENTS = (
+    "auto_merge_enabled",
+    "auto_merge_disabled",
+    "added_to_merge_queue",
+    "removed_from_merge_queue",
+)
+
+
 def label_events(repo: str, number: int) -> list[dict]:
     """Every label event on the pull request, oldest first, from REST, in the shape the
     rules read (``timelineItems``): ``__typename``, ``createdAt``, ``label.name`` and
-    ``actor.login``.
+    ``actor.login``. Auto-merge and merge-queue events come along as
+    ``AutoMergeEvent`` (`AUTO_MERGE_EVENTS`).
 
     Not from `QUERY`: on 2026-12-16 its ``timelineItems``, read for 20 pull requests a
     page, held none of #2122's 63 label events and 24 of #2098's 41, with
@@ -1213,6 +1719,7 @@ def label_events(repo: str, number: int) -> list[dict]:
     `batch_cold_review.py`, which reads REST, refused it. Every page is read (a
     ``--paginate`` can stop after the first)."""
     kinds = {"labeled": "LabeledEvent", "unlabeled": "UnlabeledEvent"}
+    kinds |= dict.fromkeys(AUTO_MERGE_EVENTS, "AutoMergeEvent")
     nodes: list[dict] = []
     page = 1
     while True:
@@ -1405,6 +1912,39 @@ def main(argv: list[str] | None = None) -> int:
     prs = fetch(args.repo)
     labelled, errors = [], []
     for pr in prs:
+        if not gate_due(pr):
+            continue
+        number = pr["number"]
+        try:
+            decision = external_gate.evaluate(args.repo, number)
+        except (subprocess.CalledProcessError, ValueError, KeyError) as exc:
+            errors.append(f"#{number}: the external-review gate failed: {exc}")
+            continue
+        body = external_gate.comment(decision, pr.get("headRefOid") or "")
+        changes = [] if decision.needed else [("add", GATE_LABEL)]
+        if args.dry_run:
+            print(f"would comment on #{number}:\n{body}")
+        else:
+            try:
+                _gh(
+                    "api",
+                    "--method",
+                    "POST",
+                    f"repos/{args.repo}/issues/{number}/comments",
+                    "-f",
+                    f"body={body}",
+                )
+            except subprocess.CalledProcessError as exc:
+                errors.append(f"#{number}: could not post the gate's comment: {exc}")
+                continue
+            changes, failed = sync_labels(args.repo, number, changes)
+            errors += failed
+        pr.setdefault("comments", {}).setdefault("nodes", []).append(
+            {"author": {"login": "github-actions"}, "body": body}
+        )
+        apply_label_changes(pr, changes)
+        labelled += [f"#{number}: {a} {lb}" for a, lb in changes]
+    for pr in prs:
         changes = label_changes(pr)
         if not changes:
             continue
@@ -1425,6 +1965,49 @@ def main(argv: list[str] | None = None) -> int:
             changes, failed = sync_labels(args.repo, pr["number"], changes)
             errors += failed
         labelled += [f"#{pr['number']}: {a} {lb}" for a, lb in changes]
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if args.dry_run:
+        owed = [
+            r.number
+            for p, r in zip(prs, rows, strict=True)
+            if review_round_owed(p, r, now)
+        ]
+        labelled += [f"#{n}: start the owed Opus round" for n in owed]
+        labelled += [
+            f"#{r.number}: start the owed proof pass"
+            for p, r in zip(prs, rows, strict=True)
+            if proof_pass_owed(p, r, now)
+        ]
+    else:
+        started, failed = start_owed_rounds(args.repo, prs, rows, now)
+        errors += failed
+        labelled += [f"#{n}: start the owed Opus round" for n in started]
+        started, failed = start_owed_proofs(args.repo, prs, rows, now)
+        errors += failed
+        labelled += [f"#{n}: start the owed proof pass" for n in started]
+    if args.dry_run:
+        labelled += [
+            f"#{r.number}: held, keep from merging (dequeue, auto-merge off)"
+            for p, r in zip(prs, rows, strict=True)
+            if release_owed(p, r)
+        ]
+        labelled += [
+            f"#{r.number}: enable auto-merge"
+            for p, r in zip(prs, rows, strict=True)
+            if auto_merge_owed(p, r, os.environ.get("QUEUE_APP_LOGIN", ""))
+        ]
+    else:
+        token = os.environ.get("QUEUE_TOKEN", "")
+        released, failed = release_held(prs, rows, token)
+        errors += failed
+        labelled += [
+            f"#{n}: held, kept from merging (dequeued or auto-merge off)"
+            for n in released
+        ]
+        own = os.environ.get("QUEUE_APP_LOGIN", "")
+        queued, failed = enable_owed_auto_merge(prs, rows, token, own)
+        errors += failed
+        labelled += [f"#{n}: enable auto-merge" for n in queued]
     body = render(rows, datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"))
     if args.dry_run:
         print(body)

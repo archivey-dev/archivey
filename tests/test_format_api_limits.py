@@ -19,7 +19,7 @@ from archivey import (
     ResourceLimitError,
 )
 from archivey.config import DecoderLimits, ListingLimits
-from archivey.formats import ReaderContext
+from archivey.formats import CodecCall, ReaderContext
 from archivey.internal import registry
 from archivey.internal.callback_scope import is_own_refusal
 from archivey.internal.nesting import NestAccount, NestDraws
@@ -81,6 +81,41 @@ def test_a_declared_allocation_past_the_limit_is_refused_and_noted() -> None:
 def test_no_decoder_memory_limit_passes_any_declaration() -> None:
     config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=None))
     _context(config).check_decoder_memory(1 << 40, what="the window")
+
+
+def test_a_counted_allocation_says_what_it_is_counted_from() -> None:
+    config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=10))
+    with pytest.raises(ResourceLimitError, match="counted from twice the size"):
+        _context(config).check_decoder_memory(
+            12, what="a decode", counted_from="twice the size"
+        )
+
+
+@pytest.mark.parametrize("declared", [-1, 1.5, True])
+def test_a_declared_allocation_must_be_a_count(declared: object) -> None:
+    with pytest.raises(ArchiveyUsageError, match="check_decoder_memory"):
+        _context().check_decoder_memory(declared, what="x")  # type: ignore[arg-type]
+    with pytest.raises(ArchiveyUsageError, match="check_decoder_memory"):
+        CodecCall().check_decoder_memory(declared, what="x")  # type: ignore[arg-type]
+
+
+def test_a_codec_call_checks_its_limits_and_notes_the_reader_usage() -> None:
+    """A codec's check uses the call's limits and notes in the reader's usage, which
+    archivey hands the call."""
+    from archivey.internal.kernels import CallSpeedups
+
+    usage = ResourceUsageRecorder()
+    call = CodecCall(
+        limits=DecoderLimits(max_decoder_memory=1 << 16),
+        _speedups=CallSpeedups(frozenset(), usage=usage),
+    )
+    call.check_decoder_memory(1 << 16, what="the block")
+    assert (usage._decoder_memory, usage._decoder_memory_what) == (1 << 16, "the block")
+    with pytest.raises(ResourceLimitError, match="the block"):
+        call.check_decoder_memory(1 << 17, what="the block")
+    assert usage._decoder_memory == 1 << 17
+    # A call built by hand, as a codec's own tests build one, notes nowhere.
+    CodecCall().check_decoder_memory(1 << 20, what="the block")
 
 
 # --- metadata_limit_error -----------------------------------------------------------

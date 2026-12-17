@@ -94,11 +94,12 @@ not. A label someone put on or took off after the review stays as they left it
 `pr-dashboard.yml` keeps an `approvals` commit status on each head: success once the
 labels cover the tier (`approvals-merge-queue.yml` passes the same name on the merge
 queue's commit), `ok:opus` for light and standard, plus one second model for deep unless
-the maintainer put `second-model: waived` on it or the implementer put
-`second-model: sweep` on it ("Per pull request or at the sweep" below). The implementer
-takes a label off after a significant change, so the approval has to be given again
-(`address-review-findings` §7). Unlike the outcome labels, these are state that the
-status reads; the gate still reads only the markers.
+the maintainer put `second-model: waived` on it, the implementer put
+`second-model: sweep` on it ("Per pull request or at the sweep" below), or the
+dashboard's gate put `second-model: not needed` on it ("The external-review gate"
+below). The implementer takes a label off after a significant change, so the approval
+has to be given again (`address-review-findings` §7). Unlike the outcome labels, these
+are state that the status reads; the gate still reads only the markers.
 
 **The risk tier shows as a label too.** `risk-label.yml` labels every pull request
 `risk: light`, `risk: standard` or `risk: deep` when it opens and again on each push,
@@ -230,12 +231,18 @@ evidence for it.
   shared state, an index or a loop's end condition that the reviewer's fix did not name
   (davitf, 2026-11-25). The reviewer's own written change, in the one function it named,
   needs no new round, even in a close. The cap below still bounds it.
-- **Five rounds an agent can ask for, then a person.** Past `MAX_ROUNDS` an agent's
-  label is refused, with a comment saying so, and a person's label still runs a round.
-  Past `MAX_FORCED_ROUNDS` (eight) nothing runs, so the bound holds even if the person
-  check were ever misread. The cap is the backstop against two agents going back and
-  forth, not the mechanism: on the rounds recorded in full (#380: nine findings, then
-  three, then two; #389: five, three, two) the verdict stopped both at round 3.
+- **Five rounds an agent can ask for in each review phase, then a person.** A phase
+  starts with the pull request, after a finished proof pass and after each second
+  model's review, since each brings findings whose fixes need Opus rounds of their own
+  (#2102 spent its five across all three; davitf, 2026-12-17). Past `MAX_ROUNDS` in a
+  phase an agent's label is refused, with a comment saying so, and a person's label
+  still runs a round. Agents also stop at fifteen rounds in all, whatever the phase,
+  so the last `PERSON_SPARE_ROUNDS` (three) are a person's, as the 2026-09-21 ruling
+  kept them. Past `MAX_FORCED_ROUNDS` (eighteen, counting every phase) nothing runs, so
+  the bound holds even if the person check were ever misread. The cap is the
+  backstop against two agents going back and forth, not the mechanism: on the rounds
+  recorded in full (#380: nine findings, then three, then two; #389: five, three, two)
+  the verdict stopped both at round 3.
 - **A decision.** If block 3 of the review holds a packet
   ([pair-workflow §Decision packet](pair-workflow.md#decision-packet-canonical-escalate-form)),
   the verdict is `decision` and the closing comment carries the question. Once it is
@@ -254,7 +261,9 @@ multi-model PR in the week to 2026-11-25 (evidence, with the PR list behind each
 [`review-eval/multi-model-2026-11-25.md`](review-eval/multi-model-2026-11-25.md)).
 
 1. **Opus first.** Run the label loop until Opus approves.
-2. **Then one proof pass.** Add the `proof` label (`.github/workflows/proof-pass.yml`).
+2. **Then one proof pass.** The PR dashboard adds the `proof` label and runs
+   `.github/workflows/proof-pass.yml` once the head has sat still (the `next: proof` row
+   below); the implementer may add the label sooner.
    A cold Opus session writes the change's invariants as theorems, from its callers'
    promises, the threat model's defended properties and what the base code kept, and
    runs a script for each claim it cannot prove from the code. What a script shows comes
@@ -264,7 +273,9 @@ multi-model PR in the week to 2026-11-25 (evidence, with the PR list behind each
    Opus approved, including #1889's metadata-cap read that took a Codex round to find,
    at about $2.20 a pull request ([`review-eval/results.md`](review-eval/results.md)).
    It saves the second models' scarce credit for what it misses.
-3. **Then one second model, cold.** One of Codex, Antigravity or Cursor (Codex when it
+3. **Then the gate, and one second model, cold.** The dashboard's external-review gate
+   decides whether this pull request needs the read ("The external-review gate"
+   below). When it does, one of Codex, Antigravity or Cursor (Codex when it
    has quota; the maintainer's rule of 2026-11-28) reads the whole pull request cold, at
    the commit Opus approved. The first cold read is where it pays off: on 6 of 8
    implementation PRs Codex found a real bug that Opus had approved past. Codex declines
@@ -328,6 +339,66 @@ exemption, and `--auto` skips it. The thread that owns the
 feature starts its sweep when the feature's last pull request merges; the thread that
 fixed a sweep's findings asks for the batch recheck when its last fix merges.
 
+### The external-review gate
+
+The maintainer kept Codex and Antigravity on 2026-12-16, because their first cold read
+still finds real bugs, but asked for a step that judges, per pull request, whether that
+read is worth its credit. A study of every pull request from #1650 to #2139 with an
+external review (123 code pull requests, 634 findings; evidence and method in
+[`review-eval/external-gate-2026-12-16.md`](review-eval/external-gate-2026-12-16.md))
+found that the deep tier does not predict a payoff (57% of deep pull requests had a
+real bug on the first read, 69% of the rest), but these do:
+
+- **size:** 300 or more changed non-test lines under `src/` or `packages/`, counted
+  across the series (below): 82% had a bug, against 33% under it;
+- **Opus's own rounds:** 3 or more distinct 🔴/🟡 findings: 92%, against 35%;
+- **the proof pass:** any pass that asked for changes: 73%, against 30% for a clean one;
+- **concurrency:** a title about close, locks, threads, races, cancellation or
+  finalizers, the reader-state and hand-off modules, or added lines that use
+  `threading`, a lock, an event or `weakref.finalize`;
+- **a risky area:** a file under `DEEP_SECURITY`, extraction or remote sources. The
+  study grouped pull requests under a wider list (also streams and codecs, backends,
+  Rust kernels, the plugin and format surface, salvage, the CLI); the 6 small pull
+  requests outside that list had no bug. The gate uses the narrower list, so it skips
+  more: the two bugs it loses (#2016, bzip2 stream code; #2081, the makeself port and
+  stream crypto) are both outside it and inside the wider one. Widening the list to
+  the study's would keep them and skip fewer pull requests; that is the maintainer's
+  call (`external_gate.py` is in `MAINTAINER_FILES`).
+
+A `Review-Tier: deep` trailer raises the tier, but it is not a signal here: a small
+trailer pull request outside the risky areas can still skip the read. Of the 14 the
+back-test skips, 5 carry the trailer (#2031, #2033, #2034, #2035, #2043), none of them
+with a first-read bug.
+
+`scripts/review/external_gate.py` checks these on a deep pull request that would get
+its own read, at the point where the dashboard would queue the first read (after Opus
+approves and the proof pass is done). Any one signal means the read is needed, and the
+dashboard queues it as before. With none, the dashboard puts `second-model: not
+needed` on it, which passes the `approvals` status with `ok:opus`, except on one pull
+request in five (by number), which gets the read anyway as an audit of the gate. Either
+way the dashboard posts a comment that names the signals and the head it judged, once
+per head. Back-tested on the 123 pull requests, the gate skips 14 and keeps 200 of the
+202 real bugs; the two it loses were 🟡. The thread that owns the gate re-checks it
+against the audited pull requests once a month.
+
+`second-model: not needed` is the dashboard's to put on. A person who wants the read
+takes it off, and the dashboard does not put it back on that pull request. It comes
+off with `ok:opus` when a significant change takes that off, and the gate judges the
+new head.
+
+**Nobody shapes a pull request to dodge the gate** (maintainer, 2026-12-16). Do not
+split a change, trim it, move code into tests, or re-title it so that it lands under a
+signal; do not soften a proof-pass or review prompt, merge findings into fewer ids, or
+lower a severity so that Opus's count stays under three. Split a pull request because
+its parts are separate changes, or to keep a risky area apart from a simple one; that
+is fine, and the risky part keeps its read. The gate is built so that dodging does not
+pay: it adds the size of the whole series (the open stack above and below, pull
+requests merged from the same branch in the 14 days before, and pull requests the body
+links that opened within 3 days); its Opus and proof signals come from the reviewers'
+own comments, counted over every round, so a later clean round does not clear an
+earlier finding; and the audit reads one skipped pull request in five. A reviewer that
+sees a pull request shaped to dodge the gate raises it as a 🟡.
+
 ### The ready label
 
 `cold-review: codex` and `cold-review: antigravity` say "this head is ready for that
@@ -381,14 +452,15 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 
 | Label | Waits for |
 | --- | --- |
-| `next: maintainer` | a decision, a review requested from the maintainer, a second model's spent rounds, the loop's five agent rounds spent without approval, or a `merge: maintainer` pull request that is ready |
+| `next: maintainer` | a decision, a review requested from the maintainer, a second model's spent rounds, the loop's agent rounds of the current review phase (or 15 in all) spent with an Opus round owed (before its approval, or for the fixes of a proof pass or of a second model's findings), or a `merge: maintainer` pull request that is ready |
 | `next: fixes` | the implementer: a conflict with `main`, a review's findings with nothing pushed since it, or threads left open on an approved head |
-| `next: opus` | an Opus round: `review` is on, a round or a `working: opus` review is running, or the implementer adds `review` (no round yet, fixes pushed since the last one, or `ok:opus` taken off) |
-| `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the implementer adds it |
+| `next: opus` | an Opus round: `review` is on, a round or a `working: opus` review is running, or the implementer adds `review` (no round yet, fixes pushed since the last one, or `ok:opus` taken off). When fixes came after the last round, the last commit is 30 minutes old (by commit date: a session still testing keeps its `working: fixes` marker on), nobody is on it and agent rounds are left, the dashboard adds `review` itself and runs the loop, once per head, unless a person took `review` off since that round |
+| `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the dashboard adds it and runs the pass once the last commit is 30 minutes old and nobody is on it, once per head, unless a person took `proof` off (the implementer may add it sooner) |
 | `next: cold-review` | the first cold read: the dashboard puts `cold-review: codex` on in the same run, unless a person took a ready label off (then the implementer puts one on) |
 | `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), or its ready label is on (for a recheck, the dashboard puts it on once Opus has approved the fixes and a conditional's fixes are pushed; until they are, `next: fixes`) |
 | `next: ci` | CI, pending or red, on an approved head |
-| `next: merge` | an agent enables auto-merge, or the merge queue merges it |
+| `next: merge` | the merge queue: the dashboard enables squash auto-merge with the merge-queue App's token (once per head; not on a stacked pull request, and not again after a person turned it off or a queue run failed), or an agent does |
+| `next: hold` | the maintainer taking `hold` off: approved and green, held back on purpose (for the next minor, say). Nothing queues it and the `approvals` status fails while it is on. Put on a queued pull request, the dashboard's run on that label event takes it out of the queue (`release_held`, with the merge-queue App's token; without it, dequeue by hand), and the queue's own `approvals` job fails a held pull request whenever it builds a group. Those two `approvals` failures stop a merge only while `approvals` is a required check in the `main` ruleset (not yet, 2026-12-17); until then the dashboard alone enforces the hold, so never enable auto-merge on a held pull request by hand. Once the label comes off, the dashboard queues the head again |
 
 The checks run in that order, first match wins: the maintainer, a conflict, a queued
 or running round or pass, a `working:` marker that is not stale (its role's step), the
@@ -503,9 +575,9 @@ assistant, answers only people.
 
 ## What stays manual
 
-- **Merging.** Nothing here merges, approves, or pushes to `main`. An agent may merge a
-  straightforward PR by hand once its review approves and CI is green; tricky ones go to
-  the maintainer (`AGENTS.md` §Working with the maintainer). Every review thread must
+- **Merging.** Nothing here merges, approves, or pushes to `main`. An agent merges a PR
+  by hand once its reviews approve and CI is green, unless it is one of the few the
+  maintainer keeps (`AGENTS.md` §Working with the maintainer). Every review thread must
   be resolved first ([`address-review-findings`](../.claude/skills/address-review-findings/SKILL.md) §7).
 - **The review's own judgement.** `code-review-skill` runs with `Read`, `Grep`, `Glob`,
   `Bash` and `WebFetch`. It reports; it does not edit.
@@ -555,13 +627,15 @@ the three `risk:` labels.
   workflow file. Instead, those files get the security pass with the pull request's
   author as the attacker (`review_prep.py` `PROCESS_FILES`), and the gate's own
   (`review_loop_gate.py`, `review_loop_close.sh`, `review_prep.py`, `review-loop.yml`,
-  `risk-label.yml`) make the maintainer merge. The tier and the merge line come from the
-  base branch's script (the merging agent runs that copy, `address-review-findings` §7),
-  so the pull request cannot take itself off either list (davitf, 2026-10-29). Since
-  2026-11-22 these files are standard, not deep: an edit to the prompt or the skill
-  merges after the Opus pass and its security pass. Only the files that decide whether a
-  round runs and approves, and who merges, stay with the maintainer, and so does an edit
-  that talks about merging in the prose the merging agent follows (`MERGE_RULE_FILES`).
+  `risk-label.yml`) are reviewed under the pull request's own copy. The tier and the
+  merge line come from the base branch's script (the merging agent runs that copy,
+  `address-review-findings` §7), so the pull request cannot lower its own tier or
+  change who merges it. Since 2026-11-22 these files are standard, not deep, and since
+  2026-12-16 an agent merges them, the gate's own files and the prose that states the
+  merge rule included, after the Opus pass and its security pass (davitf: "let's
+  change it so you can merge everything unless it's something I actually care
+  about"). A change to a workflow's permissions, secrets or triggers still goes to the
+  maintainer.
 - **The workflow asks no second model.** One of Codex and Antigravity is asked by hand,
   after the Opus loop and the proof pass, with `batch_cold_review.py` ("Second-model
   reviews" above). Until 2026-11-25 the workflow posted an `@cursoragent` request at

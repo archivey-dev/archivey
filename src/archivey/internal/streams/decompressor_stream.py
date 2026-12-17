@@ -59,6 +59,7 @@ from archivey.diagnostics import (
 from archivey.exceptions import (
     CorruptionError,
     ReadError,
+    StreamChecksumError,
     TruncatedError,
     UnsupportedFeatureError,
     exception_detail,
@@ -89,20 +90,6 @@ from archivey.internal.streams.verification import (
     VerificationProofs,
     ask_verification_proofs,
 )
-
-
-class StreamChecksumError(CorruptionError):
-    """A whole-stream checksum failed after the stream's bytes were delivered.
-
-    Not exported: callers catch :class:`CorruptionError`. The name has no leading
-    underscore because it is the type name a user sees in a traceback. A reader that
-    tolerates a decode failure past the end of its own data (the TAR end-of-archive
-    scan) re-raises this one, because the checksum covers bytes it has already handed
-    out. Raised for a checksum over the whole decoded stream (or a member of it): gzip
-    CRC-32 and ISIZE, zlib Adler-32, the zstd and lz4 content checksums, lzip CRC-32 and
-    data size. Not for a check that covers one block, and not for xz, whose
-    integrity-check failure liblzma reports with the same message as any corrupt input.
-    """
 
 
 class DataAfterEndError(CorruptionError):
@@ -842,13 +829,21 @@ def emit_index_thinned(
     scan: str,
     *,
     units: str = "entries",
+    over_state_bytes: bool = False,
 ) -> None:
-    """Report that an index scan kept a spaced subset of its ``units``."""
+    """Report that an index scan kept a spaced subset of its ``units``: past the
+    count cap, or (``over_state_bytes``) past :data:`MAX_BLOCK_STATE_BYTES` of plugin
+    block states."""
+    over = (
+        f"passed {MAX_BLOCK_STATE_BYTES} bytes of block states"
+        if over_state_bytes
+        else f"has more than {MAX_SEEK_POINTS} {units}"
+    )
     resolve_collector(collector).emit(
         code=DiagnosticCode.SEEK_TABLE_THINNED,
         message=(
-            f"{codec_name} index has more than {MAX_SEEK_POINTS} {units}; kept a "
-            "spaced subset, so seeks may decode further"
+            f"{codec_name} index {over}; kept a spaced subset, so seeks may decode "
+            "further"
         ),
         context=SeekTableThinnedContext(codec=codec_name, scan=scan),
         logger=logger,
@@ -923,26 +918,50 @@ class SpacedCollector(Generic[_T]):
     lzip trailer names only the member before it, and xz streams are found one at a
     time. Keys are decompressed distances, so thinning keeps seek cost bounded.
     Memory stays at most :data:`MAX_SEEK_POINTS` items. The first item is always kept.
+    With ``charge``, the items' charges also stay within ``charge_cap``, as the seek
+    table keeps plugin block states within :data:`MAX_BLOCK_STATE_BYTES`.
     """
 
-    def __init__(self, key: Callable[[_T], int]) -> None:
+    def __init__(
+        self,
+        key: Callable[[_T], int],
+        charge: Callable[[_T], int] | None = None,
+        charge_cap: int = 0,
+    ) -> None:
         self._key = key
         self._limit = MAX_SEEK_POINTS
+        self._charge = charge
+        self._charge_cap = charge_cap
+        self._charged = 0
         self.items: list[_T] = []
         self.spacing = 0
         self.thinned = False
+        # Whether the charge cap (not only the count cap) made it thin.
+        self.charge_thinned = False
 
     def add(self, item: _T) -> None:
         k = self._key(item)
         if self.items and k - self._key(self.items[-1]) < self.spacing:
             return
         self.items.append(item)
+        if self._charge is not None:
+            self._charged += self._charge(item)
         if len(self.items) > self._limit:
-            self.thinned = True
-            self.spacing = max(
-                self.spacing * 2, thinning_spacing(k - self._key(self.items[0]))
+            self._thin(
+                max(self.spacing * 2, thinning_spacing(k - self._key(self.items[0])))
             )
-            self.items = spaced_subset(self.items, self._key, self.spacing)
+        if self._charge is not None and self._charged > self._charge_cap:
+            # Down to half the cap, as the table's _thin_charged does.
+            self.charge_thinned = True
+            while self._charged > self._charge_cap // 2 and len(self.items) > 1:
+                self._thin(max(self.spacing * 2, 1))
+
+    def _thin(self, spacing: int) -> None:
+        self.thinned = True
+        self.spacing = spacing
+        self.items = spaced_subset(self.items, self._key, self.spacing)
+        if self._charge is not None:
+            self._charged = sum(map(self._charge, self.items))
 
 
 class _IndexBlock(Protocol):
@@ -1576,14 +1595,14 @@ class DecompressorStream(ReadOnlyIOStream):
             # A snapshot (SnapshotState) at an offset the table already has a point
             # for: the point held resumes there, whatever it is.
             return
-        if (
-            isinstance(existing.state, BlockState)
-            and isinstance(point.state, BlockState)
-            and not (existing.from_index or point.from_index)
+        if isinstance(existing.state, BlockState) and isinstance(
+            point.state, BlockState
         ):
-            # Two decodes' reports of the block at one output offset: the same block,
-            # same input offset and state, or the data disagree. No refinement, as a
-            # pass offers only the later of two blocks there (``_block_points``).
+            # Two reports of the block at one output offset, from decodes or from an
+            # index (a decode started at an index point reports its points as index
+            # points too): the same block, same input offset and state, or the data
+            # disagree. No refinement, as a pass offers only the later of two blocks
+            # there (``_block_points``), and so does an index.
             if existing.compressed_offset == point.compressed_offset and (
                 existing.state == point.state
             ):
@@ -2595,6 +2614,9 @@ class DecompressorStream(ReadOnlyIOStream):
         """
         if not self._file_index or self._index_built or self._index_build_attempted:
             return
+        # Marked before the scan: a scan that raises is not run again (one try per
+        # stream).
+        self._index_build_attempted = True
         initial = self._initial_index
         if initial is None:
             new_points, new_size = self._scan_index()
@@ -2610,7 +2632,6 @@ class DecompressorStream(ReadOnlyIOStream):
                     context=report.context,
                     logger=logger,
                 )
-        self._index_build_attempted = True
         if new_points or new_size is not None:
             self._index_built = True
         if new_points:
@@ -2626,15 +2647,18 @@ class DecompressorStream(ReadOnlyIOStream):
 
     def _scan_index(self) -> tuple[Sequence[SeekPoint], int | None]:
         inner_pos = self._inner.tell()
-        # Always scan from the absolute origin. Using a mid-stream last_known (from
-        # progressive enrichment) as the baseline renumbers later streams' decompressed
-        # offsets incorrectly. A full from-origin scan is cheap (index/trailer only).
-        found = self._decoder.build_index(self._inner, SeekPoint(0, 0))
-        # build_index may have seeked _inner (e.g. lzip's backward trailer scan);
-        # restore it so the decompressor's expected read position is still valid.
-        if self._inner.tell() != inner_pos:
-            self._inner.seek(inner_pos)
-        return found
+        try:
+            # Always scan from the absolute origin. Using a mid-stream last_known (from
+            # progressive enrichment) as the baseline renumbers later streams'
+            # decompressed offsets incorrectly. A full from-origin scan is cheap
+            # (index/trailer only).
+            return self._decoder.build_index(self._inner, SeekPoint(0, 0))
+        finally:
+            # build_index may have seeked _inner (e.g. lzip's backward trailer scan),
+            # and may raise part-way: restore it either way, so the decompressor's
+            # expected read position is still valid.
+            if self._inner.tell() != inner_pos:
+                self._inner.seek(inner_pos)
 
     def scan_index(self) -> tuple[Sequence[SeekPoint], int | None] | None:
         """Run the decoder's whole-source index scan and return it, keeping nothing.

@@ -23,6 +23,10 @@ line. How to write the entry: see
 
 ### Changed
 
+- A RAR5 member name in bytes no RAR writer produces now reports
+  `MEMBER_NAME_ENCODING_MISMATCH`, so `DiagnosticPolicy.STRICT` refuses it. RAR5
+  declares every name UTF-8; the two forms RAR itself writes outside strict UTF-8 (a
+  lone surrogate, a value above U+10FFFF) are still accepted.
 - **Breaking:** A compressed file's seek index thinned to the size archivey keeps is
   reported as the new `SEEK_TABLE_THINNED`, logged at INFO, and
   `DiagnosticPolicy.STRICT` no longer refuses it: the index is intact.
@@ -43,6 +47,13 @@ line. How to write the entry: see
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
+
+### Fixed
+
+- With `OverwritePolicy.REPLACE`, a symlink member no longer deletes the file or symlink
+  it would replace and then fail. Its checks run before anything is removed, so a link
+  refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will
+  not create without Developer Mode leaves the old file there, still `EXTRACTED`.
 
 ### Performance
 

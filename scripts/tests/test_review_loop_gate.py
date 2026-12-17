@@ -443,7 +443,7 @@ def test_the_last_round_does_not_ask_an_agent_for_another() -> None:
     """A comment that asks for a round the cap will refuse wakes a runner to say no."""
     answer = finish(verdict_file(verdict="findings"), round=5, final=True)
     assert "again for round" not in answer.comment
-    assert "unless a person adds" in answer.comment
+    assert "until a person adds" in answer.comment
 
 
 @pytest.mark.parametrize("name", ["findings", "approved", "decision"])
@@ -465,7 +465,8 @@ def test_past_the_cap_only_a_person_starts_another(name: str) -> None:
     answer = finish(
         verdict_file(verdict=name, question="Q?"), round=gate.MAX_ROUNDS, final=True
     )
-    assert "only a person adding the `review` label" in answer.comment
+    assert "in this review phase are spent" in answer.comment
+    assert "A person adding the `review` label, a proof pass" in answer.comment
     assert "label again" not in answer.comment
 
 
@@ -981,7 +982,8 @@ def test_the_round_reads_the_head_when_it_starts_not_when_it_was_labelled() -> N
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "github.event.pull_request.head.sha" not in text
     head = _step("Read the head")
-    assert 'repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha' in head
+    assert 'gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" > /tmp/pull.json' in head
+    assert 'sha="$(jq -r .head.sha /tmp/pull.json)"' in head
     assert text.index("- name: Read the head") < text.index(
         "- name: Check out the head"
     )
@@ -1071,3 +1073,173 @@ def test_the_close_script_uses_the_gate_s_approval_label() -> None:
     assert f'approval_label="{gate.APPROVAL_LABEL}"' in close.read_text(
         encoding="utf-8"
     )
+
+
+def test_a_dispatched_round_reads_the_pull_request_from_the_api() -> None:
+    """The PR dashboard starts an owed round by `workflow_dispatch` (a label its token
+    puts on starts no workflow). That event carries no pull request, so the number
+    comes from the input, and the base, the label's time and the fork check from the
+    API."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "  workflow_dispatch:\n    inputs:\n      pr:" in text
+    assert "PR: ${{ github.event.pull_request.number || inputs.pr }}" in text
+    assert "github.event_name == 'workflow_dispatch' ||" in text
+    head = _step("Read the head")
+    assert '.head.repo.full_name /tmp/pull.json)" != "$GITHUB_REPOSITORY"' in head
+    assert "exit 1" in head
+    assert "BASE: ${{ steps.head.outputs.base }}" in _step("Find the risk tier")
+    assert "LABEL_SINCE: ${{ steps.head.outputs.since }}" in _step(
+        "Decide whether to run"
+    )
+    # Every other read of the event's pull request falls back to the input.
+    for line in text.splitlines():
+        if "github.event.pull_request." in line and "inputs.pr" not in line:
+            assert line.strip().startswith(
+                ("EVENT_", "(github.event.label", "github.event.pull_request.head.repo")
+            ), line
+
+
+# --- the cap counts per review phase -----------------------------------------------------
+
+
+def test_the_agent_cap_counts_rounds_since_the_phase_began() -> None:
+    """2026-12-17: #2102 spent its five agent rounds across the Opus loop, the proof
+    pass's fixes and a second model's findings, so only the maintainer's label could
+    start the round that re-read the last fixes. The cap now counts the rounds since
+    the latest proof pass or second-model review."""
+    spent = rounds(*["findings"] * gate.MAX_ROUNDS)
+    # Five rounds, then a proof pass: two rounds into the new phase.
+    answer = decide(markers=spent, phase_rounds=2)
+    assert answer.run and answer.round == gate.MAX_ROUNDS + 1 and not answer.final
+    # The phase's own five are spent: an agent is refused.
+    refused = decide(markers=spent, phase_rounds=gate.MAX_ROUNDS)
+    assert not refused.run and "needs a person" in refused.comment
+    assert "in this review phase" in refused.comment
+    # The last round of a phase says so.
+    last = decide(markers=spent, phase_rounds=gate.MAX_ROUNDS - 1)
+    assert last.run and last.final
+    # Without the phase count (it could not be read), the whole count stands, and the
+    # refusal does not name a phase start that may never have happened.
+    unread = decide(markers=spent)
+    assert not unread.run and "needs a person" in unread.comment
+    assert "in this review phase" not in unread.comment
+    assert "every round counted" in unread.reason
+
+
+def test_agents_leave_the_spare_rounds_to_a_person() -> None:
+    """The 2026-09-21 ruling kept three rounds past the agents' for a person. With a
+    cap per phase, agents could otherwise spend the whole ceiling."""
+    used = gate.MAX_FORCED_ROUNDS - gate.PERSON_SPARE_ROUNDS
+    markers = rounds(*["findings"] * used)
+    refused = decide(markers=markers, phase_rounds=0)
+    assert not refused.run and "needs a person" in refused.comment
+    person = decide(markers=markers, phase_rounds=0, **PERSON)
+    assert person.run
+    # The agent round just before the spare ones is the agents' last.
+    last = decide(markers=rounds(*["findings"] * (used - 1)), phase_rounds=0)
+    assert last.run and last.final
+    # Its closing comment does not promise a new phase.
+    for name in ("findings", "approved", "decision"):
+        for n in (used, used + 1):
+            answer = finish(
+                verdict_file(verdict=name, question="Q?"), round=n, final=True
+            )
+            assert "on this pull request" in answer.comment
+            assert "last round an agent" not in answer.comment
+            assert "starts a new" not in answer.comment
+            assert "proof pass" not in answer.comment
+
+
+def test_the_dashboard_counts_the_same_agent_rounds() -> None:
+    sys.path.insert(0, str(Path(gate.__file__).resolve().parent))
+    import pr_dashboard as dash
+
+    assert dash.LOOP_AGENT_ROUNDS == gate.MAX_ROUNDS
+    assert dash.LOOP_AGENT_TOTAL == gate.MAX_FORCED_ROUNDS - gate.PERSON_SPARE_ROUNDS
+
+
+def test_the_ceiling_still_counts_every_round() -> None:
+    answer = decide(
+        markers=rounds(*["findings"] * gate.MAX_FORCED_ROUNDS), phase_rounds=0
+    )
+    assert not answer.run and "most this workflow runs" in answer.comment
+
+
+def _comment(body: str, at: str, login: str = "github-actions[bot]") -> dict:
+    return {"user": {"login": login}, "body": body, "created_at": at}
+
+
+def _review(model: str, at: str, login: str = "davitf") -> dict:
+    return {
+        "user": {"login": login},
+        "body": f"## Round 1 · ✅ Approve\n\n**{model}** · model not stated",
+        "submitted_at": at,
+    }
+
+
+def test_a_proof_pass_or_a_second_model_s_review_starts_a_phase() -> None:
+    round_ = f"{gate.ROUND_MARKER} n=1 sha={SHA} verdict=findings -->"
+    comments = [
+        _comment(round_, "2026-12-01T01:00:00Z"),
+        _comment(round_, "2026-12-01T02:00:00Z"),
+        _comment(
+            f"{gate.PROOF_MARKER}{SHA} -->\n**Proof pass finished**",
+            "2026-12-01T03:00:00Z",
+        ),
+        _comment(round_, "2026-12-01T04:00:00Z"),
+        # A person quoting a marker is not one.
+        _comment(round_, "2026-12-01T04:30:00Z", login="someone"),
+    ]
+    assert gate.phase_rounds(comments, []) == 1
+    reviews = [_review("Codex", "2026-12-01T05:00:00Z")]
+    assert gate.phase_rounds(comments, reviews) == 0
+    # An Opus review, or one from an untrusted account, starts nothing.
+    assert (
+        gate.phase_rounds(comments, [_review("Claude Code", "2026-12-01T05:00:00Z")])
+        == 1
+    )
+    assert (
+        gate.phase_rounds(comments, [_review("Codex", "2026-12-01T05:00:00Z", "x")])
+        == 1
+    )
+    # Cursor is a second model too (`SECOND_MODELS`), from its bot account.
+    cursor = _review("Cursor", "2026-12-01T03:30:00Z", "cursor[bot]")
+    assert gate.phase_rounds(comments, [cursor]) == 1
+    assert gate.phase_rounds(comments[:2] + comments[3:4], [cursor]) == 1
+    # No phase start: every round counts.
+    assert gate.phase_rounds(comments[:2], []) == 2
+
+
+def test_a_hung_phase_read_counts_every_round(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `gh` read that hangs must not hold the gate until the job's timeout: it is
+    cut off and counts as unread (``None``), so every round counts."""
+    seen = {}
+
+    def hang(*args, **kwargs):
+        seen["timeout"] = kwargs.get("timeout")
+        raise subprocess.TimeoutExpired(args[0], kwargs.get("timeout") or 0)
+
+    monkeypatch.setattr(gate.subprocess, "run", hang)
+    assert gate.fetch_phase_rounds(REPO, "7") is None
+    assert seen["timeout"]
+
+
+def test_a_unicode_line_separator_in_a_body_does_not_break_the_phase_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`gh --jq '.[]'` writes U+2028, U+2029 and U+0085 raw inside JSON strings, one
+    object per ``\\n``-ended line; `str.splitlines` also splits on them, which made
+    any such comment drop the phase read (every round counted)."""
+    round_ = f"{gate.ROUND_MARKER} n=1 sha={SHA} verdict=findings -->"
+    comments = [
+        _comment("quoted \u2028 text \u2029 and \x85 more", "2026-12-01T00:30:00Z"),
+        _comment(round_, "2026-12-01T01:00:00Z"),
+    ]
+
+    def gh(args, **kwargs):
+        rows = comments if "/comments" in args[2] else []
+        out = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+        return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(gate.subprocess, "run", gh)
+    assert gate.fetch_phase_rounds(REPO, "7") == 1

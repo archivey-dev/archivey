@@ -63,6 +63,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import os
+import re
 import subprocess
 import unicodedata
 import zlib
@@ -1041,6 +1042,41 @@ def _rar_ctime(info: RarMemberInfo) -> datetime | None:
     return info.ctime
 
 
+def _rar5_name_is_utf8(raw: bytes | None) -> bool:
+    """Whether a RAR5 name's bytes are UTF-8 as RARLAB's ``WideToUtf`` writes it: each
+    character is a shortest-form sequence of one to four bytes, for any value below
+    0x200000. That is strict UTF-8 plus two forms no strict decoder takes: a lone
+    surrogate in three bytes (WinRAR, from an NTFS name that holds one), and a value
+    above U+10FFFF in four bytes (RAR for Unix keeps such a name's bytes when the
+    locale decodes them, as glibc's UTF-8 does). A surrogate pair in two 3-byte
+    sequences (CESU-8) is not one: ``WideToUtf`` joins a valid pair into one 4-byte
+    sequence first. A member with no stored name has nothing to check."""
+    if raw is None:
+        return True
+    return _WIDE_TO_UTF.fullmatch(raw) is not None and _CESU_PAIR.search(raw) is None
+
+
+# One shortest-form sequence per character, for values below 0x200000 (surrogates
+# included). CESU pairs are refused apart, so this stays a plain grammar.
+_WIDE_TO_UTF = re.compile(
+    rb"(?:[\x00-\x7f]|[\xc2-\xdf][\x80-\xbf]|\xe0[\xa0-\xbf][\x80-\xbf]"
+    rb"|[\xe1-\xef][\x80-\xbf]{2}|\xf0[\x90-\xbf][\x80-\xbf]{2}"
+    rb"|[\xf1-\xf7][\x80-\xbf]{3})*"
+)
+_CESU_PAIR = re.compile(rb"\xed[\xa0-\xaf][\x80-\xbf]\xed[\xb0-\xbf][\x80-\xbf]")
+
+
+def _is_strict_utf8(raw: bytes | None) -> bool:
+    """Whether ``raw`` decodes as strict UTF-8 (a missing name counts as one)."""
+    if raw is None:
+        return True
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def _timestamp_field_name(info: RarMemberInfo, slot: str) -> str:
     """The ``ArchiveMember`` field a parser time slot would have filled.
 
@@ -1739,6 +1775,7 @@ class RarReader(BaseArchiveReader):
         self._passwords = RarPasswords(
             passwords or _PasswordCandidates(), kdf_budget, self._archive_name
         )
+        self._watch_provider_of(passwords)
         # The members a mask on the original selects alone (_plain_unrar_masks).
         self._plain_masks: dict[int, str] | None = None
         # Whether reads may be fed rolling volumes (:meth:`_rolling_ok`).
@@ -3151,6 +3188,27 @@ class RarReader(BaseArchiveReader):
             self._emit_name_fallback_encoding(
                 member, index, codec=info.rar3_fallback_encoding, format_label="RAR"
             )
+        elif info.rar5_algorithm_version is not None and not _is_strict_utf8(
+            info.orig_filename
+        ):
+            # The name holds surrogate escapes (``rar5._parse_rar5_file_block``),
+            # whether or not it is reported. Set before the report, which can raise
+            # under ``STRICT``. ``_name_fallback_reported`` says this reader settled
+            # what to report about the name, so a plugin that lists the RAR through
+            # ``open_nested`` adds no fallback report (``_report_listed``).
+            member.name_encoding = "surrogateescape"
+            member._name_fallback_reported = True
+            if not _rar5_name_is_utf8(info.orig_filename):
+                # RAR5 declares every name UTF-8 and no RARLAB writer stores other
+                # bytes (dev-docs/investigations/name-encoding-mismatch-writers.md),
+                # so there is no code page to try: the name keeps its escapes.
+                self._emit_name_encoding_mismatch(
+                    member,
+                    index,
+                    codec="surrogateescape",
+                    declared="RAR5 member name is declared UTF-8",
+                    how="kept with surrogate escapes",
+                )
         for issue in info.timestamp_issues:
             field = _timestamp_field_name(info, issue.field)
             self._emit_timestamp_invalid(member, index, replace(issue, field=field))

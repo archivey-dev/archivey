@@ -106,7 +106,9 @@ def scratch_tree(
         while pending:
             directory = pending.pop()
             # Listed in the long-path form, so a deep directory can be read; each
-            # entry's path is named plain again to be placed under ``root``.
+            # entry's path is named plain again to be placed under ``root``. A
+            # directory short enough to be listed as given can hold an entry whose
+            # path is not, so a link is read through the helper again.
             with os.scandir(long_path(directory)) as entries:
                 for entry in entries:
                     path = Path(plain(entry.path))
@@ -114,7 +116,7 @@ def scratch_tree(
                     is_dir = entry.is_dir(follow_symlinks=False)
                     found.append((rel, is_dir))
                     if entry.is_symlink():
-                        links.append((rel, plain(os.readlink(entry.path))))
+                        links.append((rel, plain(os.readlink(long_path(entry.path)))))
                     elif is_dir:
                         pending.append(path)
     except OSError:
@@ -234,12 +236,15 @@ def _clear_files_at(fd: int) -> list[str]:
 
 
 def _remove_tree_by_path(top: str) -> None:
-    """Remove the directory ``top`` and everything in it, by path (Windows)."""
+    """Remove the directory ``top`` and everything in it, by path (Windows).
+
+    Each entry's path goes through ``long_path`` on its own: a directory short enough
+    to be named as given can hold an entry whose path is past the limit."""
     frames = [(top, _clear_files(top))]
     while frames:
         path, subdirs = frames[-1]
         if subdirs:
-            child = os.path.join(path, subdirs.pop())
+            child = _entry_path(path, subdirs.pop())
             os.chmod(child, 0o700)
             frames.append((child, _clear_files(child)))
             continue
@@ -258,7 +263,7 @@ def _clear_files(directory: str) -> list[str]:
         ]
     subdirs = []
     for name, is_dir, is_link in listed:
-        path = os.path.join(directory, name)
+        path = _entry_path(directory, name)
         if is_link:
             # ``rmdir`` removes a junction or a symlink to a directory, ``unlink`` a
             # symlink to anything else; neither touches what it points to.
@@ -272,6 +277,11 @@ def _clear_files(directory: str) -> list[str]:
             os.chmod(path, 0o600)
             os.unlink(path)
     return subdirs
+
+
+def _entry_path(directory: str, name: str) -> str:
+    """The path of ``name`` in ``directory``, for a filesystem call."""
+    return os.fspath(long_path(os.path.join(directory, name)))
 
 
 def _is_link(entry: os.DirEntry[str]) -> bool:

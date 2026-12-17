@@ -1332,20 +1332,30 @@ field archivey.formats.CodecCall.probe_bound: int | None = None
 field archivey.formats.CodecCall.properties: bytes | None = None
 field archivey.formats.CodecCall.restart: BlockStart | None = None
 field archivey.formats.CodecCall.size: int | None = None
+method archivey.formats.CodecCall.check_decoder_memory(self, declared: int, *, what: str, counted_from: str | None = None) -> None
 method archivey.formats.CodecCall.core_decompressor(self, stream_format: StreamFormat) -> Decompressor
+method archivey.formats.CodecCall.native(self, *args: Any, optional: bool = False, **kwargs: Any) -> Any
 method archivey.formats.CodecCall.speedup(self, name: SpeedupName) -> object | None
 class archivey.formats.CodecHandler(ABC)
 attribute archivey.formats.CodecHandler.checks_content = False
 attribute archivey.formats.CodecHandler.concatenated = True
 method archivey.formats.CodecHandler.decompressor(self, call: CodecCall) -> Decompressor
 attribute archivey.formats.CodecHandler.extension_aliases = ()
+attribute archivey.formats.CodecHandler.frame_check = None
+attribute archivey.formats.CodecHandler.further_stream_magic = None
+method archivey.formats.CodecHandler.further_stream_restarts(self, head: bytes) -> bool
 attribute archivey.formats.CodecHandler.holds_back_errors = False
 attribute archivey.formats.CodecHandler.install_hint = None
 attribute archivey.formats.CodecHandler.magic = ()
 attribute archivey.formats.CodecHandler.metadata_head = 0
+attribute archivey.formats.CodecHandler.native = None
+attribute archivey.formats.CodecHandler.native_errors = ()
+attribute archivey.formats.CodecHandler.native_isolation = 'native_decoders'
 attribute archivey.formats.CodecHandler.probe = None
 attribute archivey.formats.CodecHandler.requires = ()
 attribute archivey.formats.CodecHandler.restart_points = False
+method archivey.formats.CodecHandler.seek_index(self, source: BinaryIO) -> Generator[BlockStart, None, int | None]
+attribute archivey.formats.CodecHandler.speedups = ()
 method archivey.formats.CodecHandler.stored_metadata(self, head: bytes) -> StoredMetadata | None
 method archivey.formats.CodecHandler.translate_exception(self, exc: Exception) -> ArchiveyError | None
 class archivey.formats.Decompressor(Protocol)
@@ -1376,6 +1386,10 @@ method archivey.formats.ForwardStream.read_exact(self, n: int) -> bytes
 method archivey.formats.ForwardStream.read_struct(self, fmt: str | struct.Struct) -> tuple[Any, ...]
 method archivey.formats.ForwardStream.skip(self, n: int) -> None
 method archivey.formats.ForwardStream.take(self, n: int) -> BinaryIO
+class archivey.formats.FrameCheck()
+init archivey.formats.FrameCheck(head: int, judge: Callable[[bytes], bool | None]) -> None
+field archivey.formats.FrameCheck.head: int
+field archivey.formats.FrameCheck.judge: Callable[[bytes], bool | None]
 class archivey.formats.Hasher(Protocol)
 init archivey.formats.Hasher(*args, **kwargs)
 method archivey.formats.Hasher.digest(self) -> bytes
@@ -1423,6 +1437,8 @@ field archivey.formats.MemberSpan.data_length: int
 field archivey.formats.MemberSpan.digests: tuple[MemberDigest, ...]
 field archivey.formats.MemberSpan.member: ArchiveMember
 field archivey.formats.MemberSpan.unlocked: PasswordConfirmVerdict | None
+class archivey.formats.NativeError(Exception)
+init archivey.formats.NativeError(type_name: str, message: str) -> None
 class archivey.formats.NeedsPassword(Generic[UnlockedT, ResultT])
 init archivey.formats.NeedsPassword(what: str, check: Callable[[bytes], tuple[UnlockedT | None, PasswordConfirmVerdict]], full_check: Callable[[bytes], tuple[UnlockedT | None, PasswordConfirmVerdict]] | None = None, member: ArchiveMember | None = None, then: Callable[[UnlockedT, PasswordConfirmVerdict], ResultT] | None = None) -> None
 field archivey.formats.NeedsPassword.check: Callable[[bytes], tuple[UnlockedT | None, PasswordConfirmVerdict]]
@@ -1449,7 +1465,7 @@ class archivey.formats.ReaderContext()
 property archivey.formats.ReaderContext.archive_name: str | None
 method archivey.formats.ReaderContext.charge_key_derivation(self, rounds: int) -> None
 method archivey.formats.ReaderContext.charge_metadata(self, nbytes: int, *, what: str) -> None
-method archivey.formats.ReaderContext.check_decoder_memory(self, declared: int, *, what: str) -> None
+method archivey.formats.ReaderContext.check_decoder_memory(self, declared: int, *, what: str, counted_from: str | None = None) -> None
 property archivey.formats.ReaderContext.config: ArchiveyConfig
 method archivey.formats.ReaderContext.decode_name(self, raw: bytes) -> str
 method archivey.formats.ReaderContext.decode_name_and_encoding(self, raw: bytes) -> tuple[str, str | None]
@@ -1516,6 +1532,9 @@ field archivey.formats.StoredMetadata.name: bytes | None = None
 field archivey.formats.StoredMetadata.name_encoding: str | None = None
 field archivey.formats.StoredMetadata.name_key: str | None = None
 field archivey.formats.StoredMetadata.size: int | None = None
+class archivey.formats.StreamChecksumError(CorruptionError)
+init archivey.formats.StreamChecksumError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
+field archivey.formats.StreamChecksumError.report: ExtractionReport | None
 function archivey.formats.block_stream(size: int, block_size: int, read_block: Callable[[int], bytes | BinaryIO]) -> BinaryIO
 function archivey.formats.buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO
 function archivey.formats.collision_key(name: str, policy: ExtractionPolicy) -> str

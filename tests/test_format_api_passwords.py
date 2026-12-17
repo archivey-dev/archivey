@@ -1748,3 +1748,178 @@ def test_two_requests_in_one_walk_keep_their_own_attempts(tmp_path: Path) -> Non
             assert reader.read("a") == b"a"
     # The second request tried the known-good "one" first, then asked.
     assert asked == [1, 1]
+
+
+# --- requests that meet other work (D8) ----------------------------------------------
+# The provider runs outside the plugin's guards. Two more cases of the plan's list have
+# their tests elsewhere: a request below listing finalization (a built-in reader reading
+# an encrypted link target, ``test_password.py``) and a late makeself rewalk that tries
+# the saved winner first
+# (``test_makeself.py::test_a_later_walk_reuses_the_provider_answer``).
+
+
+def _run_in_thread(fn: Callable[[], object], *, timeout: float = 10) -> object:
+    """``fn()`` on another thread: its result or the exception it raised. Fails the
+    test, rather than hanging it, when ``fn`` is still blocked after ``timeout``."""
+    box: list[object] = []
+
+    def run() -> None:
+        try:
+            box.append(fn())
+        except BaseException as exc:  # noqa: BLE001 - returned to the test
+            box.append(exc)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    assert not thread.is_alive(), "blocked behind a thread waiting on the provider"
+    return box[0]
+
+
+def test_a_nested_member_reopens_while_another_thread_waits_on_the_provider() -> None:
+    """A member listed from an inner archive is opened again (``open_nested`` from
+    ``open_member``) while another thread's request waits on the provider: the
+    waiting request holds no handle guard, and the reopen state it set is its own
+    when the answer comes back."""
+    from tests.test_format_api_nested import (
+        _TWO,
+        IndexedBoxesHandler,
+        IndexedBoxesReader,
+    )
+
+    class LockedBoxes(IndexedBoxesReader):
+        """Box 0's members need the password ``right``; box 1's are plain."""
+
+        def open_member(self, member: ArchiveMember, locator: Any) -> Any:
+            if not member.name.startswith("0/"):
+                return super().open_member(member, locator)
+
+            def check(password: bytes) -> tuple[bytes | None, PasswordConfirmVerdict]:
+                return (
+                    (password, CONFIRMED) if password == b"right" else (None, REJECTED)
+                )
+
+            def then(_key: bytes, _verdict: PasswordConfirmVerdict) -> MemberData:
+                return IndexedBoxesReader.open_member(self, member, locator)
+
+            return NeedsPassword(member.name, check, member=member, then=then)
+
+    class LockedBoxesHandler(IndexedBoxesHandler):
+        supports_password = True
+
+        def open(self, source: ReaderSource, context: ReaderContext) -> LockedBoxes:
+            return LockedBoxes(source, context)
+
+    asking = threading.Event()
+    answer = threading.Event()
+
+    def provider(request: PasswordRequest) -> bytes | None:
+        asking.set()
+        assert answer.wait(10)
+        return b"right"
+
+    with registration_scope():
+        register_format(LockedBoxesHandler)
+        with open_archive(
+            io.BytesIO(_TWO),
+            format=LockedBoxesHandler.format,
+            password=provider,
+            concurrent_operations=True,
+        ) as reader:
+            reader.members()
+            locked: list[object] = []
+            waiting = threading.Thread(
+                target=lambda: locked.append(reader.read("0/etc/conf")), daemon=True
+            )
+            waiting.start()
+            assert asking.wait(10)
+            assert _run_in_thread(lambda: reader.read("1/usr/share/y")) == b"y"
+            assert _run_in_thread(lambda: reader.read("1/usr/bin/x")) == b"x" * 5000
+            answer.set()
+            waiting.join(10)
+            assert locked == [b"conf"]
+            # The answer is saved: the member opens again without the provider.
+            asking.clear()
+            assert reader.read("0/etc/conf") == b"conf"
+            assert not asking.is_set()
+
+
+def test_two_requests_on_one_shared_handle_run_their_callbacks_one_at_a_time(
+    tmp_path: Path,
+) -> None:
+    """Two threads each open an encrypted member: their requests overlap, and the
+    plugin's callbacks (``open_member``, ``check``, ``full_check``, ``then``) run
+    under the handle guard, one at a time, like any two member opens."""
+    path = _write(
+        tmp_path,
+        build_toyx(
+            [("a.txt", _SECRET, b"right"), ("b.txt", b"other data", b"right")],
+            checked=False,
+        ),
+    )
+    inside = 0
+    overlap: list[str] = []
+    lock = threading.Lock()
+    opened: list[str] = []
+    both_asked = threading.Event()
+
+    def guarded(name: str, fn: Callable[..., Any]) -> Callable[..., Any]:
+        def call(*args: Any) -> Any:
+            nonlocal inside
+            with lock:
+                inside += 1
+                if inside > 1:
+                    overlap.append(name)
+            try:
+                time.sleep(0.02)
+                return fn(*args)
+            finally:
+                with lock:
+                    inside -= 1
+
+        return call
+
+    class Watched(ToyXReader):
+        def open_member(self, member: ArchiveMember, locator: _Locator) -> Any:
+            request = guarded("open_member", super().open_member)(member, locator)
+            opened.append(member.name)
+            if len(opened) == 2:
+                both_asked.set()
+            if not isinstance(request, NeedsPassword):
+                return request
+            return NeedsPassword(
+                request.what,
+                guarded("check", request.check),
+                full_check=guarded("full_check", request.full_check),
+                member=request.member,
+                then=guarded("then", request.then),
+            )
+
+    class WatchedHandler(ToyXHandler):
+        def open(self, source: ReaderSource, context: ReaderContext) -> Watched:
+            return Watched(source, context)
+
+    def provider(request: PasswordRequest) -> bytes | None:
+        # Both requests are open before the first is answered.
+        assert both_asked.wait(10)
+        return b"right"
+
+    with registration_scope():
+        register_format(WatchedHandler)
+        with open_archive(
+            path, password=provider, concurrent_operations=True
+        ) as reader:
+            reader.members()
+            results: dict[str, bytes] = {}
+            threads = [
+                threading.Thread(
+                    target=lambda n=n: results.__setitem__(n, reader.read(n))
+                )
+                for n in ("a.txt", "b.txt")
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+    assert results == {"a.txt": _SECRET, "b.txt": b"other data"}
+    assert overlap == []

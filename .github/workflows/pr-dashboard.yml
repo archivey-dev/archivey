@@ -6,11 +6,19 @@ name: PR dashboard
 # maintainer. `scripts/review/pr_dashboard.py` reads GitHub and writes the issue; its
 # docstring says where each column comes from. It reads pull requests and writes only
 # that one issue, second models' `ok:` labels, stale or early `cold-review: <model>`
-# labels and the one `next:` label per pull request that says what it waits for (the
-# reason for `pull-requests: write`), and the `approvals` commit
-# status on each pull request's head: success once the `ok:<model>` labels cover what
-# the tier needs (the script's `approvals_status`). Branch protection can require that
-# status. Pin the issue once by hand after the first run creates it.
+# labels, the `review` label of an owed Opus round (with a run of the review loop), the
+# `proof` label of an owed proof pass (with a run of the proof pass), the
+# one `next:` label per pull request that says what it waits for, and the external-review
+# gate's `second-model: not needed` label and decision comment
+# (`scripts/review/external_gate.py`) (the reason for `pull-requests: write`), auto-merge
+# on pull requests at `next: merge` that agents may merge and nobody holds (with the
+# merge-queue App's token, never `GITHUB_TOKEN`; `enable_owed_auto_merge`), taking a
+# `hold` pull request out of the merge queue and turning its auto-merge off (same token;
+# `release_held`), and the `approvals` commit status on each pull request's head:
+# success once the `ok:<model>` labels cover what the tier needs and no `hold` label is
+# on (the script's `approvals_status`). That status stops a merge only once the `main`
+# ruleset requires it (not yet, 2026-12-17). Pin the issue once by hand after the first
+# run creates it.
 #
 # It runs on the events that change a row, and every 30 minutes as a backstop for those
 # that raise no event here (a CI run finishing, `main` moving under a pull request, a
@@ -53,8 +61,10 @@ permissions:
   checks: read
   statuses: write
   # Read, for the queued and running review-loop and proof-pass runs the Now column
-  # shows (`fetch_runs`).
-  actions: read
+  # shows (`fetch_runs`); write, to run the review loop for an owed Opus round
+  # (`start_owed_rounds`) and the proof pass (`start_owed_proofs`), since the labels it
+  # puts on start nothing by themselves.
+  actions: write
 
 jobs:
   dashboard:
@@ -78,7 +88,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The merge-queue App's token, for `enable_owed_auto_merge`: a pull request queued
+      # with `GITHUB_TOKEN` gets no `merge_group` run, so the queue would wait for
+      # checks that never start. Skipped (and nothing is queued) until the maintainer
+      # sets the `QUEUE_APP_ID` variable and the `QUEUE_APP_PRIVATE_KEY` secret.
+      - name: Mint the merge-queue token
+        id: queue
+        if: vars.QUEUE_APP_ID != ''
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.QUEUE_APP_ID }}
+          private-key: ${{ secrets.QUEUE_APP_PRIVATE_KEY }}
+
       - name: Update the PR dashboard
+        env:
+          QUEUE_TOKEN: ${{ steps.queue.outputs.token }}
+          # The App's own login: its enable, dequeue and disable events do not block a
+          # re-queue (`auto_merge_owed`). Empty, like the token, until the App is set up.
+          QUEUE_APP_LOGIN: ${{ steps.queue.outputs.app-slug && format('{0}[bot]', steps.queue.outputs.app-slug) || '' }}
         # `bash` sets pipefail, so the script's exit status survives `tee`.
         shell: bash
         run: |

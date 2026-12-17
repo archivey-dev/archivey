@@ -214,7 +214,8 @@ def compress_utils_has(module: Any, algorithm: str) -> bool:
     """Whether the compress-utils ``module`` decodes ``algorithm`` (``"lzo"``,
     ``"snappy"``). Each algorithm is a build option of compress-utils, and a build
     without one raises ``CompressError`` for every input, as it does for damaged data.
-    ``is_available`` is in every version archivey accepts (0.12.1 and later)."""
+    ``is_available`` is in every version archivey accepts (0.12.1 and later).
+    ``snappy_worker.compress_utils_has`` is a copy: keep the two in step."""
     try:
         return bool(module.is_available(algorithm))
     except ValueError:  # "Unknown algorithm": a name this build does not know
@@ -244,79 +245,6 @@ def _load_brotli() -> Callable[..., Any]:
 
 def _load_inflate64() -> Callable[..., Any]:
     return importlib.import_module("inflate64").Inflater
-
-
-def _load_bzip3() -> Callable[..., Any]:
-    return importlib.import_module("bz3.backends").BZ3Decompressor
-
-
-class _Snappy:
-    """Snappy's native raw-block decoder and CRC-32C, for the parent's framing
-    (``snappy_framed``). ``decoders`` and ``crcs`` list the packages the parent allows,
-    in its order of preference; each is used only if it imports here, and google-crc32c
-    only with its C extension. :meth:`chosen` says which were found."""
-
-    def __init__(self, decoders: list[str], crcs: list[str]) -> None:
-        self._decoder = ""
-        self._module: Any = None
-        # Packages that import here but were built without Snappy.
-        self._without: list[str] = []
-        for name in decoders:
-            try:
-                module = importlib.import_module(name)
-            except ImportError:
-                continue
-            if name == "compress_utils" and not compress_utils_has(module, "snappy"):
-                self._without.append(name)
-                continue
-            self._module = module
-            self._decoder = name
-            break
-        self._crc = ""
-        self._crc32c: Callable[[bytes], int] | None = None
-        for name in crcs:
-            try:
-                module = importlib.import_module(name)
-            except ImportError:
-                continue
-            if name == "google_crc32c":
-                if getattr(module, "implementation", None) != "c":
-                    continue
-                self._crc32c = module.value
-            else:
-                self._crc32c = module.crc32c
-            self._crc = name
-            break
-
-    def chosen(self) -> tuple[str, str, list[str]]:
-        """The raw-block decoder and the CRC package in use, ``""`` for none, and the
-        decoders skipped because their build has no Snappy."""
-        return self._decoder, self._crc, self._without
-
-    def chunk(self, body: bytes, size: int) -> bytes:
-        """One data chunk's work, so its bytes cross the pipe once each way: with
-        ``size`` >= 0, ``body`` is a raw block declaring ``size`` bytes, decoded here;
-        with ``size`` -1, ``body`` is the data itself and only its CRC is computed. The
-        reply is the decoded data (none for ``size`` -1), then, when a CRC package is
-        in use, the CRC-32C of the data as 4 little-endian bytes."""
-        if size >= 0:
-            if self._decoder == "compress_utils":
-                # expected_size is an upper bound, already checked by the parent.
-                algorithm = self._module.Algorithm.snappy
-                data = self._module.decompress(body, algorithm, expected_size=size)
-            else:
-                data = bytes(self._module.snappy.decompress_raw(body))
-            out = data
-        else:
-            data, out = body, b""
-        if self._crc32c is None:
-            return out
-        return out + self._crc32c(data).to_bytes(4, "little")
-
-
-def _load_snappy() -> Callable[..., Any]:
-    # The packages are imported by the constructor, each only if the parent allows it.
-    return _Snappy
 
 
 def _load_ppmd7() -> Callable[..., Any]:
@@ -440,12 +368,68 @@ LOADERS: dict[str, Callable[[], Callable[..., Any]]] = {
     "brotli": _load_brotli,
     "lzo": _load_lzo,
     "inflate64": _load_inflate64,
-    "bzip3": _load_bzip3,
-    "snappy": _load_snappy,
     "ppmd7": _load_ppmd7,
     "ppmd8": _load_ppmd8,
     "archivey_speedups": _load_archivey_speedups,
 }
+
+# The prefix of a codec name that is a package codec's native object
+# (``CodecHandler.native``): ``"native:bz3.backends:BZ3Decompressor"``.
+NATIVE_PREFIX = "native:"
+
+
+def _load_native(target: str) -> Callable[..., Any]:
+    """The object ``"module:Name"`` names (``Name`` may be dotted), imported here:
+    a package codec's native decoder class, or a worker class of its package."""
+    module_name, _, name = target.partition(":")
+    found: Any = _import_native_module(module_name)
+    for part in name.split("."):
+        found = getattr(found, part)
+    return found
+
+
+def _import_native_module(module_name: str) -> Any:
+    """``module_name`` imported, or, in a child for a module of archivey's own (the
+    worker class of a codec still in core until it moves to its package, such as
+    mozlz4's), loaded from its file: importing it as ``archivey.…`` imports the whole
+    package first. Such a module imports no ``archivey`` module itself. The parent,
+    which resolves a path with this code too, has ``archivey`` imported already and
+    imports the module as usual."""
+    if module_name.partition(".")[0] != "archivey" or "archivey" in sys.modules:
+        return importlib.import_module(module_name)
+    found = sys.modules.get(module_name)
+    if found is not None:
+        return found
+    import importlib.util as importlib_util
+    import os
+
+    # This file is ``archivey/internal/streams/codecs/decoder_worker.py``.
+    top = os.path.abspath(__file__)
+    for _ in range(5):
+        top = os.path.dirname(top)
+    path = os.path.join(top, *module_name.split(".")) + ".py"
+    spec = importlib_util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None or not os.path.isfile(path):
+        raise ModuleNotFoundError(f"No module named {module_name}", name=module_name)
+    module = importlib_util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        # As importlib does: a failed import leaves no half-made module behind.
+        sys.modules.pop(module_name, None)
+        raise
+    return module
+
+
+def _methods(decoder: object) -> list[str]:
+    """The public methods of ``decoder``."""
+    return sorted(
+        name
+        for name in dir(decoder)
+        if not name.startswith("_") and callable(getattr(decoder, name, None))
+    )
+
 
 # Codecs whose decoder's ``unused_data`` is not part of the state, because reading it
 # changes it: pyppmd builds that value once, on its first read after ``eof``, and keeps
@@ -458,9 +442,20 @@ _SUFFIXES = ("unused_data", "unconsumed_tail")
 _PREDICATES = ("is_finished", "can_accept_more_data")
 
 
-def _state(codec: str, decoder: object, result: object) -> dict[str, object]:
+def _state(
+    codec: str, decoder: object, result: object, data: bytes | None = None
+) -> dict[str, object]:
     """The state dict of an ``OK`` reply: what the parent's proxy needs to answer
-    ``eof`` and the rest without a round trip, plus a ``result`` that is not bytes."""
+    ``eof`` and the rest without a round trip, plus a ``result`` that is not bytes.
+
+    ``data`` is the input the call was given. A package object's
+    ``unconsumed_tail`` that is not the end of it (the call's first bytes were not
+    its input, or it had none) is sent as bytes, since the parent cannot cut it
+    from its copy. A package object's ``unused_data`` is always sent as bytes: the
+    parent rebuilds a length only as its old copy grown by the end of the input,
+    and a package may replace the value instead (lz4.frame after ``reset()``). It
+    is empty until a stream ends and short after, so the bytes cost little."""
+    native = codec.startswith(NATIVE_PREFIX)
     state: dict[str, object] = {}
     for name in _FLAGS:
         value = getattr(decoder, name, None)
@@ -472,7 +467,15 @@ def _state(codec: str, decoder: object, result: object) -> dict[str, object]:
         for name in _SUFFIXES:
             value = getattr(decoder, name, False)
             if isinstance(value, bytes):
-                state[name] = len(value)
+                state[name] = (
+                    value
+                    if native
+                    and (
+                        name == "unused_data"
+                        or (value and not (data and data.endswith(value)))
+                    )
+                    else len(value)
+                )
             elif value is None:  # lz4.frame keeps None until it has some
                 state[name] = None
     for name in _PREDICATES:
@@ -481,6 +484,10 @@ def _state(codec: str, decoder: object, result: object) -> dict[str, object]:
             state[name] = bool(method())
     if result is not None and not isinstance(result, bytes):
         state["result"] = result
+    elif result is None and native:
+        # A package object's method that returns ``None``: its stand-in returns
+        # ``None`` too, not the empty output a reply without a result reads as.
+        state["result_none"] = True
     if isinstance(decoder, _Codecs):
         state["report"] = decoder.report()
     return state
@@ -493,8 +500,14 @@ def _send(out: IO[bytes], tag: int, arg: int = 0, payload: bytes = b"") -> None:
     out.flush()
 
 
-def _reply(out: IO[bytes], codec: str, decoder: object, result: object = None) -> None:
-    state = marshal.dumps(_state(codec, decoder, result))
+def _reply(
+    out: IO[bytes],
+    codec: str,
+    decoder: object,
+    result: object = None,
+    data: bytes | None = None,
+) -> None:
+    state = marshal.dumps(_state(codec, decoder, result, data))
     output = result if isinstance(result, bytes) else b""
     out.write(FRAME.pack(OK, len(state), len(state) + len(output)))
     out.write(state)
@@ -520,18 +533,37 @@ def _serve(stdin: IO[bytes], stdout: IO[bytes]) -> None:
             if tag == OPEN:
                 decoder = None
                 codec, args, kwargs = marshal.loads(payload)
-                build = LOADERS[codec]()
+                if codec.startswith(NATIVE_PREFIX):
+                    build = _load_native(codec[len(NATIVE_PREFIX) :])
+                else:
+                    build = LOADERS[codec]()
                 _reply(stdout, codec, None)
-                decoder = build(*args, **kwargs)
-                _reply(stdout, codec, decoder)
+                # A package's object is guarded as a kernel is: a Rust panic comes
+                # back as ``KernelPanic``, which the parent raises as corruption.
+                decoder = (
+                    _kernel_call(build, args, kwargs)
+                    if codec.startswith(NATIVE_PREFIX)
+                    else build(*args, **kwargs)
+                )
+                # A package codec's object: its public methods, so the parent's
+                # stand-in has exactly those (``native_codec.ChildNative``).
+                _reply(
+                    stdout,
+                    codec,
+                    decoder,
+                    _methods(decoder) if codec.startswith(NATIVE_PREFIX) else None,
+                )
             elif tag == CALL:
                 method, args, kwargs, has_data = marshal.loads(payload[:arg])
                 function = getattr(decoder, method)
-                if has_data:
-                    result = function(payload[arg:], *args, **kwargs)
+                data = payload[arg:] if has_data else None
+                if data is not None:
+                    args = (data, *args)
+                if codec.startswith(NATIVE_PREFIX):
+                    result = _kernel_call(function, args, kwargs)
                 else:
                     result = function(*args, **kwargs)
-                _reply(stdout, codec, decoder, result)
+                _reply(stdout, codec, decoder, result, data)
             elif tag == GET:
                 value = getattr(decoder, payload.decode("ascii"), b"")
                 _reply(stdout, codec, decoder, bytes(value or b""))

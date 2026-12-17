@@ -153,6 +153,10 @@ diagnostic on its member, whose context names the codec used. Those are the name
 encoding the archive uses. `open_archive(encoding=)` did the same for one call before 0.6.0; it
 still works with a `DeprecationWarning`.
 
+A RAR5 name is declared UTF-8, so no fallback applies to it: bytes that are not UTF-8 stay as
+surrogate escapes, with no such diagnostic, and a form no RAR writer makes gets
+`MEMBER_NAME_ENCODING_MISMATCH` instead.
+
 ??? note "Why does valid UTF-8 win over `fallback_encoding`?"
     Text in another encoding almost never happens to be valid UTF-8. `café`, `Müller` and `Größe`,
     written in Latin-1, all fail to decode as UTF-8. So a name that decodes as UTF-8 almost

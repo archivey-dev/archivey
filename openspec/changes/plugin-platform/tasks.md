@@ -29,17 +29,48 @@
   core's codec table naming the handler and loading it on the first decode
   (`codecs/core_handler.py`, the codec side of 0.3a's registration); raw LZO1X uses it
   with no restart points (a SquashFS LZO image and a direct block decode that ends at
-  end of input; the size check before any allocation; a short last block). pbzx is
-  done: `PbzxHandler`, its module on the list of 0.1, each xz chunk from
+  end of input; the size check before any allocation; a short last block). pbzx is done:
+  `PbzxHandler`, its module on the list of 0.1, each xz chunk from
   `CodecCall.core_decompressor(StreamFormat.XZ)` (capped, isolated, noted, errors
-  translated), and core's codec table naming the handler
+  translated), and core's codec table naming the handler. mozlz4 is done:
+  `MozLz4Handler` with `stored_metadata` for the size, its block decoded by
+  `call.native()` through a worker class (`mozlz4_worker.Lz4Block`, which a decoder
+  child loads by its file, not through `archivey`), its memory check on the public
+  `CodecCall.check_decoder_memory`, and core's table giving the extension aliases and
+  the lz4 requirement. The seek-point hooks of the 12-14 ruling are public
+  (`CodecHandler.further_stream_restarts` for lz4's further frames,
+  `CodecHandler.seek_index`, a generator of blocks, for bzip3's header walk). lz4 is done:
+  `Lz4Handler` with `further_stream_magic` (frame, legacy and skippable magics),
+  `frame_check` (`FrameCheck`), `further_stream_restarts` for further frames, its frame
+  and legacy blocks from `call.native()` through `lz4_worker.lz4_native`, and the content
+  checksum as the public `StreamChecksumError` (davi 12-14); core's table gives the
+  requirement and the shell-script payload check. bzip3 is done: `Bzip3Handler` with
+  `seek_index` for its header walk, its decoder from `call.native()`
+  (`bz3.backends:BZ3Decompressor`, `native_isolation = "known_crashes"`, the binding's
+  `ValueError` as `NativeError`), its memory check on `CodecCall.check_decoder_memory`;
+  it still sets the decoder's `checks_output`, which no public name documents yet.
+  `CodecHandler.speedups` and `CodecCall.native(optional=True)` are public (davi 12-14):
+  `None` when no speed-up module can run, else the object built with `libraries=`; a
+  missing one is listed in `faster_with`; core's table entries keep their own
+  `missing_speedups` reports. Snappy is done: `SnappyHandler` with four `speedups`
+  (`compress_utils`, `cramjam` for blocks; `google_crc32c`, `crc32c` for the CRC)
+  built by `call.native(optional=True)` as `snappy_worker.SnappyNative`, which reports
+  the ones it uses (`libraries_used`); a block a package refuses is decided in Python. lzop is
+  done for `.lzo` files: `LzopHandler` with `stored_metadata` (name, time, mode),
+  archivey-speedups' LZO1X kernel from `call.speedup`, else compress-utils from
+  `call.native(optional=True)` (`lzop_worker.LzoNative`), else Python. Raw LZO1X
+  (SquashFS blocks) stays core's `lzo_codec` until the richer decoder is public.
 - [ ] 0.3a The in-process registration a ported codec uses before the manifest
   exists: the handler class declares its native target and takes the probe context
   in Python, and core's present dispatch by method id and by block call reaches the
   new handler, so every entry point the codec has today still works (file
   detection, whole-file read, container method, block). Group 4 then reads the same
   declarations from the manifest. Brotli's port passes its probe and read tests, the
-  7z member path and the isolation checks in this step
+  7z member path and the isolation checks in this step. The native declaration is done:
+  `CodecHandler.native`, `native_isolation` and `native_errors`, `CodecCall.native()`
+  (the object in this process, or a stand-in in a child of core's pool), and
+  `NativeError` for every listed library error in both places (R25, R26); its
+  first users are the codec ports
 - [x] 0.4 The public kernel helper (revision check, panic guard, child), used by core
   and by the moved readers; `archivey-speedups` unchanged (R1). Shape: `speedup(name)`
   on `ReaderContext` and `CodecCall`, returning the kernel or `None`; the interfaces in

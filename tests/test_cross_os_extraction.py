@@ -35,6 +35,7 @@ from archivey.exceptions import (
     ResourceLimitError,
 )
 from archivey.internal import (
+    dry_run as dry_run_module,
     extraction,
     filters as filters_module,
     long_paths,
@@ -49,7 +50,11 @@ from archivey.types import (
     MemberType,
     OverwritePolicy,
 )
-from tests.extract_util import lock_directories_at_once, open_and_extract
+from tests.extract_util import (
+    lock_directories_at_once,
+    open_and_extract,
+    windows_unlink,
+)
 
 _PORTABLE = pytest.mark.parametrize(
     "policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD]
@@ -1069,6 +1074,54 @@ def test_a_symlink_to_a_trailing_dot_name_on_windows_reaches_the_file(
     assert not (dest / "raw").exists()
 
 
+def _fail_landing_on(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Make ``os.replace`` onto ``name`` fail, as when another process holds the
+    destination open on Windows."""
+    real = os.replace
+
+    def replace(src: object, dst: object, *args: object, **kwargs: object) -> None:
+        if os.path.basename(os.fspath(dst)) == name:  # type: ignore[arg-type]
+            raise PermissionError(errno.EACCES, "Access is denied", src, None, dst)
+        real(src, dst, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+@pytest.mark.parametrize(
+    "specs,name",
+    [
+        ([("ro", "f", b"data")], "f"),
+        # The link's temp is a second name of ``f``'s read-only file.
+        ([("ro", "f", b"data"), ("hard", "h", "f")], "h"),
+    ],
+    ids=["file", "hard-link"],
+)
+def test_a_failed_landing_of_a_read_only_member_leaves_no_temp_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    specs: list[tuple[str, str, object]],
+    name: str,
+) -> None:
+    """The member's mode makes its temp read-only before the landing. When the
+    landing fails, the temp is removed all the same, and a file the temp shared
+    keeps its mode (Windows report, finding 2)."""
+    windows_unlink(monkeypatch)
+    _fail_landing_on(monkeypatch, name)
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar(specs)),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        on_problem="continue",
+    )
+    assert report.results[-1].status is ExtractionStatus.FAILED
+    assert sorted(p.name for p in dest.iterdir()) == sorted(
+        n for _, n, _ in specs if n != name
+    )
+    if name == "h":
+        assert not os.stat(dest / "f").st_mode & stat.S_IWUSR
+
+
 # --- Paths past MAX_PATH ------------------------------------------------------------
 
 
@@ -1097,6 +1150,17 @@ def test_the_extended_prefix_starts_at_two_hundred_characters() -> None:
     assert long_paths.extended(roundabout) == roundabout
 
 
+def test_the_extended_prefix_limit_counts_utf16_code_units() -> None:
+    # Win32 measures MAX_PATH in UTF-16 code units, and a character past U+FFFF (an
+    # emoji) takes two: this path is 152 characters to Python and 267 units to Windows.
+    path = "C:\\" + "a" * 29 + "\\" + "\U0001f4f7" * 115 + ".txt"
+    assert len(path) < 200
+    assert long_paths.extended(path) == "\\\\?\\" + path
+    # A character inside the BMP takes one unit, as an ASCII one does.
+    bmp = "C:\\" + "\u00e9" * 150
+    assert long_paths.extended(bmp) == bmp
+
+
 def test_extended_prefix_is_stripped_for_display() -> None:
     assert long_paths.plain("\\\\?\\C:\\a\\b") == "C:\\a\\b"
     assert long_paths.plain("\\\\?\\UNC\\server\\share\\a") == "\\\\server\\share\\a"
@@ -1110,8 +1174,9 @@ def test_long_path_is_a_no_op_off_windows() -> None:
     assert long_paths.long_path(path) is path
 
 
-def _fake_long_paths(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Take the Windows long-path route on POSIX, for every path.
+def _fake_long_paths(monkeypatch: pytest.MonkeyPatch, *, at: int = 0) -> list[str]:
+    """Take the Windows long-path route on POSIX, for every path of ``at`` characters
+    or more once absolute (every path, by default).
 
     A second leading ``/`` names the same file on Linux, so the run still works, and
     pathlib keeps it (POSIX leaves two leading slashes to the implementation), so a
@@ -1122,7 +1187,7 @@ def _fake_long_paths(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     seen: list[str] = []
 
     def fake(path: str) -> str:
-        if path.startswith("//"):
+        if path.startswith("//") or len(os.path.abspath(path)) < at:
             return path
         seen.append(path)
         return "/" + os.path.abspath(path)
@@ -1277,6 +1342,47 @@ def test_filesystem_calls_take_the_long_path_form(
             assert path is None or not str(path).startswith("//")
 
 
+@_POSIX_SYMLINKS
+def test_a_dry_run_reaches_a_long_name_in_a_short_scratch_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dry run's scratch walks (``scratch_tree``, ``remove_scratch``) list a
+    folder, then act on the entries they find in it. A folder short enough to pass as
+    given can hold an entry whose path is past the limit, so each entry's path must go
+    through the helper itself rather than take the folder's form. On Windows with long
+    paths off, the link read failed and the scratch copy was left behind. The path walk
+    is the one Windows takes."""
+    monkeypatch.setattr(dry_run_module, "_FD_WALK", False)
+    scratch_root = Path(tempfile.gettempdir()).resolve()
+    # The scratch folder, ``d`` and ``d/e`` stay under the limit; the link in ``d``
+    # and the file in ``d/e`` are past it.
+    at = len(os.path.join(scratch_root, "archivey-dry-run-xxxxxxxx", "out", "d")) + 20
+    _fake_long_paths(monkeypatch, at=at)
+    calls = _spy_on_paths(monkeypatch, scratch_root)
+    report = open_and_extract(
+        io.BytesIO(
+            _tar(
+                [
+                    ("file", "d/f", b"1"),
+                    ("sym", "d/" + "l" * 40, "f"),
+                    ("file", "d/e/" + "g" * 40, b"2"),
+                ]
+            )
+        ),
+        tmp_path / "out",
+        dry_run=True,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 3
+    assert report._dry_run_links == (("d/" + "l" * 40, "f"),)
+    unrouted = [
+        call
+        for call in calls
+        if not call.split(" ", 1)[1].startswith("//")
+        and len(call.split(" ", 1)[1]) >= at
+    ]
+    assert unrouted == [], "\n".join(unrouted)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in prefix is POSIX-only")
 def test_long_path_errors_name_the_plain_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1323,6 +1429,12 @@ def test_too_long_path_without_long_path_support_is_typed() -> None:
     extended = _win_error(3, errno.ENOENT)
     extended.filename = "\\\\?\\C:\\" + "d" * 300
     assert extraction._typed_os_error(extended, "m") is extended
+    # Win32 counts UTF-16 units: 152 characters, 267 units.
+    emoji = _win_error(3, errno.ENOENT)
+    emoji.filename = "C:\\" + "a" * 29 + "\\" + "\U0001f4f7" * 115 + ".txt"
+    typed = extraction._typed_os_error(emoji, "m")
+    assert isinstance(typed, ExtractionError)
+    assert "too long" in typed.message
 
 
 @pytest.mark.skipif(os.name != "nt", reason="MAX_PATH is a Win32 limit")
@@ -2234,3 +2346,173 @@ def test_a_refused_landing_on_a_parked_copy_is_not_a_clash(
             overwrite=OverwritePolicy.ERROR,
         )
     assert landings == 1
+
+
+def test_a_directory_link_replacing_a_file_lands_by_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the Windows route, a directory link under REPLACE over the caller's file
+    ``a``: ``os.replace`` cannot move a directory link onto a name there, so the file
+    is removed once the link is made, and the link renamed into place."""
+    calls = _record_symlinks(monkeypatch)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "a").write_bytes(b"caller")
+    report = open_and_extract(
+        io.BytesIO(_tar([("dir", "d", None), ("sym", "a", "d")])),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+    )
+    assert [r.status for r in report] == [ExtractionStatus.EXTRACTED] * 2
+    assert os.readlink(dest / "a") == "d"
+    assert [(target, kind) for target, _name, kind in calls] == [("d", True)]
+    assert sorted(os.listdir(dest)) == ["a", "d"]
+
+
+def test_a_directory_link_whose_rename_fails_marks_the_file_overwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same route, with the rename into place failing: the file ``README`` the
+    link replaces was removed first, so its member stops reporting EXTRACTED, and the
+    temporary link is not left behind."""
+    _record_symlinks(monkeypatch)
+    real_rename = os.rename
+
+    def rename(src: str, dst: str) -> None:
+        if os.path.basename(str(dst)) == "README":
+            raise PermissionError(errno.EACCES, "Access is denied", str(dst))
+        real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", rename)
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(
+            _tar([("file", "README", b"A"), ("dir", "d", None), ("sym", "readme", "d")])
+        ),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        on_problem="continue",
+    )
+    first, directory, link = report.results
+    assert link.status is ExtractionStatus.FAILED
+    assert directory.status is ExtractionStatus.EXTRACTED
+    assert first.status is ExtractionStatus.OVERWRITTEN
+    assert first.path is None
+    assert sorted(os.listdir(dest)) == ["d"]
+
+
+def test_a_symlink_the_platform_refuses_keeps_a_directory_link_it_would_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows without the symlink privilege: the caller's directory link ``a -> d``,
+    then ``sym a -> e`` under REPLACE. The old link stays until the new one is made,
+    so a creation that fails leaves it."""
+    dest = tmp_path / "out"
+    (dest / "d").mkdir(parents=True)
+    os.symlink("d", dest / "a")
+    monkeypatch.setattr(
+        extraction, "_is_windows_directory_link", lambda st: stat.S_ISLNK(st.st_mode)
+    )
+
+    def no_symlinks(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(errno.EPERM, "A required privilege is not held")
+
+    monkeypatch.setattr(os, "symlink", no_symlinks)
+    report = open_and_extract(
+        io.BytesIO(_tar([("sym", "a", "e")])),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        on_problem="continue",
+    )
+    assert [r.status for r in report] == [ExtractionStatus.FAILED]
+    assert os.readlink(dest / "a") == "d"
+
+
+def test_a_link_refused_after_landing_puts_back_the_symlink_it_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows the check before landing cannot follow the old symlink as the new
+    link: the caller's ``current -> stable``, then ``sym current -> current`` under
+    REPLACE, is refused only once it has landed. The symlink it replaced is put back."""
+    monkeypatch.setattr(extraction, "_WINDOWS", True)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "stable").write_bytes(b"x")
+    os.symlink("stable", dest / "current")
+    report = open_and_extract(
+        io.BytesIO(_tar([("sym", "current", "current")])),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        on_problem="continue",
+    )
+    assert [r.status for r in report] == [ExtractionStatus.BLOCKED]
+    assert os.readlink(dest / "current") == "stable"
+    assert sorted(os.listdir(dest)) == ["current", "stable"]
+
+
+def test_a_file_link_replacing_a_directory_link_lands_by_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the Windows route, the caller's directory link ``a -> d``, then
+    ``sym a -> f`` (a file link) under REPLACE: Windows will not move anything over a
+    directory link, so the old link is removed once the new one is made, and the new
+    one renamed into place."""
+    _record_symlinks(monkeypatch)
+    monkeypatch.setattr(
+        extraction, "_is_windows_directory_link", lambda st: stat.S_ISLNK(st.st_mode)
+    )
+    real_replace = os.replace
+
+    def replace(src: str, dst: str) -> None:
+        if os.path.islink(dst):
+            raise PermissionError(errno.EACCES, "Access is denied", str(dst))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    dest = tmp_path / "out"
+    (dest / "d").mkdir(parents=True)
+    (dest / "f").write_bytes(b"x")
+    os.symlink("d", dest / "a")
+    report = open_and_extract(
+        io.BytesIO(_tar([("sym", "a", "f")])),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+    )
+    assert [r.status for r in report] == [ExtractionStatus.EXTRACTED]
+    assert os.readlink(dest / "a") == "f"
+    assert sorted(os.listdir(dest)) == ["a", "d", "f"]
+
+
+def test_a_symlink_that_cannot_be_put_back_is_reported_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The caller's ``current -> stable``, then ``sym current -> current`` refused once
+    it has landed (Windows), with the put-back of ``current`` failing: the link is
+    gone, and the run says so."""
+    monkeypatch.setattr(extraction, "_WINDOWS", True)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "stable").write_bytes(b"x")
+    os.symlink("stable", dest / "current")
+    real_symlink = os.symlink
+
+    def symlink(src: str, dst: str, target_is_directory: bool = False) -> None:
+        if os.path.basename(dst) == "current":
+            raise PermissionError(errno.EPERM, "A required privilege is not held")
+        real_symlink(src, dst)
+
+    monkeypatch.setattr(os, "symlink", symlink)
+    with caplog.at_level("WARNING"):
+        report = open_and_extract(
+            io.BytesIO(_tar([("sym", "current", "current")])),
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            on_problem="continue",
+        )
+    assert [r.status for r in report] == [ExtractionStatus.BLOCKED]
+    assert sorted(os.listdir(dest)) == ["stable"]
+    shown = repr(str(dest / "current"))
+    expected = f"Could not put back symlink {shown}: [Errno 1] A required privilege"
+    assert [r.getMessage() for r in caplog.records if "put back" in r.getMessage()] == [
+        f"{expected} is not held"
+    ]
