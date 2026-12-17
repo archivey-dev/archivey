@@ -332,8 +332,11 @@ from Joliet). A format that decodes a path one component at a time SHALL give th
 of the deepest component a fallback decoded. A member with `name_encoding` set SHALL get a
 `MEMBER_NAME_FALLBACK_ENCODING` report naming the same codec, kept on the member as the
 diagnostic policy and `max_retained_diagnostic_references` allow; the field does not
-depend on that. A ZIP member listed from its local header alone, with no central
-directory entry, carries the field without the report.
+depend on that. Two kinds of member carry the field without the report: a ZIP member
+listed from its local header alone, with no central directory entry, and a RAR5 member
+whose name is not strict UTF-8 (`"surrogateescape"`; RAR5 declares UTF-8 and no
+`fallback_encoding` applies, so the name is either a form RAR writes or reported as
+`MEMBER_NAME_ENCODING_MISMATCH`, per `format-rar`).
 
 `is_anti` SHALL be derived (`type == MemberType.ANTI`); there is no `is_anti` field.
 `is_current` SHALL mean “live for default extract / path identity”: last-entry-wins

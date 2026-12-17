@@ -1671,7 +1671,13 @@ class ArchiveMember:
     ``ArchiveyConfig.max_retained_diagnostic_references`` like every report: the field
     is set whether or not the report is kept on the member. A ZIP member listed from its
     local header alone (no central directory, damage before it, or a pipe cut before
-    it) carries the field without the report."""
+    it) carries the field without the report. A RAR5 name that is not valid UTF-8 is
+    ``"surrogateescape"`` too, but ``fallback_encoding`` does not apply to it and it
+    gets no fallback report: RAR5 declares UTF-8, so it gets
+    ``MEMBER_NAME_ENCODING_MISMATCH`` instead, except for the forms RAR's own
+    ``WideToUtf`` writes (a lone surrogate in three bytes, WinRAR's form for an NTFS
+    name; a value above U+10FFFF in four bytes, which RAR for Linux keeps), which get
+    no report."""
 
     # Private internal fields (not part of the public contract)
     _member_id: int | None = field(default=None, repr=False, compare=False)
@@ -1722,10 +1728,12 @@ class ArchiveMember:
     takes this member from a nested reader still compares it by name
     (``_earlier_same_name``). Not part of the public contract."""
     _name_fallback_reported: bool = field(default=False, repr=False, compare=False)
-    """Set once a reader reported ``MEMBER_NAME_FALLBACK_ENCODING`` for this member, so
-    a listing that hands the member on (a TAR inside a makeself) adds no second report.
-    Kept apart from ``diagnostics``, which a zero retention cap leaves empty. Not part
-    of the public contract."""
+    """Set once a reader has settled what to report about this member's name: it
+    reported ``MEMBER_NAME_FALLBACK_ENCODING``, or it decided that none applies (a RAR5
+    name, to which ``fallback_encoding`` does not apply). A listing that hands the
+    member on (a TAR inside a makeself, a RAR inside a plugin) then adds no report of
+    its own. Kept apart from ``diagnostics``, which a zero retention cap leaves empty.
+    Not part of the public contract."""
     _size_unread: bool = field(default=False, repr=False, compare=False)
     """Set while ``size`` is ``None`` and a full read of the member would fill it in.
 
