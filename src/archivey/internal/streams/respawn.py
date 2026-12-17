@@ -208,31 +208,18 @@ class RespawnStream(ReadOnlyIOStream):
             # for one byte — read(-1) here would pull the rest of a corrupt
             # member into memory.
             n = 1 if n < 0 else min(n, 1)
-        if not whole or self._pos == self._size:
-            return self._read_inner(inner, n)
-        # A read to the end reads up to the size, over short chunks too, and probes
-        # in the same call. On their own calls, later chunks and the probe would
-        # come from ``readall()``'s next ``read(-1)``, whose raise drops the bytes
-        # before it. If any step raises, the caller stays where it was and the next
-        # read respawns the inner to get there again.
-        start = self._pos
-        parts: list[bytes] = []
-        try:
-            while self._pos < self._size:
-                part = self._read_inner(inner, self._size - self._pos)
-                if not part:
-                    break
-                parts.append(part)
-            if parts and self._pos == self._size:
-                parts.append(self._read_inner(inner, 1))
-        except BaseException:
-            self._pos = start
-            # The frame's own list goes first: the raise's traceback keeps the frame.
-            parts.clear()
-            raise
-        if len(parts) == 1:
-            return parts[0]
-        return b"".join(parts)
+        data = self._read_inner(inner, n)
+        if whole and data and self._pos == self._size:
+            # A read to the end probes in the same call. On its own call, the probe
+            # would come from ``readall()``'s next ``read(-1)``, whose raise drops
+            # these bytes. If it raises here, the caller stays where it was and the
+            # next read respawns the inner to get there again.
+            try:
+                data += self._read_inner(inner, 1)
+            except BaseException:
+                self._pos -= len(data)
+                raise
+        return data
 
     def _read_inner(self, inner: BinaryIO, n: int) -> bytes:
         """``inner.read(n)`` of a member of known size, counted."""
