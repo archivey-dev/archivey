@@ -1070,6 +1070,32 @@ def test_a_sized_respawn_readall_whose_end_probe_raised_loses_no_bytes() -> None
     assert stream.readall() == DATA
 
 
+class _ShortFailsOnceAtEnd(_FailsOnceAtEnd):
+    """:class:`_FailsOnceAtEnd` whose reads return at most 100 bytes."""
+
+    def read(self, n: int | None = -1, /) -> bytes:
+        if n is not None and n > 100:
+            n = 100
+        return super().read(n)
+
+
+def test_a_sized_respawn_readall_over_short_reads_whose_end_probe_raised_loses_no_bytes() -> (
+    None
+):
+    """Codex C1: a producer that returns short chunks reads the member in several
+    reads before the end probe; the probe's failure keeps every one of them."""
+    stream = RespawnStream(
+        lambda: io.BytesIO(DATA),
+        _ShortFailsOnceAtEnd(DATA),
+        size=len(DATA),
+        what="member",
+    )
+    with pytest.raises(OSError, match="transient"):
+        stream.readall()
+    assert stream.tell() == 0
+    assert stream.readall() == DATA
+
+
 def test_a_program_stream_raises_its_exit_status_again_on_a_retry() -> None:
     """A read at the end that raised the program's exit status raises it again: a
     retry must not take the end for a clean one after the bytes were dropped."""
