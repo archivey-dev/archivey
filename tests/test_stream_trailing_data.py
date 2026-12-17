@@ -30,7 +30,7 @@ from archivey.exceptions import CorruptionError, DiagnosticRaisedError, Truncate
 from archivey.internal.streams.codecs.base import _SKIPPABLE_FRAME
 from archivey.internal.streams.codecs.bzip2_codec import _BZIP2_STREAMS
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
-from archivey.internal.streams.codecs.lz4_legacy import LEGACY_MAGIC
+from archivey.internal.streams.codecs.lz4_codec import LEGACY_MAGIC
 from archivey.internal.streams.codecs.lzip_decoder import (
     _SIZE_FIELD as _LZIP_SIZE_FIELD,
 )

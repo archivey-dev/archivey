@@ -67,8 +67,8 @@ from archivey.formats import (
 from archivey.internal.excluded_libraries import as_reported
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs import deps
+from archivey.internal.streams.codecs.core_handler import LZ4_REQUIREMENT
 from archivey.internal.streams.codecs.isolated import Natives, natives_for
-from archivey.internal.streams.codecs.lz4_codec import LZ4_REQUIREMENT
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,

@@ -602,6 +602,72 @@ built-in bzip2, bzip3, lzop, LZ4 and Snappy codecs SHALL use the same declaratio
 | `holds_back_errors = True`, damaged block, `seekable=True` | the error raises after the good bytes, with no second decode before it |
 | the same, `holds_back_errors = False` | one second decoder is built to find the bytes before the damage |
 
+### Requirement: A codec's optional native speed-ups
+
+A `CodecHandler` MAY list modules that only speed it up in `speedups`, a tuple of
+non-empty import names sharing none with `requires`; registration SHALL refuse any
+other value with `ArchiveyUsageError`. A missing `speedups` module SHALL leave the
+format's support unchanged and SHALL be listed in `FormatAvailability.faster_with`, and
+one the library policy turns off SHALL be listed with the policy as its reason.
+`CodecCall.native(optional=True)` SHALL return `None` when none of `speedups` is
+installed and allowed, SHALL otherwise build the `native` object with `libraries=`
+those that are, in the handler's order, here or in a decoder child alike, and SHALL
+raise `ArchiveyUsageError` for a handler with no `speedups` or a caller that passes
+`libraries=`. When the object has a `libraries_used()` method, archivey SHALL list what
+it returns in `backends_used` and SHALL return `None` when it returns none; without
+the method, archivey SHALL list every library passed. A detection probe's decode SHALL
+list none. When the object has a `libraries_failed()` method, archivey SHALL log a
+warning, once per process and place (a decoder child or the caller's process), for
+each library it names among those passed, and SHALL pass that library to no later
+object that runs in the place where it failed; objects in the other place SHALL still
+get it.
+
+#### Scenario: optional speed-ups
+
+| Case | Expected |
+| --- | --- |
+| `speedups` = installed, missing, installed, installed | the object gets the three installed, in order |
+| one turned off by the policy | the object gets the others |
+| none installed, or all turned off | `None` |
+| `libraries_used()` returns the first | `backends_used` lists that one |
+| `libraries_used()` returns none | `None` |
+| no `libraries_used()` | `backends_used` lists every library passed |
+| `libraries_failed()` names one | one warning; later objects in the same place are not passed it |
+| it failed in a decoder child, then an object runs in the caller's process | that object is passed it |
+| a missing speed-up | `FULL`, listed in `faster_with` |
+| a speed-up the policy turns off | listed in `faster_with` with a reason |
+| a list, an empty name, or a module also in `requires` | `ArchiveyUsageError` at registration |
+
+### Requirement: A codec declares further-stream magics and per-frame checks
+
+A `concatenated` `CodecHandler` MAY set `further_stream_magic`, a non-empty tuple of
+non-empty `bytes`; archivey SHALL then start a further stream at bytes that begin with
+any of them, instead of the offset-0 magics of `magic`, and SHALL raise
+`CorruptionError` for bytes one byte off any of them. A handler MAY set `frame_check`
+to a `FrameCheck(head, judge)`; archivey SHALL call `judge` with a frame's first
+`head` bytes once they are known to be that frame's own, and SHALL NOT call it for a
+frame shorter than `head`, except one that fills a whole read before its end. A frame
+shorter than `head` that has content SHALL count as one without a check. archivey SHALL
+count a read at `Verification.CHECKSUM` only when every frame with content was judged
+`True`; frames judged `None` are ignored. Registration SHALL refuse with
+`ArchiveyUsageError` a `further_stream_magic` that is not such a tuple, a `frame_check`
+that is not a `FrameCheck` with a positive `int` `head` and a callable `judge`, and a
+handler with both `frame_check` and `checks_content`. A `StreamChecksumError` from
+`translate_exception` SHALL be handled as core's own whole-stream checksum failures are.
+The built-in LZ4 codec SHALL use these declarations.
+
+#### Scenario: frames and further magics
+
+| Case | Expected |
+| --- | --- |
+| frame, skip frame, frame, with the skip magic in `further_stream_magic` | both frames' output |
+| the same without `further_stream_magic` | the first frame's output; the rest ends the data |
+| a further magic one byte off | `CorruptionError` |
+| two checked frames, or with a skip frame between | `CHECKSUM` |
+| one frame unchecked | `LENGTH` |
+| a checked frame shorter than `head`, between checked frames | `LENGTH`, under any read size |
+| a bad declaration | `ArchiveyUsageError` at registration |
+
 ### Requirement: A codec gives seek points a decode has not reached
 
 A `restart_points` codec MAY override `CodecHandler.further_stream_restarts(head)`. For

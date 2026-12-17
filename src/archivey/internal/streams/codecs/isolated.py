@@ -18,7 +18,7 @@ from __future__ import annotations
 import lzma
 import zlib
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol
 
 from archivey.config import ProcessIsolation
 from archivey.internal.overrides import override
@@ -69,11 +69,6 @@ class LzoChildError(ValueError):
     child process."""
 
 
-class SnappyChildError(ValueError):
-    """Stand-in for a Snappy package's refusal of a raw block in a child process
-    (cramjam's ``DecompressionError``, compress-utils' ``CompressError``)."""
-
-
 def _known(*classes: type[Exception] | None) -> dict[tuple[str, str], type[Exception]]:
     return {
         (cls.__module__, cls.__qualname__): cls for cls in classes if cls is not None
@@ -90,10 +85,6 @@ _LZO_ERRORS: dict[tuple[str, str], type[Exception]] = {
 }
 _BROTLI_ERRORS: dict[tuple[str, str], type[Exception]] = {
     ("*", "error"): BrotliChildError
-}
-_SNAPPY_ERRORS: dict[tuple[str, str], type[Exception]] = {
-    ("*", "DecompressionError"): SnappyChildError,
-    ("*", "CompressError"): SnappyChildError,
 }
 PPMD_ERRORS: dict[tuple[str, str], type[Exception]] = {
     ("*", "PpmdError"): PpmdChildError
@@ -119,9 +110,6 @@ _TYPICAL_DECODER_MEMORY = 8 << 20
 _BZ2_DECODER_MEMORY = 3600 << 10
 # brotli: the ring buffer of the default 22-bit window.
 _BROTLI_DECODER_MEMORY = 4 << 20
-# bzip3: libbzip3's state for the bzip3 tool's default 16 MiB blocks (``bzip3_codec``
-# counts it per file before the decoder is built).
-_BZIP3_DECODER_MEMORY = 96 << 20
 
 
 def _lzma_decoder_memory(
@@ -201,24 +189,6 @@ class ChildDecompressor(_ChildProxy):
         return self._child.unused_data()
 
 
-class ChildSnappyNatives(_ChildProxy):
-    """Snappy's native raw-block decoder and CRC-32C in a child, held for one stream
-    (the worker's ``_Snappy``). The framing stays in this process; a data chunk costs
-    one round trip, which decodes it and computes its CRC together."""
-
-    def chosen(self) -> tuple[str, str, list[str]]:
-        """The decoder and the CRC package the child found, ``""`` for none, and the
-        decoders it skipped because their build has no Snappy."""
-        self._child.call("chosen", None)
-        decoder, crc, without = cast("tuple[str, str, list[str]]", self._child.result)
-        return decoder, crc, without
-
-    def chunk(self, body: bytes, size: int) -> bytes:
-        """The worker's ``_Snappy.chunk``: decoded data (``size`` >= 0), then the
-        CRC-32C as 4 little-endian bytes when the child has a CRC package."""
-        return self._child.call("chunk", body, (size,))
-
-
 class ChildZlibDecompressor(ChildDecompressor):
     """A zlib decompressor in a child."""
 
@@ -280,18 +250,6 @@ class ChildPpmdDecoder(_ChildProxy):
     @property
     def unused_data(self) -> bytes:
         return self._child.get("unused_data") if self.eof else b""
-
-
-class _Bzip3Child(DecoderChild):
-    isolated_unless_none = True
-
-
-class ChildBzip3Decompressor(_ChildProxy):
-    """A ``bz3`` ``BZ3Decompressor`` in a child. ``Bzip3Decompressor`` reads the
-    framing and calls only ``decompress``."""
-
-    def decompress(self, data: bytes) -> bytes:
-        return self._child.call("decompress", data)
 
 
 class Natives:
@@ -472,38 +430,6 @@ class Natives:
             assert inflate64 is not None
             return inflate64.Inflater()
         return ChildInflater(self._child("inflate64"))
-
-    def bzip3_decompressor(self, setting: str) -> Any:
-        """A ``bz3`` ``BZ3Decompressor``; needs bzip3 installed. Not imported here
-        when isolated. ``setting`` is the ``process_isolation`` value, named in the
-        error when no child can start: bzip3 decodes in a child under every setting
-        but ``NONE``."""
-        if not self.isolated:
-            bz3 = deps.bzip3.load()
-            assert bz3 is not None
-            decoder = bz3.backends.BZ3Decompressor()
-            note_native_memory(decoder, _BZIP3_DECODER_MEMORY)
-            return decoder
-        reason = decoder_child_unavailable_reason("bzip3")
-        if reason is not None:
-            raise isolation_error(reason, setting, isolated_unless_none=True)
-        try:
-            child = _Bzip3Child("bzip3", setting=setting)
-        except DecoderChildStartError as exc:
-            raise isolation_error(str(exc), setting, isolated_unless_none=True) from exc
-        return ChildBzip3Decompressor(child)
-
-    def snappy_natives(
-        self, decoders: list[str], crcs: list[str]
-    ) -> ChildSnappyNatives:
-        """Snappy's native packages in a child, held for one stream; only when
-        isolated. ``decoders`` and ``crcs`` are the packages allowed, in order."""
-        assert self.isolated
-        return ChildSnappyNatives(
-            self._child(
-                "snappy", (), {"decoders": decoders, "crcs": crcs}, known=_SNAPPY_ERRORS
-            )
-        )
 
     def package_available(self, lazy: deps.LazyOptional) -> bool:
         """Whether a lazily imported package can decode. In-process this imports it

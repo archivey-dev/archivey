@@ -107,7 +107,7 @@ def test_a_codec_call_checks_its_limits_and_notes_the_reader_usage() -> None:
     usage = ResourceUsageRecorder()
     call = CodecCall(
         limits=DecoderLimits(max_decoder_memory=1 << 16),
-        _speedups=CallSpeedups(frozenset(), isolated=False, usage=usage),
+        _speedups=CallSpeedups(frozenset(), usage=usage),
     )
     call.check_decoder_memory(1 << 16, what="the block")
     assert (usage._decoder_memory, usage._decoder_memory_what) == (1 << 16, "the block")

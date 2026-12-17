@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import os
 import random
+import sys
 import tarfile
 import types
 from collections.abc import Callable
@@ -30,30 +32,27 @@ from archivey import (
 )
 from archivey.config import ProcessIsolation
 from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.formats import CodecCall
+from archivey.internal import native_codec
+from archivey.internal.kernels import CallSpeedups
 from archivey.internal.resource_usage import ResourceUsageRecorder
-from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.decoder_child import POOL
-from archivey.internal.streams.codecs.isolated import ISOLATED
+from archivey.internal.streams.codecs.snappy_codec import SnappyHandler
 from archivey.internal.streams.codecs.snappy_framed import (
     MAX_CHUNK_DATA,
-    NATIVE_DECODERS,
     STREAM_IDENTIFIER,
-    ChildChunks,
+    ChunkDecoder,
     LocalChunks,
+    NativeChunks,
     SnappyFormatError,
     SnappyFramedDecompressor,
-    _allowed,
-    checked_by_python,
     chunk_decoder,
-    crc32c_function,
     crc32c_python,
     decode_raw_chunk,
     decode_raw_python,
     masked_crc,
-    raw_block_decoder,
 )
-from archivey.internal.streams.decompressor_stream import release_decoder_children
-from archivey.types import OptionalLibrary
+from archivey.internal.streams.codecs.snappy_worker import CRCS, DECODERS, SnappyNative
 from tests.conftest import importorskip
 from tests.streams_util import NonSeekableBytesIO
 from tests.test_lzop import use_compress_utils_without_lzo_or_snappy
@@ -66,9 +65,9 @@ _REPROS = (
     / "repros"
 )
 
-_BACKENDS: dict[str, OptionalLibrary | None] = {
-    "compress-utils": OptionalLibrary.COMPRESS_UTILS,
-    "cramjam": OptionalLibrary.CRAMJAM,
+_BACKENDS: dict[str, str | None] = {
+    "compress-utils": "compress_utils",
+    "cramjam": "cramjam",
     "python": None,
 }
 
@@ -77,7 +76,7 @@ _BACKENDS: dict[str, OptionalLibrary | None] = {
 def backend(request: pytest.FixtureRequest) -> str:
     library = _BACKENDS[request.param]
     if library is not None:
-        importorskip(library.value)
+        importorskip(library)
     return request.param
 
 
@@ -87,25 +86,52 @@ def decode(backend: str) -> Callable[[bytes, int], bytes]:
     library = _BACKENDS[backend]
     if library is None:
         return decode_raw_python
-    module = deps.snappy_libraries[library].load()
-    assert module is not None
-    return NATIVE_DECODERS[library](module)
+    native = SnappyNative((library,))
+    assert native.libraries_used() == [library]
+
+    def decode_native(block: bytes, size: int) -> bytes:
+        reply = native.chunk(block, size)
+        if reply is None:
+            raise SnappyFormatError(f"{library} refused the raw block")
+        return reply[0]
+
+    return decode_native
 
 
-def _hide(monkeypatch: pytest.MonkeyPatch, *libraries: OptionalLibrary) -> None:
-    for library in libraries:
-        monkeypatch.setitem(
-            deps.snappy_libraries, library, deps.LazyOptional(library, present=False)
-        )
+def _hide(monkeypatch: pytest.MonkeyPatch, *libraries: str) -> None:
+    """archivey reads ``.sz`` as if ``libraries`` were not installed."""
+    kept = tuple(name for name in SnappyHandler.speedups if name not in libraries)
+    monkeypatch.setattr(SnappyHandler, "speedups", kept)
 
 
 @pytest.fixture
 def selected(backend: str, monkeypatch: pytest.MonkeyPatch) -> str:
     """archivey reads ``.sz`` with ``backend``: the other native packages look absent."""
-    _hide(
-        monkeypatch, *(lib for lib in NATIVE_DECODERS if lib is not _BACKENDS[backend])
-    )
+    _hide(monkeypatch, *(lib for lib in DECODERS if lib != _BACKENDS[backend]))
     return backend
+
+
+def _chunks(
+    isolation: str = "NONE",
+    excluded: frozenset[str] = frozenset(),
+    usage: ResourceUsageRecorder | None = None,
+) -> tuple[ChunkDecoder, CallSpeedups]:
+    """What ``SnappyHandler`` decodes chunks with, for a caller with ``isolation``
+    and ``excluded`` libraries; release the second item's lease after use."""
+    state = CallSpeedups(
+        excluded,  # type: ignore[arg-type]  # module names, as a policy holds them
+        isolation=isolation,
+        native=native_codec.NativeTarget(
+            str(SnappyHandler.native),
+            "native_decoders",
+            frozenset(),
+            SnappyHandler.speedups,
+        ),
+        usage=usage,
+        label="snappy",
+    )
+    call = CodecCall(_speedups=state)
+    return chunk_decoder(call.native(optional=True)), state
 
 
 # --- building streams -------------------------------------------------------------------
@@ -198,7 +224,7 @@ def _read_all(
     decode: Callable[[bytes, int], bytes], data: bytes, step: int, max_length: int
 ) -> bytes:
     """Drive the decompressor as archivey's stream reader does."""
-    d = SnappyFramedDecompressor(LocalChunks(decode, crc32c_python))
+    d = SnappyFramedDecompressor(LocalChunks(decode))
     out = bytearray()
     pos = 0
     while not d.eof:
@@ -348,7 +374,7 @@ def test_feeding_pattern_does_not_change_the_output(
 
 
 def test_a_skippable_chunk_is_not_held(decode: Callable[[bytes, int], bytes]) -> None:
-    d = SnappyFramedDecompressor(LocalChunks(decode, crc32c_python))
+    d = SnappyFramedDecompressor(LocalChunks(decode))
     big = _chunk(0xFE, b"\0" * (4 << 20))
     stream = _frame(big, _data_chunk(b"after"))
     out = bytearray()
@@ -363,7 +389,7 @@ def test_a_skippable_chunk_is_not_held(decode: Callable[[bytes, int], bytes]) ->
 def test_an_impossible_chunk_length_is_refused_before_its_bytes_arrive(
     decode: Callable[[bytes, int], bytes],
 ) -> None:
-    d = SnappyFramedDecompressor(LocalChunks(decode, crc32c_python))
+    d = SnappyFramedDecompressor(LocalChunks(decode))
     header = b"\x00" + (0xFFFFFF).to_bytes(3, "little")
     d.decompress(STREAM_IDENTIFIER)
     with pytest.raises(SnappyFormatError, match="outside"):
@@ -663,55 +689,61 @@ def test_study_raw_repros(decode: Callable[[bytes, int], bytes], name: str) -> N
 # --- picking the backend ----------------------------------------------------------------
 
 
-def test_the_first_installed_native_decoder_is_picked(
+class _Refused(Exception):
+    pass
+
+
+def _fake_compress_utils(snappy: bool = True) -> types.SimpleNamespace:
+    return types.SimpleNamespace(
+        is_available=lambda algorithm: snappy and algorithm == "snappy",
+        decompress=lambda block, algorithm, expected_size: b"cu",
+        Algorithm=types.SimpleNamespace(snappy="snappy"),
+        CompressError=_Refused,
+    )
+
+
+def _fake_cramjam() -> types.SimpleNamespace:
+    return types.SimpleNamespace(
+        snappy=types.SimpleNamespace(decompress_raw=lambda block: b"cj"),
+        DecompressionError=_Refused,
+    )
+
+
+def test_the_first_usable_native_decoder_is_picked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    picked: list[OptionalLibrary] = []
-    for library in NATIVE_DECODERS:
-        monkeypatch.setitem(
-            deps.snappy_libraries, library, deps.LazyOptional(library, present=True)
-        )
-        module = types.SimpleNamespace(is_available=lambda _algorithm: True)
-        monkeypatch.setattr(deps.snappy_libraries[library], "load", lambda m=module: m)
-        monkeypatch.setitem(
-            NATIVE_DECODERS,
-            library,
-            lambda module, library=library: picked.append(library) or decode_raw_python,
-        )
-    raw_block_decoder()
-    assert picked == [OptionalLibrary.COMPRESS_UTILS]
-    raw_block_decoder(excluded=frozenset({OptionalLibrary.COMPRESS_UTILS}))
-    assert picked[-1] == OptionalLibrary.CRAMJAM
+    monkeypatch.setitem(sys.modules, "compress_utils", _fake_compress_utils())
+    monkeypatch.setitem(sys.modules, "cramjam", _fake_cramjam())
+    native = SnappyNative(DECODERS)
+    assert native.libraries_used() == ["compress_utils"]
+    assert native.chunk(b"", 2) == (b"cu", -1)
+    # The handler's order, not the worker's, decides.
+    assert SnappyNative(("cramjam", "compress_utils")).libraries_used() == ["cramjam"]
+    # A compress-utils build without Snappy is passed over.
+    monkeypatch.setitem(sys.modules, "compress_utils", _fake_compress_utils(False))
+    assert SnappyNative(DECODERS).libraries_used() == ["cramjam"]
 
 
-def test_python_decodes_when_no_native_package_can(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _hide(monkeypatch, *NATIVE_DECODERS)
-    assert raw_block_decoder() is decode_raw_python
-    # Excluded or isolated, an installed package is not used either.
-    assert raw_block_decoder(excluded=frozenset(NATIVE_DECODERS)) is decode_raw_python
-
-
-_CRC_LIBRARIES = (OptionalLibrary.GOOGLE_CRC32C, OptionalLibrary.CRC32C)
-
-
-def test_excluded_native_crc_packages_leave_the_python_crc() -> None:
-    assert crc32c_function(frozenset(_CRC_LIBRARIES)) is crc32c_python
+def test_python_decodes_when_no_native_package_can() -> None:
+    chunks, state = _chunks(excluded=frozenset(SnappyHandler.speedups))
+    assert isinstance(chunks, LocalChunks)
+    assert chunks.decode is decode_raw_python
+    assert chunk_decoder(None).decode is decode_raw_python  # type: ignore[attr-defined]
+    state.lease.release()
 
 
 def _crc_installed() -> bool:
-    return any(deps.snappy_libraries[lib].available() for lib in _CRC_LIBRARIES)
+    return any(native_codec.module_installed(name) for name in CRCS)
 
 
 def test_isolated_runs_the_native_packages_in_a_child(selected: str) -> None:
-    chunks = chunk_decoder(natives=ISOLATED)
-    if selected == "python" and not _crc_installed():
-        assert isinstance(chunks, LocalChunks)
-        assert (chunks.decode, chunks.crc32c) == (decode_raw_python, crc32c_python)
-        return
-    assert isinstance(chunks, ChildChunks)
+    chunks, state = _chunks("NATIVE_DECODERS")
     try:
+        if selected == "python" and not _crc_installed():
+            assert isinstance(chunks, LocalChunks)
+            return
+        assert isinstance(chunks, NativeChunks)
+        assert isinstance(chunks._native, native_codec.ChildNative)
         data = _sample(MAX_CHUNK_DATA)
         assert chunks(True, _raw(data)) == (data, crc32c_python(data))
         assert chunks(False, data) == (data, crc32c_python(data))
@@ -721,35 +753,61 @@ def test_isolated_runs_the_native_packages_in_a_child(selected: str) -> None:
         with pytest.raises(SnappyFormatError):
             chunks(True, b"\x05\x09\xff\xff")
     finally:
-        release_decoder_children(chunks)
+        state.lease.release()
 
 
-def test_isolated_without_usable_packages_needs_no_child(
+@pytest.mark.parametrize("error", ["ImportError", "RuntimeError"])
+@pytest.mark.parametrize("isolation", ["NONE", "NATIVE_DECODERS"])
+def test_a_package_that_cannot_be_imported_is_skipped(
+    isolation: str,
+    error: str,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    _hide(monkeypatch, *deps.snappy_libraries)
-    chunks = chunk_decoder(natives=ISOLATED)
-    assert isinstance(chunks, LocalChunks)
-    assert (chunks.decode, chunks.crc32c) == (decode_raw_python, crc32c_python)
+    """A package that is found but fails to import, however (a missing shared library
+    raises ImportError, a broken wheel anything), is skipped and logged, as
+    ``LazyOptional.load`` does in core. Only found packages reach the import, so an
+    ImportError there never means "not installed"."""
+    (tmp_path / "cramjam.py").write_text(f'raise {error}("broken cramjam")\n')
+    POOL.close_idle()
+    try:
+        # Children inherit PYTHONPATH when they start: the idle ones are closed
+        # before and after.
+        monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+        monkeypatch.syspath_prepend(str(tmp_path))
+        monkeypatch.delitem(sys.modules, "cramjam", raising=False)
+        monkeypatch.setattr(SnappyHandler, "speedups", ("cramjam",))
+        # The parent caches find_spec per process: an earlier test may have found
+        # no cramjam.
+        monkeypatch.setattr(native_codec, "module_installed", lambda name: True)
+        monkeypatch.setattr(native_codec, "_FAILED", {})
+        offered: list[tuple[str, ...]] = []
+        real = native_codec.usable_speedups
 
+        def spy(
+            names: tuple[str, ...], excluded: frozenset[str], *, in_child: bool
+        ) -> tuple[str, ...]:
+            offered.append(real(names, excluded, in_child=in_child))
+            return offered[-1]
 
-def test_a_package_the_child_cannot_import_is_skipped(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Found in this process but not importable in the child: here, cramjam where it is
-    # not installed.
-    if deps.snappy_libraries[OptionalLibrary.CRAMJAM].available():
-        pytest.skip("cramjam is installed")
-    others = [
-        lib for lib in deps.snappy_libraries if lib is not OptionalLibrary.CRAMJAM
-    ]
-    _hide(monkeypatch, *others)
-    lazy = deps.LazyOptional(OptionalLibrary.CRAMJAM, present=True)
-    monkeypatch.setitem(deps.snappy_libraries, OptionalLibrary.CRAMJAM, lazy)
-    assert isinstance(chunk_decoder(natives=ISOLATED), LocalChunks)
-    assert lazy.child_import_failed
-    # Not tried again: no child starts.
-    assert isinstance(chunk_decoder(natives=ISOLATED), LocalChunks)
+        monkeypatch.setattr(native_codec, "usable_speedups", spy)
+        with caplog.at_level(logging.WARNING, logger="archivey.streams"):
+            for _ in range(2):  # the second open is not offered cramjam
+                usage = ResourceUsageRecorder()
+                chunks, state = _chunks(isolation, usage=usage)
+                try:
+                    assert isinstance(chunks, LocalChunks)
+                    assert usage.backends() == ()
+                finally:
+                    state.lease.release()
+        # Warned here, in both places, once.
+        assert caplog.text.count("broken cramjam") == 1
+        assert [name for name, _ in native_codec._FAILED] == ["cramjam"]
+        assert offered == [("cramjam",), ()]
+    finally:
+        monkeypatch.undo()
+        POOL.close_idle()
 
 
 @pytest.mark.parametrize("isolated", [False, True])
@@ -762,16 +820,11 @@ def test_a_compress_utils_built_without_snappy_is_not_used(
     POOL.close_idle()
     try:
         use_compress_utils_without_lzo_or_snappy(tmp_path, monkeypatch)
-        _hide(monkeypatch, OptionalLibrary.CRAMJAM, *_CRC_LIBRARIES)
+        _hide(monkeypatch, "cramjam", *CRCS)
         usage = ResourceUsageRecorder()
-        if isolated:
-            chunks = chunk_decoder(natives=ISOLATED, usage=usage)
-            assert isinstance(chunks, LocalChunks)
-            assert chunks.decode is decode_raw_python
-            # Not asked again: no child starts for the next stream.
-            assert not _allowed(NATIVE_DECODERS, frozenset(), ISOLATED)
-        else:
-            assert raw_block_decoder(usage=usage) is decode_raw_python
+        chunks, state = _chunks("NATIVE_DECODERS" if isolated else "NONE", usage=usage)
+        assert isinstance(chunks, LocalChunks)
+        state.lease.release()
         assert usage.backends() == ()
         data = _sample(MAX_CHUNK_DATA + 5)
         isolation = (
@@ -785,6 +838,28 @@ def test_a_compress_utils_built_without_snappy_is_not_used(
     finally:
         monkeypatch.undo()
         POOL.close_idle()
+
+
+@pytest.mark.parametrize("isolation", ["NONE", "NATIVE_DECODERS"])
+def test_the_packages_used_are_noted(isolation: str) -> None:
+    usage = ResourceUsageRecorder()
+    _, state = _chunks(isolation, usage=usage)
+    state.lease.release()
+    used = [
+        name for name in SnappyHandler.speedups if native_codec.module_installed(name)
+    ]
+    # At most one per job, the first installed of each.
+    expected = [
+        names[0]
+        for names in (
+            [n for n in used if n in DECODERS],
+            [n for n in used if n in CRCS],
+        )
+        if names
+    ]
+    assert [(u.name, u.used_for) for u in usage.backends()] == [
+        (name, "snappy") for name in expected
+    ]
 
 
 def test_open_stream_reads_through_the_child(selected: str) -> None:
@@ -803,18 +878,30 @@ _LONG_TAG_LITERALS = {
 }
 
 
-@pytest.mark.parametrize("block", sorted(_LONG_TAG_LITERALS))
-def test_a_block_a_native_package_refuses_is_decided_in_python(block: bytes) -> None:
-    def refuses(block: bytes, size: int) -> bytes:
-        raise SnappyFormatError("refused")
+class _FakeNative:
+    """A native object whose decoder refuses every block, or returns ``out``."""
 
+    def __init__(self, out: bytes | None, used: list[str]) -> None:
+        self._out = out
+        self._used = used
+
+    def libraries_used(self) -> list[str]:
+        return self._used
+
+    def chunk(self, body: bytes, size: int) -> tuple[bytes, int] | None:
+        return None if self._out is None else (self._out, -1)
+
+
+@pytest.mark.parametrize("block", sorted(_LONG_TAG_LITERALS))
+@pytest.mark.parametrize("out", [None, b"wrong length"], ids=["refused", "wrong"])
+def test_a_block_a_native_package_refuses_is_decided_in_python(
+    block: bytes, out: bytes | None
+) -> None:
     expected = _LONG_TAG_LITERALS[block]
-    assert decode_raw_chunk(checked_by_python(refuses), block) == expected
-    assert decode_raw_chunk(checked_by_python(lambda b, n: b"x" * (n + 1)), block) == (
-        expected
-    )
+    chunks = NativeChunks(_FakeNative(out, ["compress_utils"]))
+    assert chunks(True, block) == (expected, crc32c_python(expected))
     with pytest.raises(SnappyFormatError, match="Python decoder"):
-        decode_raw_chunk(checked_by_python(refuses), b"\x04\x01\x00")
+        chunks(True, b"\x04\x01\x00")
 
 
 def test_every_backend_reads_the_long_tag_literals(selected: str) -> None:
@@ -825,20 +912,14 @@ def test_every_backend_reads_the_long_tag_literals(selected: str) -> None:
             assert reader.read() == data
 
 
-@pytest.mark.parametrize(
-    "library", [OptionalLibrary.GOOGLE_CRC32C, OptionalLibrary.CRC32C]
-)
-def test_each_native_crc32c_matches_python(
-    library: OptionalLibrary, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    importorskip(library.value)
-    if library is OptionalLibrary.CRC32C:
-        _hide(monkeypatch, OptionalLibrary.GOOGLE_CRC32C)
-    native = crc32c_function()
-    assert native is not crc32c_python
+@pytest.mark.parametrize("library", CRCS)
+def test_each_native_crc32c_matches_python(library: str) -> None:
+    importorskip(library)
+    native = SnappyNative((library,))
+    assert native.libraries_used() == [library]
     for size in (0, 1, 9, 4096, 65536):
         data = os.urandom(size)
-        assert native(data) == crc32c_python(data)
+        assert native.chunk(data, -1) == (b"", crc32c_python(data))
 
 
 def test_google_crc32c_without_its_c_extension_is_not_used(
@@ -850,10 +931,5 @@ def test_google_crc32c_without_its_c_extension_is_not_used(
         raise AssertionError("google-crc32c's Python fallback was used")
 
     fallback = types.SimpleNamespace(implementation="python", value=value)
-    monkeypatch.setitem(
-        deps.snappy_libraries,
-        OptionalLibrary.GOOGLE_CRC32C,
-        types.SimpleNamespace(load=lambda: fallback),
-    )
-    _hide(monkeypatch, OptionalLibrary.CRC32C)
-    assert crc32c_function() is crc32c_python
+    monkeypatch.setitem(sys.modules, "google_crc32c", fallback)
+    assert SnappyNative(("google_crc32c",)).libraries_used() == []

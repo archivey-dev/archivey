@@ -1057,6 +1057,19 @@ def test_next_on_a_deep_pr_goes_proof_then_a_second_model() -> None:
     # The proof pass read SHAS[3] and its fixes were pushed: Opus reads them.
     unsettled = [OPUS_OK, proof_marker(SHAS[3])]
     assert next_of(labels=deep, comments=unsettled) == "opus"
+    # Five rounds before the proof pass belong to the last phase: Opus reads the fixes.
+    # Once the agents' share of the ceiling is spent, only the maintainer's `review`
+    # starts it.
+    used = [
+        opus_round(n, SHAS[2], "approved", f"2026-11-24T{n:02d}:00:00Z")
+        for n in range(1, dash.LOOP_AGENT_TOTAL + 1)
+    ]
+    five = used[: dash.LOOP_AGENT_ROUNDS]
+    assert next_of(labels=deep, comments=[*five, proof_marker(SHAS[3])]) == "opus"
+    assert next_of(labels=deep, comments=[*used, proof_marker(SHAS[3])]) == (
+        "maintainer"
+    )
+    assert next_of(labels=deep, comments=[*used[:-1], proof_marker(SHAS[3])]) == "opus"
     # The proof pass read the head and nothing has been pushed: with its threads open
     # the implementer is fixing them; with none, the first cold read is next.
     clean = [OPUS_OK, proof_marker(SHAS[4])]
@@ -1090,6 +1103,23 @@ def test_next_after_a_second_model_s_findings() -> None:
     ]
     assert next_of(labels=deep, comments=[OPUS_OK, proof], reviews=spent) == (
         "maintainer"
+    )
+    # Fixes pushed after Codex read SHAS[3], but the loop's agent rounds are spent:
+    # only the maintainer's `review` label runs the Opus round the recheck waits on
+    # (#2102 sat at `next: opus` with nothing able to start it).
+    # (Per review phase: five rounds before Codex's review do not spend it; the
+    # agents' share of the ceiling does.)
+    used = [
+        opus_round(n, SHAS[2], "approved", f"2026-11-24T{n:02d}:00:00Z")
+        for n in range(1, dash.LOOP_AGENT_TOTAL + 1)
+    ]
+    five = used[: dash.LOOP_AGENT_ROUNDS]
+    assert next_of(labels=deep, comments=[*five, proof], reviews=[codex3]) == "opus"
+    assert (
+        next_of(labels=deep, comments=[*used, proof], reviews=[codex3]) == "maintainer"
+    )
+    assert (
+        next_of(labels=deep, comments=[*used[:-1], proof], reviews=[codex3]) == "opus"
     )
 
 
@@ -1785,3 +1815,48 @@ def test_a_dispatched_run_is_matched_by_its_run_name() -> None:
             f'run-name: "{prefix} #${{{{ github.event.pull_request.number || inputs.pr }}}}"'
             in text
         ), wf
+
+
+# --- the loop's agent rounds count per review phase ------------------------------------
+
+
+def test_agent_rounds_count_since_the_last_proof_pass_or_second_model() -> None:
+    """2026-12-17, #2102: five Opus rounds across the loop, the proof pass's fixes and a
+    second model's findings spent the agent rounds, so the dashboard sent the next round
+    to the maintainer. Like the gate (`review_loop_gate.phase_rounds`), it now counts
+    the rounds since the latest proof pass or second-model review."""
+    early = [
+        opus_round(n, SHAS[1], "findings", f"2026-11-22T0{n}:00:00Z")
+        for n in range(1, dash.LOOP_AGENT_ROUNDS + 1)
+    ]
+    proof = proof_marker(SHAS[2], at="2026-11-22T10:00:00Z")
+    # After the proof pass, one round asked for changes at SHAS[3]; SHAS[4] has the
+    # fixes and has sat still.
+    later = opus_round(6, SHAS[3], "findings", "2026-11-23T12:00:00Z")
+    pr = node(labels=("risk: deep",), comments=[*early, proof, later])
+    row = dash.summarize(pr, now=QUIET)
+    assert (row.rounds, row.phase_rounds) == (6, 1)
+    assert row.next == "opus"
+    assert dash.review_round_owed(pr, row, QUIET)
+    # A second model's review starts a phase too.
+    codex = review("codex", "changes", SHAS[3], at="2026-11-23T13:00:00Z")
+    assert (
+        dash.summarize(node(comments=[*early, later], reviews=[codex])).phase_rounds
+        == 0
+    )
+    # Cursor's cold read too: it is one of `SECOND_MODELS`.
+    cursor = review(
+        "Cursor", "changes", SHAS[3], at="2026-11-23T13:00:00Z", author="cursor[bot]"
+    )
+    assert (
+        dash.summarize(node(comments=[*early, later], reviews=[cursor])).phase_rounds
+        == 0
+    )
+    # Past the agents' share of the ceiling, every phase is spent.
+    many = dash.summarize(node(comments=[*early, later], reviews=[codex]))
+    assert not many.agent_rounds_spent
+    many.rounds = dash.LOOP_AGENT_TOTAL
+    assert many.agent_rounds_spent
+    # Without either, every round counts and the maintainer's label is the way on.
+    spent = node(labels=("risk: deep",), comments=[*early, later])
+    assert dash.summarize(spent, now=QUIET).next == "maintainer"

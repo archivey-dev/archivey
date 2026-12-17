@@ -255,6 +255,18 @@ def _keys_from_dict(node: ast.Dict) -> set[str]:
 def _collect_ctor_keys(
     node: ast.Call, path: Path, member: set[str], info: set[str]
 ) -> None:
+    # A codec handler's ``StoredMetadata(name_key="...")``: core writes the decoded
+    # stored name to the member's ``extra`` under that key.
+    func = node.func
+    called = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+    if called == "StoredMetadata":
+        for keyword in node.keywords:
+            if keyword.arg != "name_key":
+                continue
+            for value in ast.walk(keyword.value):
+                if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                    member.add(value.value)
+        return
     ctor = _call_ctor(node.func)
     if ctor is None:
         return
