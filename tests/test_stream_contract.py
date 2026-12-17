@@ -952,6 +952,9 @@ _RETRY_ONLY: dict[str, Factory] = {
     "BudgetDrawStream": _budget_draws,
     "_DecodedWindow": _decoded_window,
     "_SpanWindow": _span_window,
+    "_UnconfirmedZipCryptoStream-confirm": lambda inner: _UnconfirmedZipCryptoStream(
+        inner, payload_complete=lambda: True, confirmed_after=100
+    ),
 }
 
 
@@ -1306,6 +1309,25 @@ def test_a_forward_rar_source_read_to_the_end_that_raised_loses_no_bytes() -> No
     assert source.read() == data
 
 
+def test_a_7z_read_ahead_keeps_its_head_when_the_rest_raises() -> None:
+    """A bounded read past the read-ahead head takes the head only once the read of
+    the rest returns, so a retry still starts with the head."""
+
+    class _FailsFirst(io.BytesIO):
+        failed = False
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if not self.failed:
+                self.failed = True
+                raise OSError("transient")
+            return super().read(n)
+
+    stream = _ReadAheadStream(b"HEAD", _FailsFirst(DATA))
+    with pytest.raises(OSError, match="transient"):
+        stream.read(10)
+    assert stream.read(10) == b"HEAD" + DATA[:6]
+
+
 def test_a_forward_rar_source_read_to_the_end_copies_the_rest_once() -> None:
     """The read to the end returns the held rest in one copy: its peak is the held
     bytes and the result, not a slice of them as well."""
@@ -1366,6 +1388,38 @@ def test_a_window_serves_no_kept_bytes_once_its_walk_moved_on(window: str) -> No
         decoded.finish()
     with pytest.raises(ArchiveyUsageError, match="moved on"):
         stream.read(10)
+
+
+def _zipcrypto_kept() -> _UnconfirmedZipCryptoStream:
+    """A ZipCrypto confirm stream holding the 100 bytes before the confirm point: a
+    read that crossed it raised further on."""
+    inner = _FailsOnceFrom(DATA, at=100)
+    stream = _UnconfirmedZipCryptoStream(
+        cast("BinaryIO", inner), payload_complete=lambda: True, confirmed_after=100
+    )
+    with pytest.raises(OSError, match="transient"):
+        stream.read(300)
+    assert inner.failed
+    return stream
+
+
+def test_a_zipcrypto_stream_counts_its_kept_bytes_from_the_caller_s_position() -> None:
+    """``tell``, a relative ``seek`` and ``readinto`` after a failed read count from
+    the caller's position, not past the kept bytes."""
+    stream = _zipcrypto_kept()
+    assert stream.tell() == 0
+    assert stream.seek(10, io.SEEK_CUR) == 10
+    buf = bytearray(50)
+    assert stream.readinto(buf) == 50
+    assert bytes(buf) == DATA[10:60]
+    assert stream.tell() == 60
+    assert stream.read(300) == DATA[60:360]
+
+
+def test_a_zipcrypto_stream_reads_none_after_a_failed_read() -> None:
+    """``read(None)`` with kept bytes reads to the end, as ``read(-1)`` does."""
+    stream = _zipcrypto_kept()
+    assert stream.read(None) == DATA
 
 
 class _ChunkyFailsFrom(io.BytesIO):

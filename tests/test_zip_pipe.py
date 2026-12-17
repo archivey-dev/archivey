@@ -2987,3 +2987,76 @@ def test_an_overrun_under_a_crc_of_the_declared_bytes_never_verifies(
     assert expected[1] is not Verification.CHECKSUM
     with NonSeekableBytesIO(bytes(raw)) as pipe:
         assert outcome(pipe, pipe=True) == expected
+
+
+class _FailsOnceFrom(io.RawIOBase):
+    """A pipe whose first read from offset ``at`` on fails once, taking nothing."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__()
+        self._inner = io.BytesIO(data)
+        self._at = at
+        self.failed = False
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
+        if not self.failed and self._inner.tell() >= self._at:
+            self.failed = True
+            raise OSError("transient")
+        return self._inner.readinto(b)
+
+
+@pytest.mark.parametrize(
+    "method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED], ids=["stored", "deflated"]
+)
+def test_a_member_read_to_the_end_that_raised_loses_no_bytes(method: int) -> None:
+    """A member's ``read()`` over a pipe goes in chunks; when the source fails once
+    partway, the retry returns every byte, not the rest after the chunks before."""
+    content = random.Random(489).randbytes(300_000)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=method) as zf:
+        zf.writestr("a.bin", content)
+    raw = buf.getvalue()
+    source = _FailsOnceFrom(raw, at=len(raw) * 2 // 3)
+    with archivey.open_archive(source, pipe=True) as reader:
+        for _member, stream in reader.stream_members():
+            with pytest.raises(OSError, match="transient"):
+                stream.read()
+            assert stream.read() == content
+    assert source.failed
+
+
+class _FailsTwiceFrom(_FailsOnceFrom):
+    """:class:`_FailsOnceFrom` whose first two reads from ``at`` on fail."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data, at)
+        self.failures = 0
+
+    def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
+        if self.failures < 2 and self._inner.tell() >= self._at:
+            self.failures += 1
+            raise OSError("transient")
+        return self._inner.readinto(b)
+
+
+def test_a_member_read_after_kept_bytes_were_returned_raises_the_held_error() -> None:
+    """A sized read that returned kept bytes in place of an error holds the error
+    for the next read; that read does not read on past it."""
+    content = random.Random(489).randbytes(300_000)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("a.bin", content)
+    raw = buf.getvalue()
+    source = _FailsTwiceFrom(raw, at=len(raw) * 2 // 3)
+    with archivey.open_archive(source, pipe=True) as reader:
+        for _member, stream in reader.stream_members():
+            with pytest.raises(OSError, match="transient"):
+                stream.read()
+            got = stream.read(len(content))
+            assert 0 < len(got) < len(content)
+            with pytest.raises(OSError, match="transient"):
+                stream.read(10)
+            assert got + stream.read() == content

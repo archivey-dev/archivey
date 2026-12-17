@@ -1104,3 +1104,137 @@ def test_truncated_local_header_message_agrees(cut: int) -> None:
     with _Unseekable(raw) as pipe, pytest.raises(TruncatedError) as pipe_error:
         LocalHeaderWalk(pipe, find_start=False).next_entry()
     assert str(pipe_error.value) == str(file_error.value)
+
+
+class _FailsOnceFrom(_Unseekable):
+    """A pipe whose first read from offset ``at`` on fails once, taking nothing."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._at = at
+        self.failed = False
+
+    def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
+        if not self.failed and self._pos >= self._at:
+            self.failed = True
+            raise OSError("transient")
+        return super().readinto(b)
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["sizes", "pipe"])
+def test_a_read_to_the_end_of_member_data_that_raised_loses_no_bytes(
+    pipe: bool,
+) -> None:
+    """``read()`` gathers the data in chunks; when a later chunk's read raises, the
+    earlier chunks are kept, so the retry returns every byte."""
+    raw = _write(pipe=pipe)
+    expected, _ = _DATA["big-stored.bin"]
+    start = raw.index(expected)
+    walk = LocalHeaderWalk(_FailsOnceFrom(raw, at=start + 200_000))
+    while (entry := walk.next_entry()) is not None:
+        if entry.header.name == b"big-stored.bin":
+            break
+        _decode(walk, entry)
+    assert entry is not None
+    data = walk.member_data(entry)
+    with pytest.raises(OSError, match="transient"):
+        data.read()
+    assert data.read() == expected
+
+
+@pytest.mark.parametrize("past", [1, 100, 1000])
+def test_a_failed_read_keeps_the_bytes_a_codec_member_put_back(past: int) -> None:
+    """After a codec member of unknown size, the walk holds what its codec read ahead
+    (the start of the next member). A read that takes those bytes and then fails on
+    the stream leaves them in place, so the retry returns every byte."""
+    expected = bytes(range(256)) * (12 << 10)  # 3 MiB
+    out = _Unseekable()
+    with zipfile.ZipFile(out, "w") as zf:
+        for name, data, method in [
+            ("small.txt", random.Random(1).randbytes(5000), zipfile.ZIP_DEFLATED),
+            ("big.bin", expected, zipfile.ZIP_STORED),
+        ]:
+            info = zipfile.ZipInfo(name, date_time=(2020, 1, 2, 3, 4, 6))
+            info.compress_type = method
+            with zf.open(info, "w") as member:
+                member.write(data)
+    raw = out.getvalue()
+    start = raw.index(expected[:4096])
+    walk = LocalHeaderWalk(_FailsOnceFrom(raw, at=start + past))
+    while (entry := walk.next_entry()) is not None:
+        if entry.header.name == b"big.bin":
+            break
+        _decode(walk, entry)
+    assert entry is not None
+    data = walk.member_data(entry)
+    with pytest.raises(OSError, match="transient"):
+        data.read()
+    assert data.read() == expected
+
+
+class _FailsTwiceFrom(_FailsOnceFrom):
+    """:class:`_FailsOnceFrom` whose first two reads from ``at`` on fail."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data, at)
+        self.failures = 0
+
+    def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
+        if self.failures < 2 and self._pos >= self._at:
+            self.failures += 1
+            raise OSError("transient")
+        return _Unseekable.readinto(self, b)
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["sizes", "pipe"])
+def test_member_data_read_after_kept_bytes_were_returned_raises_the_held_error(
+    pipe: bool,
+) -> None:
+    """A sized read that returned kept bytes in place of an error holds the error
+    for the next read; that read does not read on past it."""
+    raw = _write(pipe=pipe)
+    expected, _ = _DATA["big-stored.bin"]
+    start = raw.index(expected)
+    walk = LocalHeaderWalk(_FailsTwiceFrom(raw, at=start + 200_000))
+    while (entry := walk.next_entry()) is not None:
+        if entry.header.name == b"big-stored.bin":
+            break
+        _decode(walk, entry)
+    assert entry is not None
+    data = walk.member_data(entry)
+    with pytest.raises(OSError, match="transient"):
+        data.read()
+    got = data.read(len(expected))
+    assert 0 < len(got) < len(expected)
+    with pytest.raises(OSError, match="transient"):
+        data.read(10)
+    assert got + data.read() == expected
+
+
+class _ShortFailsOnceFrom(_FailsOnceFrom):
+    """:class:`_FailsOnceFrom` whose reads return at most 1000 bytes."""
+
+    def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
+        # Release the slice too: PyPy keeps an unreleased slice exporting ``b``, and
+        # the caller's resize of ``b`` then raises ``BufferError``.
+        with memoryview(b) as view, view[:1000] as head:
+            return super().readinto(head)
+
+
+@pytest.mark.parametrize("pending", [False, True], ids=["fresh", "put-back"])
+def test_a_forward_source_read_over_short_chunks_that_raised_keeps_them(
+    pending: bool,
+) -> None:
+    """Codex C1: a read gathered over short chunks keeps the chunks it took when a
+    later one raises, behind any put-back bytes, so the retry returns every byte."""
+    from archivey.internal.backends.zip.local_walk import ForwardSource
+
+    data = bytes(range(256)) * 40
+    source = ForwardSource(_ShortFailsOnceFrom(data, at=3500))
+    if pending:
+        source.unread(source.read(500))
+    with pytest.raises(OSError, match="transient"):
+        source.read(5000)
+    assert source.offset == 0
+    assert source.read(5000) == data[:5000]
+    assert source.offset == 5000

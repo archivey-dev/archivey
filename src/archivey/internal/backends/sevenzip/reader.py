@@ -1000,9 +1000,12 @@ class _ReadAheadStream(ReadOnlyIOStream):
             data = self._head + self._rest.read()
             self._head = b""
             return data
-        data, self._head = self._head[:n], self._head[n:]
+        data = self._head[:n]
         if len(data) < n:
+            # The head counts as read only once the rest returns: a read of it that
+            # raises leaves the head for the retry.
             data += self._rest.read(n - len(data))
+        self._head = self._head[n:]
         return data
 
     def decoder_layers_below(self) -> tuple[BinaryIO]:

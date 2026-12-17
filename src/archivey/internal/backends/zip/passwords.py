@@ -56,6 +56,7 @@ from archivey.internal.password_confirm import (
 )
 from archivey.internal.streams.codecs import Codec
 from archivey.internal.streams.streamtools import DelegatingStream
+from archivey.internal.streams.streamtools.binaryio import readinto_via_read
 from archivey.internal.streams.verify import ask_digest_intact
 from archivey.types import ArchiveMember, HashAlgorithm
 
@@ -421,25 +422,60 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
         # How far reads from the start have decoded with no gap: a seek forward may
         # skip decoding (a seek index), so only bytes a read returned count.
         self._decoded_from_start = 0
+        # Bytes a read that crossed the confirm point decoded before a later part of
+        # it raised: the next read returns them first. ``_pos`` is past them, the
+        # caller is not.
+        self._unread = b""
         super().__init__(inner)
 
     @override
-    def read(self, n: int = -1, /) -> bytes:
+    def tell(self) -> int:
         self._checkClosed()
+        if self._unread:
+            return self._pos - len(self._unread)
+        return super().tell()
+
+    @override
+    def read(self, n: int | None = -1, /) -> bytes:
+        self._checkClosed()
+        if n is None:
+            n = -1
+        unread = self._unread
+        if not unread:
+            return self._read(n)
+        if 0 <= n <= len(unread):
+            self._unread = unread[n:]
+            return unread[:n]
+        self._unread = b""
+        try:
+            more = self._read(n - len(unread) if n >= 0 else -1)
+        except BaseException:
+            self._unread = unread + self._unread
+            raise
+        return unread + more
+
+    def _read(self, n: int) -> bytes:
         need = self._to_confirm()
         if not need or 0 <= n <= need:
             return self._read_part(n)
         # Decode up to the confirm point on its own, so a failure further on, in the
-        # same call, is known to come after it.
+        # same call, is known to come after it. A part that raises keeps the parts
+        # before it for the next read: a read that raises returns nothing.
         parts: list[bytes] = []
-        while need:
-            part = self._read_part(need)
-            if not part:
-                return b"".join(parts)
-            parts.append(part)
-            need = self._to_confirm()
-        taken = sum(len(part) for part in parts)
-        parts.append(self._read_part(n - taken if n >= 0 else -1))
+        try:
+            while need:
+                part = self._read_part(need)
+                if not part:
+                    return b"".join(parts)
+                parts.append(part)
+                need = self._to_confirm()
+            taken = sum(len(part) for part in parts)
+            parts.append(self._read_part(n - taken if n >= 0 else -1))
+        except BaseException:
+            self._unread = b"".join(parts)
+            # The frame's own list goes first: the raise's traceback keeps it.
+            parts.clear()
+            raise
         return b"".join(parts)
 
     def _read_part(self, n: int) -> bytes:
@@ -454,6 +490,8 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
     def readinto(self, b: WriteableBuffer, /) -> int:
         # Overridden too, so the zero-copy passthrough stays on and still translates.
         self._checkClosed()
+        if self._unread:
+            return readinto_via_read(self, b)
         need = self._to_confirm()
         view = memoryview(b).cast("B")
         try:
@@ -478,10 +516,16 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
         # the size decodes to the end), a seek of a stored member (decryption), and a
         # report the collector escalates.
         self._checkClosed()
+        unread = self._unread
+        if unread and whence == io.SEEK_CUR:
+            # The inner is past the kept bytes, the caller is not.
+            offset, whence = self._pos - len(unread) + offset, io.SEEK_SET
         try:
             self._pos = super().seek(offset, whence)
         except Exception as exc:  # noqa: BLE001 - classified, then re-raised
+            # The position stays where it was, so the kept bytes stay before it.
             self._reraise(exc)
+        self._unread = b""
         return self._pos
 
     def _advance(self, got: int) -> None:

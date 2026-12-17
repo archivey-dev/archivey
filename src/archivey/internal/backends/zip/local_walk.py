@@ -109,7 +109,11 @@ from archivey.internal.sfx import (
     is_cut_signature,
 )
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
-from archivey.internal.streams.streamtools.binaryio import read_exact
+from archivey.internal.streams.streamtools.binaryio import (
+    OverReadError,
+    read_blocking,
+)
+from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
 
 DATA_DESCRIPTOR_SIGNATURE = b"PK\x07\x08"
 
@@ -215,13 +219,48 @@ class ForwardSource:
             return b""
         if self._pending:
             out = bytes(self._pending[:n])
-            del self._pending[:n]
             if len(out) < n:
-                out += read_exact(self._stream, n - len(out))
+                out += self._read_stream(n - len(out))
+            # Only once the stream's read returned: one that raises leaves the
+            # put-back bytes, and ``offset``, where they were.
+            del self._pending[:n]
         else:
-            out = read_exact(self._stream, n)
+            out = self._read_stream(n)
         self.offset += len(out)
         return out
+
+    def _read_stream(self, n: int) -> bytes:
+        """:func:`read_exact` of the stream. When a read after a short chunk raises,
+        the chunks it took go behind the put-back bytes, so the next read returns
+        them where they were."""
+        data = read_blocking(self._stream, n)
+        if len(data) >= n or not data:
+            if len(data) > n:
+                raise OverReadError(
+                    f"inner returned {len(data)} bytes for read({n}): {self._stream!r}"
+                )
+            return data
+        parts = [data]
+        got = len(data)
+        try:
+            while got < n:
+                more = read_blocking(self._stream, n - got)
+                if not more:
+                    break
+                if len(more) > n - got:
+                    raise OverReadError(
+                        f"inner returned {len(more)} bytes for read({n - got}): "
+                        f"{self._stream!r}"
+                    )
+                parts.append(more)
+                got += len(more)
+        except BaseException:
+            for part in parts:
+                self._pending += part
+            # The frame's own list goes first: the raise's traceback keeps the frame.
+            parts.clear()
+            raise
+        return b"".join(parts)
 
     def unread(self, data: bytes | bytearray | memoryview) -> None:
         """Put ``data``, the bytes most recently read, back in front of the stream."""
@@ -539,7 +578,8 @@ class MemberData(ReadOnlyIOStream):
         self._walk = walk
         self._source = walk.source
         self.entry = entry
-        #: Bytes handed out so far. For a codec member that is past its data: what
+        #: Bytes taken from the walk's stream so far: handed out, or kept in
+        #: ``_unread`` for the next read. For a codec member that is past its data: what
         #: its compressed size is, the descriptor ``settle`` returns says.
         self.consumed = 0
         #: The data's bytes after the last one handed out, which :meth:`settle` read
@@ -548,18 +588,20 @@ class MemberData(ReadOnlyIOStream):
         self.passed_over = b""
         self._settled = False
         self._ahead = _READ_AHEAD_FIRST
+        # Bytes a failed read to the end took (counted in ``consumed``) and did not
+        # hand out: the next read returns them first.
+        self._unread = KeptBytes()
 
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
         if self._settled:
             raise ValueError("member data read after settle()")
-        if n < 0:
-            chunks = []
-            while chunk := self._read_some(_READ_CHUNK):
-                chunks.append(chunk)
-            return b"".join(chunks)
-        return self._read_some(n)
+        if n >= 0 and not self._unread.owed:
+            return self._read_some(n)
+        # A read to the end keeps what it took before a later read raised, and
+        # returns it first, so the retry does not start past it.
+        return read_keeping(self._unread, n, self._read_some, _READ_CHUNK)
 
     def _read_some(self, size: int) -> bytes:
         raise NotImplementedError
