@@ -2194,13 +2194,17 @@ class CodecCall:
         archivey gives back the decoder child of every object made from the
         result when the stream closes, or when ``decompressor()`` raises. The
         decompressor it returns may compare equal to another, or have no hash: each
-        one gives back only its own."""
+        one gives back only its own. A decoder it gives is listed in the reader's
+        ``backends_used``."""
         from archivey.internal import kernels
 
         state = kernels.speedups_of(self)
-        return kernels.for_plugin(
+        found = kernels.for_plugin(
             name, state.excluded, isolated=state.isolated, lease=state.lease
         )
+        if found is not None and state.usage is not None and self.probe_bound is None:
+            state.usage.note_backend("library", "archivey_speedups", state.label)
+        return found
 
     def native(self, *args: Any, optional: bool = False, **kwargs: Any) -> Any:
         """The handler's :attr:`CodecHandler.native` object, built with ``args`` and
