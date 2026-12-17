@@ -1311,7 +1311,9 @@ library can import and still be unusable, such as a build without the algorithm)
 Without the method, every library passed is listed. A `libraries_failed()` method may
 also return a dict of each one that failed to import, to why: archivey warns about each
 once, in your caller's process (a decoder child's own log is not kept), and stops
-passing it for the rest of the process:
+passing it for the rest of the process to objects that run where it failed. A library
+that failed in a decoder child is still passed to objects in the caller's process, and
+the other way round, so each place warns once:
 
 ```python
 class FastHandler(CodecHandler):
