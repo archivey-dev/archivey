@@ -49,7 +49,11 @@ from archivey.types import (
     MemberType,
     OverwritePolicy,
 )
-from tests.extract_util import lock_directories_at_once, open_and_extract
+from tests.extract_util import (
+    lock_directories_at_once,
+    open_and_extract,
+    windows_unlink,
+)
 
 _PORTABLE = pytest.mark.parametrize(
     "policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD]
@@ -947,6 +951,54 @@ def test_other_link_errors_still_fail(
     )
     assert report.results[1].status is ExtractionStatus.FAILED
     assert not (tmp_path / "out" / "h").exists()
+
+
+def _fail_landing_on(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Make ``os.replace`` onto ``name`` fail, as when another process holds the
+    destination open on Windows."""
+    real = os.replace
+
+    def replace(src: object, dst: object, *args: object, **kwargs: object) -> None:
+        if os.path.basename(os.fspath(dst)) == name:  # type: ignore[arg-type]
+            raise PermissionError(errno.EACCES, "Access is denied", src, None, dst)
+        real(src, dst, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+@pytest.mark.parametrize(
+    "specs,name",
+    [
+        ([("ro", "f", b"data")], "f"),
+        # The link's temp is a second name of ``f``'s read-only file.
+        ([("ro", "f", b"data"), ("hard", "h", "f")], "h"),
+    ],
+    ids=["file", "hard-link"],
+)
+def test_a_failed_landing_of_a_read_only_member_leaves_no_temp_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    specs: list[tuple[str, str, object]],
+    name: str,
+) -> None:
+    """The member's mode makes its temp read-only before the landing. When the
+    landing fails, the temp is removed all the same, and a file the temp shared
+    keeps its mode (Windows report, finding 2)."""
+    windows_unlink(monkeypatch)
+    _fail_landing_on(monkeypatch, name)
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar(specs)),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        on_problem="continue",
+    )
+    assert report.results[-1].status is ExtractionStatus.FAILED
+    assert sorted(p.name for p in dest.iterdir()) == sorted(
+        n for _, n, _ in specs if n != name
+    )
+    if name == "h":
+        assert not os.stat(dest / "f").st_mode & stat.S_IWUSR
 
 
 # --- Paths past MAX_PATH ------------------------------------------------------------

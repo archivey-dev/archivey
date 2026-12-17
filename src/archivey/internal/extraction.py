@@ -388,6 +388,40 @@ def _file_identity(st: os.stat_result) -> tuple[int, int, int, int]:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
+def _remove_temp(tmp: Path, *, shares_with: Path | None = None) -> None:
+    """Remove the temp file ``tmp`` that a write gave up on.
+
+    Windows refuses to unlink a read-only file, and a member's stored mode makes its
+    temp one once the metadata is applied, so a landing that then fails (the
+    destination held open by another process) would leave the temp behind. Such a
+    temp is made writable and removed again; when that fails too, its mode is put
+    back. ``shares_with`` is another name of the same file, for a temp made as a hard
+    link to it: the attribute belongs to the file, so it is put back through that
+    name. Raises the ``OSError`` of a removal that still fails.
+
+    ``ExtractionCoordinator._readonly_cleared`` handles the same Windows rule for an
+    entry at a destination name; a change to how either puts the attribute back
+    through another name of the file belongs in both."""
+    path = long_path(tmp)
+    try:
+        os.unlink(path)
+        return
+    except PermissionError:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_mode & stat.S_IWRITE:
+            raise
+    os.chmod(path, st.st_mode | stat.S_IWRITE)
+    try:
+        os.unlink(path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.chmod(path, st.st_mode)
+        raise
+    if shares_with is not None:
+        with contextlib.suppress(OSError):
+            os.chmod(long_path(shares_with), st.st_mode)
+
+
 def _open_new_file(path: Path, mode: int) -> int:
     """Create ``path``, which must not exist, for writing; return the open fd.
 
@@ -4773,7 +4807,8 @@ class ExtractionCoordinator:
         read-only attribute (``WinError 5``), which a stored mode without write
         permission (``0o444``, ``0o555``) sets; POSIX checks only the parent directory.
         So a later member of the same name replaced the entry on POSIX and failed on
-        Windows. The attribute is cleared only on a regular file or a directory this run
+        Windows (``_remove_temp`` handles the same rule for a temp file a write gave up
+        on). The attribute is cleared only on a regular file or a directory this run
         wrote (or parked), or a directory it created as a parent that a later member made
         read-only: a read-only entry the caller already had stays protected, as on
         Windows before. A run applies directory modes only when it ends
@@ -5626,7 +5661,7 @@ class ExtractionCoordinator:
             # os.replace consumes the temp on success; on any earlier failure remove it so
             # no .archivey-tmp-* file is left behind (the existing destination is untouched).
             try:
-                os.unlink(long_path(tmp))
+                _remove_temp(tmp)
             except FileNotFoundError:
                 pass
             except OSError as unlink_exc:
@@ -5701,7 +5736,7 @@ class ExtractionCoordinator:
             landed = self._swap_into_place(tmp, dest_path, member)
         except BaseException:
             with contextlib.suppress(OSError):
-                os.unlink(long_path(tmp))
+                _remove_temp(tmp)
             raise
         with contextlib.suppress(OSError):
             os.unlink(long_path(staged))
@@ -5803,6 +5838,8 @@ class ExtractionCoordinator:
         # write. Checked one path at a time as the loop reaches it, so the common case,
         # where the newest path links, checks one path however many links name it.
         tmp = self._temp_sibling(new_path.parent)
+        # The source path ``tmp`` is a hard link to, once one took it.
+        linked_from: Path | None = None
         try:
             copied = False
             linked = False
@@ -5827,6 +5864,7 @@ class ExtractionCoordinator:
                         break
                     continue
                 linked = True
+                linked_from = candidate
                 break
             for path in stale:
                 self._forget_stale_source_path(path)
@@ -5859,7 +5897,7 @@ class ExtractionCoordinator:
             landed = self._swap_into_place(tmp, new_path, member)
         except BaseException:
             with contextlib.suppress(OSError):
-                os.unlink(long_path(tmp))
+                _remove_temp(tmp, shares_with=linked_from)
             raise
         self._record_source_path(source_id, landed)
         return landed
