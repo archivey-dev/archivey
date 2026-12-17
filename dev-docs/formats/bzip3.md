@@ -81,10 +81,10 @@ point, resumed by a new decoder built at the block with the block size as its st
 (`Bzip3Decompressor(restart=...)`, the codec's `restart_points`). A forward read records
 each block it reaches. With declared seek demand on a source that can seek, a
 `SEEK_END`, a size query or a seek past the known points walks the block headers from
-the start (`build_bzip3_index`): one 8-byte read per block, nothing decoded. The walk
-stops quietly at a header the decoder would refuse or at a block that runs past the end
-of the file, keeping the points before it, and gives the size only when the last block
-ends at the end of the file.
+the start (`bzip3_index`, the handler's `seek_index`): one 8-byte read per block,
+nothing decoded. The walk stops quietly at a header the decoder would refuse or at a
+block that runs past the end of the file, keeping the points before it, and gives the
+size only when the last block ends at the end of the file.
 
 A seek then decodes at most one block: up to the block size, 16 MiB with the tool's
 default. The walk trusts the block sizes, as the xz and lzip indexes are trusted

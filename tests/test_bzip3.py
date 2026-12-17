@@ -421,10 +421,12 @@ def test_no_child_process_is_resource_unavailable(
     monkeypatch: pytest.MonkeyPatch, isolation: ProcessIsolation
 ) -> None:
     """bzip3 decodes only in a child unless NONE, so NONE is the advice."""
-    from archivey.internal.streams.codecs import isolated
+    from archivey.internal import native_codec
 
     monkeypatch.setattr(
-        isolated, "decoder_child_unavailable_reason", lambda codec: "no children here"
+        native_codec,
+        "decoder_child_unavailable_reason",
+        lambda codec: "no children here",
     )
     raw = (FIXTURES / "tiny.txt.bz3").read_bytes()
     with pytest.raises(ResourceUnavailableError, match=r"ProcessIsolation\.NONE"):
@@ -460,15 +462,14 @@ def test_the_package_is_imported_here_only_under_none() -> None:
 def test_a_decoder_that_cannot_allocate_raises_memory_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from archivey.internal.streams.codecs.isolated import Natives
+    from archivey.internal import native_codec
 
     class _NoMemory:
         def decompress(self, data: bytes) -> bytes:
             raise MemoryError
 
-    monkeypatch.setattr(
-        Natives, "bzip3_decompressor", lambda self, setting: _NoMemory()
-    )
+    # The handler's ``call.native()``.
+    monkeypatch.setattr(native_codec, "build_native", lambda *args: _NoMemory())
     raw = (FIXTURES / "tiny.txt.bz3").read_bytes()
     # Not translated: running out of memory is never a damaged archive.
     with pytest.raises(MemoryError):
@@ -479,13 +480,14 @@ def test_a_decoder_that_cannot_allocate_raises_memory_error(
 def test_a_decoder_that_returns_the_wrong_size_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from archivey.internal.streams.codecs.isolated import Natives
+    from archivey.internal import native_codec
 
     class _Short:
         def decompress(self, data: bytes) -> bytes:
             return b"h" if data[:5] != b"BZ3v1" else b""
 
-    monkeypatch.setattr(Natives, "bzip3_decompressor", lambda self, setting: _Short())
+    # The handler's ``call.native()``.
+    monkeypatch.setattr(native_codec, "build_native", lambda *args: _Short())
     raw = (FIXTURES / "tiny.txt.bz3").read_bytes()
     with pytest.raises(CorruptionError, match="decoded to 1 bytes, not the 3"):
         _read(io.BytesIO(raw))

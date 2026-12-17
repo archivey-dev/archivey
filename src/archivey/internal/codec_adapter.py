@@ -334,7 +334,7 @@ def handler_seek_points(
         emit_index_thinned(
             collector,
             codec_name,
-            "plugin_seek_index",
+            f"{codec_name}_blocks",
             units="blocks",
             over_state_bytes=kept.charge_thinned,
         )
