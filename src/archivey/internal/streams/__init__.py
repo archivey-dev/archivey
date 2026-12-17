@@ -55,6 +55,8 @@ Package map:
   ZipCrypto member's CRC).
 - :mod:`.verification` — what each layer of a member stream has proved
   (``ask_verification_proofs``), for ``ArchiveStream.verified``.
+- :mod:`.stream_level` — ``StreamLevel``: how far one member stream's reads have
+  verified it, and the sync that raises its member's level.
 - :mod:`.checked_spans` — the decoded ranges whose block or frame checks passed
   (``CheckedSpans``), so a compressed TAR reader raises the members they cover.
 - :mod:`.respawn` — ``RespawnStream``: seeks over a stream that only reads forward,

@@ -50,11 +50,12 @@ Every WARNING advisory SHALL originate as a `Diagnostic`; logging MUST NOT be a 
 source of truth. For `COLLECT` and `RAISE`, the WARNING SHALL emit after
 counts/retention update and before callback/escalation. For `IGNORE`, no WARNING record
 SHALL emit. The codes in `archivey.diagnostics._INFO_LOG_CODES`
-(`STREAM_REWIND_REDECOMPRESSES`, `SOLID_OPEN_REDECOMPRESSES`, `MEMBER_NAME_DUPLICATE`,
-`MEMBER_READERS_DISAGREE`, `SOURCE_CHANGE_UNDETECTABLE` and `SALVAGE_UNAVAILABLE`) SHALL
-log at INFO instead of WARNING, at the same point in the emit order: the first two
-report the caller's access pattern, not the archive, the next two report shapes of
-ordinary archives that only a caller comparing readers asks for,
+(`STREAM_REWIND_REDECOMPRESSES`, `SOLID_OPEN_REDECOMPRESSES`, `SEEK_TABLE_THINNED`,
+`MEMBER_NAME_DUPLICATE`, `MEMBER_READERS_DISAGREE`, `SOURCE_CHANGE_UNDETECTABLE` and
+`SALVAGE_UNAVAILABLE`) SHALL log at INFO instead of WARNING, at the same point in the
+emit order: the first two report the caller's access pattern, not the archive,
+`SEEK_TABLE_THINNED` reports only a seek's cost on an intact index, the next two report
+shapes of ordinary archives that only a caller comparing readers asks for,
 `SOURCE_CHANGE_UNDETECTABLE` is recorded at every open of a remote archive whose store
 cannot pin a version (`fsspec-integration`), and `SALVAGE_UNAVAILABLE` says how the
 caller's salvage request was read, not what the archive holds. An INFO record is below

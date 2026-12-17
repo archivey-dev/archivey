@@ -358,9 +358,10 @@ class CabReader(IndexedReader[_Location]):
         before the last one ended: for a reversed table, a whole folder per member.
         When replaying table order (``_decodes_twice``) says a block would decode
         twice, the members come sorted by folder and then by offset, the order of
-        their bytes, so each block decodes once. Stored folders decode nothing, so
-        their order does not count. Members whose bytes overlap still start their
-        folder again in any order.
+        their bytes, so each block decodes once. Empty members and members of a folder
+        archivey refuses (``_opens``) open no stream, so their place does not count;
+        a member of a stored folder decodes nothing but takes the kept stream's place.
+        ``_check_file_layout`` refuses overlapping members, so none reach a read.
 
         A cabinet that lists one name twice is sorted too, but the table still says
         which entry is current: the one it lists last. Sorted, the entries a later

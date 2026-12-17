@@ -125,6 +125,7 @@ def test_what_auto_leaves_out():
         "never merges": (pr(*ready, title="Sweep hub (never merge)"), READY),
         "not deep": (pr("risk: standard", "ok:opus", LABEL), READY),
         "second model waived": (pr(*ready, "second-model: waived"), READY),
+        "second model not needed": (pr(*ready, "second-model: not needed"), READY),
         "left to the feature sweep": (pr(*ready, "second-model: sweep"), READY),
         "already read at the sweep": (pr(*ready, "second-model: swept"), READY),
         "already has ok:antigravity": (pr(*ready, "ok:antigravity"), READY),
@@ -485,6 +486,7 @@ def test_the_watch_stops_when_no_more_rounds_of_this_model_are_wanted():
         "ok:codex": "already has ok:codex",
         "ok:antigravity": "already has ok:antigravity",
         "second-model: waived": "second model waived",
+        "second-model: not needed": "second model not needed",
         "second-model: sweep": "left to the feature sweep",
         "second-model: swept": "already read at the sweep",
     }.items():

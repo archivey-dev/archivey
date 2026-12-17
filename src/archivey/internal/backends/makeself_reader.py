@@ -43,9 +43,10 @@ import binascii
 import hashlib
 import io
 import re
+import typing
 from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass, field
-from typing import Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, Protocol
 
 from archivey.diagnostics import ArchiveEofContext, DiagnosticCode
 from archivey.exceptions import (
@@ -65,20 +66,19 @@ from archivey.formats import (
     SequentialFormatHandler,
     SequentialReader,
 )
-from archivey.internal.overrides import override
-from archivey.internal.streams.crypto import (
-    AES_BLOCK_SIZE,
-    AesParams,
-    DecryptStage,
-    get_crypto_backend,
-    note_crypto_use,
-)
 from archivey.types import (
     ArchiveFormat,
     ArchiveInfoExtra,
     ContainerFormat,
     StreamFormat,
 )
+
+# ``typing.override`` (Python 3.12) where there is one. A format written outside
+# archivey carries the same lines, so the module imports no internal name for it.
+if TYPE_CHECKING:
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
 
 MAGIC = b"#!/bin/sh\n# This script was generated using Makeself "
 _CHUNK = 16 * 1024
@@ -242,12 +242,11 @@ class MakeselfReader(SequentialReader):
     @override
     def walk(
         self, stream: ForwardStream
-    ) -> Generator[MemberSpan | NeedsPassword[AesParams, Any], Any, None]:
+    ) -> Generator[MemberSpan | NeedsPassword[_Key, Any], Any, None]:
         pending = _Pending()
         header = self._read_header(stream, pending)
         self._encrypted = header.cipher is not None
         inner = ArchiveFormat(ContainerFormat.TAR, header.compressor)
-        spanning = self._context._spanning_check
         for index, size in enumerate(header.sizes):
             digests = _digests_for(header, index)
             payload = _Payload(pending, stream, size, digests.hashers, index)
@@ -263,8 +262,8 @@ class MakeselfReader(SequentialReader):
                 )
                 data = io.BufferedReader(decrypted, _READ_SIZE)
             check = (
-                spanning(("makeself payload", index))
-                if digests.hashers and spanning is not None
+                self._context.spanning_check(("makeself payload", index))
+                if digests.hashers
                 else None
             )
             for span in self._context.open_nested(data, inner):
@@ -297,8 +296,8 @@ class MakeselfReader(SequentialReader):
     def _decrypt(
         self, data: BinaryIO, cipher: _Cipher, compressor: StreamFormat, index: int
     ) -> Generator[
-        NeedsPassword[AesParams, Any],
-        tuple[AesParams, PasswordConfirmVerdict],
+        NeedsPassword[_Key, Any],
+        tuple[_Key, PasswordConfirmVerdict],
         tuple[_OpenSSLReader, PasswordConfirmVerdict],
     ]:
         """Payload ``index`` decrypted with the caller's password, which the walk asks
@@ -324,28 +323,24 @@ class MakeselfReader(SequentialReader):
             )
         salt = head[8:16]
         probe = _read_up_to(data, _probe_length(compressor))
-        if len(probe) % AES_BLOCK_SIZE or len(probe) < _probe_length(compressor):
+        if len(probe) % _AES_BLOCK or len(probe) < _probe_length(compressor):
             raise TruncatedError(
                 f"makeself payload {index + 1}: the file ends inside its first "
                 "encrypted bytes"
             )
-        excluded = self._context.config.formats._libraries_off
-        backend = get_crypto_backend(excluded)
-        note_crypto_use(self._context._usage)
+        self._context.require_library(
+            "cryptography.hazmat.primitives.ciphers", purpose="AES decryption"
+        )
         charge = self._context.charge_key_derivation
 
-        def check(password: bytes) -> tuple[AesParams | None, PasswordConfirmVerdict]:
-            for params in _derive(cipher, password, salt, charge, self._keys):
-                stage = backend.aes_cbc_decrypt_stage(params)
-                if _starts_payload(stage.update(probe), compressor):
-                    return params, PasswordConfirmVerdict.INCONCLUSIVE
+        def check(password: bytes) -> tuple[_Key | None, PasswordConfirmVerdict]:
+            for key in _derive(cipher, password, salt, charge, self._keys):
+                if _starts_payload(_decryptor(key).update(probe), compressor):
+                    return key, PasswordConfirmVerdict.INCONCLUSIVE
             return None, PasswordConfirmVerdict.REJECTED
 
-        params, verdict = yield NeedsPassword(f"makeself payload {index + 1}", check)
-        reader = _OpenSSLReader(
-            data, backend.aes_cbc_decrypt_stage(params), probe, index
-        )
-        return reader, verdict
+        key, verdict = yield NeedsPassword(f"makeself payload {index + 1}", check)
+        return _OpenSSLReader(data, _decryptor(key), probe, index), verdict
 
     # The header ---------------------------------------------------------------------
 
@@ -930,7 +925,32 @@ _NOT_BASE64 = bytes(sorted(set(range(256)) - set(_BASE64_ALPHABET)))
 
 _SALTED = b"Salted__"
 _PBKDF2_ROUNDS = 10000  # openssl enc's -iter default
-_KEY_IV = 32 + AES_BLOCK_SIZE
+_AES_BLOCK = 16
+_KEY_IV = 32 + _AES_BLOCK
+
+
+class _Key(NamedTuple):
+    """An AES-256-CBC key and IV that openssl derived from a password and salt."""
+
+    key: bytes
+    iv: bytes
+
+
+class _Decryptor(Protocol):
+    """What ``cryptography``'s CBC decryptor gives: plain text for each whole block
+    fed so far, and a ``ValueError`` from ``finalize`` when a part block is left."""
+
+    def update(self, data: bytes) -> bytes: ...
+
+    def finalize(self) -> bytes: ...
+
+
+def _decryptor(key: _Key) -> _Decryptor:
+    """An AES-256-CBC decryptor, with no padding removed. ``cryptography`` is
+    imported here, after ``ReaderContext.require_library`` found it usable."""
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    return Cipher(algorithms.AES(key.key), modes.CBC(key.iv)).decryptor()
 
 
 @dataclass(frozen=True)
@@ -969,7 +989,7 @@ def _derive(
     salt: bytes,
     charge: Callable[[int], None],
     cache: dict[tuple[bytes, bytes, str], bytes],
-) -> Iterator[AesParams]:
+) -> Iterator[_Key]:
     """The key and IV for each digest ``cipher`` may have used. A PBKDF2 derivation
     not in ``cache`` is charged first (``ReaderContext.charge_key_derivation``): a
     crafted header may name many payloads, one derivation each, and a second walk
@@ -990,7 +1010,7 @@ def _derive(
             while len(material) < _KEY_IV:
                 block = hashlib.new(digest, block + password + salt).digest()
                 material += block
-        yield AesParams(key=material[:32], iv=material[32:_KEY_IV])
+        yield _Key(material[:32], material[32:_KEY_IV])
 
 
 # The first bytes each compressor writes, enough that a wrong key matches by chance
@@ -1012,7 +1032,7 @@ _TAR_HEADER = 512
 
 def _probe_length(compressor: StreamFormat) -> int:
     """The ciphertext a password is checked on: one AES block, or a TAR header."""
-    return _TAR_HEADER if compressor is StreamFormat.UNCOMPRESSED else AES_BLOCK_SIZE
+    return _TAR_HEADER if compressor is StreamFormat.UNCOMPRESSED else _AES_BLOCK
 
 
 def _starts_payload(plain: bytes, compressor: StreamFormat) -> bool:
@@ -1068,10 +1088,10 @@ class _OpenSSLReader(_DecodeLayer):
     padding taken off the last block."""
 
     def __init__(
-        self, raw: BinaryIO, stage: DecryptStage, first: bytes, index: int
+        self, raw: BinaryIO, decryptor: _Decryptor, first: bytes, index: int
     ) -> None:
         self._raw = raw
-        self._stage = stage
+        self._decryptor = decryptor
         self._index = index
         self._first: bytes | None = first
         # The last decrypted block, held back until the end shows it is the last.
@@ -1087,20 +1107,20 @@ class _OpenSSLReader(_DecodeLayer):
             else:
                 chunk = self._raw.read(_READ_SIZE)
             if chunk:
-                plain = self._held + self._stage.update(chunk)
-                cut = max(0, len(plain) - AES_BLOCK_SIZE)
+                plain = self._held + self._decryptor.update(chunk)
+                cut = max(0, len(plain) - _AES_BLOCK)
                 self._out, self._held = plain[:cut], plain[cut:]
                 continue
             self._ended = True
             try:
-                last = self._held + self._stage.finalize()
-            except TruncatedError as e:
+                last = self._held + self._decryptor.finalize()
+            except ValueError as e:
                 raise TruncatedError(
                     f"makeself payload {self._index + 1}: its openssl data ends "
                     "part-way through a block"
                 ) from e
             pad = last[-1] if last else 0
-            if not 1 <= pad <= AES_BLOCK_SIZE or last[-pad:] != bytes([pad]) * pad:
+            if not 1 <= pad <= _AES_BLOCK or last[-pad:] != bytes([pad]) * pad:
                 raise CorruptionError(
                     f"makeself payload {self._index + 1}: its openssl padding is "
                     "damaged"

@@ -1243,8 +1243,12 @@ class _ShortPipe(io.RawIOBase):
             self._stalls -= 1
             self.failed = True
             return None
+        # Every view released here: PyPy frees an unreleased one late, and the
+        # bytearray ``RawIOBase.read`` passes is resized after this returns.
         with memoryview(b) as view, view.cast("B") as flat:
-            return self._inner.readinto(flat[: self._chunk])
+            data = self._inner.read(min(len(flat), self._chunk))
+            flat[: len(data)] = data
+        return len(data)
 
 
 @pytest.mark.parametrize(

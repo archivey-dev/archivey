@@ -122,19 +122,25 @@ its list, live in that script.
   `Review-Tier: deep` trailer in one of its commits. The trailer is for what paths
   cannot show: a change to the architecture, a non-straightforward change, or tricky
   code (concurrency, crypto, resumable state, limits). It can raise the tier and nothing
-  lowers it. A standard pull request that you think should be deep is a 🟢 that asks for
-  the trailer, like a wrong tier line. Workflows, the release script and the review
-  loop's files are not deep on their own: they are standard with the security pass. A
-  deep pull request needs a Codex, Cursor or Antigravity review that approves, after the
-  Opus pass, before it merges (maintainer, 2026-11-22; Antigravity added 2026-11-24),
-  shown by its `ok:<model>` label (§6 "The approval label"), unless the maintainer put
-  `second-model: waived` on it, or the implementer put `second-model: sweep` on it
-  because a feature-end sweep owes the read (`dev-docs/review-loop.md`, "Per pull
-  request or at the sweep"). Check that label against that section's rule: a change to
-  the public API or a shared layer keeps its own read, and a wrong label is a 🟡.
-  This tier is not a commissioned deep review: `deep-reviews.md` does not apply.
-  Everything in Standard, plus [`threat-model.md`](../../../dev-docs/threat-model.md)
-  and [`security-review-guide.md`](reference/security-review-guide.md), and the security
+  lowers it. It does not by itself keep the second model's read: the external-review
+  gate can still skip a small trailer pull request outside its risky areas
+  (`dev-docs/review-loop.md`, "The external-review gate"). A standard pull request that
+  you think should be deep is a 🟢 that asks for the trailer, like a wrong tier line.
+  Workflows, the release script and the review loop's files are not deep on their own:
+  they are standard with the security pass. A deep pull request needs a Codex, Cursor or
+  Antigravity review that approves, after the Opus pass, before it merges (maintainer,
+  2026-11-22; Antigravity added 2026-11-24), shown by its `ok:<model>` label (§6 "The
+  approval label"), unless the maintainer put `second-model: waived` on it, or the
+  implementer put `second-model: sweep` on it because a feature-end sweep owes the read
+  (`dev-docs/review-loop.md`, "Per pull request or at the sweep"), or the dashboard's
+  gate put `second-model: not needed` on it ("The external-review gate"). Check that
+  label against that section's rule: a change to the public API or a shared layer keeps
+  its own read, and a wrong label is a 🟡. A pull request split, trimmed or re-titled to
+  dodge the gate is a 🟡 too, and so is a severity you would lower only to keep it under
+  the gate's count. This tier is not a commissioned deep review: `deep-reviews.md` does
+  not apply. Everything in Standard, plus
+  [`threat-model.md`](../../../dev-docs/threat-model.md) and
+  [`security-review-guide.md`](reference/security-review-guide.md), and the security
   pass below. On a fix round, trace every fix outward (`fix-round.md`), not only the
   ones that moved a contract.
 
@@ -400,9 +406,14 @@ index; a thread is ranked by where it sits in the file.
 mail for whoever addresses the PR. Use the canonical decision packet in
 [`dev-docs/pair-workflow.md`](../../../dev-docs/pair-workflow.md) §Decision packet —
 same six fields, same cold-start test. Do not invent a shorter parallel list. List here
-what makes the maintainer merge that the tier script cannot see: a new subsystem or
-public concept, a reversed ruling, a behaviour trade-off, a weakened gate (a job dropped
-from `CI gate`'s `needs:`), a weakened defence the threat model still claims. Routine
+what makes the maintainer merge that the tier script cannot see, which since 2026-12-16
+is: a behaviour or default change users would see, a public concept no merged plan
+settled, a reversed ruling of theirs, a weakened defence the threat model still claims,
+a weakened gate (a job dropped from `CI gate`'s `needs:`), or any other call `AGENTS.md`
+§Decide or ask keeps for the maintainer. A new internal subsystem, a refactor, a process
+or review-rule change is not one: an agent merges those. Put a question here only when
+`AGENTS.md` §Decide or ask keeps it for the maintainer; any other call goes in block 2
+with your recommendation, for the implementer to make and record. Routine
 "please add a test for X" fixes belong in block 2. Nothing to decide → `None.` Do not
 invent filler questions, and do not drop a real decision gap to keep the section empty.
 
@@ -497,8 +508,8 @@ every open thread does (`address-review-findings` §7).
 **From the third round on, if only 🟢 nits remain open, the verdict is
 "✅ Approve, conditional on the listed fixes" and you stop reviewing.** Do not open a
 fourth round to confirm wording changes you already described. Whether it then merges
-follows `AGENTS.md` §Working with the maintainer: an agent may merge a straightforward PR
-once the review approves and CI is green, and a tricky one goes to the maintainer. This
+follows `AGENTS.md` §Working with the maintainer: an agent merges it once the reviews
+approve and CI is green, unless it makes a change the maintainer keeps. This
 bounds re-reading, not merging.
 
 This is not a relaxation of the nit rule — the conditioned findings are still posted in

@@ -22,22 +22,35 @@
 - [ ] 0.3 The same for the eight stream codecs that move (the seven of R11 and pbzx,
   whose xz chunks come from `CodecCall` as capped core decoders), onto `CodecHandler`
   with the hooks of R15; `.Z` goes first among those that need the richer decoder (its
-  public shape is settled: Open Question 11). `.Z` is done: `UnixCompressHandler`, with
-  `restart_points` and `end_input()`, its two modules on the list of 0.1, and core's
-  codec table naming the handler and loading it on the first decode
+  public shape is settled: Open Question 11). The header-metadata hook of R28 is public
+  (`CodecHandler.stored_metadata` and `metadata_head`, the `StoredMetadata` record that
+  core puts on the member), for lzop and mozlz4. `.Z` is done: `UnixCompressHandler`,
+  with `restart_points` and `end_input()`, its two modules on the list of 0.1, and
+  core's codec table naming the handler and loading it on the first decode
   (`codecs/core_handler.py`, the codec side of 0.3a's registration); raw LZO1X uses it
   with no restart points (a SquashFS LZO image and a direct block decode that ends at
   end of input; the size check before any allocation; a short last block). pbzx is
   done: `PbzxHandler`, its module on the list of 0.1, each xz chunk from
   `CodecCall.core_decompressor(StreamFormat.XZ)` (capped, isolated, noted, errors
-  translated), and core's codec table naming the handler
+  translated), and core's codec table naming the handler. mozlz4 is done:
+  `MozLz4Handler` with `stored_metadata` for the size, its block decoded by
+  `call.native()` through a worker class (`mozlz4_worker.Lz4Block`, which a decoder
+  child loads by its file, not through `archivey`), its memory check on the public
+  `CodecCall.check_decoder_memory`, and core's table giving the extension aliases and
+  the lz4 requirement. The seek-point hooks of the 12-14 ruling are public
+  (`CodecHandler.further_stream_restarts` for lz4's further frames,
+  `CodecHandler.seek_index`, a generator of blocks, for bzip3's header walk)
 - [ ] 0.3a The in-process registration a ported codec uses before the manifest
   exists: the handler class declares its native target and takes the probe context
   in Python, and core's present dispatch by method id and by block call reaches the
   new handler, so every entry point the codec has today still works (file
   detection, whole-file read, container method, block). Group 4 then reads the same
   declarations from the manifest. Brotli's port passes its probe and read tests, the
-  7z member path and the isolation checks in this step
+  7z member path and the isolation checks in this step. The native declaration is done:
+  `CodecHandler.native`, `native_isolation` and `native_errors`, `CodecCall.native()`
+  (the object in this process, or a stand-in in a child of core's pool), and
+  `NativeError` for every listed library error in both places (R25, R26); its
+  first users are the codec ports
 - [x] 0.4 The public kernel helper (revision check, panic guard, child), used by core
   and by the moved readers; `archivey-speedups` unchanged (R1). Shape: `speedup(name)`
   on `ReaderContext` and `CodecCall`, returning the kernel or `None`; the interfaces in
@@ -47,7 +60,11 @@
 - [ ] 0.6 Public listing-limit, timestamp and Unix-mode helpers (ISO, xar, CAB, DMG,
   LHA, ARJ)
 - [ ] 0.7 `ReaderContext.require_library(name, purpose=)` in place of a crypto facade
-  (R29), and `ReaderContext.spanning_check(key)` public (R30): makeself, then DMG
+  (R29), and `ReaderContext.spanning_check(key)` public (R30): makeself, then DMG.
+  makeself is done: both calls public, its module on the list of 0.1, `cryptography`
+  imported by the reader itself after `require_library`, and a cut-short last
+  block (`ValueError` from `finalize`) mapped to `TruncatedError` there. DMG waits
+  for its own port
 - [x] 0.8 Nested-archive helpers folded into `ReaderContext.open_nested`; the path
   helpers public (deb, pkg). Done as `open_nested(under=, keep_out=)` and
   `read_nested`, with `collision_key` and `extracted_segments` public for pkg's
