@@ -881,6 +881,18 @@ def _fixes_or_opus(pr: dict, read_sha: str) -> str:
     return "fixes" if _is_head(pr, read_sha) else "opus"
 
 
+def _owed_round(pr: dict, row: Row, read_sha: str) -> str:
+    """`_fixes_or_opus`, except that an Opus round past the loop's agent rounds
+    (`LOOP_AGENT_ROUNDS`) is ``maintainer``: the gate refuses an agent's round there, so
+    only the maintainer's `review` label starts it. That holds for the fixes of a second
+    model's findings too, whose recheck waits on that round (#2102), and for a proof
+    pass's fixes (`next_step` checks those itself)."""
+    step = _fixes_or_opus(pr, read_sha)
+    if step == "opus" and row.rounds >= LOOP_AGENT_ROUNDS:
+        return "maintainer"
+    return step
+
+
 def next_step(pr: dict, row: Row) -> str | None:
     """What the pull request waits for next, a key of `NEXT_STEPS`, from the order in
     `dev-docs/review-loop.md`: the Opus loop until it approves; for a deep pull request
@@ -912,16 +924,15 @@ def next_step(pr: dict, row: Row) -> str | None:
         last = _last_round(pr)
         if last is None or _approves(last[1]):
             return "opus"
-        step = _fixes_or_opus(pr, last[1].get("sha", "").rstrip("->"))
-        if step == "opus" and row.rounds >= LOOP_AGENT_ROUNDS:
-            return "maintainer"
-        return step
+        return _owed_round(pr, row, last[1].get("sha", "").rstrip("->"))
     if "second model" in row.missing:
         proof = _proof_pass(pr)
         if proof is None:
             return "proof"
         if not proof_settled(pr):
-            return "opus"
+            # The proof pass's fixes: an owed round, like `_owed_round`'s, but the
+            # proof pass may have read the head with its fixes still to come.
+            return "maintainer" if row.rounds >= LOOP_AGENT_ROUNDS else "opus"
         if row.open_threads and _is_head(pr, proof[1]):
             return "fixes"
         for model in row.cold_ready:
@@ -932,7 +943,7 @@ def next_step(pr: dict, row: Row) -> str | None:
         model, at, sha = latest
         if _opus_approved_at(pr) > at:
             return "fixes" if _conditional_fixes_pending(pr) else model
-        return _fixes_or_opus(pr, sha)
+        return _owed_round(pr, row, sha)
     if row.open_threads:
         return "fixes"
     if row.ci in ("failure", "pending"):
