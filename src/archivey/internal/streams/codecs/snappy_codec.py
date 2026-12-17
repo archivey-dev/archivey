@@ -3,43 +3,46 @@
 The chunks are parsed and checked in Python (``snappy_framed``); a raw block is decoded
 by ``compress-utils`` or ``cramjam`` when installed, else in Python, and the CRC-32C by
 ``google-crc32c`` or ``crc32c``, else in Python. None of them is required. Under
-``ProcessIsolation.NATIVE_DECODERS`` the packages run in a child process.
+``ProcessIsolation.NATIVE_DECODERS`` the packages run in a decoder child.
+
+This module uses public archivey names only, as a codec outside archivey would: it
+leaves core with the compressors package (``openspec/changes/plugin-platform``). The
+packages are the handler's :attr:`~archivey.formats.CodecHandler.speedups`, built by
+``call.native(optional=True)`` (``snappy_worker.SnappyNative``). Until the manifest
+exists, core's codec table names :class:`SnappyHandler` and loads it on the first
+decode (``internal/streams/codecs/core_handler.py``).
 """
 
 from __future__ import annotations
 
+import typing
 from typing import TYPE_CHECKING
 
 from archivey.exceptions import ArchiveyError, CorruptionError
-from archivey.internal.config import StreamConfig
-from archivey.internal.overrides import override
-from archivey.internal.streams.codecs import speedups
-from archivey.internal.streams.codecs.base import Codec, CodecParams, StreamCodec
+from archivey.formats import CodecCall, CodecHandler, Magic
 from archivey.internal.streams.codecs.snappy_framed import (
     STREAM_IDENTIFIER,
     SnappyFormatError,
     SnappyFramedDecompressor,
     chunk_decoder,
 )
-from archivey.types import (
-    ArchiveFormat,
-    MagicSignature,
-    MissingComponent,
-    OptionalLibrary,
-    StreamFormat,
-)
+from archivey.internal.streams.codecs.snappy_worker import CRCS, DECODERS
 
+# ``typing.override`` (Python 3.12) where there is one. A codec written outside
+# archivey carries the same lines, so the module imports no internal name for it.
 if TYPE_CHECKING:
-    from archivey.config import ArchiveyConfig
-    from archivey.formats import Decompressor
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
 
 
-class SnappyCodec(StreamCodec):
+class SnappyHandler(CodecHandler):
     """Snappy framed streams: one :class:`SnappyFramedDecompressor` per file."""
 
-    codec = Codec.SNAPPY
-    stream_format = StreamFormat.SNAPPY
-    magic = (MagicSignature(0, STREAM_IDENTIFIER, ArchiveFormat.SNAPPY),)
+    # No ``stream_format``: Snappy keeps the built-in ``StreamFormat.SNAPPY``, which a
+    # handler cannot declare and ``register_codec`` would refuse. Core's table gives
+    # it (``core_handler``).
+    magic = (Magic(0, STREAM_IDENTIFIER),)
     # Every chunk carries a CRC-32C of its decoded data, checked before it is returned.
     checks_content = True
     # A repeated stream identifier is a chunk of the same stream, so the decompressor
@@ -47,31 +50,22 @@ class SnappyCodec(StreamCodec):
     concatenated = False
     # Every data chunk is a raw block of its own: a decode can start at any data
     # chunk, and with declared seek demand or restart points every chunk it checks is
-    # a seek point (the default ``stream_index``).
+    # a seek point.
     restart_points = True
+    native = "archivey.internal.streams.codecs.snappy_worker:SnappyNative"
+    # The block decoders, then the CRC-32C packages, each in archivey's order.
+    speedups = DECODERS + CRCS
 
     @override
-    def missing_speedups(
-        self, excluded: frozenset[OptionalLibrary], config: ArchiveyConfig
-    ) -> tuple[MissingComponent, ...]:
-        del config
-        return speedups.missing_snappy_native(excluded)
-
-    @override
-    def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
+    def decompressor(self, call: CodecCall) -> SnappyFramedDecompressor:
         # A chunk is at most 64 KiB decoded and about 76 KiB compressed, whatever the
         # input declares, so there is no declared size to check against the limits.
-        excluded, natives, usage = (
-            config.excluded_libraries,
-            config.natives,
-            config.usage,
-        )
         return SnappyFramedDecompressor(
-            chunk_decoder(excluded, natives, usage), restart=params.restart
+            chunk_decoder(call.native(optional=True)), restart=call.restart
         )
 
     @override
-    def translate(self, exc: Exception) -> ArchiveyError | None:
+    def translate_exception(self, exc: Exception) -> ArchiveyError | None:
         if isinstance(exc, SnappyFormatError):
             return CorruptionError(f"Error reading Snappy stream: {exc}")
         return None
