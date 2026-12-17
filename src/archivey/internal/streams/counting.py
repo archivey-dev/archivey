@@ -24,6 +24,7 @@ import io
 from typing import TYPE_CHECKING, BinaryIO, cast
 
 from archivey.internal.overrides import override
+from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
@@ -173,14 +174,28 @@ class BudgetDrawStream(DelegatingStream):
         self._budget = budget
         self._pos = 0
         self._reach = 0  # the furthest offset reached, by a read or a seek
+        # Bytes a read to the end took and drew in its earlier steps, when a later
+        # step raised: the next read returns them first. ``_pos`` is past them, the
+        # caller is not.
+        self._unread = b""
 
     def _advance(self, n: int) -> None:
         self._pos += n
         self._reach = max(self._reach, self._pos)
 
     @override
+    def tell(self) -> int:
+        self._checkClosed()
+        if self._unread:
+            return self._pos - len(self._unread)
+        return super().tell()
+
+    @override
     def read(self, n: int | None = -1, /) -> bytes:
         self._checkClosed()
+        if self._unread:
+            # Drawn already: served even when the room has run out since.
+            return self._read_unread(-1 if n is None else n)
         budget = self._budget
         budget._check_bytes_left()
         room = budget._bytes_room()
@@ -201,14 +216,47 @@ class BudgetDrawStream(DelegatingStream):
         while True:
             room = budget._bytes_room()
             step = _BUDGET_STEP if room is None else min(_BUDGET_STEP, room + 1)
-            # A decoder's error raises here and drops what earlier steps returned,
-            # as one ``read()`` of the whole member would have raised.
-            data = read_blocking(self._inner, step)
+            try:
+                data = read_blocking(self._inner, step)
+            except BaseException as exc:
+                # The steps before it are kept for the next read: a read that raises
+                # returns nothing, and its retry must not start past them. A stop
+                # from ``on_source_read`` is the caller's and raises again from every
+                # later read, so nothing is kept for it.
+                if not from_source_callback(exc):
+                    self._unread = b"".join(parts)
+                # The frame's own list goes first: the raise's traceback keeps it.
+                parts.clear()
+                raise
             if not data:
                 return b"".join(parts)
             self._advance(len(data))
+            # A refusal here drops the step it drew: every later read raises it again.
             budget._draw_bytes(len(data))
             parts.append(data)
+
+    def _read_unread(self, n: int) -> bytes:
+        """``read(n)`` that returns the bytes a failed read kept first (``_unread``),
+        and keeps them, with any it reads after, if that read raises."""
+        unread = self._unread
+        if 0 <= n <= len(unread):
+            self._unread = unread[n:]
+            return unread[:n]
+        self._unread = b""
+        before = self._pos
+        try:
+            more = self.read(-1 if n < 0 else n - len(unread))
+        except BaseException:
+            if self._pos - len(self._unread) == before:
+                # The failed read kept every byte it took: the old ones go first.
+                self._unread = unread + self._unread
+            else:
+                # It dropped bytes past them (a refused draw, a caller's stop), and
+                # every later read raises again: they no longer sit right before the
+                # position, so they go too.
+                self._unread = b""
+            raise
+        return unread + more
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
@@ -218,6 +266,24 @@ class BudgetDrawStream(DelegatingStream):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
+        unread = self._unread
+        if unread:
+            if whence == io.SEEK_CUR:
+                # The decoder is past the kept bytes, the caller is not.
+                offset, whence = self._pos - len(unread) + offset, io.SEEK_SET
+            before = self._pos
+            self._unread = b""
+            try:
+                return self._seek(offset, whence)
+            except BaseException:
+                # A seek refused before the decoder moved leaves them for the next
+                # read; one that moved it leaves them behind.
+                if self._pos == before:
+                    self._unread = unread
+                raise
+        return self._seek(offset, whence)
+
+    def _seek(self, offset: int, whence: int) -> int:
         budget = self._budget
         room = budget._bytes_room()
         if whence == io.SEEK_SET:
@@ -250,6 +316,9 @@ class BudgetDrawStream(DelegatingStream):
         """The decoder's ``read_ahead``, drawn and capped like a read: at most one
         byte past the room, even when ``need`` is more, so that byte's draw raises
         rather than the decoder filling the whole ``need``."""
+        if self._unread:
+            # The kept bytes first; ``read(need)`` waits for no more than ``need``.
+            return self._read_unread(min(max(need, len(self._unread)), n))
         cap = self._budget._read_cap(n)
         data = cast("_ReadsAhead", self._inner).read_ahead(min(need, cap), cap)
         self._advance(len(data))
