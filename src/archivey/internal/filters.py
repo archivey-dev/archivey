@@ -970,7 +970,8 @@ def apply_name_policy(member: ArchiveMember, policy: ExtractionPolicy) -> Archiv
     into its parent. ``STRICT`` also **rejects** a name holding a ``\\``, a control
     character 0x01-0x1F, bytes that are not UTF-8 or a lone surrogate: each reads as a
     different name on another OS or in another reader. Both levels **rewrite** the
-    merely-non-portable rest: ``STRICT`` strips trailing dots/spaces (O3), and both escape
+    merely-non-portable rest: ``STRICT`` strips trailing dots/spaces (O3) from the
+    name and from a symlink's target, and both escape
     the characters Windows refuses, ``<>"|?*`` (O7). ``STANDARD`` also writes a ``\\`` as
     ``/`` and escapes 0x01-0x1F, bytes that are not UTF-8 and a lone surrogate outside
     U+DC80-U+DCFF, as its UTF-8 bytes (``hi\\ud800`` → ``hi%ED%A0%80``), so the result is
@@ -1031,6 +1032,18 @@ def apply_name_policy(member: ArchiveMember, policy: ExtractionPolicy) -> Archiv
     if name != member.name:
         changes["name"] = name
     target = member.link_target
+    if (
+        policy is ExtractionPolicy.STRICT
+        and member.type is MemberType.SYMLINK
+        and target
+    ):
+        # STRICT strips the name of the member a link reaches, so it strips the link's
+        # target too, as Win32 trims both: ``l -> notes.`` reaches ``notes`` on every
+        # OS, not only where the disk trims (``disk_spelled``). A segment of only dots
+        # and spaces keeps its spelling, as in ``trimmed_as_win32``.
+        trimmed = trimmed_as_win32(target)
+        if trimmed != target:
+            changes["link_target"] = target = trimmed
     if (
         member.type in (MemberType.SYMLINK, MemberType.HARDLINK)
         and target is not None

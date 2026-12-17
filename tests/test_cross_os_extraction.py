@@ -1006,6 +1006,25 @@ def test_a_symlink_to_a_trailing_dot_name_reaches_the_trimmed_file(
     assert (dest / "l").read_bytes() == b"dot"
 
 
+@_POSIX_SYMLINKS
+@pytest.mark.parametrize("trims", [False, True])
+def test_strict_strips_a_symlink_target_as_it_strips_the_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trims: bool
+) -> None:
+    """STRICT writes ``notes.`` as ``notes`` on every OS, so ``l -> notes.`` reaches
+    it on every OS, not only where the disk trims the target too."""
+    monkeypatch.setattr(filters_module, "_TRIMS_NAMES", trims)
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", "notes.", b"dot"), ("sym", "l", "notes.")])),
+        dest,
+        policy=ExtractionPolicy.STRICT,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 2
+    assert os.readlink(dest / "l") == "notes"
+    assert (dest / "l").read_bytes() == b"dot"
+
+
 @pytest.mark.skipif(os.name != "nt", reason="the disk trims the name on Windows only")
 @pytest.mark.parametrize(
     "policy", [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED]
