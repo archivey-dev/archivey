@@ -1057,6 +1057,15 @@ def test_next_on_a_deep_pr_goes_proof_then_a_second_model() -> None:
     # The proof pass read SHAS[3] and its fixes were pushed: Opus reads them.
     unsettled = [OPUS_OK, proof_marker(SHAS[3])]
     assert next_of(labels=deep, comments=unsettled) == "opus"
+    # The loop's agent rounds are spent: only the maintainer's `review` starts it.
+    used = [
+        opus_round(n, SHAS[2], "approved", f"2026-11-25T0{n}:00:00Z")
+        for n in range(1, dash.LOOP_AGENT_ROUNDS + 1)
+    ]
+    assert next_of(labels=deep, comments=[*used, proof_marker(SHAS[3])]) == (
+        "maintainer"
+    )
+    assert next_of(labels=deep, comments=[*used[:-1], proof_marker(SHAS[3])]) == "opus"
     # The proof pass read the head and nothing has been pushed: with its threads open
     # the implementer is fixing them; with none, the first cold read is next.
     clean = [OPUS_OK, proof_marker(SHAS[4])]
