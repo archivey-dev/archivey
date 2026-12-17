@@ -20,11 +20,12 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Callable
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from archivey.exceptions import ArchiveyError
 from archivey.internal.config import StreamConfig
 from archivey.internal.overrides import override
+from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.base import (
     Codec,
     CodecParams,
@@ -34,15 +35,31 @@ from archivey.internal.streams.codecs.base import (
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
+    BlockStart,
     ContainerFormat,
     MagicSignature,
     MissingComponent,
+    OptionalLibrary,
     StreamFormat,
 )
 
 if TYPE_CHECKING:
     from archivey.formats import CodecHandler, Decompressor
-    from archivey.internal.streams.codecs.framed_decoder import StreamIndex
+    from archivey.internal.streams.codecs.framed_decoder import (
+        FrameCheck,
+        StreamIndex,
+        StreamStart,
+    )
+
+
+# What an LZ4 stream or block needs, shared with mozlz4 and the SquashFS reader's LZ4
+# blocks.
+LZ4_REQUIREMENT = MissingComponent(
+    OptionalLibrary.LZ4,
+    "pip install archivey[recommended]",
+    ("lz4",),
+    reason=deps.unused_reason(OptionalLibrary.LZ4),
+)
 
 
 class CoreHandlerCodec(StreamCodec):
@@ -70,6 +87,14 @@ class CoreHandlerCodec(StreamCodec):
         return handler_decompressor(self.handler, params, config)
 
     @override
+    def decompressor_factory(
+        self, params: CodecParams, config: StreamConfig
+    ) -> Callable[[BlockStart | None], Decompressor]:
+        from archivey.internal.codec_adapter import handler_decompressor_factory
+
+        return handler_decompressor_factory(self, self.handler, params, config)
+
+    @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
         return self.handler.translate_exception(exc)
 
@@ -81,6 +106,18 @@ class CoreHandlerCodec(StreamCodec):
 
         del params
         return handler_stream_index(self.handler, config, self.stream_name)
+
+    @override
+    def frame_check(self) -> FrameCheck | None:
+        from archivey.internal.codec_adapter import handler_frame_check
+
+        return handler_frame_check(self, self.handler)
+
+    @override
+    def stream_start(self, params: CodecParams) -> StreamStart:
+        from archivey.internal.codec_adapter import handler_stream_start
+
+        return handler_stream_start(self, self.handler, params)
 
     @override
     def extract_metadata(self, ctx: MetadataContext, member: ArchiveMember) -> None:
@@ -101,11 +138,15 @@ def core_handler_codec(
     extension_aliases: tuple[str, ...] = (),
     requirement: MissingComponent | None = None,
     backend_present: Callable[[], bool] | None = None,
+    checks_frames: bool = False,
+    script_payload_check: Callable[..., Any] | None = None,
 ) -> CoreHandlerCodec:
     """The registry's entry for ``handler``, with what detection and the stream rules
     read: each ``magic`` at offset 0, and the handler's flags. A codec that needs an
     optional package gives its ``requirement`` and ``backend_present``, whether the
-    package can be used here."""
+    package can be used here. ``checks_frames`` repeats whether the handler has a
+    ``frame_check``, for listing without loading it; ``script_payload_check`` is the
+    codec's test for a payload inside a shell script (LZ4)."""
     fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
     attrs: dict[str, object] = {
         "handler_path": handler,
@@ -117,7 +158,10 @@ def core_handler_codec(
         "holds_back_errors": holds_back_errors,
         "extension_aliases": extension_aliases,
         "requirement": requirement,
+        "checks_frames": checks_frames,
     }
+    if script_payload_check is not None:
+        attrs["script_payload_check"] = staticmethod(script_payload_check)
     if backend_present is not None:
         attrs["_backend_present"] = lambda self: backend_present()
     name = handler.rpartition(":")[2]
@@ -150,11 +194,29 @@ def pbzx() -> CoreHandlerCodec:
     )
 
 
+def lz4() -> CoreHandlerCodec:
+    """LZ4 frames and legacy streams, which need lz4."""
+    from archivey.internal.streams.codecs.script_payload import check_lz4
+
+    return core_handler_codec(
+        "archivey.internal.streams.codecs.lz4_codec:Lz4Handler",
+        codec=Codec.LZ4,
+        stream_format=StreamFormat.LZ4,
+        magic=(b"\x04\x22\x4d\x18", b"\x02\x21\x4c\x18"),
+        concatenated=True,
+        restart_points=True,
+        holds_back_errors=False,
+        requirement=LZ4_REQUIREMENT,
+        backend_present=lambda: (
+            deps.lz4_frame is not None and deps.lz4_block is not None
+        ),
+        checks_frames=True,
+        script_payload_check=check_lz4,
+    )
+
+
 def mozlz4() -> CoreHandlerCodec:
     """Firefox's mozlz4 files, which need lz4."""
-    from archivey.internal.streams.codecs import deps
-    from archivey.internal.streams.codecs.lz4_codec import LZ4_REQUIREMENT
-
     return core_handler_codec(
         "archivey.internal.streams.codecs.mozlz4_codec:MozLz4Handler",
         codec=Codec.MOZLZ4,

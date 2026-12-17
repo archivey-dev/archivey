@@ -9,13 +9,16 @@ same rules for padding, further streams and trailing data as those codecs have.
 from __future__ import annotations
 
 import logging
+import weakref
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, BinaryIO
 
 from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode, SeekIndexContext
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError
+from archivey.formats import CodecCall
 from archivey.internal import logs
 from archivey.internal.config import StreamConfig
 from archivey.internal.diagnostics_collector import resolve_collector
@@ -31,6 +34,7 @@ from archivey.internal.format_args import (
     plugin_spelling_clash,
 )
 from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
+from archivey.internal.native_codec import NativeTarget
 from archivey.internal.overrides import override
 from archivey.internal.registry import _optional, get_registry
 from archivey.internal.resource_usage import handler_name
@@ -42,8 +46,12 @@ from archivey.internal.streams.codecs.base import (
 )
 from archivey.internal.streams.codecs.framed_decoder import (
     BLOCKS_ONLY,
+    FrameCheck,
     StreamIndex,
+    StreamStart,
+    never_starts,
     no_file_index,
+    offset0_start,
     weigh_plugin_block_state,
 )
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
@@ -70,7 +78,7 @@ from archivey.types import (
 )
 
 if TYPE_CHECKING:
-    from archivey.formats import CodecCall, CodecHandler, Decompressor
+    from archivey.formats import CodecHandler, Decompressor
     from archivey.internal.diagnostics_collector import DiagnosticCollector
 
 
@@ -150,6 +158,12 @@ class PluginCodec(StreamCodec):
         return handler_decompressor(self.handler, params, config)
 
     @override
+    def decompressor_factory(
+        self, params: CodecParams, config: StreamConfig
+    ) -> Callable[[BlockStart | None], Decompressor]:
+        return handler_decompressor_factory(self, self.handler, params, config)
+
+    @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
         return self.handler.translate_exception(exc)
 
@@ -163,6 +177,51 @@ class PluginCodec(StreamCodec):
     ) -> StreamIndex | None:
         del params
         return handler_stream_index(self.handler, config, self.stream_name)
+
+    @override
+    def frame_check(self) -> FrameCheck | None:
+        return handler_frame_check(self, self.handler)
+
+    @override
+    def stream_start(self, params: CodecParams) -> StreamStart:
+        return handler_stream_start(self, self.handler, params)
+
+
+def handler_frame_check(owner: StreamCodec, handler: CodecHandler) -> FrameCheck | None:
+    """The handler's public ``frame_check`` as the framed decoder's own record, made
+    once per codec entry (``owner``, which holds ``handler``): each stream that opens
+    asks for it. Kept on the entry, not keyed by the handler, which may be a mutable
+    dataclass with no hash."""
+    made: tuple[FrameCheck | None] | None = vars(owner).get("_made_frame_check")
+    if made is None:
+        check = handler.frame_check
+        made = (
+            (None,)
+            if check is None
+            else (FrameCheck(head=check.head, judge=check.judge),)
+        )
+        vars(owner)["_made_frame_check"] = made
+    return made[0]
+
+
+def handler_stream_start(
+    owner: StreamCodec, handler: CodecHandler, params: CodecParams
+) -> StreamStart:
+    """How a further stream starts for a handler's codec: never for a coder that is one
+    stream or a codec that is not ``concatenated``; else one of the handler's
+    ``further_stream_magic``, or of its offset-0 magics when it gives none. Made once
+    per codec entry (``owner``), as :func:`handler_frame_check`."""
+    if params.single_stream or not handler.concatenated:
+        return never_starts
+    start: StreamStart | None = vars(owner).get("_made_stream_start")
+    if start is None:
+        further = handler.further_stream_magic
+        if further is None:
+            start = offset0_start(((m.offset, m.data) for m in handler.magic), True)
+        else:
+            start = offset0_start(((0, magic) for magic in further), True)
+        vars(owner)["_made_stream_start"] = start
+    return start
 
 
 def handler_stream_index(
@@ -414,16 +473,36 @@ class LeasedDecompressor:
     this object, so two decompressors that compare equal, or one that cannot be
     hashed, each give back their own."""
 
-    __slots__ = ("_lease", "_plugin")
+    __slots__ = ("_lease", "_plugin", "block_starts")
 
     holds_decoder_child = True
 
     def __init__(self, plugin: Decompressor, lease: KernelLease) -> None:
         self._plugin = plugin
         self._lease = lease
+        # Looked up for each new stream, by the restart-points check and by the
+        # stream: kept here, where a read skips ``__getattr__``. Left unset for a
+        # decompressor without it, so ``getattr`` with a default still says so.
+        block_starts = getattr(plugin, "block_starts", None)
+        if block_starts is not None:
+            self.block_starts = block_starts
 
     def decompress(self, data: bytes, max_length: int = -1) -> bytes:
         return self._plugin.decompress(data, max_length)
+
+    # The flags the stream reads after every call, as properties: a miss that falls
+    # through to ``__getattr__`` costs several times more.
+    @property
+    def eof(self) -> bool:
+        return self._plugin.eof
+
+    @property
+    def needs_input(self) -> bool:
+        return self._plugin.needs_input
+
+    @property
+    def unused_data(self) -> bytes:
+        return self._plugin.unused_data
 
     def __getattr__(self, name: str) -> Any:
         # Only names this object lacks come here. Its own unset slots (a copy being
@@ -446,34 +525,108 @@ class LeasedDecompressor:
             self._lease.release()
 
 
+# Per handler class: ``native`` and its settings are class attributes.
+_NATIVE_TARGETS: weakref.WeakKeyDictionary[type, NativeTarget | None] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _native_target(handler_class: type[CodecHandler]) -> NativeTarget | None:
+    """The :class:`NativeTarget` of ``handler_class``, made at its first call."""
+    try:
+        return _NATIVE_TARGETS[handler_class]
+    except KeyError:
+        pass
+    path = handler_class.native
+    target = (
+        None
+        if path is None
+        else NativeTarget(
+            path,
+            handler_class.native_isolation,
+            frozenset(handler_class.native_errors),
+        )
+    )
+    _NATIVE_TARGETS[handler_class] = target
+    return target
+
+
+class HandlerCalls:
+    """The decompressors ``handler`` makes for one decode of ``params`` under
+    ``config``: the caller's policy and the :class:`CodecCall` they share are made
+    once, so a file of many small frames does not make them again for each. Each
+    decompressor gets a lease of its own, given back when the stream releases it.
+    """
+
+    __slots__ = ("_call", "_config", "_handler", "_params", "_policy")
+
+    def __init__(
+        self, handler: CodecHandler, params: CodecParams, config: StreamConfig
+    ) -> None:
+        self._handler = handler
+        self._params = params
+        self._config = config
+        self._policy = CallSpeedups(
+            config.excluded_libraries,
+            usage=config.usage,
+            isolation=config.process_isolation.name,
+            native=_native_target(type(handler)),
+        )
+        self._call = codec_call(params, config, self._policy)
+
+    def decompressor(self, restart: BlockStart | None = None) -> LeasedDecompressor:
+        """The handler's decompressor, at ``restart`` when that is set (else where
+        ``params`` says), holding the lease of the speedups it takes."""
+        speedups = self._policy.fresh()
+        if restart is None:
+            call = _with_speedups(self._call, speedups)
+        else:
+            call = codec_call(
+                replace(self._params, restart=restart), self._config, speedups
+            )
+        try:
+            decompressor = self._handler.decompressor(call)
+        except BaseException:
+            # A traceback can keep what the handler made alive: give it back now.
+            speedups.lease.release()
+            raise
+        # What the handler took through ``call.speedup()``, now or later, is given
+        # back when the stream releases this decompressor (``release_decoder``).
+        return LeasedDecompressor(decompressor, speedups.lease)
+
+
+def _with_speedups(call: CodecCall, speedups: CallSpeedups) -> CodecCall:
+    """A copy of ``call`` with ``speedups``: what ``dataclasses.replace`` gives, at a
+    fraction of the cost, since it runs no ``__init__`` (``CodecCall`` keeps its
+    fields and ``_speedups`` in the instance's ``__dict__``)."""
+    copy = object.__new__(CodecCall)
+    copy.__dict__.update(call.__dict__)
+    copy.__dict__["_speedups"] = speedups
+    return copy
+
+
 def handler_decompressor(
     handler: CodecHandler, params: CodecParams, config: StreamConfig
 ) -> Decompressor:
     """``handler``'s decompressor for ``params`` and ``config``, holding the lease of
     the speedups it takes: a registered codec's (:class:`PluginCodec`) or one of core's
     own table (``codecs/core_handler.py``)."""
-    native = handler.native
-    speedups = CallSpeedups(
-        config.excluded_libraries,
-        isolated=config.natives.isolated,
-        usage=config.usage,
-        isolation=config.process_isolation.name,
-        native=(
-            None
-            if native is None
-            else (native, handler.native_isolation, tuple(handler.native_errors))
-        ),
+    return HandlerCalls(handler, params, config).decompressor()
+
+
+def handler_decompressor_factory(
+    codec: StreamCodec,
+    handler: CodecHandler,
+    params: CodecParams,
+    config: StreamConfig,
+) -> Callable[[BlockStart | None], Decompressor]:
+    """:meth:`StreamCodec.decompressor_factory` for a codec that decodes with
+    ``handler``: one :class:`HandlerCalls` for the decode, each decompressor
+    checked by :meth:`StreamCodec.checked_decompressor`."""
+    calls = HandlerCalls(handler, params, config)
+    return lambda restart: codec.checked_decompressor(
+        calls.decompressor(restart), config
     )
-    call = codec_call(params, config, speedups)
-    try:
-        decompressor = handler.decompressor(call)
-    except BaseException:
-        # A traceback can keep what the handler made alive: give it back now.
-        speedups.lease.release()
-        raise
-    # What the handler took through ``call.speedup()``, now or later, is given
-    # back when the stream releases this decompressor (``release_decoder``).
-    return LeasedDecompressor(decompressor, speedups.lease)
 
 
 def codec_call(
@@ -481,9 +634,6 @@ def codec_call(
 ) -> CodecCall:
     """The :class:`CodecCall` a handler's decoder is given for ``params`` and
     ``config``."""
-    # Imported here: archivey.formats imports this module's neighbours.
-    from archivey.formats import CodecCall
-
     return CodecCall(
         size=params.unpack_size,
         properties=params.properties,
@@ -552,6 +702,7 @@ def plugin_codec_class(handler: type[CodecHandler]) -> type[PluginCodec]:
         "concatenated": bool(handler.concatenated),
         "restart_points": bool(handler.restart_points),
         "holds_back_errors": bool(handler.holds_back_errors),
+        "checks_frames": handler.frame_check is not None,
     }
     if handler.probe is not None:
         attrs["content_probe"] = _content_probe(handler.probe)
@@ -567,7 +718,7 @@ def _check_handler(handler: type[CodecHandler]) -> PluginStream:
     changes what an existing spelling or extension means.
     """
     # Imported here: archivey.formats imports this module's neighbours.
-    from archivey.formats import CodecHandler
+    from archivey.formats import CodecHandler, FrameCheck as PublicFrameCheck
 
     if not (isinstance(handler, type) and issubclass(handler, CodecHandler)):
         raise ArchiveyUsageError(
@@ -629,6 +780,50 @@ def _check_handler(handler: type[CodecHandler]) -> PluginStream:
     for flag in ("restart_points", "holds_back_errors"):
         if not isinstance(getattr(handler, flag), bool):
             raise ArchiveyUsageError(f"{name}.{flag} must be True or False")
+    further = handler.further_stream_magic
+    if further is not None and not (
+        isinstance(further, tuple)
+        and further
+        and all(isinstance(m, bytes) and m for m in further)
+    ):
+        raise ArchiveyUsageError(
+            f"{name}.further_stream_magic must be None or a non-empty tuple of "
+            "non-empty bytes"
+        )
+    if further is not None and not handler.concatenated:
+        # Read only for further streams: without ``concatenated`` it does nothing.
+        raise ArchiveyUsageError(
+            f"{name}.further_stream_magic needs concatenated = True"
+        )
+    if handler.concatenated:
+        # Zeros after a stream are padding (``FramedDecoder._next_stream`` strips
+        # them), so a further stream whose magic starts with one would never be read.
+        starts = (
+            further
+            if further is not None
+            else tuple(m.data for m in handler.magic if m.offset == 0)
+        )
+        if any(m.startswith(b"\x00") for m in starts):
+            raise ArchiveyUsageError(
+                f"{name}: a magic that starts a further stream cannot start with a "
+                "zero byte: zeros after a stream are read as padding"
+            )
+    check = handler.frame_check
+    if check is not None and not (
+        isinstance(check, PublicFrameCheck)
+        and type(check.head) is int
+        and check.head > 0
+        and callable(check.judge)
+    ):
+        raise ArchiveyUsageError(
+            f"{name}.frame_check must be None or a FrameCheck with a positive int "
+            "head and a callable judge"
+        )
+    if check is not None and handler.checks_content:
+        raise ArchiveyUsageError(
+            f"{name}: checks_content says every byte is checked, frame_check that "
+            "the check is optional per frame; set one of them"
+        )
     if handler.probe is not None and not callable(handler.probe):
         raise ArchiveyUsageError(f"{name}.probe must be callable or None")
     check_requires(name, handler.requires)
@@ -661,6 +856,7 @@ def register_plugin_codec(handler: type[CodecHandler]) -> None:
 __all__ = [
     "PluginCodec",
     "handler_decompressor",
+    "handler_decompressor_factory",
     "plugin_codec_class",
     "register_plugin_codec",
 ]

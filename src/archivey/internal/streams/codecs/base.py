@@ -527,7 +527,7 @@ class StreamCodec:
             )
         return FramedDecompressorStream(
             source,
-            lambda restart: self.restartable_decompressor(params, config, restart),
+            self.decompressor_factory(params, config),
             codec_name=self.stream_name,
             magic=self.stream_start(params),
             index=self.stream_index(params, config),
@@ -555,22 +555,36 @@ class StreamCodec:
         lazily, rather than importing it here."""
         raise NotImplementedError
 
+    def decompressor_factory(
+        self, params: CodecParams, config: StreamConfig
+    ) -> Callable[[BlockStart | None], Decompressor]:
+        """What :class:`FramedDecoder` builds each stream's decompressor with, at a
+        restart block or at the stream's start: :meth:`restartable_decompressor`. A
+        codec whose decompressors share setup across the streams of one decode (a
+        handler's call, read once for a file of many small frames) overrides it."""
+        return lambda restart: self.restartable_decompressor(params, config, restart)
+
     def restartable_decompressor(
         self, params: CodecParams, config: StreamConfig, restart: BlockStart | None
     ) -> Decompressor:
         """:meth:`decompressor` for :class:`FramedDecoder`, built at ``restart`` when
-        that is set, and checked against :attr:`restart_points`.
+        that is set, and checked by :meth:`checked_decompressor`."""
+        if restart is not None:
+            params = replace(params, restart=restart)
+        return self.checked_decompressor(self.decompressor(params, config), config)
+
+    def checked_decompressor(
+        self, decompressor: Decompressor, config: StreamConfig
+    ) -> Decompressor:
+        """``decompressor``, checked against :attr:`restart_points`.
 
         A codec with ``restart_points`` must return a decompressor that reports its
         blocks, and one without must not, or its blocks would never be seek points:
-        either raises ``ArchiveyUsageError``. A detection probe is exempt, since it
-        keeps no seek points (bzip2 probes with the standard library's decompressor),
-        and so is a bounded read that takes bytes before their check
-        (``StreamConfig.bounded_unchecked_read``).
+        either raises ``ArchiveyUsageError``, after releasing ``decompressor``. A
+        detection probe is exempt, since it keeps no seek points (bzip2 probes with
+        the standard library's decompressor), and so is a bounded read that takes
+        bytes before their check (``StreamConfig.bounded_unchecked_read``).
         """
-        if restart is not None:
-            params = replace(params, restart=restart)
-        decompressor = self.decompressor(params, config)
         if config.probe_read_bound is None and not config.bounded_unchecked_read:
             reports = callable(getattr(decompressor, "block_starts", None))
             if reports != self.restart_points:

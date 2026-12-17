@@ -1194,7 +1194,7 @@ def test_the_internal_names_the_reader_imports() -> None:
         "archivey.internal.streams.codecs.deps",
         "archivey.internal.streams.codecs.isolated.Natives",
         "archivey.internal.streams.codecs.isolated.natives_for",
-        "archivey.internal.streams.codecs.lz4_codec.LZ4_REQUIREMENT",
+        "archivey.internal.streams.codecs.core_handler.LZ4_REQUIREMENT",
         "archivey.terminal.quoted",
     }
 

@@ -1245,14 +1245,29 @@ the data follows the rules of archivey's own codecs:
 - After a stream's end, zeros are padding.
 - When `concatenated` is true (the default), bytes that start with a `magic` at offset 0
   begin a further stream, and its output follows the first's, as for `cat a.gz b.gz`. A
-  codec with no magic at offset 0 reads one stream.
+  codec with no magic at offset 0 reads one stream. A format whose further streams start
+  with other magics too lists them all in `further_stream_magic`: LZ4 gives its frame
+  magic, its legacy magic and the 16 skippable-frame magics, and its decoder reads a
+  skippable frame as a stream with no output. Bytes one byte off any of them raise
+  `CorruptionError`, since they look like a damaged stream.
 - Any other byte after the end ends the data. A file of the format reports it as
   `ARCHIVE_TRAILING_DATA`.
 
 `eof` must become true only once the decoder has returned all its output: while a
 `max_length` holds output back, it stays false, as in the standard library's
 decoders. A decoder that checks every byte against a checksum the format requires sets
-`checks_content`, which a stream's verification level reads. The decoder's own errors go
+`checks_content`, which a stream's verification level reads. A format whose check is
+optional per frame, as LZ4's content checksum is, sets `frame_check` instead: a
+`FrameCheck(head, judge)`, where `judge` gets each frame's first `head` bytes and answers
+`True` (the frame carries a check its decoder verifies), `False` (it carries none) or
+`None` (the frame holds no content). A frame shorter than `head` is not judged,
+except one whose output fills a whole read before its end, which is judged on bytes past
+its end; a short frame with content counts as unchecked either way. A read reaches
+`Verification.CHECKSUM` only when every frame it read was checked. A failed checksum over
+a whole stream, rather than one
+block, is a `StreamChecksumError` from `translate_exception`: archivey keeps it when it
+would otherwise ignore damage after the end of an archive's data, because the bytes it
+covers were already handed out. The decoder's own errors go
 through `translate_exception`; an `EOFError` that it leaves untranslated becomes
 `TruncatedError`. Detection decodes the start of a stream your magic or probe matched,
 to look for a TAR or a sequential format inside it. If your decoder raises an exception

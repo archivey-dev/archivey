@@ -52,7 +52,10 @@ _EXCEPTION_CLASSES = sorted(
     }
     # Unexported: the usage errors a wrong argument raises (DR-15). A caller can still
     # receive one from a worker process, so they must round-trip like the rest.
-    | {exceptions_module._UsageTypeError, exceptions_module._UsageValueError},
+    | {exceptions_module._UsageTypeError, exceptions_module._UsageValueError}
+    # Exported from ``archivey.formats``, for codec handlers; defined here so it
+    # reports a public module.
+    | {exceptions_module.StreamChecksumError},
     key=lambda cls: cls.__name__,
 )
 

@@ -29,6 +29,7 @@ from archivey.cost import (
     StreamCapability,
 )
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError, CorruptionError
+from archivey.formats import NativeError
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.types import (
@@ -469,7 +470,11 @@ _LIBRARY_ERRORS: list[tuple[str, str, Callable[[], Exception]]] = [
     (
         "lz4",
         "Error reading lz4 stream: ",
-        lambda: RuntimeError("LZ4F_decompress failed with code: ERROR_GENERIC"),
+        # A moved codec gets its library's errors as ``NativeError``
+        # (``CodecHandler.native_errors``), in this process and from a child alike.
+        lambda: NativeError(
+            "RuntimeError", "LZ4F_decompress failed with code: ERROR_GENERIC"
+        ),
     ),
     (
         "brotli",
@@ -512,7 +517,8 @@ def test_a_codec_shows_the_librarys_text_not_its_repr(
     exc = make_error()
     translated = resolve_codec(Codec(codec_name)).translate(exc)
     assert isinstance(translated, ArchiveyError)
-    expected = str(exc) or type(exc).__name__
+    message = exc.message if isinstance(exc, NativeError) else str(exc)
+    expected = message or type(exc).__name__
     assert translated.raw_message == prefix + expected
     assert f"{type(exc).__name__}(" not in str(translated)
 

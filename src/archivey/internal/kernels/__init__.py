@@ -54,6 +54,7 @@ from archivey.types import OptionalLibrary
 
 if TYPE_CHECKING:
     from archivey.config import ArchiveyConfig
+    from archivey.internal.native_codec import NativeTarget
     from archivey.internal.resource_usage import ResourceUsageRecorder
 
 __all__ = [
@@ -523,17 +524,20 @@ class KernelLease:
 
         @functools.wraps(factory)
         def make(*args: Any, **kwargs: Any) -> Any:
-            made = factory(*args, **kwargs)
-            tracked = self._made
-            if tracked is None:
-                with _FIRST_OBJECT_LOCK:
-                    if self._made is None:
-                        self._made = weakref.WeakSet()
-                    tracked = self._made
-            tracked.add(made)
-            return made
+            return self.add(factory(*args, **kwargs))
 
         return make
+
+    def add(self, made: Any) -> Any:
+        """Note ``made``, and return it."""
+        tracked = self._made
+        if tracked is None:
+            with _FIRST_OBJECT_LOCK:
+                if self._made is None:
+                    self._made = weakref.WeakSet()
+                tracked = self._made
+        tracked.add(made)
+        return made
 
     def release(self) -> None:
         """Close every object still alive, giving back its decoder child. One close
@@ -557,10 +561,10 @@ class CallSpeedups:
     """What :meth:`archivey.formats.CodecCall.speedup`,
     :meth:`~archivey.formats.CodecCall.native` and
     :meth:`~archivey.formats.CodecCall.core_decompressor` need for one
-    ``decompressor(call)``: the caller's excluded libraries and isolation (whether
-    ``NATIVE_DECODERS`` isolates every native decoder, and the setting itself, which
-    ``native`` weighs against the handler's floor), the handler's native object
-    (``native``: its path, floor and error names, or ``None``), the usage record
+    ``decompressor(call)``: the caller's excluded libraries and isolation (the
+    setting, which ``native`` weighs against the handler's floor, and whether it is
+    ``NATIVE_DECODERS``, which isolates every native decoder), the handler's native
+    object (``native``, or ``None``), the usage record
     core's decoders note what they declare to, and the lease of what it hands out.
     archivey passes it to the call it builds as the init-only argument
     ``CodecCall._speedups``, which ``__post_init__`` keeps on the instance, so a
@@ -573,19 +577,28 @@ class CallSpeedups:
         self,
         excluded: frozenset[OptionalLibrary],
         *,
-        isolated: bool,
         usage: ResourceUsageRecorder | None = None,
         isolation: str = "KNOWN_CRASHES",
-        native: tuple[str, str, tuple[str, ...]] | None = None,
+        native: NativeTarget | None = None,
     ) -> None:
         self.excluded = excluded
-        self.isolated = isolated
         self.usage = usage
         # ``ProcessIsolation``'s member name, a plain string so this module imports
         # no config.
         self.isolation = isolation
+        self.isolated = isolation == "NATIVE_DECODERS"
         self.native = native
         self.lease = KernelLease()
+
+    def fresh(self) -> CallSpeedups:
+        """The same policy with a lease of its own: for the next decompressor of one
+        decode (``codec_adapter.HandlerCalls``)."""
+        return CallSpeedups(
+            self.excluded,
+            usage=self.usage,
+            isolation=self.isolation,
+            native=self.native,
+        )
 
     @override
     def __reduce__(self) -> tuple[Any, ...]:
@@ -593,17 +606,16 @@ class CallSpeedups:
         # notes to no reader's usage record: the record is the stream's, not a value.
         return (
             _call_speedups,
-            (self.excluded, self.isolated, self.isolation, self.native),
+            (self.excluded, self.isolation, self.native),
         )
 
 
 def _call_speedups(
     excluded: frozenset[OptionalLibrary],
-    isolated: bool,
     isolation: str = "KNOWN_CRASHES",
-    native: tuple[str, str, tuple[str, ...]] | None = None,
+    native: NativeTarget | None = None,
 ) -> CallSpeedups:
-    return CallSpeedups(excluded, isolated=isolated, isolation=isolation, native=native)
+    return CallSpeedups(excluded, isolation=isolation, native=native)
 
 
 def speedups_of(call: object) -> CallSpeedups:
@@ -612,7 +624,7 @@ def speedups_of(call: object) -> CallSpeedups:
     its later asks share one lease."""
     state = call.__dict__.get("_speedups")  # set by ``CodecCall.__post_init__``
     if not isinstance(state, CallSpeedups):
-        state = CallSpeedups(frozenset(), isolated=False)
+        state = CallSpeedups(frozenset())
         object.__setattr__(call, "_speedups", state)
     return state
 
