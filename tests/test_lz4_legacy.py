@@ -18,7 +18,7 @@ import pytest
 from archivey import ArchiveFormat, detect_format, open_archive
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import CorruptionError, TruncatedError
-from archivey.internal.streams.codecs.lz4_legacy import (
+from archivey.internal.streams.codecs.lz4_codec import (
     LEGACY_BLOCK_BOUND,
     LEGACY_BLOCK_SIZE,
     LEGACY_MAGIC,

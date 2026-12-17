@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import bz2
 import io
+import logging
+import sys
 from collections.abc import Iterator
 from typing import Any, ClassVar
 
@@ -33,6 +35,7 @@ from archivey.formats import (
 )
 from archivey.internal import native_codec
 from archivey.internal.format_adapter import registration_scope
+from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.types import ArchiveFormat, ContainerFormat
 
 _TEXT = b"the native object decodes this\n" * 200
@@ -286,6 +289,78 @@ class Obj:
 
     def probe(self):
         return True
+
+
+class Opt:
+    """A speed-up object: it keeps the libraries it was allowed."""
+
+    def __init__(self, tag="", libraries=()):
+        self.tag = tag
+        self.libraries = tuple(libraries)
+
+    def libs(self):
+        return [self.tag, *self.libraries]
+
+
+class Fast:
+    """A speed-up as a package writes one: it imports each library it may use, leaves
+    out one that fails to import, and says which it uses. lz4 stands in for the
+    library, which a policy can turn off; bz2 decodes."""
+
+    def __init__(self, libraries=(), returns=None):
+        import importlib
+
+        self._returns = returns
+        self._used = []
+        self._decoder = None
+        for name in libraries:
+            try:
+                module = importlib.import_module(name)
+            except ImportError:
+                continue
+            if self._decoder is None:
+                import bz2
+
+                del module
+                self._decoder = bz2.BZ2Decompressor()
+                self._used.append(name)
+
+    def libraries_used(self):
+        if self._returns == "raise":
+            raise RuntimeError("libraries_used failed")
+        return self._used if self._returns is None else self._returns
+
+    def decompress(self, data, max_length=-1):
+        return self._decoder.decompress(data, max_length)
+
+    def state(self):
+        d = self._decoder
+        return d.eof, d.needs_input, d.unused_data
+
+
+class Broken:
+    """A speed-up whose libraries in ``broken`` fail to import, and that says so."""
+
+    def __init__(self, broken=(), libraries=()):
+        self.passed = list(libraries)
+        self._failed = {n: f"ImportError('{n} is broken')" for n in self.passed if n in broken}
+        self._used = [n for n in self.passed if n not in broken]
+
+    def libs(self):
+        return self.passed
+
+    def libraries_used(self):
+        return self._used
+
+    def libraries_failed(self):
+        return self._failed
+
+
+class Picky(Opt):
+    """A speed-up object that uses the first library it may, or none for tag "none"."""
+
+    def libraries_used(self):
+        return [] if self.tag == "none" else list(self.libraries[:1])
 '''
 
 
@@ -307,12 +382,12 @@ def fake_native(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[None
 
 def _call(isolation: str, errors: tuple[str, ...] = ("LibError", "Error")) -> CodecCall:
     from archivey.internal.kernels import CallSpeedups
+    from archivey.internal.native_codec import NativeTarget
 
     speedups = CallSpeedups(
         frozenset(),
-        isolated=False,
         isolation=isolation,
-        native=(f"{_FAKE}:Obj", "native_decoders", errors),
+        native=NativeTarget(f"{_FAKE}:Obj", "native_decoders", frozenset(errors), ()),
     )
     return CodecCall(_speedups=speedups)
 
@@ -534,6 +609,482 @@ def test_a_method_that_returns_none_returns_none(isolation: str) -> None:
         speedups_of(call).lease.release()
 
 
+def _optional_call(
+    isolation: str,
+    speedups: tuple[str, ...],
+    excluded: frozenset[str] = frozenset(),
+    *,
+    target: str = "Opt",
+    usage: ResourceUsageRecorder | None = None,
+    probe_bound: int | None = None,
+) -> CodecCall:
+    from archivey.internal.kernels import CallSpeedups
+    from archivey.internal.native_codec import NativeTarget
+
+    state = CallSpeedups(
+        excluded,  # type: ignore[arg-type]  # plugin module names, as a policy holds them
+        isolation=isolation,
+        native=NativeTarget(
+            f"{_FAKE}:{target}", "native_decoders", frozenset(), speedups
+        ),
+        usage=usage,
+        label="fastz",
+    )
+    return CodecCall(probe_bound=probe_bound, _speedups=state)
+
+
+def test_each_decompressor_of_one_decode_has_a_lease_of_its_own() -> None:
+    """A file of many frames shares one call setup, but not one lease: closing one
+    frame's decompressor gives back its child only, never the next frame's."""
+    from archivey.internal.codec_adapter import HandlerCalls
+    from archivey.internal.config import StreamConfig
+    from archivey.internal.streams.codecs.base import CodecParams
+
+    calls = HandlerCalls(
+        _Bz2Handler(),
+        CodecParams(),
+        StreamConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS),
+        "nbz",
+    )
+    first = calls.decompressor()
+    second = calls.decompressor()
+    try:
+        first_child, second_child = _Bz2Handler.made[-2:]
+        first.close()
+        assert first_child._child._lease.process is None
+        assert second_child._child._lease.process is not None
+        assert second.decompress(bz2.compress(b"x")) == b"x"
+    finally:
+        second.close()
+    assert second_child._child._lease.process is None
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_an_optional_object_gets_the_libraries_it_may_use(isolation: str) -> None:
+    from archivey.internal.kernels import speedups_of
+
+    call = _optional_call(isolation, ("zlib", "archivey_no_such_module", "bz2", "lzma"))
+    try:
+        speedup = call.native("t", optional=True)
+        assert speedup.libs() == ["t", "zlib", "bz2", "lzma"]
+        excluded = _optional_call(
+            isolation, ("zlib", "bz2", "lzma"), frozenset({"bz2"})
+        )
+        assert excluded.native(optional=True).libs() == ["", "zlib", "lzma"]
+        speedups_of(excluded).lease.release()
+    finally:
+        speedups_of(call).lease.release()
+
+
+@pytest.mark.parametrize(
+    ("speedups", "excluded"),
+    [
+        (("archivey_no_such_module",), frozenset()),
+        (("zlib", "bz2"), frozenset({"zlib", "bz2"})),
+        (("lzma.missing_part",), frozenset()),
+    ],
+    ids=["missing", "excluded", "missing-submodule"],
+)
+def test_an_optional_object_is_none_when_nothing_can_run(
+    speedups: tuple[str, ...], excluded: frozenset[str]
+) -> None:
+    assert _optional_call("NONE", speedups, excluded).native(optional=True) is None
+
+
+@pytest.mark.usefixtures("fake_native")
+def test_an_optional_object_is_none_when_no_child_can_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A speed-up that must run in a child, when no child can (a frozen app), cannot
+    run: ``None``, and the handler decodes in Python, as ``call.speedup()`` does. It
+    raised ``ResourceUnavailableError`` for data Python decodes."""
+    from archivey.internal import native_codec
+
+    monkeypatch.setattr(
+        native_codec, "decoder_child_unavailable_reason", lambda path: "frozen"
+    )
+    assert _optional_call("NATIVE_DECODERS", ("zlib",)).native(optional=True) is None
+
+
+def test_an_optional_object_is_none_when_its_child_fails_to_start(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from archivey.internal import native_codec
+    from archivey.internal.streams.codecs.decoder_child import DecoderChildStartError
+
+    def no_start(*args: object, **kwargs: object) -> None:
+        raise DecoderChildStartError("no interpreter")
+
+    monkeypatch.setattr(native_codec.DecoderChild, "__init__", no_start)
+    with caplog.at_level(logging.DEBUG, logger="archivey.streams"):
+        assert (
+            _optional_call("NATIVE_DECODERS", ("zlib",)).native(optional=True) is None
+        )
+    assert "cannot run in a decoder process (no interpreter)" in caplog.text
+
+
+def test_a_speedup_whose_package_is_broken_is_found_without_running_it(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discovery does not import a dotted name's parent, so a parent that raises
+    (a broken install) is found, and nothing of it runs here: the object's own
+    ``try``/``except`` and ``libraries_failed()`` handle it where it is imported."""
+    from archivey.internal import native_codec
+
+    package = tmp_path / "archivey_test_brokenpkg"
+    package.mkdir()
+    (package / "__init__.py").write_text('raise RuntimeError("broken")\n')
+    (package / "fast.py").write_text("")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(native_codec, "_INSTALLED", {})
+    assert native_codec.module_installed("archivey_test_brokenpkg.fast")
+    assert not native_codec.module_installed("archivey_test_brokenpkg.slow")
+    assert "archivey_test_brokenpkg" not in sys.modules
+
+
+def test_finding_a_dotted_speedup_runs_none_of_its_packages_code(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discovery imports nothing: a package's ``__init__`` may load a native
+    extension, which belongs in the decoder process, not in the caller."""
+    from archivey.internal import native_codec
+
+    package = tmp_path / "archivey_test_initpkg"
+    (package / "inner").mkdir(parents=True)
+    ran = tmp_path / "ran"
+    for init in (package / "__init__.py", package / "inner" / "__init__.py"):
+        init.write_text(f"open({str(ran)!r}, 'a').close()\n")
+    (package / "inner" / "fast.py").write_text("")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(native_codec, "_INSTALLED", {})
+    assert native_codec.module_installed("archivey_test_initpkg.inner.fast")
+    assert not native_codec.module_installed("archivey_test_initpkg.inner.slow")
+    assert not native_codec.module_installed("archivey_test_initpkg.nothing.fast")
+    assert not ran.exists()
+    assert "archivey_test_initpkg" not in sys.modules
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_the_libraries_an_optional_object_uses_are_noted(isolation: str) -> None:
+    from archivey.internal.kernels import speedups_of
+
+    usage = ResourceUsageRecorder()
+    call = _optional_call(isolation, ("zlib", "bz2"), target="Picky", usage=usage)
+    try:
+        assert call.native("t", optional=True).libs() == ["t", "zlib", "bz2"]
+    finally:
+        speedups_of(call).lease.release()
+    assert [(u.kind, u.name, u.used_for) for u in usage.backends()] == [
+        ("library", "zlib", "fastz")
+    ]
+    # Without ``libraries_used``, every library passed is noted.
+    usage = ResourceUsageRecorder()
+    call = _optional_call(isolation, ("zlib", "bz2"), usage=usage)
+    try:
+        call.native(optional=True)
+    finally:
+        speedups_of(call).lease.release()
+    assert [u.name for u in usage.backends()] == ["zlib", "bz2"]
+    # A detection probe's decode notes nothing.
+    usage = ResourceUsageRecorder()
+    call = _optional_call(isolation, ("zlib",), usage=usage, probe_bound=100)
+    try:
+        call.native(optional=True)
+    finally:
+        speedups_of(call).lease.release()
+    assert usage.backends() == ()
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_an_optional_object_that_uses_nothing_is_none(isolation: str) -> None:
+    from archivey.internal.kernels import speedups_of
+
+    usage = ResourceUsageRecorder()
+    call = _optional_call(isolation, ("zlib",), target="Picky", usage=usage)
+    try:
+        assert call.native("none", optional=True) is None
+    finally:
+        speedups_of(call).lease.release()
+    assert usage.backends() == ()
+
+
+@_PLACES
+@pytest.mark.parametrize(
+    "returns",
+    ["zlib", ["lzma"]],
+    ids=["bare-string", "not-passed"],
+)
+@pytest.mark.usefixtures("fake_native")
+def test_only_passed_libraries_are_noted(isolation: str, returns: object) -> None:
+    """``libraries_used()`` that returns a bare string noted each of its letters,
+    and a name it was not passed (one a policy turned off) was noted as used."""
+    from archivey.internal.kernels import speedups_of
+
+    usage = ResourceUsageRecorder()
+    call = _optional_call(isolation, ("zlib",), target="Fast", usage=usage)
+    try:
+        assert call.native(returns=returns, optional=True) is None
+    finally:
+        speedups_of(call).lease.release()
+    assert usage.backends() == ()
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_an_object_whose_libraries_used_raises_is_closed(
+    isolation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Built, but neither returned nor on the lease: its child was left to the
+    garbage collector."""
+    from archivey.internal.kernels import speedups_of
+
+    closed: list[str] = []
+    for kind in (native_codec.ChildNative, native_codec.InProcessNative):
+        original = kind.close
+
+        def close(self: Any, _original: Any = original) -> None:
+            closed.append(type(self).__name__)
+            _original(self)
+
+        monkeypatch.setattr(kind, "close", close)
+    call = _optional_call(isolation, ("zlib",), target="Fast")
+    try:
+        with pytest.raises(Exception, match="libraries_used failed"):
+            call.native(returns="raise", optional=True)
+    finally:
+        speedups_of(call).lease.release()
+    assert len(closed) == 1
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_a_library_that_failed_to_import_is_warned_about_once_and_not_offered_again(
+    isolation: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """In a child, the object's own log is lost: archivey warns here instead, once
+    per process, and no later object is offered the library."""
+    from archivey.internal.kernels import speedups_of
+
+    monkeypatch.setattr(native_codec, "_FAILED", {})
+    passed = []
+    with caplog.at_level(logging.WARNING, logger="archivey.streams"):
+        for _ in range(2):
+            call = _optional_call(isolation, ("zlib", "bz2"), target="Broken")
+            try:
+                passed.append(call.native(broken=("zlib",), optional=True).libs())
+            finally:
+                speedups_of(call).lease.release()
+    assert passed == [["zlib", "bz2"], ["bz2"]]
+    warned = [r.getMessage() for r in caplog.records if "zlib" in r.getMessage()]
+    assert len(warned) == 1
+    assert "zlib is broken" in warned[0]
+
+
+@pytest.mark.usefixtures("fake_native")
+def test_optional_needs_speedups_and_owns_libraries() -> None:
+    with pytest.raises(ArchiveyUsageError, match="speedups"):
+        _optional_call("NONE", ()).native(optional=True)
+    with pytest.raises(ArchiveyUsageError, match="libraries= itself"):
+        _optional_call("NONE", ("zlib",)).native(optional=True, libraries=("x",))
+
+
+class _SpeedupStream(PluginStream):
+    FAST = "fastz"
+
+
+class _SpeedupHandler(CodecHandler):
+    stream_format = _SpeedupStream.FAST
+    # lz4 stands in for an installed package a policy can turn off.
+    speedups = ("lz4", "archivey_no_such_module")
+
+    def decompressor(self, call: CodecCall) -> Decompressor:
+        return bz2.BZ2Decompressor()
+
+
+def test_a_missing_speedup_is_listed_in_faster_with() -> None:
+    from archivey import format_availability
+    from archivey.config import FormatPolicy
+    from archivey.types import FormatSupport
+
+    pytest.importorskip("lz4")
+    fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, _SpeedupStream.FAST)
+    with registration_scope():
+        register_codec(_SpeedupHandler)
+        found = format_availability(fmt)
+        assert found.support is FormatSupport.FULL
+        assert [c.name for c in found.faster_with] == ["archivey_no_such_module"]
+        policy = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={"lz4"}))
+        excluded = format_availability(fmt, config=policy)
+        assert [c.name for c in excluded.faster_with] == [
+            "lz4",
+            "archivey_no_such_module",
+        ]
+        assert excluded.faster_with[0].reason
+
+
+@pytest.mark.parametrize(
+    ("attrs", "match"),
+    [
+        ({"speedups": ["lz4"]}, "tuple of module names"),
+        ({"speedups": ("",)}, "tuple of module names"),
+        ({"speedups": ("lz4",), "requires": ("lz4",)}, "requires and speedups"),
+    ],
+    ids=["list", "empty-name", "both"],
+)
+def test_bad_speedups_are_refused_at_registration(
+    attrs: dict[str, object], match: str
+) -> None:
+    bad = type("BadSpeedups", (_SpeedupHandler,), attrs)
+    with registration_scope(), pytest.raises(ArchiveyUsageError, match=match):
+        register_codec(bad)
+
+
+def test_a_speedup_is_looked_up_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A search of ``sys.path`` per stream cost more than decoding a small one."""
+    import importlib.util
+
+    assert not native_codec.module_installed("archivey_no_such_module_either")
+
+    def searched(name: str) -> None:
+        raise AssertionError(f"{name} looked up again")
+
+    monkeypatch.setattr(importlib.util, "find_spec", searched)
+    assert not native_codec.module_installed("archivey_no_such_module_either")
+
+
+# --- a registered handler with speed-ups, read end to end ----------------------------
+
+
+class _FastStream(PluginStream):
+    FAST = "fastbz"
+
+
+class _FastWrapper:
+    """The handler's decoder around the speed-up object, whose state is a method."""
+
+    def __init__(self, native: Any) -> None:
+        self._native = native
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        return self._native.decompress(data, max_length)
+
+    @property
+    def eof(self) -> bool:
+        return bool(self._native.state()[0])
+
+    @property
+    def needs_input(self) -> bool:
+        return bool(self._native.state()[1])
+
+    @property
+    def unused_data(self) -> bytes:
+        return bytes(self._native.state()[2])
+
+
+class _FastHandler(CodecHandler):
+    stream_format = _FastStream.FAST
+    native = f"{_FAKE}:Fast"
+    speedups = ("archivey_no_such_module", "lz4")
+    used_python: ClassVar[int] = 0
+
+    def decompressor(self, call: CodecCall) -> Decompressor:
+        native = call.native(optional=True)
+        if native is None:
+            type(self).used_python += 1
+            return bz2.BZ2Decompressor()
+        return _FastWrapper(native)
+
+
+@pytest.mark.parametrize(
+    "isolation",
+    [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS],
+    ids=["here", "child"],
+)
+@pytest.mark.parametrize("excluded", [False, True], ids=["allowed", "excluded"])
+@pytest.mark.usefixtures("fake_native")
+def test_a_registered_handler_with_speedups_reads_and_notes_them(
+    isolation: ProcessIsolation, excluded: bool
+) -> None:
+    """The path a package takes: ``register_codec``, ``open_archive``. Every test
+    built the call by hand, so dropping the speed-ups or the label from it passed."""
+    from archivey import open_archive
+    from archivey.config import FormatPolicy
+
+    pytest.importorskip("lz4")
+    _FastHandler.used_python = 0
+    formats = FormatPolicy(exclude_libraries={"lz4"}) if excluded else FormatPolicy()
+    config = ArchiveyConfig(process_isolation=isolation, formats=formats)
+    fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, _FastStream.FAST)
+    with registration_scope():
+        register_codec(_FastHandler)
+        with open_archive(
+            io.BytesIO(bz2.compress(_TEXT)), format=fmt, config=config
+        ) as reader:
+            (member,) = list(reader)
+            with reader.open(member) as stream:
+                assert stream.read() == _TEXT
+            used = [(u.kind, u.name, u.used_for) for u in reader.backends_used]
+    noted = ("library", "lz4", "fastbz")
+    if excluded:
+        assert noted not in used
+        assert _FastHandler.used_python >= 1
+    else:
+        assert noted in used
+        assert _FastHandler.used_python == 0
+
+
+def test_a_core_entry_reports_its_missing_speedups() -> None:
+    """``core_handler_codec(missing_speedups=)`` reaches the registry's
+    ``codec_missing_speedups`` with the caller's excluded libraries."""
+    from archivey.internal.streams.codecs import Codec
+    from archivey.internal.streams.codecs.core_handler import (
+        LZ4_REQUIREMENT,
+        core_handler_codec,
+    )
+    from archivey.types import OptionalLibrary, StreamFormat
+
+    seen: list[frozenset[OptionalLibrary]] = []
+
+    def missing(excluded: frozenset[OptionalLibrary]) -> tuple[Any, ...]:
+        seen.append(excluded)
+        return (LZ4_REQUIREMENT,)
+
+    entry = core_handler_codec(
+        f"{__name__}:_FastHandler",
+        codec=Codec.LZ4,
+        stream_format=StreamFormat.LZ4,
+        magic=(b"\x04\x22\x4d\x18",),
+        concatenated=False,
+        restart_points=False,
+        holds_back_errors=False,
+        missing_speedups=missing,
+    )
+    excluded = frozenset({OptionalLibrary.LZ4})
+    assert entry.missing_speedups(excluded, ArchiveyConfig()) == (LZ4_REQUIREMENT,)
+    assert seen == [excluded]
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_after_a_panic_no_method_runs(isolation: str) -> None:
+    """``decompress``, a method of the in-process object's class, and the methods
+    that pass through to the object share one record of the panic."""
+    call = _call(isolation)
+    decoder = call.native()
+    try:
+        with pytest.raises(CorruptionError, match="panicked"):
+            decoder.decompress(b"P")
+        with pytest.raises(CorruptionError, match="panicked"):
+            decoder.reset()
+    finally:
+        from archivey.internal.kernels import speedups_of
+
+        speedups_of(call).lease.release()
+
+
 @pytest.mark.usefixtures("fake_native")
 def test_a_failing_close_in_a_reused_child_runs_once(tmp_path: Any) -> None:
     """Teardown is not re-run in a fresh child: a close with a side effect that
@@ -573,6 +1124,51 @@ def test_an_object_the_codec_drops_is_closed(isolation: str, tmp_path: Any) -> N
     finally:
         speedups_of(call).lease.release()
     assert (tmp_path / "closed").read_text() == "x"
+
+
+@_PLACES
+@pytest.mark.usefixtures("fake_native")
+def test_a_method_kept_past_its_object_keeps_it_open(
+    isolation: str, tmp_path: Any
+) -> None:
+    import gc
+
+    from archivey.internal.kernels import speedups_of
+
+    call = _call(isolation)
+    try:
+        reset = call.native().reset
+        gc.collect()
+        assert not (tmp_path / "closed").exists()
+        assert reset() is None
+        del reset
+        gc.collect()
+        assert (tmp_path / "closed").read_text() == "x"
+    finally:
+        speedups_of(call).lease.release()
+
+
+@pytest.mark.usefixtures("fake_native")
+def test_an_import_that_failed_in_a_child_is_still_offered_here(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decoder child imports on its own: a library that failed there may work in
+    this process, and the other way round. Each place keeps its own record."""
+    from archivey.internal.kernels import speedups_of
+
+    monkeypatch.setattr(native_codec, "_FAILED", {})
+    passed = []
+    for isolation, broken in [
+        ("NATIVE_DECODERS", ("zlib",)),
+        ("NONE", ()),
+        ("NATIVE_DECODERS", ()),
+    ]:
+        call = _optional_call(isolation, ("zlib", "bz2"), target="Broken")
+        try:
+            passed.append(call.native(broken=broken, optional=True).libs())
+        finally:
+            speedups_of(call).lease.release()
+    assert passed == [["zlib", "bz2"], ["zlib", "bz2"], ["bz2"]]
 
 
 @_PLACES

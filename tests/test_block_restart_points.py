@@ -18,7 +18,7 @@ import pytest
 from archivey.exceptions import CorruptionError
 from archivey.internal.config import StreamConfig
 from archivey.internal.streams.codecs import Codec, open_codec_stream
-from archivey.internal.streams.codecs.lz4_legacy import LEGACY_MAGIC
+from archivey.internal.streams.codecs.lz4_codec import LEGACY_MAGIC
 from archivey.internal.streams.codecs.snappy_framed import MAX_CHUNK_DATA
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from tests.conftest import requires

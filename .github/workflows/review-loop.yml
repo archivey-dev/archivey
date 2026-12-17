@@ -35,6 +35,10 @@ name: Review loop
 # `scripts/review/review_loop_gate.py` makes the decisions and writes the closing comment, and
 # is unit tested. `dev-docs/review-loop.md` is the prose version.
 
+# The pull request in the run's name, so the PR dashboard finds a dispatched run (which
+# has no pull request and runs on `main`) after the label comes off (`runs_by_pr`).
+run-name: "Review loop #${{ github.event.pull_request.number || inputs.pr }}"
+
 on:
   pull_request:
     types: [labeled]

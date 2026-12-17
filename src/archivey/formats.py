@@ -50,6 +50,7 @@ the one that worked.
 from __future__ import annotations
 
 import datetime
+import functools
 import io
 import re
 import struct
@@ -90,6 +91,7 @@ from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
     ResourceLimitError,
+    StreamChecksumError,
     TruncatedError,
 )
 from archivey.internal.arg_checks import check_bool
@@ -135,6 +137,7 @@ __all__ = [
     "FormatHandler",
     "FormatReader",
     "ForwardStream",
+    "FrameCheck",
     "Hasher",
     "IndexedFormatHandler",
     "IndexedReader",
@@ -156,6 +159,7 @@ __all__ = [
     "SequentialReader",
     "SpanningCheck",
     "StoredMetadata",
+    "StreamChecksumError",
     "block_stream",
     "buffered_stream",
     "collision_key",
@@ -282,6 +286,26 @@ class StoredMetadata:
             raise ValueError(
                 f"StoredMetadata's mode holds more than permission bits: {self.mode:o}"
             )
+
+
+@dataclass(frozen=True)
+class FrameCheck:
+    """How to tell whether a frame carries a check, for a codec whose check is
+    optional per frame (LZ4, whose frame header has a content-checksum flag), from
+    :attr:`CodecHandler.frame_check`.
+
+    ``judge`` gets each frame's first ``head`` bytes, once the decoder shows they are
+    the frame's own: it still runs after taking them, or the frame ends at least
+    ``head`` bytes long. A frame that ends before that is not judged, and counts as
+    one without a check when it has content. The one exception is a frame shorter
+    than ``head`` that fills a whole read before its end: it is judged on bytes past
+    its end. ``judge`` returns ``True`` when the frame carries a check its decoder
+    verifies, ``False`` when it carries none, ``None`` for a frame that holds no
+    content (an LZ4 skippable frame).
+    """
+
+    head: int
+    judge: Callable[[bytes], bool | None]
 
 
 class Hasher(Protocol):
@@ -2089,6 +2113,17 @@ class RestartableDecompressor(Decompressor, Protocol):
         ...
 
 
+@functools.cache
+def _native_codec() -> Any:
+    """``archivey.internal.native_codec``, imported at its first use (it imports
+    this module) and once: an import statement in :meth:`CodecCall.native` would
+    cost more than the rest of the call on Python 3.11, for every frame of a
+    stream. The module, not its function, so a test's patch of it still applies."""
+    from archivey.internal import native_codec
+
+    return native_codec
+
+
 @dataclass(frozen=True)
 class CodecCall:
     """What archivey knows about the data one :meth:`CodecHandler.decompressor` call
@@ -2159,17 +2194,43 @@ class CodecCall:
         archivey gives back the decoder child of every object made from the
         result when the stream closes, or when ``decompressor()`` raises. The
         decompressor it returns may compare equal to another, or have no hash: each
-        one gives back only its own."""
+        one gives back only its own. A decoder it gives is listed in the reader's
+        ``backends_used``."""
         from archivey.internal import kernels
 
         state = kernels.speedups_of(self)
-        return kernels.for_plugin(
+        found = kernels.for_plugin(
             name, state.excluded, isolated=state.isolated, lease=state.lease
         )
+        if found is not None and state.usage is not None and self.probe_bound is None:
+            state.usage.note_backend("library", "archivey_speedups", state.label)
+        return found
 
-    def native(self, *args: Any, **kwargs: Any) -> Any:
+    def native(self, *args: Any, optional: bool = False, **kwargs: Any) -> Any:
         """The handler's :attr:`CodecHandler.native` object, built with ``args`` and
-        ``kwargs``: the object itself, or, where the caller's
+        ``kwargs``.
+
+        With ``optional=True``, for a native object that only speeds up a Python
+        decoder the handler has: ``None`` when none of the handler's
+        :attr:`CodecHandler.speedups` is installed and allowed by the caller's library
+        policy, or when the object must run in a decoder child and none can start, so
+        the handler decodes in Python. Otherwise the object is built with
+        ``libraries=``, the tuple of those it may use, in the handler's order, and
+        imports only those. archivey finds them without importing them, so the
+        object imports each inside ``try``/``except ImportError`` and skips one that
+        fails. If the object has a ``libraries_used()`` method, it
+        returns those it uses: archivey lists them in ``ArchiveReader.backends_used``,
+        and returns ``None`` when it uses none (one that imports but cannot decode).
+        Without that method, every library passed is listed. If it has a
+        ``libraries_failed()`` method, it returns a dict of each library passed that
+        was found but failed to import, to why (a string): archivey logs a warning for
+        each once per process and place (in a decoder child, or in the caller's
+        process), always in the caller's process (a decoder child's own log is not
+        kept), and passes it to no later object that runs in the place where it failed.
+        A library that failed in a decoder child is still passed to objects in the
+        caller's process, and the other way round.
+
+        Without ``optional``, it is the object itself, or, where the caller's
         ``ArchiveyConfig.process_isolation`` and :attr:`CodecHandler.native_isolation`
         put it in a decoder child, a stand-in with the same methods and the ``eof``,
         ``needs_input``, ``unused_data`` and ``unconsumed_tail`` attributes. The
@@ -2198,9 +2259,7 @@ class CodecCall:
         through ``eof`` or a method. Raises ``ResourceUnavailableError`` when the
         object must run in a child and none can start, and ``ArchiveyUsageError``
         when the handler declares no :attr:`CodecHandler.native`."""
-        from archivey.internal.native_codec import build_native
-
-        return build_native(self, args, kwargs)
+        return _native_codec().build_native(self, args, kwargs, optional=optional)
 
     def check_decoder_memory(
         self, declared: int, *, what: str, counted_from: str | None = None
@@ -2297,10 +2356,27 @@ class CodecHandler(ABC):
     ``cat a.gz b.gz`` makes for gzip. archivey tells a further stream by the magic at
     offset 0, so a codec with no such magic reads one stream only."""
 
+    further_stream_magic: ClassVar[tuple[bytes, ...] | None] = None
+    """For a :attr:`concatenated` codec whose further streams start with more kinds of
+    magic than the file does (LZ4: a legacy stream, or one of the 16 skippable-frame
+    magics ``50 2a 4d 18`` to ``5f 2a 4d 18``): every magic that starts a further
+    stream. A further stream whose magic is one byte off any of them raises
+    ``CorruptionError``, as for the built-in codecs. ``None``: the offset-0 magics
+    of :attr:`magic`. Registration refuses it without :attr:`concatenated`, and
+    refuses a magic that starts a further stream with a zero byte: zeros after a
+    stream are padding."""
+
     checks_content: ClassVar[bool] = False
     """Whether the decoder checks every byte it decodes against a checksum the format
     requires, and raises on a mismatch before :attr:`Decompressor.eof` is true. A
     stream's verification level reads it."""
+
+    frame_check: ClassVar[FrameCheck | None] = None
+    """For a format whose check is optional per frame (LZ4): how to tell from a
+    frame's first bytes whether it carries one. A single file of the format is then
+    listed as checkable, and a read reports a frame without a check as it does for
+    xz and zstd. Leave :attr:`checks_content` ``False``: it says every byte is
+    checked. ``None``: no per-frame check."""
 
     requires: ClassVar[tuple[str, ...]] = ()
     """Modules the decoder imports. The codec's formats report
@@ -2323,9 +2399,10 @@ class CodecHandler(ABC):
     """The native decoder object the codec decodes with, as ``"module:Name"``
     (``"bz3.backends:BZ3Decompressor"``), which :meth:`CodecCall.native` builds. The
     module also goes in :attr:`requires`. For a library not shaped like one decoder
-    object (a one-shot function, two libraries), name a small class in a module of
-    your package that imports only those libraries. ``None``: the codec is pure
-    Python and never runs in a child process."""
+    object (a one-shot function, two libraries), name a small class, or a function
+    that returns the object, in a module of your package that imports only those
+    libraries. ``None``: the codec is pure Python and never runs in a child
+    process."""
 
     native_isolation: ClassVar[Literal["known_crashes", "native_decoders"]] = (
         "native_decoders"
@@ -2346,6 +2423,15 @@ class CodecHandler(ABC):
     ``UnicodeDecodeError`` over bytes (a library message that is not UTF-8) arrives as
     ``RuntimeError`` with the message decoded, in both places, so list
     ``"RuntimeError"`` for it."""
+
+    speedups: ClassVar[tuple[str, ...]] = ()
+    """Modules that only speed the codec up, by import name, preferred first
+    (``("compress_utils", "cramjam")``): without them the handler decodes in Python.
+    A missing one keeps the format readable and is listed in
+    ``FormatAvailability.faster_with``. Each goes through the library policy as
+    :attr:`requires` does. A :attr:`native` object built with
+    ``call.native(optional=True)`` gets those it may use. Do not list a module of
+    :attr:`requires` here."""
 
     holds_back_errors: ClassVar[bool] = False
     """Whether the decompressor, on bad data, first returns every good byte before
