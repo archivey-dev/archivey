@@ -1005,10 +1005,16 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
                 and direct.type is MemberType.SYMLINK
                 and direct.link_target is not None
             ):
-                view = view.replace(
-                    type=MemberType.SYMLINK,
-                    link_target=direct.link_target,
-                    link_target_member=None,
+                # Made a symlink before the policy runs, as ``_as_written`` runs
+                # before ``_transform``: every target step (STRICT's trim, ``\`` as
+                # ``/``, the target refusals, ``disk_spelled``) then reaches it.
+                view = extraction_view(
+                    member.replace(
+                        type=MemberType.SYMLINK,
+                        link_target=direct.link_target,
+                        link_target_member=None,
+                    ),
+                    self.policy,
                 )
         if view.type is MemberType.SYMLINK:
             # Where its target points: a target that leaves the destination is refused

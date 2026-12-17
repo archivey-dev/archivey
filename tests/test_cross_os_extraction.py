@@ -37,6 +37,7 @@ from archivey.exceptions import (
 from archivey.internal import (
     dry_run as dry_run_module,
     extraction,
+    filters as filters_module,
     long_paths,
     placements as placements_module,
 )
@@ -953,6 +954,126 @@ def test_other_link_errors_still_fail(
     assert not (tmp_path / "out" / "h").exists()
 
 
+@pytest.fixture
+def win32_trimming(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Trim names as Win32 does on every OS; on Windows the disk trims them anyway."""
+    monkeypatch.setattr(filters_module, "_TRIMS_NAMES", True)
+
+
+@pytest.mark.usefixtures("win32_trimming")
+@pytest.mark.parametrize(
+    "policy", [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED]
+)
+@pytest.mark.parametrize("name", ["notes.", "notes ", "dir./notes. "])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_trailing_dot_or_space_is_reported_as_the_disk_holds_it(
+    tmp_path: Path, policy: ExtractionPolicy, name: str, dry_run: bool
+) -> None:
+    """Win32 drops a trailing dot or space when it writes a name, so the result
+    names ``notes``, the file the disk holds (Windows report, finding 4)."""
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", name, b"dot")])),
+        dest,
+        policy=policy,
+        dry_run=dry_run,
+    )
+    result = report.results[0]
+    assert result.status is ExtractionStatus.EXTRACTED
+    expected = "dir/notes" if "/" in name else "notes"
+    assert result.path == dest / expected
+    if not dry_run:
+        assert sorted(
+            p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()
+        ) == [expected]
+        assert (dest / expected).read_bytes() == b"dot"
+
+
+@pytest.mark.usefixtures("win32_trimming")
+@pytest.mark.parametrize(
+    "policy", [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED]
+)
+def test_a_symlink_to_a_trailing_dot_name_reaches_the_trimmed_file(
+    tmp_path: Path, policy: ExtractionPolicy
+) -> None:
+    """The symlink's target is trimmed as its name is, so ``l -> notes.`` reaches
+    ``notes``."""
+    if os.name == "nt":
+        pytest.skip("the Windows test below runs this against the real disk")
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", "notes.", b"dot"), ("sym", "l", "notes.")])),
+        dest,
+        policy=policy,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 2
+    assert os.readlink(dest / "l") == "notes"
+    assert (dest / "l").read_bytes() == b"dot"
+
+
+@_POSIX_SYMLINKS
+@pytest.mark.parametrize("trims", [False, True])
+def test_strict_strips_a_symlink_target_as_it_strips_the_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trims: bool
+) -> None:
+    """STRICT writes ``notes.`` as ``notes`` on every OS, so ``l -> notes.`` reaches
+    it on every OS, not only where the disk trims the target too."""
+    monkeypatch.setattr(filters_module, "_TRIMS_NAMES", trims)
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", "notes.", b"dot"), ("sym", "l", "notes.")])),
+        dest,
+        policy=ExtractionPolicy.STRICT,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 2
+    assert os.readlink(dest / "l") == "notes"
+    assert (dest / "l").read_bytes() == b"dot"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the disk trims the name on Windows only")
+@pytest.mark.parametrize(
+    "policy", [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED]
+)
+@pytest.mark.parametrize("name", ["notes.", "notes ", "dir./notes. "])
+def test_a_trailing_dot_or_space_on_windows_matches_the_disk(
+    tmp_path: Path, policy: ExtractionPolicy, name: str
+) -> None:
+    """The same as above against the real disk, with no stand-in."""
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", name, b"dot")])), dest, policy=policy
+    )
+    result = report.results[0]
+    assert result.status is ExtractionStatus.EXTRACTED
+    assert result.path is not None
+    on_disk = [p for p in dest.rglob("*") if p.is_file()]
+    assert [p.relative_to(dest) for p in on_disk] == [result.path.relative_to(dest)]
+    assert [p.name for p in on_disk[0].parent.iterdir()] == [result.path.name]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the disk trims the name on Windows only")
+def test_a_symlink_to_a_trailing_dot_name_on_windows_reaches_the_file(
+    tmp_path: Path,
+) -> None:
+    """Against the real disk: the kernel follows the link without trimming it."""
+    probe = tmp_path / "probe"
+    try:
+        probe.symlink_to("x")
+    except OSError:
+        pytest.skip("this process cannot make symlinks")
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", "notes.", b"dot"), ("sym", "l", "notes.")])),
+        dest,
+        policy=ExtractionPolicy.STANDARD,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 2
+    assert (dest / "l").read_bytes() == b"dot"
+    # Why the target is trimmed: a link to the untrimmed name reaches nothing.
+    os.symlink("notes.", dest / "raw")
+    assert not (dest / "raw").exists()
+
+
 def _fail_landing_on(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     """Make ``os.replace`` onto ``name`` fail, as when another process holds the
     destination open on Windows."""
@@ -1398,6 +1519,24 @@ def test_symlink_to_a_directory_member_listed_later_is_a_directory_link(
     dest = tmp_path / "out"
     report = open_and_extract(io.BytesIO(_zip(_LINK_BEFORE_DIR)), dest)
     assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 3
+    assert calls == [("d", "l", True)]
+
+
+@_POSIX_SYMLINKS
+@pytest.mark.usefixtures("win32_trimming")
+@pytest.mark.parametrize(("target", "listed"), [("d.", "d"), ("d", "d."), ("d.", "d ")])
+def test_a_listed_directory_matches_a_link_target_trimmed_as_windows_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str, listed: str
+) -> None:
+    """Win32 trims both the target and the listed name, so ``l -> d.`` finds the
+    directory ``d`` the listing shows, and the link is made a directory link."""
+    calls = _record_symlinks(monkeypatch)
+    specs: list[tuple[str, str, bytes | str | None]] = [
+        ("sym", "l", target),
+        ("dir", listed, None),
+        ("file", listed + "/f", b"x"),
+    ]
+    open_and_extract(io.BytesIO(_zip(specs)), tmp_path / "out")
     assert calls == [("d", "l", True)]
 
 

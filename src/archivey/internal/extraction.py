@@ -104,6 +104,7 @@ from archivey.internal.filters import (
     policy_transform,
     resolve_as_replaced,
     resolve_or_raise_on_loop,
+    trimmed_on_windows,
 )
 from archivey.internal.link_watch import LinkWatch
 from archivey.internal.logs import extraction as logger
@@ -748,8 +749,10 @@ def _report_stored_spelling(
     it was before that spelling, so one skip does not print two names for one member.
     Each of the name and the link target moves back when the two members spell it
     differently. Two callers: after ``disk_spelled``, which writes a lone surrogate as
-    its UTF-8 bytes (under ``STRICT`` and ``STANDARD`` the name policy has already
-    escaped the name, so there only the link target changes back); and after the name
+    its UTF-8 bytes on POSIX (under ``STRICT`` and ``STANDARD`` the name policy has
+    already escaped the name, so there only the link target changes back) and drops a
+    trailing dot or space from the name and a symlink's target on Windows (under
+    ``STANDARD`` and ``TRUSTED``, so both can change back); and after the name
     policy's rewrite, where the name, the target or both can change back.
     """
     if exc.member_name == on_disk.name:
@@ -4224,9 +4227,10 @@ class ExtractionCoordinator:
         is a directory: a directory member, or a name other members are inside.
 
         Matched by name, lexically from the link's place under the destination, and
-        casefolded, as Windows matches names. A target that leaves the destination, or
-        is absolute, is not placed. A name the policy or a filter writes elsewhere is
-        missed and left to ``_settle_link_kinds``.
+        casefolded, as Windows matches names; on Windows a trailing dot or space is
+        dropped from each listed name, as from the target. A target that leaves the
+        destination, or is absolute, is not placed. A name the policy or a filter writes
+        elsewhere is missed and left to ``_settle_link_kinds``.
         """
         state = self._state
         if state.listed is None:
@@ -4237,7 +4241,10 @@ class ExtractionCoordinator:
             names: list[str] = []
             dirs: set[str] = set()
             for member in state.listed:
-                name = posixpath.normpath(member.name.replace("\\", "/").strip("/"))
+                # Trimmed on Windows as ``disk_spelled`` trims the target.
+                name = posixpath.normpath(
+                    trimmed_on_windows(member.name).replace("\\", "/").strip("/")
+                )
                 folded = name.casefold()
                 names.append(folded)
                 if member.type == MemberType.DIRECTORY:
