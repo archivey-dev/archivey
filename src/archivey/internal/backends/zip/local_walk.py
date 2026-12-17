@@ -109,7 +109,10 @@ from archivey.internal.sfx import (
     is_cut_signature,
 )
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
-from archivey.internal.streams.streamtools.binaryio import read_exact
+from archivey.internal.streams.streamtools.binaryio import (
+    OverReadError,
+    read_blocking,
+)
 from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
 
 DATA_DESCRIPTOR_SIGNATURE = b"PK\x07\x08"
@@ -217,14 +220,47 @@ class ForwardSource:
         if self._pending:
             out = bytes(self._pending[:n])
             if len(out) < n:
-                out += read_exact(self._stream, n - len(out))
+                out += self._read_stream(n - len(out))
             # Only once the stream's read returned: one that raises leaves the
             # put-back bytes, and ``offset``, where they were.
             del self._pending[:n]
         else:
-            out = read_exact(self._stream, n)
+            out = self._read_stream(n)
         self.offset += len(out)
         return out
+
+    def _read_stream(self, n: int) -> bytes:
+        """:func:`read_exact` of the stream. When a read after a short chunk raises,
+        the chunks it took go behind the put-back bytes, so the next read returns
+        them where they were."""
+        data = read_blocking(self._stream, n)
+        if len(data) >= n or not data:
+            if len(data) > n:
+                raise OverReadError(
+                    f"inner returned {len(data)} bytes for read({n}): {self._stream!r}"
+                )
+            return data
+        parts = [data]
+        got = len(data)
+        try:
+            while got < n:
+                more = read_blocking(self._stream, n - got)
+                if not more:
+                    break
+                if len(more) > n - got:
+                    raise OverReadError(
+                        f"inner returned {len(more)} bytes for read({n - got}): "
+                        f"{self._stream!r}"
+                    )
+                parts.append(more)
+                got += len(more)
+        except BaseException:
+            for part in parts:
+                self._pending += part
+            # The frame's own list goes first: the raise's traceback keeps the frame.
+            parts.clear()
+            raise
+        return b"".join(parts)
 
     def unread(self, data: bytes | bytearray | memoryview) -> None:
         """Put ``data``, the bytes most recently read, back in front of the stream."""

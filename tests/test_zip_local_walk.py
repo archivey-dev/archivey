@@ -1209,3 +1209,30 @@ def test_member_data_read_after_kept_bytes_were_returned_raises_the_held_error(
     with pytest.raises(OSError, match="transient"):
         data.read(10)
     assert got + data.read() == expected
+
+
+class _ShortFailsOnceFrom(_FailsOnceFrom):
+    """:class:`_FailsOnceFrom` whose reads return at most 1000 bytes."""
+
+    def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
+        with memoryview(b) as view:
+            return super().readinto(view[:1000])
+
+
+@pytest.mark.parametrize("pending", [False, True], ids=["fresh", "put-back"])
+def test_a_forward_source_read_over_short_chunks_that_raised_keeps_them(
+    pending: bool,
+) -> None:
+    """Codex C1: a read gathered over short chunks keeps the chunks it took when a
+    later one raises, behind any put-back bytes, so the retry returns every byte."""
+    from archivey.internal.backends.zip.local_walk import ForwardSource
+
+    data = bytes(range(256)) * 40
+    source = ForwardSource(_ShortFailsOnceFrom(data, at=3500))
+    if pending:
+        source.unread(source.read(500))
+    with pytest.raises(OSError, match="transient"):
+        source.read(5000)
+    assert source.offset == 0
+    assert source.read(5000) == data[:5000]
+    assert source.offset == 5000
