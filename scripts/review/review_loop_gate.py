@@ -62,10 +62,13 @@ to put `APPROVAL_LABEL` on or take it off.
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 
 #: The label that asks for a round. Adding it is the whole trigger.
 REVIEW_LABEL = "review"
@@ -75,25 +78,38 @@ REVIEW_LABEL = "review"
 #: `review` label there would review everything.
 NO_REVIEW_LABEL = "no-review"
 
-#: How many rounds an agent can ask for before the pull request is a person's.
+#: How many rounds an agent can ask for in one review phase before the pull request is
+#: a person's.
 #:
 #: Five (davitf, 2026-09-21): the cap is the backstop that stops two agents going back
 #: and forth on one pull request, not the mechanism that ends a review. A round whose
 #: verdict does not ask to see the fix already says "no further round" (`VERDICT_STOPS`).
+#: A phase starts with the pull request, after a finished proof pass and after each
+#: second model's review (`phase_rounds`): each brings findings whose fixes need Opus
+#: rounds of their own, and a cap over the whole pull request left those to the
+#: maintainer (#2102; davitf, 2026-12-17: "this whole thing about needing to add review
+#: manually is an unnecessary complication").
 MAX_ROUNDS = 5
 
 #: The round past which nothing runs, whoever asks.
 #:
 #: A person can buy rounds past `MAX_ROUNDS`, and telling a person from an agent rests
-#: on one field GitHub records (`is_person`). This ceiling keeps the bound if that field
-#: is ever misread: three spare rounds, as the loop this replaced had (davitf,
-#: 2026-09-21).
-MAX_FORCED_ROUNDS = MAX_ROUNDS + 3
+#: on one field GitHub records (`is_person`). This ceiling counts every round on the
+#: pull request, whatever the phase, and keeps the bound if that field is ever misread
+#: or the phases never end: three phases' worth (the Opus loop, the proof pass's fixes,
+#: one second model's), up from eight when the cap counted the whole pull request.
+MAX_FORCED_ROUNDS = 3 * MAX_ROUNDS
 
 #: How much older than the webhook's ``updated_at`` this run's labeled event may be.
 #: The two are written by the same action and usually agree to the second. The
 #: workflow's retry check spells the same number out; a test holds them together.
 LABEL_EVENT_SKEW = timedelta(seconds=30)
+
+#: The first line of the proof pass's closing comment (`proof-pass.yml`): a review
+#: phase starts after it (`phase_rounds`).
+PROOF_MARKER = "<!-- archivey-proof-pass sha="
+#: The accounts whose comments are the workflows' own (REST spelling first).
+WORKFLOW_AUTHORS = frozenset({"github-actions[bot]", "github-actions"})
 
 #: The first line of a closing comment for a round that ran, and what the count counts.
 #:
@@ -291,6 +307,67 @@ def is_person(event: dict) -> bool:
     )
 
 
+# --- review phases -----------------------------------------------------------------------
+
+
+def phase_rounds(comments: list[dict], reviews: list[dict]) -> int:
+    """The rounds since the review phase began (`MAX_ROUNDS`): the loop's closing
+    comments posted after the latest finished proof pass (its closing comment) and the
+    latest second model's review (`pr_dashboard.parse_review` names Codex or
+    Antigravity, from an account the dashboard trusts). REST shapes: comments carry
+    ``created_at``, reviews ``submitted_at``."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import pr_dashboard as dash
+
+    def own(c: dict) -> bool:
+        return ((c.get("user") or {}).get("login") or "") in WORKFLOW_AUTHORS
+
+    starts = [
+        c.get("created_at") or ""
+        for c in comments
+        if own(c) and (c.get("body") or "").startswith(PROOF_MARKER)
+    ]
+    for r in reviews:
+        login = (r.get("user") or {}).get("login") or ""
+        parsed = dash.parse_review(r.get("body") or "")
+        if (
+            login in dash.TRUSTED_REVIEWERS
+            and parsed
+            and parsed[0] in dash.COLD_REVIEWERS
+        ):
+            starts.append(r.get("submitted_at") or "")
+    since = max(starts, default="")
+    return sum(
+        1
+        for c in comments
+        if own(c)
+        and (c.get("body") or "").startswith(ROUND_MARKER + " ")
+        and (c.get("created_at") or "") > since
+    )
+
+
+def fetch_phase_rounds(repo: str, pr: str) -> int | None:
+    """`phase_rounds` from GitHub, or ``None`` when it cannot be read (the cap then
+    counts every round, the safe side)."""
+
+    def lines(path: str) -> list[dict]:
+        out = subprocess.run(
+            ["gh", "api", path, "--paginate", "--jq", ".[]"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+    try:
+        return phase_rounds(
+            lines(f"repos/{repo}/issues/{pr}/comments?per_page=100"),
+            lines(f"repos/{repo}/pulls/{pr}/reviews?per_page=100"),
+        )
+    except (OSError, subprocess.CalledProcessError, ValueError, ImportError):
+        return None
+
+
 # --- deciding whether a round runs ----------------------------------------------------
 
 
@@ -322,6 +399,9 @@ def decide(event: dict) -> Decision:
     history = read_history(event.get("markers"))
     done = history.rounds
     nxt = done + 1
+    # The rounds in this review phase (`phase_rounds`); the whole count when unknown.
+    in_phase = event.get("phase_rounds")
+    phase_nxt = (in_phase if isinstance(in_phase, int) else done) + 1
     person = is_person(event)
     footer = _footer(str(event.get("repository") or ""))
     label = f"`{REVIEW_LABEL}`"
@@ -350,12 +430,13 @@ def decide(event: dict) -> Decision:
         )
 
     if not person:
-        if nxt > MAX_ROUNDS:
+        if phase_nxt > MAX_ROUNDS:
             return refuse(
                 "round cap spent, and an agent asked",
-                f"**Not reviewed: all {MAX_ROUNDS} rounds an agent can ask for are "
-                "spent.** This pull request needs a person now. A person adding the "
-                f"{label} label still buys another round.",
+                f"**Not reviewed: all {MAX_ROUNDS} rounds an agent can ask for since "
+                "the last proof pass or second-model review are spent.** This pull "
+                f"request needs a person now. A person adding the {label} label still "
+                "buys another round.",
             )
         head_sha = str(event.get("head_sha") or "")
         if head_sha and head_sha in history.failed_shas:
@@ -385,7 +466,7 @@ def decide(event: dict) -> Decision:
         True,
         nxt,
         "requested by a person" if person else "requested by an agent",
-        final=nxt >= MAX_ROUNDS,
+        final=phase_nxt >= MAX_ROUNDS,
         person=person,
         opus_pass=event.get("tier") in OPUS_PASS_TIERS and not history.opus_pass_done,
         opus_model=event.get("tier") in OPUS_PASS_TIERS,
@@ -634,7 +715,11 @@ def main() -> int:
         else:
             answer = asdict(finish(payload))
     else:
-        answer = asdict(decide(payload if isinstance(payload, dict) else {}))
+        event = payload if isinstance(payload, dict) else {}
+        repo, pr = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("PR")
+        if "phase_rounds" not in event and repo and pr:
+            event["phase_rounds"] = fetch_phase_rounds(repo, pr)
+        answer = asdict(decide(event))
 
     json.dump(answer, sys.stdout)
     sys.stdout.write("\n")

@@ -231,12 +231,16 @@ evidence for it.
   shared state, an index or a loop's end condition that the reviewer's fix did not name
   (davitf, 2026-11-25). The reviewer's own written change, in the one function it named,
   needs no new round, even in a close. The cap below still bounds it.
-- **Five rounds an agent can ask for, then a person.** Past `MAX_ROUNDS` an agent's
-  label is refused, with a comment saying so, and a person's label still runs a round.
-  Past `MAX_FORCED_ROUNDS` (eight) nothing runs, so the bound holds even if the person
-  check were ever misread. The cap is the backstop against two agents going back and
-  forth, not the mechanism: on the rounds recorded in full (#380: nine findings, then
-  three, then two; #389: five, three, two) the verdict stopped both at round 3.
+- **Five rounds an agent can ask for in each review phase, then a person.** A phase
+  starts with the pull request, after a finished proof pass and after each second
+  model's review, since each brings findings whose fixes need Opus rounds of their own
+  (#2102 spent its five across all three; davitf, 2026-12-17). Past `MAX_ROUNDS` in a
+  phase an agent's label is refused, with a comment saying so, and a person's label
+  still runs a round. Past `MAX_FORCED_ROUNDS` (fifteen, counting every phase) nothing
+  runs, so the bound holds even if the person check were ever misread. The cap is the
+  backstop against two agents going back and forth, not the mechanism: on the rounds
+  recorded in full (#380: nine findings, then three, then two; #389: five, three, two)
+  the verdict stopped both at round 3.
 - **A decision.** If block 3 of the review holds a packet
   ([pair-workflow §Decision packet](pair-workflow.md#decision-packet-canonical-escalate-form)),
   the verdict is `decision` and the closing comment carries the question. Once it is
@@ -444,7 +448,7 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 
 | Label | Waits for |
 | --- | --- |
-| `next: maintainer` | a decision, a review requested from the maintainer, a second model's spent rounds, the loop's five agent rounds spent without approval, or a `merge: maintainer` pull request that is ready |
+| `next: maintainer` | a decision, a review requested from the maintainer, a second model's spent rounds, the loop's five agent rounds of the current review phase spent without approval, or a `merge: maintainer` pull request that is ready |
 | `next: fixes` | the implementer: a conflict with `main`, a review's findings with nothing pushed since it, or threads left open on an approved head |
 | `next: opus` | an Opus round: `review` is on, a round or a `working: opus` review is running, or the implementer adds `review` (no round yet, fixes pushed since the last one, or `ok:opus` taken off). When fixes came after the last round, the last commit is 30 minutes old (by commit date: a session still testing keeps its `working: fixes` marker on), nobody is on it and agent rounds are left, the dashboard adds `review` itself and runs the loop, once per head, unless a person took `review` off since that round |
 | `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the implementer adds it |

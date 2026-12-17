@@ -1096,3 +1096,73 @@ def test_a_dispatched_round_reads_the_pull_request_from_the_api() -> None:
             assert line.strip().startswith(
                 ("EVENT_", "(github.event.label", "github.event.pull_request.head.repo")
             ), line
+
+
+# --- the cap counts per review phase -----------------------------------------------------
+
+
+def test_the_agent_cap_counts_rounds_since_the_phase_began() -> None:
+    """2026-12-17: #2102 spent its five agent rounds across the Opus loop, the proof
+    pass's fixes and a second model's findings, so only the maintainer's label could
+    start the round that re-read the last fixes. The cap now counts the rounds since
+    the latest proof pass or second-model review."""
+    spent = rounds(*["findings"] * gate.MAX_ROUNDS)
+    # Five rounds, then a proof pass: two rounds into the new phase.
+    answer = decide(markers=spent, phase_rounds=2)
+    assert answer.run and answer.round == gate.MAX_ROUNDS + 1 and not answer.final
+    # The phase's own five are spent: an agent is refused.
+    refused = decide(markers=spent, phase_rounds=gate.MAX_ROUNDS)
+    assert not refused.run and "needs a person" in refused.comment
+    # The last round of a phase says so.
+    last = decide(markers=spent, phase_rounds=gate.MAX_ROUNDS - 1)
+    assert last.run and last.final
+    # Without the phase count (it could not be read), the whole count stands.
+    assert not decide(markers=spent).run
+
+
+def test_the_ceiling_still_counts_every_round() -> None:
+    answer = decide(
+        markers=rounds(*["findings"] * gate.MAX_FORCED_ROUNDS), phase_rounds=0
+    )
+    assert not answer.run and "most this workflow runs" in answer.comment
+
+
+def _comment(body: str, at: str, login: str = "github-actions[bot]") -> dict:
+    return {"user": {"login": login}, "body": body, "created_at": at}
+
+
+def _review(model: str, at: str, login: str = "davitf") -> dict:
+    return {
+        "user": {"login": login},
+        "body": f"## Round 1 · ✅ Approve\n\n**{model}** · model not stated",
+        "submitted_at": at,
+    }
+
+
+def test_a_proof_pass_or_a_second_model_s_review_starts_a_phase() -> None:
+    round_ = f"{gate.ROUND_MARKER} n=1 sha={SHA} verdict=findings -->"
+    comments = [
+        _comment(round_, "2026-12-01T01:00:00Z"),
+        _comment(round_, "2026-12-01T02:00:00Z"),
+        _comment(
+            f"{gate.PROOF_MARKER}{SHA} -->\n**Proof pass finished**",
+            "2026-12-01T03:00:00Z",
+        ),
+        _comment(round_, "2026-12-01T04:00:00Z"),
+        # A person quoting a marker is not one.
+        _comment(round_, "2026-12-01T04:30:00Z", login="someone"),
+    ]
+    assert gate.phase_rounds(comments, []) == 1
+    reviews = [_review("Codex", "2026-12-01T05:00:00Z")]
+    assert gate.phase_rounds(comments, reviews) == 0
+    # An Opus review, or one from an untrusted account, starts nothing.
+    assert (
+        gate.phase_rounds(comments, [_review("Claude Code", "2026-12-01T05:00:00Z")])
+        == 1
+    )
+    assert (
+        gate.phase_rounds(comments, [_review("Codex", "2026-12-01T05:00:00Z", "x")])
+        == 1
+    )
+    # No phase start: every round counts.
+    assert gate.phase_rounds(comments[:2], []) == 2

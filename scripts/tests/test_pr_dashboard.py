@@ -1643,3 +1643,35 @@ def test_a_stale_working_marker_does_not_hold_the_owed_round() -> None:
         labeled=[("working: fixes", "2026-11-24T00:30:00Z")],
     )
     assert _owed_now(stale)
+
+
+# --- the loop's agent rounds count per review phase ------------------------------------
+
+
+def test_agent_rounds_count_since_the_last_proof_pass_or_second_model() -> None:
+    """2026-12-17, #2102: five Opus rounds across the loop, the proof pass's fixes and a
+    second model's findings spent the agent rounds, so the dashboard sent the next round
+    to the maintainer. Like the gate (`review_loop_gate.phase_rounds`), it now counts
+    the rounds since the latest proof pass or second-model review."""
+    early = [
+        opus_round(n, SHAS[1], "findings", f"2026-11-22T0{n}:00:00Z")
+        for n in range(1, dash.LOOP_AGENT_ROUNDS + 1)
+    ]
+    proof = proof_marker(SHAS[2], at="2026-11-22T10:00:00Z")
+    # After the proof pass, one round asked for changes at SHAS[3]; SHAS[4] has the
+    # fixes and has sat still.
+    later = opus_round(6, SHAS[3], "findings", "2026-11-23T12:00:00Z")
+    pr = node(labels=("risk: deep",), comments=[*early, proof, later])
+    row = dash.summarize(pr, now=QUIET)
+    assert (row.rounds, row.phase_rounds) == (6, 1)
+    assert row.next == "opus"
+    assert dash.review_round_owed(pr, row, QUIET)
+    # A second model's review starts a phase too.
+    codex = review("codex", "changes", SHAS[3], at="2026-11-23T13:00:00Z")
+    assert (
+        dash.summarize(node(comments=[*early, later], reviews=[codex])).phase_rounds
+        == 0
+    )
+    # Without either, every round counts and the maintainer's label is the way on.
+    spent = node(labels=("risk: deep",), comments=[*early, later])
+    assert dash.summarize(spent, now=QUIET).next == "maintainer"
