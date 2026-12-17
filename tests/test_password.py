@@ -29,7 +29,7 @@ from archivey.internal.password import (
 from archivey.internal.password_confirm import attempt_with_confirm
 from archivey.internal.plugin_passwords import SavedWinner, resolve_request
 from archivey.types import ArchiveMember, MemberType, PasswordConfirmVerdict
-from tests.conftest import requires, requires_binary, run_7z
+from tests.conftest import requires, requires_binary
 
 
 def _make_multi_password_zip(path: Path) -> None:
@@ -996,22 +996,21 @@ _FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def _encrypted_symlink_archive(tmp_path: Path, kind: str) -> tuple[Path, bytes]:
-    """An archive with an encrypted symlink, and its password: one member, a symlink
-    to ``target.txt`` under ``right``, except for RAR 4, whose committed fixture has
-    several (RAR 2.9-4 keeps a symlink's target as encrypted stored data)."""
+    """An archive with an encrypted symlink, and its password. ZIP is built here: one
+    member, a symlink to ``target.txt`` under ``right``. 7z and RAR 4 are committed
+    fixtures, so no test host has to create a symlink: the 7z one (written by 7-Zip)
+    holds a link to ``a.txt`` between two files, and the RAR 4 one several links (RAR
+    2.9-4 keeps a symlink's target as encrypted stored data)."""
     if kind == "rar":
         return _FIXTURES / "rar" / "symlinks_encrypted__rar4.rar", b"password"
-    if kind == "zip":
-        from tests.zipcrypto import build_zipcrypto_zip
+    if kind == "7z":
+        return _FIXTURES / "sevenzip" / "encrypted_link.7z", b"SECRET"
+    from tests.zipcrypto import build_zipcrypto_zip
 
-        path = tmp_path / "link.zip"
-        path.write_bytes(
-            build_zipcrypto_zip(b"right", b"link", b"target.txt", unix_mode=0o120777)
-        )
-        return path, b"right"
-    path = tmp_path / "link.7z"
-    (tmp_path / "link").symlink_to("target.txt")
-    run_7z(["a", "-snl", "-pright", str(path), "link"], cwd=tmp_path, check=True)
+    path = tmp_path / "link.zip"
+    path.write_bytes(
+        build_zipcrypto_zip(b"right", b"link", b"target.txt", unix_mode=0o120777)
+    )
     return path, b"right"
 
 
@@ -1019,7 +1018,7 @@ def _encrypted_symlink_archive(tmp_path: Path, kind: str) -> tuple[Path, bytes]:
     "kind",
     [
         "zip",
-        pytest.param("7z", marks=[requires_binary("7z"), requires("cryptography")]),
+        pytest.param("7z", marks=requires("cryptography")),
         pytest.param("rar", marks=requires("cryptography")),
     ],
 )
@@ -1068,7 +1067,7 @@ def test_a_provider_asked_below_listing_finalization_keeps_the_listing_reserved(
         links = [m.link_target for m in members if m.type is MemberType.SYMLINK]
         assert links and None not in links
         if kind != "rar":
-            assert links == ["target.txt"]
+            assert links == ["a.txt" if kind == "7z" else "target.txt"]
         assert isinstance(seen["own"], ArchiveyUsageError)
         assert seen["other_waited"] is True
         assert seen["other"] == members
