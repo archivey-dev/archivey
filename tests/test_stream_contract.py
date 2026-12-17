@@ -1517,20 +1517,25 @@ def test_a_held_error_keeps_no_returned_bytes_alive() -> None:
 
     size = 8 << 20
     kept = KeptBytes()
+    # Before the collector is touched: where tracemalloc is missing (PyPy), the
+    # conftest stand-in skips the test here, with the collector still enabled.
+    tracemalloc.is_tracing()
     was_enabled = gc.isenabled()
     gc.disable()
-    tracemalloc.start()
     try:
-        kept.data = bytes(size)
-        got = read_keeping(kept, 2 * size, fails, 4096)
-        assert len(got) == size
-        del got
-        assert tracemalloc.get_traced_memory()[0] < size // 2
-        with pytest.raises(OSError, match="below"):
-            read_keeping(kept, 10, fails, 4096)
-        assert tracemalloc.get_traced_memory()[0] < size // 2
+        tracemalloc.start()
+        try:
+            kept.data = bytes(size)
+            got = read_keeping(kept, 2 * size, fails, 4096)
+            assert len(got) == size
+            del got
+            assert tracemalloc.get_traced_memory()[0] < size // 2
+            with pytest.raises(OSError, match="below"):
+                read_keeping(kept, 10, fails, 4096)
+            assert tracemalloc.get_traced_memory()[0] < size // 2
+        finally:
+            tracemalloc.stop()
     finally:
-        tracemalloc.stop()
         if was_enabled:
             gc.enable()
 
