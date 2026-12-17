@@ -1,10 +1,11 @@
 # Which writers store names that break their declared encoding
 
 `MEMBER_NAME_ENCODING_MISMATCH` says a member name's bytes are not valid in the encoding
-the archive declares for them, and `DiagnosticPolicy.STRICT` refuses it. Only ZIP emits it
-(UTF-8 flag over bytes that are not UTF-8). The maintainer ruled on 2026-11-27 that other
-formats follow only after a check of real writers, and only where no well-intentioned
-writer makes the shape. This page is that check (2026-12-14).
+the archive declares for them, and `DiagnosticPolicy.STRICT` refuses it. When this
+check began, only ZIP emitted it (UTF-8 flag over bytes that are not UTF-8). The
+maintainer ruled on 2026-11-27 that other formats follow only after a check of real
+writers, and only where no well-intentioned writer makes the shape. This page is that
+check (2026-12-14).
 
 ## Results
 
