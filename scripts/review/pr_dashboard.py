@@ -169,8 +169,8 @@ NEXT_STEPS = {
 }
 #: The label that holds an approved pull request back from the merge, e.g. for the next
 #: minor release (davitf, 2026-12-17). Reviews still run; `next_step` gives ``hold``
-#: instead of ``merge``, `approvals_status` fails so the pull request cannot enter the
-#: queue, `auto_merge_owed` never queues it, `release_held` takes a queued one out on
+#: instead of ``merge``, `approvals_status` fails (which keeps it out of the queue once
+#: `approvals` is a required check on `main`), `auto_merge_owed` never queues it, `release_held` takes a queued one out on
 #: the label's event (with the queue token), and the queue's own `approvals` job
 #: (`approvals-merge-queue.yml`) fails a held one when it builds the group. Without
 #: the queue token, a hold put on during the queue's CI needs a manual dequeue.
