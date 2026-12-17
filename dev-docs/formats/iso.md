@@ -315,6 +315,14 @@ What is ISO-specific in turning a record into a member:
   `safe-extraction` ("Lone surrogates in a member name"); 7-Zip 23.01 writes it as it
   does a 7z name. Only an odd trailing byte becomes U+FFFD. Joliet ignores
   `fallback_encoding`.
+  Neither shape emits `MEMBER_NAME_ENCODING_MISMATCH`, though Joliet declares UCS-2 and
+  both break it. A lone surrogate is an NTFS name that Windows-side mastering copies as
+  it is, so a well-intentioned writer makes it. For the odd trailing byte no writer was
+  found that makes one, which the rule would allow to emit; it stays silent (a maintainer
+  decision of 2026-12) because no evidence either way was found, Linux isofs drops the
+  byte without a message, and emitting would make `STRICT` refuse such an image. The
+  choice is open to revisit if a real image or writer turns up. The writer survey is in
+  [`investigations/name-encoding-mismatch-writers.md`](../investigations/name-encoding-mismatch-writers.md).
   Decoding never raises. Backslash is an ordinary character. `raw_name` is the stored
   bytes in the Rock Ridge and plain namespaces, and the UTF-8 of the decoded path in
   Joliet (a lone surrogate as its three `surrogatepass` bytes).

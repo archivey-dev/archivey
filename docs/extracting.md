@@ -197,7 +197,8 @@ The rest depend on the policy:
 - **A name with characters that reorder how it displays, making an `.exe` look like a `.png`:**
   `"strict"` and `"standard"` refuse it. `"trusted"` writes it as is.
 - **`notes. `, with a trailing dot and space:** `"strict"` writes it as `notes`. `"standard"` and
-  `"trusted"` write it as is.
+  `"trusted"` write it as is, except on Windows, which drops the trailing dot and space: there
+  the file and its result are `notes`.
 - **`a/.../b`, with a folder named only dots or spaces:** `"strict"` and `"standard"` refuse it,
   because Windows would write it into `a`. `"trusted"` writes it as is.
 - **`caf\xe9.txt`, a name that isn't valid UTF-8:** `"strict"` refuses it. `"standard"` writes it
@@ -214,7 +215,9 @@ The rest depend on the policy:
   macOS, only `"trusted"` extracts them under their own names.
 - **`README`, then `readme`; `café` written two ways in Unicode; or `notes`, then `notes.`:** under
   `"strict"` and `"standard"`, the second one counts as a file already there. `"trusted"` writes
-  both, if the disk tells them apart.
+  both, if the disk tells them apart. If it does not, the second one meets the first one's
+  file, and the `overwrite` option decides as for any file already there: with
+  `overwrite="replace"` it lands on that file, and both results say `extracted`.
 - **A file with mode `rwsr-xr-x`:** `"strict"` and `"standard"` write it as `rwxr-xr-x`. `"trusted"`
   writes it as is.
 - **A file with mode `rw-rw-rw-`:** `"strict"` writes it as `rw-r--r--`. `"standard"` and

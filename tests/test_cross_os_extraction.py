@@ -20,7 +20,7 @@ import tarfile
 import tempfile
 import zipfile
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from typing import cast
 
@@ -34,7 +34,13 @@ from archivey.exceptions import (
     LinkTargetNotFoundError,
     ResourceLimitError,
 )
-from archivey.internal import extraction, long_paths, placements as placements_module
+from archivey.internal import (
+    dry_run as dry_run_module,
+    extraction,
+    filters as filters_module,
+    long_paths,
+    placements as placements_module,
+)
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.filters import apply_name_policy
 from archivey.internal.link_watch import LinkWatch
@@ -44,7 +50,11 @@ from archivey.types import (
     MemberType,
     OverwritePolicy,
 )
-from tests.extract_util import lock_directories_at_once, open_and_extract
+from tests.extract_util import (
+    lock_directories_at_once,
+    open_and_extract,
+    windows_unlink,
+)
 
 _PORTABLE = pytest.mark.parametrize(
     "policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD]
@@ -944,6 +954,174 @@ def test_other_link_errors_still_fail(
     assert not (tmp_path / "out" / "h").exists()
 
 
+@pytest.fixture
+def win32_trimming(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Trim names as Win32 does on every OS; on Windows the disk trims them anyway."""
+    monkeypatch.setattr(filters_module, "_TRIMS_NAMES", True)
+
+
+@pytest.mark.usefixtures("win32_trimming")
+@pytest.mark.parametrize(
+    "policy", [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED]
+)
+@pytest.mark.parametrize("name", ["notes.", "notes ", "dir./notes. "])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_trailing_dot_or_space_is_reported_as_the_disk_holds_it(
+    tmp_path: Path, policy: ExtractionPolicy, name: str, dry_run: bool
+) -> None:
+    """Win32 drops a trailing dot or space when it writes a name, so the result
+    names ``notes``, the file the disk holds (Windows report, finding 4)."""
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", name, b"dot")])),
+        dest,
+        policy=policy,
+        dry_run=dry_run,
+    )
+    result = report.results[0]
+    assert result.status is ExtractionStatus.EXTRACTED
+    expected = "dir/notes" if "/" in name else "notes"
+    assert result.path == dest / expected
+    if not dry_run:
+        assert sorted(
+            p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()
+        ) == [expected]
+        assert (dest / expected).read_bytes() == b"dot"
+
+
+@pytest.mark.usefixtures("win32_trimming")
+@pytest.mark.parametrize(
+    "policy", [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED]
+)
+def test_a_symlink_to_a_trailing_dot_name_reaches_the_trimmed_file(
+    tmp_path: Path, policy: ExtractionPolicy
+) -> None:
+    """The symlink's target is trimmed as its name is, so ``l -> notes.`` reaches
+    ``notes``."""
+    if os.name == "nt":
+        pytest.skip("the Windows test below runs this against the real disk")
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", "notes.", b"dot"), ("sym", "l", "notes.")])),
+        dest,
+        policy=policy,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 2
+    assert os.readlink(dest / "l") == "notes"
+    assert (dest / "l").read_bytes() == b"dot"
+
+
+@_POSIX_SYMLINKS
+@pytest.mark.parametrize("trims", [False, True])
+def test_strict_strips_a_symlink_target_as_it_strips_the_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trims: bool
+) -> None:
+    """STRICT writes ``notes.`` as ``notes`` on every OS, so ``l -> notes.`` reaches
+    it on every OS, not only where the disk trims the target too."""
+    monkeypatch.setattr(filters_module, "_TRIMS_NAMES", trims)
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", "notes.", b"dot"), ("sym", "l", "notes.")])),
+        dest,
+        policy=ExtractionPolicy.STRICT,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 2
+    assert os.readlink(dest / "l") == "notes"
+    assert (dest / "l").read_bytes() == b"dot"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the disk trims the name on Windows only")
+@pytest.mark.parametrize(
+    "policy", [ExtractionPolicy.STANDARD, ExtractionPolicy.TRUSTED]
+)
+@pytest.mark.parametrize("name", ["notes.", "notes ", "dir./notes. "])
+def test_a_trailing_dot_or_space_on_windows_matches_the_disk(
+    tmp_path: Path, policy: ExtractionPolicy, name: str
+) -> None:
+    """The same as above against the real disk, with no stand-in."""
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", name, b"dot")])), dest, policy=policy
+    )
+    result = report.results[0]
+    assert result.status is ExtractionStatus.EXTRACTED
+    assert result.path is not None
+    on_disk = [p for p in dest.rglob("*") if p.is_file()]
+    assert [p.relative_to(dest) for p in on_disk] == [result.path.relative_to(dest)]
+    assert [p.name for p in on_disk[0].parent.iterdir()] == [result.path.name]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the disk trims the name on Windows only")
+def test_a_symlink_to_a_trailing_dot_name_on_windows_reaches_the_file(
+    tmp_path: Path,
+) -> None:
+    """Against the real disk: the kernel follows the link without trimming it."""
+    probe = tmp_path / "probe"
+    try:
+        probe.symlink_to("x")
+    except OSError:
+        pytest.skip("this process cannot make symlinks")
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", "notes.", b"dot"), ("sym", "l", "notes.")])),
+        dest,
+        policy=ExtractionPolicy.STANDARD,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 2
+    assert (dest / "l").read_bytes() == b"dot"
+    # Why the target is trimmed: a link to the untrimmed name reaches nothing.
+    os.symlink("notes.", dest / "raw")
+    assert not (dest / "raw").exists()
+
+
+def _fail_landing_on(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Make ``os.replace`` onto ``name`` fail, as when another process holds the
+    destination open on Windows."""
+    real = os.replace
+
+    def replace(src: object, dst: object, *args: object, **kwargs: object) -> None:
+        if os.path.basename(os.fspath(dst)) == name:  # type: ignore[arg-type]
+            raise PermissionError(errno.EACCES, "Access is denied", src, None, dst)
+        real(src, dst, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+@pytest.mark.parametrize(
+    "specs,name",
+    [
+        ([("ro", "f", b"data")], "f"),
+        # The link's temp is a second name of ``f``'s read-only file.
+        ([("ro", "f", b"data"), ("hard", "h", "f")], "h"),
+    ],
+    ids=["file", "hard-link"],
+)
+def test_a_failed_landing_of_a_read_only_member_leaves_no_temp_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    specs: list[tuple[str, str, object]],
+    name: str,
+) -> None:
+    """The member's mode makes its temp read-only before the landing. When the
+    landing fails, the temp is removed all the same, and a file the temp shared
+    keeps its mode (Windows report, finding 2)."""
+    windows_unlink(monkeypatch)
+    _fail_landing_on(monkeypatch, name)
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar(specs)),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        on_problem="continue",
+    )
+    assert report.results[-1].status is ExtractionStatus.FAILED
+    assert sorted(p.name for p in dest.iterdir()) == sorted(
+        n for _, n, _ in specs if n != name
+    )
+    if name == "h":
+        assert not os.stat(dest / "f").st_mode & stat.S_IWUSR
+
+
 # --- Paths past MAX_PATH ------------------------------------------------------------
 
 
@@ -972,6 +1150,17 @@ def test_the_extended_prefix_starts_at_two_hundred_characters() -> None:
     assert long_paths.extended(roundabout) == roundabout
 
 
+def test_the_extended_prefix_limit_counts_utf16_code_units() -> None:
+    # Win32 measures MAX_PATH in UTF-16 code units, and a character past U+FFFF (an
+    # emoji) takes two: this path is 152 characters to Python and 267 units to Windows.
+    path = "C:\\" + "a" * 29 + "\\" + "\U0001f4f7" * 115 + ".txt"
+    assert len(path) < 200
+    assert long_paths.extended(path) == "\\\\?\\" + path
+    # A character inside the BMP takes one unit, as an ASCII one does.
+    bmp = "C:\\" + "\u00e9" * 150
+    assert long_paths.extended(bmp) == bmp
+
+
 def test_extended_prefix_is_stripped_for_display() -> None:
     assert long_paths.plain("\\\\?\\C:\\a\\b") == "C:\\a\\b"
     assert long_paths.plain("\\\\?\\UNC\\server\\share\\a") == "\\\\server\\share\\a"
@@ -985,8 +1174,9 @@ def test_long_path_is_a_no_op_off_windows() -> None:
     assert long_paths.long_path(path) is path
 
 
-def _fake_long_paths(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Take the Windows long-path route on POSIX, for every path.
+def _fake_long_paths(monkeypatch: pytest.MonkeyPatch, *, at: int = 0) -> list[str]:
+    """Take the Windows long-path route on POSIX, for every path of ``at`` characters
+    or more once absolute (every path, by default).
 
     A second leading ``/`` names the same file on Linux, so the run still works, and
     pathlib keeps it (POSIX leaves two leading slashes to the implementation), so a
@@ -997,7 +1187,7 @@ def _fake_long_paths(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     seen: list[str] = []
 
     def fake(path: str) -> str:
-        if path.startswith("//"):
+        if path.startswith("//") or len(os.path.abspath(path)) < at:
             return path
         seen.append(path)
         return "/" + os.path.abspath(path)
@@ -1152,6 +1342,47 @@ def test_filesystem_calls_take_the_long_path_form(
             assert path is None or not str(path).startswith("//")
 
 
+@_POSIX_SYMLINKS
+def test_a_dry_run_reaches_a_long_name_in_a_short_scratch_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dry run's scratch walks (``scratch_tree``, ``remove_scratch``) list a
+    folder, then act on the entries they find in it. A folder short enough to pass as
+    given can hold an entry whose path is past the limit, so each entry's path must go
+    through the helper itself rather than take the folder's form. On Windows with long
+    paths off, the link read failed and the scratch copy was left behind. The path walk
+    is the one Windows takes."""
+    monkeypatch.setattr(dry_run_module, "_FD_WALK", False)
+    scratch_root = Path(tempfile.gettempdir()).resolve()
+    # The scratch folder, ``d`` and ``d/e`` stay under the limit; the link in ``d``
+    # and the file in ``d/e`` are past it.
+    at = len(os.path.join(scratch_root, "archivey-dry-run-xxxxxxxx", "out", "d")) + 20
+    _fake_long_paths(monkeypatch, at=at)
+    calls = _spy_on_paths(monkeypatch, scratch_root)
+    report = open_and_extract(
+        io.BytesIO(
+            _tar(
+                [
+                    ("file", "d/f", b"1"),
+                    ("sym", "d/" + "l" * 40, "f"),
+                    ("file", "d/e/" + "g" * 40, b"2"),
+                ]
+            )
+        ),
+        tmp_path / "out",
+        dry_run=True,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 3
+    assert report._dry_run_links == (("d/" + "l" * 40, "f"),)
+    unrouted = [
+        call
+        for call in calls
+        if not call.split(" ", 1)[1].startswith("//")
+        and len(call.split(" ", 1)[1]) >= at
+    ]
+    assert unrouted == [], "\n".join(unrouted)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in prefix is POSIX-only")
 def test_long_path_errors_name_the_plain_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1198,6 +1429,12 @@ def test_too_long_path_without_long_path_support_is_typed() -> None:
     extended = _win_error(3, errno.ENOENT)
     extended.filename = "\\\\?\\C:\\" + "d" * 300
     assert extraction._typed_os_error(extended, "m") is extended
+    # Win32 counts UTF-16 units: 152 characters, 267 units.
+    emoji = _win_error(3, errno.ENOENT)
+    emoji.filename = "C:\\" + "a" * 29 + "\\" + "\U0001f4f7" * 115 + ".txt"
+    typed = extraction._typed_os_error(emoji, "m")
+    assert isinstance(typed, ExtractionError)
+    assert "too long" in typed.message
 
 
 @pytest.mark.skipif(os.name != "nt", reason="MAX_PATH is a Win32 limit")
@@ -1282,6 +1519,24 @@ def test_symlink_to_a_directory_member_listed_later_is_a_directory_link(
     dest = tmp_path / "out"
     report = open_and_extract(io.BytesIO(_zip(_LINK_BEFORE_DIR)), dest)
     assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED] * 3
+    assert calls == [("d", "l", True)]
+
+
+@_POSIX_SYMLINKS
+@pytest.mark.usefixtures("win32_trimming")
+@pytest.mark.parametrize(("target", "listed"), [("d.", "d"), ("d", "d."), ("d.", "d ")])
+def test_a_listed_directory_matches_a_link_target_trimmed_as_windows_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str, listed: str
+) -> None:
+    """Win32 trims both the target and the listed name, so ``l -> d.`` finds the
+    directory ``d`` the listing shows, and the link is made a directory link."""
+    calls = _record_symlinks(monkeypatch)
+    specs: list[tuple[str, str, bytes | str | None]] = [
+        ("sym", "l", target),
+        ("dir", listed, None),
+        ("file", listed + "/f", b"x"),
+    ]
+    open_and_extract(io.BytesIO(_zip(specs)), tmp_path / "out")
     assert calls == [("d", "l", True)]
 
 
@@ -2093,6 +2348,38 @@ def test_a_refused_landing_on_a_parked_copy_is_not_a_clash(
     assert landings == 1
 
 
+# --- A hard link onto its source's name under another spelling ----------------------
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS takes the spelling a replace gives")
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_hard_link_onto_its_source_in_another_case_takes_its_spelling(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """``hard A -> a`` lands on ``a``'s own entry. A Windows path finds ``a`` as
+    ``A``, so the link was taken as already there: the disk kept ``a`` while the
+    result named ``A``, and a run that wrote ``A`` fresh left ``A`` (Windows report,
+    finding 7)."""
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", "a", b"x"), ("hard", "A", "a")])),
+        dest,
+        streaming=streaming,
+        overwrite=OverwritePolicy.REPLACE,
+        policy=policy,
+    )
+    link = report.results[1]
+    assert link.status is ExtractionStatus.EXTRACTED
+    assert link.path is not None
+    # TRUSTED takes each name as spelled; the others land a case variant on the
+    # spelling claimed first (the collision key folds case).
+    name = "A" if policy is ExtractionPolicy.TRUSTED else "a"
+    assert link.path.name == name
+    assert os.listdir(dest) == [name]
+    assert (dest / name).read_bytes() == b"x"
+
+
 def test_a_directory_link_replacing_a_file_lands_by_rename(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2261,3 +2548,25 @@ def test_a_symlink_that_cannot_be_put_back_is_reported_gone(
     assert [r.getMessage() for r in caplog.records if "put back" in r.getMessage()] == [
         f"{expected} is not held"
     ]
+
+
+def test_a_recorded_path_is_matched_by_spelling_in_one_lookup() -> None:
+    """A Windows path finds ``a`` as ``A``; the recorded spelling tells them apart, in
+    one lookup however many names the source has (else n case-variant links cost n²)."""
+    eq_calls = 0
+
+    class Counted(PureWindowsPath):
+        def __eq__(self, other: object) -> bool:
+            nonlocal eq_calls
+            eq_calls += 1
+            return super().__eq__(other)
+
+        __hash__ = PureWindowsPath.__hash__
+
+    recorded = {Counted(f"l{i}"): f"l{i}" for i in range(10_000)}
+    recorded[Counted("a")] = "a"
+    eq_calls = 0
+    assert extraction._recorded_as_spelled(Counted("a"), recorded)  # type: ignore[arg-type]
+    assert not extraction._recorded_as_spelled(Counted("A"), recorded)  # type: ignore[arg-type]
+    assert not extraction._recorded_as_spelled(Counted("b"), recorded)  # type: ignore[arg-type]
+    assert eq_calls <= 6
