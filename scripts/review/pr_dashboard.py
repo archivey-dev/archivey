@@ -972,8 +972,9 @@ def next_label_changes(pr: dict, row: Row) -> list[tuple[str, str]]:
     return changes
 
 
-#: How old the last commit must be before the dashboard starts an owed Opus round
-#: (`review_round_owed`): an implementer may push fixes in several commits.
+#: How old the last commit must be before the dashboard starts an owed Opus round or
+#: proof pass (`_quiet_and_free`, for `review_round_owed` and `proof_pass_owed`): an
+#: implementer may push fixes in several commits.
 QUIET_MINUTES = 30
 #: The review loop's workflow file, which `start_owed_rounds` asks GitHub to run.
 REVIEW_WORKFLOW = "review-loop.yml"
