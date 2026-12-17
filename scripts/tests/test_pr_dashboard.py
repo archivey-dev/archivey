@@ -1672,6 +1672,14 @@ def test_agent_rounds_count_since_the_last_proof_pass_or_second_model() -> None:
         dash.summarize(node(comments=[*early, later], reviews=[codex])).phase_rounds
         == 0
     )
+    # Cursor's cold read too: it is one of `SECOND_MODELS`.
+    cursor = review(
+        "Cursor", "changes", SHAS[3], at="2026-11-23T13:00:00Z", author="cursor[bot]"
+    )
+    assert (
+        dash.summarize(node(comments=[*early, later], reviews=[cursor])).phase_rounds
+        == 0
+    )
     # Without either, every round counts and the maintainer's label is the way on.
     spent = node(labels=("risk: deep",), comments=[*early, later])
     assert dash.summarize(spent, now=QUIET).next == "maintainer"

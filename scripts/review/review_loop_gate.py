@@ -313,8 +313,8 @@ def is_person(event: dict) -> bool:
 def phase_rounds(comments: list[dict], reviews: list[dict]) -> int:
     """The rounds since the review phase began (`MAX_ROUNDS`): the loop's closing
     comments posted after the latest finished proof pass (its closing comment) and the
-    latest second model's review (`pr_dashboard.parse_review` names Codex or
-    Antigravity, from an account the dashboard trusts). REST shapes: comments carry
+    latest second model's review (`pr_dashboard.parse_review` names one of
+    `pr_dashboard.SECOND_MODELS`, from an account the dashboard trusts). REST shapes: comments carry
     ``created_at``, reviews ``submitted_at``."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import pr_dashboard as dash
@@ -333,7 +333,7 @@ def phase_rounds(comments: list[dict], reviews: list[dict]) -> int:
         if (
             login in dash.TRUSTED_REVIEWERS
             and parsed
-            and parsed[0] in dash.COLD_REVIEWERS
+            and parsed[0] in dash.SECOND_MODELS
         ):
             starts.append(r.get("submitted_at") or "")
     since = max(starts, default="")
@@ -431,12 +431,22 @@ def decide(event: dict) -> Decision:
 
     if not person:
         if phase_nxt > MAX_ROUNDS:
+            if isinstance(in_phase, int):
+                reason = "round cap spent, and an agent asked"
+                spent = (
+                    f"all {MAX_ROUNDS} rounds an agent can ask for since the last "
+                    "proof pass or second-model review are spent"
+                )
+            else:
+                reason = (
+                    "round cap spent, and an agent asked; the phase could not be "
+                    "read, so every round counted"
+                )
+                spent = f"all {MAX_ROUNDS} rounds an agent can ask for are spent"
             return refuse(
-                "round cap spent, and an agent asked",
-                f"**Not reviewed: all {MAX_ROUNDS} rounds an agent can ask for since "
-                "the last proof pass or second-model review are spent.** This pull "
-                f"request needs a person now. A person adding the {label} label still "
-                "buys another round.",
+                reason,
+                f"**Not reviewed: {spent}.** This pull request needs a person now. "
+                f"A person adding the {label} label still buys another round.",
             )
         head_sha = str(event.get("head_sha") or "")
         if head_sha and head_sha in history.failed_shas:

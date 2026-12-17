@@ -1113,11 +1113,16 @@ def test_the_agent_cap_counts_rounds_since_the_phase_began() -> None:
     # The phase's own five are spent: an agent is refused.
     refused = decide(markers=spent, phase_rounds=gate.MAX_ROUNDS)
     assert not refused.run and "needs a person" in refused.comment
+    assert "since the last proof pass" in refused.comment
     # The last round of a phase says so.
     last = decide(markers=spent, phase_rounds=gate.MAX_ROUNDS - 1)
     assert last.run and last.final
-    # Without the phase count (it could not be read), the whole count stands.
-    assert not decide(markers=spent).run
+    # Without the phase count (it could not be read), the whole count stands, and the
+    # refusal does not name a phase start that may never have happened.
+    unread = decide(markers=spent)
+    assert not unread.run and "needs a person" in unread.comment
+    assert "since the last proof pass" not in unread.comment
+    assert "every round counted" in unread.reason
 
 
 def test_the_ceiling_still_counts_every_round() -> None:
@@ -1164,5 +1169,9 @@ def test_a_proof_pass_or_a_second_model_s_review_starts_a_phase() -> None:
         gate.phase_rounds(comments, [_review("Codex", "2026-12-01T05:00:00Z", "x")])
         == 1
     )
+    # Cursor is a second model too (`SECOND_MODELS`), from its bot account.
+    cursor = _review("Cursor", "2026-12-01T03:30:00Z", "cursor[bot]")
+    assert gate.phase_rounds(comments, [cursor]) == 1
+    assert gate.phase_rounds(comments[:2] + comments[3:4], [cursor]) == 1
     # No phase start: every round counts.
     assert gate.phase_rounds(comments[:2], []) == 2

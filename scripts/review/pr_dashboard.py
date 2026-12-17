@@ -496,8 +496,16 @@ def _phase_rounds(pr: dict) -> int:
     second model's review: the rounds of the current review phase, which the agent
     rounds count (#2102; `review_loop_gate.phase_rounds` is the gate's copy)."""
     proof = _proof_pass(pr)
-    latest = _latest_cold_review(pr)
-    since = max(proof[0] if proof else "", latest[1] if latest else "")
+    # Every second model starts a phase, Cursor included; `_latest_cold_review` keeps
+    # to the `COLD_REVIEWERS` that the cold-review labels drive.
+    second = [
+        r.get("submittedAt") or ""
+        for r in _nodes(pr, "reviews")
+        if _login(r) in TRUSTED_REVIEWERS
+        and (parsed := parse_review(r.get("body") or ""))
+        and parsed[0] in SECOND_MODELS
+    ]
+    since = max([proof[0] if proof else "", *second])
     return sum(
         1
         for c in _nodes(pr, "comments")
