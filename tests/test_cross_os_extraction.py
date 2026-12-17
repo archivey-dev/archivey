@@ -2117,9 +2117,12 @@ def test_a_hard_link_onto_its_source_in_another_case_takes_its_spelling(
     link = report.results[1]
     assert link.status is ExtractionStatus.EXTRACTED
     assert link.path is not None
-    assert link.path.name == "A"
-    assert os.listdir(dest) == ["A"]
-    assert (dest / "A").read_bytes() == b"x"
+    # TRUSTED takes each name as spelled; the others land a case variant on the
+    # spelling claimed first (the collision key folds case).
+    name = "A" if policy is ExtractionPolicy.TRUSTED else "a"
+    assert link.path.name == name
+    assert os.listdir(dest) == [name]
+    assert (dest / name).read_bytes() == b"x"
 
 
 def test_a_directory_link_replacing_a_file_lands_by_rename(
