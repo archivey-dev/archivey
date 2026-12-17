@@ -1183,7 +1183,9 @@ def status_change(row: Row) -> tuple[str, str] | None:
 
 def runs_by_pr(runs: list[dict], prs: list[dict]) -> dict[int, list[tuple[str, str]]]:
     """The `WORKING_RUNS` runs queued or running, per pull request: by the run's
-    pull request list, else by its head branch."""
+    pull request list, else by its head branch, else by its `run-name` ("<workflow>
+    #<n>"). A run the dashboard dispatched on `main` has no pull request and head
+    branch `main`, so only its name ties it to the pull request (#2131 A1)."""
     by_head = {pr.get("headRefName", ""): pr["number"] for pr in prs}
     out: dict[int, list[tuple[str, str]]] = {}
     for run in runs:
@@ -1193,6 +1195,11 @@ def runs_by_pr(runs: list[dict], prs: list[dict]) -> dict[int, list[tuple[str, s
         numbers = [p["number"] for p in run.get("pull_requests") or []]
         if not numbers and run.get("head_branch") in by_head:
             numbers = [by_head[run["head_branch"]]]
+        if not numbers:
+            title = run.get("display_title") or ""
+            prefix = f"{run.get('name', '')} #"
+            if title.startswith(prefix) and title[len(prefix) :].isdigit():
+                numbers = [int(title[len(prefix) :])]
         since = run.get("run_started_at") or run.get("created_at") or ""
         for n in numbers:
             out.setdefault(n, []).append((role, since))

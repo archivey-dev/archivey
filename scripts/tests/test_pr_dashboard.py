@@ -1756,3 +1756,32 @@ def test_the_proof_pass_runs_when_dispatched() -> None:
             assert line.strip().startswith(
                 ("EVENT_", "github.event.pull_request.head.repo")
             ), line
+
+
+def test_a_dispatched_run_is_matched_by_its_run_name() -> None:
+    """A1 on #2131: a `workflow_dispatch` run on `main` has no pull request and head
+    branch `main`, so once its label comes off the dashboard lost it. Both dispatched
+    workflows name the pull request in `run-name`, which GitHub returns as
+    `display_title`."""
+    pr = node(100)
+    run = {
+        "name": "Proof pass",
+        "display_title": "Proof pass #100",
+        "status": "in_progress",
+        "head_branch": "main",
+        "pull_requests": [],
+        "run_started_at": "2026-11-25T00:00:00Z",
+    }
+    assert dash.runs_by_pr([run], [pr]) == {100: [("proof", "2026-11-25T00:00:00Z")]}
+    # A label run's title is the pull request's title: no number is read from it.
+    titled = {**run, "display_title": "Fix #7 crash", "head_branch": "feature"}
+    assert dash.runs_by_pr([titled], [pr]) == {100: [("proof", "2026-11-25T00:00:00Z")]}
+    for wf, prefix in (
+        ("proof-pass.yml", "Proof pass"),
+        ("review-loop.yml", "Review loop"),
+    ):
+        text = (ROOT / ".github/workflows" / wf).read_text(encoding="utf-8")
+        assert (
+            f'run-name: "{prefix} #${{{{ github.event.pull_request.number || inputs.pr }}}}"'
+            in text
+        ), wf

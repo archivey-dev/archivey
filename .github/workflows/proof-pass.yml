@@ -23,6 +23,10 @@ name: Proof pass
 # (`workflow_dispatch`, the one event GitHub lets that token start) with the pull
 # request's number. That run reads the head and base from the API instead of the event.
 
+# The pull request in the run's name, so the PR dashboard finds a dispatched run (which
+# has no pull request and runs on `main`) after the label comes off (`runs_by_pr`).
+run-name: "Proof pass #${{ github.event.pull_request.number || inputs.pr }}"
+
 on:
   pull_request:
     types: [labeled]
