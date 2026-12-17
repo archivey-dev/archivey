@@ -617,8 +617,10 @@ raise `ArchiveyUsageError` for a handler with no `speedups` or a caller that pas
 it returns in `backends_used` and SHALL return `None` when it returns none; without
 the method, archivey SHALL list every library passed. A detection probe's decode SHALL
 list none. When the object has a `libraries_failed()` method, archivey SHALL log a
-warning, once per process, for each library it names among those passed, and SHALL
-pass that library to no later object in the process.
+warning, once per process and place (a decoder child or the caller's process), for
+each library it names among those passed, and SHALL pass that library to no later
+object that runs in the place where it failed; objects in the other place SHALL still
+get it.
 
 #### Scenario: optional speed-ups
 
@@ -630,7 +632,8 @@ pass that library to no later object in the process.
 | `libraries_used()` returns the first | `backends_used` lists that one |
 | `libraries_used()` returns none | `None` |
 | no `libraries_used()` | `backends_used` lists every library passed |
-| `libraries_failed()` names one | one warning; later objects are not passed it |
+| `libraries_failed()` names one | one warning; later objects in the same place are not passed it |
+| it failed in a decoder child, then an object runs in the caller's process | that object is passed it |
 | a missing speed-up | `FULL`, listed in `faster_with` |
 | a speed-up the policy turns off | listed in `faster_with` with a reason |
 | a list, an empty name, or a module also in `requires` | `ArchiveyUsageError` at registration |
