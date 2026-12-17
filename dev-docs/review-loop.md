@@ -457,7 +457,8 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 | `next: cold-review` | the first cold read: the dashboard puts `cold-review: codex` on in the same run, unless a person took a ready label off (then the implementer puts one on) |
 | `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), or its ready label is on (for a recheck, the dashboard puts it on once Opus has approved the fixes and a conditional's fixes are pushed; until they are, `next: fixes`) |
 | `next: ci` | CI, pending or red, on an approved head |
-| `next: merge` | an agent enables auto-merge, or the merge queue merges it |
+| `next: merge` | the merge queue: the dashboard enables squash auto-merge with the merge-queue App's token (once per head; not on a stacked pull request, and not again after a person turned it off or a queue run failed), or an agent does |
+| `next: hold` | the maintainer taking `hold` off: approved and green, held back on purpose (for the next minor, say). Nothing queues it, and the `approvals` status fails while it is on |
 
 The checks run in that order, first match wins: the maintainer, a conflict, a queued
 or running round or pass, a `working:` marker that is not stale (its role's step), the

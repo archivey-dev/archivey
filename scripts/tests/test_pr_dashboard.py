@@ -1718,3 +1718,109 @@ def test_agent_rounds_count_since_the_last_proof_pass_or_second_model() -> None:
     # Without either, every round counts and the maintainer's label is the way on.
     spent = node(labels=("risk: deep",), comments=[*early, later])
     assert dash.summarize(spent, now=QUIET).next == "maintainer"
+
+
+# --- held pull requests and the auto-queue -----------------------------------------------
+
+
+def test_a_held_pull_request_is_never_ready_to_merge() -> None:
+    """The maintainer, 2026-12-17: "we have to be careful not to merge PRs we're
+    intentionally holding back, e.g. for the next minor". Reviews still run on a held
+    pull request; only the merge waits, and the `approvals` status keeps the queue shut
+    whoever enables auto-merge."""
+    ok = {"labels": ("risk: standard", "ok:opus"), "comments": [OPUS_OK]}
+    assert next_of(**ok) == "merge"
+    held = {**ok, "labels": (*ok["labels"], dash.HOLD_LABEL)}
+    assert next_of(**held) == "hold"
+    row = dash.summarize(node(**held))
+    state, text = dash.approvals_status(row)
+    assert state == "failure" and dash.HOLD_LABEL in text
+    # Before approval the hold changes nothing: the next step is still the review's.
+    assert next_of(labels=("risk: standard", dash.HOLD_LABEL)) == "opus"
+
+
+def _queue_owed(**kw) -> bool:
+    fields = {"labels": ("risk: standard", "ok:opus"), "comments": [OPUS_OK]}
+    fields.update(kw)
+    pr = node(**fields)
+    return dash.auto_merge_owed(pr, dash.summarize(pr))
+
+
+def test_the_dashboard_queues_a_pull_request_an_agent_may_merge() -> None:
+    assert _queue_owed()
+
+
+def test_the_dashboard_queues_nothing_it_may_not() -> None:
+    base = ("risk: standard", "ok:opus")
+    # Held, the maintainer's merge, or not yet approved.
+    assert not _queue_owed(labels=(*base, dash.HOLD_LABEL))
+    assert not _queue_owed(labels=(*base, "merge: maintainer"))
+    assert not _queue_owed(labels=("risk: standard",), comments=[])
+    # Stacked: GitHub queues only pull requests into `main`.
+    assert not _queue_owed(base="claude/other")
+    # Already queued.
+    pr = node(labels=base, comments=[OPUS_OK])
+    pr["autoMergeRequest"] = {"enabledAt": "2026-11-25T00:00:00Z"}
+    assert not dash.auto_merge_owed(pr, dash.summarize(pr))
+
+
+def test_the_dashboard_queues_a_head_at_most_once() -> None:
+    """Any auto-merge or queue event since the head's last commit marks it as tried: a
+    person who turned auto-merge off, or a queue run that failed, is not overridden
+    every 30 minutes."""
+    pr = node(labels=("risk: standard", "ok:opus"), comments=[OPUS_OK])
+    pr["timelineItems"]["nodes"].append(
+        {
+            "__typename": "AutoMergeEvent",
+            "createdAt": "2026-11-25T01:00:00Z",
+            "label": {"name": ""},
+            "actor": {"login": "davitf"},
+        }
+    )
+    assert not dash.auto_merge_owed(pr, dash.summarize(pr))
+    # An event before the last commit is about an older head.
+    pr["timelineItems"]["nodes"][-1]["createdAt"] = "2026-11-23T01:00:00Z"
+    assert dash.auto_merge_owed(pr, dash.summarize(pr))
+
+
+def test_queueing_uses_the_queue_token_and_pins_the_head(monkeypatch) -> None:
+    calls = []
+
+    def gh(*args, stdin=None, token=None):
+        calls.append((args, token))
+        return "{}"
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    pr = node(labels=("risk: standard", "ok:opus"), comments=[OPUS_OK])
+    pr["id"] = "PR_node"
+    rows = dash.summarize_all([pr])
+    assert dash.enable_owed_auto_merge([pr], rows, "") == ([], [])
+    assert calls == []
+    queued, errors = dash.enable_owed_auto_merge([pr], rows, "app-token")
+    assert (queued, errors) == ([100], [])
+    ((args, token),) = calls
+    assert token == "app-token"
+    text = " ".join(args)
+    assert "enablePullRequestAutoMerge" in text and "SQUASH" in text
+    assert "pullRequestId=PR_node" in args and f"head={SHAS[-1]}" in args
+
+
+def test_the_auto_merge_events_are_read_with_the_label_events(monkeypatch) -> None:
+    page = [
+        {
+            "event": "labeled",
+            "created_at": "t1",
+            "label": {"name": "x"},
+            "actor": {"login": "a"},
+        },
+        {"event": "auto_merge_enabled", "created_at": "t2", "actor": {"login": "b"}},
+        {
+            "event": "removed_from_merge_queue",
+            "created_at": "t3",
+            "actor": {"login": "c"},
+        },
+        {"event": "commented", "created_at": "t4", "actor": {"login": "d"}},
+    ]
+    monkeypatch.setattr(dash, "_gh", lambda *a, **k: json.dumps(page))
+    kinds = [e["__typename"] for e in dash.label_events("o/r", 1)]
+    assert kinds == ["LabeledEvent", "AutoMergeEvent", "AutoMergeEvent"]

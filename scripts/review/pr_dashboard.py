@@ -157,8 +157,16 @@ NEXT_STEPS = {
     "fixes": "The implementer: fix findings, answer or resolve threads, or merge main",
     "ci": "CI: pending or red",
     "maintainer": "The maintainer: a decision, a review, spent rounds or the merge",
-    "merge": "Approved and green: an agent enables auto-merge, or the queue merges it",
+    "merge": "Approved and green: the dashboard queues it (`enable_owed_auto_merge`), "
+    "or an agent enables auto-merge",
+    "hold": "Approved and green, but held (`hold` label, e.g. for the next minor): "
+    "merges once the maintainer takes the label off",
 }
+#: The label that holds an approved pull request back from the merge, e.g. for the next
+#: minor release (davitf, 2026-12-17). Reviews still run; `next_step` gives ``hold``
+#: instead of ``merge``, `approvals_status` fails so the queue refuses it whoever
+#: enables auto-merge, and `auto_merge_owed` never queues it.
+HOLD_LABEL = "hold"
 #: The prefix of the in-progress marker a session puts on with `pr_activity.py`.
 WORKING_PREFIX = "working: "
 #: Each marker's role, and how many hours it may stay on before the dashboard calls it
@@ -291,6 +299,8 @@ class Row:
     #: The `STATUS_CONTEXT` status on the head now, as ``(state, description)``.
     status: tuple[str, str] | None
     maintainer_merges: bool
+    #: `HOLD_LABEL` is on.
+    held: bool = False
     waits: list[str] = field(default_factory=list)
     stacked_on: str = ""
     #: A deep pull request whose second model reads it at the feature sweep.
@@ -887,6 +897,7 @@ def summarize(
         head_sha=pr.get("headRefOid", ""),
         status=current,
         maintainer_merges="merge: maintainer" in labels,
+        held=HOLD_LABEL in labels,
         sweep=tier == "deep" and SWEEP_LABEL in labels and WAIVER_LABEL not in labels,
         cold_ready=[m for m in COLD_REVIEWERS if ready_label(m) in labels],
     )
@@ -990,6 +1001,8 @@ def next_step(pr: dict, row: Row) -> str | None:
         return "fixes"
     if row.ci in ("failure", "pending"):
         return "ci"
+    if row.held:
+        return "hold"
     return "maintainer" if row.maintainer_merges else "merge"
 
 
@@ -1131,6 +1144,72 @@ def start_owed_rounds(
     return started, errors
 
 
+#: The branch GitHub's merge queue serves; a pull request into another is stacked.
+QUEUE_BRANCH = "main"
+
+ENABLE_AUTO_MERGE = """
+mutation($pullRequestId: ID!, $head: GitObjectID!) {
+  enablePullRequestAutoMerge(input: {
+    pullRequestId: $pullRequestId, mergeMethod: SQUASH, expectedHeadOid: $head
+  }) { clientMutationId }
+}
+"""
+
+
+def auto_merge_owed(pr: dict, row: Row) -> bool:
+    """Whether the dashboard should enable auto-merge: the pull request waits only for
+    the merge (`next_step` gives ``merge``, so it is approved, green, not held and not
+    the maintainer's), its base is `QUEUE_BRANCH`, auto-merge is off, and no
+    auto-merge or queue event happened since the head's last commit. That last rule
+    makes it once per head: a person who turned auto-merge off, or a queue run that
+    failed, is not overridden every cycle."""
+    if row.next != "merge" or row.base != QUEUE_BRANCH or pr.get("autoMergeRequest"):
+        return False
+    last_commit = max(
+        (c["commit"].get("committedDate") or "" for c in _nodes(pr, "commits")),
+        default="",
+    )
+    return not any(
+        ev.get("__typename") == "AutoMergeEvent"
+        and (ev.get("createdAt") or "") >= last_commit
+        for ev in _nodes(pr, "timelineItems")
+    )
+
+
+def enable_owed_auto_merge(
+    prs: list[dict], rows: list[Row], token: str
+) -> tuple[list[int], list[str]]:
+    """Enable squash auto-merge on each pull request `auto_merge_owed` names, with
+    `token`: ``(queued, errors)``. Nothing without a token. It must not be
+    ``GITHUB_TOKEN``: a pull request queued with it gets no ``merge_group`` run, so the
+    queue waits for checks that never start; the workflow passes a GitHub App's token.
+    ``expectedHeadOid`` pins the head this run read, so a push in between is not
+    queued unreviewed."""
+    if not token:
+        return [], []
+    queued, errors = [], []
+    for pr, row in zip(prs, rows, strict=True):
+        if not auto_merge_owed(pr, row):
+            continue
+        try:
+            _gh(
+                "api",
+                "graphql",
+                "-f",
+                f"query={ENABLE_AUTO_MERGE}",
+                "-f",
+                f"pullRequestId={pr.get('id', '')}",
+                "-f",
+                f"head={pr.get('headRefOid', '')}",
+                token=token,
+            )
+        except subprocess.CalledProcessError as exc:
+            errors.append(f"#{pr['number']}: could not enable auto-merge: {exc}")
+        else:
+            queued.append(pr["number"])
+    return queued, errors
+
+
 def approvals_status(row: Row) -> tuple[str, str]:
     """The `STATUS_CONTEXT` commit status: success once the `ok:` labels cover what the
     tier needs. Commits made since an approval do not fail it: the implementer takes a
@@ -1139,6 +1218,8 @@ def approvals_status(row: Row) -> tuple[str, str]:
     text = f"{_got_of_needed(row)} approvals"
     if got:
         text += ": " + ", ".join(got)
+    if row.held:
+        return "failure", f"{text}; held: take `{HOLD_LABEL}` off to merge"
     if row.approved:
         if row.sweep:
             text += "; second model at the feature sweep"
@@ -1354,7 +1435,8 @@ query($owner: String!, $name: String!, $after: String) {
     pullRequests(states: OPEN, first: 20, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        number title url isDraft baseRefName headRefName headRefOid mergeable mergeStateStatus
+        id number title url isDraft baseRefName headRefName headRefOid mergeable mergeStateStatus
+        autoMergeRequest { enabledAt }
         labels(first: 50) { nodes { name } }
         reviewRequests(first: 20) {
           nodes { requestedReviewer { ... on User { login } } }
@@ -1386,10 +1468,17 @@ query($owner: String!, $name: String!, $after: String) {
 """
 
 
-def _gh(*args: str, stdin: str | None = None) -> str:
-    """Run `gh`; on failure its stderr is printed and kept on the exception."""
+def _gh(*args: str, stdin: str | None = None, token: str | None = None) -> str:
+    """Run `gh`; on failure its stderr is printed and kept on the exception. `token`
+    replaces ``GH_TOKEN`` for this call."""
+    env = {**os.environ, "GH_TOKEN": token} if token else None
     run = subprocess.run(
-        ["gh", *args], input=stdin, capture_output=True, text=True, check=False
+        ["gh", *args],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
     )
     if run.returncode:
         sys.stderr.write(run.stderr)
@@ -1426,10 +1515,21 @@ def fetch(repo: str) -> list[dict]:
     return prs
 
 
+#: The REST issue events that say auto-merge or the merge queue acted on the pull
+#: request; `label_events` keeps them as ``AutoMergeEvent`` (`auto_merge_owed`).
+AUTO_MERGE_EVENTS = (
+    "auto_merge_enabled",
+    "auto_merge_disabled",
+    "added_to_merge_queue",
+    "removed_from_merge_queue",
+)
+
+
 def label_events(repo: str, number: int) -> list[dict]:
     """Every label event on the pull request, oldest first, from REST, in the shape the
     rules read (``timelineItems``): ``__typename``, ``createdAt``, ``label.name`` and
-    ``actor.login``.
+    ``actor.login``. Auto-merge and merge-queue events come along as
+    ``AutoMergeEvent`` (`AUTO_MERGE_EVENTS`).
 
     Not from `QUERY`: on 2026-12-16 its ``timelineItems``, read for 20 pull requests a
     page, held none of #2122's 63 label events and 24 of #2098's 41, with
@@ -1438,6 +1538,7 @@ def label_events(repo: str, number: int) -> list[dict]:
     `batch_cold_review.py`, which reads REST, refused it. Every page is read (a
     ``--paginate`` can stop after the first)."""
     kinds = {"labeled": "LabeledEvent", "unlabeled": "UnlabeledEvent"}
+    kinds |= dict.fromkeys(AUTO_MERGE_EVENTS, "AutoMergeEvent")
     nodes: list[dict] = []
     page = 1
     while True:
@@ -1695,6 +1796,18 @@ def main(argv: list[str] | None = None) -> int:
         started, failed = start_owed_rounds(args.repo, prs, rows, now)
         errors += failed
         labelled += [f"#{n}: start the owed Opus round" for n in started]
+    if args.dry_run:
+        labelled += [
+            f"#{r.number}: enable auto-merge"
+            for p, r in zip(prs, rows, strict=True)
+            if auto_merge_owed(p, r)
+        ]
+    else:
+        queued, failed = enable_owed_auto_merge(
+            prs, rows, os.environ.get("QUEUE_TOKEN", "")
+        )
+        errors += failed
+        labelled += [f"#{n}: enable auto-merge" for n in queued]
     body = render(rows, datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"))
     if args.dry_run:
         print(body)
