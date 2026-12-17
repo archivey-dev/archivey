@@ -2117,8 +2117,9 @@ def test_a_hard_link_onto_its_source_in_another_case_takes_its_spelling(
     link = report.results[1]
     assert link.status is ExtractionStatus.EXTRACTED
     assert link.path is not None
-    assert os.listdir(dest) == [link.path.name]
-    assert (dest / link.path.name).read_bytes() == b"x"
+    assert link.path.name == "A"
+    assert os.listdir(dest) == ["A"]
+    assert (dest / "A").read_bytes() == b"x"
 
 
 def test_a_directory_link_replacing_a_file_lands_by_rename(
