@@ -719,8 +719,8 @@ def _rar5_member(raw: bytes, *, pipe: bool, **kwargs: object) -> archivey.Archiv
     ],
 )
 def test_a_rar5_name_that_is_not_utf8_breaks_its_declared_encoding(pipe: bool) -> None:
-    """RAR5 declares every name UTF-8, and no RARLAB writer stores other bytes (RAR
-    for Unix maps them to U+E080..U+E0FF first), so such a name is reported as a
+    """RAR5 declares every name UTF-8, and no RARLAB writer stores these bytes (RAR
+    for Unix maps bytes its locale refuses to U+E080..U+E0FF), so such a name is reported as a
     mismatch. The name keeps its surrogate escapes: no writer means no code page to
     guess, so ``fallback_encoding`` does not apply."""
     config = ArchiveyConfig(fallback_encoding="cp1252")

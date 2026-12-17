@@ -845,8 +845,8 @@ used to decode with `replace`, so `a\xffq.txt` and `a\xfeq.txt` both listed as
 `a` (it stops at the first bad byte), and each still reads its own bytes, because no
 stored name reaches `unrar` (§2.3). Such a RAR5 name also reports
 `MEMBER_NAME_ENCODING_MISMATCH`, so `STRICT` refuses it: the format declares UTF-8 and
-no RARLAB writer stores other bytes (RAR for Unix maps each one to U+E000 plus the byte
-first), so `fallback_encoding` has no code page to recover and does not apply. What
+no RARLAB writer stores these bytes (RAR for Unix maps bytes its locale refuses to
+U+E000 plus the byte), so `fallback_encoding` has no code page to recover and does not apply. What
 RARLAB's `WideToUtf` writes is not reported (`_rar5_name_is_utf8`): one shortest-form
 sequence of one to four bytes per value below 0x200000. Beyond strict UTF-8 that admits
 a lone surrogate in three bytes (`ED A0..BF xx`), which WinRAR stores for an NTFS name
