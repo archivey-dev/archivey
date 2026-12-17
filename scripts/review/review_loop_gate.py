@@ -623,8 +623,8 @@ def finish(event: dict) -> Finish:
             )
         if rnd >= MAX_FORCED_ROUNDS - PERSON_SPARE_ROUNDS:
             return (
-                "That was the last round an agent can ask for on this pull request: "
-                f"the last {PERSON_SPARE_ROUNDS} under the ceiling are a person's, so "
+                "No agent can ask for another round on this pull request: the last "
+                f"{PERSON_SPARE_ROUNDS} under the ceiling are a person's, so "
                 f"only a person adding the {label} label starts another."
             )
         if final:
@@ -677,8 +677,8 @@ def finish(event: dict) -> Finish:
         )
     elif rnd >= MAX_FORCED_ROUNDS - PERSON_SPARE_ROUNDS:
         body = (
-            f"**Round {rnd} posted findings, and that was the last round an agent can "
-            f"ask for on this pull request.**{summary}\n\n"
+            f"**Round {rnd} posted findings, and no agent can ask for another round on "
+            f"this pull request.**{summary}\n\n"
             "Work through them with `address-review-findings`. The last "
             f"{PERSON_SPARE_ROUNDS} rounds under the ceiling are a person's: nothing "
             f"reviews the result unless a person adds the {label} label."
