@@ -169,7 +169,6 @@ from archivey.internal.streams.streamtools.binaryio import (
     read_blocking,
     read_within_reach,
 )
-from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
 from archivey.internal.streams.verification import (
     SpanningCheckError,
     ask_verification_proofs,
@@ -2439,45 +2438,47 @@ class _SpanWindow(ReadOnlyIOStream):
         self._forward = forward
         self._span = span
         self._what = what
-        # The bytes taken from the walk's stream, those in ``_kept`` included.
         self._done = 0
-        # What a read to the end took before a later read raised: returned first.
-        self._kept = KeptBytes()
 
     @override
     def tell(self) -> int:
         if self.closed:
             raise ValueError("I/O operation on closed file.")
-        return self._done - len(self._kept.data)
+        return self._done
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:
         if self.closed:
             raise ValueError("read from a closed member stream")
         n = check_read_size(n)
-        if self._forward.offset != self._span.offset + self._done:
+        span = self._span
+        if self._forward.offset != span.offset + self._done:
             raise ArchiveyUsageError(
                 "member data is no longer readable: the pass has moved on"
             )
-        if n >= 0 and not self._kept.owed:
-            return self._take(n)
-        # A read with no size goes on after a short read, so that an error the walk's
-        # stream holds for its next read (a ratio guard's refusal, after the bytes
-        # before it) comes out as itself; only a stream that has ended is a cut. The
-        # bytes before a raise are kept for the retry.
-        return read_keeping(self._kept, n, self._take, self._span.length)
-
-    def _take(self, n: int) -> bytes:
-        """One read of up to ``n`` bytes of the span from the walk's stream; ``b""``
-        at the span's end. The stream ending before it raises the cut."""
-        want = min(n, self._span.length - self._done)
+        whole = n < 0
+        left = span.length - self._done
+        want = left if whole else min(n, left)
         if want <= 0:
             return b""
-        data = self._forward.read(want)
-        self._done += len(data)
-        if not data:
-            raise self._cut()
-        return data
+        if not whole:
+            data = self._forward.read(want)
+            self._done += len(data)
+            if not data:
+                raise self._cut()
+            return data
+        # A read with no size goes on after a short read, so that an error the walk's
+        # stream holds for its next read (a ratio guard's refusal, after the bytes
+        # before it) comes out as itself; only a stream that has ended is a cut.
+        chunks: list[bytes] = []
+        while left > 0:
+            chunk = self._forward.read(left)
+            if not chunk:
+                raise self._cut()
+            chunks.append(chunk)
+            self._done += len(chunk)
+            left -= len(chunk)
+        return b"".join(chunks)
 
     def _cut(self) -> TruncatedError:
         return TruncatedError(
@@ -2494,10 +2495,7 @@ class _DecodedWindow(ReadOnlyIOStream):
     def __init__(self, decoded: _Decoded) -> None:
         super().__init__()
         self._decoded = decoded
-        # The bytes returned so far.
         self._done = 0
-        # What a read to the end took before a later read raised: returned first.
-        self._kept = KeptBytes()
 
     @override
     def tell(self) -> int:
@@ -2510,15 +2508,14 @@ class _DecodedWindow(ReadOnlyIOStream):
         if self.closed:
             raise ValueError("read from a closed member stream")
         n = check_read_size(n)
-        # Checked here too: a read the kept bytes fill alone does not reach the data.
-        if self._decoded.done:
-            raise ArchiveyUsageError(
-                "member data is no longer readable: the pass has moved on"
-            )
-        if n >= 0 and not self._kept.owed:
+        if n >= 0:
             data = self._decoded.read(n)
-        else:
-            data = read_keeping(self._kept, n, self._decoded.read, _SKIP_BY_READING)
+            self._done += len(data)
+            return data
+        chunks = []
+        while chunk := self._decoded.read(_SKIP_BY_READING):
+            chunks.append(chunk)
+        data = b"".join(chunks)
         self._done += len(data)
         return data
 
