@@ -14,7 +14,7 @@ name: PR dashboard
 # merge-queue App's token, never `GITHUB_TOKEN`; `enable_owed_auto_merge`), and the
 # `approvals` commit
 # status on each pull request's head: success once the `ok:<model>` labels cover what
-# the tier needs (the script's `approvals_status`). Branch protection can require that
+# the tier needs and no `hold` label is on (the script's `approvals_status`). Branch protection can require that
 # status. Pin the issue once by hand after the first run creates it.
 #
 # It runs on the events that change a row, and every 30 minutes as a backstop for those

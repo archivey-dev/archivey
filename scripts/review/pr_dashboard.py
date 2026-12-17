@@ -47,7 +47,10 @@ findings (`recheck_label_additions`), so the recheck waits on nobody. The
 After the rows it keeps one `NEXT_PREFIX` label on each pull request, the step it
 waits for next (`next_step`; `dev-docs/review-loop.md`, "The next-step label"), and
 shows it in the Next column. When that step is an Opus round owed for fixes that have
-sat still, it puts `review` on and runs the review loop (`start_owed_rounds`).
+sat still, it puts `review` on and runs the review loop (`start_owed_rounds`). When
+the step is the merge, it enables squash auto-merge with the merge-queue App's token
+(``QUEUE_TOKEN``; `enable_owed_auto_merge`); a `HOLD_LABEL` pull request gets ``hold``
+instead and is never queued.
 
 The Now column shows who is on each pull request: the `WORKING_PREFIX` markers
 sessions put on with `pr_activity.py`, and the queued or running `WORKING_RUNS`
@@ -55,11 +58,12 @@ workflow runs, with their age; one past its role's `WORKING_STALE_HOURS` is flag
 and listed under "Stale markers".
 
 It also keeps the `STATUS_CONTEXT` commit status on each head: success once the
-labels cover what the tier needs (`approvals_status`), which branch protection can
-require. It posts only when the status would change.
+labels cover what the tier needs and `HOLD_LABEL` is off (`approvals_status`), which
+branch protection can require. It posts only when the status would change.
 
 Stdlib only; GitHub is reached through ``gh``: one GraphQL query for the pull
-requests, and REST for each one's label events (`label_events`). ``--dry-run`` prints
+requests, REST for each one's label, auto-merge and merge-queue events
+(`label_events`), and the ``enablePullRequestAutoMerge`` mutation. ``--dry-run`` prints
 the body and changes nothing. The parsing is in pure functions, tested by
 `scripts/tests/test_pr_dashboard.py`.
 """
@@ -164,8 +168,10 @@ NEXT_STEPS = {
 }
 #: The label that holds an approved pull request back from the merge, e.g. for the next
 #: minor release (davitf, 2026-12-17). Reviews still run; `next_step` gives ``hold``
-#: instead of ``merge``, `approvals_status` fails so the queue refuses it whoever
-#: enables auto-merge, and `auto_merge_owed` never queues it.
+#: instead of ``merge``, `approvals_status` fails so the pull request cannot enter the
+#: queue, `auto_merge_owed` never queues it, and the queue's own `approvals` job
+#: (`approvals-merge-queue.yml`) fails a held pull request already in the queue: a
+#: held pull request does not merge, whenever the label went on.
 HOLD_LABEL = "hold"
 #: The prefix of the in-progress marker a session puts on with `pr_activity.py`.
 WORKING_PREFIX = "working: "
@@ -951,9 +957,10 @@ def next_step(pr: dict, row: Row) -> str | None:
     `dev-docs/review-loop.md`: the Opus loop until it approves; for a deep pull request
     with no sweep or waiver label, the proof pass, its fixes approved, then a second
     model's cold read, its fixes approved and its recheck; then open threads, CI and
-    the merge. What waits on the maintainer, and a conflict, come first; then a queued
-    or running round or proof pass (`review` or `proof` label, a `WORKING_RUNS` run),
-    and a `working:` marker that is not stale, which gives its role's step. ``None``
+    the merge, or ``hold`` for a `HOLD_LABEL` pull request. What waits on the
+    maintainer, and a conflict, come first; then a queued or running round or proof
+    pass (`review` or `proof` label, a `WORKING_RUNS` run), and a `working:` marker
+    that is not stale, which gives its role's step. ``None``
     for a draft or a pull request that never merges."""
     labels = {lb["name"] for lb in _nodes(pr, "labels")}
     title = row.title.lower()
@@ -1165,13 +1172,18 @@ def auto_merge_owed(pr: dict, row: Row) -> bool:
     failed, is not overridden every cycle."""
     if row.next != "merge" or row.base != QUEUE_BRANCH or pr.get("autoMergeRequest"):
         return False
-    last_commit = max(
-        (c["commit"].get("committedDate") or "" for c in _nodes(pr, "commits")),
-        default="",
+    # The window opens at the last commit, or later when `HOLD_LABEL` came off: a hold
+    # put on after queueing takes the pull request out (the queue's `approvals` job
+    # fails it), and that removal must not count once the hold is lifted.
+    since = max(
+        [
+            *(c["commit"].get("committedDate") or "" for c in _nodes(pr, "commits")),
+            _label_times(pr, "UnlabeledEvent").get(HOLD_LABEL, ""),
+        ]
     )
     return not any(
         ev.get("__typename") == "AutoMergeEvent"
-        and (ev.get("createdAt") or "") >= last_commit
+        and (ev.get("createdAt") or "") >= since
         for ev in _nodes(pr, "timelineItems")
     )
 

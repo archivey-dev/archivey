@@ -2,16 +2,22 @@ name: Approvals in the merge queue
 
 # A required status must also report on the merge queue's own commit. The `approvals`
 # commit status (kept by `pr-dashboard.yml` from the `ok:<model>` labels) was checked on
-# the pull request's head before it could enter the queue, and the queue's commit has no
-# labels to read, so this job only passes, under the same name. It lives alone in this
-# file so that no other event can create a check run named `approvals`: a job skipped
-# by its `if:` still leaves one, and it could stand in for the required status on a
-# pull request's head.
+# the pull request's head before it could enter the queue, so the reviews are not read
+# again here. The `hold` label is: it can go on after the pull request entered the queue
+# (the dashboard queues within minutes of approval), and a held pull request must not
+# merge whenever the label went on (davitf, 2026-12-17: "careful not to merge PRs we're
+# intentionally holding back"). The queue's branch names the pull request
+# (`gh-readonly-queue/<base>/pr-<N>-<sha>`); a ref that does not fails, not passes. It
+# lives alone in this file so that no other event can create a check run named
+# `approvals`: a job skipped by its `if:` still leaves one, and it could stand in for the
+# required status on a pull request's head.
 
 on:
   merge_group:
 
-permissions: {}
+permissions:
+  # Read, for the pull request's labels.
+  pull-requests: read
 
 jobs:
   approvals:
@@ -19,4 +25,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - run: echo "Approvals were checked on the pull request before it entered the queue."
+      - name: Refuse a held pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          pr="${HEAD_REF#refs/heads/gh-readonly-queue/*/pr-}"
+          pr="${pr%%-*}"
+          case "$pr" in
+            '' | *[!0-9]*)
+              echo "::error::No pull request number in the queue ref $HEAD_REF"
+              exit 1
+              ;;
+          esac
+          if gh api "repos/$REPO/issues/$pr/labels" --jq '.[].name' | grep -qx hold; then
+            echo "::error::#$pr carries the hold label: take it off to merge"
+            exit 1
+          fi
+          echo "Approvals were checked on #$pr before it entered the queue; it is not held."

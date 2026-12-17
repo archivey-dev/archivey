@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "review" / "pr_dashboard.py"
@@ -1824,3 +1828,52 @@ def test_the_auto_merge_events_are_read_with_the_label_events(monkeypatch) -> No
     monkeypatch.setattr(dash, "_gh", lambda *a, **k: json.dumps(page))
     kinds = [e["__typename"] for e in dash.label_events("o/r", 1)]
     assert kinds == ["LabeledEvent", "AutoMergeEvent", "AutoMergeEvent"]
+
+
+def _queue_check(tmp_path: Path, head_ref: str, labels: list[str]) -> int:
+    """Run the merge-queue `approvals` job's script with a stub `gh` that answers the
+    pull request's labels."""
+    text = (ROOT / ".github/workflows/approvals-merge-queue.yml").read_text("utf-8")
+    script = text.split("        run: |\n", 1)[1]
+    script = "\n".join(line.removeprefix("          ") for line in script.splitlines())
+    stub = tmp_path / "gh"
+    stub.write_text("#!/bin/sh\n" + "".join(f"echo {n}\n" for n in labels))
+    stub.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "HEAD_REF": head_ref,
+        "REPO": "o/r",
+    }
+    return subprocess.run(["bash", "-c", script], env=env, check=False).returncode
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the job's bash script")
+def test_the_merge_queue_refuses_a_held_pull_request(tmp_path: Path) -> None:
+    """K1 on #2142: `hold` put on after a pull request entered the queue must still stop
+    the merge, so the queue's own `approvals` check reads the label."""
+    ref = "refs/heads/gh-readonly-queue/main/pr-2142-" + "a" * 40
+    assert _queue_check(tmp_path, ref, ["risk: deep", "ok:opus"]) == 0
+    assert _queue_check(tmp_path, ref, ["ok:opus", dash.HOLD_LABEL]) != 0
+    # A ref it cannot read is a failure, not a pass.
+    assert _queue_check(tmp_path, "refs/heads/elsewhere", []) != 0
+
+
+def test_taking_hold_off_lets_the_dashboard_queue_the_head_again() -> None:
+    """K1 on #2142: the hold took the pull request out of the queue (an auto-merge
+    event after the last commit); once `hold` comes off, that head is owed again."""
+    pr = node(
+        labels=("risk: standard", "ok:opus"),
+        comments=[OPUS_OK],
+        labeled=[(dash.HOLD_LABEL, "2026-11-25T01:10:00Z")],
+        unlabeled=[(dash.HOLD_LABEL, "2026-11-25T02:00:00Z")],
+    )
+    for at in ("2026-11-25T01:00:00Z", "2026-11-25T01:20:00Z"):
+        pr["timelineItems"]["nodes"].append(
+            {
+                "__typename": "AutoMergeEvent",
+                "createdAt": at,
+                "label": {"name": ""},
+                "actor": {"login": "github-merge-queue[bot]"},
+            }
+        )
+    assert dash.auto_merge_owed(pr, dash.summarize(pr))
