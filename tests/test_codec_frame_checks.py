@@ -468,11 +468,11 @@ def test_a_stream_racing_the_finding_of_an_unchecked_frame_does_not_raise_it_bac
     # Stream B finds the unchecked second frame while A's sync is between computing
     # that ceiling and storing it. The order is forced without threads: B's read runs
     # inside A's call to ``raise_member_level``.
-    from archivey.internal.streams import archive_stream
+    from archivey.internal.streams import stream_level
 
     path = tmp_path / "mixed.zst"
     path.write_bytes(_zstd(True)(_DATA) + _zstd(False)(_DATA))
-    real = archive_stream.raise_member_level
+    real = stream_level.raise_member_level
     armed: list[Callable[[], None]] = []
 
     def racing(*args: object, **kwargs: object) -> None:
@@ -480,7 +480,7 @@ def test_a_stream_racing_the_finding_of_an_unchecked_frame_does_not_raise_it_bac
             armed.pop()()
         real(*args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(archive_stream, "raise_member_level", racing)
+    monkeypatch.setattr(stream_level, "raise_member_level", racing)
     with open_archive(
         path, seekable_members=True, concurrent_operations=True
     ) as reader:

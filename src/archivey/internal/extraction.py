@@ -102,6 +102,7 @@ from archivey.internal.filters import (
     disk_spelled,
     is_rooted_link_target,
     policy_transform,
+    resolve_as_replaced,
     resolve_or_raise_on_loop,
 )
 from archivey.internal.link_watch import LinkWatch
@@ -212,7 +213,9 @@ def _at_link_limit(exc: OSError) -> bool:
     )
 
 
-def _symlink_problem(link_path: Path, target: str, dest_root: Path) -> str | None:
+def _symlink_problem(
+    link_path: Path, target: str, dest_root: Path, *, replacing: bool = False
+) -> str | None:
     """Why the symlink at ``link_path`` does not resolve inside ``dest_root`` now, or
     ``None`` when it does.
 
@@ -222,14 +225,67 @@ def _symlink_problem(link_path: Path, target: str, dest_root: Path) -> str | Non
     its own message; anything else with the escape message. A loop cannot be
     resolved at all, so the loop message wins even when the target might have led
     outside ``dest_root``.
+
+    ``replacing=True`` asks it before the link exists, while ``link_path`` still holds
+    the file or symlink the link is to replace (``_write_symlink``), so that a refusal
+    removes nothing. The walk starts in the same folder either way; only that entry
+    changes, so on POSIX the walk follows it as the link it will be
+    (``resolve_as_replaced``): one that passes through it, even to step back out with
+    ``..`` (``sym a -> a/../b``), or through the symlink it replaces, goes round and is
+    refused as a loop. Windows resolves links itself, and drops ``..`` from a target
+    by text before it follows anything, so its own walk would not go round there.
+    Instead each name of the target (``a``, ``a/..``, ``a/../b``) is resolved in turn,
+    and one that reaches the entry as the resolved path or a folder above it is
+    refused as a loop, so that the result matches POSIX. A walk that reaches the entry
+    inside another link's target, or through the symlink it replaces, is left to the
+    check made once the link has landed.
     """
+    joined = link_path.parent / target
     try:
-        resolved = resolve_or_raise_on_loop(link_path.parent / target)
+        if replacing and not _WINDOWS:
+            resolved = resolve_as_replaced(joined, _replaced_by(link_path), target)
+        else:
+            resolved = resolve_or_raise_on_loop(joined)
     except OSError as exc:
         return SYMLINK_LOOPS if exc.errno == errno.ELOOP else SYMLINK_ESCAPES
-    if resolved == dest_root or resolved.is_relative_to(dest_root):
-        return None
-    return SYMLINK_ESCAPES
+    if resolved != dest_root and not resolved.is_relative_to(dest_root):
+        return SYMLINK_ESCAPES
+    if replacing and _WINDOWS:
+        names = [part for part in re.split(r"[\\/]", target) if part]
+        for count in range(1, len(names) + 1):
+            try:
+                reached = resolve_or_raise_on_loop(
+                    link_path.parent.joinpath(*names[:count])
+                )
+            except OSError:
+                continue
+            for place in (reached, *reached.parents):
+                if place == dest_root or not place.is_relative_to(dest_root):
+                    break
+                if _is_entry_at(place, link_path):
+                    return SYMLINK_LOOPS
+    return None
+
+
+def _replaced_by(link_path: Path) -> Callable[[str, os.stat_result], bool]:
+    """Whether a name a walk looks at, with its ``lstat``, is the entry at
+    ``link_path`` (``_is_entry_at``), for ``resolve_as_replaced``. Only a name with
+    that entry's ``(st_dev, st_ino)`` is asked further; with none to compare (gone, or
+    inode 0), nothing is."""
+    try:
+        st = os.lstat(long_path(link_path))
+    except OSError:
+        return lambda _name, _st: False
+    identity = (st.st_dev, st.st_ino)
+
+    def replaced(name: str, found: os.stat_result) -> bool:
+        return (
+            bool(found.st_ino)
+            and (found.st_dev, found.st_ino) == identity
+            and _is_entry_at(Path(name), link_path)
+        )
+
+    return replaced
 
 
 def _typed_os_error(
@@ -1021,13 +1077,15 @@ class _OldEntry(Enum):
     NONE = "none"
     """No entry there, or none the overwrite policy let this member replace."""
     KEPT = "kept"
-    """An entry is there, left for an atomic landing to replace, and not replaced
-    yet: a write that fails now leaves it, with its content and its records."""
+    """An entry is there, left for an atomic landing (a FILE, HARDLINK or SYMLINK)
+    to replace, and not replaced yet: a write that fails now leaves it, with its
+    content and its records."""
     REMOVED = "removed"
     """Removed before the new entry was made (``_prepare_destination``): a write
     that fails now leaves a hole."""
     REPLACED = "replaced"
-    """An atomic landing put the new entry over it (``_swap_into_place``)."""
+    """An atomic landing put the new entry over it (``_swap_into_place``,
+    ``_swap_link_into_place``)."""
 
 
 @dataclass
@@ -1051,13 +1109,16 @@ class _MemberState:
     # spelling differs, so an error raised while writing can name it as listed.
     spelled_from: ArchiveMember | None = None
     # What the landing did to the entry at the member's destination, as the writers
-    # report it (``_OldEntry``, ``_old_entry_gone``). Only the non-atomic landings
-    # (DIRECTORY, SYMLINK), a directory in the way and, on Windows, a directory link in
-    # the way remove an entry up front (``REMOVED``); a FILE or HARDLINK lands by a
-    # rename or a link (``_swap_into_place``) and replaces it only then (``REPLACED``),
-    # or, for a hardlink onto a path of its own source, when ``_place_link`` takes the
-    # name over. So a failure before that leaves the old content (``KEPT``), and a
-    # failure after one of the other two has taken it.
+    # report it (``_OldEntry``, ``_old_entry_gone``). Only a DIRECTORY landing, a
+    # directory in the way and, on Windows, a directory link in the way of a FILE or
+    # HARDLINK remove an entry up front (``REMOVED``), as does a SYMLINK on Windows
+    # that is or replaces a directory link once it is checked and made (a symlink it
+    # replaced is put back if the check after landing refuses it,
+    # ``_put_back_symlink``); a FILE or HARDLINK lands by a rename or a link
+    # (``_swap_into_place``), a SYMLINK by a rename (``_swap_link_into_place``), and
+    # replaces it only then (``REPLACED``), or, for a hardlink onto a path of its own
+    # source, when ``_place_link`` takes the name over. So a failure before that leaves
+    # the old content (``KEPT``), and a failure after one of the other two has taken it.
     old_entry: _OldEntry = _OldEntry.NONE
     # Intra-member progress emit while copying a FILE (None when on_progress is unset
     # or the member has no streamed body).
@@ -2434,9 +2495,9 @@ class ExtractionCoordinator:
         # unsafe ones included, and can rename one to something safe. Whatever it
         # returns is what gets checked and written.
         if self._filter is not None:
-            # The filter is told, as a predicate is, when the walk can still change
-            # the member (``member_state_final``): it may see the member again.
-            transformed._listing_pending = original._listing_pending
+            # The copy keeps what ``original`` waits on (``ArchiveMember.replace``), so
+            # the filter is told, as a predicate is, when the walk can still change the
+            # member (``member_state_final``): it may see the member again.
             with user_callback():
                 filtered = self._filter(transformed)
             # The filter is user code, so it may have closed the reader.
@@ -2693,11 +2754,11 @@ class ExtractionCoordinator:
             # earlier member's content, so that member's result must stop reporting
             # it EXTRACTED. Under TRUSTED no prior claim is routed: retiring the
             # owner's claim makes it an orphan, whose result and tenants
-            # ``_settle_orphans`` revises once the entry is found gone (``sym A ->
-            # a`` clears ``a`` and is then refused as a loop to itself). One that
-            # failed before (``KEPT``) leaves the entry, its result and its claim as
-            # they were. This member's own result is recorded by the caller's
-            # handler.
+            # ``_settle_orphans`` revises once the entry is found gone (``b``, ``B``,
+            # ``sym B -> b``: the copy ``B`` takes back is ``b``'s entry, removed before
+            # the link is refused as a loop). One that failed before (``KEPT``) leaves
+            # the entry, its result and its claim as they were. This member's own
+            # result is recorded by the caller's handler.
             if self._current.old_entry in (_OldEntry.REMOVED, _OldEntry.REPLACED):
                 self._mark_overwritten(prior or self._replaced_kept_partial())
                 if self._retire_owner():
@@ -2885,6 +2946,7 @@ class ExtractionCoordinator:
         dest_path: Path,
         *,
         atomic: bool,
+        swaps: bool = False,
     ) -> ExtractionResult | None:
         """Apply the OverwritePolicy at ``dest_path`` and create its parents; the
         result if the policy declines, else ``None``. A check that skips the member
@@ -2896,7 +2958,9 @@ class ExtractionCoordinator:
         ``dest_path`` for ``_prepare_destination`` to skip."""
         if not self._make_room_for_parents(
             transformed, dest_path
-        ) or not self._prepare_destination(transformed, dest_path, atomic=atomic):
+        ) or not self._prepare_destination(
+            transformed, dest_path, atomic=atomic, swaps=swaps
+        ):
             return ExtractionResult(
                 original, None, ExtractionStatus.NOT_OVERWRITTEN, None
             )
@@ -3908,7 +3972,9 @@ class ExtractionCoordinator:
                 member_name=transformed.name,
             )
 
-        declined = self._make_room(original, transformed, dest_path, atomic=False)
+        declined = self._make_room(
+            original, transformed, dest_path, atomic=False, swaps=True
+        )
         if declined is not None:
             return declined
         # A symlink is target-independent: create it even if the target was filtered out,
@@ -3917,19 +3983,44 @@ class ExtractionCoordinator:
         # a per-member OnError failure; no copy-the-target fallback. A dry run creates
         # an absolute target that names dest pointing into its scratch copy instead.
         on_disk = self._link_target_on_disk(target)
-        try:
-            if _DIRECTORY_LINKS:
-                is_dir = self._link_to_directory(dest_path, target, on_disk)
-                os.symlink(on_disk, long_path(dest_path), target_is_directory=is_dir)
-                self._state.link_kinds[dest_path] = (on_disk, is_dir)
-            else:
-                os.symlink(on_disk, long_path(dest_path))
-        except FileExistsError as exc:
-            # The name was taken after the existence check, as for a FILE or HARDLINK
-            # landing (``_swap_into_place``).
-            if not self._taken_after_check(dest_path, atomic=False):
-                raise
-            raise self._refusal(dest_path, transformed) from exc
+        checked = not self._keeps_rooted_target(target)
+        replaced_link: tuple[str, bool] | None = None
+        prior_kind = self._state.link_kinds.get(dest_path)
+        if self._current.old_entry is _OldEntry.KEPT:
+            # A file or symlink is there for the link to replace. It stays until the
+            # link is checked and made, so a link refused here, or one the process
+            # may not create (Windows without Developer Mode), leaves it.
+            if checked:
+                problem = _symlink_problem(
+                    dest_path, on_disk, self._state.dest_root, replacing=True
+                )
+                if problem is not None:
+                    raise FilterRejectionError(
+                        problem, member_name=transformed.name, link_target=target
+                    )
+            replaced_link = self._symlink_at(dest_path)
+            self._swap_link_into_place(
+                dest_path,
+                target,
+                on_disk,
+                by_rename=replaced_link is not None and replaced_link[1],
+            )
+        else:
+            try:
+                if _DIRECTORY_LINKS:
+                    is_dir = self._link_to_directory(dest_path, target, on_disk)
+                    os.symlink(
+                        on_disk, long_path(dest_path), target_is_directory=is_dir
+                    )
+                    self._state.link_kinds[dest_path] = (on_disk, is_dir)
+                else:
+                    os.symlink(on_disk, long_path(dest_path))
+            except FileExistsError as exc:
+                # The name was taken after the existence check, as for a FILE or
+                # HARDLINK landing (``_swap_into_place``).
+                if not self._taken_after_check(dest_path, atomic=False):
+                    raise
+                raise self._refusal(dest_path, transformed) from exc
         self._resolutions_changed(created=True)
 
         # Resolve the link now that it exists, through the real filesystem, and remove
@@ -3946,10 +4037,13 @@ class ExtractionCoordinator:
         # Under TRUSTED a target from the filesystem root is written as stored and
         # may lead out (``is_rooted_link_target``); the parent check keeps every write
         # through it inside the destination.
+        # A link that replaced an entry was checked before it did, so this finds a
+        # problem there only on Windows, where that check cannot follow every walk
+        # (``_symlink_problem``); a symlink it replaced is then put back.
         problem = (
-            None
-            if self._keeps_rooted_target(target)
-            else _symlink_problem(dest_path, on_disk, self._state.dest_root)
+            _symlink_problem(dest_path, on_disk, self._state.dest_root)
+            if checked
+            else None
         )
         if problem is not None:
             refusal = FilterRejectionError(
@@ -3968,10 +4062,88 @@ class ExtractionCoordinator:
                     + exception_detail(exc, with_type=True)
                 )
                 self._state.unremoved_links.append(exc)
+            else:
+                if replaced_link is not None:
+                    self._put_back_symlink(dest_path, replaced_link, prior_kind)
             self._resolutions_changed()
             raise refusal
 
         return ExtractionResult(original, dest_path, ExtractionStatus.EXTRACTED, None)
+
+    def _symlink_at(self, path: Path) -> tuple[str, bool] | None:
+        """The target of the symlink at ``path`` and whether it is a Windows
+        directory link, or ``None`` when ``path`` holds no symlink that can be read."""
+        try:
+            st = os.lstat(long_path(path))
+            if not stat.S_ISLNK(st.st_mode):
+                return None
+            return os.readlink(long_path(path)), _is_windows_directory_link(st)
+        except OSError:
+            return None
+
+    def _put_back_symlink(
+        self,
+        path: Path,
+        link: tuple[str, bool],
+        prior_kind: tuple[str, bool] | None,
+    ) -> None:
+        """Make again at ``path`` the symlink ``link`` (``_symlink_at``) that a link
+        refused once it had landed replaced: on Windows the check before landing
+        cannot follow every walk (``_symlink_problem``). The process has just made a
+        symlink, so it may make this one. Made at ``path``'s spelling, which on a
+        case-insensitive disk may differ from the one it had. Put back, the entry is
+        as it was (``KEPT``), and the earlier member that wrote it keeps its result;
+        a failure leaves it gone, as before."""
+        target, is_dir = link
+        try:
+            os.symlink(target, long_path(path), target_is_directory=is_dir)
+        except OSError as exc:
+            self._rebase_os_error(exc)
+            logger.warning(
+                "Could not put back symlink %r: %s", str(self._shown(path)), exc
+            )
+            return
+        self._current.old_entry = _OldEntry.KEPT
+        if prior_kind is None:
+            self._state.link_kinds.pop(path, None)
+        else:
+            self._state.link_kinds[path] = prior_kind
+
+    def _swap_link_into_place(
+        self, dest_path: Path, target: str, on_disk: str, *, by_rename: bool
+    ) -> None:
+        """Make the symlink to ``on_disk`` under a temporary name next to ``dest_path``,
+        then move it over the file or symlink there, as a FILE lands
+        (``_swap_into_place``). An ``os.symlink`` that fails, as it does on Windows
+        without the privilege, fails before the entry is touched.
+
+        POSIX ``rename(2)`` replaces the entry in one step. Windows will not move a
+        directory link over a name, nor anything over a directory link
+        (``by_rename``, the entry is one), so there the entry is removed first; the
+        link is already made by then."""
+        tmp = self._temp_sibling(self._parent(dest_path))
+        is_dir = False
+        if _DIRECTORY_LINKS:
+            is_dir = self._link_to_directory(dest_path, target, on_disk)
+            os.symlink(on_disk, long_path(tmp), target_is_directory=is_dir)
+        else:
+            os.symlink(on_disk, long_path(tmp))
+        try:
+            with self._readonly_cleared(dest_path):
+                if is_dir or by_rename:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(long_path(dest_path))
+                    self._old_entry_gone(dest_path, _OldEntry.REMOVED)
+                    os.rename(long_path(tmp), long_path(dest_path))
+                else:
+                    os.replace(long_path(tmp), long_path(dest_path))
+                    self._old_entry_gone(dest_path, _OldEntry.REPLACED)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(long_path(tmp))
+            raise
+        if _DIRECTORY_LINKS:
+            self._state.link_kinds[dest_path] = (on_disk, is_dir)
 
     def _link_to_directory(self, dest_path: Path, target: str, on_disk: str) -> bool:
         """Whether the symlink at ``dest_path`` is made a directory link, where the
@@ -5249,7 +5421,12 @@ class ExtractionCoordinator:
         return False
 
     def _prepare_destination(
-        self, member: ArchiveMember, dest_path: Path, *, atomic: bool = False
+        self,
+        member: ArchiveMember,
+        dest_path: Path,
+        *,
+        atomic: bool = False,
+        swaps: bool = False,
     ) -> bool:
         """Apply the OverwritePolicy. Returns True to proceed with creation, False to
         skip (SKIP over an existing entry). Raises ExtractionError under ERROR when the
@@ -5264,9 +5441,12 @@ class ExtractionCoordinator:
         place for that atomic swap (so the old data survives until the new entry is fully
         built, and a symlink is replaced, never written through), removing only an
         existing empty **directory** first — ``os.replace`` cannot overwrite a directory.
-        ``atomic=False`` (DIR / SYMLINK) keeps the plain unlink-then-create: a symlink
-        must be created at its final name for the escape re-validation's cycle check, and
-        a directory cannot be renamed over a file at all."""
+        ``atomic=False`` (DIR) keeps the plain unlink-then-create: a directory cannot be
+        renamed over a file at all. ``swaps=True`` (SYMLINK) leaves an existing file or
+        symlink under REPLACE in place as ``atomic`` does, for ``_write_symlink`` to
+        check the link and then swap it in (``_swap_link_into_place``). A parked copy
+        is removed up front still, as it goes whatever the link does
+        (``_drop_parked_copies``), and RENAME treats the landing as a non-atomic one."""
         try:
             st = os.lstat(long_path(dest_path))
         except (OSError, ValueError):  # the same errors ``os.path.lexists`` absorbs
@@ -5334,7 +5514,8 @@ class ExtractionCoordinator:
         # over an existing file or symlink.
         if moves_links:
             self._note_link_change(dest_path)
-        if not atomic or _is_windows_directory_link(st):
+        kept = atomic or (swaps and not parked)
+        if not kept or (atomic and _is_windows_directory_link(st)):
             with self._readonly_cleared(dest_path):
                 os.unlink(long_path(dest_path))
             self._old_entry_gone(dest_path, _OldEntry.REMOVED)

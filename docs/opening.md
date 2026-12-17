@@ -185,7 +185,8 @@ name, so `stream_members(members=["a.txt"])` gives you each version. To pick one
 A `stream_members` loop can give you a member before archivey has seen the rest of the archive, so
 it can't yet tell whether a later copy replaces it. Each member then has `is_current` set to `True`
 until the loop ends, and the members you kept are updated then. `member.member_state_final` tells
-you which case you have: it's `False` while a member's fields can still change.
+you which case you have: it's `False` until archivey has finished working out a member's fields,
+and stays `False` if the loop stops before the end.
 
 ## Times
 
@@ -252,6 +253,11 @@ both members before counting them as the same file.
 checker knows each documented key's type. The format sections mention a key only when it matters
 for that format. The full list is on [`MemberExtra` and
 `ArchiveInfoExtra`](api.md#members-and-archive-details).
+
+Some `ArchiveInfo.extra` keys come from data further into the archive, which archivey doesn't
+read when it opens the file. `extra["deb.package"]` is one: it is in a compressed tar inside the
+package. Those keys are filled in as the archive is listed, so read `archive.info` after
+`archive.members()`, or after your loop over the members has finished.
 
 ## macOS sidecar files
 

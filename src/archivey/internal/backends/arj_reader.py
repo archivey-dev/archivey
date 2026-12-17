@@ -72,9 +72,9 @@ from archivey.internal.sfx import (
     scan_miss_error,
     scan_reader_source,
 )
-from archivey.internal.streams.codecs.arj_fast_decoder import ArjFastDecoder
-from archivey.internal.streams.codecs.lzh_decoder import LzhDecoder
+from archivey.internal.streams.codecs.lzh_decoder import LzhReads, decompressor
 from archivey.internal.timestamps import dos_to_datetime, unix32_to_datetime
+from archivey.speedups import LzhFactory
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
@@ -377,6 +377,10 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         # The same source, for the member views the header protocol does not offer.
         self._payload = source
         self._context = context
+        # The LZH decompressor class (every method but 0), looked up at the first
+        # member that needs it: under NATIVE_DECODERS the first lookup may start a
+        # decoder child.
+        self._lzh: LzhFactory | None = None
         main = self._read_header(0)
         if main is None or main.file_type != _TYPE_MAIN:
             raise CorruptionError("the ARJ archive has no main header")
@@ -595,6 +599,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             self._payload,
             locator,
             member.size or 0,
+            self._lzh_factory(),
             key,
             unconfirmed=quoted(member.name)
             if unlocked is PasswordConfirmVerdict.INCONCLUSIVE
@@ -697,7 +702,13 @@ class ArjReader(_Headers, IndexedReader[_Location]):
                     f"{quoted(member.name)}: the file ends inside its stored data"
                 )
         else:
-            stream = _ArjStream(self._payload, locator, member.size or 0, key)
+            stream = _ArjStream(
+                self._payload,
+                locator,
+                member.size or 0,
+                self._lzh_factory(),
+                key,
+            )
             try:
                 with stream, track(stream) as decoded:
                     while chunk := decoded.read(_DATA_CHUNK):
@@ -714,6 +725,12 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             return password, PasswordConfirmVerdict.INCONCLUSIVE
         return password, PasswordConfirmVerdict.CONFIRMED
 
+    def _lzh_factory(self) -> LzhFactory:
+        """The decompressor class of methods 1 to 4."""
+        if self._lzh is None:
+            self._lzh = self._context.speedup("lzh") or decompressor
+        return self._lzh
+
     @override
     def archive_info(self) -> ReaderArchiveInfo:
         main = self._main
@@ -726,13 +743,16 @@ class ArjReader(_Headers, IndexedReader[_Location]):
 class _ArjStream(io.RawIOBase):
     """One member's decoded bytes."""
 
-    _view: BinaryIO | None = None  # close() reads it, even after a failed __init__
+    # close() reads these, even after a failed __init__.
+    _view: BinaryIO | None = None
+    _closer: Callable[[], None] | None = None
 
     def __init__(
         self,
         source: ReaderSource,
         locator: _Location,
         size: int,
+        lzh: LzhFactory,
         key: bytes | None = None,
         *,
         unconfirmed: str | None = None,
@@ -750,11 +770,11 @@ class _ArjStream(io.RawIOBase):
         self._stored = locator.stored
         self._unconfirmed = unconfirmed
         self._source_failed = False
-        self._decoder: LzhDecoder | ArjFastDecoder
-        if locator.method == _METHOD_FAST:
-            self._decoder = ArjFastDecoder(size, self._more)
-        else:
-            self._decoder = LzhDecoder("arj", size, self._more)
+        # ``lzh`` builds the decompressor: ``"arj"`` for methods 1 to 3, ``"arj4"``
+        # for method 4.
+        decoder = lzh("arj4" if locator.method == _METHOD_FAST else "arj", size)
+        self._closer = decoder.close
+        self._decoder = LzhReads(decoder, self._more)
 
     def _more(self) -> bytes | None:
         assert self._view is not None
@@ -795,6 +815,10 @@ class _ArjStream(io.RawIOBase):
 
     @override
     def close(self) -> None:
+        if self._closer is not None:
+            # Gives back the decoder child an archivey-speedups decompressor runs in.
+            closer, self._closer = self._closer, None
+            closer()
         if self._view is not None:
             self._view.close()
         super().close()

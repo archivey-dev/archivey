@@ -41,7 +41,7 @@ from zipcrypto import _encrypt  # noqa: E402
 import archivey  # noqa: E402
 from archivey.exceptions import ArchiveyError  # noqa: E402
 from archivey.internal.kernels.python.zipcrypto import Decryptor as ZipCryptoKeys  # noqa: E402
-from archivey.internal.streams.codecs.lzh_decoder import LzhDecoder  # noqa: E402
+from archivey.internal.streams.codecs.lzh_decoder import LzhDecoder, LzhReads  # noqa: E402
 from archivey.internal.streams.codecs.lzx_decoder import FRAME_SIZE, LzxDecoder  # noqa: E402
 
 logging.disable(logging.CRITICAL)
@@ -233,7 +233,7 @@ def lzh() -> None:
 
         def py(comp: bytes = comp, method: str = method, n: int = len(data)) -> bytes:
             feed = iter([comp])
-            dec = LzhDecoder(method, n, lambda: next(feed, None))
+            dec = LzhReads(LzhDecoder(method, n), lambda: next(feed, None))
             out = []
             while chunk := dec.read(1 << 16):
                 out.append(chunk)

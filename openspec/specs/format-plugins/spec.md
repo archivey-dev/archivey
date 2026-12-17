@@ -233,11 +233,15 @@ its digest SHALL emit `ENCRYPTED_MEMBER_UNVERIFIED`.
 
 ### Requirement: A plugin checks the limits of work outside the walk and the member streams
 
-`ReaderContext.check_decoder_memory(declared, what=)` SHALL note `declared` in the
-reader's resource usage and SHALL raise `ResourceLimitError` when it passes
-`DecoderLimits.max_decoder_memory`. `ReaderContext.metadata_limit_error(detail)` SHALL
-return the listing-limit `ResourceLimitError` for `max_metadata_bytes`, stamped as the
-reader's own refusal, and SHALL raise `ArchiveyUsageError` when that limit is `None`.
+`ReaderContext.check_decoder_memory(declared, what=, counted_from=)` SHALL note
+`declared` in the reader's resource usage and SHALL raise `ResourceLimitError` when it
+passes `DecoderLimits.max_decoder_memory`; with `counted_from`, the message SHALL say
+the count is counted from those values. `CodecCall.check_decoder_memory` SHALL do the
+same for a codec, against the call's `limits`, noting in the usage of the reader the
+call decodes for; a call built by hand SHALL note nowhere.
+`ReaderContext.metadata_limit_error(detail)` SHALL return the listing-limit
+`ResourceLimitError` for `max_metadata_bytes`, stamped as the reader's own refusal, and
+SHALL raise `ArchiveyUsageError` when that limit is `None`.
 `ReaderContext.skip_decoded(read, n)` SHALL decode up to `n` bytes through `read`, draw
 each read's bytes from the nest's `max_nest_decoded_bytes`, ask at most one byte past
 what the cap leaves, and return the bytes skipped. `ReaderContext.mark_checked(member)`
@@ -248,6 +252,7 @@ SHALL make the member's listed `verifiable` `CHECKSUM`.
 | Case | Expected |
 | --- | --- |
 | `max_decoder_memory=64 KiB`, declared 128 KiB | `ResourceLimitError` naming `what`; usage notes 128 KiB |
+| A codec's call, `max_decoder_memory=64 KiB`, declared 128 KiB | `ResourceLimitError`; the reader's usage notes 128 KiB |
 | `max_metadata_bytes=100`, `metadata_limit_error("d")` | `max_metadata_bytes=100 (d)`, the reader's own refusal |
 | `max_nest_decoded_bytes=50`, skip 200 | One read of 51 bytes, then `ResourceLimitError` |
 | `read` returns `b""` after 50 of 70 bytes | Returns 50 |
@@ -564,7 +569,7 @@ from the block's first byte. Of two blocks at one output offset, archivey SHALL 
 later. archivey MAY leave out a block reported while 64 blocks that output has not
 reached are held, and MAY keep a spaced subset of the blocks once the seek table passes
 its entry cap (262,144) or its total for plugin block states (16 MiB), reporting
-`SEEK_INDEX_DEGRADED`; it SHALL NOT leave out any other block that starts inside the
+`SEEK_TABLE_THINNED`; it SHALL NOT leave out any other block that starts inside the
 stream's output, after the point the decompressor started from. A decompressor that does
 not match its handler's `restart_points` SHALL raise `ArchiveyUsageError`, except during
 a detection probe, and so SHALL a `BlockStart` whose offsets are not non-negative
@@ -597,6 +602,51 @@ built-in bzip2, bzip3, lzop, LZ4 and Snappy codecs SHALL use the same declaratio
 | `holds_back_errors = True`, damaged block, `seekable=True` | the error raises after the good bytes, with no second decode before it |
 | the same, `holds_back_errors = False` | one second decoder is built to find the bytes before the damage |
 
+### Requirement: A codec gives seek points a decode has not reached
+
+A `restart_points` codec MAY override `CodecHandler.further_stream_restarts(head)`. For
+each further stream of a `concatenated` codec, archivey SHALL call it with the stream's
+first bytes (at least its magic) when the stream keeps seek points, and SHALL keep the
+stream's start as a seek point where it returns `True`; a seek there SHALL build a
+decompressor with no `restart`.
+
+A `restart_points` codec MAY override `CodecHandler.seek_index(source)` with a
+generator that yields a `BlockStart` for each block in the compressed data's headers
+and returns the decoded size, or `None`. archivey SHALL call it at most once per
+stream, only when the stream keeps seek points and a seek needs the index, and SHALL
+NOT call it otherwise. archivey SHALL hand the hook `source` at offset 0 of the
+compressed data and SHALL restore the source's position afterwards, also when the walk
+raises. archivey SHALL take the blocks one at a time, so the walk's memory stays at the
+seek-table caps (points and block-state bytes) whatever the block count. The blocks SHALL become
+seek points as decoder reports do, under the same checks, thinning and
+`SEEK_TABLE_THINNED` report; of blocks at one output offset, archivey SHALL keep the
+last. A returned size SHALL give the stream's size. A result that is not an iterator,
+a block whose offsets are not non-negative `int`s or out of order, a state that breaks
+the `BlockStart` rule, a bad size, or a block past the size SHALL raise
+`ArchiveyUsageError`. A decode that reports another input offset or state for an
+indexed block SHALL raise `CorruptionError`. An `ArchiveyError` or an error
+`translate_exception` maps, raised from the call or the walk, SHALL drop the whole
+index and report `SEEK_INDEX_DEGRADED`; any other error SHALL propagate.
+
+#### Scenario: seek points before the decode
+
+| Case | Expected |
+| --- | --- |
+| `seek_index` walks the headers, `seekable=True`, seek forward into block 5 | the hook runs once; after the decompressor opened at the start, the next one is built with `restart` at block 5 |
+| the same, `seek(0, SEEK_END)` | the index's size |
+| `seekable=False`, read to the end | the hook is not called |
+| the hook raises `CorruptionError` or a mapped error, at the call or after 6 blocks | no index, `SEEK_INDEX_DEGRADED`; the seek decodes from the start and the bytes match |
+| the hook raises an unmapped error | the error propagates |
+| blocks out of order, a negative offset, a bad state, a bad size, a block past the size, or a list | `ArchiveyUsageError` |
+| an empty block between blocks 2 and 3, seek to 40 or to 5 | the bytes match; no `CorruptionError` |
+| more blocks than the seek-table cap | a spaced subset, `SEEK_TABLE_THINNED`; memory stays at the cap |
+| the index gives block 5 another state than the decode reports, read through it | `CorruptionError` |
+| the index gives block 5 an input offset one byte off, same state, read through it | `CorruptionError` |
+| `read(10)`, then a seek to the middle of 2,000 blocks | the bytes match; no `CorruptionError` |
+| `read(10)`, a seek whose walk reads the source and raises an unmapped error, then `seek(10)` and read | the error propagates; the later read's bytes match |
+| block states past the 16 MiB state cap | a spaced subset within half the cap; `SEEK_TABLE_THINNED` names the state bytes |
+| two concatenated streams, `further_stream_restarts` true, read to the end, seek into the second | the decompressor is built at the second stream's start with no `restart` |
+
 ### Requirement: A codec that wraps xz decodes it with archivey's xz decoder
 
 `CodecCall.core_decompressor(StreamFormat.XZ)` SHALL return a decompressor for one xz
@@ -621,11 +671,36 @@ usage record.
 | a pbzx stream under `NATIVE_DECODERS`, closed part-way | each chunk's child is given back at close |
 | a pbzx stream of five xz chunks under `NATIVE_DECODERS`, each decoder kept referenced | at most one child leased at a time |
 
+### Requirement: A codec reports what its header stores about the compressed file
+
+When a `CodecHandler` sets `metadata_head`, archivey SHALL call
+`stored_metadata(head)` when it lists a single file of the format, with the file's
+first `metadata_head` bytes, and SHALL put each field of the `StoredMetadata` it
+returns that is not `None` on the member: the stored name as `raw_name` and, decoded,
+as `extra[name_key]`; `modified`, `mode` and `size`; and the record's `extra`. The
+member's `name` SHALL stay the one archivey gives every single file, from the
+source's name. An `ArchiveyError` from the hook, or an error the handler's
+`translate_exception` maps, SHALL add nothing and leave the open to proceed; so SHALL
+a stored name that its `name_encoding` cannot decode; any other exception SHALL
+propagate. A `StoredMetadata` SHALL refuse with `ValueError`, when it
+is made, a name without a `name_key`, an unknown `name_encoding`, a negative `size`,
+a `mode` with more than permission bits, and a `name_key` that `extra` repeats.
+
+#### Scenario: a stored name, time and mode
+
+| Case | Expected |
+| --- | --- |
+| `notes.txt.toym` whose record names `café.txt` under `toym.original_filename` | `name == "notes.txt"`, `raw_name == "café.txt".encode()`, `extra["toym.original_filename"] == "café.txt"` |
+| the hook raises an error `translate_exception` maps | the open succeeds; no field set |
+| the hook raises an error nothing maps | that error from `open_archive` |
+| a name `utf-16-le` cannot decode (odd length) | no field set; the open and the read succeed |
+| `StoredMetadata(mode=0o100644)` | `ValueError` |
+
 ### Requirement: A plugin asks for an archivey-speedups fast decoder by name
 
 `ReaderContext.speedup(name)` and `CodecCall.speedup(name)` SHALL return the named fast
 decoder of archivey-speedups when it can run: the package is installed and recent
-enough, the caller's library policy allows it, and, for the five decoders, under
+enough, the caller's library policy allows it, and, for the decoders, under
 `ProcessIsolation.NATIVE_DECODERS`, a decoder child can run it. The `"crc16_arc"`
 checksum SHALL follow the in-process checksum rule under every isolation setting.
 Otherwise they SHALL return `None`. A name that is not a speedup SHALL raise

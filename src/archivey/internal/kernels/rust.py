@@ -171,13 +171,13 @@ def lzo1x_decompress(module: Kernels) -> BlockDecompress:
     return decompress
 
 
-# ── LZFSE and LZVN ────────────────────────────────────────────────────────────────────
+# ── ADC, LZFSE and LZVN ───────────────────────────────────────────────────────────────
 
-_APPLE_LABELS = {"lzfse": "LZFSE", "lzvn": "LZVN"}
+_APPLE_LABELS = {"adc": "ADC", "lzfse": "LZFSE", "lzvn": "LZVN"}
 
 
 def apple_lz_decompress(module: Kernels, kernel: str) -> BlockDecompress:
-    """The package's ``lzfse.decompress`` or ``lzvn.decompress`` (``kernel``), with
+    """The package's ``adc``, ``lzfse`` or ``lzvn`` ``decompress`` (``kernel``), with
     ``lzo1x.decompress``'s shape."""
     decompress = getattr(module, kernel).decompress
     label = _APPLE_LABELS[kernel]
@@ -273,6 +273,78 @@ class LzwDecompressor(_Guarded):
     @property
     def total_out(self) -> int:
         return self._k.total_out
+
+
+# ── ZIP legacy methods ────────────────────────────────────────────────────────────────
+
+
+class ZipLegacyDecompressor(_Guarded):
+    """``zip_legacy.Decompressor``."""
+
+    __slots__ = ()
+    _label = "ZIP legacy"
+
+    # Its kernel object may be in a decoder child (``release_decoder``).
+    holds_decoder_child = True
+
+    def __init__(
+        self, module: Kernels, method: int, size: int | None, flags: int = 0
+    ) -> None:
+        super().__init__(
+            module, lambda: module.zip_legacy.Decompressor(method, size, flags)
+        )
+
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes:
+        return self._run(lambda: self._k.decompress(data, max_length))
+
+    def end_input(self) -> None:
+        self._run(self._k.end_input)
+
+    @property
+    def eof(self) -> bool:
+        return self._k.eof
+
+    @property
+    def unused_data(self) -> bytes:
+        return self._k.unused_data
+
+    @property
+    def needs_input(self) -> bool:
+        return self._k.needs_input
+
+
+# ── LZH ───────────────────────────────────────────────────────────────────────────────
+
+
+class LzhDecompressor(_Guarded):
+    """``lzh.Decompressor``."""
+
+    __slots__ = ()
+    _label = "LZH"
+
+    # Its kernel object may be in a decoder child (``release_decoder``).
+    holds_decoder_child = True
+
+    def __init__(self, module: Kernels, method: str, size: int) -> None:
+        super().__init__(module, lambda: module.lzh.Decompressor(method, size))
+
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes:
+        return self._run(lambda: self._k.decompress(data, max_length))
+
+    def flush(self, max_length: int = -1) -> bytes:
+        return self._run(lambda: self._k.flush(max_length))
+
+    @property
+    def eof(self) -> bool:
+        return self._k.eof
+
+    @property
+    def needs_input(self) -> bool:
+        return self._k.needs_input
 
 
 # ── LZX ───────────────────────────────────────────────────────────────────────────────

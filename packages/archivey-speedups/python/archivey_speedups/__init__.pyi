@@ -4,13 +4,16 @@ from typing import Final
 from _typeshed import ReadableBuffer as Buffer
 
 from archivey_speedups import (
+    adc as adc,
     bcj2 as bcj2,
     filters as filters,
     lzfse as lzfse,
+    lzh as lzh,
     lzo1x as lzo1x,
     lzvn as lzvn,
     lzw as lzw,
     lzx as lzx,
+    zip_legacy as zip_legacy,
     zipcrypto as zipcrypto,
 )
 

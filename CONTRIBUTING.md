@@ -663,8 +663,9 @@ reason instead, and the PR that adds it carries the citation
   "observed" and do not turn it into a requirement by repeating it.
 
 The same behaviour written in code, tests and a spec is one decision, not three. If
-you find no basis for a behaviour you are about to keep or change, ask the maintainer,
-with the smallest example that tells the choices apart.
+you find no basis for a behaviour you are about to keep or change, settle it by
+`AGENTS.md` §Decide or ask and record the call, or ask the maintainer when that section
+keeps it for them, with the smallest example that tells the choices apart.
 
 ## Where does a new doc go?
 

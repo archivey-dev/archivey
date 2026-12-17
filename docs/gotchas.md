@@ -60,8 +60,10 @@ After a loop that runs to its end, every member is final, with two exceptions. A
 stays unread under `ArchiveyConfig(read_link_targets=False)`. Without `streaming=True`, a member
 whose size the archive doesn't record, such as a `.bz2` file's, keeps `size=None` until something
 reads it to its end. To settle them, `archive.verify_all()` reads every member to its end, which
-fills in those sizes, and `archive.open(member)` on a symlink reads its target.
-[Reading once](reading.md#reading-once)
+fills in those sizes, and `archive.open(member)` on a symlink reads its target. A loop you leave
+early, one that raises, or one that stops on damage settles nothing, and closing the archive
+doesn't either: those members stay `False` for good.
+[Members that aren't final](reading.md#members-that-arent-final)
 
 **Read a solid archive with `stream_members()`.** In a `.tar.xz` or most 7z archives, members are
 compressed together, so reaching a member means decompressing the data before it. `stream_members()`

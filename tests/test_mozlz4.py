@@ -96,10 +96,16 @@ def test_a_file_cut_after_its_header_is_truncated() -> None:
         _read(io.BytesIO(_mozlz4(_DATA)[:12]), format=ArchiveFormat.MOZLZ4)
 
 
-def test_a_damaged_block_raises() -> None:
+@pytest.mark.parametrize(
+    "isolation", [ProcessIsolation.NONE, ProcessIsolation.NATIVE_DECODERS]
+)
+def test_a_damaged_block_raises(isolation: ProcessIsolation) -> None:
+    """lz4's error is the same ``CorruptionError`` whether the block decoded in a
+    child or here."""
     good = _mozlz4(_DATA)
-    with pytest.raises(CorruptionError):
-        _read(io.BytesIO(good[:-40] + b"\xff" * 40))
+    config = ArchiveyConfig(process_isolation=isolation)
+    with pytest.raises(CorruptionError, match="Error reading mozlz4 file"):
+        _read(io.BytesIO(good[:-40] + b"\xff" * 40), config=config)
 
 
 def test_a_cut_header_is_truncated() -> None:
@@ -191,19 +197,20 @@ def test_detection_decodes_at_most_one_mebibyte(
 ) -> None:
     """A small file that declares more than 1 MiB is not decoded by a probe; one under
     it is (the inner-TAR probe reaches its end)."""
-    from archivey.internal.streams.codecs.isolated import Natives
+    from archivey.internal.streams.codecs.mozlz4_worker import Lz4Block
 
     decoded: list[int] = []
-    real = Natives.lz4_block_decompress
+    real = Lz4Block.decompress
 
-    def spy(self: Natives, block: bytes, **kwargs: object) -> bytes:
-        decoded.append(kwargs["uncompressed_size"])  # type: ignore[arg-type]
-        return real(self, block, **kwargs)
+    def spy(self: Lz4Block, block: bytes, uncompressed_size: int) -> bytes:
+        decoded.append(uncompressed_size)
+        return real(self, block, uncompressed_size)
 
-    monkeypatch.setattr(Natives, "lz4_block_decompress", spy)
+    monkeypatch.setattr(Lz4Block, "decompress", spy)
     big = bytes(512) + bytes(15 << 20)
     assert detect_format(io.BytesIO(_mozlz4(big))).format == ArchiveFormat.MOZLZ4
     assert decoded == []
     small = bytes(512) + bytes(100_000)
     assert detect_format(io.BytesIO(_mozlz4(small))).format == ArchiveFormat.MOZLZ4
+    assert decoded, "the probe of the small file decodes its block"
     assert all(size <= 1 << 20 for size in decoded)
