@@ -1215,8 +1215,10 @@ class _ShortFailsOnceFrom(_FailsOnceFrom):
     """:class:`_FailsOnceFrom` whose reads return at most 1000 bytes."""
 
     def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
-        with memoryview(b) as view:
-            return super().readinto(view[:1000])
+        # Release the slice too: PyPy keeps an unreleased slice exporting ``b``, and
+        # the caller's resize of ``b`` then raises ``BufferError``.
+        with memoryview(b) as view, view[:1000] as head:
+            return super().readinto(head)
 
 
 @pytest.mark.parametrize("pending", [False, True], ids=["fresh", "put-back"])
