@@ -353,6 +353,10 @@ def phase_rounds(comments: list[dict], reviews: list[dict]) -> int:
     )
 
 
+#: Seconds one `gh` page read of the phase may take before it counts as unread.
+PHASE_READ_TIMEOUT = 120
+
+
 def fetch_phase_rounds(repo: str, pr: str) -> int | None:
     """`phase_rounds` from GitHub, or ``None`` when it cannot be read (the cap then
     counts every round, the safe side)."""
@@ -363,6 +367,9 @@ def fetch_phase_rounds(repo: str, pr: str) -> int | None:
             check=True,
             capture_output=True,
             text=True,
+            # Before the phase read the gate made no network call; a hung read must
+            # not hold the step until the job's timeout.
+            timeout=PHASE_READ_TIMEOUT,
         ).stdout
         return [json.loads(line) for line in out.splitlines() if line.strip()]
 
@@ -371,7 +378,13 @@ def fetch_phase_rounds(repo: str, pr: str) -> int | None:
             lines(f"repos/{repo}/issues/{pr}/comments?per_page=100"),
             lines(f"repos/{repo}/pulls/{pr}/reviews?per_page=100"),
         )
-    except (OSError, subprocess.CalledProcessError, ValueError, ImportError):
+    except (
+        OSError,
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+        ValueError,
+        ImportError,
+    ):
         return None
 
 

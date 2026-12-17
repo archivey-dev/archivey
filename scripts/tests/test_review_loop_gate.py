@@ -1208,3 +1208,17 @@ def test_a_proof_pass_or_a_second_model_s_review_starts_a_phase() -> None:
     assert gate.phase_rounds(comments[:2] + comments[3:4], [cursor]) == 1
     # No phase start: every round counts.
     assert gate.phase_rounds(comments[:2], []) == 2
+
+
+def test_a_hung_phase_read_counts_every_round(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `gh` read that hangs must not hold the gate until the job's timeout: it is
+    cut off and counts as unread (``None``), so every round counts."""
+    seen = {}
+
+    def hang(*args, **kwargs):
+        seen["timeout"] = kwargs.get("timeout")
+        raise subprocess.TimeoutExpired(args[0], kwargs.get("timeout") or 0)
+
+    monkeypatch.setattr(gate.subprocess, "run", hang)
+    assert gate.fetch_phase_rounds(REPO, "7") is None
+    assert seen["timeout"]
