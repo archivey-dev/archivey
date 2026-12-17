@@ -2167,3 +2167,60 @@ def test_the_dashboards_own_queue_events_do_not_block_a_requeue() -> None:
         _auto_merge_event("2026-11-25T12:02:00Z", "github-merge-queue[bot]")
     )
     assert not dash.auto_merge_owed(pr, row, own_login="archivey-queue[bot]")
+
+
+def test_a_failed_dequeue_still_turns_auto_merge_off(monkeypatch) -> None:
+    """A1 on #2142: the two release steps are independent. A held pull request that
+    left the queue on its own makes the dequeue fail; auto-merge must still go off."""
+    calls = []
+
+    def gh(*args, stdin=None, token=None):
+        calls.append(" ".join(args))
+        if any("dequeuePullRequest" in a for a in args):
+            raise subprocess.CalledProcessError(1, "gh")
+        return "{}"
+
+    monkeypatch.setattr(dash, "_gh", gh)
+    held = node(
+        labels=("risk: standard", "ok:opus", dash.HOLD_LABEL), comments=[OPUS_OK]
+    )
+    held["id"] = "PR_held"
+    held["isInMergeQueue"] = True
+    held["autoMergeRequest"] = {"enabledAt": "2026-11-25T00:00:00Z"}
+    prs = [held]
+    released, errors = dash.release_held(prs, dash.summarize_all(prs), "app-token")
+    assert any("disablePullRequestAutoMerge" in c for c in calls)
+    assert released == [100]
+    assert len(errors) == 1
+    assert errors[0].startswith("#100: held, but could not take it out of the queue")
+
+
+def test_a_pull_request_in_the_queue_is_not_queued_again() -> None:
+    """A2 on #2142: in the queue with no auto-merge request, after the App's own
+    events only, the head is already queued."""
+    pr = node(labels=("risk: standard", "ok:opus"), comments=[OPUS_OK])
+    pr["isInMergeQueue"] = True
+    pr["timelineItems"]["nodes"].append(
+        _auto_merge_event("2026-11-25T01:00:00Z", "archivey-queue[bot]")
+    )
+    assert not dash.auto_merge_owed(
+        pr, dash.summarize(pr), own_login="archivey-queue[bot]"
+    )
+
+
+def test_a_held_maintainer_pull_request_does_not_wait_on_the_merge() -> None:
+    """A3 on #2142: held means nobody merges it yet, not even the maintainer."""
+    labels = ("risk: standard", "ok:opus", "merge: maintainer", dash.HOLD_LABEL)
+    row = dash.summarize(node(labels=labels, comments=[OPUS_OK]))
+    assert row.next == "hold"
+    assert "merge" not in row.waits
+
+
+def test_a_check_suite_without_a_time_is_skipped() -> None:
+    """A4 on #2142: one suite with no ``createdAt`` must not hide the others."""
+    pr = node()
+    pr["headCommit"]["nodes"][0]["commit"]["checkSuites"]["nodes"] = [
+        {"createdAt": None},
+        {"createdAt": "2026-11-25T10:00:00Z"},
+    ]
+    assert dash.head_arrived(pr) == "2026-11-25T10:00:00Z"

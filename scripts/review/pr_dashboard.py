@@ -928,6 +928,7 @@ def summarize(
         row.waits.append("rounds")
     if (
         row.maintainer_merges
+        and not row.held
         and row.approved
         and row.ci == "success"
         and not row.conflict
@@ -1250,20 +1251,23 @@ def head_arrived(pr: dict) -> str:
     suites = (
         (head[0]["commit"].get("checkSuites") or {}).get("nodes") or [] if head else []
     )
-    return min((s.get("createdAt") or "" for s in suites), default="")
+    return min((t for s in suites if (t := s.get("createdAt"))), default="")
 
 
 def auto_merge_owed(pr: dict, row: Row, own_login: str = "") -> bool:
     """Whether the dashboard should enable auto-merge: the pull request waits only for
     the merge (`next_step` gives ``merge``, so it is approved, green, not held and not
-    the maintainer's), its base is `QUEUE_BRANCH`, auto-merge is off, and no
+    the maintainer's), its base is `QUEUE_BRANCH`, auto-merge is off and it is not in the
+    queue, and no
     auto-merge or queue event happened since the head reached GitHub (`head_arrived`),
     or since `HOLD_LABEL` last came off if that is later. That last rule makes it once
     per head: a person who turned auto-merge off, or a queue run that failed, is not
     overridden every cycle. Events by `own_login` (the merge-queue App) do not count:
     the dashboard's own enable, dequeue or disable is nobody saying no, and
     ``autoMergeRequest`` already says whether auto-merge is on now."""
-    if row.next != "merge" or row.base != QUEUE_BRANCH or pr.get("autoMergeRequest"):
+    if row.next != "merge" or row.base != QUEUE_BRANCH:
+        return False
+    if pr.get("autoMergeRequest") or pr.get("isInMergeQueue"):
         return False
     arrived = head_arrived(pr)
     if not arrived:
@@ -1338,9 +1342,10 @@ def release_held(
     job reads `hold` only when it builds the group, so a hold put on while the group's
     CI runs (half an hour or more) is caught here, on the label's own event. Nothing
     without a token: then a hold on a queued pull request needs a manual dequeue.
-    Taking `hold` off later re-queues the head (`auto_merge_owed`). Each step is
-    reported on its own: a dequeue that worked counts as released even when turning
-    auto-merge off then fails (GitHub may already have turned it off)."""
+    Taking `hold` off later re-queues the head (`auto_merge_owed`). The two steps are
+    independent and each is tried and reported on its own: a pull request that left the
+    queue by itself makes the dequeue fail, and auto-merge must still go off. One step
+    that worked counts the pull request as released."""
     if not token:
         return [], []
     released, errors = [], []
@@ -1370,9 +1375,9 @@ def release_held(
                     token=token,
                 )
             except subprocess.CalledProcessError as exc:
-                prefix = "dequeued, but" if done else "held, but"
+                prefix = "dequeued, but" if DEQUEUE in done else "held, but"
                 errors.append(f"#{pr['number']}: {prefix} {failure}: {exc}")
-                break
+                continue
             done.append(query)
         if done:
             released.append(pr["number"])
