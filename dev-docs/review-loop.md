@@ -444,7 +444,7 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 
 | Label | Waits for |
 | --- | --- |
-| `next: maintainer` | a decision, a review requested from the maintainer, a second model's spent rounds, the loop's five agent rounds spent without approval, or a `merge: maintainer` pull request that is ready |
+| `next: maintainer` | a decision, a review requested from the maintainer, a second model's spent rounds, the loop's five agent rounds spent with an Opus round owed (before its approval, or for the fixes of a second model's findings), or a `merge: maintainer` pull request that is ready |
 | `next: fixes` | the implementer: a conflict with `main`, a review's findings with nothing pushed since it, or threads left open on an approved head |
 | `next: opus` | an Opus round: `review` is on, a round or a `working: opus` review is running, or the implementer adds `review` (no round yet, fixes pushed since the last one, or `ok:opus` taken off). When fixes came after the last round, the last commit is 30 minutes old (by commit date: a session still testing keeps its `working: fixes` marker on), nobody is on it and agent rounds are left, the dashboard adds `review` itself and runs the loop, once per head, unless a person took `review` off since that round |
 | `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the implementer adds it |

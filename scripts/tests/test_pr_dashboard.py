@@ -1091,6 +1091,19 @@ def test_next_after_a_second_model_s_findings() -> None:
     assert next_of(labels=deep, comments=[OPUS_OK, proof], reviews=spent) == (
         "maintainer"
     )
+    # Fixes pushed after Codex read SHAS[3], but the loop's agent rounds are spent:
+    # only the maintainer's `review` label runs the Opus round the recheck waits on
+    # (#2102 sat at `next: opus` with nothing able to start it).
+    used = [
+        opus_round(n, SHAS[2], "approved", f"2026-11-25T0{n}:00:00Z")
+        for n in range(1, dash.LOOP_AGENT_ROUNDS + 1)
+    ]
+    assert (
+        next_of(labels=deep, comments=[*used, proof], reviews=[codex3]) == "maintainer"
+    )
+    assert (
+        next_of(labels=deep, comments=[*used[:-1], proof], reviews=[codex3]) == "opus"
+    )
 
 
 def test_next_once_approved_is_ci_then_merge() -> None:
