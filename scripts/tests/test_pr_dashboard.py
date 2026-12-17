@@ -113,6 +113,13 @@ def node(
             "nodes": [
                 {
                     "commit": {
+                        "checkSuites": {
+                            "nodes": [
+                                {"createdAt": f"2026-11-2{len(commits) - 1}T00:00:00Z"}
+                            ]
+                            if commits
+                            else []
+                        },
                         "statusCheckRollup": {
                             "contexts": {
                                 "nodes": checks
@@ -121,7 +128,7 @@ def node(
                             }
                         }
                         if ci or checks
-                        else None
+                        else None,
                     }
                 }
             ]
@@ -1730,8 +1737,8 @@ def test_agent_rounds_count_since_the_last_proof_pass_or_second_model() -> None:
 def test_a_held_pull_request_is_never_ready_to_merge() -> None:
     """The maintainer, 2026-12-17: "we have to be careful not to merge PRs we're
     intentionally holding back, e.g. for the next minor". Reviews still run on a held
-    pull request; only the merge waits, and the `approvals` status keeps the queue shut
-    whoever enables auto-merge."""
+    pull request; only the merge waits, and the `approvals` status fails (which keeps
+    the queue shut once `approvals` is a required check)."""
     ok = {"labels": ("risk: standard", "ok:opus"), "comments": [OPUS_OK]}
     assert next_of(**ok) == "merge"
     held = {**ok, "labels": (*ok["labels"], dash.HOLD_LABEL)}
@@ -1958,3 +1965,63 @@ def test_release_owed_names_what_a_dry_run_would_take_out() -> None:
         if dash.release_owed(p, dash.summarize(p))
     ]
     assert owed == [100]
+
+
+def _auto_merge_event(at: str, actor: str) -> dict:
+    return {
+        "__typename": "AutoMergeEvent",
+        "createdAt": at,
+        "label": {"name": ""},
+        "actor": {"login": actor},
+    }
+
+
+def test_the_queue_window_opens_when_the_head_reached_github() -> None:
+    """P3 on #2142: the commit's own date is the committer's clock, not when the head
+    was pushed, so the window opens at the head's first check suite."""
+    fields = {"labels": ("risk: standard", "ok:opus"), "comments": [OPUS_OK]}
+    # Committed 10:00, a queue run of the old head failed at 10:20, pushed 10:40.
+    pr = node(**fields)
+    pr["commits"]["nodes"][-1]["commit"]["committedDate"] = "2026-11-25T10:00:00Z"
+    suites = pr["headCommit"]["nodes"][0]["commit"]["checkSuites"]["nodes"]
+    suites[:] = [{"createdAt": "2026-11-25T10:40:00Z"}]
+    pr["timelineItems"]["nodes"].append(
+        _auto_merge_event("2026-11-25T10:20:00Z", "github-merge-queue[bot]")
+    )
+    assert dash.auto_merge_owed(pr, dash.summarize(pr))
+    # The committer's clock runs a day ahead; a person turned auto-merge off since.
+    pr = node(**fields)
+    pr["commits"]["nodes"][-1]["commit"]["committedDate"] = "2026-12-18T00:00:00Z"
+    suites = pr["headCommit"]["nodes"][0]["commit"]["checkSuites"]["nodes"]
+    suites[:] = [{"createdAt": "2026-11-25T10:00:00Z"}]
+    pr["timelineItems"]["nodes"].append(
+        _auto_merge_event("2026-11-25T12:00:00Z", "davitf")
+    )
+    assert not dash.auto_merge_owed(pr, dash.summarize(pr))
+    # No check suite: when the head arrived is unknown, so nothing is queued.
+    pr = node(**fields)
+    pr["headCommit"]["nodes"][0]["commit"]["checkSuites"]["nodes"] = []
+    assert not dash.auto_merge_owed(pr, dash.summarize(pr))
+
+
+def test_the_dashboards_own_queue_events_do_not_block_a_requeue() -> None:
+    """P2 on #2142: `hold` came off before the run that saw it landed its dequeue. The
+    App's own dequeue and disable are not a person or the queue saying no."""
+    pr = node(
+        labels=("risk: standard", "ok:opus"),
+        comments=[OPUS_OK],
+        labeled=[(dash.HOLD_LABEL, "2026-11-25T12:00:00Z")],
+        unlabeled=[(dash.HOLD_LABEL, "2026-11-25T12:00:40Z")],
+    )
+    for at in ("2026-11-25T11:00:00Z", "2026-11-25T12:01:10Z", "2026-11-25T12:01:11Z"):
+        pr["timelineItems"]["nodes"].append(
+            _auto_merge_event(at, "archivey-queue[bot]")
+        )
+    row = dash.summarize(pr)
+    assert not dash.auto_merge_owed(pr, row)
+    assert dash.auto_merge_owed(pr, row, own_login="archivey-queue[bot]")
+    # Someone else's event still counts.
+    pr["timelineItems"]["nodes"].append(
+        _auto_merge_event("2026-11-25T12:02:00Z", "github-merge-queue[bot]")
+    )
+    assert not dash.auto_merge_owed(pr, row, own_login="archivey-queue[bot]")

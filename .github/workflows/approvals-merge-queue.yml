@@ -8,7 +8,10 @@ name: Approvals in the merge queue
 # on while the group's CI runs is the dashboard's to act on (`release_held` takes the
 # pull request out of the queue). The queue's branch names the pull request
 # (`gh-readonly-queue/<base>/pr-<N>-<sha>`); a ref that does not, or a label read that
-# fails, fails the job, not passes it. It
+# fails, fails the job, not passes it. This job and the head's `approvals` status stop a
+# merge only while `approvals` is a required check in the `main` ruleset. On 2026-12-17 it
+# is not, so until the maintainer adds it, `hold` is enforced only by the dashboard: it
+# never queues a held pull request and takes a queued one out (`release_held`). It
 # lives alone in this file so that no other event can create a check run named
 # `approvals`: a job skipped by its `if:` still leaves one, and it could stand in for the
 # required status on a pull request's head.

@@ -99,6 +99,9 @@ jobs:
       - name: Update the PR dashboard
         env:
           QUEUE_TOKEN: ${{ steps.queue.outputs.token }}
+          # The App's own login: its enable, dequeue and disable events do not block a
+          # re-queue (`auto_merge_owed`). Empty, like the token, until the App is set up.
+          QUEUE_APP_LOGIN: ${{ steps.queue.outputs.app-slug && format('{0}[bot]', steps.queue.outputs.app-slug) || '' }}
         # `bash` sets pipefail, so the script's exit status survives `tee`.
         shell: bash
         run: |

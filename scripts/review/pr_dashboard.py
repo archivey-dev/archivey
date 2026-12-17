@@ -1165,34 +1165,47 @@ mutation($pullRequestId: ID!, $head: GitObjectID!) {
 """
 
 
-def auto_merge_owed(pr: dict, row: Row) -> bool:
+def head_arrived(pr: dict) -> str:
+    """When the head reached GitHub: its first check suite's ``createdAt``, or ``""``
+    when it has none. Not the commit's ``committedDate``: that is the committer's
+    clock, which can be ahead, or behind by however long the commit waited to be
+    pushed."""
+    head = _nodes(pr, "headCommit")
+    suites = (
+        (head[0]["commit"].get("checkSuites") or {}).get("nodes") or [] if head else []
+    )
+    return min((s.get("createdAt") or "" for s in suites), default="")
+
+
+def auto_merge_owed(pr: dict, row: Row, own_login: str = "") -> bool:
     """Whether the dashboard should enable auto-merge: the pull request waits only for
     the merge (`next_step` gives ``merge``, so it is approved, green, not held and not
     the maintainer's), its base is `QUEUE_BRANCH`, auto-merge is off, and no
-    auto-merge or queue event happened since the head's last commit, or since
-    `HOLD_LABEL` last came off if that is later. That last rule makes it once per
-    head: a person who turned auto-merge off, or a queue run that failed, is not
-    overridden every cycle."""
+    auto-merge or queue event happened since the head reached GitHub (`head_arrived`),
+    or since `HOLD_LABEL` last came off if that is later. That last rule makes it once
+    per head: a person who turned auto-merge off, or a queue run that failed, is not
+    overridden every cycle. Events by `own_login` (the merge-queue App) do not count:
+    the dashboard's own enable, dequeue or disable is nobody saying no, and
+    ``autoMergeRequest`` already says whether auto-merge is on now."""
     if row.next != "merge" or row.base != QUEUE_BRANCH or pr.get("autoMergeRequest"):
         return False
-    # The window opens at the last commit, or later when `HOLD_LABEL` came off: a hold
-    # put on after queueing takes the pull request out (the queue's `approvals` job
-    # fails it), and that removal must not count once the hold is lifted.
-    since = max(
-        [
-            *(c["commit"].get("committedDate") or "" for c in _nodes(pr, "commits")),
-            _label_times(pr, "UnlabeledEvent").get(HOLD_LABEL, ""),
-        ]
-    )
+    arrived = head_arrived(pr)
+    if not arrived:
+        return False
+    # The window opens when the head arrived, or later when `HOLD_LABEL` came off: a
+    # hold put on after queueing takes the pull request out, and that removal must not
+    # count once the hold is lifted.
+    since = max(arrived, _label_times(pr, "UnlabeledEvent").get(HOLD_LABEL, ""))
     return not any(
         ev.get("__typename") == "AutoMergeEvent"
         and (ev.get("createdAt") or "") >= since
+        and not (own_login and (ev.get("actor") or {}).get("login") == own_login)
         for ev in _nodes(pr, "timelineItems")
     )
 
 
 def enable_owed_auto_merge(
-    prs: list[dict], rows: list[Row], token: str
+    prs: list[dict], rows: list[Row], token: str, own_login: str = ""
 ) -> tuple[list[int], list[str]]:
     """Enable squash auto-merge on each pull request `auto_merge_owed` names, with
     `token`: ``(queued, errors)``. Nothing without a token. It must not be
@@ -1204,7 +1217,7 @@ def enable_owed_auto_merge(
         return [], []
     queued, errors = [], []
     for pr, row in zip(prs, rows, strict=True):
-        if not auto_merge_owed(pr, row):
+        if not auto_merge_owed(pr, row, own_login):
             continue
         try:
             _gh(
@@ -1528,6 +1541,7 @@ query($owner: String!, $name: String!, $after: String) {
         headCommit: commits(last: 1) {
           nodes {
             commit {
+              checkSuites(first: 20) { nodes { createdAt } }
               status { context(name: "approvals") { state description } }
               statusCheckRollup {
                 contexts(first: 100) {
@@ -1885,14 +1899,15 @@ def main(argv: list[str] | None = None) -> int:
         labelled += [
             f"#{r.number}: enable auto-merge"
             for p, r in zip(prs, rows, strict=True)
-            if auto_merge_owed(p, r)
+            if auto_merge_owed(p, r, os.environ.get("QUEUE_APP_LOGIN", ""))
         ]
     else:
         token = os.environ.get("QUEUE_TOKEN", "")
         released, failed = release_held(prs, rows, token)
         errors += failed
         labelled += [f"#{n}: held, taken out of the merge queue" for n in released]
-        queued, failed = enable_owed_auto_merge(prs, rows, token)
+        own = os.environ.get("QUEUE_APP_LOGIN", "")
+        queued, failed = enable_owed_auto_merge(prs, rows, token, own)
         errors += failed
         labelled += [f"#{n}: enable auto-merge" for n in queued]
     body = render(rows, datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"))
