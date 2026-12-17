@@ -17,11 +17,12 @@ writer makes the shape. This page is that check (2026-12-14).
 | ISO Joliet | lone UTF-16 surrogate | Windows-side mastering of an NTFS name (same as 7z) | No |
 | ISO Joliet | odd trailing byte | none found | No (decided; open to revisit) |
 | RAR5 | an encoded lone surrogate (`ED A0..BF xx`) | WinRAR, for an NTFS name that holds one | No |
-| RAR5 | any other byte sequence that is not UTF-8 | none found: RAR for Unix maps such bytes to U+E080..U+E0FF | Yes |
+| RAR5 | a value U+110000..0x1FFFFF in four bytes (`F4 90 80 80`..`F7 BF BF BF`) | RAR 7.30 for Linux in a glibc UTF-8 locale keeps such name bytes (found in cold review) | No |
+| RAR5 | any other byte sequence that is not UTF-8 | none found: RAR for Unix maps bytes its locale refuses to U+E080..U+E0FF | Yes |
 
 The two rows with no writer found were a maintainer decision (2026-12), because each
 changes what `STRICT` refuses. RAR5 emits: the format declares UTF-8 and both RARLAB
-writers keep to it, apart from the CESU surrogate. Joliet stays silent for now: no
+writers keep to it, apart from the two `WideToUtf` forms above. Joliet stays silent for now: no
 evidence either way, and Linux isofs drops the odd byte quietly. `formats/iso.md` records
 the Joliet choice as open to revisit.
 
@@ -45,7 +46,11 @@ the Joliet choice as open to revisit.
   sequence (CESU style), which a strict UTF-8 decoder refuses, so WinRAR writes one for an
   NTFS name that holds a lone surrogate. On Unix, `CharToWide` maps each byte that is not
   valid in the locale to U+E000 plus the byte (`MapAreaStart`), which encodes as valid
-  UTF-8. No other source of invalid UTF-8 in a RAR5 name was found.
+  UTF-8. But glibc's UTF-8 locale decodes a 4-byte sequence above U+10FFFF (up to
+  0x1FFFFF) without error, and `WideToUtf` writes any value below 0x200000 in four
+  bytes, so RAR 7.30 for Linux keeps a name such as `caf\xf4\x90\x80\x80.txt` as it is
+  (a cold review reproduced this; `rar t` passes). No other source of invalid UTF-8 in a
+  RAR5 name was found.
 
 ## Not checked
 

@@ -846,10 +846,15 @@ used to decode with `replace`, so `a\xffq.txt` and `a\xfeq.txt` both listed as
 stored name reaches `unrar` (§2.3). Such a RAR5 name also reports
 `MEMBER_NAME_ENCODING_MISMATCH`, so `STRICT` refuses it: the format declares UTF-8 and
 no RARLAB writer stores other bytes (RAR for Unix maps each one to U+E000 plus the byte
-first), so `fallback_encoding` has no code page to recover and does not apply. A lone
-surrogate written in three bytes (`ED A0..BF xx`), which WinRAR's `WideToUtf` stores for
-an NTFS name that holds one, is not reported (`_rar5_name_is_utf8`); a pair written as
-two such sequences is, since WinRAR writes a pair as one 4-byte sequence. Either way the
+first), so `fallback_encoding` has no code page to recover and does not apply. What
+RARLAB's `WideToUtf` writes is not reported (`_rar5_name_is_utf8`): one shortest-form
+sequence of one to four bytes per value below 0x200000. Beyond strict UTF-8 that admits
+a lone surrogate in three bytes (`ED A0..BF xx`), which WinRAR stores for an NTFS name
+that holds one, and a value above U+10FFFF in four bytes (`F4 90 80 80` up to
+`F7 BF BF BF`), which RAR 7.30 for Linux keeps when glibc's UTF-8 locale decodes a
+name's bytes that way. A surrogate pair written as two 3-byte sequences is reported,
+since `WideToUtf` writes a pair as one 4-byte sequence, and so are overlong forms and
+lead bytes from `F8`. Either way the
 name has `name_encoding == "surrogateescape"`. Evidence:
 [`investigations/name-encoding-mismatch-writers.md`](../investigations/name-encoding-mismatch-writers.md).
 A RAR 1.5-4 name with only the 8-bit bytes records no code page, so it is decoded like an

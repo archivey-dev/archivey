@@ -743,20 +743,38 @@ def test_a_rar5_name_that_is_not_utf8_breaks_its_declared_encoding(pipe: bool) -
         pytest.param(
             b"a\xed\xa0\x80.txt", "surrogateescape", id="encoded-lone-surrogate"
         ),
+        # RAR for Linux keeps a name's bytes when the locale (glibc, UTF-8) decodes
+        # them to a value above U+10FFFF, and WideToUtf writes any value below
+        # 0x200000 in four bytes: F4 90 80 80 is 0x110000, F7 BF BF BF is 0x1FFFFF.
+        pytest.param(
+            b"caf\xf4\x90\x80\x80.txt", "surrogateescape", id="above-U+10FFFF"
+        ),
+        pytest.param(b"\xf7\xbf\xbf\xbf", "surrogateescape", id="top-of-4-bytes"),
     ],
 )
 def test_a_rar5_name_a_writer_makes_is_not_a_mismatch(
     raw: bytes, name_encoding: str | None
 ) -> None:
-    member = _rar5_member(raw, pipe=False)
+    strict = ArchiveyConfig(diagnostic_policy=archivey.DiagnosticPolicy.STRICT)
+    member = _rar5_member(raw, pipe=False, config=strict)
     assert _MISMATCH not in {d.code for d in member.diagnostics}
     assert member.name_encoding == name_encoding
 
 
-def test_a_rar5_surrogate_pair_in_six_bytes_is_a_mismatch() -> None:
-    """CESU-8: WinRAR's WideToUtf joins a valid pair into one 4-byte sequence, so no
-    RAR writer stores a pair as two 3-byte ones."""
-    member = _rar5_member(b"a\xed\xa0\x80\xed\xb0\x80.txt", pipe=False)
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # CESU-8: WinRAR's WideToUtf joins a valid pair into one 4-byte sequence, so
+        # no RAR writer stores a pair as two 3-byte ones.
+        pytest.param(b"a\xed\xa0\x80\xed\xb0\x80.txt", id="surrogate-pair-in-six"),
+        # WideToUtf writes no value of 0x200000 or more, and no overlong form.
+        pytest.param(b"a\xf8\x88\x80\x80\x80", id="five-bytes"),
+        pytest.param(b"a\xf0\x8f\xbf\xbf", id="overlong-four"),
+        pytest.param(b"a\xc0\xaf", id="overlong-two"),
+    ],
+)
+def test_a_rar5_name_no_writer_makes_is_a_mismatch(raw: bytes) -> None:
+    member = _rar5_member(raw, pipe=False)
     assert _MISMATCH in {d.code for d in member.diagnostics}
     assert member.name_encoding == "surrogateescape"
 

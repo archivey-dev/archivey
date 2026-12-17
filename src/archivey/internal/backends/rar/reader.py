@@ -1043,21 +1043,27 @@ def _rar_ctime(info: RarMemberInfo) -> datetime | None:
 
 
 def _rar5_name_is_utf8(raw: bytes | None) -> bool:
-    """Whether a RAR5 name's bytes are UTF-8 as RARLAB writes it: strict UTF-8, or
-    UTF-8 with a lone surrogate in three bytes, which WinRAR's ``WideToUtf`` writes for
-    an NTFS name that holds one. A surrogate pair in two such sequences (CESU-8) is
-    not: ``WideToUtf`` joins a valid pair into one 4-byte sequence first. A member
-    with no stored name has nothing to check."""
+    """Whether a RAR5 name's bytes are UTF-8 as RARLAB's ``WideToUtf`` writes it: each
+    character is a shortest-form sequence of one to four bytes, for any value below
+    0x200000. That is strict UTF-8 plus two forms no strict decoder takes: a lone
+    surrogate in three bytes (WinRAR, from an NTFS name that holds one), and a value
+    above U+10FFFF in four bytes (RAR for Unix keeps such a name's bytes when the
+    locale decodes them, as glibc's UTF-8 does). A surrogate pair in two 3-byte
+    sequences (CESU-8) is not one: ``WideToUtf`` joins a valid pair into one 4-byte
+    sequence first. A member with no stored name has nothing to check."""
     if raw is None:
         return True
-    try:
-        text = raw.decode("utf-8", "surrogatepass")
-    except UnicodeDecodeError:
-        return False
-    return _SURROGATE_PAIR.search(text) is None
+    return _WIDE_TO_UTF.fullmatch(raw) is not None and _CESU_PAIR.search(raw) is None
 
 
-_SURROGATE_PAIR = re.compile("[\ud800-\udbff][\udc00-\udfff]")
+# One shortest-form sequence per character, for values below 0x200000 (surrogates
+# included). CESU pairs are refused apart, so this stays a plain grammar.
+_WIDE_TO_UTF = re.compile(
+    rb"(?:[\x00-\x7f]|[\xc2-\xdf][\x80-\xbf]|\xe0[\xa0-\xbf][\x80-\xbf]"
+    rb"|[\xe1-\xef][\x80-\xbf]{2}|\xf0[\x90-\xbf][\x80-\xbf]{2}"
+    rb"|[\xf1-\xf7][\x80-\xbf]{3})*"
+)
+_CESU_PAIR = re.compile(rb"\xed[\xa0-\xaf][\x80-\xbf]\xed[\xb0-\xbf][\x80-\xbf]")
 
 
 def _is_strict_utf8(raw: bytes | None) -> bool:

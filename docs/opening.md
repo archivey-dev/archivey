@@ -150,8 +150,10 @@ with archivey.open_archive("old.zip", config=config) as archive:
 Each name a fallback decoded, the format's or yours, gets a `MEMBER_NAME_FALLBACK_ENCODING`
 diagnostic on its member, whose context names the codec used. Those are the names another
 `fallback_encoding` could change, so a program can look for them to decide whether to ask which
-encoding the archive uses. `open_archive(encoding=)` did the same for one call before 0.6.0; it
-still works with a `DeprecationWarning`.
+encoding the archive uses. A RAR5 name is declared UTF-8, so no fallback applies to it: bytes
+that are not UTF-8 stay as surrogate escapes, with no such diagnostic, and a form no RAR writer
+makes gets `MEMBER_NAME_ENCODING_MISMATCH` instead. `open_archive(encoding=)` did the same for
+one call before 0.6.0; it still works with a `DeprecationWarning`.
 
 ??? note "Why does valid UTF-8 win over `fallback_encoding`?"
     Text in another encoding almost never happens to be valid UTF-8. `café`, `Müller` and `Größe`,

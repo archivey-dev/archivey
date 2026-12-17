@@ -23,9 +23,10 @@ line. How to write the entry: see
 
 ### Changed
 
-- A RAR5 member name whose bytes are not UTF-8 now reports
+- A RAR5 member name in bytes no RAR writer produces now reports
   `MEMBER_NAME_ENCODING_MISMATCH`, so `DiagnosticPolicy.STRICT` refuses it. RAR5
-  declares every name UTF-8, and no RAR writer stores other bytes.
+  declares every name UTF-8; the two forms RAR itself writes outside strict UTF-8 (a
+  lone surrogate, a value above U+10FFFF) are still accepted.
 - **Breaking:** A compressed file's seek index thinned to the size archivey keeps is
   reported as the new `SEEK_TABLE_THINNED`, logged at INFO, and
   `DiagnosticPolicy.STRICT` no longer refuses it: the index is intact.

@@ -1674,8 +1674,10 @@ class ArchiveMember:
     it) carries the field without the report. A RAR5 name that is not valid UTF-8 is
     ``"surrogateescape"`` too, but ``fallback_encoding`` does not apply to it and it
     gets no fallback report: RAR5 declares UTF-8, so it gets
-    ``MEMBER_NAME_ENCODING_MISMATCH`` instead, except for a lone surrogate written in
-    three bytes (WinRAR's form for an NTFS name), which gets no report."""
+    ``MEMBER_NAME_ENCODING_MISMATCH`` instead, except for the forms RAR's own
+    ``WideToUtf`` writes (a lone surrogate in three bytes, WinRAR's form for an NTFS
+    name; a value above U+10FFFF in four bytes, which RAR for Linux keeps), which get
+    no report."""
 
     # Private internal fields (not part of the public contract)
     _member_id: int | None = field(default=None, repr=False, compare=False)
