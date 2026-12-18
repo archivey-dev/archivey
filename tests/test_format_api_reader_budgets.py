@@ -193,6 +193,45 @@ def test_a_registered_pass_is_run_with_the_readers_open_check() -> None:
     assert (ran, opened) == (["ran"], ["checked"])
 
 
+def test_spanning_pass_says_whether_archivey_will_run_the_pass() -> None:
+    assert _context().spanning_pass(_unused) is False
+    context = _context()
+    context._spanning_pass = lambda run: None
+    context._checkpoint = lambda: None
+    assert context.spanning_pass(_unused) is True
+
+
+def test_a_dmg_reader_lists_a_checked_image_on_a_hand_built_context() -> None:
+    """Its partition checks are made only when archivey runs the pass: a context built
+    by hand runs no ``verify_all()``, and ``spanning_check`` refuses there."""
+    import io
+    from pathlib import Path
+
+    from archivey.formats import ReaderSource
+    from archivey.internal.backends.dmg_reader import DmgHandler
+
+    path = Path(__file__).parent / "fixtures/external/dmg_hdiutil/apfs-UDRO.dmg"
+    data = path.read_bytes()
+
+    def view(start: int, length: int | None) -> io.BytesIO:
+        end = len(data) if length is None else start + length
+        return io.BytesIO(data[start:end])
+
+    context = ReaderContext(
+        encoding=None,
+        archive_name="t",
+        config=ArchiveyConfig(),
+        decompress=_unused,
+        report=lambda *args, **kwargs: None,
+        link_target_unavailable=_unused,
+        hold=lambda *args, **kwargs: None,
+        charge_metadata=lambda *args, **kwargs: None,
+    )
+    source = ReaderSource(view, len(data), None, lambda o, n: data[o : o + n])
+    reader = DmgHandler().open(source, context)
+    assert list(reader.iter_members())  # type: ignore[union-attr]
+
+
 # --- is_callers_stop ------------------------------------------------------------------
 
 

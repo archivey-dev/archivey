@@ -286,8 +286,11 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         # the image-wide one (data fork, master checksum).
         self._table_results: dict[int, CorruptionError | _NotRun | None] | None = None
         self._image_result: CorruptionError | None = None
-        if any(self._checked):
-            context.spanning_pass(self._check_partitions)
+        # Whether ``verify_all()`` will run the partition checks: only then are
+        # checks made at listing (a context built by hand runs none).
+        self._spanning = any(self._checked) and context.spanning_pass(
+            self._check_partitions
+        )
 
     # ── Open ─────────────────────────────────────────────────────────────────────────
 
@@ -496,7 +499,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
             # APFS container share it.
             if index == 0 or units[index - 1].part != unit.part:
                 check = None
-                if self._checked[unit.part]:
+                if self._spanning and self._checked[unit.part]:
                     check = self._checks[unit.part] = self._context.spanning_check(
                         ("dmg partition", unit.part)
                     )

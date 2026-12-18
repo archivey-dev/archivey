@@ -1011,9 +1011,10 @@ These calls cover work a reader does outside the walk and the member streams:
   reaches, such as a disk image's per-partition checksum that also covers free space.
   `verify_all()` calls `run(check_open)` after reading the members; `run` reports
   through its `spanning_check` checks and keeps its result, and calls `check_open()`
-  between its reads, so that closing the reader stops it. On a context you build
-  yourself in a test, `spanning_pass` does nothing, while `spanning_check` raises
-  `ArchiveyUsageError`: register no check there.
+  between its reads, so that closing the reader stops it. It returns whether the pass
+  will run: on a context you build yourself in a test it does nothing and returns
+  `False`, and `spanning_check` raises `ArchiveyUsageError` there, so make your
+  checks only when it returned `True`.
 - `is_callers_stop(exc)`, from `archivey.formats`, tells an exception the caller's own
   callback raised to stop (`on_source_read`, `on_diagnostic`). A reader that catches
   archivey's errors to turn them into a result of its own raises such an exception

@@ -257,7 +257,8 @@ nothing during a member read. `ReaderContext.check_method(method)` SHALL raise
 `ResourceLimitError`, stamped as the reader's own refusal, when `total` passes
 `max_ratio` times `archive_size` above the activation threshold.
 `ReaderContext.spanning_pass(run)` SHALL make `verify_all()` call `run(check_open)`
-after it reads the members, and SHALL do nothing on a context archivey did not build.
+after it reads the members and return `True`, and SHALL do nothing and return `False` on
+a context archivey did not build.
 `archivey.formats.is_callers_stop(exc)` SHALL be true for an exception the caller's
 `on_source_read` or `on_diagnostic` raised.
 

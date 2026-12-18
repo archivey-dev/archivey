@@ -1575,7 +1575,7 @@ class ReaderContext:
             )
         return new_check(key)
 
-    def spanning_pass(self, run: Callable[[Callable[[], None]], None]) -> None:
+    def spanning_pass(self, run: Callable[[Callable[[], None]], None]) -> bool:
         """Register ``run``, a check over several members whose bytes no member read
         reaches (a disk image's per-partition checksums, which cover filesystem
         metadata and free space too). Call it at open.
@@ -1586,15 +1586,19 @@ class ReaderContext:
         ``verify_all()`` gives every covered file) and keeps its result, so a second
         call decodes nothing. ``check_open()`` raises archivey's closed-archive error
         once the reader is closed: call it between the bounded reads the pass makes,
-        so that ``close()`` stops the pass within one of them. In a context archivey
-        did not build nothing runs ``verify_all()``, and the call does nothing.
+        so that ``close()`` stops the pass within one of them.
+
+        Returns whether the pass will run: ``False`` in a context archivey did not
+        build, where nothing runs ``verify_all()`` and :meth:`spanning_check` raises,
+        so a reader then makes no checks.
         """
         register = self._spanning_pass
         if register is None:
-            return
+            return False
         check_open = self._checkpoint
         assert check_open is not None
         register(functools.partial(run, check_open))
+        return True
 
     def charge_kept_metadata(self, nbytes: int, *, what: str) -> None:
         """Count ``nbytes`` the reader keeps for as long as it is open (a block map or
