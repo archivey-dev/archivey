@@ -1244,16 +1244,16 @@ def _byte_slice_sequence_error(
     for a split set numbered from 0: :func:`_first_part_number`), a gap, or order.
 
     The branches run in that order because each one establishes the premise the next
-    needs: after the repeat branch the parts are distinct, and after the below-1
-    branch they all lie in ``1..max``, which is what makes ``max - len`` the exact
-    number missing.
+    needs: after the repeat branch the parts are distinct, and after the below-``first``
+    branch they all lie in ``first..max``, which is what makes
+    ``max - first + 1 - len`` the exact number missing.
 
     Everything this builds is bounded by ``len(numbered)`` — the number of files on
     disk — never by the part numbers themselves. A part number comes from a filename
     (``_NUMBERED_VOLUME_RE`` accepts parts up to 999 999), so sizing anything by
     ``max(numbered)`` would let a sibling named ``foo.7z.999999`` decide an
-    allocation. The set is required to be exactly ``1..N``, so only a part
-    at or below ``N`` can be described as missing; anything above it is out of range
+    allocation. The set is required to be exactly ``first..`` its last part, so only a
+    part at or below that can be described as missing; anything above it is out of range
     by construction.
     """
     counts = Counter(numbered)
@@ -1264,12 +1264,13 @@ def _byte_slice_sequence_error(
             f"Repeated volume in multi-volume set for {base}: "
             f"{noun} {_enumerate_parts(repeated)} given more than once"
         )
-    # A part below 1 has to be named before any counting, because the arithmetic
-    # below assumes every part is in 1..max and a 0 makes the count come out at or
-    # under zero — which would report a set with a real gap as merely out of order,
+    # A part below ``first`` has to be named before any counting, because the
+    # arithmetic below assumes every part is in first..max and a 0 makes the count
+    # come out at or under zero — which would report a set with a real gap as merely out of order,
     # while it is in ascending order and so cannot be reordered into shape.
-    # ``split -b … -d`` numbers from 000 and leaves a base name the pattern matches,
-    # so this is a real shape, not a hostile one. Bounded by the file count.
+    # ``split -b … -d`` numbers from 000 and leaves a base name the numbered pattern
+    # matches, so this is a real shape, not a hostile one. Bounded by the file count.
+    # It is reached only when ``first`` is 1, so the message's "from 1" holds.
     below_one = sorted(part for part in counts if part < first)
     if below_one:
         noun = "part" if len(below_one) == 1 else "parts"
@@ -1277,9 +1278,9 @@ def _byte_slice_sequence_error(
             f"Multi-volume set for {base} is not numbered from 1: "
             f"{noun} {_enumerate_parts(below_one)} — parts must run 1, 2, … N"
         )
-    # No repeats and nothing below 1, so the parts on disk are distinct and all lie
-    # in 1..max. The count of missing ones is then arithmetic and needs no list: the
-    # set has to run 1..max, and len(numbered) of them are here. Only the prefix that
+    # No repeats and nothing below ``first``, so the parts on disk are distinct and
+    # all lie in first..max. The count of missing ones is then arithmetic and needs
+    # no list: the set has to run first..max, and len(numbered) of them are here. Only the prefix that
     # will actually be printed is enumerated, bounded by the file count plus the cap
     # — never by the part numbers, which come from filenames.
     total_missing = max(numbered) - first + 1 - len(numbered)
@@ -1464,7 +1465,8 @@ def _validate_volume_sequence_bases(paths: Sequence[PurePath]) -> None:
 
 def _validate_byte_slice_completeness(paths: Sequence[PurePath]) -> None:
     """Require ``name.EXT.001 … .00N`` (or ``name.EXT.part1 … N``) parts to be
-    numbered 1..N with no gaps.
+    numbered 1..N with no gaps (``0..N-1`` for a split set with a part 0,
+    :func:`_first_part_number`).
 
     Concatenating a set with a hole produces bytes that are neither the original
     archive nor recognisably broken at the join, so the missing part is caught here
@@ -1814,7 +1816,7 @@ def _resolve_volume_list(
         ranges.close_all()
         raise
     # Only a list whose every name is a part of one byte-slice set is one cut file;
-    # the checks above have then held it to 1..N.
+    # the checks above have then held it to 1..N (or 0..N-1).
     byte_slices = _byte_slice_set(named) if named else None
     name = source_name(items[0])
     if byte_slices is not None:
