@@ -348,11 +348,15 @@ def _refuse_unjoined_volume_names(
     # so the part is read as the one file it is, and its reader says what it finds.
     # A lone ``OpenFile`` is never searched, but with discovery on its name is read
     # as a local part's is: refused as a part, with the message naming the list.
-    if discover_volumes and (
-        format is None or format in (ArchiveFormat.ZIP, ArchiveFormat.SEVEN_Z)
-    ):
+    # A split part (``x.tar.gz.part01``) can be a part of any format, so any explicit
+    # ``format=`` is honoured for it.
+    if discover_volumes:
         error = incomplete_lone_numbered_volume_error(
-            archive_name, remote=resolved.source.is_lone_remote
+            archive_name,
+            remote=resolved.source.is_lone_remote,
+            numbered=format is None
+            or format in (ArchiveFormat.ZIP, ArchiveFormat.SEVEN_Z),
+            split=format is None,
         )
         if error is not None:
             raise error
@@ -1201,11 +1205,18 @@ def _refuse_unopenable_format(
 
     # ZIP is here for 7-Zip's ``-v`` byte slices, which rejoin into an ordinary ZIP,
     # and for Info-ZIP's ``zip -s`` spanned sets, whose parts are joined the same way
-    # and whose (disk, offset) pairs the ZIP parser moves into the join.
-    if decision.resolved.volume_count > 1 and resolved_format.container not in (
-        ContainerFormat.SEVEN_Z,
-        ContainerFormat.RAR,
-        ContainerFormat.ZIP,
+    # and whose (disk, offset) pairs the ZIP parser moves into the join. A set named
+    # as byte slices of one file (``x.tar.gz.part01`` …) is that file once joined,
+    # so it is read whatever its format.
+    if (
+        decision.resolved.volume_count > 1
+        and not decision.resolved.byte_slices
+        and resolved_format.container
+        not in (
+            ContainerFormat.SEVEN_Z,
+            ContainerFormat.RAR,
+            ContainerFormat.ZIP,
+        )
     ):
         raise UnsupportedFeatureError(
             f"Format {resolved_format!r} does not support multi-volume archives.",

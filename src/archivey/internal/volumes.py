@@ -9,9 +9,10 @@ a stream, an ``fsspec`` ``OpenFile`` or a list of volumes all come out as one so
    :func:`_validate_numbered_volume_completeness`). A one-element list is resolved
    as a single source.
 2. A single path may be one part of a set. Discovery
-   (:func:`discover_volume_siblings`) finds the other parts beside it from the three
+   (:func:`discover_volume_siblings`) finds the other parts beside it from the four
    naming schemes below, and Info-ZIP's ``zip -s`` names (:func:`_spanned_zip_set`).
-   Numbered parts (``x.7z.001``) are raw byte slices, so they are joined; so are a
+   Numbered parts (``x.7z.001``) and split parts (``x.tar.gz.part01``) are raw byte
+   slices, so they are joined, whatever format the joined file turns out to be; so are a
    ``zip -s`` set's parts, whose offsets the ZIP parser moves into the join. A RAR set
    keeps the path of the first volume present, because unrar walks the set on disk
    itself. The RAR backend also uses the RAR naming helpers here. An ``OpenFile`` is
@@ -179,17 +180,42 @@ _RAR_PART_RE = re.compile(
 _OLD_RAR_CONTINUATION_RE = re.compile(r"^(?P<base>.+)\.[^.0-9][0-9]{2}\Z")
 _OLD_RAR_EXT_RE = re.compile(r"(?P<letter>[^.0-9])(?P<num>[0-9]{2})")
 
-# The three volume naming schemes, each with a ``base`` group. All three branches of
-# ``discover_volume_siblings`` group candidates on ``base.lower()``, so an explicit
-# sequence is held to the same grouping in all three.
-_NUMBERED_SCHEME, _RAR_PART_SCHEME, _OLD_RAR_SCHEME = range(3)
-_VOLUME_SCHEMES = (_NUMBERED_VOLUME_RE, _RAR_PART_RE, _OLD_RAR_CONTINUATION_RE)
+# A file cut into pieces by a splitter that knows nothing of its format:
+# ``split -b 18M -d --numeric-suffixes=1 lean.tar.gz lean.tar.gz.part`` writes
+# ``lean.tar.gz.part01`` … ``.part14``, and download sites publish large files that
+# way. Like the numbered scheme the parts are raw byte slices of one file, so they are
+# joined, and the joined bytes are that file whatever its format. The set is read
+# under its base (``lean.tar.gz``), the name of the file that was cut, so detection
+# and a single-file member's name see the real extension (:func:`_joined_name`).
+# Unlike the numbered scheme the base may end in any extension, because the word
+# ``part`` already says the name is a part, and one digit is enough (``.part1``):
+# what rotates or re-downloads a file writes ``.1``, ``.2``, never ``.partN``. The
+# marker must end the name, which keeps it apart from WinRAR's ``name.partN.rar``
+# above. Capped and anchored like the others.
+_SPLIT_PART_RE = re.compile(
+    r"^(?P<base>.+)\.part0*(?P<part>[0-9]{1,6})\Z", re.IGNORECASE | re.ASCII
+)
+
+# The four volume naming schemes, each with a ``base`` group. Every branch of
+# ``discover_volume_siblings`` groups candidates on ``base.lower()``, so an explicit
+# sequence is held to the same grouping in all four.
+_NUMBERED_SCHEME, _RAR_PART_SCHEME, _OLD_RAR_SCHEME, _SPLIT_PART_SCHEME = range(4)
+_VOLUME_SCHEMES = (
+    _NUMBERED_VOLUME_RE,
+    _RAR_PART_RE,
+    _OLD_RAR_CONTINUATION_RE,
+    _SPLIT_PART_RE,
+)
+# The schemes whose parts are byte slices of one file, joined back to back. RAR
+# volumes are self-describing, and the RAR backend reads them itself.
+_BYTE_SLICE_SCHEMES = (_NUMBERED_SCHEME, _SPLIT_PART_SCHEME)
 # Each entry describes the shape a name matched, not what the file is: the third
 # also matches ``notes.e01``, so it must not claim ``.r00``.
 _SCHEME_NAMES = (
     "name.EXT.NNN",
     "name.partN.rar",
     "name.xNN (the old RAR scheme's shape: .r00, .s01, ...)",
+    "name.EXT.partN",
 )
 
 
@@ -214,9 +240,10 @@ def _volume_scheme_and_base(name: str) -> tuple[int, str] | None:
     That one has no part marker; callers test its suffix themselves.
 
     The schemes cannot overlap, so their order does not matter. Each pattern's
-    trailing anchor rules out the others: a numbered name ends in digits,
-    ``_RAR_PART_RE`` requires a final ``.rar`` / ``.sfx`` / ``.exe``, and an old-scheme
-    continuation's last extension must start with a non-digit. That anchor is what
+    trailing anchor rules out the others: a numbered name's last extension is all
+    digits, ``_RAR_PART_RE`` requires a final ``.rar`` / ``.sfx`` / ``.exe``, an
+    old-scheme continuation's last extension is one non-digit and two digits, and a
+    split part's is ``part`` and digits. That anchor is what
     keeps ``my.part1.zip.001`` in the numbered scheme on its full ``my.part1.zip``
     base rather than under ``.part``. ``test_volume_schemes_are_disjoint`` holds it.
     """
@@ -312,6 +339,12 @@ def _rar_part_number(name: str) -> int:
     return int(match.group("part")) if match is not None else 0
 
 
+def _part_number(pattern: re.Pattern[str], name: str) -> int:
+    """The part number ``pattern`` reads from ``name``; 0 when it does not match."""
+    match = pattern.match(name)
+    return int(match.group("part")) if match is not None else 0
+
+
 def _part_digits(pattern: re.Pattern[str], name: str) -> tuple[int, int] | None:
     """Where the digits of the part number in ``name`` start and end, zeros included."""
     match = pattern.match(name)
@@ -392,10 +425,9 @@ def _pick_volume(
 def _pick_volumes(parent: Path, scheme: int, base: str, name: str) -> list[Path] | None:
     """The sibling volumes of ``name``, one per part number, ordered by part."""
     pattern = _VOLUME_SCHEMES[scheme]
-    part_of = _rar_part_number if scheme == _RAR_PART_SCHEME else _numbered_part_number
     grouped: dict[int, list[Path]] = {}
     for candidate in _siblings_with_base(parent, pattern, base):
-        grouped.setdefault(part_of(candidate.name), []).append(candidate)
+        grouped.setdefault(_part_number(pattern, candidate.name), []).append(candidate)
     if len(grouped) <= 1:
         return None
     return [
@@ -653,7 +685,7 @@ def _discover_volume_siblings(path: Path) -> list[Path] | None:
     scheme, base = classified
     parent = path.parent
 
-    if scheme in (_NUMBERED_SCHEME, _RAR_PART_SCHEME):
+    if scheme != _OLD_RAR_SCHEME:
         return _pick_volumes(parent, scheme, base, name)
 
     # A continuation belongs to the set when the walk from volume 1 reaches it, or
@@ -1438,36 +1470,81 @@ def _validate_volume_sequence_bases(paths: Sequence[PurePath]) -> None:
 
 
 def _validate_numbered_volume_completeness(paths: Sequence[PurePath]) -> None:
-    """Require ``name.EXT.001 … .00N`` parts to be numbered 1..N with no gaps.
+    """Require ``name.EXT.001 … .00N`` (or ``name.EXT.part1 … N``) parts to be
+    numbered 1..N with no gaps.
 
     Concatenating a set with a hole produces bytes that are neither the original
     archive nor recognisably broken at the join, so the missing part is caught here
     by name rather than left to surface as corruption somewhere in the middle. Only
-    the numbered scheme has a number to check: RAR volumes are self-describing and
+    the byte-slice schemes have a number to check: RAR volumes are self-describing and
     the RAR backend reads their order from headers. Whether the parts belong together
     at all is :func:`_validate_volume_sequence_bases`, which :func:`join_volumes`
-    runs first.
+    runs first, so the parts here are all in one scheme.
     """
-    base = ""
-    numbered: list[int] = []
-    skipped = False
-    for path in paths:
-        match = _NUMBERED_VOLUME_RE.match(path.name)
-        if match is None:
-            skipped = True
-            continue
-        base = base or match.group("base")
-        numbered.append(int(match.group("part")))
-    # Completeness is gated on every path having matched, unlike the base check.
-    # Returning here rather than checking would mean a caller joining arbitrary
-    # files, one of which happens to be named `foo.zip.002`, is newly refused as an
-    # incomplete set — and `[stub.exe, vol.exe.001, vol.exe.002]` would change
-    # meaning. Parts that do match must agree on a base however many strays sit
-    # between them, which is why that check is not gated the same way.
-    if skipped:
+    byte_slices = _byte_slice_set(paths)
+    # Completeness is gated on every path being a part, unlike the base check.
+    # Checking anyway would mean a caller joining arbitrary files, one of which
+    # happens to be named `foo.zip.002`, is newly refused as an incomplete set — and
+    # `[stub.exe, vol.exe.001, vol.exe.002]` would change meaning. Parts that are
+    # named must agree on a base however many strays sit between them, which is why
+    # that check is not gated the same way.
+    if byte_slices is None:
         return
+    pattern = _VOLUME_SCHEMES[byte_slices.scheme]
+    numbered = [_part_number(pattern, path.name) for path in paths]
     if numbered != list(range(1, len(numbered) + 1)):
-        raise TruncatedError(_numbered_volume_sequence_error(base, numbered))
+        raise TruncatedError(
+            _numbered_volume_sequence_error(byte_slices.base, numbered)
+        )
+
+
+@dataclass(frozen=True)
+class _ByteSliceSet:
+    """The scheme and base of a sequence whose every name is one byte-slice part."""
+
+    scheme: int
+    base: str
+
+
+def _byte_slice_set(paths: Sequence[PurePath]) -> _ByteSliceSet | None:
+    """The byte-slice scheme every name in ``paths`` is a part of, or ``None``.
+
+    ``None`` when any name is not a numbered or split part, or when the names are not
+    all in one scheme (:func:`_validate_volume_sequence_bases` refuses that).
+    """
+    found: _ByteSliceSet | None = None
+    for path in paths:
+        classified = _volume_scheme_and_base(path.name)
+        if classified is None or classified[0] not in _BYTE_SLICE_SCHEMES:
+            return None
+        scheme, base = classified
+        if found is None:
+            found = _ByteSliceSet(scheme, base)
+        elif found.scheme != scheme:
+            return None
+    return found
+
+
+def _joined_name(name: str | None, first_part: str, scheme: int) -> str | None:
+    """The name a joined byte-slice set is read under, from its first part's ``name``.
+
+    A split set (``lean.tar.gz.part01`` …) is read as the file that was cut,
+    ``lean.tar.gz``: its name is what detection's extension step and a single-file
+    member's name read, and ``.part01`` names neither. ``name`` is the first part's
+    full name (a path, or an ``OpenFile``'s remote path) and ``first_part`` its last
+    component, whose marker is dropped. A numbered set keeps its first part's name:
+    its base is always ``.7z`` / ``.zip`` / ``.exe``, which the readers already
+    handle with the suffix on (the 7z reader strips it for a member's name).
+    """
+    match = _SPLIT_PART_RE.match(first_part)
+    if (
+        scheme != _SPLIT_PART_SCHEME
+        or name is None
+        or match is None
+        or not name.endswith(first_part)
+    ):
+        return name
+    return name[: len(name) - len(first_part) + match.end("base")]
 
 
 # Added to the refusal of a lone ``OpenFile`` whose name or headers say it is one part of
@@ -1480,39 +1557,54 @@ REMOTE_VOLUMES_AS_LIST = (
 
 
 def incomplete_lone_numbered_volume_error(
-    archive_name: str | None, *, remote: bool = False
+    archive_name: str | None,
+    *,
+    remote: bool = False,
+    numbered: bool = True,
+    split: bool = True,
 ) -> TruncatedError | None:
-    """``TruncatedError`` when ``archive_name`` is a numbered volume part.
+    """``TruncatedError`` when ``archive_name`` is a numbered or split volume part.
 
     Discovery returns ``None`` for a single matching file, so a lone
     ``name.7z.001`` / ``name.zip.001`` / ``name.exe.001`` would otherwise fall
-    through to detection and surface as ``CorruptionError``. The missing parts
-    are a truncated set. Callers skip this when ``format=`` names a format other than
-    ZIP or 7z: that format is honoured or refused as a conflict, not reported as a
-    missing volume. ``remote`` (a lone ``OpenFile``, which is never searched) adds
-    :data:`REMOTE_VOLUMES_AS_LIST`.
+    through to detection and surface as ``CorruptionError``, and a lone
+    ``name.tar.gz.part01`` as a cut ``.tar.gz``. The missing parts are a truncated
+    set. ``numbered`` and ``split`` say which of the two schemes to refuse: callers
+    turn ``numbered`` off when ``format=`` names a format other than ZIP or 7z, and
+    ``split`` off whenever ``format=`` names one, because that format is honoured or
+    refused as a conflict, not reported as a missing volume. ``remote`` (a lone
+    ``OpenFile``, which is never searched) adds :data:`REMOTE_VOLUMES_AS_LIST`.
     """
     if not archive_name:
         return None
     filename = Path(archive_name).name
-    match = _NUMBERED_VOLUME_RE.match(filename)
+    match = _NUMBERED_VOLUME_RE.match(filename) if numbered else None
+    if match is None and split:
+        match = _SPLIT_PART_RE.match(filename)
     if match is None:
         return None
     base = match.group("base")
     part = int(match.group("part"))
+    if match.re is _SPLIT_PART_RE:
+        # Spelled as the name was, padding and all, as ``split`` numbers its parts.
+        def part_name(n: int) -> str:
+            return _predicted_volume_name(_SPLIT_PART_SCHEME, filename, n)
+    else:
+
+        def part_name(n: int) -> str:
+            return f"{base}.{n:03d}"
+
     # The part number comes from the name alone, so it must not size the list: a
     # lone ``a.zip.999999`` spelling out every earlier part would build a ~14 MB
     # message. Only the prefix worth printing is enumerated, the same cap
     # :func:`_numbered_volume_sequence_error` uses, and the rest is a count.
     earlier = part - 1
-    missing = [
-        f"{base}.{n:03d}" for n in range(1, min(earlier, _MAX_ENUMERATED_PARTS) + 1)
-    ]
+    missing = [part_name(n) for n in range(1, min(earlier, _MAX_ENUMERATED_PARTS) + 1)]
     if earlier > _MAX_ENUMERATED_PARTS:
         missing.append(f"… ({earlier} earlier parts in total)")
     if part < _MAX_VOLUME_PART:
         # At the cap the successor is a name the pattern refuses, so it is not named.
-        missing.append(f"{base}.{part + 1:03d}")
+        missing.append(part_name(part + 1))
         missing_text = ", ".join(missing) + ", …"
     else:
         missing_text = ", ".join(missing)
@@ -1549,6 +1641,10 @@ class ResolvedSource:
     source: ArchiveSource
     archive_name: str | None
     volume_count: int
+    byte_slices: bool = False
+    """Whether the volumes are named parts of one file cut into byte slices
+    (``x.7z.001``, ``x.tar.gz.part01``), joined back into that file. Such a set is
+    read whatever its format; other joined sources only as a multi-volume format."""
 
 
 def _coerce_path_or_stream(
@@ -1697,8 +1793,10 @@ def _resolve_volume_list(
     try:
         items = [_coerce_path_or_stream(item, ranges) for item in raw_items]
         paths = [item for item in items if isinstance(item, Path)]
+        named: list[PurePath] = []
         if len(paths) == len(items):
             joined = join_volumes(paths)
+            named = list(paths)
         else:
             # Parts on an fsspec file system have names too, and the checks read only
             # names: a remote set with a gap is refused as a local one is. A list
@@ -1707,20 +1805,29 @@ def _resolve_volume_list(
                 _part_name(raw, item)
                 for raw, item in zip(raw_items, items, strict=True)
             ]
-            named = [name for name in names if name is not None]
-            if len(named) == len(names):
+            if all(name is not None for name in names):
+                named = [name for name in names if name is not None]
                 _validate_volume_sequence_bases(named)
                 _validate_numbered_volume_completeness(named)
             joined = ConcatenatedFile(items)
     except BaseException:
         ranges.close_all()
         raise
+    # Only a list whose every name is a part of one byte-slice set is one cut file;
+    # the checks above have then held it to 1..N.
+    byte_slices = _byte_slice_set(named) if named else None
     name = source_name(items[0])
-    archive_source = ArchiveSource.for_volumes(joined, name=name)
+    if byte_slices is not None:
+        name = _joined_name(name, named[0].name, byte_slices.scheme)
+    archive_source = ArchiveSource.for_volumes(
+        joined, name=name, byte_slices=byte_slices is not None
+    )
     if ranges.opened:
         archive_source.on_close(ranges.close_all)
         archive_source.adopt_remote(tuple(ranges.opened))
-    return ResolvedSource(archive_source, name, len(items))
+    return ResolvedSource(
+        archive_source, name, len(items), byte_slices=byte_slices is not None
+    )
 
 
 def _resolve_single(
@@ -1768,9 +1875,9 @@ def _resolve_single(
             return ResolvedSource(ArchiveSource.for_path(path), str(path), 1)
         siblings = discover_volume_siblings(path) if discover_volumes else None
         if siblings is not None:
-            # Numbered parts are byte slices, so they are joined into one stream.
-            # RAR keeps the path of the first volume present instead: unrar walks the
-            # set itself and needs the sibling files on disk.
+            # Numbered and split parts are byte slices, so they are joined into one
+            # stream. RAR keeps the path of the first volume present instead: unrar
+            # walks the set itself and needs the sibling files on disk.
             name = source_name(siblings[0])
             if is_spanned_zip_set(siblings):
                 # Joined like numbered parts, under the name of the ``.zip``, which
@@ -1781,21 +1888,26 @@ def _resolve_single(
                     name,
                     len(siblings),
                 )
-            if _NUMBERED_VOLUME_RE.match(siblings[0].name):
+            byte_slices = _byte_slice_set(siblings)
+            if byte_slices is not None:
+                name = _joined_name(name, siblings[0].name, byte_slices.scheme)
                 return ResolvedSource(
-                    ArchiveSource.for_volumes(join_volumes(siblings), name=name),
+                    ArchiveSource.for_volumes(
+                        join_volumes(siblings), name=name, byte_slices=True
+                    ),
                     name,
                     len(siblings),
+                    byte_slices=True,
                 )
             return ResolvedSource(
                 ArchiveSource.for_path(siblings[0], volume_count=len(siblings)),
                 name,
                 len(siblings),
             )
-        if _NUMBERED_VOLUME_RE.match(path.name):
-            # A lone numbered part is refused by name before anything is read, as an
-            # incomplete set. A part that is not there at all is a missing file, not
-            # "found part 3 only". ``stat`` raises what the OS says (ENOENT, EACCES,
+        if _byte_slice_set([path]) is not None:
+            # A lone numbered or split part is refused by name before anything is read,
+            # as an incomplete set. A part that is not there at all is a missing file,
+            # not "found part 3 only". ``stat`` raises what the OS says (ENOENT, EACCES,
             # ELOOP) with the path as ``filename``; ``exists()`` would turn all of
             # them into a false "does not exist".
             path.stat()

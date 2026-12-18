@@ -6,17 +6,20 @@
 files inside it. For a 7z or RAR archive split into several volumes, the path of any one of them is
 enough, and archivey finds the others. If it can't find them by name, such as volumes you hold as
 open file objects, you can pass a list of them, in order. A ZIP split by 7-Zip into `.zip.001`,
-`.zip.002` and so on opens the same way. If a part of a numbered set like that (`.7z.001`,
-`.zip.001`) is missing, opening raises `TruncatedError` naming it, rather than reading a shorter
-archive. A RAR set with a volume missing still opens, as `unrar` would, but `members()` raises
-`TruncatedError` naming the missing volume, and so does reading a member with data in it. A part
-archivey finds on its own that is a symbolic link is refused with `OpenError`; pass the parts as a
-list to read it. If listing the folder fails with an `OSError`, such as no permission to list it,
-archivey finds no other volumes: the path opens alone, and a missing part is reported as above.
-Any other error from the listing is raised as is.
-`ArchiveyConfig(discover_volumes=False)` turns the search off, so a path opens only the file it
-names ([Security](security.md#hardening) says when that is worth it). A remote archive is never
-searched: pass its volumes as a list ([Remote archives](remote.md#archives-in-several-volumes)).
+`.zip.002` and so on opens the same way. So does any archive cut into pieces named `.part1`,
+`.part2` and so on, as `split` or a download site leaves it: `lean.tar.gz.part01` through
+`lean.tar.gz.part14` open as the one `lean.tar.gz` they were cut from, whatever its format. If a
+part of a numbered set like these (`.7z.001`, `.zip.001`, `.tar.gz.part01`) is missing, opening
+raises `TruncatedError` naming it, rather than reading a shorter archive. A RAR set with a volume
+missing still opens, as `unrar` would, but `members()` raises `TruncatedError` naming the missing
+volume, and so does reading a member with data in it. A part archivey finds on its own that is a
+symbolic link is refused with `OpenError`; pass the parts as a list to read it. If listing the
+folder fails with an `OSError`, such as no permission to list it, archivey finds no other volumes:
+the path opens alone, and a missing part is reported as above. Any other error from the listing is
+raised as is. `ArchiveyConfig(discover_volumes=False)` turns the search off, so a path opens only
+the file it names ([Security](security.md#hardening) says when that is worth it). A remote archive
+is never searched: pass its volumes as a list ([Remote
+archives](remote.md#archives-in-several-volumes)).
 
 A file object is read from its current position to its end, so an archive that starts partway
 through a larger file opens as is. Bytes after the archive don't stop it opening. Any that aren't

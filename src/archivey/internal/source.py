@@ -479,6 +479,8 @@ class ArchiveSource(ReadOnlyIOStream):
         self._volume_paths = list(volume_paths)
         self._volume_count = volume_count
         self._joined = joined
+        # Set by :meth:`for_volumes` for a file cut into byte slices.
+        self._byte_slices = False
         self._is_directory = is_directory
         # Logical position, kept here rather than asked of the reader on every read: the
         # clamp needs it, and it is only ever moved through this object. A caller's
@@ -702,7 +704,11 @@ class ArchiveSource(ReadOnlyIOStream):
 
     @classmethod
     def for_volumes(
-        cls, joined: JoinedVolumes, *, name: str | None = None
+        cls,
+        joined: JoinedVolumes,
+        *,
+        name: str | None = None,
+        byte_slices: bool = False,
     ) -> ArchiveSource:
         """Own a joined volume set.
 
@@ -711,8 +717,14 @@ class ArchiveSource(ReadOnlyIOStream):
         need no full-count strategy of their own; it never closes them either. Its size is
         a fact: the sum of ``stat`` sizes for file volumes, and for stream volumes the
         lengths it measured to place its offsets.
+
+        ``byte_slices``: the parts are one file cut into pieces (``x.7z.001``,
+        ``x.tar.gz.part01``), so once joined they are that file. Such a source has no
+        :attr:`volume_paths`, which name a format's own volumes (a RAR set unrar
+        walks), and :attr:`is_byte_slices` tells a backend not to read the parts as
+        those.
         """
-        return cls(
+        source = cls(
             path=None,
             # ConcatenatedFile, the one implementation, is a BinaryIO; the protocol only
             # names the facts read off it here.
@@ -722,11 +734,13 @@ class ArchiveSource(ReadOnlyIOStream):
             length=joined.size,
             name=name,
             owned=joined,
-            volume_paths=joined.volume_paths,
+            volume_paths=() if byte_slices else joined.volume_paths,
             volume_count=joined.volume_count,
             joined=joined,
             seek_is_expensive=joined.seek_is_expensive,
         )
+        source._byte_slices = byte_slices
+        return source
 
     @classmethod
     def read_as_pipe(cls, source: ArchiveSource) -> ArchiveSource:
@@ -906,6 +920,12 @@ class ArchiveSource(ReadOnlyIOStream):
     def volume_count(self) -> int:
         """How many volumes this source spans (``1`` for a single file or stream)."""
         return self._volume_count
+
+    @property
+    def is_byte_slices(self) -> bool:
+        """Whether the joined set is one file cut into byte slices, not a format's own
+        volumes (:meth:`for_volumes`)."""
+        return self._byte_slices
 
     @property
     def joined(self) -> JoinedVolumes | None:

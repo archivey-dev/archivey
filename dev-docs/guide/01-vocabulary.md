@@ -124,8 +124,11 @@ rule is that an accelerator changes speed, never the result or the error type.
 input. Archivey runs those in a separate process, so a crash becomes an exception
 instead of a dead program ([process isolation](../topics/process-isolation.md)).
 
-**Volume.** One file of a multi-file archive (`.7z.001`, `.part2.rar`). Archivey joins
-volumes into one source, or hands volume 1's path to `unrar`, which finds the rest.
+**Volume.** One file of a multi-file archive (`.7z.001`, `.part2.rar`,
+`.tar.gz.part02`). Archivey joins volumes into one source, or hands volume 1's path to
+`unrar`, which finds the rest. Numbered parts (`.7z.001`) and split parts
+(`.tar.gz.part02`) are *byte slices*: one file cut into pieces with no regard for its
+format, so joined they are that file, in whatever format it is.
 
 **Prefixed archive, SFX.** An archive with something in front of it: an executable stub
 (a self-extracting archive), a shell script, a disk image header. Detection finds the

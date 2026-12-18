@@ -15,6 +15,11 @@ line. How to write the entry: see
 
 ### Added
 
+- An archive cut into byte slices named `.part1`, `.part2` … (`split`, or a download
+  site publishing `lean.tar.gz.part01` through `.part14`) opens from any one part, or
+  from a list of them, as the file it was cut from, in any format. A missing part
+  raises `TruncatedError` naming it. Numbered 7-Zip slices (`.7z.001`) of a format
+  other than 7z or ZIP, such as a RAR self-extractor, now open too.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
