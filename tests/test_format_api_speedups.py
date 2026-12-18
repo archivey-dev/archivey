@@ -150,10 +150,7 @@ def fake_lzw(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(
         kernels,
         "lzw",
-        lambda excluded, *, isolated: kernels.Lzw(
-            Decompressor=_FakeChild,  # type: ignore[arg-type]
-            library=OptionalLibrary.ARCHIVEY_SPEEDUPS,
-        ),
+        lambda excluded, *, isolated: _FakeChild,
     )
     yield
 
@@ -187,12 +184,9 @@ def isolation_seen(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     """Each ``isolated`` a plugin's ``speedup("lzw")`` passed on."""
     seen: list[bool] = []
 
-    def lzw(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> kernels.Lzw:
+    def lzw(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> object:
         seen.append(isolated)
-        return kernels.Lzw(
-            Decompressor=_FakeChild,  # type: ignore[arg-type]
-            library=OptionalLibrary.ARCHIVEY_SPEEDUPS,
-        )
+        return _FakeChild
 
     monkeypatch.setattr(kernels, "lzw", lzw)
     return seen
@@ -477,7 +471,7 @@ class _DotZHandler(ToyHandler):
     checks_content = False
 
     def decompressor(self, call: CodecCall) -> _LzwCodecDecompressor:  # type: ignore[override]
-        from archivey.internal.kernels.python import lzw as twin
+        from archivey.internal.streams.codecs import unix_compress_decoder as twin
 
         return _LzwCodecDecompressor(call.speedup("lzw") or twin.Decompressor)
 
@@ -829,7 +823,8 @@ def test_first_speedup_objects_made_at_once_are_all_given_back(
 
 
 def test_the_stateful_speedups_and_their_twins_have_close() -> None:
-    from archivey.internal.kernels.python import lzw as lzw_twin, lzx as lzx_twin
+    from archivey.internal.kernels.python import lzx as lzx_twin
+    from archivey.internal.streams.codecs import unix_compress_decoder as lzw_twin
     from archivey.speedups import LzwDecompressor, LzxDecompressor
 
     assert "close" in LzwDecompressor.__dict__

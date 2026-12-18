@@ -36,7 +36,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
     raw_message_of,
 )
-from archivey.internal.kernels import python as twins
+from archivey.internal.backends.lha_reader import crc16_arc as crc16_arc_twin
 from archivey.internal.kernels.python import (
     adc as adc_twin,
     bcj2 as bcj2_twin,
@@ -45,11 +45,11 @@ from archivey.internal.kernels.python import (
     lzh as lzh_twin,
     lzo1x as lzo1x_twin,
     lzvn as lzvn_twin,
-    lzw as lzw_twin,
     lzx as lzx_twin,
     zip_legacy as zip_legacy_twin,
     zipcrypto as zipcrypto_twin,
 )
+from archivey.internal.streams.codecs import unix_compress_decoder as lzw_twin
 from archivey.internal.streams.codecs.lzx_decoder import LzxDecoder
 
 SEEDS = int(os.environ.get("SPEEDUPS_PARITY_CASES", "300"))
@@ -58,7 +58,7 @@ LZFSE_FUZZ_CASES = int(os.environ.get("SPEEDUPS_LZFSE_FUZZ_CASES", str(SEEDS * 2
 
 # The two sides, each with the ``archivey_speedups`` API.
 PYTHON = types.SimpleNamespace(
-    crc16_arc=twins.crc16_arc,
+    crc16_arc=crc16_arc_twin,
     zipcrypto=zipcrypto_twin,
     filters=filters_twin,
     lzo1x=lzo1x_twin,

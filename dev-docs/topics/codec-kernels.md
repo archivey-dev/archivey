@@ -37,8 +37,10 @@ page links them rather than repeating them:
   `kernels.filters` (ARM64 and RISC-V, two kernels), `kernels.lzo1x`, `kernels.lzw`,
   `kernels.lzx`, `kernels.lzh`, `kernels.zip_legacy`, `kernels.bcj2`, `kernels.adc`,
   `kernels.lzfse` and `kernels.lzvn`. Each takes the call's excluded libraries (and, for
-  a decoding kernel, whether the call is isolated) and returns a namespace with the
+  a decoding kernel, whether the call is isolated). Most return a namespace with the
   package module's names: `kernels.lzx(...).Decompressor`, and so on.
+  `kernels.crc16_arc` and `kernels.lzw` return the package's function or class, or
+  `None` (§2.1).
 - **Same bytes, same errors.** The package raises its own `CorruptDataError`,
   `TruncatedDataError` and `UnsupportedDataError`. archivey's wrappers raise them as
   `CorruptionError`, `TruncatedError` and `UnsupportedFeatureError` with the same
@@ -105,7 +107,13 @@ functions wrapped by `kernels/rust.py` (§2.3); otherwise it returns the twin's 
 
 Each namespace also has `library`: `OptionalLibrary.ARCHIVEY_SPEEDUPS` when the package
 decodes, else `None`. `filters` has `arm64_library` and `riscv_library` instead,
-because the two filters are separate kernels with separate revisions.
+because the two filters are separate kernels with separate revisions. `crc16_arc` and
+`lzw` have no twin in core (§2.2): each returns the package's function or class, or
+`None`.
+
+A plugin's `speedup(name)` goes through `kernels.for_plugin`, which asks `_select`
+directly and returns the wrapped kernel or `None`. It never loads a twin: a twin that
+moves with its format would leave core with the plugin.
 
 The call sites:
 
@@ -134,17 +142,18 @@ the switch gives the twin.
 
 ### 2.2 The Python twins (`kernels/python/`)
 
-One module per package module, except the CRC: `crc16_arc` is a function in
-`python/__init__.py`. Most are thin adapters: the decoder itself stays where it
-was, and the twin gives it the package's API.
+One module per package module, except `crc16_arc` and `lzw`: their Python decoders
+already have the package's API and live with their formats, which leave core
+(`lha_reader.crc16_arc`, `streams/codecs/unix_compress_decoder.py`). Core never loads
+those two: `kernels.crc16_arc` and `kernels.lzw` return `None` when the package cannot
+run, and the format calls its own. Most other twins are thin adapters: the decoder
+itself stays where it was, and the twin gives it the package's API.
 
 | Twin | Wraps |
 | --- | --- |
-| `python.crc16_arc` (in `python/__init__.py`) | its own table-driven loop |
 | `python.zipcrypto` | its own cipher (the key schedule) |
 | `python.filters` | `streams/codecs/arm64_filter.py`, `riscv_filter.py` |
 | `python.lzo1x` | `streams/codecs/lzo_decoder.py` |
-| `python.lzw` | re-exports `Decompressor` of `streams/codecs/unix_compress_decoder.py`, which moves with `.Z` |
 | `python.lzh` | re-exports `decompressor` of `streams/codecs/lzh_decoder.py` (every LHA and ARJ method, push mode; the older methods in `lharc_decoder.py` and `arj_fast_decoder.py`), which moves with LHA and ARJ |
 | `python.zip_legacy` | `decompressor` of `streams/codecs/zip_legacy_decoder.py`, which moves with the legacy ZIP methods |
 | `python.lzx` | `streams/codecs/lzx_decoder.py` (`LzxDecoder` in push mode) |
