@@ -985,7 +985,7 @@ These calls cover work a reader does outside the walk and the member streams:
   header values, `counted_from=` names them, and the message says the count is counted
   from them.
 - A table the reader keeps for as long as it is open, read on first use, is not a
-  `charge_metadata` charge. `keep_metadata(nbytes, what=...)` counts it against
+  `charge_metadata` charge. `charge_kept_metadata(nbytes, what=...)` counts it against
   `max_metadata_bytes` with what the listing holds, at any time, and the charge lasts
   until the reader closes. A reader that keeps its own total instead raises
   `context.metadata_limit_error(detail)`, archivey's own listing-limit error, past it.

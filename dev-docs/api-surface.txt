@@ -1467,6 +1467,7 @@ field archivey.formats.ReaderArchiveInfo.is_solid: bool
 class archivey.formats.ReaderContext()
 property archivey.formats.ReaderContext.archive_name: str | None
 method archivey.formats.ReaderContext.charge_decoded(self, nbytes: int) -> None
+method archivey.formats.ReaderContext.charge_kept_metadata(self, nbytes: int, *, what: str) -> None
 method archivey.formats.ReaderContext.charge_key_derivation(self, rounds: int) -> None
 method archivey.formats.ReaderContext.charge_metadata(self, nbytes: int, *, what: str) -> None
 method archivey.formats.ReaderContext.check_archive_ratio(self, total: int, *, archive_size: int | None, counted: str) -> None
@@ -1479,7 +1480,6 @@ method archivey.formats.ReaderContext.decompress(self, data: BinaryIO, method: C
 method archivey.formats.ReaderContext.decompress_block(self, data: bytes, method: CompressionAlgorithm | StreamFormat, *, size: int) -> bytes
 property archivey.formats.ReaderContext.encoding: str | None
 method archivey.formats.ReaderContext.hold(self, member: ArchiveMember, *, reason: str | None = None) -> None
-method archivey.formats.ReaderContext.keep_metadata(self, nbytes: int, *, what: str) -> None
 method archivey.formats.ReaderContext.link_target_unavailable(self, member: ArchiveMember, *, reason: str, message: str, target_in_archive: bool) -> None
 method archivey.formats.ReaderContext.mark_checked(self, member: ArchiveMember) -> None
 method archivey.formats.ReaderContext.metadata_limit_error(self, detail: str) -> ResourceLimitError

@@ -1150,9 +1150,9 @@ class ReaderContext:
     # salvage or reads that layer forward only. Internal, set by the adapter; not
     # for plugins.
     _salvage: Callable[[ForwardStream], WalkSalvage | None] | None = None
-    # What :meth:`keep_metadata` calls. Internal, set by the adapter.
+    # What :meth:`charge_kept_metadata` calls. Internal, set by the adapter.
     _keep_metadata: Callable[[int, str], None] | None = None
-    # What :meth:`keep_metadata` has counted in a context archivey did not build.
+    # What :meth:`charge_kept_metadata` has counted in a context archivey did not build.
     _kept_alone: int = 0
 
     def __init__(
@@ -1596,7 +1596,7 @@ class ReaderContext:
         assert check_open is not None
         register(functools.partial(run, check_open))
 
-    def keep_metadata(self, nbytes: int, *, what: str) -> None:
+    def charge_kept_metadata(self, nbytes: int, *, what: str) -> None:
         """Count ``nbytes`` the reader keeps for as long as it is open (a block map or
         a filesystem tree its member reads need) against ``max_metadata_bytes``.
 
@@ -1608,7 +1608,7 @@ class ReaderContext:
         walk, in a member read). In a context archivey did not build, the kept bytes
         are bounded alone. ``nbytes`` is an ``int`` of 0 or more.
         """
-        _check_declared(nbytes, "keep_metadata")
+        _check_declared(nbytes, "charge_kept_metadata")
         keep = self._keep_metadata
         if keep is not None:
             keep(nbytes, what)

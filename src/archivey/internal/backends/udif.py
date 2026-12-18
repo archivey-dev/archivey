@@ -632,7 +632,7 @@ class UdifImage:
         )
         # With the listing and what other readers keep, for the reader's life, as
         # ``DmgReader._keep`` charges APFS's trees.
-        self._context.keep_metadata(kept, what=what)
+        self._context.charge_kept_metadata(kept, what=what)
         # The master checksum in the koly block is a CRC-32 of these, in this order.
         self.plist_checksums = [table[3] for table in parsed]
         parsed.sort(key=lambda table: (table[1], table[2]))

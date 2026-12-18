@@ -1,5 +1,6 @@
 """The ``ReaderContext`` calls a reader uses when it decodes, keeps or checks data with
-its own code (DMG's runs, APFS's trees, the partition checksums): ``keep_metadata``,
+its own code (DMG's runs, APFS's trees, the partition checksums):
+``charge_kept_metadata``,
 ``charge_decoded``, ``check_method``, ``check_archive_ratio``, ``spanning_pass`` and
 ``is_callers_stop``, each on a context built by hand. ``tests/test_dmg.py`` runs them
 through the DMG reader (the ratio, ``max_metadata_bytes`` and close-during-pass
@@ -41,17 +42,17 @@ def _context(config: ArchiveyConfig | None = None) -> ReaderContext:
     )
 
 
-# --- keep_metadata --------------------------------------------------------------------
+# --- charge_kept_metadata -------------------------------------------------------------
 
 
 def test_kept_bytes_count_until_the_limit_alone_on_a_hand_built_context() -> None:
     context = _context(
         ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=100))
     )
-    context.keep_metadata(60, what="the first tree")
-    context.keep_metadata(40, what="the second tree")
+    context.charge_kept_metadata(60, what="the first tree")
+    context.charge_kept_metadata(40, what="the second tree")
     with pytest.raises(ResourceLimitError, match=r"max_metadata_bytes=100 \(the third"):
-        context.keep_metadata(1, what="the third tree")
+        context.charge_kept_metadata(1, what="the third tree")
 
 
 def test_kept_bytes_go_to_the_readers_hook_when_archivey_built_the_context() -> None:
@@ -60,7 +61,7 @@ def test_kept_bytes_go_to_the_readers_hook_when_archivey_built_the_context() -> 
     )
     kept: list[tuple[int, str]] = []
     context._keep_metadata = lambda n, what: kept.append((n, what))
-    context.keep_metadata(500, what="a tree")
+    context.charge_kept_metadata(500, what="a tree")
     assert kept == [(500, "a tree")]
 
 
@@ -68,13 +69,15 @@ def test_no_metadata_limit_keeps_any_amount() -> None:
     context = _context(
         ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=None))
     )
-    context.keep_metadata(1 << 40, what="a tree")
+    context.charge_kept_metadata(1 << 40, what="a tree")
 
 
 @pytest.mark.parametrize("n", [-1, 1.5, True, "3"])
 def test_a_kept_count_must_be_an_int_of_0_or_more(n: object) -> None:
-    with pytest.raises(ArchiveyUsageError, match=r"keep_metadata\(\) takes an int"):
-        _context().keep_metadata(n, what="x")  # type: ignore[arg-type]
+    with pytest.raises(
+        ArchiveyUsageError, match=r"charge_kept_metadata\(\) takes an int"
+    ):
+        _context().charge_kept_metadata(n, what="x")  # type: ignore[arg-type]
 
 
 # --- charge_decoded -------------------------------------------------------------------

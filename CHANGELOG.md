@@ -30,10 +30,11 @@ line. How to write the entry: see
   `progress_for()` reports reads of another file (a `.cue` sheet's tracks) to
   `on_source_read` through the new `archivey.formats.ReadProgress`.
 - `ReaderContext` calls for a format plugin that decodes, keeps or checks data with its
-  own code: `keep_metadata()` counts what the reader keeps for as long as it is open,
-  `charge_decoded()` counts bytes it decodes to list the archive, `check_method()`
-  asks whether `ArchiveyConfig.formats` allows a method, `check_archive_ratio()` holds
-  work the reader repeats to `max_ratio`, and `spanning_pass()` registers a check
+  own code: `charge_kept_metadata()` counts what the reader keeps for as long as it
+  is open, `charge_decoded()` counts bytes it decodes to list the archive,
+  `check_method()` asks whether `ArchiveyConfig.formats` allows a method,
+  `check_archive_ratio()` holds work the reader repeats to `max_ratio`, and
+  `spanning_pass()` registers a check
   `verify_all()` runs after reading the members. `archivey.formats.is_callers_stop()`
   tells the caller's own stop from archivey's errors, and `archivey.formats.TimeField`
   names the `set_unix_time()` field type.

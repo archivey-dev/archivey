@@ -93,7 +93,7 @@
   block through the call, its own lz4 handling (`Natives`, `deps`, the policy's
   private attributes) gone
 - [ ] 0.6 Public listing-limit, timestamp and Unix-mode helpers (ISO, xar, CAB, DMG,
-  LHA, ARJ). DMG's are public (its first step): `ReaderContext.keep_metadata`,
+  LHA, ARJ). DMG's are public (its first step): `ReaderContext.charge_kept_metadata`,
   `charge_decoded`, `check_method`, `check_archive_ratio` and `spanning_pass`, and
   `archivey.formats.is_callers_stop` and `TimeField`. DMG is done: its six modules and
   the ADC and LZFSE decoders on the list of 0.1 as one package, encryption on its own

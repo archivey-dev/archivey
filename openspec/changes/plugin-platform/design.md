@@ -725,9 +725,9 @@ becomes a public call or goes:
   `skip_decoded`, which also counts what it decodes toward the measurement counters
   (`io_stats().bytes_decompressed`), and `_track_decoded` is gone.
 - `context._listing_draw`, `_keep_metadata` (DMG, UDIF, APFS listing budgets):
-  `ReaderContext.charge_decoded(n)` and `keep_metadata(n, what=)`. The archive ratio
-  DMG holds its repeated run decodes to is `check_archive_ratio(total, archive_size=,
-  counted=)`, and `archivey.formats.is_callers_stop(exc)` replaces
+  `ReaderContext.charge_decoded(n)` and `charge_kept_metadata(n, what=)`. The archive
+  ratio DMG holds its repeated run decodes to is `check_archive_ratio(total,
+  archive_size=, counted=)`, and `archivey.formats.is_callers_stop(exc)` replaces
   `from_source_callback`. DMG drops `source._origin`: no stub sits before an image.
 - `source._origin`, `_will_read`, `_progress_reporter`, `_raw` (SFX offsets in LHA and
   ARJ; range hints in ISO, UDF, DMG; progress over a multi-file cue sheet). ISO's
