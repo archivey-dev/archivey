@@ -35,9 +35,9 @@ from __future__ import annotations
 import binascii
 import bisect
 import dataclasses
-import io
 import stat
 import struct
+import typing
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
@@ -48,11 +48,15 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.overrides import override
 from archivey.types import ArchiveFormat
 
+# ``typing.override`` (Python 3.12) where there is one. A format written outside
+# archivey carries the same lines, so the module imports no internal name for it.
 if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
+
 
 # ECMA-167 2/9.1: the Volume Recognition Sequence starts at byte 32 768 and holds one
 # descriptor per 2048 bytes, whatever the block size.
@@ -250,44 +254,6 @@ def _crc_itu(data: bytes) -> int:
 def _crc_length(descriptor: bytes) -> int:
     """How many bytes after its 16-byte tag a descriptor's CRC covers."""
     return struct.unpack_from("<H", descriptor, 10)[0]
-
-
-class ZeroRun(io.RawIOBase):
-    """``length`` zero bytes, seekable: an unrecorded extent of a file."""
-
-    def __init__(self, length: int) -> None:
-        super().__init__()
-        self._length = length
-        self._position = 0
-
-    @override
-    def readable(self) -> bool:
-        return True
-
-    @override
-    def seekable(self) -> bool:
-        return True
-
-    @override
-    def tell(self) -> int:
-        return self._position
-
-    @override
-    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
-        base = {io.SEEK_SET: 0, io.SEEK_CUR: self._position, io.SEEK_END: self._length}
-        position = base[whence] + offset
-        if position < 0:
-            raise ValueError("negative seek position")
-        self._position = position
-        return position
-
-    @override
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        with memoryview(b) as outer, outer.cast("B") as view:
-            n = max(0, min(len(view), self._length - self._position))
-            view[:n] = bytes(n)
-        self._position += n
-        return n
 
 
 @dataclass(frozen=True, slots=True)

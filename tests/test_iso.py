@@ -2352,6 +2352,10 @@ def test_a_zisofs_member_seeks_relative_and_clamps_underflow_to_zero() -> None:
         assert_seek_underflow_matches_bytesio(stream)
 
 
+def _no_inflate(packed: bytes, most: int) -> bytes:
+    raise AssertionError("a seek decodes nothing")
+
+
 def test_the_zisofs_stream_refuses_a_negative_absolute_seek_and_a_bad_whence() -> None:
     """The member contract above goes through ``ArchiveStream.seek``, which refuses
     both before the zisofs stream sees them. The stream refuses them itself too, with
@@ -2361,7 +2365,7 @@ def test_the_zisofs_stream_refuses_a_negative_absolute_seek_and_a_bad_whence() -
 
     entry = Zisofs(b"ZF", 1, b"pz", 16, 15, len(_ZISOFS_PLAIN))
     stored = _zisofs(_ZISOFS_PLAIN)
-    stream = _ZisofsStream(io.BytesIO(stored), entry, len(stored))
+    stream = _ZisofsStream(io.BytesIO(stored), entry, len(stored), _no_inflate)
     stream.seek(10)
     for offset, whence in ((-1, io.SEEK_SET), (0, 7)):
         with pytest.raises(ValueError) as excinfo:
@@ -2412,7 +2416,7 @@ def test_a_damaged_zisofs_block_is_corruption() -> None:
     ("mangle", "match"),
     [
         (lambda chunk: chunk[:-4], "does not end"),
-        (lambda chunk: chunk + b"junk" * 10, "does not end"),
+        (lambda chunk: chunk + b"junk" * 10, "zisofs block 0: .*left after its end"),
         (lambda chunk: chunk + bytes(40_000), "spans"),
     ],
     ids=["checksum-cut", "trailing-bytes", "span-past-bound"],

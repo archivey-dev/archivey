@@ -60,7 +60,7 @@ from archivey.terminal import quoted
 from archivey.types import ArchiveFormat
 
 if TYPE_CHECKING:
-    from archivey.internal.read_progress import SourceReadReporter
+    from archivey.formats import ReadProgress
 
 # A sheet is a few lines per track and at most 99 tracks; a larger file is not one.
 MAX_CUE_SIZE = 64 * 1024
@@ -257,7 +257,7 @@ class _TrackFile:
         self.size = st.st_size
         self.name = path.name
         # ``on_source_read``'s reporter for this file, when set.
-        self.progress: SourceReadReporter | None = None
+        self.progress: ReadProgress | None = None
 
     def read_at(self, offset: int, n: int) -> bytes:
         with self._lock:
@@ -594,7 +594,7 @@ def _rebase(extents: list[_Extent], chosen: _Extent, delta: int) -> list[_Extent
 def disc_source(
     cue_path: Path,
     archive_name: str | None,
-    progress_reporter: Callable[[str | None, int | None], SourceReadReporter | None]
+    progress_reporter: Callable[[str | None, int | None], ReadProgress | None]
     | None = None,
 ) -> DiscSource:
     """The disc ``cue_path`` describes, as a :class:`DiscSource` on its chosen track.

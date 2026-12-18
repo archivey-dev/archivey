@@ -380,7 +380,9 @@ What is ISO-specific in turning a record into a member:
   stream, with two equal pointers standing for a block of zeros. It lists `size` from
   the `ZF` entry, `compressed_size` from its extents, and one `DEFLATE` entry in
   `compression`. `_ZisofsStream` reads it decoded and seeks by block, inflating one block
-  at a time and never past the block size, so a crafted block cannot inflate further. The
+  at a time through `ReaderContext.decompress(..., StreamFormat.ZLIB, one_stream=True)`
+  (archivey's limits and process isolation) and never past the block size, so a crafted
+  block cannot inflate further. The
   header must agree with the `ZF` entry, and each block's zlib stream must end,
   checksum included, exactly at the next pointer; a pointer span longer than zlib's
   bound for the block size is refused before it is read. zisofs2 (`ZF` version 2, or
@@ -421,7 +423,8 @@ tree is listed there.
 ### 2.3 Member data
 
 Reading a file is a view of the archive source over the file's extent
-(`ReaderSource.view`), or one view per extent joined into one stream (`JoinedViews`) for
+(`ReaderSource.view`), or one view per extent joined into one stream
+(`ReaderSource.view_spans`) for
 a multi-extent file (`_data_spans`). A view cannot return more than the file's bytes, so
 the member promises `bounded=True`. There is no decoding apart from zisofs, no password
 and nothing to verify. Seeking is supported when `seekable_members=True`.

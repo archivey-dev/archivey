@@ -259,6 +259,28 @@ SHALL make the member's listed `verifiable` `CHECKSUM`.
 | A file member marked, no `hashes` | `verifiable` is `CHECKSUM` |
 | `declared` or `n` negative, a `bool` or not an `int` | `ArchiveyUsageError`; nothing noted or read |
 
+### Requirement: A reader source joins spans, scans past the end and passes hints
+
+`ReaderSource.view_spans(spans)` SHALL return one seekable stream reading each
+`(offset, length)` span in turn, `length` zero bytes for an offset of `None`, and
+closing it SHALL close the views it made. `ReaderSource.first_nonzero(start, length)`
+SHALL return how far past `start` the first non-zero byte is, within `length` bytes
+(`ReaderSource.TRAILING_SCAN`, 1 MiB, by default), or `None`.
+`ReaderSource.max_read_hints` SHALL be 0 on a source that acts on no hint, and
+`will_read(start, end)` SHALL then do nothing. `progress_for(name, size)` SHALL return
+`None` when the caller passed no `on_source_read`.
+
+#### Scenario: source helpers
+
+| Case | Expected |
+| --- | --- |
+| `view_spans([(10, 4), (None, 3)])` | bytes 10 to 13, then 3 zero bytes |
+| `view_spans([])` | an empty stream |
+| A view fails part-way | the views already made are closed |
+| `first_nonzero` over zeros to the end | `None` |
+| A local file | `max_read_hints == 0` |
+| A `.cue` sheet read with `on_source_read` | each track file's reads reported |
+
 ### Requirement: A block format decodes a block it holds whole
 
 `ReaderContext.decompress_block(data, method, size=)` SHALL decode `data`, one block's

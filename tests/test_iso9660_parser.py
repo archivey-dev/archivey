@@ -824,13 +824,13 @@ def test_a_path_table_entry_cut_short_gives_no_hints(names: str) -> None:
     whole: list[tuple[int, int]] = []
     volume = _volume(data)
     iso9660.directory_hints(
-        volume, volume.primary, lambda at, n: whole.append((at, n)), 2**20
+        volume, volume.primary, lambda at, n: whole.append((at, n)), 2**20, 8
     )
     assert whole
     cut: list[tuple[int, int]] = []
     volume.primary.path_table_size -= cut_by
     iso9660.directory_hints(
-        volume, volume.primary, lambda at, n: cut.append((at, n)), 2**20
+        volume, volume.primary, lambda at, n: cut.append((at, n)), 2**20, 8
     )
     assert cut == []
 

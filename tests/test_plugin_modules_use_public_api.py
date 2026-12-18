@@ -54,6 +54,12 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.streams.codecs.lzo_decoder",
     "archivey.internal.streams.codecs.lzo_codec",
     "archivey.internal.backends.squashfs_reader",
+    "archivey.internal.backends.iso_reader",
+    "archivey.internal.backends.iso9660",
+    "archivey.internal.backends.udf",
+    "archivey.internal.backends.cd_sectors",
+    "archivey.internal.backends.cd_sessions",
+    "archivey.internal.backends.cue_sheet",
     "archivey.internal.streams.codecs.lz4_block_codec",
 )
 
@@ -62,6 +68,17 @@ PUBLIC_ONLY_MODULES = (
 # and change together: pkg's reader extends xar's, and deb's salvage reuses ar's header
 # search and confirmation.
 SAME_PACKAGE = (
+    (
+        # archivey-disk-images: ISO with its UDF, CD-sector and cue-sheet modules,
+        # and SquashFS.
+        "archivey.internal.backends.squashfs_reader",
+        "archivey.internal.backends.iso_reader",
+        "archivey.internal.backends.iso9660",
+        "archivey.internal.backends.udf",
+        "archivey.internal.backends.cd_sectors",
+        "archivey.internal.backends.cd_sessions",
+        "archivey.internal.backends.cue_sheet",
+    ),
     (
         "archivey.internal.backends.xar_reader",
         "archivey.internal.backends.pkg_reader",

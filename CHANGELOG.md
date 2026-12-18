@@ -23,6 +23,12 @@ line. How to write the entry: see
 - `ReaderContext.decompress_block(data, method, size=)` decodes one block a format
   plugin holds whole, such as a SquashFS block, to at most `size` bytes under the
   caller's limits and settings. `LZ4` there is one raw LZ4 block.
+- `ReaderSource` helpers for a format plugin that addresses the archive by offset:
+  `view_spans()` reads a file kept in several places as one stream, `first_nonzero()`
+  finds bytes after an archive's end (with `TRAILING_SCAN`, 1 MiB), `will_read()` and
+  `max_read_hints` let a listing tell a remote source what it reads next, and
+  `progress_for()` reports reads of another file (a `.cue` sheet's tracks) to
+  `on_source_read` through the new `archivey.formats.ReadProgress`.
 
 ### Changed
 
