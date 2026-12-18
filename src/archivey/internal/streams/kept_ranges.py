@@ -16,10 +16,12 @@ too, since they were decoded anyway; bytes already kept are not written again.
 It starts in one of two modes (maintainer ruling 12-14, Q1b):
 
 - ``keep_from_start=False``, for ``reader.open()``: nothing is kept, and every call
-  goes straight to the decoder, until the first seek to before the furthest offset
-  decoded. That seek decodes again, as before; from then on the stream keeps. A
-  stream read forward only writes nothing (the fsspec filesystem opens every archive
-  with ``seekable_members=True``).
+  goes straight to the decoder, until the caller's first seek to before the furthest
+  offset decoded (a seek archivey makes itself, such as ``verify()``'s return to
+  where the caller stood, runs under :func:`quiet_seeks` and does not count). That
+  seek decodes again, as before; from then on the stream keeps. A stream read
+  forward only writes nothing (the fsspec filesystem opens every archive with
+  ``seekable_members=True``).
 - ``keep_from_start=True``: keeps from the first byte, for a stream whose reader is
   known to seek (an archive read from inside a member).
 
@@ -39,12 +41,15 @@ nothing.
 from __future__ import annotations
 
 import bisect
+import contextlib
 import io
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, BinaryIO, cast
 
 from archivey.internal.overrides import override
+from archivey.internal.streams.resume import ask_seek_resume_offset
 from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_resume_offset,
@@ -55,7 +60,22 @@ from archivey.internal.streams.streamtools.binaryio import (
 if TYPE_CHECKING:
     from archivey.internal.nesting import NestDraws
 
-__all__ = ["KeptRangesStream"]
+__all__ = ["KeptRangesStream", "quiet_seeks"]
+
+_QUIET: ContextVar[bool] = ContextVar("archivey_kept_ranges_quiet", default=False)
+
+
+@contextlib.contextmanager
+def quiet_seeks() -> Generator[None]:
+    """Seeks made inside are archivey's own, not the caller's (``verify()``'s return
+    to where the caller stood): they move the decoder and never start the keeping.
+    Only a caller's seek back says the stream will seek again."""
+    token = _QUIET.set(True)
+    try:
+        yield
+    finally:
+        _QUIET.reset(token)
+
 
 # Kept bytes held in memory per stream before the rest goes to the temporary file:
 # the value RAR file-copy sources use (``backends/rar/copy_sources.py``). A tuning
@@ -163,7 +183,7 @@ class KeptRangesStream(DelegatingStream):
         gap = self._first_unkept(target)
         if gap >= before:
             return None
-        return self._restart_offset(gap) or 0
+        return self._restart_offset(gap)[0] or 0
 
     def nearest_resume_offset(self, target: int) -> int | None:
         """The decoder's own resume point for ``target``; kept bytes do not count.
@@ -312,27 +332,43 @@ class KeptRangesStream(DelegatingStream):
         """
         if self._inner_pos == target:
             return
-        start = self._restart_offset(target)
+        # Planned, so a decoder that builds its index on a forward seek (an xz or
+        # lzip trailer read) builds it now and names the block holding ``target``,
+        # as its own seek would jump there; never further back than that seek.
+        start, planned = self._restart_offset(target, planning=True)
         if start is None:
             self._inner_seek(target)
             return
         if start != self._inner_pos:
             self._inner_seek(start)
+        if planned is not None:
+            # A report the index build escalated belongs to this seek: it raises
+            # once the decoder has moved, as the decoder's own seek raises it.
+            raise planned
         while (at := self._inner_pos) is not None and at < target:
             data = self._inner_read(min(_STEP, target - at))
             if not data:
                 return  # the member ends before ``target``: reads there find the end
             self._keep(at, data)
 
-    def _restart_offset(self, target: int) -> int | None:
+    def _restart_offset(
+        self, target: int, *, planning: bool = False
+    ) -> tuple[int | None, BaseException | None]:
         """Where the decoder would start to reach ``target``: where it stands, when
         that is at or before ``target`` with no resume point between; else the
-        nearest resume point it names; ``None`` when it names none."""
+        nearest resume point it names; ``None`` when it names none. With
+        ``planning``, the decoder answers for a seek about to run
+        (``ask_seek_resume_offset``), and the report its index build escalated, if
+        any, comes back second; without, the plain query, which changes nothing."""
         here = self._inner_pos
-        resume = ask_resume_offset(self._inner, target)
+        planned: BaseException | None = None
+        if planning:
+            resume, planned = ask_seek_resume_offset(self._inner, target)
+        else:
+            resume = ask_resume_offset(self._inner, target)
         if here is not None and here <= target and (resume is None or resume <= here):
-            return here
-        return resume
+            return here, planned
+        return resume, planned
 
     def _inner_seek(self, target: int) -> None:
         try:
@@ -358,7 +394,11 @@ class KeptRangesStream(DelegatingStream):
                 if here is None or whence != io.SEEK_CUR
                 else max(here + offset, 0)
             )
-            if target is not None and target < max(self._high, self._reached):
+            if (
+                target is not None
+                and target < max(self._high, self._reached)
+                and not _QUIET.get()
+            ):
                 # A seek back to bytes decoded before: from here on, keep.
                 self._keeping = True
                 self._pos = here if here is not None else 0

@@ -512,3 +512,65 @@ def test_an_interrupt_while_storing_gives_the_charge_back(
             assert kept is not None
             assert kept.kept_bytes == reader._nest.account.seek_kept  # type: ignore[attr-defined]
         assert reader._nest.account.seek_kept == 0  # type: ignore[attr-defined]
+
+
+# --- The decoder goes no further back than its own seek would --------------------------
+
+
+def _xz_streams(tmp_path: Path, parts: list[bytes]) -> Path:
+    import lzma
+
+    path = tmp_path / "a.xz"
+    path.write_bytes(b"".join(lzma.compress(part) for part in parts))
+    return path
+
+
+def test_a_seek_ahead_in_an_indexed_member_starts_at_its_block(tmp_path: Path) -> None:
+    # Twelve xz streams: the decoder's own seek reads the index and jumps to the
+    # stream that holds the target. Keeping must not decode the eleven before it.
+    parts = [random.Random(i).randbytes(64 * 1024) for i in range(12)]
+    target = 11 * 64 * 1024 + 5
+    with (
+        open_archive(_xz_streams(tmp_path, parts), seekable_members=True) as reader,
+        reader.open(reader.members()[0]) as stream,
+    ):
+        stream.read(10)
+        stream.seek(0)  # starts keeping
+        stream.seek(target)
+        assert stream.read(10) == parts[11][5:15]
+        kept = _kept(stream)
+        assert kept is not None
+        assert kept.keeping
+        assert kept.kept_bytes < 2 * 64 * 1024
+
+
+def test_a_seek_past_a_damaged_stream_does_not_decode_it(tmp_path: Path) -> None:
+    import lzma
+
+    first = random.Random(1).randbytes(100_000)
+    second = random.Random(2).randbytes(100_000)
+    damaged = bytearray(lzma.compress(first))
+    damaged[len(damaged) // 2] ^= 0xFF
+    path = tmp_path / "a.xz"
+    path.write_bytes(bytes(damaged) + lzma.compress(second))
+    with (
+        open_archive(path, seekable_members=True) as reader,
+        reader.open(reader.members()[0]) as stream,
+    ):
+        stream.seek(len(first) + 90_000)
+        stream.seek(len(first) + 10)  # a seek back: keeping starts
+        assert stream.read(10) == second[10:20]
+
+
+def test_verify_does_not_start_the_keeping(tmp_path: Path) -> None:
+    with (
+        open_archive(_zip(tmp_path), seekable_members=True) as reader,
+        reader.open("m.bin") as stream,
+    ):
+        stream.verify()
+        assert stream.tell() == 0
+        assert stream.read() == _PAYLOAD
+        kept = _kept(stream)
+        assert kept is not None
+        assert not kept.keeping
+        assert kept.kept_bytes == 0

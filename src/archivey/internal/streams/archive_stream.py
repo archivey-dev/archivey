@@ -55,6 +55,7 @@ from archivey.internal.streams.decompressor_stream import (
     retire_decoder_children,
 )
 from archivey.internal.streams.kept_errors import KeptError
+from archivey.internal.streams.kept_ranges import quiet_seeks
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.stream_level import StreamLevel, ceiling_of, level_of
 from archivey.internal.streams.streamtools import (
@@ -1306,7 +1307,9 @@ class ArchiveStreamImpl(ArchiveStream):
             self._stop_if_closed(calls, "verify()")
         self._rewind_quiet = True
         try:
-            self._seek(pos, io.SEEK_SET)
+            # verify()'s own return: no rewind report, and no reason to keep.
+            with quiet_seeks():
+                self._seek(pos, io.SEEK_SET)
         finally:
             self._rewind_quiet = False
 
