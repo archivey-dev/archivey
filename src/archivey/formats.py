@@ -1020,6 +1020,10 @@ class SpanningCheck(Protocol):
 class ReaderContext:
     """What an open archive needs from archivey. archivey builds it."""
 
+    # What :meth:`decompress_block` calls. Internal, set by the adapter.
+    _decompress_block: (
+        Callable[[bytes, CompressionAlgorithm | StreamFormat, int], bytes] | None
+    ) = None
     # ``_spanning_check(key)`` is what :meth:`spanning_check` calls. Internal, set by
     # the adapter.
     _spanning_check: Callable[[Hashable], SpanningCheck] | None = None
@@ -1746,6 +1750,38 @@ class ReaderContext:
         no end marker and needs it then.
         """
         return self._decompress(data, method, size, properties, one_stream)
+
+    def decompress_block(
+        self, data: bytes, method: CompressionAlgorithm | StreamFormat, *, size: int
+    ) -> bytes:
+        """Decode one block a block format stores whole (a SquashFS block): ``data``,
+        all of the block's compressed bytes, decoded to at most ``size`` bytes, which
+        are returned.
+
+        For a format whose container gives each block's compressed length and the most
+        it decodes to, and not its exact decoded length: a SquashFS data block decodes
+        to the block size, the last one of a file to less. ``method`` is a method or a
+        stream format :meth:`decompress` takes, decoded as that call decodes it (a
+        stream format's bytes after its end are reported, not refused), except that
+        ``size`` goes only to ``LZO`` (raw LZO1X) and ``LZ4``, which here is one raw
+        LZ4 block with no frame. The caller's decoder limits, process isolation,
+        accelerator settings and ``FormatPolicy`` apply, as for :meth:`decompress`.
+
+        A block that decodes to more than ``size`` bytes, or whose data ends before its
+        stream does, raises ``CorruptionError``: the block was handed over whole, so
+        it is damaged, not cut off. A context archivey did not build raises
+        ``ArchiveyUsageError``, as does a ``size`` that is not an ``int`` of 0 or more.
+        """
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            raise ArchiveyUsageError(
+                f"decompress_block() takes a size of 0 or more, not {size!r}"
+            )
+        decode = self._decompress_block
+        if decode is None:
+            raise ArchiveyUsageError(
+                "decompress_block() is for a reader that archivey opened"
+            )
+        return decode(data, method, size)
 
 
 class FormatReader(ABC):

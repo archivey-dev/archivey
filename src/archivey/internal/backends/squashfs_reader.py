@@ -31,24 +31,25 @@ How a listing is built:
 A file's bytes are its data blocks, decoded one at a time, then its tail, which may sit
 in a fragment block shared by many small files (:meth:`SquashfsReader._file_stream`).
 
-The reader is written against ``archivey.formats``. Beyond it, it uses archivey's own
-handling of the ``lz4`` package (the PyPy rule, ``exclude_libraries`` and process
-isolation) rather than a copy of it. Handbook page: ``dev-docs/formats/squashfs.md``.
+The reader uses public archivey names only, as a format outside archivey would: it
+leaves core in the disk-images package (``openspec/changes/plugin-platform``). Every
+block decodes through ``ReaderContext.decompress_block``, so the caller's limits,
+library policy and process isolation apply to LZ4 blocks as to the others. Handbook
+page: ``dev-docs/formats/squashfs.md``.
 """
 
 from __future__ import annotations
 
-import io
 import struct
+import typing
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import UTC, datetime
-from typing import Any, BinaryIO, NamedTuple, NoReturn, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, NamedTuple, NoReturn
 
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
-    PackageNotInstalledError,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
@@ -64,11 +65,6 @@ from archivey.formats import (
     ReaderSource,
     block_stream,
 )
-from archivey.internal.excluded_libraries import as_reported
-from archivey.internal.overrides import override
-from archivey.internal.streams.codecs import deps
-from archivey.internal.streams.codecs.core_handler import LZ4_REQUIREMENT
-from archivey.internal.streams.codecs.isolated import Natives, natives_for
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
@@ -76,7 +72,6 @@ from archivey.types import (
     ArchiveMember,
     CompressionAlgorithm,
     MemberType,
-    OptionalLibrary,
     StreamFormat,
 )
 
@@ -94,6 +89,13 @@ _SYMLINK_MAX = 65535
 # The kernel (``SQUASHFS_NAME_LEN``) and unsquashfs refuse a longer entry name.
 _NAME_MAX = 256
 
+# ``typing.override`` (Python 3.12) where there is one. A format written outside
+# archivey carries the same lines, so the module imports no internal name for it.
+if TYPE_CHECKING:
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
+
 # When the superblock's compressor-options flag is set, a metadata block of options
 # follows the superblock. It is not read: zlib, xz, LZMA Alone and Zstandard streams
 # carry their own parameters, and the LZ4 and LZO options only name a compression
@@ -106,6 +108,8 @@ _DECODED_AS: dict[str, CompressionAlgorithm | StreamFormat] = {
     "zstd": CompressionAlgorithm.ZSTD,
     # Raw LZO1X, which archivey decodes with compress-utils, or in Python.
     "lzo": CompressionAlgorithm.LZO,
+    # One raw LZ4 block, with no frame, in a block call.
+    "lz4": CompressionAlgorithm.LZ4,
 }
 
 # Inode types; an extended type is the basic one plus 7.
@@ -365,79 +369,27 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
 
     # ── Decoding ─────────────────────────────────────────────────────────────────────
 
-    def _lz4_natives(self) -> Natives:
-        """Where LZ4 blocks decode (a child process unless ``process_isolation`` is
-        ``NONE``), or ``PackageNotInstalledError`` when lz4 is missing, unused on this
-        interpreter, or turned off by the caller's policy."""
-        config = self._context.config
-        excluded = config.formats._libraries_off
-        if deps.lz4_block is None or OptionalLibrary.LZ4 in excluded:
-            requirement = as_reported(LZ4_REQUIREMENT, excluded)
-            raise PackageNotInstalledError(
-                requirement.message("an LZ4-compressed SquashFS image"),
-                missing=(requirement,),
-            )
-        return natives_for(config.process_isolation)
-
     def _block_decoder(self, compressor: str) -> Callable[[int, int, int], bytes]:
         """A function that decodes ``length`` bytes at ``start`` to at most ``limit``."""
         method = _DECODED_AS.get(compressor)
-        if method is not None:
-
-            def through_archivey(start: int, length: int, limit: int) -> bytes:
-                # One locked read of the block, then decode from memory, rather than a
-                # view the decoder seeks and reads through; a cut-off block is refused.
-                # Every caller has checked ``length`` first: at most 8 KiB for a
-                # metadata block, the block size (1 MiB at most) for data.
-                raw = io.BytesIO(self._read_exact(start, length, "a compressed block"))
-                # LZO1X stores no decoded length: ``size`` is the most it may have.
-                size = limit if method is CompressionAlgorithm.LZO else None
-                try:
-                    with self._context.decompress(raw, method, size=size) as decoded:
-                        data = decoded.read(limit + 1)
-                        # A codec reports a cut stream or a bad check value on the
-                        # read after its data ends, so read on until it ends. The
-                        # block itself was read whole, so a stream that stops early
-                        # means a wrong stored size: a TruncatedError becomes a
-                        # CorruptionError below.
-                        while len(data) <= limit and (
-                            more := decoded.read(limit + 1 - len(data))
-                        ):
-                            data += more
-                except CorruptionError as exc:
-                    raise CorruptionError(f"the block at {start}: {exc}") from None
-                if len(data) > limit:
-                    raise CorruptionError(
-                        f"a block at {start} decodes to more than {limit} bytes"
-                    )
-                return data
-
-            return through_archivey
-        if compressor == "lz4":
-            # Decoded here, not through ``ReaderContext.decompress``, so the policy's
-            # method entry is asked here as that call would ask it.
-            refusal = self._context.config.formats._codec_refusal(
-                CompressionAlgorithm.LZ4
+        if method is None:
+            raise UnsupportedFeatureError(
+                f"{compressor.upper()}-compressed SquashFS is not supported"
             )
-            if refusal is not None:
-                raise UnsupportedFeatureError(f"{refusal}.")
-            natives = self._lz4_natives()
-            usage = self._context._usage
-            if usage is not None:
-                usage.note_backend("library", OptionalLibrary.LZ4.value, "lz4")
-            block_error = cast("Any", deps.lz4_block).LZ4BlockError
+        context = self._context
 
-            def lz4_block(start: int, length: int, limit: int) -> bytes:
-                raw = self._read_exact(start, length, "an LZ4 block")
-                try:
-                    return natives.lz4_block_decompress(raw, uncompressed_size=limit)
-                except block_error as exc:
-                    raise CorruptionError(f"the LZ4 block at {start}: {exc}") from None
+        def decode(start: int, length: int, limit: int) -> bytes:
+            # One locked read of the block, then decode from memory, rather than a view
+            # the decoder seeks and reads through; a cut-off block is refused. Every
+            # caller has checked ``length`` first: at most 8 KiB for a metadata block,
+            # the block size (1 MiB at most) for data.
+            raw = self._read_exact(start, length, "a compressed block")
+            try:
+                return context.decompress_block(raw, method, size=limit)
+            except CorruptionError as exc:
+                raise CorruptionError(f"the block at {start}: {exc}") from None
 
-            return lz4_block
-        raise UnsupportedFeatureError(
-            f"{compressor.upper()}-compressed SquashFS is not supported"
-        )
+        return decode
 
     def _read_exact(self, start: int, length: int, what: str) -> bytes:
         """:meth:`ReaderSource.read_exact`, naming the structure the image ends in."""

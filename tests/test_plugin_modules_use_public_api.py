@@ -53,6 +53,8 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.streams.codecs.lzop_worker",
     "archivey.internal.streams.codecs.lzo_decoder",
     "archivey.internal.streams.codecs.lzo_codec",
+    "archivey.internal.backends.squashfs_reader",
+    "archivey.internal.streams.codecs.lz4_block_codec",
 )
 
 # Modules that leave core in one package, as the plan's packages group them. A module
@@ -83,6 +85,11 @@ SAME_PACKAGE = (
         "archivey.internal.backends.cab_reader",
         "archivey.internal.streams.codecs.lzx_decoder",
         "archivey.internal.streams.codecs.huffman_table",
+    ),
+    (
+        "archivey.internal.streams.codecs.mozlz4_codec",
+        "archivey.internal.streams.codecs.mozlz4_worker",
+        "archivey.internal.streams.codecs.lz4_block_codec",
     ),
     (
         "archivey.internal.streams.codecs.snappy_codec",

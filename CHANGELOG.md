@@ -20,6 +20,9 @@ line. How to write the entry: see
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
   which `verify_all()` reports as `ok`. Unlike `ARCHIVE_INTEGRITY_CODES`, the group
   leaves out names that only display oddly.
+- `ReaderContext.decompress_block(data, method, size=)` decodes one block a format
+  plugin holds whole, such as a SquashFS block, to at most `size` bytes under the
+  caller's limits and settings. `LZ4` there is one raw LZ4 block.
 
 ### Changed
 

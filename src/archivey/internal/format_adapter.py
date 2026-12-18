@@ -374,6 +374,7 @@ class _PluginAdapter(BaseArchiveReader):
             charge_key_derivation=self._charge_key_derivation,
         )
         context._nest = self._nest
+        context._decompress_block = self._decompress_block
         context._track_decoded = self._track_decompressed
         context._spanning_check = self._new_spanning_check
         # The reader's own passes for checks no member read reaches
@@ -635,11 +636,14 @@ class _PluginAdapter(BaseArchiveReader):
         size: int | None,
         properties: bytes | None,
         one_stream: bool = False,
+        *,
+        block: bool = False,
     ) -> BinaryIO:
         """``ReaderContext.decompress``: ``data`` through archivey's codec layer.
 
         ``one_stream`` keeps the member decoder config's ``refuse_input_after_end``
-        for a stream format too, and bzip2 and LZMA Alone end at their first stream."""
+        for a stream format too, and bzip2 and LZMA Alone end at their first stream.
+        ``block`` is :meth:`_decompress_block`'s: ``LZ4`` is then one raw block."""
         # Full-count here, where a plugin's stream enters the codec layer: STORED hands
         # it straight through, and no codec below would refuse an over-read for it.
         data = _full_count(data)
@@ -659,6 +663,8 @@ class _PluginAdapter(BaseArchiveReader):
                 codec = codec_for_stream_format(method)
             except KeyError:
                 codec = None
+        elif block and method is CompressionAlgorithm.LZ4:
+            codec = Codec.LZ4_BLOCK
         else:
             codec = _PLUGIN_CODECS.get(method)
         if codec is None:
@@ -696,6 +702,31 @@ class _PluginAdapter(BaseArchiveReader):
         if hint is not None:
             mark_read_span(decoded, hint)
         return decoded
+
+    def _decompress_block(
+        self, data: bytes, method: CompressionAlgorithm | AnyStreamFormat, size: int
+    ) -> bytes:
+        """``ReaderContext.decompress_block``: one block, held whole, decoded to at
+        most ``size`` bytes."""
+        # Only raw LZO1X and a raw LZ4 block take the size, as the most they decode
+        # to; another method's ``size`` is an exact length (raw LZMA1 ends there).
+        sized = method in (CompressionAlgorithm.LZO, CompressionAlgorithm.LZ4)
+        with self._decompress(
+            io.BytesIO(data), method, size if sized else None, None, block=True
+        ) as decoded:
+            try:
+                out = decoded.read(size + 1)
+                # A codec reports a cut stream or a bad check value on the read after
+                # its data ends, so read on until it ends.
+                while len(out) <= size and (more := decoded.read(size + 1 - len(out))):
+                    out += more
+            except TruncatedError as exc:
+                # The block was handed over whole: a stream that stops early means a
+                # damaged block, not a cut-off one.
+                raise CorruptionError(str(exc)) from None
+        if len(out) > size:
+            raise CorruptionError(f"a block decodes to more than {size} bytes")
+        return out
 
     def _codec_params(
         self,
@@ -751,6 +782,8 @@ class _PluginAdapter(BaseArchiveReader):
                     source_format=self._format,
                     archive_name=self._archive_name,
                 )
+            params = CodecParams(unpack_size=size)
+        if codec is Codec.LZ4_BLOCK:
             params = CodecParams(unpack_size=size)
         return params
 

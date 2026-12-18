@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import ast
 import dataclasses
 import importlib.util
 import io
@@ -35,7 +34,7 @@ from archivey.internal.backends import squashfs_reader
 from archivey.internal.backends.squashfs_reader import SquashfsReader
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
 from archivey.internal.listing_limits import member_metadata_bytes
-from archivey.internal.streams.codecs import deps, lzop_codec
+from archivey.internal.streams.codecs import Codec, deps, lzop_codec, registry
 from archivey.types import OptionalLibrary
 from tests.memory_util import traced_peak
 
@@ -1176,30 +1175,6 @@ def test_two_fragment_entries_at_one_offset_keep_their_own_bytes(
 # ── The package ────────────────────────────────────────────────────────────────────
 
 
-def test_the_internal_names_the_reader_imports() -> None:
-    """The reader uses archivey's own lz4 handling, which a plugin cannot reach; any
-    other internal name it starts to import is a choice to make here, not by accident."""
-    tree = ast.parse(Path(squashfs_reader.__file__).read_text())
-    internal = {
-        f"{node.module}.{alias.name}"
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom)
-        and node.module
-        and node.module.startswith("archivey.")
-        and node.module.split(".")[1] in ("internal", "terminal")
-        for alias in node.names
-    }
-    assert internal == {
-        "archivey.internal.excluded_libraries.as_reported",
-        "archivey.internal.overrides.override",
-        "archivey.internal.streams.codecs.deps",
-        "archivey.internal.streams.codecs.isolated.Natives",
-        "archivey.internal.streams.codecs.isolated.natives_for",
-        "archivey.internal.streams.codecs.core_handler.LZ4_REQUIREMENT",
-        "archivey.terminal.quoted",
-    }
-
-
 def test_the_reader_is_an_indexed_reader() -> None:
     assert issubclass(SquashfsReader, archivey.formats.IndexedReader)
 
@@ -1225,8 +1200,10 @@ def test_lz4_under_pypy_gives_the_reason_not_install_advice(
     reason = "archivey does not use lz4 under PyPy, for the test"
     # What deps does under PyPy: no lz4.block, and the reason on the requirement.
     monkeypatch.setattr(deps, "lz4_block", None)
-    requirement = dataclasses.replace(squashfs_reader.LZ4_REQUIREMENT, reason=reason)
-    monkeypatch.setattr(squashfs_reader, "LZ4_REQUIREMENT", requirement)
+    entry = registry._BY_CODEC[Codec.LZ4_BLOCK]
+    assert entry.requirement is not None
+    requirement = dataclasses.replace(entry.requirement, reason=reason)
+    monkeypatch.setattr(entry, "requirement", requirement)
     with (
         pytest.raises(PackageNotInstalledError, match="for the test") as exc_info,
         open_archive(DATA / "lz4.sqfs") as archive,

@@ -259,6 +259,26 @@ SHALL make the member's listed `verifiable` `CHECKSUM`.
 | A file member marked, no `hashes` | `verifiable` is `CHECKSUM` |
 | `declared` or `n` negative, a `bool` or not an `int` | `ArchiveyUsageError`; nothing noted or read |
 
+### Requirement: A block format decodes a block it holds whole
+
+`ReaderContext.decompress_block(data, method, size=)` SHALL decode `data`, one block's
+compressed bytes, with archivey's decoder for `method` (a method or a stream format
+`decompress` takes), under the caller's limits, isolation and `FormatPolicy`, and
+SHALL return at most `size` decoded bytes. `LZ4` SHALL mean one raw LZ4 block with no
+frame. A block that decodes to more than `size` bytes, or whose stream stops before its
+end, SHALL raise `CorruptionError`. A `size` that is not an `int` of 0 or more, and a
+context archivey did not build, SHALL raise `ArchiveyUsageError`.
+
+#### Scenario: a block call
+
+| Case | Expected |
+| --- | --- |
+| A zlib block, `size` past its length | Its bytes |
+| A zlib block that decodes past `size` | `CorruptionError` |
+| A zlib block cut short | `CorruptionError`, not `TruncatedError` |
+| `LZ4`, a raw block | Its bytes; past `size`, `CorruptionError` |
+| `LZ4` with lz4 excluded by `exclude_libraries` | `PackageNotInstalledError` |
+
 ### Requirement: Plugin key derivation is charged to the reader's budget
 
 `ReaderContext.charge_key_derivation(rounds)` SHALL add `rounds` to the reader's one
