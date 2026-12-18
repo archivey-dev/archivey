@@ -1,0 +1,32 @@
+name: PR dashboard signal
+
+# Only a signal. A pull request event or a submitted review starts this run, and its end
+# starts `pr-dashboard.yml` through `workflow_run`, which runs the default branch's copy
+# with that workflow's token. The dashboard then refreshes the pull request's row, puts a
+# reviewing model's `ok:` label on or takes it off (`scripts/review/pr_dashboard.py`,
+# `label_changes`) and updates the `approvals` status.
+#
+# Why not `pull_request_target` on the dashboard itself: since 2026-12-02 GitHub blocks
+# that trigger on public repositories unless an Actions event policy allows it, and each
+# such run ended in `startup_failure`. A `pull_request` or `pull_request_review` run reads
+# the workflow and code from the pull request, so this one does nothing and holds no
+# token. It is never cancelled, so its check on the pull request's head never turns red.
+#
+# Only `submitted` reviews: a dismissal changes no label (the dashboard reads the latest
+# review whatever its state).
+
+on:
+  pull_request:
+    types: [opened, reopened, closed, synchronize, labeled, unlabeled, ready_for_review, converted_to_draft, edited, review_requested, review_request_removed]
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+jobs:
+  signal:
+    name: Signal the PR dashboard
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "${{ github.event_name }} on pull request ${{ github.event.pull_request.number }}; the PR dashboard runs next."
