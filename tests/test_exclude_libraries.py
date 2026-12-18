@@ -427,7 +427,7 @@ def test_iso_needs_no_package_to_exclude(tmp_path: Path) -> None:
 
     path = tmp_path / "a.iso"
     path.write_bytes(minimal_iso())
-    with open_archive(path, config=_excluding(*frozenset(L))) as reader:
+    with open_archive(path, config=_excluding(*L)) as reader:
         assert [m.name for m in reader.members()] == ["HELLO.TXT"]
         assert reader.read("HELLO.TXT") == b"hello\n"
 
