@@ -376,7 +376,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         ``max_metadata_bytes``, with what the listing holds and, for an archive read
         inside another, what the outer levels hold: ``charge_metadata`` lasts only
         for a listing."""
-        self._context.keep_metadata(nbytes, what=what)
+        self._context.charge_kept_metadata(nbytes, what=what)
 
     def _load(self) -> list[_Unit]:
         """The volumes to list, in partition order: each HFS+ volume, and each volume
