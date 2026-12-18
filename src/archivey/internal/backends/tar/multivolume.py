@@ -106,13 +106,12 @@ def _continuation_offset(block: bytes, name: str) -> int:
     return offset
 
 
-def _ends_in_one_zero_block(read_at: ReadAt, start: int, size: int) -> bool:
-    """Whether a volume ends with exactly one zero block: the first half of an
-    end-of-archive marker whose second block GNU tar wrote on the next volume."""
+def _ends_without_end_marker(read_at: ReadAt, start: int, size: int) -> bool:
+    """Whether a volume does not end in two zero blocks, as a whole archive does: GNU
+    tar put some or all of its end-of-archive marker on the next volume."""
     if size < 2 * BLOCKSIZE:
         return False
-    tail = read_at(start + size - 2 * BLOCKSIZE, 2 * BLOCKSIZE)
-    return tail[BLOCKSIZE:] == bytes(BLOCKSIZE) and tail[:BLOCKSIZE] != bytes(BLOCKSIZE)
+    return read_at(start + size - 2 * BLOCKSIZE, 2 * BLOCKSIZE) != bytes(2 * BLOCKSIZE)
 
 
 def _is_posix_continuation(read_at: ReadAt, start: int, header: HeaderBlock) -> bool:
@@ -150,10 +149,10 @@ def stitch_skips(
     _block, second = _header(read_at, second_start)
     if isinstance(second, ZeroBlock):
         # A last volume that holds only the end of the archive: GNU tar writes one when
-        # the end-of-archive marker does not fit in the volume before, which then ends
-        # in one zero block. A whole archive ends in two, so two whole archives are not
-        # taken for this.
-        if len(ranges) != 2 or not _ends_in_one_zero_block(
+        # all or part of the end-of-archive marker does not fit in the volume before,
+        # which then ends in data or in one zero block. A whole archive ends in two, so
+        # a whole archive and an empty one are not taken for this.
+        if len(ranges) != 2 or not _ends_without_end_marker(
             read_at, first_start, first_size
         ):
             return None

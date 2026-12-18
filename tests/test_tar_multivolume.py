@@ -66,6 +66,7 @@ def _expected() -> dict[str, dict[str, bytes]]:
         "header-last": header_last,
         "end-split": end_split,
         "zero-end": zero_end,
+        "end-next": {"f1.bin": b"\x01" + rnd.randbytes(9727)},
     }
 
 

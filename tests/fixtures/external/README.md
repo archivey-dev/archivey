@@ -43,6 +43,7 @@ member contents come from `random.Random(20261218)` and fixed text;
 | `boundary-1..2` | a member starts exactly on the volume boundary: an `M` header with offset 0, then the member's own header |
 | `header-last-1..2` | a member's header is the last block of the first volume: an `M` header with offset 0, then its data |
 | `end-split-1..2` | the end-of-archive marker is cut across the volumes: the second holds only zero blocks, with no `M` header |
+| `end-next-1..2` | the only member's data ends exactly at the end of the first volume, so the whole end-of-archive marker is on the second |
 | `zero-end-1..3` | the second and third volumes each start on a member boundary, and the second ends with `f2.bin`, whose last 2 048 bytes are zero: dropping a volume shows in no byte nearby |
 
 GNU tar is not on the macOS or Windows CI images (bsdtar has no `-M`), so these are
