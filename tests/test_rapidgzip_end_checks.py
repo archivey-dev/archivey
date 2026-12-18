@@ -1506,9 +1506,11 @@ def test_an_end_check_that_failed_midway_runs_again_on_the_retry(
             s.read()
         with pytest.raises(verdict.type):
             s.read()
-    # Newer rapidgzip builds (0.16.2) check the ISIZE and Adler-32 and refuse a byte
-    # after the end themselves, so the check is never reached there; where it is
-    # (0.16.0), the fault met it and the retry ran it again.
+    # Some rapidgzip builds refuse the damage themselves, so the check is never
+    # reached: the 0.16.0 that CI's py3.15 leg builds from source refuses the byte
+    # after the DEFLATE end, and the 0.16.2 wheel also checks the gzip ISIZE and the
+    # zlib Adler-32. Where the check is reached (the 0.16.0 wheel), the fault met it
+    # and the retry ran it again.
     if calls:
         assert first.type is OSError
         assert calls == 2
