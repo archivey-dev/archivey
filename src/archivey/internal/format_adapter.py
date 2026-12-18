@@ -93,7 +93,11 @@ from archivey.internal.base_reader import (
 )
 from archivey.internal.bomb_tracker import DecodeRatioGuard, ReadRatioTally
 from archivey.internal.caller_stop import CallerStop, as_raised_to_caller, combined
-from archivey.internal.config import KeyDerivationBudget, stream_config_from_archivey
+from archivey.internal.config import (
+    KeyDerivationBudget,
+    check_decoder_memory,
+    stream_config_from_archivey,
+)
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.detection import INNER_CONTAINER_PROBE_BYTES
 from archivey.internal.diagnostics_collector import DiagnosticCollector
@@ -708,6 +712,20 @@ class _PluginAdapter(BaseArchiveReader):
     ) -> bytes:
         """``ReaderContext.decompress_block``: one block, held whole, decoded to at
         most ``size`` bytes."""
+        if method in (CompressionAlgorithm.LZMA, CompressionAlgorithm.LZMA2):
+            # Raw LZMA needs properties the call cannot carry.
+            raise ArchiveyUsageError(
+                f"decompress_block() does not take {method.name}, whose data needs "
+                "properties; use decompress()"
+            )
+        # The block is held whole: up to ``size`` decoded bytes in memory, whatever
+        # the method, so ``size`` is refused above max_decoder_memory before the decode.
+        check_decoder_memory(
+            size,
+            limits=self._decoder_config.decoder_limits,
+            what="the decoded block size",
+            usage=self._usage,
+        )
         # Only raw LZO1X and a raw LZ4 block take the size, as the most they decode
         # to; another method's ``size`` is an exact length (raw LZMA1 ends there).
         sized = method in (CompressionAlgorithm.LZO, CompressionAlgorithm.LZ4)

@@ -1763,14 +1763,19 @@ class ReaderContext:
         to the block size, the last one of a file to less. ``method`` is a method or a
         stream format :meth:`decompress` takes, decoded as that call decodes it (a
         stream format's bytes after its end are reported, not refused), except that
+        raw ``LZMA`` and ``LZMA2`` need properties this call does not take, and
         ``size`` goes only to ``LZO`` (raw LZO1X) and ``LZ4``, which here is one raw
         LZ4 block with no frame. The caller's decoder limits, process isolation,
         accelerator settings and ``FormatPolicy`` apply, as for :meth:`decompress`.
+        The decoded block is held in memory, so a ``size`` above
+        ``DecoderLimits.max_decoder_memory`` raises ``ResourceLimitError`` before
+        anything decodes.
 
         A block that decodes to more than ``size`` bytes, or whose data ends before its
         stream does, raises ``CorruptionError``: the block was handed over whole, so
         it is damaged, not cut off. A context archivey did not build raises
-        ``ArchiveyUsageError``, as does a ``size`` that is not an ``int`` of 0 or more.
+        ``ArchiveyUsageError``, as do raw ``LZMA`` and ``LZMA2`` and a ``size`` that
+        is not an ``int`` of 0 or more.
         """
         if isinstance(size, bool) or not isinstance(size, int) or size < 0:
             raise ArchiveyUsageError(

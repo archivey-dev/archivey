@@ -325,8 +325,10 @@ to less), read the block's bytes and call `context.decompress_block(data, method
 size=most)`. It returns the decoded bytes, at most `size` of them, under the same limits
 and settings as `decompress()`. A block that decodes to more, or whose stream stops
 before its end, raises `CorruptionError`: you handed it over whole, so it is damaged,
-not cut off. It takes what `decompress()` takes; `LZ4` here is one raw LZ4 block with no
-frame, as SquashFS stores it, and `LZO` is raw LZO1X.
+not cut off. The decoded block is held in memory, so a `size` above `max_decoder_memory`
+raises `ResourceLimitError` before anything decodes. It takes what `decompress()` takes
+except raw `LZMA` and `LZMA2`, which need properties (`ArchiveyUsageError`); `LZ4` here
+is one raw LZ4 block with no frame, as SquashFS stores it, and `LZO` is raw LZO1X.
 
 **Your own decoder.** For a method archivey does not decode, wrap the view in your
 library's decoder, or one of your own. Such a decoder is outside archivey's decoder

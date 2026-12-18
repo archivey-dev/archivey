@@ -15,9 +15,11 @@ from archivey import (
     CorruptionError,
     FormatPolicy,
     PackageNotInstalledError,
+    ResourceLimitError,
     UnsupportedFeatureError,
     open_archive,
 )
+from archivey.config import DecoderLimits
 from archivey.formats import MemberData, register_format
 from archivey.internal.format_adapter import registration_scope
 from archivey.types import ArchiveMember, CompressionAlgorithm, StreamFormat
@@ -82,6 +84,32 @@ def test_a_block_whose_stream_stops_early_is_damage_not_truncation(
     with pytest.raises(CorruptionError) as caught:
         _read(tmp_path, StreamFormat.ZLIB, stored, len(_PLAIN))
     assert type(caught.value) is CorruptionError
+
+
+@pytest.mark.parametrize(
+    "method",
+    [StreamFormat.ZLIB, CompressionAlgorithm.DEFLATE, CompressionAlgorithm.LZ4],
+)
+def test_a_size_over_max_decoder_memory_is_refused_before_the_decode(
+    tmp_path: Path, method: CompressionAlgorithm | StreamFormat
+) -> None:
+    """The block is held whole, so a ``size`` past ``max_decoder_memory`` is refused
+    for every method, not only those whose codec takes the size: a zlib bomb with a
+    huge stated size does not decode."""
+    bomb = zlib.compress(bytes(4 << 20))
+    limits = DecoderLimits(max_decoder_memory=1 << 20)
+    with pytest.raises(ResourceLimitError, match="decoded block size"):
+        _read(tmp_path, method, bomb, 1 << 40, ArchiveyConfig(decoder_limits=limits))
+
+
+@pytest.mark.parametrize(
+    "method", [CompressionAlgorithm.LZMA, CompressionAlgorithm.LZMA2]
+)
+def test_raw_lzma_needs_properties_so_the_block_call_refuses_it(
+    tmp_path: Path, method: CompressionAlgorithm
+) -> None:
+    with pytest.raises(ArchiveyUsageError, match="needs properties"):
+        _read(tmp_path, method, b"\0" * 16, 100)
 
 
 def test_lz4_in_a_block_call_is_one_raw_block(tmp_path: Path) -> None:
