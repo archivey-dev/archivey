@@ -65,7 +65,6 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
 from typing import BinaryIO, Literal, assert_never, cast
 
 from archivey.config import ArchiveyConfig
@@ -164,7 +163,7 @@ from archivey.internal.streams.streamtools import (
     SparseStream,
     ensure_bufferedio,
 )
-from archivey.internal.streams.streamtools.binaryio import read_blocking, source_name
+from archivey.internal.streams.streamtools.binaryio import read_blocking
 from archivey.internal.streams.verification import (
     ask_verification_proofs,
     drop_spanning_ceiling,
@@ -957,19 +956,15 @@ class TarReader(BaseArchiveReader):
         # More than one only for a file cut into byte slices (``x.tar.gz.part01`` …),
         # or a GNU ``tar -M`` set, joined before this reader sees it.
         self._volume_count = source.volume_count
-        # The last volume of a GNU ``tar -M`` set, named when the walk ends with no
-        # end-of-archive marker: GNU tar asks for the next volume there, so the
-        # volumes after it are missing (``tar/multivolume.py``).
-        joined = source.joined
-        self._last_tar_volume: str | None = None
-        if joined is not None and joined.drops_volume_headers:
-            last = joined.volume_items[-1]
-            self._last_tar_volume = (
-                last.name
-                if isinstance(last, Path)
-                else source_name(last) or f"part {joined.volume_count}"
-            )
         self._compressed = format.stream != StreamFormat.UNCOMPRESSED
+        # A GNU ``tar -M`` set (``tar/multivolume.py``): each member walked is checked
+        # against the volume joins inside it, and a walk that ends with no
+        # end-of-archive marker names the last volume, as GNU tar asks for the next
+        # volume there.
+        joined = source.joined
+        self._stitched_tar = (
+            joined.stitched_tar if joined is not None and not self._compressed else None
+        )
         # Streaming only: the buffer in front of the codec stream or the source, built
         # by this reader, so closed by it. Random access keeps each walk's view
         # (``_walker_view``) and each compressed member's view instead, so a reader
@@ -1197,8 +1192,20 @@ class TarReader(BaseArchiveReader):
         return self._handle_guard() if self._streaming else nullcontext()
 
     def _step(self, walker: TarWalker) -> TarEntry | TarEnd:
+        stitched = self._stitched_tar
+        start = walker.position
+        if stitched is not None:
+            stitched.check_headers(start, start)
         with self._walk_guard():
-            return walker.next_entry(self._header_budget())
+            entry = walker.next_entry(self._header_budget())
+        if stitched is not None:
+            # A volume join inside the member, or inside headers that do not parse,
+            # may be a missing volume (``tar/multivolume.py``).
+            if isinstance(entry, TarEntry):
+                stitched.check_member(entry)
+            elif entry.kind is TarEndKind.REJECTED:
+                stitched.check_headers(start, entry.offset)
+        return entry
 
     def _first_entry(
         self, walker: TarWalker, salvage: _SalvageWalk
@@ -3069,9 +3076,10 @@ class TarReader(BaseArchiveReader):
                 "open as an empty one."
             )
             escalate_as = CorruptionError
-        elif self._last_tar_volume is not None:
+        elif self._stitched_tar is not None:
             message = (
-                f"Incomplete GNU tar multi-volume set: {self._last_tar_volume} ends "
+                "Incomplete GNU tar multi-volume set: "
+                f"{self._stitched_tar.names[-1]} ends "
                 "without the end-of-archive marker; the volumes after it are missing."
             )
             observed_kind = end

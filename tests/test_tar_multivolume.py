@@ -23,14 +23,14 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.tar.multivolume import stitch_skips
+from archivey.internal.backends.tar.multivolume import StitchedTar, stitch_volumes
 from archivey.types import ArchiveFormat
 
 FIXTURES = Path(__file__).parent / "fixtures" / "external" / "tar_multivolume_gnu"
 
 
 def _volumes(name: str) -> list[Path]:
-    return sorted(FIXTURES.glob(f"{name}-*.tar"))
+    return sorted(FIXTURES.glob(f"{name}-[0-9].tar"))
 
 
 def _expected() -> dict[str, dict[str, bytes]]:
@@ -59,6 +59,18 @@ def _expected() -> dict[str, dict[str, bytes]]:
         "f2.bin": zero_end_f2,
         "f3.txt": b"after a boundary\n" * 35,
     }
+    end_next = {"f1.bin": b"\x01" + rnd.randbytes(9727)}
+    mid_gap = {
+        "f1.bin": rnd.randbytes(19456),
+        "f2.txt": b"after a volume of f1\n" * 30,
+    }
+    n120 = "n" * 120
+    long_name_set = {"f1.bin": rnd.randbytes(9728), n120: b"long name\n" * 15}
+    long_name_cut = {"f1.bin": rnd.randbytes(9216), n120: b"long name\n" * 15}
+    dataless = {"a.bin": rnd.randbytes(9728), "z.txt": b"has data\n" * 20}
+    sparse = bytearray(230000)
+    sparse[0:5000] = rnd.randbytes(5000)
+    sparse[200000:230000] = rnd.randbytes(30000)
     return {
         "basic": basic,
         "label": label,
@@ -66,7 +78,13 @@ def _expected() -> dict[str, dict[str, bytes]]:
         "header-last": header_last,
         "end-split": end_split,
         "zero-end": zero_end,
-        "end-next": {"f1.bin": b"\x01" + rnd.randbytes(9727)},
+        "end-next": end_next,
+        "mid-gap": mid_gap,
+        "long-name": long_name_set,
+        "long-name-cut": long_name_cut,
+        "dataless": dataless,
+        "sparse": {"s.bin": bytes(sparse), "z.txt": b"after sparse\n" * 20},
+        "links": {"a.bin": rnd.randbytes(9728)},
     }
 
 
@@ -113,17 +131,50 @@ def test_volumes_named_as_split_parts_are_found_and_stitched(tmp_path: Path) -> 
     assert files == EXPECTED["basic"]
 
 
+def _list(volumes: list[Path] | list[io.BytesIO]) -> list[str]:
+    with open_archive(volumes) as archive:
+        return [member.name for member in archive.members()]
+
+
 def test_a_missing_middle_volume_is_named_as_missing() -> None:
+    """The walk checks each volume join inside a member: ``basic-3`` continues
+    ``big.bin`` at byte 17920, but without ``basic-2`` its bytes would follow byte
+    9216 of it."""
     volumes = _volumes("basic")
     del volumes[1]
-    with pytest.raises(TruncatedError, match="basic-3.tar continues 'big.bin'"):
-        open_archive(volumes)
+    match = "basic-3.tar continues a member at byte 17920, .* inside 'big.bin'"
+    with pytest.raises(TruncatedError, match=match):
+        _list(volumes)
 
 
 def test_volumes_out_of_order_are_refused() -> None:
     first, second, third, fourth = _volumes("basic")
     with pytest.raises(TruncatedError, match="out of order"):
-        open_archive([first, third, second, fourth])
+        _list([first, third, second, fourth])
+
+
+def test_a_missing_volume_before_a_member_boundary_is_named_as_missing() -> None:
+    """``mid-gap-3`` starts on a member boundary (an ``M`` header with offset 0, then
+    ``f2.txt``'s own header), but ``mid-gap-1`` ends inside ``f1.bin``: the volume
+    between them is missing. GNU tar 1.35 refuses this set too."""
+    first, _second, third = _volumes("mid-gap")
+    with pytest.raises(TruncatedError, match="mid-gap-3.tar continues a member at"):
+        _list([first, third])
+
+
+def test_a_missing_volume_inside_a_sparse_member_is_named_as_missing() -> None:
+    """A sparse member's ``M`` offsets count its logical bytes, so the check compares
+    offset plus size with its logical size."""
+    volumes = _volumes("sparse")
+    del volumes[2]
+    with pytest.raises(TruncatedError, match="sparse-4.tar continues .* 's.bin'"):
+        _list(volumes)
+
+
+def test_a_missing_first_volume_is_found_before_the_rest_is_looked_at() -> None:
+    first, second, third, fourth = _volumes("basic")
+    with pytest.raises(TruncatedError, match="the volumes before it are missing"):
+        open_archive([second, first, third, fourth])
 
 
 def test_a_missing_first_volume_is_named_as_missing() -> None:
@@ -144,14 +195,31 @@ def test_a_missing_last_volume_is_named_as_missing() -> None:
         open_archive(_volumes("basic")[:3])
 
 
-def test_a_later_volume_that_continues_nothing_is_corrupt() -> None:
+def test_a_later_volume_that_continues_nothing_is_refused() -> None:
+    """A volume that starts with a member's own header continues nothing, which GNU
+    tar writes only after a volume that ends on a member boundary."""
     plain = io.BytesIO()
     with tarfile.open(fileobj=plain, mode="w", format=tarfile.GNU_FORMAT) as tar:
         tar.addfile(tarfile.TarInfo("other.txt"), io.BytesIO(b""))
-    volumes: list[object] = [io.BytesIO(p.read_bytes()) for p in _volumes("basic")]
+    volumes = [io.BytesIO(p.read_bytes()) for p in _volumes("basic")]
     volumes[2] = io.BytesIO(plain.getvalue())
-    with pytest.raises(CorruptionError, match="does not start with a continuation"):
+    with pytest.raises(TruncatedError, match="basic-4.tar|part 3"):
+        _list(volumes)  # type: ignore[arg-type]
+
+
+def test_a_later_volume_that_is_no_tar_is_corrupt() -> None:
+    volumes = [io.BytesIO(p.read_bytes()) for p in _volumes("basic")]
+    volumes[2] = io.BytesIO(b"\x01" * 10240)
+    with pytest.raises(CorruptionError, match="does not start with a TAR header"):
         open_archive(volumes)  # type: ignore[arg-type]
+
+
+def test_a_volume_that_starts_with_a_member_after_a_boundary_is_read() -> None:
+    """GNU tar writes no ``M`` header when nothing with data follows: ``links-2``
+    starts with a symbolic link's own header."""
+    with open_archive(_volumes("links")) as archive:
+        names = [member.name for member in archive.members()]
+    assert names == ["a.bin", "l1", "l2"]
 
 
 def test_a_list_of_whole_tar_archives_is_still_refused() -> None:
@@ -195,7 +263,7 @@ def test_the_skips_are_the_continuation_headers() -> None:
     """One block per ``M`` header, plus one per ``V`` label before it; nothing for a
     volume that holds only the end-of-archive marker."""
 
-    def skips(name: str) -> list[int] | None:
+    def stitched(name: str) -> StitchedTar | None:
         data = b"".join(path.read_bytes() for path in _volumes(name))
         sizes = [path.stat().st_size for path in _volumes(name)]
         starts = [sum(sizes[:index]) for index in range(len(sizes))]
@@ -204,19 +272,33 @@ def test_the_skips_are_the_continuation_headers() -> None:
             return data[offset : offset + n]
 
         names = [path.name for path in _volumes(name)]
-        return stitch_skips(read_at, list(zip(starts, sizes, strict=True)), names)
+        return stitch_volumes(read_at, list(zip(starts, sizes, strict=True)), names)
 
-    assert skips("basic") == [0, 512, 512, 512]
-    assert skips("label") == [0, 1024]
-    assert skips("boundary") == [0, 512]
-    assert skips("end-split") == [0, 0]
+    def skips(name: str) -> tuple[int, ...]:
+        found = stitched(name)
+        assert found is not None
+        return found.skips
+
+    assert skips("basic") == (0, 512, 512, 512)
+    assert skips("label") == (0, 1024)
+    assert skips("boundary") == (0, 512)
+    assert skips("end-split") == (0, 0)
+    boundary = stitched("boundary")
+    assert boundary is not None
+    # Where each later volume's kept bytes start, and the M header's offset and size.
+    assert [join[:3] for join in boundary.joins] == [(10240, 0, 800)]
+    end_split = stitched("end-split")
+    assert end_split is not None
+    # The last volume holds only the end-of-archive marker: it continues nothing.
+    assert [join[:3] for join in end_split.joins] == [(10240, None, None)]
 
 
 def test_a_joined_file_drops_the_skipped_bytes_of_each_volume() -> None:
     from archivey.internal.volumes import ConcatenatedFile
 
     parts = [io.BytesIO(b"HHabc"), io.BytesIO(b"HHHdef"), io.BytesIO(b"gh")]
-    joined = ConcatenatedFile(parts, skips=[2, 3, 0])  # type: ignore[arg-type]
+    stitched = StitchedTar(skips=(2, 3, 0), joins=(), names=("1", "2", "3"))
+    joined = ConcatenatedFile(parts, stitched_tar=stitched)  # type: ignore[arg-type]
     assert joined.size == 8
     assert joined.volume_ranges == [(0, 3), (3, 3), (6, 2)]
     assert joined.read() == b"abcdefgh"
@@ -262,11 +344,39 @@ def test_a_missing_volume_that_started_on_a_member_boundary_is_not_seen() -> Non
         assert [m.name for m in archive.members()] == ["f1.bin", "f3.txt"]
 
 
+def _relabelled(volume: Path, number: int) -> io.BytesIO:
+    data = bytearray(volume.read_bytes())
+    name = data[0:100].rstrip(b"\0")
+    data[0:100] = name[:-1].ljust(99, b"\0") + b"\0"
+    data[0 : len(name)] = name[:-1] + str(number).encode()
+    data[148:156] = b"        "
+    data[148:156] = b"%06o\0 " % sum(data[:512])
+    return io.BytesIO(bytes(data))
+
+
 def test_a_labelled_volume_out_of_place_is_refused() -> None:
     """``-V`` labels number the volumes, which catches what offsets cannot."""
-    first = _volumes("label")[0]
-    with pytest.raises(TruncatedError, match="labelled volume 1, but it is volume 2"):
-        open_archive([first, first])
+    first, second = _volumes("label")
+    third = _relabelled(second, 3)
+    with pytest.raises(TruncatedError, match="labelled volume 3, but it is volume 2"):
+        open_archive([io.BytesIO(first.read_bytes()), third])
+
+
+def test_a_labelled_whole_archive_after_another_is_not_a_set() -> None:
+    """A ``V`` label opens a later volume, but only an ``M`` header after it makes
+    the volume a continuation: a whole labelled archive is not one."""
+    labelled = io.BytesIO()
+    with tarfile.open(fileobj=labelled, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        label = tarfile.TarInfo("other Volume 2")
+        label.type = b"V"
+        tar.addfile(label)
+        tar.addfile(tarfile.TarInfo("b.txt"), io.BytesIO(b""))
+    whole = io.BytesIO()
+    with tarfile.open(fileobj=whole, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        tar.addfile(tarfile.TarInfo("a.txt"), io.BytesIO(b""))
+    parts = [io.BytesIO(whole.getvalue()), io.BytesIO(labelled.getvalue())]
+    with pytest.raises(UnsupportedFeatureError, match="does not support multi-volume"):
+        open_archive(parts)
 
 
 def test_a_whole_archive_and_an_empty_one_are_not_a_set() -> None:

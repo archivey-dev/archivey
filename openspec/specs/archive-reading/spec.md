@@ -265,15 +265,21 @@ is one RAR file, not RAR volumes. A split set SHALL be read under its base name
 single-file member's name see the file that was cut; a numbered set keeps its first
 part's name. A GNU tar multi-volume set (`tar -M`), as a list or by split-part
 names, SHALL be read as the one archive GNU tar wrote: every volume after the first
-opens with an optional `V` label and an `M` continuation header, which SHALL be dropped
-once checked against the bytes kept before it (the member it names has its header
-where its offset puts it, with the same name and size). A first volume that starts
-with an `M` header, a check that fails, a `V` label whose volume number ("LABEL Volume
+opens with an optional `V` label and an `M` continuation header, which SHALL be
+dropped. Where nothing runs on into a volume, GNU tar may write no `M` header: the
+volume then starts with the end of the archive or with a member's own header. When
+the members are listed, each `M` header SHALL be checked against the member the walk
+finds where its volume joins: in the member's data, its offset and size add up to the
+member's size and its size is the bytes left from there; among the member's headers,
+its offset is 0. A volume with no `M` header SHALL join on a member boundary or in the
+end of the archive. A first volume that starts with an `M` header, a check that
+fails, a `V` label whose volume number ("LABEL Volume
 N") is not the volume's place in the set, and a last volume after which the archive has
 no end-of-archive marker SHALL raise `TruncatedError` naming the volume. A missing
-volume that started on a member boundary leaves the bytes around the gap whole, so it is
-not seen unless the volumes are labelled; GNU tar does not see it either; a later volume with no
-continuation header SHALL raise `CorruptionError`; a set in GNU tar's POSIX format
+volume that both started and ended on a member boundary leaves the bytes around the
+gap whole, so it is
+not seen unless the volumes are labelled; GNU tar does not see it either; a later volume that does
+not start with a TAR header SHALL raise `CorruptionError`; a set in GNU tar's POSIX format
 (`g` headers with `GNU.volume.*` records) SHALL raise `UnsupportedFeatureError`. Any
 other list of two or more sources that are not named parts of one byte-slice set
 SHALL be read only as a multi-volume format (7z, RAR, ZIP), and any other detected
@@ -340,7 +346,7 @@ names any format, which is then honoured and the one file read as that format.
 | `open_archive("x.rar.part1")` beside `x.rar.part2`, or `x.exe.001` + `.002` cut from a RAR SFX | One RAR archive, not a RAR volume set |
 | `open_archive([BytesIO(...), BytesIO(...)])` holding a cut `.tar.gz` | `UnsupportedFeatureError`: unnamed sources are not known to be one file |
 | `open_archive([v1.tar, v2.tar, v3.tar])` written by `tar -c -M -f v1.tar -f v2.tar -f v3.tar` (or `x.tar.part1` … by name) | One `TAR` reader over the archive GNU tar wrote, `is_multivolume = True` |
-| The same set missing `v2.tar`, or with `v1.tar` or `v3.tar` missing | `TruncatedError` naming the volume where the gap shows |
+| The same set missing `v2.tar`, or with `v1.tar` or `v3.tar` missing | `TruncatedError` naming the volume where the gap shows: at open for the first or last, when the members are listed for one in the middle |
 | `open_archive([a.tar, b.tar])`, two whole archives | `UnsupportedFeatureError`: `b.tar` continues nothing |
 | `open_archive("q.part1.rar")` (or `x.7z.001`) beside its set and a stray `q.part02.rar` (`x.7z.0002`) | The set `q.part1`, `q.part2`, `q.part3`; the stray is not read |
 | `open_archive("archive.exe")` with `archive.r00` siblings | One logical RAR archive; `.exe` / `.sfx` is volume 1 |

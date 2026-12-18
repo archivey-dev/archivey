@@ -31,10 +31,11 @@ those skip this directory: read alone, it is the last part of a set.
 Multi-volume sets from GNU tar 1.35, `tar -c -M -L 10 --format=gnu
 --mtime=@1766016000 --owner=0 --group=0 --numeric-owner --mode=u=rw,go=r --sort=name
 -f NAME-1.tar -f NAME-2.tar …`, so every volume but the last is 10 KiB. Each later
-volume opens with an `M` continuation header (after a `V` label in `label`). The
-member contents come from `random.Random(20261218)` and fixed text;
-`tests/test_tar_multivolume.py` rebuilds them and compares every byte. Written on
-2026-12-18.
+volume opens with an `M` continuation header (after a `V` label in `label`), except
+where `links` says. `sparse` adds `-S`. The member contents come from
+`random.Random(20261218)` and fixed text; `tests/test_tar_multivolume.py` rebuilds them
+and compares every byte. A `V` header's mtime is the time of writing, so `label` is not
+rebuilt byte for byte. Written on 2026-12-18.
 
 | Set | What it pins |
 | --- | --- |
@@ -45,6 +46,12 @@ member contents come from `random.Random(20261218)` and fixed text;
 | `end-split-1..2` | the end-of-archive marker is cut across the volumes: the second holds only zero blocks, with no `M` header |
 | `end-next-1..2` | the only member's data ends exactly at the end of the first volume, so the whole end-of-archive marker is on the second |
 | `zero-end-1..3` | the second and third volumes each start on a member boundary, and the second ends with `f2.bin`, whose last 2 048 bytes are zero: dropping a volume shows in no byte nearby |
+| `mid-gap-1..3` | `f1.bin` fills the first two volumes and the third starts on a member boundary (an `M` header with offset 0, then `f2.txt`): without the second, the first ends inside `f1.bin` |
+| `long-name-1..2` | a 120-character name starts the second volume: an `M` header with the name cut to 100 characters and offset 0, then the `L` record |
+| `long-name-cut-1..2` | the same name's `L` header is the last block of the first volume: the `M` header (offset 0) comes between it and the name it carries |
+| `dataless-1..2` | a directory and a symbolic link start the second volume: its `M` header names `z.txt`, the next member with data, with offset 0 |
+| `links-1..2` | two symbolic links start the second volume and no member with data follows: GNU writes no `M` header, the volume starts with the link's own header |
+| `sparse-1..5` | a sparse member (`-S`: 5 000 bytes, a hole, 30 000 bytes, 230 000 in all) across five volumes: each `M` offset counts logical bytes, its size stored bytes |
 
 GNU tar is not on the macOS or Windows CI images (bsdtar has no `-M`), so these are
 committed rather than built at test time.

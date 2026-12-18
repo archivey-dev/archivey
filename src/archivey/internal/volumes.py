@@ -88,6 +88,8 @@ if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
     from fsspec.core import OpenFile
 
+    from archivey.internal.backends.tar.multivolume import StitchedTar
+
 if TYPE_CHECKING:
     # An ``fsspec.core.OpenFile`` is a source too; fsspec is never imported at run
     # time, so the run-time alias leaves it out (it only matters to a type checker).
@@ -909,14 +911,17 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
     position the caller hands it in is ignored. Pass a sliced view to contribute
     a window of a larger stream.
 
-    ``skips`` drops that many bytes from the start of each volume: a GNU tar
-    multi-volume set opens every later volume with headers that are not part of the
-    archive (:func:`_stitched_tar_volumes`). Offsets and :attr:`volume_ranges` count
-    only the bytes kept, and :attr:`drops_volume_headers` is true.
+    ``stitched_tar`` joins a GNU tar multi-volume set: every later volume opens with
+    headers that are not part of the archive, and its ``skips`` drops that many bytes
+    from the start of each volume (:func:`_stitched_tar_volumes`). Offsets and
+    :attr:`volume_ranges` count only the bytes kept.
     """
 
     def __init__(
-        self, sources: Sequence[Path | BinaryIO], *, skips: Sequence[int] = ()
+        self,
+        sources: Sequence[Path | BinaryIO],
+        *,
+        stitched_tar: StitchedTar | None = None,
     ) -> None:
         super().__init__()
         # First, before anything that can raise: ``close()`` reads it, and
@@ -931,8 +936,10 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
             source for source in sources if isinstance(source, Path)
         ]
         self._volume_items: list[Path | BinaryIO] = list(sources)
-        self._drops_volume_headers = bool(skips)
-        self._skips: list[int] = list(skips) or [0] * len(sources)
+        self._stitched_tar = stitched_tar
+        self._skips: list[int] = (
+            list(stitched_tar.skips) if stitched_tar else [0] * len(sources)
+        )
         assert len(self._skips) == len(sources)
         # Every read seeks the volume it lands in, so one member stream among the
         # parts makes a read near its end a re-decode of that member.
@@ -998,10 +1005,10 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
         return list(self._volume_paths)
 
     @property
-    def drops_volume_headers(self) -> bool:
-        """Whether this joins a GNU tar multi-volume set, the headers between its
-        volumes dropped (``skips``)."""
-        return self._drops_volume_headers
+    def stitched_tar(self) -> StitchedTar | None:
+        """The GNU tar multi-volume set this joins, the headers between its volumes
+        dropped; ``None`` for any other set."""
+        return self._stitched_tar
 
     @property
     def volume_items(self) -> list[Path | BinaryIO]:
@@ -1660,12 +1667,12 @@ def _stitched_tar_volumes(joined: ConcatenatedFile) -> ConcatenatedFile | None:
 
     Reads the first block of the first two volumes, and when they are such a set, the
     first blocks of every volume and the end of the last
-    (:func:`~archivey.internal.backends.tar.multivolume.stitch_skips`). Closes
+    (:func:`~archivey.internal.backends.tar.multivolume.stitch_volumes`). Closes
     ``joined`` when it returns a stitched set, and when the set does not hold
     together.
     """
     # Imported here: the layout is the TAR backend's, and most sets are not TAR.
-    from archivey.internal.backends.tar.multivolume import stitch_skips
+    from archivey.internal.backends.tar.multivolume import stitch_volumes
 
     def read_at(offset: int, n: int) -> bytes:
         joined.seek(offset)
@@ -1676,11 +1683,11 @@ def _stitched_tar_volumes(joined: ConcatenatedFile) -> ConcatenatedFile | None:
         for n, item in enumerate(joined.volume_items, start=1)
     ]
     try:
-        skips = stitch_skips(read_at, joined.volume_ranges, names)
-        if skips is None:
+        found = stitch_volumes(read_at, joined.volume_ranges, names)
+        if found is None:
             joined.seek(0)
             return None
-        stitched = ConcatenatedFile(joined.volume_items, skips=skips)
+        stitched = ConcatenatedFile(joined.volume_items, stitched_tar=found)
     except BaseException:
         joined.close()
         raise

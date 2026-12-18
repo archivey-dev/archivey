@@ -1,4 +1,5 @@
-"""GNU tar multi-volume sets (``tar -M``): find the headers to drop between volumes.
+"""GNU tar multi-volume sets (``tar -M``): find the headers to drop between volumes,
+and check the volumes join.
 
 ``tar -c -M -L SIZE -f v1.tar -f v2.tar …`` cuts one archive into volumes of ``SIZE``
 KiB. Every volume after the first opens with headers that are not part of the
@@ -7,19 +8,27 @@ The ``M`` header names the member whose data runs on in this volume, how many of
 bytes the earlier volumes hold (``offset``, at byte 369) and how many are left
 (``size``). Its data follows at once. When a volume starts on a member boundary, the
 ``M`` header still comes, with offset 0, and the member's own header follows it.
+When no member with data is left, GNU tar writes no ``M`` header: the volume starts
+with a member's own header (a link, say) or with the end of the archive.
 
 Dropping those headers leaves the archive GNU tar wrote, which the TAR reader reads
-as one file. Each continuation is checked against the bytes kept before it: the
-member it names must have its header where its offset puts it, with a matching name
-and size. A volume missing from the middle, or volumes in the wrong order, fail
-that check, except where a missing volume started on a member boundary: its ``M``
-header has offset 0 and the bytes before the next volume say nothing, so neither
-archivey nor GNU tar can see the gap. In a set written with ``-V``, each label numbers
-its volume ("LABEL Volume N"), and a number out of place is refused. The last volume
-must end with the end-of-archive marker: its tail is checked here, and the TAR reader
-raises when its walk of the joined set ends without one (``drops_volume_headers``).
-Without it, the volumes after it are missing, as GNU tar would ask for the next volume
-there.
+as one file. Each later volume is kept as a join (:class:`VolumeJoin`): where its
+bytes start in the joined archive, and the ``M`` header's offset and size. The TAR
+reader checks each member it walks against the joins inside it
+(:meth:`StitchedTar.check_member`): in the member's data, offset plus size is the
+member's size and size is the bytes left from the join; among its headers the offset
+is 0. A volume missing from the middle, or volumes in the wrong order, fail that
+check, except a missing volume that both started and ended on a member boundary:
+neither archivey nor GNU tar can see that gap. In a set written with ``-V``, each
+label numbers its volume ("LABEL Volume N"), and a number out of place is refused.
+The last volume must end with the end-of-archive marker: its tail is checked here,
+and the TAR reader raises when its walk of the joined set ends without one. Without
+it, the volumes after it are missing, as GNU tar would ask for the next volume there.
+
+The check uses offsets and sizes, not names: an ``M`` header keeps only the first 100
+bytes of a name, and at a member boundary it names the next member with data, after a
+directory or a link. For a sparse member the offset counts logical bytes and the size
+stored bytes, so offset plus size is still the member's size.
 
 GNU tar's POSIX format writes continuations as ``g`` headers with ``GNU.volume.*``
 records instead; such a set is refused by name. The layout was taken from sets GNU
@@ -29,7 +38,10 @@ tar 1.35 wrote (``tests/fixtures/external/tar_multivolume_gnu/``).
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, NamedTuple
 
 from archivey.exceptions import CorruptionError, TruncatedError, UnsupportedFeatureError
 from archivey.internal.backends.tar.parser import (
@@ -57,7 +69,70 @@ _PAX_PROBE = 4 * BLOCKSIZE
 # GNU tar names each volume's ``V`` header "LABEL Volume N" when it writes ``-M -V``.
 _LABEL_NUMBER = re.compile(rb" Volume ([0-9]{1,9})\Z")
 
+if TYPE_CHECKING:
+    from archivey.internal.backends.tar.parser import TarEntry
+
 ReadAt = Callable[[int, int], bytes]
+
+
+class VolumeJoin(NamedTuple):
+    """Where a later volume of a GNU tar multi-volume set joins the archive."""
+
+    at: int  # where the volume's kept bytes start in the joined archive
+    # The ``M`` header's offset (member bytes earlier volumes hold) and size (member
+    # bytes stored from here on). A volume that starts with a member's own header,
+    # as GNU tar writes when no member with data follows, has offset 0 and size
+    # ``None``; one that holds only the end of the archive continues nothing, and
+    # has both ``None``.
+    offset: int | None
+    size: int | None
+    volume: str  # the volume's name, for messages
+
+
+@dataclass(frozen=True, slots=True)
+class StitchedTar:
+    """A GNU tar multi-volume set, as :func:`stitch_volumes` found it."""
+
+    skips: tuple[int, ...]  # bytes dropped from the start of each volume
+    joins: tuple[VolumeJoin, ...]  # one per later volume, sorted by ``at``
+    names: tuple[str, ...]  # each volume's name, for messages
+
+    def check_headers(self, start: int, stop: int) -> None:
+        """Raise :class:`TruncatedError` when a volume joins from ``start`` to
+        ``stop``, where the walk reads headers, but continues a member's data."""
+        index = bisect_left(self.joins, start, key=lambda join: join.at)
+        while index < len(self.joins) and self.joins[index].at <= stop:
+            join = self.joins[index]
+            index += 1
+            if join.offset:
+                self._refuse(join, "among headers")
+
+    def check_member(self, entry: TarEntry) -> None:
+        """Raise :class:`TruncatedError` when a join inside ``entry`` does not
+        continue it: a volume before the join is missing, or the volumes are out of
+        order."""
+        start = entry.header_offset
+        end = entry.data_offset + entry.stored_size
+        index = bisect_left(self.joins, start, key=lambda join: join.at)
+        while index < len(self.joins) and self.joins[index].at < end:
+            join = self.joins[index]
+            index += 1
+            if not _continues(join, entry):
+                self._refuse(join, f"inside {quoted(_shown(entry.name))}")
+
+    def _refuse(self, join: VolumeJoin, where: str) -> None:
+        what = (
+            "holds only the end of the archive"
+            if join.offset is None
+            else f"continues a member at byte {join.offset}"
+        )
+        raise TruncatedError(
+            f"Incomplete GNU tar multi-volume set {self.names[0]}: {join.volume} "
+            f"{what}, but the volumes before it end elsewhere, {where}; a volume is "
+            "missing or the volumes are out of order",
+            source_format=ArchiveFormat.TAR,
+            archive_name=join.volume,
+        )
 
 
 def _raw_name(block: bytes) -> bytes:
@@ -121,51 +196,54 @@ def _is_posix_continuation(read_at: ReadAt, start: int, header: HeaderBlock) -> 
     return b" GNU.volume." in records
 
 
+def _continues(join: VolumeJoin, entry: TarEntry) -> bool:
+    """Whether ``join``, inside ``entry``, continues it."""
+    offset, size = join.offset, join.size
+    if offset is None:
+        # The end of the archive: no member runs on into it.
+        return False
+    if size is None:
+        # A member's own header starts the volume: only a boundary is continued.
+        return offset == 0 and join.at == entry.header_offset
+    if join.at < entry.data_offset:
+        # Among the member's headers: GNU tar writes offset 0 there, with a size that
+        # need not be this member's (the next member with data). A sparse member's
+        # offset counts logical bytes, so its headers may give offset plus size.
+        return offset == 0 or (
+            size == entry.stored_size and offset + size == entry.size
+        )
+    # In its data: the bytes left from here, and the bytes before (logical bytes for
+    # a sparse member), add up to the member's size.
+    return (
+        size == entry.data_offset + entry.stored_size - join.at
+        and offset + size == entry.size
+    )
+
+
 def _shown(name: bytes) -> str:
     return name.decode("utf-8", "backslashreplace")
 
 
-def stitch_skips(
+def stitch_volumes(
     read_at: ReadAt, ranges: Sequence[tuple[int, int]], names: Sequence[str]
-) -> list[int] | None:
-    """How many bytes to drop from the start of each volume, or ``None`` when the
-    volumes are not a GNU tar multi-volume set.
+) -> StitchedTar | None:
+    """How to join the volumes into one archive, or ``None`` when they are not a GNU
+    tar multi-volume set.
 
     ``read_at(offset, n)`` reads the volumes joined back to back; ``ranges`` holds each
     volume's ``(start, size)`` there and ``names`` its name for messages. The set is
-    one when its first volume starts with a TAR header and its second with a ``V`` or
-    ``M`` header; anything else is left to the caller. A set that is one but does not
-    hold together raises: :class:`TruncatedError` when a volume is missing,
-    :class:`CorruptionError` when a later volume does not continue the archive, and
-    :class:`UnsupportedFeatureError` for a POSIX-format set.
+    one when its first volume starts with a TAR header and its second with an ``M``
+    header, after a ``V`` label if it has one; anything else is left to the caller. A
+    set that is one but does not hold together raises: :class:`TruncatedError` when a
+    volume is missing, :class:`CorruptionError` when a later volume does not continue
+    the archive, and :class:`UnsupportedFeatureError` for a POSIX-format set. The
+    joins are checked later, by the TAR reader's walk.
     """
     if len(ranges) < 2:
         return None
     first_start, first_size = ranges[0]
     _skip, first_number, first_block, first = _after_label(read_at, first_start)
     if not isinstance(first, HeaderBlock):
-        return None
-    second_start = ranges[1][0]
-    _block, second = _header(read_at, second_start)
-    if isinstance(second, ZeroBlock):
-        # A last volume that holds only the end of the archive: GNU tar writes one when
-        # all or part of the end-of-archive marker does not fit in the volume before,
-        # which then ends in data or in one zero block. A whole archive ends in two, so
-        # a whole archive and an empty one are not taken for this.
-        if len(ranges) != 2 or not _ends_without_end_marker(
-            read_at, first_start, first_size
-        ):
-            return None
-    elif not isinstance(second, HeaderBlock):
-        return None
-    elif _is_posix_continuation(read_at, second_start, second):
-        raise UnsupportedFeatureError(
-            "GNU tar multi-volume sets in the POSIX format are not supported "
-            "(the parts continue with GNU.volume records)",
-            source_format=ArchiveFormat.TAR,
-            archive_name=names[0],
-        )
-    elif second.typeflag not in (_CONTINUATION, _VOLUME_LABEL):
         return None
     if first.typeflag == _CONTINUATION:
         raise TruncatedError(
@@ -176,64 +254,70 @@ def stitch_skips(
             source_format=ArchiveFormat.TAR,
             archive_name=names[0],
         )
+    second_start = ranges[1][0]
+    _skip, _number, _block, second = _after_label(read_at, second_start)
+    if isinstance(second, HeaderBlock) and _is_posix_continuation(
+        read_at, second_start, second
+    ):
+        raise UnsupportedFeatureError(
+            "GNU tar multi-volume sets in the POSIX format are not supported "
+            "(the parts continue with GNU.volume records)",
+            source_format=ArchiveFormat.TAR,
+            archive_name=names[0],
+        )
+    if not isinstance(second, (HeaderBlock, ZeroBlock)):
+        return None
+    if (
+        not isinstance(second, HeaderBlock) or second.typeflag != _CONTINUATION
+    ) and not _ends_without_end_marker(read_at, first_start, first_size):
+        # GNU tar starts a later volume without an ``M`` header when nothing of a
+        # member runs on into it: with the end of the archive, or with members that
+        # have no data, such as links, when no member with data follows. The volume
+        # before then ends without the end-of-archive marker. A whole archive ends
+        # with it, so a whole archive after another, labelled or not, and an empty
+        # one, are not taken for a set.
+        return None
     _check_label_number(first_number, 0, names)
 
     skips = [0]
-    # Where each volume's kept bytes start in the stitched archive, and their length.
-    kept: list[tuple[int, int, int]] = [(0, first_start, first_size)]
-
-    def read_kept(at: int) -> bytes:
-        """The block at ``at`` in the archive the volumes so far stitch into."""
-        out = b""
-        for logical, physical, length in kept:
-            if logical <= at < logical + length:
-                take = min(BLOCKSIZE - len(out), logical + length - at)
-                out += read_at(physical + at - logical, take)
-                at += take
-                if len(out) == BLOCKSIZE:
-                    break
-        return out
-
+    joins: list[VolumeJoin] = []
     end = first_size
     last = len(ranges) - 1
     for index in range(1, len(ranges)):
         start, size = ranges[index]
         skip, number, block, header = _after_label(read_at, start)
         _check_label_number(number, index, names)
-        if isinstance(header, ZeroBlock) and index == last:
+        if isinstance(header, ZeroBlock):
             # The end-of-archive marker, cut across the last two volumes: nothing is
-            # continued.
+            # continued, and the walk checks no member runs on into it.
+            if index != last:
+                raise TruncatedError(
+                    f"Incomplete GNU tar multi-volume set {names[0]}: {names[index]} "
+                    "holds only the end of the archive, but it is not the last "
+                    "volume; the volumes are out of order",
+                    source_format=ArchiveFormat.TAR,
+                    archive_name=names[index],
+                )
             skips.append(skip)
-            kept.append((end, start + skip, size - skip))
+            joins.append(VolumeJoin(end, None, None, names[index]))
             end += size - skip
             continue
-        if not isinstance(header, HeaderBlock) or header.typeflag != _CONTINUATION:
+        if not isinstance(header, HeaderBlock):
             raise CorruptionError(
                 f"{names[index]} does not continue the GNU tar multi-volume set "
-                f"{names[0]}: it does not start with a continuation header",
+                f"{names[0]}: it does not start with a TAR header",
                 source_format=ArchiveFormat.TAR,
                 archive_name=names[index],
             )
-        name = _raw_name(block)
+        if header.typeflag != _CONTINUATION:
+            # A member's own header: the walk checks the volume before ends on a
+            # member boundary.
+            skips.append(skip)
+            joins.append(VolumeJoin(end, 0, None, names[index]))
+            end += size - skip
+            continue
         offset = _continuation_offset(block, names[index])
-        member_size = offset + header.size
         skip += BLOCKSIZE
-        # At offset 0 the volume may start on a member boundary: the member's own
-        # header follows the ``M``. The bytes before it then say nothing, so a missing
-        # volume that also started on a boundary is not seen here; GNU tar does not see
-        # it either. In a labelled set the label numbers catch it.
-        if not _continues(read_kept, end, offset, name, member_size) and not (
-            offset == 0
-            and _member_header_at(read_at(start + skip, BLOCKSIZE), name, header.size)
-        ):
-            raise TruncatedError(
-                f"Incomplete GNU tar multi-volume set {names[0]}: {names[index]} "
-                f"continues {quoted(_shown(name))} at byte {offset}, but "
-                f"{names[index - 1]} does not end there; a volume is missing or the "
-                "volumes are out of order",
-                source_format=ArchiveFormat.TAR,
-                archive_name=names[index],
-            )
         if skip > size:
             raise TruncatedError(
                 f"{names[index]} ends inside its continuation header",
@@ -241,7 +325,7 @@ def stitch_skips(
                 archive_name=names[index],
             )
         skips.append(skip)
-        kept.append((end, start + skip, size - skip))
+        joins.append(VolumeJoin(end, offset, header.size, names[index]))
         end += size - skip
 
     last_start, last_size = ranges[last]
@@ -255,7 +339,7 @@ def stitch_skips(
             source_format=ArchiveFormat.TAR,
             archive_name=names[last],
         )
-    return skips
+    return StitchedTar(tuple(skips), tuple(joins), tuple(names))
 
 
 def _check_label_number(number: int | None, index: int, names: Sequence[str]) -> None:
@@ -269,30 +353,3 @@ def _check_label_number(number: int | None, index: int, names: Sequence[str]) ->
         source_format=ArchiveFormat.TAR,
         archive_name=names[index],
     )
-
-
-def _member_header_at(block: bytes, name: bytes, size: int | None = None) -> bool:
-    if len(block) < BLOCKSIZE:
-        return False
-    parsed = parse_header_block(block, 0)
-    return (
-        isinstance(parsed, HeaderBlock)
-        and parsed.typeflag != _CONTINUATION
-        and _raw_name(block) == name
-        and (size is None or parsed.size == size)
-    )
-
-
-def _continues(
-    read_kept: Callable[[int], bytes],
-    end: int,
-    offset: int,
-    name: bytes,
-    member_size: int,
-) -> bool:
-    """Whether the member ``name`` of ``member_size`` bytes has its header just before
-    the byte ``offset`` places its data at: ``offset`` bytes before ``end``."""
-    at = end - offset - BLOCKSIZE
-    if at < 0:
-        return False
-    return _member_header_at(read_kept(at), name, member_size)

@@ -123,6 +123,7 @@ from archivey.internal.streams.streamtools.binaryio import (
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
 
+    from archivey.internal.backends.tar.multivolume import StitchedTar
     from archivey.internal.remote import FsspecDecompressed, RangeSource
     from archivey.types import OnSourceRead
 
@@ -148,7 +149,7 @@ class JoinedVolumes(Protocol):
     @property
     def volume_items(self) -> list[Path | BinaryIO]: ...
     @property
-    def drops_volume_headers(self) -> bool: ...
+    def stitched_tar(self) -> StitchedTar | None: ...
     @property
     def seek_is_expensive(self) -> bool: ...
     def read(self, n: int = -1, /) -> bytes: ...
