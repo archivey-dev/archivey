@@ -95,14 +95,16 @@
 - [ ] 0.6 Public listing-limit, timestamp and Unix-mode helpers (ISO, xar, CAB, DMG,
   LHA, ARJ). DMG's are public (its first step): `ReaderContext.keep_metadata`,
   `charge_decoded`, `check_method`, `check_archive_ratio` and `spanning_pass`, and
-  `archivey.formats.is_callers_stop` and `TimeField`; DMG's own encryption and decoders
-  come next
-- [ ] 0.7 `ReaderContext.require_library(name, purpose=)` in place of a crypto facade
+  `archivey.formats.is_callers_stop` and `TimeField`. DMG is done: its six modules and
+  the ADC and LZFSE decoders on the list of 0.1 as one package, encryption on its own
+  `cryptography` after `require_library` (core's 3DES went with it), and LZFSE, LZVN
+  and ADC from `context.speedup` with the Python decoders as the fallback
+- [x] 0.7 `ReaderContext.require_library(name, purpose=)` in place of a crypto facade
   (R29), and `ReaderContext.spanning_check(key)` public (R30): makeself, then DMG.
   makeself is done: both calls public, its module on the list of 0.1, `cryptography`
   imported by the reader itself after `require_library`, and a cut-short last
-  block (`ValueError` from `finalize`) mapped to `TruncatedError` there. DMG waits
-  for its own port
+  block (`ValueError` from `finalize`) mapped to `TruncatedError` there. DMG is
+  done too (see 0.6)
 - [x] 0.8 Nested-archive helpers folded into `ReaderContext.open_nested`; the path
   helpers public (deb, pkg). Done as `open_nested(under=, keep_out=)` and
   `read_nested`, with `collision_key` and `extracted_segments` public for pkg's

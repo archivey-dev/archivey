@@ -22,9 +22,10 @@ import hmac
 import io
 import struct
 import threading
+import typing
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import BinaryIO, NamedTuple
+from typing import TYPE_CHECKING, BinaryIO, NamedTuple
 
 from archivey.diagnostics import (
     ArchiveEofContext,
@@ -44,13 +45,13 @@ from archivey.internal.backends.udif import (
     first_nonzero,
     parse_koly,
 )
-from archivey.internal.overrides import override
-from archivey.internal.streams.crypto import (
-    AesParams,
-    CryptoBackend,
-    get_crypto_backend,
-    note_crypto_use,
-)
+
+# ``typing.override`` (Python 3.12) where there is one. A format written outside
+# archivey carries the same lines, so the module imports no internal name for it.
+if TYPE_CHECKING:
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
 
 SIGNATURE = b"encrcdsa"
 
@@ -322,6 +323,39 @@ def _password_entry(source: ReaderSource, at: int, length: int) -> _PasswordEntr
     )
 
 
+class Ciphers:
+    """The two CBC decryptions an encrypted image needs, from ``cryptography``: AES
+    for the image and most key wraps, 3DES for older key wraps. Made once the reader
+    knows the image is encrypted; ``ReaderContext.require_library`` refuses here, with
+    archivey's install hint, when ``cryptography`` is missing or the caller's policy
+    turns it off, and records it in ``backends_used`` otherwise. The package is
+    imported in the methods, after that check."""
+
+    def __init__(self, context: ReaderContext) -> None:
+        context.require_library(
+            "cryptography.hazmat.primitives.ciphers", purpose="AES decryption"
+        )
+
+    def aes_cbc(self, key: bytes, iv: bytes, data: bytes) -> bytes:
+        """``data``, whole 16-byte blocks, decrypted with AES in CBC mode, no padding
+        removed. The callers check the key and IV sizes and the block alignment."""
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+        decryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+        return decryptor.update(data) + decryptor.finalize()
+
+    def triple_des_cbc(self, key: bytes, iv: bytes, data: bytes) -> bytes:
+        """``data``, whole 8-byte blocks, decrypted with 3DES in CBC mode, no padding
+        removed."""
+        # The decrepit module holds TripleDES from cryptography 43 on; the copy under
+        # ``primitives`` warns and is due for removal.
+        from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
+        from cryptography.hazmat.primitives.ciphers import Cipher, modes
+
+        decryptor = Cipher(TripleDES(key), modes.CBC(iv)).decryptor()
+        return decryptor.update(data) + decryptor.finalize()
+
+
 class Unlocker:
     """The password check for one encrypted image (``NeedsPassword.check``)."""
 
@@ -331,8 +365,7 @@ class Unlocker:
         self._source = source
         self._header = header
         self._context = context
-        self.backend = get_crypto_backend(context.config.formats._libraries_off)
-        note_crypto_use(context._usage)
+        self.ciphers = Ciphers(context)
         # The ciphertext of the blocks that hold the last 512 bytes, where the
         # ``koly`` block is, and of those that hold the first 512, where an old image
         # keeps it (as ``UdifImage`` looks for it).
@@ -404,12 +437,9 @@ class Unlocker:
             "sha1", password, entry.salt, entry.iterations, entry.key_size
         )
         if entry.algorithm == _ALG_AES:
-            stage = self.backend.aes_cbc_decrypt_stage(AesParams(derived, entry.iv))
-            plain = stage.update(entry.wrapped) + stage.finalize()
+            plain = self.ciphers.aes_cbc(derived, entry.iv, entry.wrapped)
         else:
-            plain = self.backend.triple_des_cbc_decrypt(
-                derived, entry.iv, entry.wrapped
-            )
+            plain = self.ciphers.triple_des_cbc(derived, entry.iv, entry.wrapped)
         pad = plain[-1]
         block = len(entry.iv)
         if not 0 < pad <= block or plain[-pad:] != bytes([pad]) * pad:
@@ -441,12 +471,12 @@ class Unlocker:
         self, aes_key: bytes, hmac_key: bytes, first: int, data: bytes
     ) -> bytes:
         return decrypt_blocks(
-            self.backend, aes_key, hmac_key, self._header.block_size, first, data
+            self.ciphers, aes_key, hmac_key, self._header.block_size, first, data
         )
 
 
 def decrypt_blocks(
-    backend: CryptoBackend,
+    ciphers: Ciphers,
     aes_key: bytes,
     hmac_key: bytes,
     block_size: int,
@@ -470,8 +500,7 @@ def decrypt_blocks(
         mac.update(number.to_bytes(4, "big"))
         return mac.digest()[:16]
 
-    stage = backend.aes_cbc_decrypt_stage(AesParams(aes_key, iv_of(first)))
-    out = bytearray(stage.update(data[: count * block_size]))
+    out = bytearray(ciphers.aes_cbc(aes_key, iv_of(first), data[: count * block_size]))
     for index in range(1, count):
         at = index * block_size
         wrong = int.from_bytes(data[at - 16 : at], "big")
@@ -491,12 +520,12 @@ class EncryptedDmgSource(DecryptedImageSource):
         source: ReaderSource,
         header: EncryptedHeader,
         keys: ImageKeys,
-        backend: CryptoBackend,
+        ciphers: Ciphers,
     ) -> None:
         self._encrypted = source
         self._header = header
         self._keys = keys
-        self._backend = backend
+        self._ciphers = ciphers
         self._cache: OrderedDict[int, bytes] = OrderedDict()
         self._lock = threading.Lock()
         length = header.data_size
@@ -544,7 +573,7 @@ class EncryptedDmgSource(DecryptedImageSource):
         )
         keys = self._keys
         return decrypt_blocks(
-            self._backend, keys.aes_key, keys.hmac_key, size, first, data
+            self._ciphers, keys.aes_key, keys.hmac_key, size, first, data
         )
 
     def _cached(self, number: int) -> bytes | None:

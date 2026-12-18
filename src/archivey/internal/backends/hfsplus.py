@@ -37,8 +37,12 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import ReaderContext, ReaderSource, str_retained_bytes
-from archivey.internal import kernels
-from archivey.internal.backends.udif import detail_of
+from archivey.internal.backends.udif import (
+    AppleDecode,
+    apple_decoder,
+    detail_of,
+    panic_of,
+)
 from archivey.types import CompressionAlgorithm, StreamFormat
 
 # Seconds from the HFS epoch (1904-01-01 UTC) to the Unix epoch.
@@ -1044,9 +1048,7 @@ def decmpfs_reader(
     # The file's LZFSE or LZVN decoder: archivey-speedups' kernel when the call allows
     # it.
     apple = (
-        kernels.one_shot_decoder_for(
-            "lzvn" if kind in _LZVN_KINDS else "lzfse", context.config
-        )
+        apple_decoder(context, "lzvn" if kind in _LZVN_KINDS else "lzfse")
         if method is not None
         else None
     )
@@ -1123,11 +1125,11 @@ def _decode_chunk(
     data: bytes,
     want: int,
     cnid: int,
-    apple: kernels.OneShotDecode | None,
+    apple: AppleDecode | None,
 ) -> bytes:
     """One decmpfs chunk, which must decode to exactly ``want`` bytes. ``apple`` is
     the file's LZFSE or raw LZVN decoder
-    (:func:`~archivey.internal.kernels.one_shot_decoder_for`), ``None`` for the other
+    (:func:`~archivey.internal.backends.udif.apple_decoder`), ``None`` for the other
     types."""
     try:
         if kind == 1:
@@ -1172,10 +1174,10 @@ def _decode_chunk(
             assert apple is not None
             out = data[1:] if data[:1] == b"\xff" else apple(data, want)
     except (CorruptionError, TruncatedError) as exc:
-        # A kernel panic stays the cause: it is a bug, not damage (kernels/_select.py).
+        # A kernel panic stays the cause: it is a bug, not damage (``udif.panic_of``).
         raise CorruptionError(
             f"the compressed data of file {cnid}: {detail_of(exc)}"
-        ) from kernels.panic_of(exc)
+        ) from panic_of(exc)
     if len(out) != want:
         raise CorruptionError(
             f"a compressed chunk of file {cnid} (type {kind}) decodes to "
