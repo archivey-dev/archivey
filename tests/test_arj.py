@@ -39,6 +39,7 @@ from archivey.exceptions import (
 )
 from archivey.formats import PasswordConfirmVerdict
 from archivey.internal.backends.arj_reader import ArjReader, _Location
+from archivey.internal.measurement import enable_measurement
 from archivey.internal.password import is_unverified_data_error
 from archivey.types import CompressionAlgorithm, CreateSystem
 from tests.pe_build import elf_file, pe_file
@@ -183,9 +184,8 @@ def test_a_lone_wrong_password_names_both_causes(name: str) -> None:
     decoder or the CRC-32 is what fails, and the error names both causes."""
     with open_archive(_FIXTURES / name, password="wrong") as reader:
         for member in reader.members():
-            with pytest.raises(EncryptionError) as caught:
+            with pytest.raises(EncryptionError, match="the password may be wrong"):
                 reader.read(member)
-            assert is_unverified_data_error(caught.value)
 
 
 def test_every_listed_password_wrong() -> None:
@@ -242,6 +242,22 @@ def test_the_full_checks_draw_the_decoded_byte_budget(name: str) -> None:
         pytest.raises(ResourceLimitError, match="max_nest_decoded_bytes"),
     ):
         reader.read("words.txt")
+
+
+@pytest.mark.parametrize("name", ["garbled_m1.arj", "garbled_m4.arj"])
+def test_the_full_checks_count_as_decoded_bytes(name: str) -> None:
+    """Under measurement, the full check's decoded bytes count in
+    ``io_stats().bytes_decompressed`` as the member read's do: a wrong password tried
+    first decodes the member twice."""
+    size = 15_995  # words.txt
+    with (
+        enable_measurement(),
+        open_archive(_FIXTURES / name, password=["wrong", "secret"]) as reader,
+    ):
+        assert len(reader.read("words.txt")) == size
+        stats = reader.io_stats()
+    assert stats is not None
+    assert stats.bytes_decompressed > size
 
 
 def test_extract_all_asks_the_provider_once(tmp_path: Path) -> None:
