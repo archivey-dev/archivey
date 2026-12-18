@@ -1399,3 +1399,221 @@ def test_a_zip_member_cut_where_its_size_and_crc_end_raises(case: str) -> None:
             pytest.raises(TruncatedError),
         ):
             reader.read(reader.members()[0])
+
+
+@requires("rapidgzip")
+@pytest.mark.parametrize("codec", [Codec.GZIP, Codec.ZLIB, Codec.DEFLATE])
+def test_a_read_to_the_end_that_failed_midway_loses_no_bytes(
+    codec: Codec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read to the end drains the decoder in pieces to run the end check. When a
+    later piece fails, the pieces before it have left the decoder; the retry returns
+    them, so it gets every byte."""
+    from archivey.internal.streams.codecs import stdlib_takeover
+
+    payload = _payload()
+    if codec is Codec.GZIP:
+        blob = gzip.compress(payload, mtime=0)
+    elif codec is Codec.ZLIB:
+        blob = zlib.compress(payload)
+    else:
+        compressor = zlib.compressobj(wbits=-15)
+        blob = compressor.compress(payload) + compressor.flush()
+    monkeypatch.setattr(stdlib_takeover, "_DRAIN_CHUNK", 64 << 10)
+    real_read = stdlib_takeover._StdlibOnAcceleratorError.read
+    calls = 0
+
+    def fails_on_the_second_read(
+        self: stdlib_takeover._StdlibOnAcceleratorError, size: int = -1, /
+    ) -> bytes:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("transient")
+        return real_read(self, size)
+
+    monkeypatch.setattr(
+        stdlib_takeover._StdlibOnAcceleratorError, "read", fails_on_the_second_read
+    )
+    with open_codec_stream(codec, io.BytesIO(blob), config=_config(_ON)) as s:
+        with pytest.raises(OSError, match="transient"):
+            s.read()
+        assert calls == 2
+        assert s.read() == payload
+
+
+def _damaged_for_an_end_check(codec: Codec) -> tuple[bytes, StreamConfig, str]:
+    """A stream only an end check refuses, its config, and the check's method name:
+    gzip with a wrong ISIZE, zlib with a wrong Adler-32, raw DEFLATE and bzip2 with a
+    byte after the end where that is refused."""
+    import bz2
+
+    payload = _payload()
+    if codec is Codec.GZIP:
+        blob = _flip(gzip.compress(payload, mtime=0), -2)
+        return blob, _config(_ON), "_trailer_hands_over"
+    if codec is Codec.ZLIB:
+        return _flip(zlib.compress(payload), -2), _config(_ON), "_confirm_with_stdlib"
+    config = StreamConfig(seekable=True, use_rapidgzip=_ON, refuse_input_after_end=True)
+    if codec is Codec.DEFLATE:
+        compressor = zlib.compressobj(wbits=-15)
+        blob = compressor.compress(payload) + compressor.flush() + b"\0"
+        return blob, config, "stream_end"
+    config = StreamConfig(
+        seekable=True, use_indexed_bzip2=_ON, refuse_input_after_end=True
+    )
+    return bz2.compress(payload) + b"\0", config, "_check_combined_crcs"
+
+
+@requires("rapidgzip")
+@pytest.mark.parametrize("codec", [Codec.GZIP, Codec.ZLIB, Codec.DEFLATE, Codec.BZIP2])
+def test_an_end_check_that_failed_midway_runs_again_on_the_retry(
+    codec: Codec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An end check that marked itself run and then failed with an error that is no
+    verdict (the source, memory, Ctrl-C) runs again on the retry: the read seeks back
+    to where it started, so a retry that skipped the check would return the bytes of
+    a stream the check refuses. Either way the retry raises what a read with no
+    fault raises."""
+    from archivey.exceptions import ArchiveyError
+    from archivey.internal.streams.codecs import bzip2_codec, gzip_codec, zlib_codec
+
+    blob, config, name = _damaged_for_an_end_check(codec)
+    owner: object = {
+        Codec.GZIP: gzip_codec._GzipTruncationCheckStream,
+        Codec.ZLIB: zlib_codec._ZlibAdlerCheckStream,
+        Codec.DEFLATE: zlib_codec,  # the module function the check calls
+        Codec.BZIP2: bzip2_codec._Bzip2EmptyStreamCheck,
+    }[codec]
+    with (
+        open_codec_stream(codec, io.BytesIO(blob), config=config) as s,
+        pytest.raises(ArchiveyError) as verdict,
+    ):
+        s.read()
+    real = getattr(owner, name)
+    calls = 0
+
+    def fails_once(*args: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("transient")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, fails_once)
+    with open_codec_stream(codec, io.BytesIO(blob), config=config) as s:
+        with pytest.raises((OSError, verdict.type)) as first:
+            s.read()
+        with pytest.raises(verdict.type):
+            s.read()
+    # Some rapidgzip builds refuse the damage themselves, so the check is never
+    # reached: the 0.16.0 that CI's py3.15 leg builds from source refuses the byte
+    # after the DEFLATE end, and the 0.16.2 wheel also checks the gzip ISIZE and the
+    # zlib Adler-32. Where the check is reached (the 0.16.0 wheel), the fault met it
+    # and the retry ran it again.
+    if calls:
+        assert first.type is OSError
+        assert calls == 2
+
+
+@requires("rapidgzip")
+@pytest.mark.parametrize("via", ["read", "seek"])
+def test_a_bzip2_fallback_that_failed_to_open_falls_back_again(
+    via: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cut bzip2 stream the accelerator reads as empty falls back to the standard
+    library. When opening it fails with no verdict, the retry falls back again and
+    raises as without the fault, not ``b""`` from the accelerator's empty output."""
+    from archivey.internal.streams.codecs import stdlib_takeover
+
+    blob = b"BZh9"
+    config = StreamConfig(seekable=True, use_indexed_bzip2=_ON)
+    real = stdlib_takeover._SourceViews.for_stdlib
+    calls = 0
+
+    def fails_once(self: stdlib_takeover._SourceViews) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("transient")
+        return real(self)
+
+    monkeypatch.setattr(stdlib_takeover._SourceViews, "for_stdlib", fails_once)
+    with open_codec_stream(Codec.BZIP2, io.BytesIO(blob), config=config) as s:
+        with pytest.raises(OSError, match="transient"):
+            if via == "read":
+                s.read()
+            else:
+                s.seek(0, io.SEEK_END)
+        with pytest.raises(TruncatedError):
+            s.read()
+    assert calls == 2
+
+
+def _fails_once(monkeypatch: pytest.MonkeyPatch, owner: object, name: str) -> list[int]:
+    """Make ``owner.name`` raise ``OSError("transient")`` on its first call only; the
+    returned list counts the calls."""
+    real = getattr(owner, name)
+    calls = [0]
+
+    def fails_once(*args: object, **kwargs: object) -> object:
+        calls[0] += 1
+        if calls[0] == 1:
+            raise OSError("transient")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, fails_once)
+    return calls
+
+
+@requires("rapidgzip")
+def test_a_sized_bzip2_read_whose_layout_check_failed_loses_no_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sized read takes its bytes from the accelerator, then checks the source
+    layout behind them; when that check fails with no verdict, the retry still
+    starts with those bytes."""
+    import bz2
+
+    from archivey.internal.streams.codecs import bzip2_codec
+
+    payload = bytes(range(256)) * 64
+    blob = bz2.compress(payload)
+    config = StreamConfig(seekable=True, use_indexed_bzip2=_ON)
+    calls = _fails_once(monkeypatch, bzip2_codec._Bzip2Layout, "first_gap")
+    with open_codec_stream(Codec.BZIP2, io.BytesIO(blob), config=config) as s:
+        with pytest.raises(OSError, match="transient"):
+            s.read(4096)
+        assert s.tell() == 0
+        assert s.read() == payload
+    assert calls[0] >= 2
+
+
+@requires("rapidgzip")
+@pytest.mark.parametrize("fault", ["_bzip2_stream_starts", "_bzip2_marker_at"])
+def test_a_bzip2_layout_walk_that_failed_walks_again_on_the_retry(
+    fault: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A walk of the source layout that failed with no verdict leaves no blocks
+    marked walked, so the retry still finds the gap and stops there, as a read with
+    no fault does."""
+    import bz2
+
+    from archivey.internal.streams.codecs import CodecParams, bzip2_codec
+
+    blob = bz2.compress(b"first" * 1000) + bz2.compress(b"second" * 1000)
+    config = StreamConfig(seekable=True, use_indexed_bzip2=_ON)
+    params = CodecParams(single_stream=True)
+    with open_codec_stream(
+        Codec.BZIP2, io.BytesIO(blob), config=config, params=params
+    ) as s:
+        expected = s.read()
+    assert expected == b"first" * 1000
+    calls = _fails_once(monkeypatch, bzip2_codec, fault)
+    with open_codec_stream(
+        Codec.BZIP2, io.BytesIO(blob), config=config, params=params
+    ) as s:
+        with pytest.raises(OSError, match="transient"):
+            s.read()
+        assert s.read() == expected
+    assert calls[0] >= 2

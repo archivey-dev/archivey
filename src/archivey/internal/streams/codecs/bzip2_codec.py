@@ -70,6 +70,7 @@ from archivey.internal.streams.codecs.rapidgzip_select import (
 from archivey.internal.streams.codecs.script_payload import check_bzip2
 from archivey.internal.streams.codecs.stdlib_takeover import (
     _accelerator_backstop_source,
+    _EndCheckStream,
     _seek_reached_end,
     _SourceViews,
     _StdlibOnAcceleratorError,
@@ -82,7 +83,6 @@ from archivey.internal.streams.decompressor_stream import (
     truncated_message,
 )
 from archivey.internal.streams.resume import ask_resume_offset
-from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.slice import file_region
 from archivey.types import (
     ArchiveFormat,
@@ -205,7 +205,7 @@ _BZIP2_HEADER_LEN = len(_BZIP2_MAGIC)
 _NO_FURTHER_STREAM = stream_magic()
 
 
-class _Bzip2EmptyStreamCheck(DelegatingStream):
+class _Bzip2EmptyStreamCheck(_EndCheckStream):
     """Hand a silent empty result from rapidgzip's bzip2 decoder to the stdlib engine.
 
     The bundled bzip2 decoder ends the stream with no output and no error when the input is
@@ -298,7 +298,7 @@ class _Bzip2EmptyStreamCheck(DelegatingStream):
         self._layout_checked_at: int | None = None
 
     @override
-    def read(self, size: int = -1, /) -> bytes:
+    def _read(self, size: int, /) -> bytes:
         self._checkClosed()
         if size == 0:
             return b""  # an explicit read(0) is not EOF; it must not trip the check
@@ -306,7 +306,19 @@ class _Bzip2EmptyStreamCheck(DelegatingStream):
         before = takeover.position if takeover is not None else 0
         data = self._inner.read(size)
         if takeover is not None:
-            data = self._stop_at_layout_gap(takeover, before, data, size)
+            try:
+                data = self._stop_at_layout_gap(takeover, before, data, size)
+            except ArchiveyError:
+                raise  # a verdict
+            except BaseException:
+                # No verdict (the source, memory, Ctrl-C): the bytes this read took
+                # are not returned, so the decoder goes back to where it was, and a
+                # retry reads them again (a sized read has no seek back above).
+                try:
+                    takeover.seek(before)
+                except Exception:  # noqa: BLE001, S110 - the read's error is raised
+                    pass
+                raise
         if not self._armed:
             if self._end_unchecked and (not data or size < 0) and self._check_end():
                 data += self._inner.read(size)
@@ -371,9 +383,11 @@ class _Bzip2EmptyStreamCheck(DelegatingStream):
         position = getattr(accelerator, "compressed_position", lambda: None)()
         if position is not None and position == self._layout_checked_at:
             return self._layout.gap
-        self._layout_checked_at = position
         offsets = getattr(accelerator, "available_block_offsets", dict)()
-        return self._layout.first_gap(offsets, self._views.view)
+        gap = self._layout.first_gap(offsets, self._views.view)
+        # Only once the walk returned: a walk that raised checked nothing.
+        self._layout_checked_at = position
+        return gap
 
     def _accelerator(self) -> BinaryIO | None:
         """The accelerator, while it is still the decoder; ``None`` after a takeover,
@@ -389,10 +403,20 @@ class _Bzip2EmptyStreamCheck(DelegatingStream):
         """Check the combined CRCs, then what follows the last stream. Return whether
         the standard library took over at the end to decode a further stream."""
         self._end_unchecked = False
-        first_end = self._check_combined_crcs()
-        if self._config.refuse_input_after_end:
-            self._refuse_input_after_end(first_end)
-        return self._check_trailing_data()
+        inner = self._inner
+        try:
+            first_end = self._check_combined_crcs()
+            if self._config.refuse_input_after_end:
+                self._refuse_input_after_end(first_end)
+            return self._check_trailing_data()
+        except ArchiveyError:
+            raise  # a verdict, or the standard library's own after a handover
+        except BaseException:
+            # No verdict (the source, memory, Ctrl-C): the read that met the end seeks
+            # back to where it started, so the check stays armed for the retry.
+            if self._inner is inner and not getattr(inner, "switched", False):
+                self._end_unchecked = True
+            raise
 
     def _refuse_input_after_end(self, first_end: int | None) -> None:
         """Raise when any byte, a zero too, follows the first stream.
@@ -608,6 +632,7 @@ class _Bzip2EmptyStreamCheck(DelegatingStream):
         takeover.switch_to_stdlib(gap)
         return True
 
+    @override
     def nearest_resume_offset(self, target: int) -> int | None:
         # Sits on the decompressed chain (accelerator, then maybe stdlib fallback).
         return ask_resume_offset(self._inner, target)
@@ -616,10 +641,16 @@ class _Bzip2EmptyStreamCheck(DelegatingStream):
         """Replace a decoder that read the stream as empty with the standard library,
         from the start; a read and a seek fall back here alike. The seek is why this is
         not ``empty_to_stdlib`` of :class:`_StdlibOnAcceleratorError`, which acts on a
-        read only."""
+        read only. Both callers come armed; an open that fails leaves the stream armed,
+        so a retry falls back again (and raises again what the open raised)."""
+        try:
+            stdlib = self._open_stdlib(self._views.for_stdlib())
+        except BaseException:
+            self._armed = True  # the read cleared it before the call
+            raise
         self._armed = False
         self._end_unchecked = False  # the stdlib engine reports its own end
-        self._replace_inner(self._open_stdlib(self._views.for_stdlib()))
+        self._replace_inner(stdlib)
 
 
 # The 48-bit magic numbers that start a bzip2 block and an end-of-stream marker. Each
@@ -717,6 +748,18 @@ class _Bzip2Layout:
             self._restart()
             new = sorted(offsets)
         self._walked = len(offsets)
+        try:
+            return self._walk(new, offsets, open_view)
+        except BaseException:
+            # A walk that raised (the source, memory, Ctrl-C) forgets what it walked,
+            # so the next one walks every block again and finds the same gap.
+            self._restart()
+            raise
+
+    def _walk(
+        self, new: list[int], offsets: dict[int, int], open_view: Callable[[], BinaryIO]
+    ) -> int | None:
+        """The walk of :meth:`first_gap` over the entries ``new``: call that."""
         with open_view() as view:
             for bit in new:
                 if self._next_stream is not None:
