@@ -53,7 +53,6 @@ from archivey.speedups import (
 from archivey.types import OptionalLibrary
 
 if TYPE_CHECKING:
-    from archivey.config import ArchiveyConfig
     from archivey.internal.native_codec import NativeTarget
     from archivey.internal.resource_usage import ResourceUsageRecorder
 
