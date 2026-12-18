@@ -1473,7 +1473,8 @@ def test_an_end_check_that_failed_midway_runs_again_on_the_retry(
     """An end check that marked itself run and then failed with an error that is no
     verdict (the source, memory, Ctrl-C) runs again on the retry: the read seeks back
     to where it started, so a retry that skipped the check would return the bytes of
-    a stream the check refuses."""
+    a stream the check refuses. Either way the retry raises what a read with no
+    fault raises."""
     from archivey.exceptions import ArchiveyError
     from archivey.internal.streams.codecs import bzip2_codec, gzip_codec, zlib_codec
 
@@ -1501,11 +1502,16 @@ def test_an_end_check_that_failed_midway_runs_again_on_the_retry(
 
     monkeypatch.setattr(owner, name, fails_once)
     with open_codec_stream(codec, io.BytesIO(blob), config=config) as s:
-        with pytest.raises(OSError, match="transient"):
+        with pytest.raises((OSError, verdict.type)) as first:
             s.read()
         with pytest.raises(verdict.type):
             s.read()
-    assert calls == 2
+    # Newer rapidgzip builds (0.16.2) check the ISIZE and Adler-32 and refuse a byte
+    # after the end themselves, so the check is never reached there; where it is
+    # (0.16.0), the fault met it and the retry ran it again.
+    if calls:
+        assert first.type is OSError
+        assert calls == 2
 
 
 @requires("rapidgzip")
