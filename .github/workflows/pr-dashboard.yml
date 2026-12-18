@@ -29,7 +29,8 @@ name: PR dashboard
 # when it finishes, through `workflow_run`, so always the default branch's copy with this
 # workflow's token. It has no `pull_request_target` trigger: since 2026-12-02 GitHub
 # blocks that trigger on public repositories unless an Actions event policy allows it, and
-# every such run here ended in `startup_failure`. A second model's review puts its `ok:`
+# every such run here ended in `startup_failure`. GitHub starts no `pull_request` run while
+# the pull request has a merge conflict, so such a row waits for the schedule. A second model's review puts its `ok:`
 # label on or takes it off here (`label_changes`). No job here is named `approvals`,
 # since a skipped job of that name on a head could stand in for the required status; the
 # merge queue's one lives alone in `approvals-merge-queue.yml`.

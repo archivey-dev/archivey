@@ -4,7 +4,9 @@ name: PR dashboard signal
 # starts `pr-dashboard.yml` through `workflow_run`, which runs the default branch's copy
 # with that workflow's token. The dashboard then refreshes the pull request's row, puts a
 # reviewing model's `ok:` label on or takes it off (`scripts/review/pr_dashboard.py`,
-# `label_changes`) and updates the `approvals` status.
+# `label_changes`) and updates the `approvals` status. GitHub starts no `pull_request` run
+# while the pull request has a merge conflict; its row then refreshes on the dashboard's
+# 30-minute schedule.
 #
 # Why not `pull_request_target` on the dashboard itself: since 2026-12-02 GitHub blocks
 # that trigger on public repositories unless an Actions event policy allows it, and each
