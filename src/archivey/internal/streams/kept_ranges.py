@@ -489,12 +489,15 @@ class KeptRangesStream(DelegatingStream):
                     )
                 file.seek(where + len(data) - len(rest) - _MEMORY_FIRST)
                 file.write(rest)
-        except Exception:  # noqa: BLE001 - keeping only saves decoding
+        except BaseException as exc:
             # Undo this write and its charge, and keep nothing more: the read goes
-            # on, and a seek into what was not kept decodes again.
+            # on, and a seek into what was not kept decodes again. An interrupt or a
+            # cancel still propagates, with the store and the charge in step.
             del self._memory[in_memory:]
             self._release(granted)
             self._store_failed = True
+            if not isinstance(exc, Exception):
+                raise
             return False
         self._stored += len(data)
         self._add_range(at, at + len(data), where)

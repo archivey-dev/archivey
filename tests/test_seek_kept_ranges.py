@@ -485,3 +485,30 @@ def test_a_failed_temporary_file_stops_keeping_and_gives_the_charge_back(
             assert kept is not None
             assert kept.kept_bytes == reader._nest.account.seek_kept  # type: ignore[attr-defined]
         assert reader._nest.account.seek_kept == 0  # type: ignore[attr-defined]
+
+
+def test_an_interrupt_while_storing_gives_the_charge_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tempfile
+
+    from archivey.internal.streams import kept_ranges
+
+    monkeypatch.setattr(kept_ranges, "_MEMORY_FIRST", 100)
+
+    def interrupt(*args: object, **kwargs: object) -> object:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(tempfile, "TemporaryFile", interrupt)
+    with open_archive(_zip(tmp_path), seekable_members=True) as reader:
+        with reader.open("m.bin") as stream:
+            stream.read(1000)
+            stream.seek(0)
+            with pytest.raises(KeyboardInterrupt):
+                stream.read(150)
+            stream.seek(0)
+            assert stream.read(5000) == _PAYLOAD[:5000]
+            kept = _kept(stream)
+            assert kept is not None
+            assert kept.kept_bytes == reader._nest.account.seek_kept  # type: ignore[attr-defined]
+        assert reader._nest.account.seek_kept == 0  # type: ignore[attr-defined]
