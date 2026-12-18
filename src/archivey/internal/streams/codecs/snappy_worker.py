@@ -22,8 +22,8 @@ CRCS = ("google_crc32c", "crc32c")
 
 def compress_utils_has(module: Any, algorithm: str) -> bool:
     """Whether the compress-utils ``module`` decodes ``algorithm`` (``"lzo"``,
-    ``"snappy"``). A copy of ``decoder_worker.compress_utils_has``: keep the two in
-    step (this module imports nothing from archivey). Each algorithm is a build
+    ``"snappy"``). ``lzop_worker`` has the same check for LZO1X (this module imports
+    nothing from archivey). Each algorithm is a build
     option of compress-utils, and a build without one raises ``CompressError`` for
     every input, as it does for damaged data.
     ``is_available`` is in every version archivey accepts (0.12.1 and later)."""

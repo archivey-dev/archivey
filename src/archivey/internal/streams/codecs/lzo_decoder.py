@@ -7,8 +7,8 @@ tried in this order: ``archivey-speedups`` (a Rust port of archivey's Python dec
 when it is installed and allowed; ``compress-utils`` (its LZO1X decoder is derived
 from lzokay) when it is installed and built with LZO1X, which is a build option
 (``is_available``); and archivey's decoder in Python (:func:`lzo1x_decompress_python`).
-``lzop_codec`` picks for ``.lzo`` files through public calls, core's ``lzo_codec`` for
-raw LZO1X. The Python one follows ``lzo1x_decompress_safe`` in the Linux kernel
+``lzop_codec`` picks through public calls, for ``.lzo`` files and for raw LZO1X
+(``lzo_codec``). The Python one follows ``lzo1x_decompress_safe`` in the Linux kernel
 (``lib/lzo/lzo1x_decompress_safe.c``), without the LZO-RLE extension, which neither
 lzop nor SquashFS writes.
 

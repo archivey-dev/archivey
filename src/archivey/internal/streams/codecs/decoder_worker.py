@@ -210,35 +210,6 @@ def _load_lz4_block() -> Callable[..., Any]:
     return lambda: block
 
 
-def compress_utils_has(module: Any, algorithm: str) -> bool:
-    """Whether the compress-utils ``module`` decodes ``algorithm`` (``"lzo"``,
-    ``"snappy"``). Each algorithm is a build option of compress-utils, and a build
-    without one raises ``CompressError`` for every input, as it does for damaged data.
-    ``is_available`` is in every version archivey accepts (0.12.1 and later).
-    ``snappy_worker.compress_utils_has`` is a copy: keep the two in step."""
-    try:
-        return bool(module.is_available(algorithm))
-    except ValueError:  # "Unknown algorithm": a name this build does not know
-        return False
-
-
-class _Lzo:
-    """compress-utils' LZO1X decoder: ``decompress`` is the module's, and
-    :meth:`available` says whether this build has LZO1X at all."""
-
-    def __init__(self, module: Any) -> None:
-        self.decompress = module.decompress
-        self._module = module
-
-    def available(self, algorithm: str) -> bool:
-        return compress_utils_has(self._module, algorithm)
-
-
-def _load_lzo() -> Callable[..., Any]:
-    module = importlib.import_module("compress_utils")
-    return lambda: _Lzo(module)
-
-
 def _load_brotli() -> Callable[..., Any]:
     return importlib.import_module("brotli").Decompressor
 
@@ -366,7 +337,6 @@ LOADERS: dict[str, Callable[[], Callable[..., Any]]] = {
     "lz4.frame": _load_lz4_frame,
     "lz4.block": _load_lz4_block,
     "brotli": _load_brotli,
-    "lzo": _load_lzo,
     "inflate64": _load_inflate64,
     "ppmd7": _load_ppmd7,
     "ppmd8": _load_ppmd8,

@@ -258,20 +258,25 @@ def test_a_unar_spawn_records_the_binary(
     assert usage.backends() == (BackendUse("program", "unar", "RAR", binary),)
 
 
-def test_compress_utils_is_recorded_when_chosen(
+def test_compress_utils_is_recorded_when_it_decodes_a_raw_lzo_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from archivey.internal.streams.codecs import lzo_codec
+    """A SquashFS LZO image read by compress-utils lists it for ``lzo``; read in
+    Python, it lists nothing for ``lzo``."""
+    pytest.importorskip("compress_utils")
+    from archivey.internal.streams.codecs import lzop_codec
 
-    def package(data: bytes, size: int) -> bytes:
-        return b""
-
-    monkeypatch.setattr(lzo_codec, "_archivey_speedups", lambda *_a: None)
-    monkeypatch.setattr(lzo_codec, "_compress_utils", lambda *_a: package)
-    usage = ResourceUsageRecorder()
-    assert lzo_codec.lzo1x_decompressor(usage=usage) is package
-    assert usage.backends() == (BackendUse("library", "compress_utils", "lzo"),)
-    monkeypatch.setattr(lzo_codec, "_compress_utils", lambda *_a: None)
-    usage = ResourceUsageRecorder()
-    lzo_codec.lzo1x_decompressor(usage=usage)
-    assert usage.backends() == ()
+    image = _FIXTURES / "squashfs" / "lzo.sqfs"
+    monkeypatch.setattr(lzop_codec, "_kernel", lambda call: None)
+    for native, listed in ((True, True), (False, False)):
+        if not native:
+            monkeypatch.setattr(lzop_codec, "_native", lambda call: None)
+        with open_archive(image) as reader:
+            for member in reader.members():
+                if member.is_file:
+                    reader.read(member)
+            used = reader.backends_used
+        lzo = [use for use in used if use.used_for == "lzo"]
+        assert lzo == (
+            [BackendUse("library", "compress_utils", "lzo")] if listed else []
+        )
