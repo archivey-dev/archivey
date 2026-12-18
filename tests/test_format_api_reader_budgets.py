@@ -208,7 +208,7 @@ def test_a_dmg_reader_lists_a_checked_image_on_a_hand_built_context() -> None:
     from pathlib import Path
 
     from archivey.formats import ReaderSource
-    from archivey.internal.backends.dmg_reader import DmgHandler
+    from archivey.internal.backends.dmg_reader import DmgHandler, DmgReader
 
     path = Path(__file__).parent / "fixtures/external/dmg_hdiutil/apfs-UDRO.dmg"
     data = path.read_bytes()
@@ -229,7 +229,8 @@ def test_a_dmg_reader_lists_a_checked_image_on_a_hand_built_context() -> None:
     )
     source = ReaderSource(view, len(data), None, lambda o, n: data[o : o + n])
     reader = DmgHandler().open(source, context)
-    assert list(reader.iter_members())  # type: ignore[union-attr]
+    assert isinstance(reader, DmgReader)  # the fixture is not encrypted
+    assert list(reader.iter_members())
 
 
 # --- is_callers_stop ------------------------------------------------------------------
