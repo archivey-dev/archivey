@@ -1,9 +1,9 @@
 """The ``ReaderContext`` calls a reader uses when it decodes, keeps or checks data with
 its own code (DMG's runs, APFS's trees, the partition checksums): ``keep_metadata``,
 ``charge_decoded``, ``check_method``, ``check_archive_ratio``, ``spanning_pass`` and
-``is_callers_stop``. Here on a context built by hand, and through real images for the
-parts only an open reader has; ``tests/test_dmg.py`` runs every one through the DMG
-reader."""
+``is_callers_stop``, each on a context built by hand. ``tests/test_dmg.py`` runs them
+through the DMG reader (the ratio, ``max_metadata_bytes`` and close-during-pass
+tests)."""
 
 from __future__ import annotations
 
