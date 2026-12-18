@@ -30,6 +30,7 @@ from archivey.config import DecoderLimits
 from archivey.cost import AccessCost
 from archivey.diagnostics import UnexpectedNameDuplicateContext
 from archivey.exceptions import DiagnosticRaisedError
+from archivey.internal import kernels
 from archivey.internal.backends import cab_reader
 from archivey.internal.streams.codecs import deps, huffman_table, lzx_decoder
 from archivey.internal.streams.codecs.lzx_decoder import LzxDecoder
@@ -118,6 +119,11 @@ def lzx_kernel(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) 
     """Every test with each LZX decoder: archivey's own, and archivey-speedups'."""
     if request.param == "python":
         use_python_twin(monkeypatch, "lzx")
+        # The CAB reader asks through ``ReaderContext.speedup``: it must get no kernel.
+        lease = kernels.KernelLease()
+        assert (
+            kernels.for_plugin("lzx", frozenset(), isolated=False, lease=lease) is None
+        )
     return request.param
 
 

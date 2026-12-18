@@ -37,8 +37,10 @@ page links them rather than repeating them:
   `kernels.filters` (ARM64 and RISC-V, two kernels), `kernels.lzo1x`, `kernels.lzw`,
   `kernels.lzx`, `kernels.lzh`, `kernels.zip_legacy`, `kernels.bcj2`, `kernels.adc`,
   `kernels.lzfse` and `kernels.lzvn`. Each takes the call's excluded libraries (and, for
-  a decoding kernel, whether the call is isolated) and returns a namespace with the
+  a decoding kernel, whether the call is isolated). Most return a namespace with the
   package module's names: `kernels.lzx(...).Decompressor`, and so on.
+  `kernels.crc16_arc` and `kernels.lzw` return the package's function or class, or
+  `None` (§2.1).
 - **Same bytes, same errors.** The package raises its own `CorruptDataError`,
   `TruncatedDataError` and `UnsupportedDataError`. archivey's wrappers raise them as
   `CorruptionError`, `TruncatedError` and `UnsupportedFeatureError` with the same
