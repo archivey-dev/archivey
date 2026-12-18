@@ -977,7 +977,7 @@ charge, since archivey counts the member. A table kept to look names up in is
 charged, though its entries become names. In a reader that `open_nested` built, the
 charge counts toward the outer archive's total too.
 
-Four more calls cover work a reader does outside the walk and the member streams:
+These calls cover work a reader does outside the walk and the member streams:
 
 - `check_decoder_memory(declared, what=...)` refuses a decoder allocation the archive
   declares, such as a window size, when it passes `max_decoder_memory`. Call it before
@@ -985,9 +985,20 @@ Four more calls cover work a reader does outside the walk and the member streams
   header values, `counted_from=` names them, and the message says the count is counted
   from them.
 - A table the reader keeps for as long as it is open, read on first use, is not a
-  `charge_metadata` charge. Count its bytes yourself against
-  `config.listing_limits.max_metadata_bytes` and, past it, raise
-  `context.metadata_limit_error(detail)`, archivey's own listing-limit error.
+  `charge_metadata` charge. `keep_metadata(nbytes, what=...)` counts it against
+  `max_metadata_bytes` with what the listing holds, at any time, and the charge lasts
+  until the reader closes. A reader that keeps its own total instead raises
+  `context.metadata_limit_error(detail)`, archivey's own listing-limit error, past it.
+- `charge_decoded(n)` counts bytes your own code decodes to list the archive (a
+  compressed catalog block) toward `max_decoded_bytes`. During a member read it does
+  nothing: the member's limits hold there.
+- `check_method(method)` refuses, with `UnsupportedFeatureError`, a compression method
+  `ArchiveyConfig.formats` turns off. Ask it before decoding with your own code or a
+  speedup; `decompress()` and `decompress_block()` ask it themselves.
+- `check_archive_ratio(total, archive_size=..., counted=...)` holds work your reader
+  repeats by its own choice (a cached block decoded again for each member that needs
+  it) to `DecoderLimits.max_ratio` times the archive's size. Keep one running total
+  and call it each time the total grows.
 - `skip_decoded(read, n)` decodes and drops `n` bytes through your `read(k)`, counting
   them toward `max_nest_decoded_bytes`: the start of a solid block, decoded to reach a
   member inside it. A member stream's bytes are counted already. It returns the bytes
@@ -996,6 +1007,15 @@ Four more calls cover work a reader does outside the walk and the member streams
 - `mark_checked(member)`, while listing, says that a read to the end checks every byte
   of a member whose `hashes` holds no checksum, because your reader checks a checksum
   per block. The member's `verifiable` is then `CHECKSUM`.
+- `spanning_pass(run)`, called at open, registers a check whose bytes no member read
+  reaches, such as a disk image's per-partition checksum that also covers free space.
+  `verify_all()` calls `run(check_open)` after reading the members; `run` reports
+  through its `spanning_check` checks and keeps its result, and calls `check_open()`
+  between its reads, so that closing the reader stops it.
+- `is_callers_stop(exc)`, from `archivey.formats`, tells an exception the caller's own
+  callback raised to stop (`on_source_read`, `on_diagnostic`). A reader that catches
+  archivey's errors to turn them into a result of its own raises such an exception
+  again unchanged.
 
 ## Archive details
 

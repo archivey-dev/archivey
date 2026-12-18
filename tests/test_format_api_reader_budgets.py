@@ -1,0 +1,201 @@
+"""The ``ReaderContext`` calls a reader uses when it decodes, keeps or checks data with
+its own code (DMG's runs, APFS's trees, the partition checksums): ``keep_metadata``,
+``charge_decoded``, ``check_method``, ``check_archive_ratio``, ``spanning_pass`` and
+``is_callers_stop``. Here on a context built by hand, and through real images for the
+parts only an open reader has; ``tests/test_dmg.py`` runs every one through the DMG
+reader."""
+
+from __future__ import annotations
+
+import pytest
+
+from archivey import (
+    ArchiveyConfig,
+    ArchiveyUsageError,
+    FormatPolicy,
+    ResourceLimitError,
+    UnsupportedFeatureError,
+)
+from archivey.config import DecoderLimits, ListingLimits
+from archivey.formats import ReaderContext, is_callers_stop
+from archivey.internal.callback_scope import is_own_refusal
+from archivey.internal.nesting import NestAccount, NestDraws
+from archivey.internal.streams.callers_source import mark_source_callback
+from archivey.types import CompressionAlgorithm
+
+
+def _unused(*args: object) -> object:
+    raise AssertionError("not used by these calls")
+
+
+def _context(config: ArchiveyConfig | None = None) -> ReaderContext:
+    return ReaderContext(
+        encoding=None,
+        archive_name="t",
+        config=config or ArchiveyConfig(),
+        decompress=_unused,
+        report=_unused,
+        link_target_unavailable=_unused,
+        hold=_unused,
+        charge_metadata=_unused,
+    )
+
+
+# --- keep_metadata --------------------------------------------------------------------
+
+
+def test_kept_bytes_count_until_the_limit_alone_on_a_hand_built_context() -> None:
+    context = _context(
+        ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=100))
+    )
+    context.keep_metadata(60, what="the first tree")
+    context.keep_metadata(40, what="the second tree")
+    with pytest.raises(ResourceLimitError, match=r"max_metadata_bytes=100 \(the third"):
+        context.keep_metadata(1, what="the third tree")
+
+
+def test_kept_bytes_go_to_the_readers_hook_when_archivey_built_the_context() -> None:
+    context = _context(
+        ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=1))
+    )
+    kept: list[tuple[int, str]] = []
+    context._keep_metadata = lambda n, what: kept.append((n, what))
+    context.keep_metadata(500, what="a tree")
+    assert kept == [(500, "a tree")]
+
+
+def test_no_metadata_limit_keeps_any_amount() -> None:
+    context = _context(
+        ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=None))
+    )
+    context.keep_metadata(1 << 40, what="a tree")
+
+
+@pytest.mark.parametrize("n", [-1, 1.5, True, "3"])
+def test_a_kept_count_must_be_an_int_of_0_or_more(n: object) -> None:
+    with pytest.raises(ArchiveyUsageError, match=r"keep_metadata\(\) takes an int"):
+        _context().keep_metadata(n, what="x")  # type: ignore[arg-type]
+
+
+# --- charge_decoded -------------------------------------------------------------------
+
+
+def test_decoded_bytes_go_to_the_listing_draw() -> None:
+    context = _context()
+    drawn: list[int] = []
+    context._listing_draw = drawn.append
+    context.charge_decoded(10)
+    context.charge_decoded(0)
+    assert drawn == [10, 0]
+
+
+def test_decoded_bytes_are_not_counted_on_a_hand_built_context() -> None:
+    _context().charge_decoded(1 << 40)
+
+
+@pytest.mark.parametrize("n", [-1, 1.5, False])
+def test_a_decoded_count_must_be_an_int_of_0_or_more(n: object) -> None:
+    with pytest.raises(ArchiveyUsageError, match=r"charge_decoded\(\) takes an int"):
+        _context().charge_decoded(n)  # type: ignore[arg-type]
+
+
+# --- check_method ---------------------------------------------------------------------
+
+
+def test_a_method_the_policy_allows_passes() -> None:
+    _context().check_method(CompressionAlgorithm.LZFSE)
+
+
+def test_a_method_the_policy_excludes_is_refused() -> None:
+    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm.LZFSE}))
+    with pytest.raises(UnsupportedFeatureError, match=r"LZFSE.*\.$"):
+        _context(config).check_method(CompressionAlgorithm.LZFSE)
+
+
+def test_a_method_decoded_by_an_excluded_one_is_refused() -> None:
+    # LZFSE data holds LZVN blocks, so excluding LZVN turns LZFSE off too.
+    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm.LZVN}))
+    with pytest.raises(UnsupportedFeatureError, match="decodes with"):
+        _context(config).check_method(CompressionAlgorithm.LZFSE)
+
+
+# --- check_archive_ratio --------------------------------------------------------------
+
+_RATIO = DecoderLimits(max_ratio=10, ratio_activation_threshold=1000)
+
+
+def test_a_total_within_the_ratio_passes() -> None:
+    context = _context(ArchiveyConfig(decoder_limits=_RATIO))
+    context.check_archive_ratio(1000, archive_size=100, counted="blocks decoded again")
+
+
+def test_a_total_under_the_activation_threshold_passes_any_ratio() -> None:
+    context = _context(ArchiveyConfig(decoder_limits=_RATIO))
+    context.check_archive_ratio(999, archive_size=1, counted="blocks decoded again")
+
+
+def test_a_total_past_the_ratio_is_refused_with_what_it_counts() -> None:
+    context = _context(ArchiveyConfig(decoder_limits=_RATIO))
+    with pytest.raises(ResourceLimitError, match=r"1001 bytes of blocks decoded again"):
+        context.check_archive_ratio(
+            1001, archive_size=100, counted="blocks decoded again"
+        )
+
+
+def test_an_unknown_archive_size_checks_no_ratio() -> None:
+    context = _context(ArchiveyConfig(decoder_limits=_RATIO))
+    context.check_archive_ratio(1 << 40, archive_size=None, counted="blocks")
+
+
+def test_the_ratio_refusal_carries_the_readers_refusal_stamp() -> None:
+    config = ArchiveyConfig(decoder_limits=_RATIO)
+    context = _context(config)
+    nest = NestDraws(
+        NestAccount(lambda: None), root=config, own=config, judges_ratio=False
+    )
+    context._nest = nest
+    with pytest.raises(ResourceLimitError) as caught:
+        context.check_archive_ratio(5000, archive_size=1, counted="blocks")
+    assert is_own_refusal(caught.value, nest.refusal_stamp)
+
+
+@pytest.mark.parametrize("n", [-1, 2.0, True])
+def test_a_ratio_total_must_be_an_int_of_0_or_more(n: object) -> None:
+    with pytest.raises(ArchiveyUsageError, match=r"check_archive_ratio\(\) takes"):
+        _context().check_archive_ratio(n, archive_size=1, counted="x")  # type: ignore[arg-type]
+
+
+# --- spanning_pass --------------------------------------------------------------------
+
+
+def test_a_pass_registered_on_a_hand_built_context_never_runs() -> None:
+    _context().spanning_pass(_unused)
+
+
+def test_a_registered_pass_is_run_with_the_readers_open_check() -> None:
+    context = _context()
+    registered: list[object] = []
+    context._spanning_pass = registered.append
+    opened: list[str] = []
+    context._checkpoint = lambda: opened.append("checked")
+    ran: list[str] = []
+
+    def run(check_open: object) -> None:
+        assert callable(check_open)
+        check_open()
+        ran.append("ran")
+
+    context.spanning_pass(run)
+    assert len(registered) == 1
+    registered[0]()  # type: ignore[operator]
+    assert (ran, opened) == (["ran"], ["checked"])
+
+
+# --- is_callers_stop ------------------------------------------------------------------
+
+
+def test_an_exception_from_the_callers_callback_is_its_stop() -> None:
+    exc = RuntimeError("stop")
+    assert not is_callers_stop(exc)
+    mark_source_callback(exc)
+    assert is_callers_stop(exc)

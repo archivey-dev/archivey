@@ -93,7 +93,10 @@
   block through the call, its own lz4 handling (`Natives`, `deps`, the policy's
   private attributes) gone
 - [ ] 0.6 Public listing-limit, timestamp and Unix-mode helpers (ISO, xar, CAB, DMG,
-  LHA, ARJ)
+  LHA, ARJ). DMG's are public (its first step): `ReaderContext.keep_metadata`,
+  `charge_decoded`, `check_method`, `check_archive_ratio` and `spanning_pass`, and
+  `archivey.formats.is_callers_stop` and `TimeField`; DMG's own encryption and decoders
+  come next
 - [ ] 0.7 `ReaderContext.require_library(name, purpose=)` in place of a crypto facade
   (R29), and `ReaderContext.spanning_check(key)` public (R30): makeself, then DMG.
   makeself is done: both calls public, its module on the list of 0.1, `cryptography`

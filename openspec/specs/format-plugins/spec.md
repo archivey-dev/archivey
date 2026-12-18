@@ -246,6 +246,20 @@ SHALL raise `ArchiveyUsageError` when that limit is `None`.
 each read's bytes from the nest's `max_nest_decoded_bytes`, ask at most one byte past
 what the cap leaves, and return the bytes skipped. `ReaderContext.mark_checked(member)`
 SHALL make the member's listed `verifiable` `CHECKSUM`.
+`ReaderContext.keep_metadata(nbytes, what=)` SHALL count `nbytes` against
+`max_metadata_bytes` with what the listing holds, at any time, until the reader closes,
+and SHALL raise `ResourceLimitError` when they would cross it; on a context archivey did
+not build it SHALL bound the kept bytes alone. `ReaderContext.charge_decoded(n)` SHALL
+count `n` toward `max_decoded_bytes` while archivey lists the archive and SHALL do
+nothing during a member read. `ReaderContext.check_method(method)` SHALL raise
+`UnsupportedFeatureError` for a method `config.formats` turns off.
+`ReaderContext.check_archive_ratio(total, archive_size=, counted=)` SHALL raise
+`ResourceLimitError`, stamped as the reader's own refusal, when `total` passes
+`max_ratio` times `archive_size` above the activation threshold.
+`ReaderContext.spanning_pass(run)` SHALL make `verify_all()` call `run(check_open)`
+after it reads the members, and SHALL do nothing on a context archivey did not build.
+`archivey.formats.is_callers_stop(exc)` SHALL be true for an exception the caller's
+`on_source_read` or `on_diagnostic` raised.
 
 #### Scenario: limits outside the walk
 
@@ -258,20 +272,24 @@ SHALL make the member's listed `verifiable` `CHECKSUM`.
 | `read` returns `b""` after 50 of 70 bytes | Returns 50 |
 | A file member marked, no `hashes` | `verifiable` is `CHECKSUM` |
 | `declared` or `n` negative, a `bool` or not an `int` | `ArchiveyUsageError`; nothing noted or read |
+| `max_metadata_bytes=100`, kept 60, 40, then 1 | The third `keep_metadata` raises `ResourceLimitError` |
+| `charge_decoded(n)` during a member read | Nothing counted |
+| `exclude={LZVN}`, `check_method(LZFSE)` | `UnsupportedFeatureError`: LZFSE decodes with LZVN |
+| `max_ratio=10`, threshold 1000, total 1001 of a 100-byte archive | `ResourceLimitError` naming `counted` |
+| A DMG image with partition CRC-32s, `verify_all()` | The pass runs after the members; a mismatch fails every covered file |
 
 ### Requirement: A reader source joins spans, scans past the end and passes hints
 
 `ReaderSource.view_spans(spans)` SHALL return one seekable stream reading each
 `(offset, length)` span in turn, `length` zero bytes for an offset of `None`, and
-closing it SHALL close the views it made. A span that runs past the source's end
-SHALL end the stream there (on a source of unknown size, reading into it SHALL raise
+closing it SHALL close the views it made. A span that runs past the source's end SHALL
+end the stream there (on a source of unknown size, reading into it SHALL raise
 `TruncatedError` instead); no byte SHALL show at another span's place.
-`ReaderSource.first_nonzero(start, length)`
-SHALL return how far past `start` the first non-zero byte is, within `length` bytes
-(`ReaderSource.TRAILING_SCAN`, 1 MiB, by default), or `None`.
-`ReaderSource.max_read_hints` SHALL be 0 on a source that acts on no hint, and
-`will_read(start, end)` SHALL then do nothing. `progress_for(name, size)` SHALL return
-`None` when the caller passed no `on_source_read`.
+`ReaderSource.first_nonzero(start, length)` SHALL return how far past `start` the first
+non-zero byte is, within `length` bytes (`ReaderSource.TRAILING_SCAN`, 1 MiB, by
+default), or `None`. `ReaderSource.max_read_hints` SHALL be 0 on a source that acts on
+no hint, and `will_read(start, end)` SHALL then do nothing. `progress_for(name, size)`
+SHALL return `None` when the caller passed no `on_source_read`.
 
 #### Scenario: source helpers
 
