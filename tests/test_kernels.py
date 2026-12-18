@@ -12,6 +12,8 @@ import io
 import logging
 import random
 import struct
+import subprocess
+import sys
 import traceback
 import types
 import weakref
@@ -38,7 +40,6 @@ from archivey import (
 from archivey.config import ProcessIsolation
 from archivey.formats import CodecCall
 from archivey.internal import kernels
-from archivey.internal.backends import lha_reader
 from archivey.internal.backends.zip import zipcrypto
 from archivey.internal.kernels import (
     CallSpeedups,
@@ -49,7 +50,6 @@ from archivey.internal.kernels import (
 )
 from archivey.internal.kernels.python import (
     filters as filters_twin,
-    lzw as lzw_twin,
     zipcrypto as zipcrypto_twin,
 )
 from archivey.internal.streams.codecs import (
@@ -57,6 +57,7 @@ from archivey.internal.streams.codecs import (
     decoder_worker,
     deps,
     lzop_codec,
+    unix_compress_decoder as lzw_twin,
 )
 from archivey.internal.streams.codecs.adc_decoder import adc_decompress
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
@@ -90,6 +91,7 @@ from archivey.internal.streams.codecs.unix_compress_codec import (
 from archivey.internal.streams.codecs.zip_legacy_decoder import (
     decompressor as zip_legacy_decompressor,
 )
+from archivey.speedups import LzwFactory
 from archivey.types import OptionalLibrary
 from tests.bcj2_util import bcj2_encode
 from tests.cab_util import CabFile, CabFolder, LzxEncoder, write_cab
@@ -293,13 +295,13 @@ def test_an_absent_package_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None:
         deps.LazyOptional(OptionalLibrary.ARCHIVEY_SPEEDUPS, present=False),
     )
     assert _select.kernels("crc16_arc", frozenset()) is None
-    assert kernels.crc16_arc(frozenset()) is lha_reader.crc16
+    assert kernels.crc16_arc(frozenset()) is None
 
 
 def test_an_excluded_package_is_not_used(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake(monkeypatch, crc16_arc=1)
     assert _select.kernels("crc16_arc", EXCLUDED) is None
-    assert kernels.crc16_arc(EXCLUDED) is lha_reader.crc16
+    assert kernels.crc16_arc(EXCLUDED) is None
 
 
 def test_a_current_kernel_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -328,6 +330,7 @@ def test_a_panic_reaches_the_caller_as_corruption(
 ) -> None:
     _fake(monkeypatch, crc16_arc=1)
     crc = kernels.crc16_arc(frozenset())
+    assert crc is not None
     with pytest.raises(CorruptionError, match="CRC-16 decoder failed") as info:
         crc(b"abc", 0)
     assert isinstance(info.value.__cause__, PanicException)
@@ -658,25 +661,25 @@ def test_lzw_uses_the_kernel_unless_switched_off_or_no_child(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     module = _fake(monkeypatch, lzw=1)
-    assert kernels.lzw(frozenset(), isolated=False).library is not None
-    assert kernels.lzw(EXCLUDED, isolated=False).library is None
+    assert kernels.lzw(frozenset(), isolated=False) is not None
+    assert kernels.lzw(EXCLUDED, isolated=False) is None
     _child_kernels(monkeypatch, None)
-    assert kernels.lzw(frozenset(), isolated=True).library is None
+    assert kernels.lzw(frozenset(), isolated=True) is None
     calls = _child_kernels(monkeypatch, module)
-    assert kernels.lzw(frozenset(), isolated=True).library is not None
-    assert kernels.lzw(EXCLUDED, isolated=True).library is None
+    assert kernels.lzw(frozenset(), isolated=True) is not None
+    assert kernels.lzw(EXCLUDED, isolated=True) is None
     assert calls == [frozenset()]
     _fake(monkeypatch, lzw=0)
-    assert kernels.lzw(frozenset(), isolated=False).library is None
+    assert kernels.lzw(frozenset(), isolated=False) is None
 
 
 def test_an_lzw_state_refuses_every_call_after_a_panic(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _fake(monkeypatch, lzw=1)
-    lzw = kernels.lzw(frozenset(), isolated=False)
-    assert lzw.library is OptionalLibrary.ARCHIVEY_SPEEDUPS
-    d = lzw.Decompressor()
+    make = kernels.lzw(frozenset(), isolated=False)
+    assert make is not None
+    d = make()
     with pytest.raises(CorruptionError, match="LZW decoder failed") as info:
         d.decompress(b"\x1f\x9d\x90abc")
     assert _FakeLzw.calls == 1
@@ -1262,6 +1265,14 @@ def test_a_panic_in_the_zip_legacy_kernel_is_corruption_caused_by_it(
 
 # ── The real package ──────────────────────────────────────────────────────────────────
 
+
+def _lzw_kernel() -> LzwFactory:
+    """archivey-speedups' ``lzw.Decompressor``, which the test needs to run."""
+    make = kernels.lzw(frozenset(), isolated=False)
+    assert make is not None
+    return make
+
+
 needs_speedups = pytest.mark.skipif(
     not deps.archivey_speedups.available(), reason="archivey-speedups is not installed"
 )
@@ -1269,7 +1280,7 @@ needs_speedups = pytest.mark.skipif(
 
 @needs_speedups
 def test_lha_uses_the_kernel_and_reads_the_same() -> None:
-    assert kernels.crc16_arc(frozenset()) is not lha_reader.crc16
+    assert kernels.crc16_arc(frozenset()) is not None
     data = bytes(range(256)) * 400
     raw = archive([Member(b"a.bin", data), Member(b"b.txt", b"text\n" * 100)])
     results = []
@@ -1373,9 +1384,9 @@ def _read_z(raw: bytes, config: ArchiveyConfig | None, piece: int) -> tuple:
 @requires("ncompress")
 @pytest.mark.parametrize("piece", [1, 4096, -1])
 def test_z_uses_the_kernel_and_reads_the_same(piece: int) -> None:
-    lzw = kernels.lzw(frozenset(), isolated=False)
-    assert lzw.library is OptionalLibrary.ARCHIVEY_SPEEDUPS
-    assert isinstance(lzw.Decompressor(), rust.LzwDecompressor)
+    make = kernels.lzw(frozenset(), isolated=False)
+    assert make is not None
+    assert isinstance(make(), rust.LzwDecompressor)
     data = (bytes(range(256)) * 50 + b"text " * 30000) * 3
     raw = make_unix_compress(data)
     # 1-byte reads are slow, so they read the first 1500 bytes, damaged inside them.
@@ -1429,11 +1440,7 @@ def test_a_finished_z_decoder_is_not_fed_again(twin: bool) -> None:
         pytest.skip("needs archivey-speedups")
     data = b"read me to the end " * 3000
     raw = make_unix_compress(data)
-    make = (
-        lzw_twin.Decompressor
-        if twin
-        else kernels.lzw(frozenset(), isolated=False).Decompressor
-    )
+    make = lzw_twin.Decompressor if twin else _lzw_kernel()
     decoder = UnixCompressDecompressor(make, None)
     out = decoder.decompress(raw)
     while not decoder.needs_input:
@@ -1537,7 +1544,7 @@ def test_the_switch_gives_the_same_signature_on_both_sides() -> None:
         lambda e: kernels.zipcrypto(e).Decryptor,
         lambda e: kernels.filters(e, isolated=False).Arm64Decoder,
         lambda e: kernels.filters(e, isolated=False).RiscvDecoder,
-        lambda e: kernels.lzw(e, isolated=False).Decompressor,
+        lambda e: kernels.lzw(e, isolated=False) or lzw_twin.Decompressor,
         lambda e: kernels.lzx(e, isolated=False).Decompressor,
         lambda e: kernels.bcj2(e, isolated=False).Decompressor,
         lambda e: kernels.lzo1x(e, isolated=False).decompress,
@@ -1591,12 +1598,8 @@ def test_a_bad_code_met_by_the_final_pass_still_raises(
     if not twin and not deps.archivey_speedups.available():
         pytest.skip("needs archivey-speedups")
     raw, data = _z_with_a_bad_last_code()
-    lzw = (
-        types.SimpleNamespace(Decompressor=lzw_twin.Decompressor)
-        if twin
-        else kernels.lzw(frozenset(), isolated=False)
-    )
-    d = lzw.Decompressor()
+    make = lzw_twin.Decompressor if twin else _lzw_kernel()
+    d = make()
     out = d.decompress(raw) + d.flush()
     assert out and data.startswith(out)
     assert not d.eof
@@ -1643,7 +1646,7 @@ def test_z_clear_points_match_and_restart_with_the_kernel() -> None:
     # Text, then random bytes: the ratio drops, so compress writes CLEAR codes.
     data = b"the quick brown fox " * 20_000 + rng.randbytes(300_000)
     raw = make_unix_compress(data)
-    make = kernels.lzw(frozenset(), isolated=False).Decompressor
+    make = _lzw_kernel()
     out, points = _z_points(make, raw)
     assert out == data
     assert (out, points) == _z_points(lzw_twin.Decompressor, raw)
@@ -1691,7 +1694,7 @@ def _drive_lzw(d: kernels.LzwDecompressor, data: bytes, cap: int) -> tuple:
 def test_lzw_bad_code_inside_flush_raises_from_the_next_call() -> None:
     """A bad code met by ``flush()`` after some output: ``flush()`` returns that
     output and the next call raises, in the kernel and its Python twin alike."""
-    make = kernels.lzw(frozenset(), isolated=False).Decompressor
+    make = _lzw_kernel()
     rng = random.Random(11)
     inside_flush = 0
     for _ in range(200):
@@ -1719,12 +1722,8 @@ def test_lzw_drained_to_eof_raises_a_bad_code_one_flush_returns(twin: bool) -> N
     if not twin and not deps.archivey_speedups.available():
         pytest.skip("needs archivey-speedups")
     raw, data = _z_with_a_bad_last_code()
-    lzw = (
-        types.SimpleNamespace(Decompressor=lzw_twin.Decompressor)
-        if twin
-        else kernels.lzw(frozenset(), isolated=False)
-    )
-    d = lzw.Decompressor()
+    make = lzw_twin.Decompressor if twin else _lzw_kernel()
+    d = make()
     out = d.decompress(raw)
     with pytest.raises(CorruptionError, match="invalid code"):
         while not d.eof:
@@ -2551,7 +2550,7 @@ def test_no_child_means_the_python_twin(
     monkeypatch.setattr(kernel_child, "DecoderChild", refuse)
     with caplog.at_level(logging.DEBUG, logger="archivey"):
         for _ in range(3):
-            assert kernels.lzw(frozenset(), isolated=True).library is None
+            assert kernels.lzw(frozenset(), isolated=True) is None
     assert len(asked) == 1
     assert len(starts) == (0 if how == "no child" else 1)
     logged = "cannot be imported" if how == "import fails" else "cannot run in a"
@@ -2622,7 +2621,7 @@ def test_an_excluded_package_starts_no_child(monkeypatch: pytest.MonkeyPatch) ->
         raise AssertionError("a child was started")
 
     monkeypatch.setattr(kernel_child, "DecoderChild", refuse)
-    assert kernels.lzw(EXCLUDED, isolated=True).library is None
+    assert kernels.lzw(EXCLUDED, isolated=True) is None
     assert kernel_child.open_kernels(EXCLUDED) is None
 
 
@@ -2632,5 +2631,31 @@ def test_an_old_kernel_in_the_child_is_not_used(
 ) -> None:
     monkeypatch.setattr(kernel_child, "_table", [{"lzw": 0, "lzx": 2}])
     monkeypatch.setattr(_select, "_too_old_logged", set())
-    assert kernels.lzw(frozenset(), isolated=True).library is None
+    assert kernels.lzw(frozenset(), isolated=True) is None
     assert kernels.lzx(frozenset(), isolated=True).library is not None
+
+
+def test_a_plugin_lookup_without_the_package_loads_no_python_decoder() -> None:
+    """``for_plugin`` answers ``None`` without loading a Python twin: the twins of
+    ``crc16_arc``, ``lzw``, ``lzh`` and ``lzx`` leave core with their formats, so core
+    must not import them to learn that the package is off. (Today core still imports
+    every reader at start-up, so the test counts what the lookups add.)"""
+    script = """
+import sys
+from typing import get_args
+from archivey.internal import kernels
+from archivey.speedups import SpeedupName
+from archivey.types import OptionalLibrary
+
+off = frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS})
+before = set(sys.modules)
+for name in get_args(SpeedupName):
+    for isolated in (False, True):
+        got = kernels.for_plugin(name, off, isolated=isolated, lease=kernels.KernelLease())
+        assert got is None, (name, got)
+print(sorted(set(sys.modules) - before))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip() == "[]", result.stdout
