@@ -11,7 +11,9 @@ open file objects, you can pass a list of them, in order. A ZIP split by 7-Zip i
 `lean.tar.gz.part14` (or from `.part00`, as `split -d` numbers them) open as the one `lean.tar.gz`
 they were cut from, whatever its format. If a part of a numbered set like these (`.7z.001`,
 `.zip.001`, `.tar.gz.part01`) is missing, opening raises `TruncatedError` naming it, rather than
-reading a shorter archive. A single file named like a part (`x.tar.gz.part1`) with no other parts
+reading a shorter archive. The exception is the first part of a set numbered from `.part00`: such
+a set cannot be told from one numbered from `.part01`, so it fails when it is read
+(`CorruptionError`). A single file named like a part (`x.tar.gz.part1`) with no other parts
 beside it is refused the same way; pass `format=` to read it as that one file. The volumes of a GNU
 `tar -M` set open the same ways, as a list or by `.partN` names
 ([TAR](formats.md#tar-and-compressed-tar)). A RAR set with a volume missing still opens, as `unrar`

@@ -101,7 +101,9 @@ name alone not separating it from `beta.s00`, and a sequence containing an open
 stream is not checked, a stream having no name to compare. Completeness (numbered
 `1..N` with no gaps, or `0..N-1` for a split set that has a part 0, as `split -d`
 numbers it) applies to the numbered and split schemes only, RAR volumes being
-self-describing.
+self-describing. A split set numbered from 0 with its part 0 missing cannot be told by
+name from a set numbered from 1, so it is joined and fails when read
+(`CorruptionError`), not as truncated.
 
 A lone numbered or split part, with discovery on and no sibling found, SHALL raise
 `TruncatedError` naming the missing parts before anything is read: a numbered part
