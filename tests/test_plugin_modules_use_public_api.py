@@ -52,6 +52,7 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.streams.codecs.lzop_codec",
     "archivey.internal.streams.codecs.lzop_worker",
     "archivey.internal.streams.codecs.lzo_decoder",
+    "archivey.internal.streams.codecs.lzo_codec",
 )
 
 # Modules that leave core in one package, as the plan's packages group them. A module
@@ -92,6 +93,7 @@ SAME_PACKAGE = (
         "archivey.internal.streams.codecs.lzop_codec",
         "archivey.internal.streams.codecs.lzop_worker",
         "archivey.internal.streams.codecs.lzo_decoder",
+        "archivey.internal.streams.codecs.lzo_codec",
     ),
 )
 

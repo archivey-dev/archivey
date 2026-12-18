@@ -136,7 +136,7 @@ def core_handler_codec(
     handler: str,
     *,
     codec: Codec,
-    stream_format: StreamFormat,
+    stream_format: StreamFormat | None,
     magic: tuple[bytes, ...],
     concatenated: bool,
     restart_points: bool,
@@ -159,13 +159,19 @@ def core_handler_codec(
     handler's ``frame_check`` (set or not) and ``checks_content``, for listing without
     loading it; ``missing_speedups`` gives the speed-ups ``faster_with`` lists, with
     core's own install hints; ``script_payload_check`` is the
-    codec's test for a payload inside a shell script (LZ4)."""
-    fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
+    codec's test for a payload inside a shell script (LZ4). A member method that is
+    no file format (raw LZO1X) has no ``stream_format`` and no ``magic``."""
+    signatures: tuple[MagicSignature, ...] = ()
+    if stream_format is not None:
+        fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
+        signatures = tuple(MagicSignature(0, m, fmt) for m in magic)
+    else:
+        assert not magic, handler
     attrs: dict[str, object] = {
         "handler_path": handler,
         "codec": codec,
         "stream_format": stream_format,
-        "magic": tuple(MagicSignature(0, m, fmt) for m in magic),
+        "magic": signatures,
         "concatenated": concatenated,
         "restart_points": restart_points,
         "holds_back_errors": holds_back_errors,
@@ -297,4 +303,22 @@ def mozlz4() -> CoreHandlerCodec:
         extension_aliases=(".jsonlz4", ".baklz4"),
         requirement=LZ4_REQUIREMENT,
         backend_present=lambda: deps.lz4_block is not None,
+    )
+
+
+def lzo1x() -> CoreHandlerCodec:
+    """Raw LZO1X, a SquashFS block's method: no package needed, compress-utils speeds
+    it up."""
+    from archivey.internal.streams.codecs import speedups
+
+    return core_handler_codec(
+        "archivey.internal.streams.codecs.lzo_codec:Lzo1xHandler",
+        codec=Codec.LZO,
+        stream_format=None,
+        magic=(),
+        concatenated=False,
+        restart_points=False,
+        holds_back_errors=False,
+        # Core's own text and install hint, as before the port.
+        missing_speedups=speedups.missing_lzo_native,
     )
