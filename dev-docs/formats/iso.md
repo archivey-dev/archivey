@@ -382,14 +382,13 @@ What is ISO-specific in turning a record into a member:
   `compression`. `_ZisofsStream` reads it decoded and seeks by block, inflating one block
   at a time through `ReaderContext.decompress(..., StreamFormat.ZLIB, one_stream=True)`
   (archivey's limits and process isolation) and never past the block size, so a crafted
-  block cannot inflate further. The
-  header must agree with the `ZF` entry, and each block's zlib stream must end,
-  checksum included, exactly at the next pointer; a pointer span longer than zlib's
-  bound for the block size is refused before it is read. zisofs2 (`ZF` version 2, or
-  the `Z2` tag libisofs offers for kernels that misread it; `xorriso -zisofs
-  version_2=on -set_filter_r --zisofs /`), a `ZF` or `Z2` entry too short to parse,
-  another algorithm, a header size other than 16 bytes, or a block size outside 32 to
-  128 KiB lists with `UNKNOWN` in `compression` and refuses to read with
+  block cannot inflate further. The header must agree with the `ZF` entry, and each
+  block's zlib stream must end, checksum included, exactly at the next pointer; a
+  pointer span longer than zlib's bound for the block size is refused before it is read.
+  zisofs2 (`ZF` version 2, or the `Z2` tag libisofs offers for kernels that misread it;
+  `xorriso -zisofs version_2=on -set_filter_r --zisofs /`), a `ZF` or `Z2` entry too
+  short to parse, another algorithm, a header size other than 16 bytes, or a block size
+  outside 32 to 128 KiB lists with `UNKNOWN` in `compression` and refuses to read with
   `UnsupportedFeatureError`; the member beside it reads. A block that inflates past the
   block size is `CorruptionError`, and a file cut by the end of the image raises
   `TruncatedError` where its stored data runs out, so the declared-length check other
@@ -424,10 +423,10 @@ tree is listed there.
 
 Reading a file is a view of the archive source over the file's extent
 (`ReaderSource.view`), or one view per extent joined into one stream
-(`ReaderSource.view_spans`) for
-a multi-extent file (`_data_spans`). A view cannot return more than the file's bytes, so
-the member promises `bounded=True`. There is no decoding apart from zisofs, no password
-and nothing to verify. Seeking is supported when `seekable_members=True`.
+(`ReaderSource.view_spans`) for a multi-extent file (`_data_spans`). A view cannot
+return more than the file's bytes, so the member promises `bounded=True`. There is no
+decoding apart from zisofs, no password and nothing to verify. Seeking is supported when
+`seekable_members=True`.
 
 - **A multi-extent file.** The parser joins records into one file only where the flag
   says so: a file record with the multi-extent flag continues into the next record when

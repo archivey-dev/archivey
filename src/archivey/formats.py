@@ -106,6 +106,7 @@ from archivey.internal.salvage import WalkSalvage
 from archivey.internal.streams.blocks import BlockStream
 from archivey.internal.streams.streamtools import ensure_bufferedio
 from archivey.internal.timestamps import dos_to_datetime, unix_to_datetime
+from archivey.internal.trailing_scan import MAX_TRAILING_SCAN
 from archivey.internal.unix_mode import special_file_type
 from archivey.speedups import (
     BlockDecompress,
@@ -559,8 +560,9 @@ class ReadProgress(Protocol):
 
     def read(self, position: int, n: int, *, at_end: bool = False) -> None:
         """``n`` bytes were read, ending at ``position`` in the file. ``at_end``
-        says the read met the file's end. A report the caller's callback raises
-        from raises here."""
+        says the read met the file's end. When the caller's ``on_source_read``
+        raises, this call raises the same error, and so does every later call:
+        stop reading the file."""
         ...
 
 
@@ -668,12 +670,13 @@ class ReaderSource:
             raise
 
     #: How far past an archive's end :meth:`first_nonzero` looks by default: 1 MiB,
-    #: as archivey's own readers look past ZIP, 7z, RAR, TAR and ISO archives.
-    TRAILING_SCAN = 1 << 20
+    #: the distance archivey's own readers look past ZIP, RAR, TAR and ISO archives.
+    TRAILING_SCAN = MAX_TRAILING_SCAN
 
     def first_nonzero(self, start: int, length: int = TRAILING_SCAN) -> int | None:
-        """How far past ``start`` the first non-zero byte is, looking at ``length``
-        bytes at most, or ``None`` when they are all zeros or the source ends first.
+        """How far past ``start`` the first non-zero byte is, or ``None`` when every
+        byte up to ``length`` bytes past ``start``, or up to the source's end if that
+        comes first, is zero.
 
         For a format whose structure says where the archive ends: bytes after that
         end that are not zero padding are reported as
