@@ -87,9 +87,9 @@ gate). A push during an approving round does not withhold it: the round marker n
 commit the reviewer read, and the commits pushed during the round count as made since
 the approval, like fixes pushed after it. A second model's label, `ok:codex`,
 `ok:antigravity`, `ok:cursor` or `ok:fable`, follows its latest review:
-`pr-dashboard.yml` runs after each review (through `review-submitted.yml`) and puts the
-label on when that review approves, conditional included, or takes it off when it does
-not. A label someone put on or took off after the review stays as they left it
+`pr-dashboard.yml` runs after each review (through `pr-dashboard-signal.yml`) and puts
+the label on when that review approves, conditional included, or takes it off when it
+does not. A label someone put on or took off after the review stays as they left it
 (`label_changes` in the script; `code-review-skill` §6 "The approval label").
 `pr-dashboard.yml` keeps an `approvals` commit status on each head: success once the
 labels cover the tier (`approvals-merge-queue.yml` passes the same name on the merge
@@ -607,11 +607,12 @@ the three `risk:` labels.
   refuses to run when the calling workflow differs from the copy on the default branch,
   and a `pull_request` run uses the pull request's copy. Such a round ends "did not
   finish", uncounted, and an agent's retry at the same commit is refused. Running on
-  `pull_request_target` instead would use `main`'s copy; it is untried with the action
-  and would hand secrets to a run that checks out the pull request's code, so it is not
-  done here. A change to `review-loop.yml` needs a review from a Claude Code
-  session that did not write it, run by hand, so keep the workflow edit small and
-  separable. Observed on #379 (2026-09-20).
+  `pull_request_target` instead would use `main`'s copy; it is untried with the action,
+  GitHub blocks that trigger on public repositories since 2026-12-02 unless an Actions
+  event policy allows it, and it would hand secrets to a run that checks out the pull
+  request's code, so it is not done here. A change to `review-loop.yml` needs a review
+  from a Claude Code session that did not write it, run by hand, so keep the workflow
+  edit small and separable. Observed on #379 (2026-09-20).
 - **The review reads its own previous rounds from the pull request**, not from a
   handoff. Stable finding IDs make that work
   ([`code-review-skill` §6](../.claude/skills/code-review-skill/SKILL.md)),
