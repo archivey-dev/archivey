@@ -650,9 +650,8 @@ class ReaderSource:
         ``None`` (a run the format leaves unrecorded). A span that runs past the
         source's end ends the stream there, and the spans after it are dropped. When
         the source's size is not known, reading into the short span raises
-        ``TruncatedError`` instead. Either way, no byte
-        shows at another span's place. Closing the stream closes the views it made. No
-        spans give an empty stream."""
+        ``TruncatedError`` instead. Either way, no byte shows at another span's place.
+        Closing the stream closes the views it made. No spans give an empty stream."""
         from archivey.internal.volumes import JoinedViews, ZeroRun
 
         parts: list[BinaryIO] = []
