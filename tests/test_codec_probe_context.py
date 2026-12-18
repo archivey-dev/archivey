@@ -21,7 +21,13 @@ from archivey import (
 )
 from archivey.detection import DetectionConfidence
 from archivey.exceptions import ArchiveyError, CorruptionError
-from archivey.formats import CodecCall, CodecHandler, ProbeContext, register_codec
+from archivey.formats import (
+    CodecCall,
+    CodecHandler,
+    Magic,
+    ProbeContext,
+    register_codec,
+)
 from archivey.internal.codec_adapter import takes_context
 from archivey.internal.format_adapter import registration_scope
 from archivey.types import PluginStream
@@ -202,6 +208,8 @@ class _AgainDecompressor(ProbedDecompressor):
 
 class AgainHandler(CodecHandler):
     stream_format = AgainStream.AGAIN
+    # So a further stream is found after the first.
+    magic = (Magic(0, _PROBED_MAGIC),)
 
     def decompressor(self, call: CodecCall) -> _AgainDecompressor:
         return _AgainDecompressor(call)
@@ -231,3 +239,96 @@ def test_input_again_is_none_on_a_pipe() -> None:
 
 def test_input_again_is_none_outside_a_decode() -> None:
     assert CodecCall().input_again() is None
+
+
+def test_input_again_starts_at_each_concatenated_streams_own_start() -> None:
+    _AgainDecompressor.read.clear()
+    first, second = _probed(_TEXT), _probed(_TEXT[::-1])
+    with registration_scope():
+        register_codec(AgainHandler)
+        with open_stream(io.BytesIO(first + second), format="toyagain") as stream:
+            assert stream.read() == _TEXT + _TEXT[::-1]
+    assert _AgainDecompressor.read == [first + second, second]
+
+
+def test_input_again_starts_at_the_stream_not_the_file_position() -> None:
+    _AgainDecompressor.read.clear()
+    data = _probed(_TEXT)
+    source = io.BytesIO(b"x" * 10 + data)
+    source.seek(10)
+    with registration_scope():
+        register_codec(AgainHandler)
+        with open_stream(source, format="toyagain") as stream:
+            assert stream.read() == _TEXT
+    assert _AgainDecompressor.read == [data]
+
+
+def test_input_again_starts_at_the_block_a_seek_restarts_from() -> None:
+    from tests.test_codec_api_restart import (
+        _BLOCKS,
+        _DATA,
+        _IN,
+        _OUT,
+        BlockHandler,
+        blk_compress,
+    )
+
+    seen: list[bytes | None] = []
+
+    class Handler(BlockHandler):
+        def decompressor(self, call: CodecCall) -> Any:
+            again = call.input_again()
+            seen.append(None if again is None else again.read())
+            return super().decompressor(call)
+
+    data = blk_compress(*_BLOCKS)
+    with registration_scope():
+        register_codec(Handler)
+        with open_stream(io.BytesIO(data), format="blk", seekable=True) as stream:
+            assert stream.read() == _DATA
+            stream.seek(_OUT[1] + 2)
+            assert stream.read(3) == _DATA[_OUT[1] + 2 : _OUT[1] + 5]
+    assert seen[0] == data
+    assert seen[-1] == data[_IN[1] :]
+
+
+def test_a_pickled_call_reads_no_input_again() -> None:
+    import pickle
+
+    call = CodecCall(_input_again=lambda: io.BytesIO(b"x"))
+    assert call.input_again() is not None
+    assert pickle.loads(pickle.dumps(call)).input_again() is None
+
+
+class _GreedyStream(PluginStream):
+    GREEDY = "toygreedy"
+
+
+def _greedy_probe(prefix: bytes, context: ProbeContext) -> DetectionConfidence:
+    _Seen.answers = [
+        context.read_at(0, 2 << 20),
+        context.read_arrived(0, 2 << 20),
+        context.read_at(0, 1 << 40),
+    ]
+    return DetectionConfidence.REJECTED
+
+
+class GreedyHandler(CodecHandler):
+    stream_format = _GreedyStream.GREEDY
+    probe = staticmethod(_greedy_probe)
+
+    def decompressor(self, call: CodecCall) -> ProbedDecompressor:
+        return ProbedDecompressor()
+
+
+def test_a_probe_read_past_the_probe_reach_is_none(tmp_path: Path) -> None:
+    """A length a probe took from the bytes it reads cannot make detection read past
+    the 1 MiB probe reach, or allocate it, on a file whose every byte it could
+    reach."""
+    path = tmp_path / "big.bin"
+    path.write_bytes(bytes(3 << 20))
+    with registration_scope():
+        register_codec(GreedyHandler)
+        with pytest.raises(FormatDetectionError):
+            detect_format(path, config=_PROBE_ALL)
+    assert _Seen.answers == [None, None, None]

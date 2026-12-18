@@ -2175,6 +2175,14 @@ class CodecCall:
         object.__setattr__(self, "_speedups", _speedups)
         object.__setattr__(self, "_input_again", _input_again)
 
+    @override
+    def __getstate__(self) -> dict[str, object]:
+        # A pickled call reads no input again: the reader is a closure over this
+        # process's source.
+        state = dict(self.__dict__)
+        state.pop("_input_again", None)
+        return state
+
     @overload
     def speedup(self, name: Literal["crc16_arc"]) -> Crc16 | None: ...
     @overload

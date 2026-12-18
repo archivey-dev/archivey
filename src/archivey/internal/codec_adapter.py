@@ -788,9 +788,10 @@ def probe_context(
     """The :class:`~archivey.formats.ProbeContext` for one call of ``codec``'s probe
     on ``prefix``, from what detection hands :meth:`StreamCodec.content_probe`."""
     available = read_at.available if isinstance(read_at, ProbeReadAccess) else None
-    # Whether the decode of the bytes the probe was handed succeeded: a later decode
-    # those bytes already covered then needs no second run.
-    window_decoded = False
+    # The verdict of the decode of the bytes the probe was handed, once it ran: a
+    # second ``decodes()`` returns it, and a later decode those bytes already covered
+    # needs no second run.
+    window: bool | None = None
 
     def read(offset: int, length: int) -> bytes | None:
         return _bytes_at(prefix, source_length, offset, length, read_at)
@@ -804,21 +805,22 @@ def probe_context(
         return None if data is None else (data, len(data) < length)
 
     def decodes(end: int | None) -> bool | None:
-        nonlocal window_decoded
+        nonlocal window
         if end is None:
-            window_decoded = codec._decodes_sample(
-                prefix,
-                source_length=source_length,
-                isolation=isolation,
-                decoder_limits=decoder_limits,
-            )
-            return window_decoded
+            if window is None:
+                window = codec._decodes_sample(
+                    prefix,
+                    source_length=source_length,
+                    isolation=isolation,
+                    decoder_limits=decoder_limits,
+                )
+            return window
         if isinstance(end, bool) or not isinstance(end, int) or end < 0:
             raise ArchiveyUsageError(
                 f"ProbeContext.decodes() takes a non-negative end, not {end!r}"
             )
         whole = source_length is not None and source_length <= len(prefix)
-        if window_decoded and (whole or end <= min(len(prefix), DETECTION_LIMIT)):
+        if window is True and (whole or end <= min(len(prefix), DETECTION_LIMIT)):
             return True  # the decode of the bytes handed over covered these
         return _decodes_to(
             codec,
