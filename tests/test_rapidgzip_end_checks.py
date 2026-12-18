@@ -1546,3 +1546,72 @@ def test_a_bzip2_fallback_that_failed_to_open_falls_back_again(
         with pytest.raises(TruncatedError):
             s.read()
     assert calls == 2
+
+
+def _fails_once(monkeypatch: pytest.MonkeyPatch, owner: object, name: str) -> list[int]:
+    """Make ``owner.name`` raise ``OSError("transient")`` on its first call only; the
+    returned list counts the calls."""
+    real = getattr(owner, name)
+    calls = [0]
+
+    def fails_once(*args: object, **kwargs: object) -> object:
+        calls[0] += 1
+        if calls[0] == 1:
+            raise OSError("transient")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, fails_once)
+    return calls
+
+
+@requires("rapidgzip")
+def test_a_sized_bzip2_read_whose_layout_check_failed_loses_no_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sized read takes its bytes from the accelerator, then checks the source
+    layout behind them; when that check fails with no verdict, the retry still
+    starts with those bytes."""
+    import bz2
+
+    from archivey.internal.streams.codecs import bzip2_codec
+
+    payload = bytes(range(256)) * 64
+    blob = bz2.compress(payload)
+    config = StreamConfig(seekable=True, use_indexed_bzip2=_ON)
+    calls = _fails_once(monkeypatch, bzip2_codec._Bzip2Layout, "first_gap")
+    with open_codec_stream(Codec.BZIP2, io.BytesIO(blob), config=config) as s:
+        with pytest.raises(OSError, match="transient"):
+            s.read(4096)
+        assert s.tell() == 0
+        assert s.read() == payload
+    assert calls[0] >= 2
+
+
+@requires("rapidgzip")
+@pytest.mark.parametrize("fault", ["_bzip2_stream_starts", "_bzip2_marker_at"])
+def test_a_bzip2_layout_walk_that_failed_walks_again_on_the_retry(
+    fault: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A walk of the source layout that failed with no verdict leaves no blocks
+    marked walked, so the retry still finds the gap and stops there, as a read with
+    no fault does."""
+    import bz2
+
+    from archivey.internal.streams.codecs import CodecParams, bzip2_codec
+
+    blob = bz2.compress(b"first" * 1000) + bz2.compress(b"second" * 1000)
+    config = StreamConfig(seekable=True, use_indexed_bzip2=_ON)
+    params = CodecParams(single_stream=True)
+    with open_codec_stream(
+        Codec.BZIP2, io.BytesIO(blob), config=config, params=params
+    ) as s:
+        expected = s.read()
+    assert expected == b"first" * 1000
+    calls = _fails_once(monkeypatch, bzip2_codec, fault)
+    with open_codec_stream(
+        Codec.BZIP2, io.BytesIO(blob), config=config, params=params
+    ) as s:
+        with pytest.raises(OSError, match="transient"):
+            s.read()
+        assert s.read() == expected
+    assert calls[0] >= 2

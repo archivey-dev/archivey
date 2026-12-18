@@ -306,7 +306,19 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
         before = takeover.position if takeover is not None else 0
         data = self._inner.read(size)
         if takeover is not None:
-            data = self._stop_at_layout_gap(takeover, before, data, size)
+            try:
+                data = self._stop_at_layout_gap(takeover, before, data, size)
+            except ArchiveyError:
+                raise  # a verdict
+            except BaseException:
+                # No verdict (the source, memory, Ctrl-C): the bytes this read took
+                # are not returned, so the decoder goes back to where it was, and a
+                # retry reads them again (a sized read has no seek back above).
+                try:
+                    takeover.seek(before)
+                except Exception:  # noqa: BLE001, S110 - the read's error is raised
+                    pass
+                raise
         if not self._armed:
             if self._end_unchecked and (not data or size < 0) and self._check_end():
                 data += self._inner.read(size)
@@ -371,9 +383,11 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
         position = getattr(accelerator, "compressed_position", lambda: None)()
         if position is not None and position == self._layout_checked_at:
             return self._layout.gap
-        self._layout_checked_at = position
         offsets = getattr(accelerator, "available_block_offsets", dict)()
-        return self._layout.first_gap(offsets, self._views.view)
+        gap = self._layout.first_gap(offsets, self._views.view)
+        # Only once the walk returned: a walk that raised checked nothing.
+        self._layout_checked_at = position
+        return gap
 
     def _accelerator(self) -> BinaryIO | None:
         """The accelerator, while it is still the decoder; ``None`` after a takeover,
@@ -734,6 +748,18 @@ class _Bzip2Layout:
             self._restart()
             new = sorted(offsets)
         self._walked = len(offsets)
+        try:
+            return self._walk(new, offsets, open_view)
+        except BaseException:
+            # A walk that raised (the source, memory, Ctrl-C) forgets what it walked,
+            # so the next one walks every block again and finds the same gap.
+            self._restart()
+            raise
+
+    def _walk(
+        self, new: list[int], offsets: dict[int, int], open_view: Callable[[], BinaryIO]
+    ) -> int | None:
+        """The walk of :meth:`first_gap` over the entries ``new``: call that."""
         with open_view() as view:
             for bit in new:
                 if self._next_stream is not None:
