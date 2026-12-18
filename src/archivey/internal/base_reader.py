@@ -284,6 +284,7 @@ from archivey.types import (
     ArchiveInfo,
     ArchiveMember,
     BackendUse,
+    CompressionAlgorithm,
     ExtractionPolicy,
     ExtractionPolicyStr,
     ExtractionProgress,
@@ -5364,11 +5365,7 @@ class BaseArchiveReader(ArchiveReader):
                 if judged:
                     self._settle_solid_open(judged[0], decoded=True)
                     judged.clear()
-                self._hold_kept_ranges(
-                    stream,
-                    encrypted=opened[0].is_encrypted,
-                    keep_from_start=False,
-                )
+                self._hold_kept_ranges(stream, member=opened[0], keep_from_start=False)
                 self._hold_to_ratio(stream, _data_owner(opened[0]), counted_as=member)
                 stream._level.member = self._level_member(opened[0])
                 stream._level.refresh = self._level_refresh_fn
@@ -5407,26 +5404,33 @@ class BaseArchiveReader(ArchiveReader):
             self._state.release_worker(token)
 
     def _hold_kept_ranges(
-        self, stream: ArchiveStreamImpl, *, encrypted: bool, keep_from_start: bool
+        self, stream: ArchiveStreamImpl, *, member: ArchiveMember, keep_from_start: bool
     ) -> None:
         """Let a member stream ``open()`` returns keep what it decodes for seeking
         (``SpoolLimits.max_seek_bytes``, :mod:`~archivey.internal.streams.kept_ranges`).
 
         Only under ``seekable_members=True``, and only for a member that needs
-        decoding: an ``encrypted`` one, or one whose backward seek the stream reports
-        as decoding again (it carries a ``RewindWarning``). A member stored as-is is a
-        slice of the archive and seeks for free. Settled when the stream opens its
-        inner, for a lazy one. A member that is a slice of a decoded archive stream
-        (compressed TAR, a 7z folder) carries no warning of its own and is not kept:
-        its seeks decode the shared stream, which is out of this layer's reach.
+        decoding: an encrypted one, one whose listed compression has a method other
+        than ``STORED`` (a 7z folder's coders included), or one whose backward seek
+        the stream reports as decoding again (it carries a ``RewindWarning``).
+        Settled when the stream opens its inner, for a lazy one. A member stored
+        as-is is a slice of the archive and seeks for free. So is a member of a
+        compressed TAR as far as this layer sees: it is listed ``STORED``, and its
+        seeks decode the archive stream the reader shares across opens, which keeps
+        its own position and reports its own rewinds.
         """
         nest = self._nest
         if not self._seek_declared() or nest.max_seek_bytes == 0:
             return
         from archivey.internal.streams.kept_ranges import KeptRangesStream
 
+        decodes = member.is_encrypted or any(
+            method.algo is not CompressionAlgorithm.STORED
+            for method in member.compression
+        )
+
         def keep(inner: BinaryIO) -> BinaryIO:
-            if stream._rewind_warning is None and not encrypted:
+            if stream._rewind_warning is None and not decodes:
                 return inner
             return KeptRangesStream.for_nest(
                 inner, nest, keep_from_start=keep_from_start

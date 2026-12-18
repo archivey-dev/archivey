@@ -1647,8 +1647,8 @@ class ArchiveStreamImpl(ArchiveStream):
         message = self._rewind_message(warning, distance, resume, after)
         if getattr(self._inner, "room_short", False) is True:
             message += (
-                " The decoded bytes were not kept for seeking: the nest's "
-                "SpoolLimits.max_seek_bytes allowance is spent."
+                " Some decoded bytes were not kept for seeking: the nest's "
+                "SpoolLimits.max_seek_bytes allowance ran out."
             )
         collector = resolve_collector(self._diagnostics_collector)
         if self._rewind_warned:

@@ -895,7 +895,9 @@ class SpoolLimits:
     decoded before, it keeps what it decodes from then on: the first 8 MiB in memory,
     the rest in a temporary file. A later seek into kept bytes reads them and decodes
     nothing. A member stored as-is (no compression, no encryption) is a slice of the
-    archive and keeps nothing; a stream read forward only keeps nothing.
+    archive and keeps nothing; a stream read forward only keeps nothing. Neither does
+    a member of a compressed TAR, whose seeks decode the archive stream itself again.
+    A temporary file that cannot be written stops the keeping too, without an error.
 
     The allowance covers a whole nest: the readers opened with
     ``open_archive(parent=)`` draw from the outermost reader's, and a child's config

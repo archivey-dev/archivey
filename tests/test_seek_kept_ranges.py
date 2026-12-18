@@ -349,3 +349,139 @@ def test_an_encrypted_member_keeps_what_it_decrypts() -> None:
                 kept = _kept(stream)
                 assert kept is not None
                 assert kept.keeping
+
+
+# --- Which members keep ----------------------------------------------------------------
+
+
+def _seven_zip(tmp_path: Path, method: str) -> Path:
+    py7zr = pytest.importorskip("py7zr")
+    path = tmp_path / "a.7z"
+    filters = [{"id": getattr(py7zr, method)}]
+    with py7zr.SevenZipFile(path, "w", filters=filters) as out:
+        out.writestr(_PAYLOAD, "m.bin")
+    return path
+
+
+def _tar_gz(tmp_path: Path) -> Path:
+    import tarfile
+
+    path = tmp_path / "a.tar.gz"
+    with tarfile.open(path, "w:gz") as tf:
+        info = tarfile.TarInfo("m.bin")
+        info.size = len(_PAYLOAD)
+        tf.addfile(info, io.BytesIO(_PAYLOAD))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("build", "keeps"),
+    [
+        pytest.param(lambda p: _zip(p, zipfile.ZIP_DEFLATED), True, id="zip-deflate"),
+        pytest.param(lambda p: _zip(p, zipfile.ZIP_STORED), False, id="zip-stored"),
+        pytest.param(lambda p: _seven_zip(p, "FILTER_LZMA"), True, id="7z-lzma"),
+        pytest.param(lambda p: _seven_zip(p, "FILTER_LZMA2"), True, id="7z-lzma2"),
+        pytest.param(lambda p: _seven_zip(p, "FILTER_COPY"), False, id="7z-copy"),
+        # Its members are slices of the archive stream the reader shares.
+        pytest.param(_tar_gz, False, id="tar.gz"),
+    ],
+)
+def test_which_members_keep(tmp_path: Path, build: object, keeps: bool) -> None:
+    path = build(tmp_path)  # type: ignore[operator]
+    with (
+        open_archive(path, seekable_members=True) as reader,
+        reader.open("m.bin") as stream,
+    ):
+        assert stream.read(1000) == _PAYLOAD[:1000]
+        stream.seek(10)
+        assert stream.read(10) == _PAYLOAD[10:20]
+        kept = _kept(stream)
+        assert (kept is not None and kept.kept_bytes > 0) is keeps
+
+
+# --- Seeks the decoder answers without decoding ----------------------------------------
+
+
+class _NoSize(io.BytesIO):
+    """A decoder that never reports its size, as unrar's and the plugin adapters'
+    do: it clamps a seek before the start to 0 and goes past the end where asked."""
+
+    def try_get_size(self) -> int | None:
+        return None
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        if whence == io.SEEK_END:
+            return super().seek(max(len(self.getbuffer()) + offset, 0))
+        return super().seek(offset, whence)
+
+
+def _over(data: bytes) -> KeptRangesStream:
+    return KeptRangesStream(
+        _NoSize(data),
+        reserve=lambda n: n,
+        release=lambda n: None,
+        keep_from_start=False,
+    )
+
+
+def test_a_seek_past_the_end_leaves_the_size_alone() -> None:
+    data = _PAYLOAD[:5000]
+    stream = _over(data)
+    stream.read(10)
+    assert stream.seek(5300) == 5300
+    assert stream.read() == b""
+    stream.seek(0)  # starts keeping
+    assert stream.seek(0, io.SEEK_END) == len(data)
+    stream.seek(-10, io.SEEK_END)
+    assert stream.read() == data[-10:]
+
+
+def test_an_over_long_seek_from_the_end_leaves_the_size_alone() -> None:
+    data = _PAYLOAD[:5000]
+    stream = _over(data)
+    assert stream.seek(-9000, io.SEEK_END) == 0
+    stream.read(10)
+    stream.seek(0)
+    assert stream.seek(0, io.SEEK_END) == len(data)
+    stream.seek(-10, io.SEEK_END)
+    assert stream.read() == data[-10:]
+
+
+def test_the_first_seek_back_after_a_forward_seek_starts_keeping() -> None:
+    # The public handle moves the decoder only when it reads; this layer's own
+    # forward seek has the decoder pass over those bytes.
+    stream = _over(_PAYLOAD)
+    stream.seek(200_000)
+    stream.seek(100)
+    assert stream.keeping
+    assert stream.read(10) == _PAYLOAD[100:110]
+
+
+def test_a_failed_temporary_file_stops_keeping_and_gives_the_charge_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tempfile
+
+    from archivey.internal.streams import kept_ranges
+
+    monkeypatch.setattr(kept_ranges, "_MEMORY_FIRST", 100)
+
+    def refuse(*args: object, **kwargs: object) -> object:
+        raise FileNotFoundError("no temporary directory")
+
+    monkeypatch.setattr(tempfile, "TemporaryFile", refuse)
+    with open_archive(_zip(tmp_path), seekable_members=True) as reader:
+        with reader.open("m.bin") as stream:
+            stream.read(1000)
+            stream.seek(0)
+            assert stream.read(150) == _PAYLOAD[:150]
+            monkeypatch.undo()
+            monkeypatch.setattr(kept_ranges, "_MEMORY_FIRST", 100)
+            stream.seek(0)
+            assert stream.read(5000) == _PAYLOAD[:5000]
+            stream.seek(-10, io.SEEK_END)
+            assert stream.read() == _PAYLOAD[-10:]
+            kept = _kept(stream)
+            assert kept is not None
+            assert kept.kept_bytes == reader._nest.account.seek_kept  # type: ignore[attr-defined]
+        assert reader._nest.account.seek_kept == 0  # type: ignore[attr-defined]

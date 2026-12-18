@@ -26,8 +26,10 @@ It starts in one of two modes (maintainer ruling 12-14, Q1b):
 Every kept byte is charged before it is written, to the nest's allowance
 (``SpoolLimits.max_seek_bytes``, :meth:`NestDraws.reserve_seek_bytes`). A charge
 that gets less than it asked keeps less, and the stream stops growing until room
-comes back; nothing raises for lack of room. :meth:`close` gives every charge back
-and removes the file.
+comes back; nothing raises for lack of room. A temporary file that cannot be
+created or written stops the keeping for good, and that write's charge is given
+back: keeping only saves decoding. :meth:`close` gives every charge back and removes
+the file.
 
 Charges toward the decode limits stay where they are: the decoder below this layer
 draws what it decodes, once per decode, and a read served from kept bytes draws
@@ -96,8 +98,13 @@ class KeptRangesStream(DelegatingStream):
         # Where the decoder stands, or ``None`` when a failed call may have moved it:
         # the next use asks it with a seek.
         self._inner_pos: int | None = 0
-        # The furthest offset the decoder has reached: a seek before it decodes again.
+        # The furthest offset the decoder has decoded to, from bytes it handed over
+        # (or a size it reported): never from a seek result, which may lie past the
+        # end. Finding the end starts here.
         self._high = 0
+        # The furthest offset a seek has sent the decoder to, past the end included.
+        # Before keeping, a seek back before it or ``_high`` starts keeping.
+        self._reached = 0
         # Kept ranges, sorted and disjoint: member offsets ``[start, end)`` and where
         # each starts in the store (memory first, then the file, as one address space).
         self._starts: list[int] = []
@@ -108,6 +115,8 @@ class KeptRangesStream(DelegatingStream):
         self._stored = 0  # bytes written to the store, all charged
         # A charge came back short: seeks into what was not kept decode again.
         self._room_short = False
+        # The store failed (no temporary file, a full disk): nothing more is kept.
+        self._store_failed = False
         # An error a sized read met after bytes it returned: the next read raises it.
         self._held_error: Exception | None = None
 
@@ -285,7 +294,9 @@ class KeptRangesStream(DelegatingStream):
             raise
         assert self._inner_pos is not None
         self._inner_pos += len(data)
-        self._high = max(self._high, self._inner_pos)
+        if data:
+            # A read after a seek past the end returns nothing and decodes nothing.
+            self._high = max(self._high, self._inner_pos)
         return data
 
     def _position_inner(self, target: int) -> None:
@@ -342,7 +353,7 @@ class KeptRangesStream(DelegatingStream):
                 if here is None or whence != io.SEEK_CUR
                 else max(here + offset, 0)
             )
-            if target is not None and target < self._high:
+            if target is not None and target < max(self._high, self._reached):
                 # A seek back to bytes decoded before: from here on, keep.
                 self._keeping = True
                 self._pos = here if here is not None else 0
@@ -358,9 +369,16 @@ class KeptRangesStream(DelegatingStream):
             self._inner_pos = None
             raise
         self._inner_pos = result
+        self._reached = max(self._reached, result)
         if whence == io.SEEK_END:
-            # The decoder found its end to get there.
-            self._high = max(self._high, result - offset if offset < 0 else result)
+            # The decoder found its end to get there. A decoder clamps a seek before
+            # the start to 0 and may put one past the end where asked, so the end is
+            # what it reports, or ``result - offset`` from a seek it did not clamp.
+            size = source_byte_size(self._inner)
+            if size is None and offset <= 0 and (result > 0 or offset == 0):
+                size = result - offset
+            if size is not None:
+                self._high = max(self._high, size)
 
     def _tell_inner(self) -> int:
         here = self._inner_pos
@@ -443,6 +461,8 @@ class KeptRangesStream(DelegatingStream):
     def _store(self, at: int, data: bytes) -> bool:
         """Write ``data`` (member offset ``at``) to the store, as much as the
         allowance grants; ``False`` when it granted less than all of it."""
+        if self._store_failed:
+            return False
         granted = self._reserve(len(data))
         if granted < len(data):
             self._room_short = True
@@ -450,18 +470,27 @@ class KeptRangesStream(DelegatingStream):
         if not data:
             return False
         where = self._stored
-        room = _MEMORY_FIRST - len(self._memory)
-        if room > 0:
-            self._memory += data[:room]
-        if len(data) > room:
-            rest = data[max(room, 0) :]
-            file = self._file
-            if file is None:
-                file = self._file = tempfile.TemporaryFile(  # noqa: SIM115 - closed in close()
-                    prefix="archivey-seek-"
-                )
-            file.seek(where + len(data) - len(rest) - _MEMORY_FIRST)
-            file.write(rest)
+        in_memory = len(self._memory)
+        try:
+            room = _MEMORY_FIRST - in_memory
+            if room > 0:
+                self._memory += data[:room]
+            if len(data) > room:
+                rest = data[max(room, 0) :]
+                file = self._file
+                if file is None:
+                    file = self._file = tempfile.TemporaryFile(  # noqa: SIM115 - closed in close()
+                        prefix="archivey-seek-"
+                    )
+                file.seek(where + len(data) - len(rest) - _MEMORY_FIRST)
+                file.write(rest)
+        except Exception:  # noqa: BLE001 - keeping only saves decoding
+            # Undo this write and its charge, and keep nothing more: the read goes
+            # on, and a seek into what was not kept decodes again.
+            del self._memory[in_memory:]
+            self._release(granted)
+            self._store_failed = True
+            return False
         self._stored += len(data)
         self._add_range(at, at + len(data), where)
         return granted == len(data)

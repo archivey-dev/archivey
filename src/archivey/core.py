@@ -540,7 +540,8 @@ def open_archive(
       decompress again from the start. After the first such seek, a stream over a
       compressed or encrypted member keeps what it decodes, in memory and then in a
       temporary file, so seeking back again reads the kept bytes
-      (``SpoolLimits.max_seek_bytes``). A ``stream_members()`` stream never seeks.
+      (``SpoolLimits.max_seek_bytes``). A member of a compressed TAR keeps nothing. A
+      ``stream_members()`` stream never seeks.
     - ``concurrent_operations=True``: any number of member streams may be open, and
       ``open()``, ``read()``, ``get()``, ``members()``, ``members_report()`` and
       iteration may run from several threads at once. Each member stream belongs to
