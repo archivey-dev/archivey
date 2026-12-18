@@ -374,7 +374,6 @@ class _PluginAdapter(BaseArchiveReader):
             charge_key_derivation=self._charge_key_derivation,
         )
         context._nest = self._nest
-        context._track_decoded = self._track_decompressed
         context._spanning_check = self._new_spanning_check
         # The reader's own passes for checks no member read reaches
         # (``ReaderContext._spanning_pass``), run by ``verify_all()``.

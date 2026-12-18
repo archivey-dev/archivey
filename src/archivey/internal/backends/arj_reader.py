@@ -25,24 +25,30 @@ members are read with ``password=``: the original garble XORs each stored byte w
 password, so only the member's CRC-32 tells a wrong one. ARJ's later GOST cipher, and
 members split across volumes, are listed and refused when read. The handbook page is
 ``dev-docs/formats/arj.md``.
+
+This module uses public archivey names only, as a format outside archivey would: it
+leaves core with LHA's decoders in the legacy-formats package
+(``openspec/changes/plugin-platform``). The stub scan's names from ``internal.sfx`` are
+the exception, until core runs the scan from the format's entry.
 """
 
 from __future__ import annotations
 
 import io
 import struct
+import typing
 import zlib
 from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Protocol, cast
+from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, Protocol, cast
 
 from archivey.diagnostics import (
     ArchiveEofContext,
     DiagnosticCode,
-    MemberTimestampContext,
 )
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
+    EncryptionError,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
@@ -60,8 +66,6 @@ from archivey.formats import (
     ReaderContext,
     ReaderSource,
 )
-from archivey.internal.overrides import override
-from archivey.internal.password import unverified_data_error
 from archivey.internal.sfx import (
     HitOutcome,
     PeekSource,
@@ -73,7 +77,6 @@ from archivey.internal.sfx import (
     scan_reader_source,
 )
 from archivey.internal.streams.codecs.lzh_decoder import LzhReads, decompressor
-from archivey.internal.timestamps import dos_to_datetime, unix32_to_datetime
 from archivey.speedups import LzhFactory
 from archivey.terminal import quoted
 from archivey.types import (
@@ -88,6 +91,16 @@ from archivey.types import (
 
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
+
+# ``typing.override`` (Python 3.12) where there is one. A format written outside
+# archivey carries the same lines, so the module imports no internal name for it.
+if TYPE_CHECKING:
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
+
+# The member fields a stored time sets.
+_TimeField = Literal["modified", "accessed", "created"]
 
 _MAGIC = b"\x60\xea"
 # unarj's HEADERSIZE_MAX: no writer makes a longer basic header.
@@ -523,11 +536,12 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         member.extra["arj.file_type"] = file_type
         if special is not None:
             member.extra["special_file_type"] = special
-        for field, value in (
+        times: tuple[tuple[_TimeField, int], ...] = (
             ("modified", header.modified),
             ("accessed", header.accessed),
             ("created", header.created),
-        ):
+        )
+        for field, value in times:
             # A DOS time of 0 is unset. A Unix modification time of 0 is the epoch;
             # the access and creation fields are 0 when the header has none.
             if value or (unix and field == "modified"):
@@ -535,24 +549,12 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         return member
 
     def _set_time(
-        self, member: ArchiveMember, field: str, value: int, *, unix: bool
+        self, member: ArchiveMember, field: _TimeField, value: int, *, unix: bool
     ) -> None:
-        when = unix32_to_datetime(value) if unix else dos_to_datetime(value)
-        if when is None:
-            text = f"0x{value:08x}"
-            self._context.report(
-                DiagnosticCode.MEMBER_TIMESTAMP_INVALID,
-                f"Invalid ARJ {field} time for {quoted(member.name)}: {text}",
-                MemberTimestampContext(
-                    member_name=member.name,
-                    field=field,
-                    source="unix" if unix else "dos",
-                    value_repr=text,
-                ),
-                member=member,
-            )
-            return
-        setattr(member, field, when)
+        if unix:
+            self._context.set_unix_time(member, field, value, source="unix")
+        else:
+            self._context.set_dos_time(member, field, value, source="dos")
 
     # ── Data ─────────────────────────────────────────────────────────────────────────
 
@@ -678,25 +680,27 @@ class ArjReader(_Headers, IndexedReader[_Location]):
 
         A decoder failure over the member's whole stored bytes is the password's: a
         wrong key feeds the decoder noise. A source that ends or fails inside them is
-        not, and that error propagates. The decoded bytes count and draw as the member
-        stream's do, so a limit they cross raises ``ResourceLimitError``, which ends the
-        search.
+        not, and that error propagates. The decoded bytes are drawn from the nested
+        archives' decoded-byte cap (``skip_decoded``), as the member stream's are, so a
+        limit they cross raises ``ResourceLimitError``, which ends the search.
         """
         key = _garble_key(password, locator.modifier)
-        hook = self._context._track_decoded
+        crc = 0
 
-        def track(stream: io.RawIOBase) -> BinaryIO:
-            # A raw stream is a binary file; only the static types differ.
-            data = cast("BinaryIO", stream)
-            return data if hook is None else hook(data)
+        def checked(data: BinaryIO) -> Callable[[int], bytes]:
+            def read(n: int) -> bytes:
+                nonlocal crc
+                chunk = data.read(min(n, _DATA_CHUNK))
+                crc = zlib.crc32(chunk, crc)
+                return chunk
 
-        crc = size = 0
+            return read
+
         if locator.method == _METHOD_STORED:
             raw = _Degarbled(self._payload.view(locator.offset, locator.stored), key)
-            with raw, track(raw) as data:
-                while chunk := data.read(_DATA_CHUNK):
-                    crc = zlib.crc32(chunk, crc)
-                    size += len(chunk)
+            with raw:
+                data = cast("BinaryIO", raw)
+                size = self._context.skip_decoded(checked(data), locator.stored)
             if size < locator.stored:
                 raise TruncatedError(
                     f"{quoted(member.name)}: the file ends inside its stored data"
@@ -710,10 +714,11 @@ class ArjReader(_Headers, IndexedReader[_Location]):
                 key,
             )
             try:
-                with stream, track(stream) as decoded:
-                    while chunk := decoded.read(_DATA_CHUNK):
-                        crc = zlib.crc32(chunk, crc)
-                        size += len(chunk)
+                with stream:
+                    decoded = cast("BinaryIO", stream)
+                    size = self._context.skip_decoded(
+                        checked(decoded), member.size or 0
+                    )
             except CorruptionError:
                 if stream._source_failed:
                     raise
@@ -806,7 +811,7 @@ class _ArjStream(io.RawIOBase):
             except CorruptionError as exc:
                 if self._unconfirmed is None or self._source_failed:
                     raise
-                raise unverified_data_error(
+                raise EncryptionError(
                     f"{self._unconfirmed} could not be decoded: the password may be "
                     "wrong, or the data damaged"
                 ) from exc

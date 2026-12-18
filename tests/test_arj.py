@@ -183,9 +183,8 @@ def test_a_lone_wrong_password_names_both_causes(name: str) -> None:
     decoder or the CRC-32 is what fails, and the error names both causes."""
     with open_archive(_FIXTURES / name, password="wrong") as reader:
         for member in reader.members():
-            with pytest.raises(EncryptionError) as caught:
+            with pytest.raises(EncryptionError, match="the password may be wrong"):
                 reader.read(member)
-            assert is_unverified_data_error(caught.value)
 
 
 def test_every_listed_password_wrong() -> None:

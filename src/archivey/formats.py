@@ -1040,12 +1040,6 @@ class ReaderContext:
     # reader that decodes past members itself (CAB's folder skip). Internal, set by
     # the adapter; not for plugins.
     _nest: NestDraws | None = None
-    # ``_track_decoded(stream)`` counts and draws ``stream``'s bytes as a member
-    # stream's are (the measurement counter, the nest's decoded-byte cap, and the
-    # listing's while listing work runs), for a built-in reader that decodes a member
-    # outside its stream (ARJ's password full check). Internal, set by the adapter;
-    # not for plugins.
-    _track_decoded: Callable[[BinaryIO], BinaryIO] | None = None
     # ``_listing_draw(n)`` counts ``n`` bytes the reader decodes itself (DMG's runs)
     # toward ``ListingLimits.max_decoded_bytes``, raising past the cap. It counts only
     # while listing work runs on this thread, so a member read is not counted.
