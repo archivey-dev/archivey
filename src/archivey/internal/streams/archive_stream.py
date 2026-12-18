@@ -1611,7 +1611,9 @@ class ArchiveStreamImpl(ArchiveStream):
 
         **The cost is what the rewind throws away**, not what the seek call itself
         decodes: ``before - nearest_resume_offset(after)`` — the bytes that must be
-        decoded again to get back to where the caller was. The seek call alone is a poor
+        decoded again to get back to where the caller was. Over a layer that keeps
+        decoded ranges (``KeptRangesStream``), ``redecode_resume(after, before)`` answers
+        instead, since kept bytes are not decoded again. The seek call alone is a poor
         proxy; ``seek(10)`` after reading a gigabyte decodes ten bytes and destroys a
         gigabyte of progress, and it is the gigabyte that makes a seek loop quadratic.
 
