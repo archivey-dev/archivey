@@ -269,7 +269,7 @@ def lzop() -> CoreHandlerCodec:
         concatenated=True,
         restart_points=True,
         holds_back_errors=True,
-        # Core's own text and install hint, as before the port.
+        # Core's own text and install hint.
         missing_speedups=speedups.missing_lzo_native,
     )
 
@@ -287,7 +287,7 @@ def snappy() -> CoreHandlerCodec:
         restart_points=True,
         holds_back_errors=False,
         checks_content=True,
-        # Core's own text and install hints for the two jobs, as before the port.
+        # Core's own text and install hints for the two jobs.
         missing_speedups=speedups.missing_snappy_native,
     )
 
@@ -321,7 +321,7 @@ def lzo1x() -> CoreHandlerCodec:
         concatenated=False,
         restart_points=False,
         holds_back_errors=False,
-        # Core's own text and install hint, as before the port.
+        # Core's own text and install hint.
         missing_speedups=speedups.missing_lzo_native,
     )
 
