@@ -1040,6 +1040,10 @@ class ReaderContext:
     # reader that decodes past members itself (CAB's folder skip). Internal, set by
     # the adapter; not for plugins.
     _nest: NestDraws | None = None
+    # ``_count_decoded(n)`` adds ``n`` bytes ``skip_decoded`` decodes to the reader's
+    # measurement counter (``io_stats().bytes_decompressed``); ``None`` when
+    # measurement is off. Internal, set by the adapter; not for plugins.
+    _count_decoded: Callable[[int], None] | None = None
     # ``_listing_draw(n)`` counts ``n`` bytes the reader decodes itself (DMG's runs)
     # toward ``ListingLimits.max_decoded_bytes``, raising past the cap. It counts only
     # while listing work runs on this thread, so a member read is not counted.
@@ -1555,6 +1559,8 @@ class ReaderContext:
                 break
             if nest is not None:
                 nest._draw_bytes(got)
+            if self._count_decoded is not None:
+                self._count_decoded(got)
             skipped += got
         return skipped
 
