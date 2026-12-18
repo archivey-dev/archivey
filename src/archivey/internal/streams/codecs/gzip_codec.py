@@ -445,10 +445,19 @@ class _GzipTruncationCheckStream(_EndCheckStream):
         if self._checked:
             return False
         self._checked = True
-        if self._pos == 0 and not self._takeover.switched:
-            self._takeover.switch_to_stdlib()
-            return True
-        return self._trailer_hands_over()
+        try:
+            if self._pos == 0 and not self._takeover.switched:
+                self._takeover.switch_to_stdlib()
+                return True
+            return self._trailer_hands_over()
+        except ArchiveyError:
+            raise  # a verdict, or the standard library's own after a handover
+        except BaseException:
+            # No verdict (the source, memory, Ctrl-C): the read that met the end seeks
+            # back to where it started, so the check stays armed for the retry.
+            if not self._takeover.switched:
+                self._checked = False
+            raise
 
     def _trailer_hands_over(self) -> bool:
         """Check the trailer at the end of the data; return whether the

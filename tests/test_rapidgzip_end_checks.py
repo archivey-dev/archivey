@@ -1440,3 +1440,69 @@ def test_a_read_to_the_end_that_failed_midway_loses_no_bytes(
             s.read()
         assert calls == 2
         assert s.read() == payload
+
+
+def _damaged_for_an_end_check(codec: Codec) -> tuple[bytes, StreamConfig, str]:
+    """A stream only an end check refuses, its config, and the check's method name:
+    gzip with a wrong ISIZE, zlib with a wrong Adler-32, raw DEFLATE and bzip2 with a
+    byte after the end where that is refused."""
+    import bz2
+
+    payload = _payload()
+    if codec is Codec.GZIP:
+        blob = _flip(gzip.compress(payload, mtime=0), -2)
+        return blob, _config(_ON), "_trailer_hands_over"
+    if codec is Codec.ZLIB:
+        return _flip(zlib.compress(payload), -2), _config(_ON), "_confirm_with_stdlib"
+    config = StreamConfig(seekable=True, use_rapidgzip=_ON, refuse_input_after_end=True)
+    if codec is Codec.DEFLATE:
+        compressor = zlib.compressobj(wbits=-15)
+        blob = compressor.compress(payload) + compressor.flush() + b"\0"
+        return blob, config, "stream_end"
+    config = StreamConfig(
+        seekable=True, use_indexed_bzip2=_ON, refuse_input_after_end=True
+    )
+    return bz2.compress(payload) + b"\0", config, "_check_combined_crcs"
+
+
+@requires("rapidgzip")
+@pytest.mark.parametrize("codec", [Codec.GZIP, Codec.ZLIB, Codec.DEFLATE, Codec.BZIP2])
+def test_an_end_check_that_failed_midway_runs_again_on_the_retry(
+    codec: Codec, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An end check that marked itself run and then failed with an error that is no
+    verdict (the source, memory, Ctrl-C) runs again on the retry: the read seeks back
+    to where it started, so a retry that skipped the check would return the bytes of
+    a stream the check refuses."""
+    from archivey.exceptions import ArchiveyError
+    from archivey.internal.streams.codecs import bzip2_codec, gzip_codec, zlib_codec
+
+    blob, config, name = _damaged_for_an_end_check(codec)
+    owner: object = {
+        Codec.GZIP: gzip_codec._GzipTruncationCheckStream,
+        Codec.ZLIB: zlib_codec._ZlibAdlerCheckStream,
+        Codec.DEFLATE: zlib_codec,  # the module function the check calls
+        Codec.BZIP2: bzip2_codec._Bzip2EmptyStreamCheck,
+    }[codec]
+    with (
+        open_codec_stream(codec, io.BytesIO(blob), config=config) as s,
+        pytest.raises(ArchiveyError) as verdict,
+    ):
+        s.read()
+    real = getattr(owner, name)
+    calls = 0
+
+    def fails_once(*args: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("transient")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, fails_once)
+    with open_codec_stream(codec, io.BytesIO(blob), config=config) as s:
+        with pytest.raises(OSError, match="transient"):
+            s.read()
+        with pytest.raises(verdict.type):
+            s.read()
+    assert calls == 2

@@ -449,6 +449,8 @@ class _EndCheckStream(DelegatingStream):
     back to where it started (the stream is seekable), and a retry returns every byte
     or raises again. An archivey error is a verdict on the data, which the checks
     raise again on later reads themselves, so the read does not seek back for it.
+    A check that marks itself run before its own reads re-arms itself when one of them
+    raises with no verdict (before any handover), so the retry checks again.
     Subclasses read in :meth:`_read`. A seek back that fails too leaves the read's
     own error to propagate.
     """

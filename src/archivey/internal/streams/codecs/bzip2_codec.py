@@ -389,10 +389,20 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
         """Check the combined CRCs, then what follows the last stream. Return whether
         the standard library took over at the end to decode a further stream."""
         self._end_unchecked = False
-        first_end = self._check_combined_crcs()
-        if self._config.refuse_input_after_end:
-            self._refuse_input_after_end(first_end)
-        return self._check_trailing_data()
+        inner = self._inner
+        try:
+            first_end = self._check_combined_crcs()
+            if self._config.refuse_input_after_end:
+                self._refuse_input_after_end(first_end)
+            return self._check_trailing_data()
+        except ArchiveyError:
+            raise  # a verdict, or the standard library's own after a handover
+        except BaseException:
+            # No verdict (the source, memory, Ctrl-C): the read that met the end seeks
+            # back to where it started, so the check stays armed for the retry.
+            if self._inner is inner and not getattr(inner, "switched", False):
+                self._end_unchecked = True
+            raise
 
     def _refuse_input_after_end(self, first_end: int | None) -> None:
         """Raise when any byte, a zero too, follows the first stream.

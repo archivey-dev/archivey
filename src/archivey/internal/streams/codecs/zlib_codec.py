@@ -317,6 +317,19 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
         if self._checked or self._pos < self._sum.frontier:
             return b""
         self._checked = True
+        try:
+            return self._check_adler(size, start)
+        except ArchiveyError:
+            raise  # a verdict (kept above), or the standard library's after a handover
+        except BaseException:
+            # No verdict (the source, memory, Ctrl-C): the read that met the end seeks
+            # back to where it started, so the check stays armed for the retry.
+            if not self._takeover.switched:
+                self._checked = False
+            raise
+
+    def _check_adler(self, size: int, start: int) -> bytes:
+        """The check of :meth:`_at_end`, which arms it and runs it once: call that."""
         if self._trailer == self._sum.value:
             # Trusted knowing it may cover several zlib streams: rapidgzip delivers
             # them all, so a last trailer matching all of them (forged, or after empty
@@ -547,6 +560,20 @@ class _DeflateEndCheckStream(_EndCheckStream):
         if self._checked or self._takeover.switched:
             return False
         self._checked = True
+        try:
+            return self._check_stream_end()
+        except ArchiveyError:
+            raise  # a verdict: bytes after the end
+        except BaseException:
+            # No verdict (the source, memory, Ctrl-C): the read that met the end seeks
+            # back to where it started, so the check stays armed for the retry.
+            if not self._takeover.switched:
+                self._checked = False
+            raise
+
+    def _check_stream_end(self) -> bool:
+        """The check of :meth:`_hands_over_at_end`, which arms it and runs it once:
+        call that."""
         end = self._takeover.position
         accelerator = self._takeover.accelerator
         # Under the flag the point can change the verdict, so it is the same on every
