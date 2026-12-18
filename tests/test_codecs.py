@@ -3662,8 +3662,7 @@ def test_every_optional_package_archivey_imports_is_an_optional_library() -> Non
     assert not offenders, "imported but not an OptionalLibrary:\n" + "\n".join(
         offenders
     )
-    # PYCDLIB is deprecated in 0.6.0 and removed in 0.7.0: ISO needs no package.
-    expected = set(OptionalLibrary) - {OptionalLibrary.PYCDLIB}
+    expected = set(OptionalLibrary)
     assert imported == expected, f"never imported: {sorted(expected - imported)}"
 
 

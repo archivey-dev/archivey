@@ -48,6 +48,12 @@ line. How to write the entry: see
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
 
+### Removed
+
+- **Breaking:** `OptionalLibrary.PYCDLIB` is gone, as 0.6.0 announced. ISO images have
+  needed no optional package since 0.6.0; a policy that names `"pycdlib"` now raises a
+  usage error instead of a `DeprecationWarning`.
+
 ### Fixed
 
 - With `OverwritePolicy.REPLACE`, a symlink member no longer deletes the file or symlink
