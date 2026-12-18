@@ -1293,3 +1293,67 @@ def _format(suffix: str):  # returns an ArchiveFormat
     data = _CODECS[suffix][1](b"probe")
     with open_archive(io.BytesIO(data), config=_ALWAYS_PROBE) as reader:
         return reader.format
+
+
+@requires("brotli")
+def test_brotli_small_reads_hold_one_block_of_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``brotli``'s output limit is block-granular, so a ``read(1)`` can decode a whole
+    block. The decompressor decodes no more while it still holds output: what it holds
+    stays one call's overshoot however many small reads come."""
+    import brotli
+
+    from archivey.internal.streams.codecs import brotli_codec
+
+    held: list[int] = []
+    decompress = brotli_codec.BrotliDecompressor.decompress
+
+    def recording(
+        self: brotli_codec.BrotliDecompressor, data: bytes, max_length: int = -1
+    ) -> bytes:
+        out = decompress(self, data, max_length)
+        held.append(len(self._held_out))
+        return out
+
+    monkeypatch.setattr(brotli_codec.BrotliDecompressor, "decompress", recording)
+    path = _write(tmp_path, ".br", brotli.compress(bytes(32 << 20), quality=5))
+    with (
+        open_archive(path, format=_format(".br")) as reader,
+        reader.open(reader.members()[0]) as stream,
+    ):
+        for _ in range(300):
+            assert stream.read(1) == b"\0"
+    assert held
+    assert max(held) <= 1 << 20
+
+
+@requires("brotli")
+def test_brotli_damage_keeps_the_output_decoded_before_it(tmp_path: Path) -> None:
+    """Output decoded before the damage reaches the caller whatever the read size:
+    none of it is held back and dropped with the error. (Brotli has no checksum, so
+    the bytes just before the rejected one may already be wrong; the count is what
+    must not depend on the read size.)"""
+    rng = random.Random(7)
+    payload = b" ".join(b"%x" % rng.getrandbits(32) for _ in range(200_000))
+    compressed = _brotli(payload)
+    for position in range(len(compressed) // 2, len(compressed)):
+        damaged = bytearray(compressed)
+        damaged[position] ^= 0x10
+        if _brotli_rejects_before_ending(bytes(damaged)):
+            break
+    else:
+        pytest.fail("no rejected flip found")
+    path = _write(tmp_path, ".br", bytes(damaged))
+    counts = []
+    for size in (997, 65536, 1 << 20):
+        got = bytearray()
+        with (
+            open_archive(path, format=_format(".br")) as reader,
+            reader.open(reader.members()[0]) as stream,
+            pytest.raises(CorruptionError),
+        ):
+            while data := stream.read(size):
+                got.extend(data)
+        counts.append(len(got))
+    assert len(set(counts)) == 1, counts

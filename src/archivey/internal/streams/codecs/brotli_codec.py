@@ -160,8 +160,13 @@ class BrotliDecompressor:
             elif data:
                 self._unused += data
             return self._take_held(max_length)
-        out = self._held_out + self._feed(data, max_length)
-        self._held_out = b""
+        if self._held_out:
+            # Decode nothing more while output is held: ``brotli``'s limit is
+            # block-granular, so every small read would add a block to the pile, and
+            # an error from the next call would drop what is held with it.
+            self._pending += data
+            return self._take_held(max_length)
+        out = self._feed(data, max_length)
         if max_length >= 0 and len(out) > max_length:
             out, self._held_out = out[:max_length], out[max_length:]
         return out
