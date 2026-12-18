@@ -1280,9 +1280,9 @@ def _byte_slice_sequence_error(
         )
     # No repeats and nothing below ``first``, so the parts on disk are distinct and
     # all lie in first..max. The count of missing ones is then arithmetic and needs
-    # no list: the set has to run first..max, and len(numbered) of them are here. Only the prefix that
-    # will actually be printed is enumerated, bounded by the file count plus the cap
-    # — never by the part numbers, which come from filenames.
+    # no list: the set has to run first..max, and len(numbered) of them are here.
+    # Only the prefix that will actually be printed is enumerated, bounded by the
+    # file count plus the cap — never by the part numbers, which come from filenames.
     total_missing = max(numbered) - first + 1 - len(numbered)
     if total_missing > 0:
         scan_to = min(max(numbered), first + len(numbered) + _MAX_ENUMERATED_PARTS)
