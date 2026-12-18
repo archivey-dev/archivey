@@ -151,6 +151,7 @@ __all__ = [
     "PasswordConfirmVerdict",
     "PluginContainer",
     "PluginStream",
+    "ProbeContext",
     "ReaderArchiveInfo",
     "ReaderContext",
     "ReaderSource",
@@ -2165,9 +2166,14 @@ class CodecCall:
     # a default from the instance). A copied call asks with the caller's policy, and
     # what it hands out is given back with the stream.
     _speedups: InitVar[object] = None
+    # What ``input_again()`` reads, set by archivey for each decompressor it builds
+    # (``framed_decoder``): a callable that returns a new reader, or ``None``. Kept the
+    # same way as ``_speedups``.
+    _input_again: InitVar[object] = None
 
-    def __post_init__(self, _speedups: object) -> None:
+    def __post_init__(self, _speedups: object, _input_again: object) -> None:
         object.__setattr__(self, "_speedups", _speedups)
+        object.__setattr__(self, "_input_again", _input_again)
 
     @overload
     def speedup(self, name: Literal["crc16_arc"]) -> Crc16 | None: ...
@@ -2281,6 +2287,22 @@ class CodecCall:
             usage=kernels.speedups_of(self).usage,
         )
 
+    def input_again(self) -> BinaryIO | None:
+        """The decompressor's input again, from the first byte it is fed, for a
+        decoder that must decode part of it a second time: ``brotli`` fails the same
+        way on damaged data and on bytes after the end of a stream, and Brotli's
+        handler tells the two apart by decoding again up to the failure.
+
+        A new reader at offset 0 on each call. It can seek, and reads to the end of
+        the data, past the end of the stream too. Reading it does not move the
+        decode, so read it only inside a call archivey makes to the decompressor,
+        and not after the stream closes. ``None`` when the data cannot be read twice
+        (a pipe), and for a call made outside a decode."""
+        again = cast(
+            "Callable[[], BinaryIO | None] | None", self.__dict__.get("_input_again")
+        )
+        return None if again is None else again()
+
     def core_decompressor(self, stream_format: StreamFormat) -> Decompressor:
         """A decoder of archivey's own for one ``stream_format`` stream inside this
         call's data, for a format that wraps a core one: Apple's pbzx keeps each chunk
@@ -2321,6 +2343,67 @@ class NativeError(Exception):
         return f"{self.type_name}: {self.message}"
 
 
+class ProbeContext:
+    """What detection gives a :attr:`CodecHandler.probe` that takes a second
+    argument: for a format with no signature at all, whose probe must read past the
+    bytes it is handed, or decode them, to tell (Brotli). archivey makes one for each
+    probe call; a probe never makes one.
+
+    Everything it reads and decodes is held to the detection budget and the
+    caller's decoder limits, as core's own probes are, and runs under the caller's
+    ``ArchiveyConfig.process_isolation``: a probe given one cannot make detection
+    read or decode more of an untrusted source than core's probes may.
+    """
+
+    __slots__ = ("_decodes", "_read_arrived", "_read_at", "source_length")
+
+    def __init__(
+        self,
+        *,
+        source_length: int | None,
+        read_at: Callable[[int, int], bytes | None],
+        read_arrived: Callable[[int, int], tuple[bytes, bool] | None],
+        decodes: Callable[[int | None], bool | None],
+    ) -> None:
+        self.source_length = source_length
+        """The source's length in bytes, when detection knows it cheaply; ``None``
+        when it does not. Do not reject on an unknown length."""
+        self._read_at = read_at
+        self._read_arrived = read_arrived
+        self._decodes = decodes
+
+    def read_at(self, offset: int, length: int) -> bytes | None:
+        """``length`` bytes of the source at ``offset``, fewer at its end. ``None``
+        when the detection budget does not reach them: the probe then keeps the
+        answer it has, and must not reject for it. On a pipe it waits for the
+        bytes, so prefer :meth:`read_arrived` there."""
+        return self._read_at(offset, length)
+
+    def read_arrived(self, offset: int, length: int) -> tuple[bytes, bool] | None:
+        """For a source that is still arriving (a pipe): the bytes at ``offset`` that
+        have arrived, up to ``length``, after waiting for the first of them, and
+        whether the source has ended. Fewer than ``length`` bytes do not mean the
+        source ended: a pipe whose writer holds it open after a whole stream is still
+        recognized. On any other source, :meth:`read_at` with the end told by a short
+        read. ``None`` as for :meth:`read_at`."""
+        return self._read_arrived(offset, length)
+
+    def decodes(self, end: int | None = None) -> bool | None:
+        """Whether the codec's own decompressor decodes the start of the source
+        without an error, under the caller's limits and isolation.
+
+        With no ``end``: the bytes the probe was handed. When they are the whole
+        source, a stream that has not ended by its last byte does not decode. With
+        ``end``: the source's first ``end`` bytes, which the stream may run past,
+        read under the detection budget; ``None`` when the budget or the source does
+        not reach that far, so the probe keeps the answer it has.
+
+        A decoder over the caller's ``max_decoder_memory`` raises
+        ``ResourceLimitError``: let it propagate, and detection records that it
+        could not tell."""
+        return self._decodes(end)
+
+
 class CodecHandler(ABC):
     """One compression stream format: what identifies it, and its decoder. Never
     instantiated by a caller; archivey makes one instance at registration.
@@ -2345,11 +2428,17 @@ class CodecHandler(ABC):
     magic: ClassVar[tuple[Magic, ...]] = ()
     """Exact signatures. One counts only when no built-in signature matched."""
 
-    probe: ClassVar[Callable[[bytes], DetectionConfidence] | None] = None
-    """A content check for a format with no exact signature. It gets only the bytes
+    probe: ClassVar[
+        Callable[[bytes], DetectionConfidence]
+        | Callable[[bytes, ProbeContext], DetectionConfidence]
+        | None
+    ] = None
+    """A content check for a format with no exact signature. It gets the bytes
     detection already read from the start of the source, and runs after every
     built-in probe. It answers with a verdict, as :attr:`FormatHandler.probe`
-    does."""
+    does. A probe that takes a second argument gets a :class:`ProbeContext` there,
+    to read further or to try its decoder; one that takes one stays a function of
+    the bytes alone."""
 
     concatenated: ClassVar[bool] = True
     """Whether a stream may follow the first, its output after the first's, as

@@ -476,9 +476,10 @@ register one, and that seam MUST NOT silently arm this.
 > the error accordingly.
 >
 > **Scope of that follow-up: two sites, not one.** The filename decides the stamp here via
-> `_extension_corroborates`, and in `_brotli_probe_confidence` via the `.br`-to-`PROBABLE`
-> rule shipped in #261. They are the same rule expressed twice; removing only the first
-> leaves the second contradicting §9.
+> `_extension_corroborates`, and in the grading of a probe's match (`graded`, which
+> raises a Brotli `GUESS` named `.br` to `PROBABLE`) via the rule shipped in #261. They
+> are the same rule expressed twice; removing only the first leaves the second
+> contradicting §9.
 
 Today an uncorroborated source raises `TruncatedError (member=…, format=BROTLI)` — or
 `CorruptionError (format=LZMA_ALONE)` — asserting two things that are not known: that the

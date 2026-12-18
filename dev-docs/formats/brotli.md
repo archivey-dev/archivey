@@ -67,7 +67,9 @@ SFX scan or far magic has matched. Far magic running first is what keeps a boota
 whose system area can start like a Brotli stream, from being claimed. The probe is skipped
 when `brotli` is not installed.
 
-`BrotliCodec.content_probe` then applies, in order:
+The probe (`brotli_codec.probe_brotli`) takes a `ProbeContext`, through which it reads
+past the bytes it is handed and runs its decoder under the detection budget. It applies,
+in order:
 
 1. **The first-block gate**, when the source length is known: a first meta-block that
    declares more uncompressed or metadata bytes than the source holds is rejected
@@ -107,11 +109,12 @@ when `brotli` is not installed.
    decoded whole to check that.
 
 A match is reported `PROBABLE` when the first meta-block is compressed or the name ends in
-`.br` or `.tar.br`, and `GUESS` otherwise: an uncompressed or metadata first block with no
-agreeing extension is the class where the remaining false positives live. Every error from
-a probe-only match, at any confidence, is stamped `format_unconfirmed` and emits
-`PROBE_FORMAT_UNCONFIRMED`, so a caller can tell a misread file from a damaged one. A match
-the `.br` extension agrees with is corroborated and not stamped.
+`.br` or `.tar.br`, and `GUESS` otherwise (the probe grades the first, detection adds
+the name): an uncompressed or metadata first block with no agreeing extension is the
+class where the remaining false positives live. Every error from a probe-only match, at
+any confidence, is stamped `format_unconfirmed` and emits `PROBE_FORMAT_UNCONFIRMED`, so
+a caller can tell a misread file from a damaged one. A match the `.br` extension agrees
+with is corroborated and not stamped.
 
 The inner-TAR probe then decodes 512 bytes and upgrades a match to TAR over Brotli
 ([`single-file.md`](single-file.md) §2.1).
@@ -123,13 +126,15 @@ is empty ([`single-file.md`](single-file.md) §2.2).
 
 ### 2.3 Member data
 
-`BrotliDecompressorStream` is `DecompressorStream` over `BrotliDecoder`, which feeds
-`brotli.Decompressor` incrementally. It asks for output with `output_buffer_limit` and
-checks `can_accept_more_data()` before feeding more, so a `read(1)` does not make the
-library materialise a whole meta-block of up to 16 MiB. The limit is per block, with a
-floor around 32 KiB, not a byte cap. Those two calls exist from `brotli` 1.2.0: earlier
-versions have no way to bound one call's output (CVE-2025-6176). The minimum is 1.2.1, which
-also fixes a decoder buffer overflow (CVE-2026-111497).
+`BrotliHandler` is a codec handler on the public interface; its `BrotliDecompressor`
+feeds `brotli.Decompressor` incrementally, built through `CodecCall.native`
+(`brotli_worker`), so `NATIVE_DECODERS` runs it in a decoder child. It asks for output
+with `output_buffer_limit` and checks `can_accept_more_data()` before feeding more, so a
+`read(1)` does not make the library materialise a whole meta-block of up to 16 MiB. The
+limit is per block, with a floor around 32 KiB, not a byte cap. Those two calls exist
+from `brotli` 1.2.0: earlier versions have no way to bound one call's output
+(CVE-2025-6176). The minimum is 1.2.1, which also fixes a decoder buffer overflow
+(CVE-2026-111497).
 
 A `brotli.error` is `CorruptionError`. A cut stream does not raise in the library: the
 decompressor simply never reports that it finished, so the engine arms a `TruncatedError`
@@ -139,29 +144,30 @@ from the start, and the rewind report says so.
 **Bytes after the end.** The library does not say where a stream ends. A `process()`
 call whose input runs past the end fails with the same "decoder failed" as damage,
 returns none of that call's output, and leaves the decompressor unusable. So
-`BrotliDecoder` replays on any `brotli.error`. It keeps the input offset of the last
-point where everything handed over had been decoded and returned. That point needs a
-call that returned nothing: the library holds output back even from a call with no
+`BrotliDecompressor` replays on any `brotli.error`. It keeps the input offset of the
+last point where everything handed over had been decoded and returned. That point needs
+a call that returned nothing: the library holds output back even from a call with no
 limit, so input is handed over in 64 KiB pieces and each is drained until it settles. It
-builds a fresh decompressor, brings it to that point by decoding the source from offset
-0 with the output thrown away, and then hands over the bytes up to the failure one at a
-time, draining output before each byte. If the stream finishes on one of them, the rest
-is trailing data: the output lost with the failed call is delivered, skipping what the
-caller already had, and the bytes after the end are reported as `ARCHIVE_TRAILING_DATA`
-unless they are zeros. If not, the original error stands and is raised as
-`CorruptionError`.
+builds a fresh decompressor, brings it to that point by decoding the input again from
+its first byte (`CodecCall.input_again()`) with the output thrown away, and then hands
+over the bytes up to the failure one at a time, draining output before each byte. If the
+stream finishes on one of them, the rest is trailing data: the output lost with the
+failed call is delivered, skipping what the caller already had, and the bytes after the
+end are reported as `ARCHIVE_TRAILING_DATA` unless they are zeros. If not, the original
+error stands and is raised as `CorruptionError`.
 
 The replay reads the source a second time, so it needs a seekable source. From a pipe the
 error is raised unchanged, and a Brotli stream with bytes after it is a `CorruptionError`
 there. A pipe is read as its bytes arrive, so the bytes after the end can come in a later
-feed than the end itself, after a call that finished the stream. `_bytes_after_end` then
-raises the error the combined call would have raised, so the error is the same however
-the bytes arrive. The bytes delivered before it are not: a call that fails loses its
-output, and how much output that call held depends on where the feeds split. That holds
-for a sized read of a bare file as much as for a compressed tar; a read of the whole file
-drops them either way. A file with no bytes after it never replays. One with them pays
-one more decode up to the failure, fed one byte at a time over at most one piece:
-measured on a 14 MB `.br`, 0.29 s against 0.13 s for the clean file.
+feed than the end itself, after a call that finished the stream. The decompressor holds
+`eof` back until `end_input()` there, and `_raise_after_end` raises the error the
+combined call would have raised for any byte fed before it, so the error is the same
+however the bytes arrive. The bytes delivered before it are not: a call that fails loses
+its output, and how much output that call held depends on where the feeds split. That
+holds for a sized read of a bare file as much as for a compressed tar; a read of the
+whole file drops them either way. A file with no bytes after it never replays. One with
+them pays one more decode up to the failure, fed one byte at a time over at most one
+piece: measured on a 14 MB `.br`, 0.29 s against 0.13 s for the clean file.
 
 ### 2.4 Extract
 
@@ -288,8 +294,9 @@ the reference for the meta-block header parser.
 - Investigation: [`brotli-content-probe-results.md`](../investigations/brotli-content-probe-results.md)
 - Registers: [`threat-model.md`](../threat-model.md) O10, O11
 - Decisions: [`library-analysis.md`](../library-analysis.md) §brotli
-- Code: `internal/streams/codecs/` (`brotli_codec.py`: `BrotliCodec`;
-  `brotli_framing.py`; `brotli_decoder.py`: `BrotliDecoder`) · `internal/detection.py`
-  (`_brotli_probe_confidence`)
+- Code: `internal/streams/codecs/` (`brotli_codec.py`: `BrotliHandler`,
+  `BrotliDecompressor`, `probe_brotli`; `brotli_framing.py`; `brotli_worker.py`), on
+  public names only (it leaves core with the compressors package); `ProbeContext` in
+  `internal/codec_adapter.py` (`probe_context`)
 - Handbook: [`single-file.md`](single-file.md) · [`xz.md`](xz.md) (the LZMA Alone probe) ·
   [`tar.md`](tar.md)

@@ -762,6 +762,52 @@ a `mode` with more than permission bits, and a `name_key` that `extra` repeats.
 | a name `utf-16-le` cannot decode (odd length) | no field set; the open and the read succeed |
 | `StoredMetadata(mode=0o100644)` | `ValueError` |
 
+### Requirement: A codec's probe may take a probe context
+
+A `CodecHandler.probe` that takes a second argument SHALL be called with the detection
+bytes and a `ProbeContext`; one that takes one SHALL be called with the bytes alone.
+`ProbeContext.read_at` and `read_arrived` SHALL serve the bytes detection holds first
+and read further only under the detection budget, returning `None` past it, and SHALL
+raise `ArchiveyUsageError` for a negative offset or length. `ProbeContext.decodes()`
+SHALL decode the handed bytes with the handler's own decompressor under the caller's
+decoder limits and process isolation, failing a stream that has not ended when the bytes
+are the whole source. `decodes(end)` SHALL decode the source's first `end` bytes,
+charged to the detection budget before they are read, and SHALL return `None` when the
+budget, the 1 MiB probe reach or the source does not cover them. A `ResourceLimitError`
+from the context SHALL propagate out of the probe as "can't tell"; any other error SHALL
+be no match, logged.
+
+#### Scenario: a probe that reads and decodes
+
+| Case | Expected |
+| --- | --- |
+| a 106 KB source, probe reads its last byte | the byte; `source_length` is its length |
+| `decodes()` and `decodes(len(prefix) + 100)` on a good stream | both `True` |
+| the same on a damaged stream | both `False`; detection refuses the source |
+| `decodes(2 MiB)` on a 1.3 MB source | `None` |
+| `read_at(-1, 4)`, `decodes(-1)` | `ArchiveyUsageError` |
+| a probe of one argument | called with the bytes alone |
+
+### Requirement: A decoder may read its input again
+
+`CodecCall.input_again()` SHALL return, for a decompressor archivey builds over data
+that can seek, a new seekable reader of that decompressor's input from the first byte it
+is fed to the end of the data; reading it SHALL NOT move the decode. It SHALL return
+`None` over data that cannot seek (a pipe), and for a call built outside a decode.
+Brotli SHALL use it to tell bytes after its stream (trailing data) from damage
+(`CorruptionError`), and over a pipe SHALL raise the error `brotli` gives for any byte
+after the stream, however the bytes arrive.
+
+#### Scenario: reading the input again
+
+| Case | Expected |
+| --- | --- |
+| a decoder reads its input again on its first call, from a seekable source | the whole data; the read output is unchanged |
+| the same from a pipe | `None` |
+| `CodecCall().input_again()` | `None` |
+| a `.br` file with bytes appended | the payload, then `ARCHIVE_TRAILING_DATA` |
+| the same from a pipe | `CorruptionError` |
+
 ### Requirement: A plugin asks for an archivey-speedups fast decoder by name
 
 `ReaderContext.speedup(name)` and `CodecCall.speedup(name)` SHALL return the named fast

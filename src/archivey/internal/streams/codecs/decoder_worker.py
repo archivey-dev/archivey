@@ -39,11 +39,10 @@ Parent to child:
 Child to parent, one per request (two per ``OPEN``):
 
 - ``OK``: argument the size of a ``marshal``ed state dict at the start of the payload,
-  then the output bytes. The state holds ``eof``, ``needs_input``, brotli's
-  ``is_finished`` and ``can_accept_more_data``, a ``result`` that is not bytes, and the
-  lengths (not the bytes) of ``unused_data`` and ``unconsumed_tail``: both are the end
-  of input the parent sent, so the parent rebuilds them from its copy. For
-  archivey-speedups it also holds a ``report`` of the kernel's attributes
+  then the output bytes. The state holds ``eof``, ``needs_input``, a ``result`` that is
+  not bytes, and the lengths (not the bytes) of ``unused_data`` and ``unconsumed_tail``:
+  both are the end of input the parent sent, so the parent rebuilds them from its copy.
+  For archivey-speedups it also holds a ``report`` of the kernel's attributes
   (:class:`_Codecs`).
 - ``ERR``: payload ``ERROR_SEPARATOR``-joined module, qualified type name, errno (or
   empty) and message, UTF-8. See :func:`error_payload`.
@@ -239,10 +238,6 @@ def _load_lzo() -> Callable[..., Any]:
     return lambda: _Lzo(module)
 
 
-def _load_brotli() -> Callable[..., Any]:
-    return importlib.import_module("brotli").Decompressor
-
-
 def _load_inflate64() -> Callable[..., Any]:
     return importlib.import_module("inflate64").Inflater
 
@@ -365,7 +360,6 @@ LOADERS: dict[str, Callable[[], Callable[..., Any]]] = {
     "zstd": _load_zstd,
     "lz4.frame": _load_lz4_frame,
     "lz4.block": _load_lz4_block,
-    "brotli": _load_brotli,
     "lzo": _load_lzo,
     "inflate64": _load_inflate64,
     "ppmd7": _load_ppmd7,
@@ -435,11 +429,10 @@ def _methods(decoder: object) -> list[str]:
 # changes it: pyppmd builds that value once, on its first read after ``eof``, and keeps
 # it, so read at an early ``eof`` it would go stale. The parent asks with ``GET``.
 _ASK_FOR_UNUSED = frozenset({"ppmd7", "ppmd8"})
-# What an ``OK`` reply's state reports, by kind: boolean attributes, input suffixes
-# (sent as their length; see the module docstring), and brotli's boolean methods.
+# What an ``OK`` reply's state reports, by kind: boolean attributes and input suffixes
+# (sent as their length; see the module docstring).
 _FLAGS = ("eof", "needs_input")
 _SUFFIXES = ("unused_data", "unconsumed_tail")
-_PREDICATES = ("is_finished", "can_accept_more_data")
 
 
 def _state(
@@ -478,10 +471,6 @@ def _state(
                 )
             elif value is None:  # lz4.frame keeps None until it has some
                 state[name] = None
-    for name in _PREDICATES:
-        method = getattr(decoder, name, None)
-        if callable(method):
-            state[name] = bool(method())
     if result is not None and not isinstance(result, bytes):
         state["result"] = result
     elif result is None and native:

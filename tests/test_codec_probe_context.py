@@ -1,0 +1,233 @@
+"""The two calls a codec with no signature gets to find its own data
+(``archivey.formats``): a probe that takes a :class:`ProbeContext`, and
+:meth:`CodecCall.input_again`, which Brotli's handler uses to tell bytes after its
+stream from damage."""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+from typing import Any, ClassVar
+
+import pytest
+
+from archivey import (
+    ArchiveFormat,
+    ArchiveyConfig,
+    ContainerFormat,
+    FormatDetectionError,
+    detect_format,
+    open_stream,
+)
+from archivey.detection import DetectionConfidence
+from archivey.exceptions import ArchiveyError, CorruptionError
+from archivey.formats import CodecCall, CodecHandler, ProbeContext, register_codec
+from archivey.internal.codec_adapter import takes_context
+from archivey.internal.format_adapter import registration_scope
+from archivey.types import PluginStream
+from tests.streams_util import NonSeekableBytesIO
+from tests.test_codec_api import (
+    _PROBED_MAGIC,
+    _TEXT,
+    ProbedDecompressor,
+    ProbedHandler,
+    ToyError,
+    _probed,
+)
+
+_PROBE_ALL = ArchiveyConfig(always_probe_content=True)
+
+
+class ContextStream(PluginStream):
+    CONTEXT = "toyctx"
+
+
+_CONTEXT = ArchiveFormat(ContainerFormat.RAW_STREAM, ContextStream.CONTEXT)
+
+
+class _Seen:
+    """What the probe saw on its last call."""
+
+    prefix: bytes = b""
+    context: ProbeContext | None = None
+    answers: ClassVar[list[Any]] = []
+
+
+def _context_probe(prefix: bytes, context: ProbeContext) -> DetectionConfidence:
+    _Seen.prefix = prefix
+    _Seen.context = context
+    _Seen.answers.clear()
+    if not prefix.startswith(_PROBED_MAGIC):
+        return DetectionConfidence.REJECTED
+    length = context.source_length
+    _Seen.answers.append(length)
+    # Past the bytes handed over: the stream's last byte, read under the budget.
+    if length is not None:
+        _Seen.answers.append(context.read_at(length - 1, 4))
+    window = context.decodes()
+    further = context.decodes(len(prefix) + 100)
+    _Seen.answers += [window, further]
+    if not window or further is False:
+        return DetectionConfidence.REJECTED
+    return DetectionConfidence.PROBABLE
+
+
+class ContextHandler(CodecHandler):
+    stream_format = ContextStream.CONTEXT
+    probe = staticmethod(_context_probe)
+
+    def decompressor(self, call: CodecCall) -> ProbedDecompressor:
+        return ProbedDecompressor()
+
+    def translate_exception(self, exc: Exception) -> ArchiveyError | None:
+        if isinstance(exc, ToyError):
+            return CorruptionError(f"bad TOY stream: {exc}")
+        return None
+
+
+@pytest.fixture
+def context_codec() -> Any:
+    _Seen.prefix, _Seen.context = b"", None
+    with registration_scope():
+        register_codec(ContextHandler)
+        yield _CONTEXT
+
+
+def test_a_probe_of_two_arguments_gets_a_context() -> None:
+    assert takes_context(_context_probe)
+    assert takes_context(lambda prefix, context=None: None)
+    assert not takes_context(lambda prefix: None)
+    assert not takes_context(len)
+
+
+def test_the_context_reads_past_the_prefix_and_decodes(
+    context_codec: ArchiveFormat, tmp_path: Path
+) -> None:
+    # Longer than the 64 KiB detection completes a probe with, so the probe never
+    # holds the whole source, and its end is a read past the bytes handed over.
+    text = _TEXT * 8
+    data = _probed(text)
+    path = tmp_path / "notes.toyctx"
+    path.write_bytes(data)
+    info = detect_format(path)
+    assert info.format == context_codec
+    assert len(_Seen.prefix) < len(data)
+    length, last, window, further = _Seen.answers
+    assert length == len(data)
+    assert last == data[-1:]
+    # The handler's own decompressor decodes the window, and the first bytes past it.
+    assert window is True
+    assert further is True
+
+
+def test_damage_fails_the_decode(context_codec: ArchiveFormat) -> None:
+    data = bytearray(_probed(_TEXT * 8))
+    data[4] = 0  # the end record at once, with a CRC that does not match
+    with pytest.raises(FormatDetectionError):
+        detect_format(io.BytesIO(bytes(data)), config=_PROBE_ALL)
+    assert _Seen.answers[-2:] == [False, False]
+
+
+def test_an_unreachable_decode_is_none(context_codec: ArchiveFormat) -> None:
+    # Over the 1 MiB a probe may decode.
+    detect_format(io.BytesIO(_probed(_TEXT * 100)), config=_PROBE_ALL)
+    context = _Seen.context
+    assert context is not None
+    # Past the reach: not run, so it cannot disprove.
+    assert context.decodes(2 << 20) is None
+
+
+def test_a_bad_read_is_the_probes_bug(context_codec: ArchiveFormat) -> None:
+    detect_format(io.BytesIO(_probed(_TEXT)), config=_PROBE_ALL)
+    context = _Seen.context
+    assert context is not None
+    from archivey import ArchiveyUsageError
+
+    with pytest.raises(ArchiveyUsageError):
+        context.read_at(-1, 4)
+    with pytest.raises(ArchiveyUsageError):
+        context.decodes(-1)
+
+
+def test_a_one_argument_probe_still_gets_the_bytes_alone() -> None:
+    seen: list[tuple[Any, ...]] = []
+
+    def probe(*args: Any) -> DetectionConfidence:
+        seen.append(args)
+        return DetectionConfidence.PROBABLE
+
+    class OneArgument(ProbedHandler):
+        pass
+
+    def one(prefix: bytes) -> DetectionConfidence:
+        return probe(prefix)
+
+    OneArgument.probe = staticmethod(one)
+    with registration_scope():
+        register_codec(OneArgument)
+        detect_format(io.BytesIO(_probed(_TEXT)), config=_PROBE_ALL)
+    assert seen and all(len(args) == 1 for args in seen)
+
+
+# --- input_again -----------------------------------------------------------------------
+
+
+class AgainStream(PluginStream):
+    AGAIN = "toyagain"
+
+
+class _AgainDecompressor(ProbedDecompressor):
+    """Reads its whole input again on its first call, and records it."""
+
+    read: ClassVar[list[bytes | None]] = []
+
+    def __init__(self, call: CodecCall) -> None:
+        super().__init__()
+        self._call = call
+        self._looked = False
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        if not self._looked:
+            self._looked = True
+            again = self._call.input_again()
+            if again is None:
+                _AgainDecompressor.read.append(None)
+            else:
+                again.seek(10)
+                assert again.tell() == 10
+                again.seek(0)
+                _AgainDecompressor.read.append(again.read())
+        return super().decompress(data, max_length)
+
+
+class AgainHandler(CodecHandler):
+    stream_format = AgainStream.AGAIN
+
+    def decompressor(self, call: CodecCall) -> _AgainDecompressor:
+        return _AgainDecompressor(call)
+
+
+def test_input_again_reads_the_input_from_its_start() -> None:
+    _AgainDecompressor.read.clear()
+    data = _probed(_TEXT)
+    with registration_scope():
+        register_codec(AgainHandler)
+        with open_stream(io.BytesIO(data), format="toyagain") as stream:
+            # Reading it again does not move the decode.
+            assert stream.read() == _TEXT
+    assert _AgainDecompressor.read == [data]
+
+
+def test_input_again_is_none_on_a_pipe() -> None:
+    _AgainDecompressor.read.clear()
+    with registration_scope():
+        register_codec(AgainHandler)
+        with open_stream(
+            NonSeekableBytesIO(_probed(_TEXT)), format="toyagain"
+        ) as stream:
+            assert stream.read() == _TEXT
+    assert _AgainDecompressor.read == [None]
+
+
+def test_input_again_is_none_outside_a_decode() -> None:
+    assert CodecCall().input_again() is None

@@ -7,10 +7,11 @@ same surface whose decoder lives in a child process (``codecs/decoder_child.py``
 proxy forwards each call with its arguments unchanged, so a codec's per-library details
 (zlib's ``max_length=0`` meaning "no limit", the others' ``-1``) stay where they are.
 
-The libraries that re-enable the GIL on a free-threaded build (brotli, inflate64,
-pyppmd) are never imported here when isolated, nor is compress-utils: their exception
-types have stand-ins (:class:`BrotliChildError`, :class:`PpmdChildError`,
-:class:`LzoChildError`) that the codecs catch and translate alongside the real ones.
+The libraries that re-enable the GIL on a free-threaded build (inflate64, pyppmd) are
+never imported here when isolated, nor is compress-utils: their exception types have
+stand-ins (:class:`PpmdChildError`, :class:`LzoChildError`) that the codecs catch and
+translate alongside the real ones. Brotli, a package codec now, builds its decoder
+through ``CodecCall.native`` instead.
 """
 
 from __future__ import annotations
@@ -53,10 +54,6 @@ class ZlibDecompressor(Protocol):
     def unconsumed_tail(self) -> bytes: ...
 
 
-class BrotliChildError(ValueError):
-    """Stand-in for ``brotli.error`` raised by a brotli decoder in a child process."""
-
-
 class PpmdChildError(ValueError):
     """Stand-in for ``pyppmd.PpmdError`` raised by a PPMd decoder in a child process.
 
@@ -83,9 +80,6 @@ _LZMA_ERRORS = _known(lzma.LZMAError)
 _LZO_ERRORS: dict[tuple[str, str], type[Exception]] = {
     ("*", "CompressError"): LzoChildError
 }
-_BROTLI_ERRORS: dict[tuple[str, str], type[Exception]] = {
-    ("*", "error"): BrotliChildError
-}
 PPMD_ERRORS: dict[tuple[str, str], type[Exception]] = {
     ("*", "PpmdError"): PpmdChildError
 }
@@ -108,8 +102,6 @@ def _lz4_errors() -> dict[tuple[str, str], type[Exception]]:
 _TYPICAL_DECODER_MEMORY = 8 << 20
 # libbz2: the default (and largest) 900 kB block size.
 _BZ2_DECODER_MEMORY = 3600 << 10
-# brotli: the ring buffer of the default 22-bit window.
-_BROTLI_DECODER_MEMORY = 4 << 20
 
 
 def _lzma_decoder_memory(
@@ -198,24 +190,6 @@ class ChildZlibDecompressor(ChildDecompressor):
     @property
     def unconsumed_tail(self) -> bytes:
         return self._child.unconsumed_tail()
-
-
-class ChildBrotliDecompressor(_ChildProxy):
-    """A ``brotli.Decompressor`` in a child, for a brotli older than 1.2.0: no
-    ``can_accept_more_data`` and no ``output_buffer_limit``."""
-
-    def process(self, data: bytes, **kwargs: Any) -> bytes:
-        return self._child.call("process", data, (), kwargs)
-
-    def is_finished(self) -> bool:
-        return self._child.flag("is_finished")
-
-
-class ChildBrotliDecompressorWithLimit(ChildBrotliDecompressor):
-    """A ``brotli.Decompressor`` in a child, brotli 1.2.0 or later."""
-
-    def can_accept_more_data(self) -> bool:
-        return self._child.flag("can_accept_more_data")
 
 
 class ChildInflater(_ChildProxy):
@@ -399,29 +373,6 @@ class Natives:
         module = deps.compress_utils.load()
         assert module is not None
         return (module.CompressError,)
-
-    def brotli_decompressor(self) -> Any:
-        """A ``brotli.Decompressor``; needs brotli installed. Not imported here when
-        isolated."""
-        if not self.isolated:
-            brotli = deps.brotli.load()
-            assert brotli is not None
-            decoder = brotli.Decompressor()
-            note_native_memory(decoder, _BROTLI_DECODER_MEMORY)
-            return decoder
-        child = self._child("brotli", known=_BROTLI_ERRORS)
-        if child.has("can_accept_more_data"):
-            return ChildBrotliDecompressorWithLimit(child)
-        return ChildBrotliDecompressor(child)
-
-    def brotli_errors(self) -> tuple[type[Exception], ...]:
-        """The exception types a brotli decoder from :meth:`brotli_decompressor`
-        raises on bad data."""
-        if self.isolated:
-            return (BrotliChildError,)
-        brotli = deps.brotli.load()
-        assert brotli is not None
-        return (brotli.error,)
 
     def inflater(self) -> Any:
         """An ``inflate64.Inflater``; needs inflate64 installed."""

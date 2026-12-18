@@ -1,314 +1,445 @@
-"""Brotli: ``.br`` files and 7z Brotli coders, decoded by the ``brotli`` package
-(:func:`BrotliDecompressorStream`).
+"""Brotli: ``.br`` files and 7z Brotli coders, decoded by the ``brotli`` package.
 
-Brotli has no magic number, so detection recognizes it with a content probe: a walk of
-the opening meta-block headers (``brotli_framing``), then a bounded trial decode. The
-package is imported only when a stream needs it, because it re-enables the GIL on a
-free-threaded build (``deps.LazyOptional``).
+Brotli has no magic number, so detection recognizes it with a content probe
+(:func:`probe_brotli`): a walk of the opening meta-block headers (``brotli_framing``),
+then a bounded trial decode through the :class:`~archivey.formats.ProbeContext`.
+
+The decoder is ``brotli.Decompressor``, which the handler names as its native object
+(``brotli_worker.BrotliNative``), so the caller's process isolation can put it in a
+decoder child; the package is imported only there, because it re-enables the GIL on a
+free-threaded build.
+
+This module uses public archivey names only, as a codec outside archivey would: it
+leaves core with the compressors package (``openspec/changes/plugin-platform``). Until
+the manifest exists, core's codec table names :class:`BrotliHandler` and loads it on
+the first decode or probe (``internal/streams/codecs/core_handler.py``).
 """
 
 from __future__ import annotations
 
-import io
+import typing
 from collections.abc import Callable
-from typing import BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO
 
-from archivey.config import DecoderLimits, ProcessIsolation
-from archivey.exceptions import (
-    ArchiveyError,
-    CorruptionError,
-    exception_detail,
-)
-from archivey.internal.config import StreamConfig
-from archivey.internal.detection_workspace import (
-    DETECTION_LIMIT,
-    PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE,
-)
-from archivey.internal.overrides import override
-from archivey.internal.probe_verdict import (
-    PROBE_MATCH,
-    PROBE_REJECTED,
-    ProbeVerdict,
-    probe_verdict,
-)
-from archivey.internal.streams.codecs import deps
-from archivey.internal.streams.codecs.base import (
-    Codec,
-    CodecParams,
-    CodecSource,
-    ProbeChargeDecode,
-    ProbeReadAccess,
-    ProbeReadAt,
-    ProbeReadAvailable,
-    StreamCodec,
-)
-from archivey.internal.streams.codecs.brotli_decoder import (
-    BrotliDecoder,
-    BrotliDecompressorStream,
-)
+from archivey.detection import DetectionConfidence
+from archivey.exceptions import ArchiveyError, CorruptionError
+from archivey.formats import CodecCall, CodecHandler, NativeError, ProbeContext
 from archivey.internal.streams.codecs.brotli_framing import (
     CHAIN_DECODE_MARGIN,
+    BrotliBlock,
     first_block_overruns_source,
-    probe_bytes_at,
+    parse_metablock,
     walk_chain,
 )
-from archivey.internal.streams.codecs.isolated import BrotliChildError
-from archivey.internal.streams.decompressor_stream import DecompressorStream, SeekPoint
-from archivey.types import (
-    MissingComponent,
-    OptionalLibrary,
-    StreamFormat,
-)
 
-# The chain decode reads ``[0, end)`` and does not run when ``end`` would pass this: the
-# same 1 MiB reach as a non-seekable ``read_at``, applied to seekable sources too, so no
-# source is decoded further for detection. Past it the walk's verdict stands. Under
-# detection the caller's ``charge_decode`` applies this bound with the budget's (and
-# records the skip); the probe applies it itself only when it is not metered.
-CHAIN_DECODE_MAX_END = PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE
+# ``typing.override`` (Python 3.12) where there is one. A codec written outside
+# archivey carries the same lines, so the module imports no internal name for it.
+if TYPE_CHECKING:
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
+
+# Bytes handed to, and output taken from, the Brotli decoder per call while a replay
+# rebuilds its state, and the most input handed over in one call otherwise, so a
+# replay covers at most this much (see :class:`BrotliDecompressor`).
+_REPLAY_CHUNK = 65536
+# A complete Brotli stream with no output (``brotli.compress(b"")``).
+_EMPTY_STREAM = b";"
 
 
-class _ForwardProbeSample(io.BufferedIOBase, BinaryIO):
-    """A bounded, replayable view that fetches arrived bytes only as decoding needs them.
+def probe_brotli(prefix: bytes, context: ProbeContext) -> DetectionConfidence:
+    """Recognize a raw Brotli stream, which has no magic, from its framing and a
+    bounded trial decode.
 
-    The workspace retains every fetched byte, so decoder replay can seek inside this
-    view. BufferedIOBase keeps the codec from adding a fill-count buffering layer:
-    each arrived chunk must reach the decoder before another source read. A completed
-    decoder makes the view end without an optional pipe read.
+    When the source's length is known, a first meta-block that *declares* more bytes
+    than the source holds is no Brotli. The chain of stored and metadata blocks is
+    then followed as far as the detection budget reaches, and the handed bytes must
+    decode (with the whole source in hand, to the stream's end). When the chain stops
+    at a compressed block the window decode did not reach, the source is decoded to
+    just past that block's header: data whose first bytes parse as a long stored
+    block (a ``.pyc``, a font, 1.2 % of random data over 64 KiB) passes the walk and
+    the window decode, and a real decoder fails within a few hundred bytes of the
+    compressed block's header.
+
+    A match whose first block is compressed is ``PROBABLE``. One that opens with a
+    stored or metadata block is the residual false-positive class, ``GUESS``, which
+    detection raises to ``PROBABLE`` when the name says Brotli.
+    """
+    length = context.source_length
+    if length is not None and first_block_overruns_source(prefix, length):
+        return DetectionConfidence.REJECTED
+    walk = walk_chain(
+        prefix,
+        length,
+        read_at=context.read_at,
+        read_available=context.read_arrived,
+    )
+    if walk.proves_invalid or not context.decodes():
+        return DetectionConfidence.REJECTED
+    if parse_metablock(prefix).outcome is BrotliBlock.COMPRESSED:
+        grade = DetectionConfidence.PROBABLE
+    else:
+        grade = DetectionConfidence.GUESS
+    if walk.compressed_at is None:
+        return grade
+    # A real stream keeps decoding or runs out of input, and both are a match; so is
+    # a decode the budget does not reach (``None``).
+    if context.decodes(walk.compressed_at + CHAIN_DECODE_MARGIN) is False:
+        return DetectionConfidence.REJECTED
+    return grade
+
+
+class BrotliDecompressor:
+    """One raw Brotli stream's decoder (:class:`~archivey.formats.Decompressor`),
+    on brotli's own incremental decoder.
+
+    Brotli 1.2.0 and later take an output limit per call (the CVE-2025-6176 fix). It is
+    block-granular (observed floor ~32 KiB), not a hard byte cap, but it stops one call
+    from materializing a multi-megabyte bomb on ``read(1)``; output past
+    ``max_length`` is held for the next call.
+
+    **Finding the end.** ``brotli`` says nothing about where a stream ends: a call whose
+    input runs past the end fails outright ("decoder failed"), loses that call's output,
+    and leaves the decoder unusable. The same failure is what damaged data gives, so
+    the error cannot tell the two apart. The decompressor finds out by replaying: a
+    fresh decoder is brought to the last point where everything handed over had been
+    decoded and delivered (``_settled``), by decoding the input again from the start
+    (:meth:`~archivey.formats.CodecCall.input_again`) with the output discarded, and
+    the input from there to the failure is then handed over one byte at a time. If the
+    stream finishes on one of those bytes, what follows is in :attr:`unused_data` and
+    the output lost with the failed call is delivered; if not, the original error was
+    damage and is raised. It costs one more decode up to the failure, paid only by a
+    file with bytes after its stream or a damaged one.
+
+    Input that cannot be read again (a pipe) cannot be replayed, so there the failure
+    stays an error, and so do bytes that arrive after the end in a later call: the
+    decompressor then holds :attr:`eof` back until :meth:`end_input`, and raises the
+    error ``brotli`` gives the combined call for any byte fed before it. A pipe then
+    gives one verdict however its writes arrive.
     """
 
-    def __init__(self, read_available: ProbeReadAvailable, end: int) -> None:
-        super().__init__()
-        self._read_available = read_available
-        self._end = end
-        self._position = 0
-        self.finished: Callable[[], bool] = lambda: False
+    def __init__(self, new_native: Callable[[], Any], source: BinaryIO | None) -> None:
+        self._new_native = new_native
+        # The input again from its first byte, or ``None`` when it cannot be read twice.
+        self._source = source
+        self._native = new_native()
+        self._limited = bool(self._native.limited())
+        self._finished = False
+        self._can_accept = True
+        self._pending = b""
+        # Output past a call's ``max_length``, returned first by the next call.
+        self._held_out = b""
+        # True while a prior budgeted process may still have output to drain via
+        # an empty process call.
+        self._drain_budgeted = False
+        # Compressed bytes handed over so far, and the count at the last point where
+        # all of them were decoded and their output returned, with the output
+        # returned since then.
+        self._handed = 0
+        self._settled = 0
+        self._out_since_settled = 0
+        # During a replay: the bytes being handed over one at a time, the next one's
+        # index, and how much of their output the caller already has.
+        self._replay: bytes | None = None
+        self._replay_at = 0
+        self._replay_skip = 0
+        self._replay_error: NativeError | None = None
+        self._replay_draining = False
+        # The stream ended; ``_unused`` holds the bytes fed after it. On input that
+        # cannot be read again, ``_await_end`` holds ``eof`` back until ``end_input``.
+        self._ended = False
+        self._await_end = False
+        self._unused = b""
 
-    @override
-    def close(self) -> None:
-        # The decoder retains this view for replay; do not keep the decoder alive
-        # through the finished callback after the trial closes.
-        self.finished = lambda: False
-        super().close()
+    # --- the Decompressor interface ---------------------------------------------
 
-    @override
-    def readable(self) -> bool:
-        return True
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        if self._ended:
+            if data and self._await_end:
+                self._raise_after_end(data)
+            elif data:
+                self._unused += data
+            return self._take_held(max_length)
+        out = self._held_out + self._feed(data, max_length)
+        self._held_out = b""
+        if max_length >= 0 and len(out) > max_length:
+            out, self._held_out = out[:max_length], out[max_length:]
+        return out
 
-    @override
-    def seekable(self) -> bool:
-        return True
+    def end_input(self) -> None:
+        """The input ended: a stream that ended on input that cannot be read again is
+        whole. A stream that has not ended is left to archivey, which reports it
+        truncated."""
+        self._await_end = False
 
-    @override
-    def tell(self) -> int:
-        return self._position
+    @property
+    def eof(self) -> bool:
+        return self._ended and not self._await_end and not self._held_out
 
-    @override
-    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
-        if whence == io.SEEK_CUR:
-            offset += self._position
-        elif whence != io.SEEK_SET:
-            raise io.UnsupportedOperation("The probe source length is unknown")
-        if offset < 0:
-            raise ValueError("negative probe seek")
-        self._position = offset
-        return offset
+    @property
+    def unused_data(self) -> bytes:
+        return self._unused
 
-    @override
-    def read(self, size: int | None = -1, /) -> bytes:
-        if self._position >= self._end or self.finished() or size == 0:
+    @property
+    def needs_input(self) -> bool:
+        if self._held_out:
+            return False
+        if self._ended:
+            return True
+        if self._replay is not None or self._pending:
+            return False
+        if self._limited and not self._can_accept:
+            return False
+        return not self._drain_budgeted
+
+    # --- decoding ---------------------------------------------------------------
+
+    def _take_held(self, max_length: int) -> bytes:
+        out = self._held_out
+        if max_length >= 0 and len(out) > max_length:
+            out, self._held_out = out[:max_length], out[max_length:]
+        else:
+            self._held_out = b""
+        return out
+
+    def _call(self, native: Any, data: bytes, limit: int) -> bytes:
+        """``native.process``, keeping where ``native`` stands when it is the
+        decoder in use."""
+        out, finished, can_accept = native.process(data, limit)
+        if native is self._native:
+            self._finished = finished
+            self._can_accept = can_accept
+        return out
+
+    def _process(self, data: bytes, max_length: int) -> bytes:
+        try:
+            out = self._call(self._native, data, max_length)
+        except NativeError as error:
+            self._start_replay(self._handed + len(data), error)
             return b""
-        if size is None or size < 0:
-            size = DETECTION_LIMIT
-        wanted = min(size, DETECTION_LIMIT, self._end - self._position)
-        observed = self._read_available(self._position, wanted)
-        if observed is None:
+        self._handed += len(data)
+        self._out_since_settled += len(out)
+        # Even an unbounded call can hold output back; the decoder has caught up only
+        # when a call returns nothing and it takes more input.
+        if not self._limited or (not out and self._can_accept):
+            self._settled = self._handed
+            self._out_since_settled = 0
+        return out
+
+    def _feed(self, chunk: bytes, max_length: int) -> bytes:
+        if self._replay is not None:
+            self._pending += chunk
+            return self._continue_replay(max_length)
+        data = self._pending + chunk
+        self._pending = b""
+        if max_length < 0 or not self._limited:
+            out = b""
+            if self._limited and (self._drain_budgeted or not self._can_accept):
+                # A budgeted call left output owed; take it before any new input,
+                # which the decoder refuses until then.
+                out = self._process(b"", -1)
+            self._drain_budgeted = False
+            if not data and not out and self._replay is None:
+                return b""
+            # A piece at a time, each drained until it settles, so a replay (below)
+            # covers at most one piece.
+            for start in range(0, len(data), _REPLAY_CHUNK):
+                if self._replay is not None or self._finished:
+                    self._pending = data[start:]
+                    break
+                produced = self._process(data[start : start + _REPLAY_CHUNK], -1)
+                while produced and self._limited:
+                    out += produced
+                    produced = self._process(b"", -1)
+                out += produced
+        elif not self._can_accept:
+            # Limit reached on a prior call: only an empty call is legal until the
+            # decoder takes input again.
+            self._pending = data
+            out = self._process(b"", max_length)
+        elif data:
+            out = self._process(data, max_length)
+        elif self._drain_budgeted:
+            out = self._process(b"", max_length)
+        else:
             return b""
-        data, _ended = observed
-        self._position += len(data)
-        return data
-
-
-class BrotliCodec(StreamCodec):
-    codec = Codec.BROTLI
-    stream_format = StreamFormat.BROTLI
-    extension_aliases = (".brotli",)
-    # Brotli has no signature; the detector recognizes it by decoding a bounded prefix.
-    requirement = MissingComponent(
-        OptionalLibrary.BROTLI, "pip install archivey[recommended]", ("brotli",)
-    )
-
-    @override
-    def _backend_present(self) -> bool:
-        return deps.brotli.available()
-
-    @override
-    def open(
-        self, source: CodecSource, params: CodecParams, config: StreamConfig
-    ) -> BinaryIO:
-        excluded = config.excluded_libraries
-        natives = config.natives
-        if self.excluded_by(excluded) or not natives.package_available(deps.brotli):
-            raise self._missing("Brotli streams", excluded=excluded)
-        if isinstance(source, _ForwardProbeSample):
-
-            def make_decoder(_point: SeekPoint, inner: BinaryIO) -> BrotliDecoder:
-                decoder = BrotliDecoder(inner, natives)
-                source.finished = lambda: decoder.finished
-                return decoder
-
-            return DecompressorStream(
-                source, make_decoder=make_decoder, codec_name="brotli"
-            )
-        # Brotli has no random-access index; a backward seek re-decodes from the start (the
-        # outer ArchiveStream warns; the default rewind_warning names this codec).
-        return BrotliDecompressorStream(
-            source,
-            collector=config.collector,
-            report_trailing_data=config.report_trailing_data,
-            refuse_input_after_end=config.refuse_input_after_end,
-            natives=natives,
-            source_origin=config.source_origin,
+        if self._replay is not None:
+            remaining = max_length if max_length < 0 else max_length - len(out)
+            return out + self._continue_replay(remaining)
+        if self._finished:
+            # Whatever is still waiting was read past the end. (Handing it to the
+            # finished decoder would fail.)
+            pending, self._pending = self._pending, b""
+            self._end(pending)
+        # Keep draining while output is flowing or the decoder refuses more input.
+        self._drain_budgeted = (
+            self._limited
+            and max_length >= 0
+            and not self._finished
+            and (len(out) > 0 or not self._can_accept)
         )
+        return out
+
+    def _end(self, rest: bytes) -> None:
+        """The stream ended, with ``rest`` fed after it."""
+        self._ended = True
+        self._drain_budgeted = False
+        if self._source is None:
+            if rest:
+                self._raise_after_end(rest)
+            self._await_end = True
+        self._unused = rest
+
+    def _raise_after_end(self, data: bytes) -> None:
+        """Raise for ``data``, fed after the end of a stream on input that cannot be
+        read again: the error of the combined call, from a fresh decoder handed an
+        empty stream and the first byte after it."""
+        native = self._new_native()
+        try:
+            native.process(_EMPTY_STREAM + data[:1], -1)
+        except NativeError as error:
+            # Its own cause, brotli's error, kept; not the call that raised it.
+            raise error from error.__cause__
+        finally:
+            _close(native)
+        # A brotli that took the byte: it is after the end, as on a source that can
+        # be read again.
+        self._await_end = False
+        self._unused += data
+
+    def _start_replay(self, failed_end: int, error: NativeError) -> None:
+        """Rebuild the decoder at ``_settled`` and queue the bytes up to
+        ``failed_end``."""
+        source = self._source
+        if source is None:
+            raise error
+        native = self._new_native()
+        try:
+            source.seek(0)
+            remaining = self._settled
+            while remaining:
+                chunk = source.read(min(remaining, _REPLAY_CHUNK))
+                if not chunk:
+                    raise error
+                remaining -= len(chunk)
+                self._discard(native, chunk)
+            # Read the whole region even when the source returns short reads. A short
+            # region would end the replay early and report the original error for a
+            # stream that only had bytes after it.
+            parts: list[bytes] = []
+            wanted = failed_end - self._settled
+            while wanted:
+                chunk = source.read(wanted)
+                if not chunk:
+                    break
+                parts.append(chunk)
+                wanted -= len(chunk)
+            region = b"".join(parts)
+        except BaseException:
+            _close(native)
+            raise
+        _close(self._native)
+        self._native = native
+        self._finished = False
+        self._can_accept = True
+        self._replay = region
+        self._replay_at = 0
+        self._replay_skip = self._out_since_settled
+        self._replay_error = error
+        self._drain_budgeted = False
+
+    def _discard(self, native: Any, chunk: bytes) -> None:
+        """Hand ``chunk`` to ``native`` and drop the output, a bounded piece at a
+        time, until it has taken it all: ``native`` then stands where the original
+        did at ``_settled``."""
+        if not self._limited:
+            native.process(chunk, -1)
+            return
+        native.process(chunk, _REPLAY_CHUNK)
+        while True:
+            out, _finished, can_accept = native.process(b"", _REPLAY_CHUNK)
+            if not out and can_accept:
+                return
+
+    def _continue_replay(self, max_length: int) -> bytes:
+        assert self._replay is not None
+        assert self._replay_error is not None
+        region = self._replay
+        limited = self._limited
+        limit = _REPLAY_CHUNK if max_length < 0 else max_length
+        out = bytearray()
+        while max_length < 0 or len(out) < max_length:
+            if limited and (self._replay_draining or not self._can_accept):
+                # Output owed for bytes already in: take it before the next byte,
+                # which may be the first one past the end.
+                produced = self._call(self._native, b"", limit)
+                self._replay_draining = bool(produced)
+            elif self._finished:
+                # The stream ended on the last byte handed over: the rest is not part
+                # of it, nor is anything fed after it.
+                self._replay = None
+                rest = region[self._replay_at :] + self._pending
+                self._pending = b""
+                self._end(rest)
+                break
+            elif self._replay_at < len(region):
+                byte = region[self._replay_at : self._replay_at + 1]
+                self._replay_at += 1
+                try:
+                    produced = self._call(self._native, byte, limit if limited else -1)
+                except NativeError:
+                    # Damage before the stream could end: the original failure stands.
+                    error = self._replay_error
+                    raise error from error.__cause__
+                self._replay_draining = limited and bool(produced)
+            else:
+                produced = self._call(self._native, b"", limit) if limited else b""
+                if not produced:
+                    # Every byte up to the failure went in and the stream did not
+                    # end: the failure was damage, not bytes after the end.
+                    raise self._replay_error
+            if self._replay_skip:
+                dropped = min(self._replay_skip, len(produced))
+                self._replay_skip -= dropped
+                produced = produced[dropped:]
+            out.extend(produced)
+        return bytes(out)
+
+
+def _close(native: object) -> None:
+    """Give back a native decoder no longer used, now rather than when the stream
+    closes."""
+    close = getattr(native, "close", None)
+    if close is not None:
+        close()
+
+
+class BrotliHandler(CodecHandler):
+    """Raw Brotli streams, with no magic and no checksum."""
+
+    # No ``stream_format``: Brotli keeps the built-in ``StreamFormat.BROTLI``, which
+    # a handler cannot declare and ``register_codec`` would refuse. Core's table gives
+    # it, with the ``.brotli`` alias and the brotli requirement (``core_handler``).
+    probe = probe_brotli
+    # One stream: no magic tells a further one.
+    concatenated = False
+    native = "archivey.internal.streams.codecs.brotli_worker:BrotliNative"
+    native_errors = ("error",)
 
     @override
-    def translate(self, exc: Exception) -> ArchiveyError | None:
-        # brotli raises its own brotli.error for corrupt data; a truncated stream doesn't
-        # raise here (the decompressor just never reports finished), so the base
-        # DecompressorStream surfaces that as TruncatedError on its own.
-        brotli = deps.brotli.loaded()
-        if isinstance(exc, BrotliChildError) or (
-            brotli is not None and isinstance(exc, brotli.error)
-        ):
+    def decompressor(self, call: CodecCall) -> BrotliDecompressor:
+        return BrotliDecompressor(call.native, call.input_again())
+
+    @override
+    def translate_exception(self, exc: Exception) -> ArchiveyError | None:
+        # brotli raises its own ``brotli.error`` on damage. A truncated stream raises
+        # nothing (the decoder never reports finished), which archivey reports as
+        # truncated on its own.
+        if isinstance(exc, NativeError) and exc.type_name == "error":
             return CorruptionError(
-                f"Error reading brotli stream: {exception_detail(exc)}"
+                f"Error reading brotli stream: {exc.message or exc.type_name}"
             )
         return None
 
-    @override
-    def content_probe(
-        self,
-        prefix: bytes,
-        *,
-        source_length: int | None = None,
-        read_at: ProbeReadAt | None = None,
-        charge_decode: ProbeChargeDecode | None = None,
-        isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
-        decoder_limits: DecoderLimits = DecoderLimits(),
-    ) -> ProbeVerdict:
-        """Recognize a raw Brotli stream — which has no magic — by decoding a bounded prefix.
 
-        When ``source_length`` is known, reject a first meta-block that *declares* more
-        bytes than the source can hold (uncompressed / metadata). With or without a
-        known length, follow the block chain when ``read_at`` (or the prefix alone)
-        can reach successor offsets. Completeness — whole source visible and decode
-        wants more input — is applied inside ``_decodes_sample``. When the chain stops at
-        a compressed block the window decode did not reach, the source is decoded from
-        offset 0 to just past that block's header (:meth:`_decodes_through`).
-        """
-        if source_length is not None and first_block_overruns_source(
-            prefix, source_length
-        ):
-            return PROBE_REJECTED
-        read_available = (
-            read_at.available if isinstance(read_at, ProbeReadAccess) else None
-        )
-        walk = walk_chain(
-            prefix, source_length, read_at=read_at, read_available=read_available
-        )
-        if walk.proves_invalid:
-            return PROBE_REJECTED
-        compressed_at = walk.compressed_at
-        if not self._decodes_sample(
-            prefix,
-            source_length=source_length,
-            isolation=isolation,
-            decoder_limits=decoder_limits,
-        ):
-            return PROBE_REJECTED
-        if compressed_at is None:
-            return PROBE_MATCH
-        return probe_verdict(
-            self._decodes_through(
-                prefix,
-                source_length,
-                compressed_at,
-                read_at=read_at,
-                charge_decode=charge_decode,
-                read_available=read_available,
-                isolation=isolation,
-                decoder_limits=decoder_limits,
-            )
-        )
-
-    def _decodes_through(
-        self,
-        prefix: bytes,
-        source_length: int | None,
-        compressed_at: int,
-        *,
-        read_at: ProbeReadAt | None,
-        charge_decode: ProbeChargeDecode | None,
-        isolation: ProcessIsolation,
-        decoder_limits: DecoderLimits,
-        read_available: ProbeReadAvailable | None = None,
-    ) -> bool:
-        """Whether the source decodes to ``CHAIN_DECODE_MARGIN`` past ``compressed_at``.
-
-        The chain walk checks every declared length up to the first compressed block and
-        stops there. Data whose opening bytes parse as a long uncompressed or metadata
-        block (a ``.pyc``, a font, 1.2 % of random data over 64 KiB) passes the walk and
-        the window decode, which never reaches the compressed block; a real decoder then
-        fails within a few hundred bytes of its header. Decoding ``[0, end)`` is mostly a
-        copy of the uncompressed bytes, and a sequential read.
-
-        ``True`` (cannot disprove) when the window decode already covered ``end``, when
-        ``charge_decode`` refuses ``[0, end)`` (or, unmetered, ``end`` is past
-        ``CHAIN_DECODE_MAX_END``), or when ``read_at`` declines the bytes. A real stream
-        either keeps decoding or runs out of input, and both are accepted.
-
-        The target input is charged before fetching it. A pipe feeds arrived chunks
-        to one decoder and stops fetching once it finishes or fails. This preserves
-        the bounded trial without waiting for optional bytes after a valid stream.
-        """
-        if source_length is not None and source_length <= len(prefix):
-            return True  # the window decode had the whole source
-        end = compressed_at + CHAIN_DECODE_MARGIN
-        if source_length is not None:
-            end = min(end, source_length)
-        if end <= min(len(prefix), DETECTION_LIMIT):
-            return True
-        if read_available is not None and source_length is None:
-            if end > CHAIN_DECODE_MAX_END:
-                if charge_decode is not None:
-                    charge_decode(end)  # record why the target is out of reach
-                return True
-            if charge_decode is not None and not charge_decode(end):
-                return True
-            # Reserve the target input before fetching it. The decoder requests
-            # arrived bytes until it fails, finishes, or exhausts the bounded sample.
-            with _ForwardProbeSample(read_available, end) as sample:
-                return self._decodes_probe_stream(
-                    sample,
-                    out_budget=end,
-                    isolation=isolation,
-                    decoder_limits=decoder_limits,
-                )
-        else:
-            if charge_decode is None:
-                if end > CHAIN_DECODE_MAX_END:
-                    return True
-            elif not charge_decode(end):
-                return True
-            data = probe_bytes_at(prefix, source_length, 0, end, read_at)
-        if data is None:
-            return True
-        # ``source_length`` is left out on purpose: a sample that ends at EOF would
-        # otherwise get the 64 KiB completeness drain, which the uncompressed copy alone
-        # can fill before the decoder reaches the compressed block.
-        return self._decodes_sample(
-            data,
-            sample_bytes=len(data),
-            isolation=isolation,
-            decoder_limits=decoder_limits,
-        )
+__all__ = ["BrotliDecompressor", "BrotliHandler", "probe_brotli"]

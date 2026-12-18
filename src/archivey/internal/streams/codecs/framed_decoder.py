@@ -8,12 +8,13 @@ data by its start (:data:`StreamStart`).
 
 from __future__ import annotations
 
+import io
 import math
 import os
 from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from archivey.exceptions import ArchiveyUsageError, TruncatedError
 from archivey.internal.diagnostics_collector import DiagnosticCollector
@@ -304,8 +305,12 @@ class FramedDecoder(BaseDecoder):
         holds_back_errors: bool = False,
         codec_name: str = "codec",
         plugin_states: bool = False,
+        source: BinaryIO | None = None,
     ) -> None:
         self._new = new_decompressor
+        # The data this decodes, which a handler's decompressor may read again
+        # (``CodecCall.input_again``): only with ``plugin_states``, a handler's codec.
+        self._source = source if plugin_states else None
         self._codec_name = codec_name
         self._plugin_states = plugin_states
         self._restart_points = restart_points
@@ -368,7 +373,7 @@ class FramedDecoder(BaseDecoder):
             restart = BlockStart(
                 start.compressed_offset, start.decompressed_offset, start.state.state
             )
-        self._decomp = new_decompressor(restart)
+        self._decomp = self._build(restart, self._fed_end)
         # Looked up once per decompressor, not on every call (a plugin's decompressor
         # sits behind a wrapper whose lookups cost more): its blocks and whether it
         # checks every byte it returns (``checks_output``, a class constant).
@@ -397,8 +402,19 @@ class FramedDecoder(BaseDecoder):
         # damaged further stream's header starts in (``damaged_unit_bit``).
         self._after_stream: int | None = None
 
+    def _build(self, restart: BlockStart | None, start: int) -> Decompressor:
+        """A decompressor whose first input byte is at ``start`` in the source, built
+        at ``restart`` when that is set. A handler's is given ``input_again``, which
+        reads the source again from ``start`` when it can seek."""
+        if not self._plugin_states:
+            return self._new(restart)
+        source = self._source
+        new: Any = self._new
+        if source is None or not source.seekable():
+            return new(restart, input_again=None)
+        return new(restart, input_again=lambda: _InputAgain(source, start))
+
     def recreate(self, point: SeekPoint, inner: BinaryIO) -> Decoder:
-        del inner
         return FramedDecoder(
             self._new,
             magic=self._magic,
@@ -410,6 +426,7 @@ class FramedDecoder(BaseDecoder):
             holds_back_errors=self._holds_back_errors,
             codec_name=self._codec_name,
             plugin_states=self._plugin_states,
+            source=inner,
         )
 
     def _take_head(self, data: bytes) -> None:
@@ -491,7 +508,7 @@ class FramedDecoder(BaseDecoder):
             return b""
         if state:
             release_decoder(self._decomp)
-            self._decomp = self._new(None)
+            self._decomp = self._build(None, self._fed_end - len(rest))
             self._report = getattr(self._decomp, "block_starts", None)
             self._checks_output = bool(getattr(self._decomp, "checks_output", False))
             self._between = False
@@ -870,6 +887,63 @@ class FramedDecoder(BaseDecoder):
         return self._index.build(inner, last_known)
 
 
+class _InputAgain(io.RawIOBase):
+    """:meth:`archivey.formats.CodecCall.input_again`: ``source`` read again from
+    ``start``, as a reader of its own at offset 0. Each read puts ``source`` back where
+    it was, so the decode that holds it does not move."""
+
+    def __init__(self, source: BinaryIO, start: int) -> None:
+        super().__init__()
+        self._source = source
+        self._start = start
+        self._position = 0
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def seekable(self) -> bool:
+        return True
+
+    @override
+    def tell(self) -> int:
+        return self._position
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        if whence == io.SEEK_CUR:
+            offset += self._position
+        elif whence == io.SEEK_END:
+            source = self._source
+            back = source.tell()
+            try:
+                offset += source.seek(0, io.SEEK_END) - self._start
+            finally:
+                source.seek(back)
+        elif whence != io.SEEK_SET:
+            raise ValueError(f"invalid whence {whence}")
+        if offset < 0:
+            raise ValueError("negative seek position")
+        self._position = offset
+        return offset
+
+    @override
+    def readinto(self, buffer: Any) -> int:
+        view = memoryview(buffer).cast("B")
+        source = self._source
+        back = source.tell()
+        try:
+            source.seek(self._start + self._position)
+            data = source.read(len(view))
+        finally:
+            source.seek(back)
+        n = len(data)
+        view[:n] = data
+        self._position += n
+        return n
+
+
 def FramedDecompressorStream(
     path: str | os.PathLike[str] | BinaryIO,
     new_decompressor: Callable[[BlockStart | None], Decompressor],
@@ -895,7 +969,7 @@ def FramedDecompressorStream(
     """
     return DecompressorStream(
         path,
-        make_decoder=lambda point, _i: FramedDecoder(
+        make_decoder=lambda point, inner: FramedDecoder(
             new_decompressor,
             magic=magic,
             zero_padding=zero_padding,
@@ -906,6 +980,7 @@ def FramedDecompressorStream(
             holds_back_errors=holds_back_errors,
             codec_name=codec_name,
             plugin_states=plugin_states,
+            source=inner,
         ),
         collector=collector,
         codec_name=codec_name,

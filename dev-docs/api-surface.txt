@@ -1334,6 +1334,7 @@ field archivey.formats.CodecCall.restart: BlockStart | None = None
 field archivey.formats.CodecCall.size: int | None = None
 method archivey.formats.CodecCall.check_decoder_memory(self, declared: int, *, what: str, counted_from: str | None = None) -> None
 method archivey.formats.CodecCall.core_decompressor(self, stream_format: StreamFormat) -> Decompressor
+method archivey.formats.CodecCall.input_again(self) -> BinaryIO | None
 method archivey.formats.CodecCall.native(self, *args: Any, optional: bool = False, **kwargs: Any) -> Any
 method archivey.formats.CodecCall.speedup(self, name: SpeedupName) -> object | None
 class archivey.formats.CodecHandler(ABC)
@@ -1455,6 +1456,12 @@ class archivey.formats.PluginContainer(StrEnum)
 enum archivey.formats.PluginContainer
 class archivey.formats.PluginStream(StrEnum)
 enum archivey.formats.PluginStream
+class archivey.formats.ProbeContext()
+init archivey.formats.ProbeContext(*, source_length: int | None, read_at: Callable[[int, int], bytes | None], read_arrived: Callable[[int, int], tuple[bytes, bool] | None], decodes: Callable[[int | None], bool | None]) -> None
+method archivey.formats.ProbeContext.decodes(self, end: int | None = None) -> bool | None
+method archivey.formats.ProbeContext.read_arrived(self, offset: int, length: int) -> tuple[bytes, bool] | None
+method archivey.formats.ProbeContext.read_at(self, offset: int, length: int) -> bytes | None
+attribute archivey.formats.ProbeContext.source_length = <member_descriptor>
 class archivey.formats.ReaderArchiveInfo(tuple)
 field archivey.formats.ReaderArchiveInfo.comment: str | None
 field archivey.formats.ReaderArchiveInfo.extra: Mapping[str, object]

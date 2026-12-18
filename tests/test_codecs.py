@@ -37,6 +37,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.formats import NativeError
 from archivey.internal.backends.sevenzip import aes as sevenzip_aes
 from archivey.internal.config import (
     AcceleratorMode,
@@ -526,11 +527,12 @@ def test_corrupt_brotli_translates_to_corruption_with_cause() -> None:
         raises_corruption_not_truncation() as excinfo,
     ):
         stream.read()
-    assert isinstance(excinfo.value.__cause__, brotli.error)
+    # brotli's error, as the handler's native error, then brotli's own.
+    native = excinfo.value.__cause__
+    assert isinstance(native, NativeError)
+    assert isinstance(native.__cause__, brotli.error)
     # brotli's own text, not the Python repr of its exception ("error('...')").
-    assert str(excinfo.value).startswith(
-        f"Error reading brotli stream: {excinfo.value.__cause__}"
-    )
+    assert str(excinfo.value) == (f"Error reading brotli stream: {native.__cause__}")
     assert "error(" not in str(excinfo.value)
 
 
@@ -1684,14 +1686,12 @@ def test_brotli_read_one_bounds_internal_buffer() -> None:
     """Brotli process(output_buffer_limit) must bound read(1) peak buffer (CVE-2025-6176)."""
     import brotli
 
-    from archivey.internal.streams.codecs.brotli_decoder import BrotliDecompressorStream
-
     payload = b"A" * 2_000_000
     compressed = brotli.compress(payload)
-    with BrotliDecompressorStream(io.BytesIO(compressed)) as stream:
+    with open_codec_stream(Codec.BROTLI, io.BytesIO(compressed)) as stream:
         assert stream.read(1) == b"A"
         # Block-granular floor is ~32 KiB; still far below a multi-MB bomb.
-        assert len(stream._buffer) < 128_000
+        assert len(stream._inner._buffer) < 128_000
         assert stream.read(1000) == b"A" * 1000
 
 

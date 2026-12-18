@@ -236,18 +236,19 @@ def test_brotli_replay_keeps_output_the_library_held_back(
     """``brotli`` holds output back even without a limit, so a replay starts only from a
     point where a call returned nothing; compressible data over many pieces shows it.
     The replayed region stays one piece long, not the whole file."""
-    from archivey.internal.streams.codecs import brotli_decoder as decompress
+    from archivey.formats import NativeError
+    from archivey.internal.streams.codecs import brotli_codec as decompress
 
     regions: list[int] = []
-    start_replay = decompress.BrotliDecoder._start_replay
+    start_replay = decompress.BrotliDecompressor._start_replay
 
     def recording(
-        self: decompress.BrotliDecoder, failed_end: int, error: BaseException
+        self: decompress.BrotliDecompressor, failed_end: int, error: NativeError
     ) -> None:
         regions.append(failed_end - self._settled)
         start_replay(self, failed_end, error)
 
-    monkeypatch.setattr(decompress.BrotliDecoder, "_start_replay", recording)
+    monkeypatch.setattr(decompress.BrotliDecompressor, "_start_replay", recording)
     payload = b"".join(
         b"%d,%08x\n" % (i, i * 2654435761 % 2**32) for i in range(200_000)
     )
@@ -265,7 +266,7 @@ def test_brotli_replay_keeps_output_the_library_held_back(
         assert bytes(collected) == payload
         assert len(_reports(reader)) == 1
     assert regions
-    assert max(regions) <= 2 * decompress._BROTLI_REPLAY_CHUNK
+    assert max(regions) <= 2 * decompress._REPLAY_CHUNK
 
 
 @pytest.mark.parametrize("suffix", _params())

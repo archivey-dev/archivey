@@ -8,8 +8,11 @@ length is not a complete valid stream.
 
 The **chain walk** follows byte-aligned self-describing meta-blocks past the
 first, stopping at the first compressed block. It reports where that block starts, so
-the probe can decode up to it when it lies past the window (``BrotliCodec``). Reference
+the probe can decode up to it when it lies past the window (``brotli_codec``). Reference
 behaviour lives in ``scripts/investigations/exploration/brotli_probe_field_survey.py``.
+
+It imports no archivey name: it moves with Brotli to its package
+(``openspec/changes/plugin-platform``).
 """
 
 from __future__ import annotations
@@ -17,16 +20,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from archivey.internal.streams.codecs.base import ProbeReadAvailable
+# What ``ProbeContext.read_arrived`` is: the bytes at an offset that have arrived, and
+# whether the source ended; ``None`` when the read is declined.
+ProbeReadAvailable = Callable[[int, int], "tuple[bytes, bool] | None"]
 
 # Link cap 8: real-tree census rejected every fabrication by link index ≤ 1;
 # revisit with hard data if a future corpus shows deeper rejecting chains.
 # Forward-only memory for non-seekable ``read_at`` is capped separately at 1 MiB
-# in ``detection_workspace.PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE`` (declared in the
-# format-detection chain-walk requirement).
+# by detection (``detection_workspace.PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE``, declared
+# in the format-detection chain-walk requirement).
 CHAIN_MAX_LINKS = 8
 CHAIN_HEADER_READ = 24
 CHAIN_END_READ = 2

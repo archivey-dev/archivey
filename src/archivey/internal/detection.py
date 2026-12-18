@@ -167,10 +167,6 @@ from archivey.internal.sfx import (
     pe_layout,
 )
 from archivey.internal.source import ArchiveSource
-from archivey.internal.streams.codecs.brotli_framing import (
-    BrotliBlock,
-    parse_metablock,
-)
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
     ReadOnlyIOStream,
@@ -1063,24 +1059,6 @@ def _probe_named(
     if fmt.container is not ContainerFormat.RAW_STREAM:
         return ext_match is not None and ext_match[0] == fmt
     return fmt.stream in _streams_named_by(ext_match)
-
-
-def _brotli_probe_confidence(
-    prefix: bytes,
-    ext_match: tuple[ArchiveFormat, str] | None,
-) -> DetectionConfidence:
-    """PROBABLE when ``.br`` (or a TAR+Brotli extension) agrees, or first block is compressed.
-
-    Uncompressed/metadata-first with no corroborating extension is the residual
-    false-positive class and reports ``GUESS``. Confidence grades evidence strength
-    only; whether a later decode failure is stamped ``format_unconfirmed`` is a
-    separate provenance question (probe-only vs corroborated).
-    """
-    if ext_match is not None and ext_match[0].stream is StreamFormat.BROTLI:
-        return DetectionConfidence.PROBABLE
-    if parse_metablock(prefix).outcome is BrotliBlock.COMPRESSED:
-        return DetectionConfidence.PROBABLE
-    return DetectionConfidence.GUESS
 
 
 def _resolve_single_file_or_tar(
@@ -2539,8 +2517,6 @@ def _content_probes(
         if is_match(verdict):
             # The probe grades its match; core adds that the extension agrees.
             confidence = graded(verdict, named=_probe_named(probe_fmt, ext_match))
-            if probe_fmt.stream is StreamFormat.BROTLI:
-                confidence = _brotli_probe_confidence(data, ext_match)
             info = _resolve_single_file_or_tar(
                 probe_fmt,
                 confidence,
