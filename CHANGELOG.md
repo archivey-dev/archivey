@@ -34,10 +34,9 @@ line. How to write the entry: see
   is open, `charge_decoded()` counts bytes it decodes to list the archive,
   `check_method()` asks whether `ArchiveyConfig.formats` allows a method,
   `check_archive_ratio()` holds work the reader repeats to `max_ratio`, and
-  `spanning_pass()` registers a check
-  `verify_all()` runs after reading the members. `archivey.formats.is_callers_stop()`
-  tells the caller's own stop from archivey's errors, and `archivey.formats.TimeField`
-  names the `set_unix_time()` field type.
+  `spanning_pass()` registers a check `verify_all()` runs after reading the members.
+  `archivey.formats.is_callers_stop()` tells the caller's own stop from archivey's
+  errors, and `archivey.formats.TimeField` names the `set_unix_time()` field type.
 
 ### Changed
 
