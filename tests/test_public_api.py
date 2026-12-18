@@ -37,7 +37,7 @@ def test_open_archive_returns_an_archive_reader(tmp_path) -> None:
 
 # The four methods a streaming reader refuses at run time, which the narrower
 # ``ForwardArchiveReader`` type leaves out so a type checker refuses them too.
-_RANDOM_ACCESS_METHODS = {"members", "get", "open", "read"}
+_RANDOM_ACCESS_METHODS = {"members", "get", "open", "open_nested", "read"}
 
 
 def test_forward_reader_type_leaves_out_exactly_the_random_access_methods() -> None:
@@ -100,9 +100,30 @@ def check(flag: bool) -> None:
                 assert_type(stream, archivey.ArchiveStream | None)
         with iter(full) as each:
             assert_type(each, MemberPass[archivey.ArchiveMember])
+        assert_type(full.open_nested("b.zip"), ArchiveReader)
+        assert_type(full.open_nested("b.zip", streaming=False), ArchiveReader)
+        assert_type(full.open_nested("b.zip", streaming=True), ForwardArchiveReader)
+        assert_type(full.open_nested("b.zip", streaming=flag), ForwardArchiveReader)
     with archivey.open_archive("a.zip", streaming=True) as forward:
         assert_type(forward, ForwardArchiveReader)
         forward.members()
+
+
+def find_deep(reader: ArchiveReader, suffix: str) -> list[str]:
+    # The agent-API nested task, written with open_nested.
+    found = []
+    for member in reader.members():
+        if member.name.endswith(suffix):
+            found.append(member.name)
+        if not member.is_file:
+            continue
+        try:
+            inner = reader.open_nested(member)
+        except archivey.FormatDetectionError:
+            continue
+        with inner:
+            found += find_deep(inner, suffix)
+    return found
 """
 
 

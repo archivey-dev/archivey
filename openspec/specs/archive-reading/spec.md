@@ -2213,7 +2213,8 @@ before.
 ### Requirement: A reader opened inside another joins its nest
 
 A nest SHALL be an archive's reader and every reader opened inside it: by
-`ReaderContext.open_nested`, or by `open_archive(..., parent=reader)` at any depth. With
+`ReaderContext.open_nested`, by `open_archive(..., parent=reader)` or by
+`ArchiveReader.open_nested` at any depth. With
 `parent=` and no `config`, the reader SHALL use its parent's config. `parent` SHALL be
 an archivey reader, open or closed, else `ArchiveyUsageError`. A nest SHALL hold at most
 nine archives in a chain, the outermost included, both kinds of nesting counted: opening
@@ -2237,6 +2238,42 @@ provider or an `on_diagnostic` callback) SHALL NOT join the nest.
 | Ten archives chained with `parent=` | The tenth open raises `UnsupportedFeatureError`; the ninth opens |
 | `parent=` child whose archive holds the same name twice | `MEMBER_NAME_DUPLICATE` on the child's diagnostics |
 | `ListingLimits(max_members=5)`, outer of 3 members, listed, then closed; inner of 3 opened with `parent=outer` | The inner listing raises `ResourceLimitError` naming `max_members=5` |
+
+### Requirement: A member opens as an archive in its reader's nest
+
+`ArchiveReader.open_nested(member, ...)` SHALL open the member as an archive with the
+reader as its parent: the same outcome, limits, totals and detection (the member's
+bytes and its name) as `open_archive(stream, parent=reader, ...)` over that member's
+data, taking the same keyword arguments except `parent`. It SHALL NOT need
+`seekable_members=True` on the reader or on any reader of the chain: its source SHALL
+seek, keeping what it decodes for seeking from the member's first byte under the
+nest's `SpoolLimits.max_seek_bytes` allowance, and SHALL keep nothing for a member
+stored as-is. With the allowance spent, a backward seek SHALL decode the member again
+and nothing SHALL raise. The password SHALL NOT pass from the outer reader to the
+inner one. The returned reader SHALL own its source: closing it SHALL close the member
+stream and give back its kept bytes, and an error during the open SHALL do the same.
+While it is open it SHALL count as an open member stream of the outer reader (the busy
+rule of `concurrent_operations`), and after the outer reader closes, a call that reads
+the inner archive SHALL raise `ArchiveyUsageError`. A streaming reader SHALL refuse it
+with `ArchiveyUsageError`. Basis: change `public-open-nested` (maintainer rulings
+2026-12-14 Q1/Q1b, 2026-12-15 Q3 password not inherited and Q5 name, 2026-12-16 Q2 no
+pass support and Q4).
+
+#### Scenario: opening a member as an archive
+
+- **WHEN** `open_nested` is called as each row says
+- **THEN** the outcome is the row's Expected column
+
+| Case | Expected |
+| --- | --- |
+| ZIP in a ZIP member (stored, deflated, bzip2), outer opened without `seekable_members` | Lists and reads the inner members |
+| ZIP in TAR in ZIP, no `seekable_members` anywhere | Reads; a tenth level raises `UnsupportedFeatureError` |
+| A member that is no archive | `FormatDetectionError`; nothing kept; the outer reader takes the next `open()` |
+| Reverse-order reads of an inner ZIP in a bzip2 member | The member is decoded once |
+| Inner reader open, then `outer.open(other)` without `concurrent_operations` | `ArchiveyUsageError` |
+| Outer closed, then an inner read | `ArchiveyUsageError` |
+| Outer opened with a password, `open_nested` without one, encrypted inner member | `EncryptionError` on the inner read |
+| `streaming=True` inner | Same members as `streaming=False` |
 
 ### Requirement: Limits apply per nest
 

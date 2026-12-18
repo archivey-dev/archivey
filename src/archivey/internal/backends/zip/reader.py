@@ -3300,7 +3300,7 @@ class ZipReader(BaseArchiveReader):
                 body,
                 config=config,
                 params=params,
-                seekable=self._stream_config.seekable,
+                seekable=self._seek_declared(),
                 collector=self._diagnostics_collector,
             )
             # The codec borrows ``body``, the member's own decrypt stage or payload
@@ -3541,7 +3541,7 @@ class ZipReader(BaseArchiveReader):
         # What the codec's own stream, built with ``seekable=`` the config's seek
         # demand, would have answered: seekable only with that demand set and a
         # decoder that can seek, and with a rewind warning only under that demand.
-        seek_demand = self._stream_config.seekable
+        seek_demand = self._seek_declared()
         return self._verified_member_parts(
             decoded,
             member,
@@ -4272,7 +4272,7 @@ class ZipReader(BaseArchiveReader):
             or not 0 <= loc.file_size <= SMALL_MEMBER_MAX
             or loc.size_unknown is not None
             or loc.data_start is None
-            or self._stream_config.seekable
+            or self._seek_declared()
             # A caller that asked for rapidgzip by name gets it, or the error that
             # says it is missing (DR-11): only the codec layer selects it.
             or (

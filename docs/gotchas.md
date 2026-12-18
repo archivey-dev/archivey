@@ -144,10 +144,13 @@ archivey refuses a member that decodes to more than 800 times its compressed siz
 member below that ratio is still read whole. `member.size` gives the size in advance, though some
 formats leave it unset. [Where the guarantees stop](security.md#where-the-guarantees-stop)
 
-**Open an archive found inside another with `parent=`.** Pass the reader it came from, as in
-`open_archive(inner, parent=outer)`, and every level counts against one set of totals: one
-`max_members`, `max_ratio` times the outermost archive's size, and `max_nest_decoded_bytes` if you
-set it. A reader opened without `parent=` shares nothing with any other reader, so one config can
-serve every request. To search more than two levels deep, pass `seekable_members=True` at every
+**Open an archive found inside another with `open_nested` or `parent=`.**
+`outer.open_nested(member)` opens the member as an archive in the outer reader's nest. For a copy
+you made yourself, pass the reader it came from, as in `open_archive(copy, parent=outer)`. Either
+way, every level counts against one set of totals: one `max_members`, `max_ratio` times the
+outermost archive's size, and `max_nest_decoded_bytes` if you set it. A reader opened without
+`parent=` shares nothing with any other reader, so one config can serve every request.
+`open_nested` needs no `seekable_members=True` at any level. To open a member stream with
+`open_archive(outer.open(member), parent=outer)` instead, pass `seekable_members=True` at every
 level whose members you open as archives: a child doesn't take it from its parent.
 [Hardening](security.md#hardening)

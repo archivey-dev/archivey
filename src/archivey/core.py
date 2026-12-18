@@ -598,6 +598,9 @@ def open_archive(
     ``seekable_members`` from its parent: to open a member of the child as an archive
     too, pass ``seekable_members=True`` at that level again. Keep each member stream
     open while the reader opened from it is in use.
+    :meth:`ArchiveReader.open_nested() <archivey.ArchiveReader.open_nested>` does all
+    of this for a member: it needs no ``seekable_members`` at any level and owns the
+    member stream.
 
     ``ArchiveyConfig(salvage=SalvageLimits())`` reads past damage that ends the
     default listing (salvage mode, see ``ArchiveyConfig.salvage``). It needs a

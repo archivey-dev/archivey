@@ -15,6 +15,10 @@ line. How to write the entry: see
 
 ### Added
 
+- `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
+  (the totals of `parent=`), with no `seekable_members` at any level and no copy. When
+  the inner archive seeks back in a compressed member, the decoded bytes are kept, up to
+  `max_seek_bytes`, so the member is decoded once.
 - `SpoolLimits.max_seek_bytes` (1 GiB): the most decoded bytes the member streams of one
   archive, and of the archives opened inside it with `parent=`, keep for seeking.
 - An archive cut into byte slices named `.part1`, `.part2` … (`split`, or a download

@@ -16,7 +16,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Self, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, Self, TypeVar, overload
 
 from archivey.config import ExtractionLimits
 from archivey.cost import CostReceipt
@@ -54,6 +54,11 @@ from archivey.types import (
     OverwritePolicyStr,
     Verification,
 )
+
+if TYPE_CHECKING:
+    from archivey.config import ArchiveyConfig, PasswordInput
+    from archivey.diagnostics import OnDiagnostic
+    from archivey.types import OnSourceRead
 
 # ``types.MemberSelectorArg`` is the one definition; this is its public name.
 MemberSelector = MemberSelectorArg
@@ -1092,6 +1097,96 @@ class ArchiveReader(ForwardArchiveReader):
                 this reader's member reads together pass it of the archive's size.
             DiagnosticRaisedError: A diagnostic that the
                 :class:`~archivey.DiagnosticPolicy` in the config raises on.
+        """
+        ...
+
+    @overload
+    def open_nested(
+        self,
+        member: str | ArchiveMember,
+        *,
+        format: ArchiveFormat | str | None = None,
+        streaming: Literal[False] = False,
+        seekable_members: bool = False,
+        concurrent_operations: bool = False,
+        password: PasswordInput = None,
+        config: ArchiveyConfig | None = None,
+        on_diagnostic: OnDiagnostic | None = None,
+        on_source_read: OnSourceRead | None = None,
+        source_read_step: int | None = None,
+    ) -> ArchiveReader: ...
+
+    @overload
+    def open_nested(
+        self,
+        member: str | ArchiveMember,
+        *,
+        format: ArchiveFormat | str | None = None,
+        streaming: bool,
+        seekable_members: bool = False,
+        concurrent_operations: bool = False,
+        password: PasswordInput = None,
+        config: ArchiveyConfig | None = None,
+        on_diagnostic: OnDiagnostic | None = None,
+        on_source_read: OnSourceRead | None = None,
+        source_read_step: int | None = None,
+    ) -> ForwardArchiveReader: ...
+
+    @abstractmethod
+    def open_nested(
+        self,
+        member: str | ArchiveMember,
+        *,
+        format: ArchiveFormat | str | None = None,
+        streaming: bool = False,
+        seekable_members: bool = False,
+        concurrent_operations: bool = False,
+        password: PasswordInput = None,
+        config: ArchiveyConfig | None = None,
+        on_diagnostic: OnDiagnostic | None = None,
+        on_source_read: OnSourceRead | None = None,
+        source_read_step: int | None = None,
+    ) -> ForwardArchiveReader:
+        """Open the archive stored in ``member`` and return a reader for it.
+
+        ``member`` is taken as :meth:`open` takes it: an object this reader yielded, or
+        a name. The new reader has joined this reader's nest, as
+        ``open_archive(stream, parent=reader)`` does: it keeps its own limits, the
+        nest's totals hold across both, and a chain holds at most nine archives. The
+        keywords mean what they mean for :func:`~archivey.open_archive`; ``config=None``
+        uses this reader's config. ``password=None`` tries no password: this reader's
+        is not passed on, so give it again for an inner archive that uses it.
+
+        This reader needs no ``seekable_members=True``: the member is read in place,
+        and what its decoder produces is kept (the first 8 MiB in memory, the rest in a
+        temporary file) so the inner reader can seek back without decoding it again.
+        That counts toward ``SpoolLimits.max_seek_bytes``. A member stored as-is keeps
+        nothing. When the allowance runs out, a seek back decodes the member again
+        from a resume point, often its start; nothing raises. ``streaming=True`` reads
+        from the same kind of stream, at the same cost: an inner ZIP still reads its
+        index at the end first, so its member is kept whole.
+
+        The format is detected from the member's content, then its name, as from the
+        member extracted to a file; ``format=`` skips that.
+
+        Close the returned reader: that closes the member stream and removes the
+        temporary file. Until then it counts as an open member stream of this reader,
+        so without ``concurrent_operations=True`` here a second :meth:`open` or
+        ``open_nested`` raises ``ArchiveyUsageError``. Closing this reader closes the
+        member stream, and a later call on the inner reader raises
+        ``ArchiveyUsageError``.
+
+        Raises:
+            KeyError: No member has that name.
+            FormatDetectionError: The member is not an archive archivey reads. The
+                member stream is closed and any temporary file removed.
+            ArchiveyUsageError: As :meth:`open` raises it, or a keyword has a type or
+                value the call cannot use.
+            ArchiveyError: As :meth:`open` and reading its stream raise it, for the
+                member's own data, and as :func:`~archivey.open_archive` raises it, for
+                the archive inside: ``CorruptionError``, ``EncryptionError``,
+                ``UnsupportedFeatureError`` (a tenth archive in a chain too),
+                ``ResourceLimitError`` (the nest's totals too).
         """
         ...
 

@@ -130,10 +130,10 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   before the index leaves nothing of its own in the destination.
 - **An archive you open on its own has its own limits.** A small archive can hold archives that each
   expand up to the limit, and those can hold more, so the total grows with every level you open.
-  Open an archive found inside another with `parent=` set to the outer reader, and the levels count
-  against the upload's totals together ([Hardening](#hardening)). An archive that a format reads
-  inside its own, through a format plugin's `open_nested`, always shares the outer
-  archive's limits.
+  Open an archive found inside another with `outer.open_nested(member)`, or with `parent=` set to
+  the outer reader, and the levels count against the upload's totals together
+  ([Hardening](#hardening)). An archive that a format reads inside its own, such as the data
+  archive of a `.deb` package, always shares the outer archive's limits.
 - **Accelerators are on by default for large streams.** If you open an archive with
   `seekable_members=True` and the `seekable` extra is installed, archivey reads bzip2 data of 1 MiB
   or more compressed, and DEFLATE data of 16 MiB or more, through rapidgzip. On Linux and macOS it
@@ -360,15 +360,22 @@ The costs were measured on one 2.8 GHz core.
 
 Going over a limit raises `ResourceLimitError`.
 
-These limits hold for each reader. When you find an archive inside another and open it, pass the
-reader you found it in as `parent=`:
+These limits hold for each reader. When you find an archive inside another, open it with
+`open_nested` on the reader you found it in, or pass that reader as `parent=` when you open a copy
+yourself:
 
 ```python
 with archivey.open_archive("upload.zip", config=config) as upload:
     ...
+    with upload.open_nested("inner.zip") as inner:
+        ...
     with archivey.open_archive(inner_copy, parent=upload) as inner:
         ...
 ```
+
+`open_nested` reads the member in place. When the inner archive seeks back in a member that has to
+be decoded, it keeps the decoded bytes, in memory and then in a temporary file, up to
+`SpoolLimits.max_seek_bytes` for the whole nest; past that, a seek back decodes the member again.
 
 The inner reader keeps every limit it would have on its own, and it joins the upload's nest: the
 upload and every archive opened inside it, at any depth. The whole nest is then held to three
