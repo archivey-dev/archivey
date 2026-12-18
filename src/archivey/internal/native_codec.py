@@ -399,8 +399,10 @@ class _FloorChild(DecoderChild):
 
 class ChildNative:
     """A package codec's native object in a decoder child: each method call goes to
-    the child; ``eof`` and ``needs_input`` come from the last reply, and
-    ``unused_data`` and ``unconsumed_tail`` from the parent's copy of the input.
+    the child, except one whose answer archivey kept (:meth:`keep_answer`), which is
+    answered here, after a panic too; ``eof`` and ``needs_input`` come from the last
+    reply, and ``unused_data`` and ``unconsumed_tail`` from the parent's copy of the
+    input.
 
     Teardown (:meth:`close`) is a finalizer, so a stand-in the codec drops before the
     lease releases it is torn down the same way when it is collected."""

@@ -1310,7 +1310,8 @@ skips the ones that fail, or that lack what it needs. Give it a `libraries_used(
 method that returns the ones it imported and uses: archivey lists those in
 `backends_used`, and `call.native(optional=True)` returns `None` when it uses none (a
 library can import and still be unusable, such as a build without the algorithm).
-Without the method, every library passed is listed. A `libraries_failed()` method may
+archivey asks once, right after building the object, so the answer must not change
+afterwards. Without the method, every library passed is listed. A `libraries_failed()` method may
 also return a dict of each one that failed to import, to why: archivey warns about each
 once, in your caller's process (a decoder child's own log is not kept), and stops
 passing it for the rest of the process to objects that run where it failed. A library

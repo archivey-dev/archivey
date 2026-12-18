@@ -2221,9 +2221,9 @@ class CodecCall:
         fails. If the object has a ``libraries_used()`` method, it
         returns those it uses: archivey lists them in ``ArchiveReader.backends_used``,
         and returns ``None`` when it uses none (one that imports but cannot decode).
-        archivey asks once, right after building the object, and a decoder child's
-        stand-in answers the handler's later calls with that answer, without asking
-        the child again: the answer must not change once the object is built.
+        archivey asks once, right after building the object; where the object runs in
+        a decoder child, the handler's later calls get that answer without asking the
+        child again. So the answer must not change once the object is built.
         Without that method, every library passed is listed. If it has a
         ``libraries_failed()`` method, it returns a dict of each library passed that
         was found but failed to import, to why (a string): archivey logs a warning for
