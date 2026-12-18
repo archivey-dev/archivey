@@ -647,18 +647,25 @@ class ReaderSource:
         file whose data the archive keeps in more than one place (an ISO file in
         several extents). Each span is ``(offset, length)``: ``length`` bytes from
         ``offset`` of this source, or ``length`` zero bytes when ``offset`` is
-        ``None`` (a run the format leaves unrecorded). Closing the stream closes the
-        views it made. No spans give an empty stream."""
+        ``None`` (a run the format leaves unrecorded). The stream ends where a span
+        runs past the source's end: the spans after it are dropped, so no byte shows
+        at another span's place. Closing the stream closes the views it made. No
+        spans give an empty stream."""
         from archivey.internal.volumes import JoinedViews, ZeroRun
 
         parts: list[BinaryIO] = []
         try:
             for offset, length in spans:
-                parts.append(
-                    cast(BinaryIO, ZeroRun(length))
-                    if offset is None
-                    else self.view(offset, length)
-                )
+                if offset is None:
+                    parts.append(cast(BinaryIO, ZeroRun(length)))
+                    continue
+                view = self.view(offset, length)
+                parts.append(view)
+                # A view stops at the source's end: a short one ends the stream here.
+                present = view.seek(0, io.SEEK_END)
+                view.seek(0)
+                if present < length:
+                    break
             if not parts:
                 return self.view(0, 0)
             if len(parts) == 1:

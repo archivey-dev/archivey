@@ -90,3 +90,17 @@ def test_a_local_source_takes_no_read_hints() -> None:
 def test_a_source_with_no_progress_callback_gives_no_reporter() -> None:
     source, _ = _source()
     assert source.progress_for("track.bin", 100) is None
+
+
+def test_view_spans_ends_where_a_span_runs_past_the_source() -> None:
+    """A span past the end would otherwise move the later spans' bytes into its
+    place: the stream ends there instead."""
+    data = b"ABCDEFGH" + bytes(92) + b"wxyz"
+    source, views = _source(data)
+    with source.view_spans([(0, 3), (100, 10), (0, 2)]) as stream:
+        assert stream.read() == b"ABCwxyz"
+        stream.seek(7)
+        assert stream.read(2) == b""
+    with source.view_spans([(0, 3), (200, 4), (None, 2)]) as stream:
+        assert stream.read() == b"ABC"
+    assert all(view.closed for view in views)
