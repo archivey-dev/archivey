@@ -2177,11 +2177,17 @@ class CodecCall:
 
     @override
     def __getstate__(self) -> dict[str, object]:
-        # A pickled call reads no input again: the reader is a closure over this
-        # process's source.
+        # A pickled or deep-copied call reads no input again: the reader is a
+        # closure over this process's source.
         state = dict(self.__dict__)
         state.pop("_input_again", None)
         return state
+
+    def __copy__(self) -> CodecCall:
+        # A shallow copy stays in this process, so it keeps the reader.
+        copied = object.__new__(type(self))
+        copied.__dict__.update(self.__dict__)
+        return copied
 
     @overload
     def speedup(self, name: Literal["crc16_arc"]) -> Crc16 | None: ...

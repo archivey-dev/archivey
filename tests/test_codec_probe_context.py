@@ -293,11 +293,15 @@ def test_input_again_starts_at_the_block_a_seek_restarts_from() -> None:
 
 
 def test_a_pickled_call_reads_no_input_again() -> None:
+    import copy
     import pickle
 
     call = CodecCall(_input_again=lambda: io.BytesIO(b"x"))
     assert call.input_again() is not None
     assert pickle.loads(pickle.dumps(call)).input_again() is None
+    assert copy.deepcopy(call).input_again() is None
+    # A shallow copy stays in this process, so it keeps the reader.
+    assert copy.copy(call).input_again() is not None
 
 
 class _GreedyStream(PluginStream):
