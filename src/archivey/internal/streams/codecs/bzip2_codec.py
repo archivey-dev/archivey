@@ -627,10 +627,16 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
         """Replace a decoder that read the stream as empty with the standard library,
         from the start; a read and a seek fall back here alike. The seek is why this is
         not ``empty_to_stdlib`` of :class:`_StdlibOnAcceleratorError`, which acts on a
-        read only."""
+        read only. Both callers come armed; an open that fails leaves the stream armed,
+        so a retry falls back again (and raises again what the open raised)."""
+        try:
+            stdlib = self._open_stdlib(self._views.for_stdlib())
+        except BaseException:
+            self._armed = True  # the read cleared it before the call
+            raise
         self._armed = False
         self._end_unchecked = False  # the stdlib engine reports its own end
-        self._replace_inner(self._open_stdlib(self._views.for_stdlib()))
+        self._replace_inner(stdlib)
 
 
 # The 48-bit magic numbers that start a bzip2 block and an end-of-stream marker. Each

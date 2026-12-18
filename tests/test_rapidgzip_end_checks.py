@@ -1506,3 +1506,37 @@ def test_an_end_check_that_failed_midway_runs_again_on_the_retry(
         with pytest.raises(verdict.type):
             s.read()
     assert calls == 2
+
+
+@requires("rapidgzip")
+@pytest.mark.parametrize("via", ["read", "seek"])
+def test_a_bzip2_fallback_that_failed_to_open_falls_back_again(
+    via: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cut bzip2 stream the accelerator reads as empty falls back to the standard
+    library. When opening it fails with no verdict, the retry falls back again and
+    raises as without the fault, not ``b""`` from the accelerator's empty output."""
+    from archivey.internal.streams.codecs import stdlib_takeover
+
+    blob = b"BZh9"
+    config = StreamConfig(seekable=True, use_indexed_bzip2=_ON)
+    real = stdlib_takeover._SourceViews.for_stdlib
+    calls = 0
+
+    def fails_once(self: stdlib_takeover._SourceViews) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("transient")
+        return real(self)
+
+    monkeypatch.setattr(stdlib_takeover._SourceViews, "for_stdlib", fails_once)
+    with open_codec_stream(Codec.BZIP2, io.BytesIO(blob), config=config) as s:
+        with pytest.raises(OSError, match="transient"):
+            if via == "read":
+                s.read()
+            else:
+                s.seek(0, io.SEEK_END)
+        with pytest.raises(TruncatedError):
+            s.read()
+    assert calls == 2
