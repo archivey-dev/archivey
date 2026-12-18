@@ -216,8 +216,8 @@ logical `ArchiveReader`:
   `name.tar.gz.part01`, `name.part1.rar`, `name.part1.sfx`, `name.rar` + `name.r00`…, or
   an old-scheme SFX first volume `name.exe` / `name.sfx` + `name.r00`): discover
   siblings in natural order. When two files carry the same part number in different zero
-  padding (`q.part2.rar` and `q.part02.rar`, `x.7z.002` and `x.7z.0002`), `x.tar.part2`
-  and `x.tar.part02`, or in different case on a case-sensitive filesystem
+  padding (`q.part2.rar` and `q.part02.rar`, `x.7z.002` and `x.7z.0002`, `x.tar.part2`
+  and `x.tar.part02`), or in different case on a case-sensitive filesystem
   (`Q.PART2.RAR`), discovery SHALL take one of them, as unrar and 7-Zip do by keeping
   the spelling and padding of the name opened (widened once the number outgrows the
   padding): the name opened, then the one padded like that predicted name, then the

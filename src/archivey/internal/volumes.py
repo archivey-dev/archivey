@@ -6,7 +6,7 @@ a stream, an ``fsspec`` ``OpenFile`` or a list of volumes all come out as one so
 1. A list of two or more volumes is read back to back through a
    :class:`ConcatenatedFile`. When every part has a name (a path or an ``OpenFile``),
    the names are checked first (:func:`_validate_volume_sequence_bases`,
-   :func:`_validate_numbered_volume_completeness`). A one-element list is resolved
+   :func:`_validate_byte_slice_completeness`). A one-element list is resolved
    as a single source.
 2. A single path may be one part of a set. Discovery
    (:func:`discover_volume_siblings`) finds the other parts beside it from the four
@@ -329,16 +329,6 @@ def next_rar_volume_name(name: str, *, old_numbering: bool) -> str | None:
 # A scan for the first ``.partN`` anywhere in the name would sort every part of
 # ``my.part1.zip.001 … .003`` under the same key 1, and leave the concatenation order
 # to ``iterdir``, which is arbitrary.
-def _numbered_part_number(name: str) -> int:
-    match = _NUMBERED_VOLUME_RE.match(name)
-    return int(match.group("part")) if match is not None else 0
-
-
-def _rar_part_number(name: str) -> int:
-    match = _RAR_PART_RE.match(name)
-    return int(match.group("part")) if match is not None else 0
-
-
 def _part_number(pattern: re.Pattern[str], name: str) -> int:
     """The part number ``pattern`` reads from ``name``; 0 when it does not match."""
     match = pattern.match(name)
@@ -952,7 +942,7 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
                     # A volume path that is missing or unreadable, listed by the
                     # caller or discovered, raises its OSError, as the first does.
                     # A numbering gap among paths that exist is TruncatedError in
-                    # _validate_numbered_volume_completeness — discovery expected a
+                    # _validate_byte_slice_completeness — discovery expected a
                     # part that is not in the set.
                     _raise_volume_open_error(source, exc)
                 if not stat.S_ISREG(st.st_mode):
@@ -1247,7 +1237,7 @@ def _enumerate_parts(parts: Sequence[int], total: int | None = None) -> str:
     return f"{shown}, … ({total} in total)"
 
 
-def _numbered_volume_sequence_error(base: str, numbered: Sequence[int]) -> str:
+def _byte_slice_sequence_error(base: str, numbered: Sequence[int]) -> str:
     """Say what is wrong with a numbered set: a repeat, a part below 1, a gap, or order.
 
     The branches run in that order because each one establishes the premise the next
@@ -1469,7 +1459,7 @@ def _validate_volume_sequence_bases(paths: Sequence[PurePath]) -> None:
             raise _different_sets_error(marked_base, stem)
 
 
-def _validate_numbered_volume_completeness(paths: Sequence[PurePath]) -> None:
+def _validate_byte_slice_completeness(paths: Sequence[PurePath]) -> None:
     """Require ``name.EXT.001 … .00N`` (or ``name.EXT.part1 … N``) parts to be
     numbered 1..N with no gaps.
 
@@ -1493,9 +1483,7 @@ def _validate_numbered_volume_completeness(paths: Sequence[PurePath]) -> None:
     pattern = _VOLUME_SCHEMES[byte_slices.scheme]
     numbered = [_part_number(pattern, path.name) for path in paths]
     if numbered != list(range(1, len(numbered) + 1)):
-        raise TruncatedError(
-            _numbered_volume_sequence_error(byte_slices.base, numbered)
-        )
+        raise TruncatedError(_byte_slice_sequence_error(byte_slices.base, numbered))
 
 
 @dataclass(frozen=True)
@@ -1556,7 +1544,7 @@ REMOTE_VOLUMES_AS_LIST = (
 )
 
 
-def incomplete_lone_numbered_volume_error(
+def incomplete_lone_byte_slice_error(
     archive_name: str | None,
     *,
     remote: bool = False,
@@ -1597,7 +1585,7 @@ def incomplete_lone_numbered_volume_error(
     # The part number comes from the name alone, so it must not size the list: a
     # lone ``a.zip.999999`` spelling out every earlier part would build a ~14 MB
     # message. Only the prefix worth printing is enumerated, the same cap
-    # :func:`_numbered_volume_sequence_error` uses, and the rest is a count.
+    # :func:`_byte_slice_sequence_error` uses, and the rest is a count.
     earlier = part - 1
     missing = [part_name(n) for n in range(1, min(earlier, _MAX_ENUMERATED_PARTS) + 1)]
     if earlier > _MAX_ENUMERATED_PARTS:
@@ -1627,7 +1615,7 @@ def join_volumes(paths: Sequence[Path]) -> ConcatenatedFile:
     # archives is refused whatever they are named, and the numbering is then checked
     # where there is one.
     _validate_volume_sequence_bases(paths)
-    _validate_numbered_volume_completeness(paths)
+    _validate_byte_slice_completeness(paths)
     return ConcatenatedFile(paths)
 
 
@@ -1641,10 +1629,6 @@ class ResolvedSource:
     source: ArchiveSource
     archive_name: str | None
     volume_count: int
-    byte_slices: bool = False
-    """Whether the volumes are named parts of one file cut into byte slices
-    (``x.7z.001``, ``x.tar.gz.part01``), joined back into that file. Such a set is
-    read whatever its format; other joined sources only as a multi-volume format."""
 
 
 def _coerce_path_or_stream(
@@ -1808,7 +1792,7 @@ def _resolve_volume_list(
             if all(name is not None for name in names):
                 named = [name for name in names if name is not None]
                 _validate_volume_sequence_bases(named)
-                _validate_numbered_volume_completeness(named)
+                _validate_byte_slice_completeness(named)
             joined = ConcatenatedFile(items)
     except BaseException:
         ranges.close_all()
@@ -1825,9 +1809,7 @@ def _resolve_volume_list(
     if ranges.opened:
         archive_source.on_close(ranges.close_all)
         archive_source.adopt_remote(tuple(ranges.opened))
-    return ResolvedSource(
-        archive_source, name, len(items), byte_slices=byte_slices is not None
-    )
+    return ResolvedSource(archive_source, name, len(items))
 
 
 def _resolve_single(
@@ -1897,7 +1879,6 @@ def _resolve_single(
                     ),
                     name,
                     len(siblings),
-                    byte_slices=True,
                 )
             return ResolvedSource(
                 ArchiveSource.for_path(siblings[0], volume_count=len(siblings)),

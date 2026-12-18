@@ -143,7 +143,7 @@ from archivey.internal.volumes import (
     ResolvedSource,
     SourceItem,
     first_volume_for_stub,
-    incomplete_lone_numbered_volume_error,
+    incomplete_lone_byte_slice_error,
     is_sfx_stub_name,
     is_source_sequence,
     resolve_source,
@@ -351,7 +351,7 @@ def _refuse_unjoined_volume_names(
     # A split part (``x.tar.gz.part01``) can be a part of any format, so any explicit
     # ``format=`` is honoured for it.
     if discover_volumes:
-        error = incomplete_lone_numbered_volume_error(
+        error = incomplete_lone_byte_slice_error(
             archive_name,
             remote=resolved.source.is_lone_remote,
             numbered=format is None
@@ -1210,7 +1210,7 @@ def _refuse_unopenable_format(
     # so it is read whatever its format.
     if (
         decision.resolved.volume_count > 1
-        and not decision.resolved.byte_slices
+        and not archive_source.is_byte_slices
         and resolved_format.container
         not in (
             ContainerFormat.SEVEN_Z,

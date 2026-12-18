@@ -33,6 +33,7 @@ from archivey.internal.volumes import (
 )
 from archivey.types import ArchiveFormat
 from tests.conftest import requires_binary
+from tests.pe_build import pe_file
 
 MEMBERS = {f"dir/m{i}.txt": f"member {i}\n".encode() * (300 + 97 * i) for i in range(8)}
 
@@ -274,12 +275,17 @@ def test_a_split_archive_of_a_volume_format_is_one_file(
 
 def test_a_numbered_set_holding_a_rar_sfx_is_one_file(tmp_path: Path) -> None:
     """7-Zip's ``-v`` cut of a RAR SFX (``x.exe.001`` …) was read as RAR volumes,
-    which they are not, and refused as truncated inside volume 1."""
-    data = (FIXTURES / "rar/basic_nonsolid__.rar").read_bytes()
+    which they are not, and refused as truncated inside volume 1. The same SFX cut by
+    ``split`` (``x.exe.part1`` …) reads too."""
+    rar = FIXTURES / "rar/basic_nonsolid__.rar"
+    data = pe_file() + rar.read_bytes()
     half = len(data) // 2
-    (tmp_path / "x.exe.001").write_bytes(data[:half])
-    (tmp_path / "x.exe.002").write_bytes(data[half:])
-    with open_archive(FIXTURES / "rar/basic_nonsolid__.rar") as reader:
-        expected = [m.name for m in reader.members()]
-    with open_archive(tmp_path / "x.exe.001") as reader:
-        assert [m.name for m in reader.members()] == expected
+    with open_archive(rar) as reader:
+        expected = {m.name: reader.read(m) for m in reader.members() if m.is_file}
+    for first, second in (("x.exe.001", "x.exe.002"), ("y.exe.part1", "y.exe.part2")):
+        (tmp_path / first).write_bytes(data[:half])
+        (tmp_path / second).write_bytes(data[half:])
+        with open_archive(tmp_path / first) as reader:
+            assert reader.format == ArchiveFormat.RAR
+            got = {m.name: reader.read(m) for m in reader.members() if m.is_file}
+        assert got == expected

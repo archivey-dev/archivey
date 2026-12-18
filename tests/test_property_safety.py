@@ -60,9 +60,7 @@ from archivey.internal.volumes import (
     _RAR_PART_RE,
     _SPLIT_PART_RE,
     _VOLUME_SCHEMES,
-    _numbered_part_number,
     _part_number,
-    _rar_part_number,
     discover_volume_siblings,
     next_rar_volume_name,
     rar_volume_name,
@@ -596,8 +594,8 @@ _volume_style_names = st.one_of(
 @given(name=_volume_style_names)
 def test_volume_part_helpers_total(name: str) -> None:
     for number in (
-        _numbered_part_number(name),
-        _rar_part_number(name),
+        _part_number(_NUMBERED_VOLUME_RE, name),
+        _part_number(_RAR_PART_RE, name),
     ):
         assert isinstance(number, int) and number >= 0
     following = next_rar_volume_name(name, old_numbering=True)
@@ -665,7 +663,7 @@ def test_volume_part_numbers_sort_stable(
     base: str, extension: str, parts: list[int]
 ) -> None:
     names = [f"{base}.{extension}.{p:03d}" for p in parts]
-    parsed = [_numbered_part_number(n) for n in names]
+    parsed = [_part_number(_NUMBERED_VOLUME_RE, n) for n in names]
     assert parsed == parts
     assert sorted(parsed) == sorted(parts)
     assert len(parsed) == len(set(parsed))

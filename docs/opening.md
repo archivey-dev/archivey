@@ -10,7 +10,9 @@ open file objects, you can pass a list of them, in order. A ZIP split by 7-Zip i
 `.part2` and so on, as `split` or a download site leaves it: `lean.tar.gz.part01` through
 `lean.tar.gz.part14` open as the one `lean.tar.gz` they were cut from, whatever its format. If a
 part of a numbered set like these (`.7z.001`, `.zip.001`, `.tar.gz.part01`) is missing, opening
-raises `TruncatedError` naming it, rather than reading a shorter archive. A RAR set with a volume
+raises `TruncatedError` naming it, rather than reading a shorter archive. A single file named like
+a part (`x.tar.gz.part1`) with no other parts beside it is refused the same way; pass `format=` to
+read it as that one file. A RAR set with a volume
 missing still opens, as `unrar` would, but `members()` raises `TruncatedError` naming the missing
 volume, and so does reading a member with data in it. A part archivey finds on its own that is a
 symbolic link is refused with `OpenError`; pass the parts as a list to read it. If listing the

@@ -453,6 +453,7 @@ class ArchiveSource(ReadOnlyIOStream):
         volume_paths: Sequence[Path] = (),
         volume_count: int = 1,
         joined: JoinedVolumes | None = None,
+        byte_slices: bool = False,
         is_directory: bool = False,
         position: int = 0,
         open_path: Path | None = None,
@@ -479,8 +480,8 @@ class ArchiveSource(ReadOnlyIOStream):
         self._volume_paths = list(volume_paths)
         self._volume_count = volume_count
         self._joined = joined
-        # Set by :meth:`for_volumes` for a file cut into byte slices.
-        self._byte_slices = False
+        # A joined set that is one file cut into byte slices (:meth:`for_volumes`).
+        self._byte_slices = byte_slices
         self._is_directory = is_directory
         # Logical position, kept here rather than asked of the reader on every read: the
         # clamp needs it, and it is only ever moved through this object. A caller's
@@ -724,7 +725,7 @@ class ArchiveSource(ReadOnlyIOStream):
         walks), and :attr:`is_byte_slices` tells a backend not to read the parts as
         those.
         """
-        source = cls(
+        return cls(
             path=None,
             # ConcatenatedFile, the one implementation, is a BinaryIO; the protocol only
             # names the facts read off it here.
@@ -737,10 +738,9 @@ class ArchiveSource(ReadOnlyIOStream):
             volume_paths=() if byte_slices else joined.volume_paths,
             volume_count=joined.volume_count,
             joined=joined,
+            byte_slices=byte_slices,
             seek_is_expensive=joined.seek_is_expensive,
         )
-        source._byte_slices = byte_slices
-        return source
 
     @classmethod
     def read_as_pipe(cls, source: ArchiveSource) -> ArchiveSource:
