@@ -166,6 +166,18 @@ report `seekable() is True` and `seek()` SHALL work, including a backward seek
 that returns the same bytes. The cost MAY be a full re-decode from the member
 start (loud-slow-rewind).
 
+Such a stream over a member that needs decoding (anything but stored, unencrypted
+data) SHALL keep nothing until its first seek to before the furthest offset it has
+decoded, and SHALL keep every range it decodes from then on, the first 8 MiB in
+memory and the rest in one temporary file, so a later seek into kept bytes decodes
+nothing and `STREAM_REWIND_REDECOMPRESSES` reports only a seek that decodes again.
+Kept bytes SHALL be charged before they are written to one allowance per nest,
+`SpoolLimits.max_seek_bytes` of the outermost reader (a child's config may lower it),
+and given back when the stream closes, which removes the file. A charge the allowance
+cannot cover SHALL stop the keeping without raising; `max_seek_bytes=0` keeps nothing.
+Basis: change `public-open-nested`, design D2 (maintainer rulings 2026-12-14, Q1
+"copy as you go" and Q1b "fold into `seekable_members=True`").
+
 A `stream_members()` handle SHALL report `seekable() is False` and its `seek()` SHALL
 raise `io.UnsupportedOperation`, regardless of `seekable_members` and of `streaming`,
 on every format including directory and single-file; `tell()` SHALL work. The pass is a
@@ -201,6 +213,9 @@ re-decode from block start) stays under `AccessCost` / `solid_block_count` /
 | Non-overlapping open/read/close loop, no capabilities declared | All opens succeed |
 | Stream without `seekable_members` (incl. real directory file) | `seekable()` false; `seek()` → `io.UnsupportedOperation`; `tell()` + forward reads OK |
 | Same member via random `open()` with `seekable_members=True` | `seekable()` true; backward seek rereads; loud-slow-rewind when there is no index/accelerator |
+| That stream, compressed member, read forward only | Keeps nothing, writes no temporary file |
+| That stream, second visit to a range after a seek back | Read from the kept bytes; decodes nothing; no rewind report |
+| That stream, `SpoolLimits(max_seek_bytes=0)` or the nest's allowance spent | Every backward seek decodes again, as before; nothing raises; the rewind report names `max_seek_bytes` when room was the reason |
 | `stream_members()` handle with `seekable_members=True`, `streaming=False` or `True`, file source, every format | `seekable()` false; `seek()` → `io.UnsupportedOperation`; `tell()` + forward reads OK |
 | `extract_all()` with nothing declared | Completes; internal opens ungated |
 | `open_archive(p, member_streams=...)` | `TypeError` — the parameter no longer exists |

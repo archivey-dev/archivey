@@ -1626,7 +1626,15 @@ class ArchiveStreamImpl(ArchiveStream):
         # a decompressing stream (the only kind that carries a RewindWarning at all — see
         # StoredCodec) means the decoder restarts at the origin. Falling back to 0 keeps
         # the index-less codecs — stdlib LZMA Alone, brotli, lz4 — reporting.
-        resume = ask_resume_offset(self._inner, after) or 0
+        kept_resume = getattr(self._inner, "redecode_resume", None)
+        if kept_resume is not None:
+            # A layer that keeps decoded ranges (``KeptRangesStream``): a seek back
+            # into bytes it holds decodes nothing.
+            resume = kept_resume(after, before)
+            if resume is None:
+                return
+        else:
+            resume = ask_resume_offset(self._inner, after) or 0
         distance = max(before - resume, warning.min_redecode_bytes)
         if distance < REWIND_REDECODE_WARN_BYTES:
             return
@@ -1637,6 +1645,11 @@ class ArchiveStreamImpl(ArchiveStream):
             accelerator=warning.accelerator,
         )
         message = self._rewind_message(warning, distance, resume, after)
+        if getattr(self._inner, "room_short", False) is True:
+            message += (
+                " The decoded bytes were not kept for seeking: the nest's "
+                "SpoolLimits.max_seek_bytes allowance is spent."
+            )
         collector = resolve_collector(self._diagnostics_collector)
         if self._rewind_warned:
             collector.escalate_only(
