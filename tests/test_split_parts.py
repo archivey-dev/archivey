@@ -113,6 +113,48 @@ def test_a_set_cut_by_gnu_split_opens(tmp_path: Path) -> None:
     assert _contents(tmp_path / "lean.tar.gz.part02") == MEMBERS
 
 
+@requires_binary("split")
+@pytest.mark.parametrize("anchor", ["part00", "part02"])
+def test_a_set_gnu_split_numbers_from_zero_opens(tmp_path: Path, anchor: str) -> None:
+    """``split -d`` without ``--numeric-suffixes=1`` numbers the parts from ``00``."""
+    whole = tmp_path / "lean.tar.gz"
+    whole.write_bytes(_tar_gz())
+    size = whole.stat().st_size
+    subprocess.run(
+        ["split", "-b", str(size // 3 + 1), "-d", whole.name, f"{whole.name}.part"],
+        cwd=tmp_path,
+        check=True,
+    )
+    whole.unlink()
+    parts = sorted(tmp_path.iterdir())
+    assert [p.name for p in parts] == [
+        "lean.tar.gz.part00",
+        "lean.tar.gz.part01",
+        "lean.tar.gz.part02",
+    ]
+    assert _contents(tmp_path / f"lean.tar.gz.{anchor}") == MEMBERS
+    assert _contents(parts) == MEMBERS
+
+
+def test_a_set_numbered_from_zero_with_a_gap_names_it(tmp_path: Path) -> None:
+    parts = _cut(tmp_path, "lean.tar.gz", _tar_gz(), 4)
+    renamed = []
+    for number, part in enumerate(parts):
+        target = part.with_name(f"lean.tar.gz.part{number:02d}")
+        part.rename(target)
+        renamed.append(target)
+    with pytest.raises(TruncatedError, match="missing part 1$"):
+        open_archive([renamed[0], *renamed[2:]])
+
+
+def test_a_lone_part_zero_names_the_next_part(tmp_path: Path) -> None:
+    (tmp_path / "x.tar.gz.part00").write_bytes(_tar_gz())
+    with pytest.raises(
+        TruncatedError, match=r"found part 0 only; missing x\.tar\.gz\.part01"
+    ):
+        open_archive(tmp_path / "x.tar.gz.part00")
+
+
 def test_discovery_orders_parts_numerically_and_keeps_one_width(
     tmp_path: Path,
 ) -> None:

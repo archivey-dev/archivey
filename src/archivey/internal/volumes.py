@@ -1247,8 +1247,11 @@ def _enumerate_parts(parts: Sequence[int], total: int | None = None) -> str:
     return f"{shown}, … ({total} in total)"
 
 
-def _byte_slice_sequence_error(base: str, numbered: Sequence[int]) -> str:
-    """Say what is wrong with a numbered set: a repeat, a part below 1, a gap, or order.
+def _byte_slice_sequence_error(
+    base: str, numbered: Sequence[int], *, first: int = 1
+) -> str:
+    """Say what is wrong with a numbered set: a repeat, a part below ``first`` (1, or 0
+    for a split set numbered from 0: :func:`_first_part_number`), a gap, or order.
 
     The branches run in that order because each one establishes the premise the next
     needs: after the repeat branch the parts are distinct, and after the below-1
@@ -1277,7 +1280,7 @@ def _byte_slice_sequence_error(base: str, numbered: Sequence[int]) -> str:
     # while it is in ascending order and so cannot be reordered into shape.
     # ``split -b … -d`` numbers from 000 and leaves a base name the pattern matches,
     # so this is a real shape, not a hostile one. Bounded by the file count.
-    below_one = sorted(part for part in counts if part < 1)
+    below_one = sorted(part for part in counts if part < first)
     if below_one:
         noun = "part" if len(below_one) == 1 else "parts"
         return (
@@ -1289,10 +1292,10 @@ def _byte_slice_sequence_error(base: str, numbered: Sequence[int]) -> str:
     # set has to run 1..max, and len(numbered) of them are here. Only the prefix that
     # will actually be printed is enumerated, bounded by the file count plus the cap
     # — never by the part numbers, which come from filenames.
-    total_missing = max(numbered) - len(numbered)
+    total_missing = max(numbered) - first + 1 - len(numbered)
     if total_missing > 0:
-        scan_to = min(max(numbered), len(numbered) + _MAX_ENUMERATED_PARTS)
-        missing = [part for part in range(1, scan_to + 1) if part not in counts]
+        scan_to = min(max(numbered), first + len(numbered) + _MAX_ENUMERATED_PARTS)
+        missing = [part for part in range(first, scan_to + 1) if part not in counts]
         noun = "part" if total_missing == 1 else "parts"
         return (
             f"Incomplete multi-volume set for {base}: "
@@ -1492,8 +1495,21 @@ def _validate_byte_slice_completeness(paths: Sequence[PurePath]) -> None:
         return
     pattern = _VOLUME_SCHEMES[byte_slices.scheme]
     numbered = [_part_number(pattern, path.name) for path in paths]
-    if numbered != list(range(1, len(numbered) + 1)):
-        raise TruncatedError(_byte_slice_sequence_error(byte_slices.base, numbered))
+    first = _first_part_number(byte_slices.scheme, numbered)
+    if numbered != list(range(first, first + len(numbered))):
+        raise TruncatedError(
+            _byte_slice_sequence_error(byte_slices.base, numbered, first=first)
+        )
+
+
+def _first_part_number(scheme: int, numbered: Sequence[int]) -> int:
+    """The number a set's first part carries: 1, or 0 for a split set that has a part 0.
+
+    7-Zip numbers its slices from ``.001``. GNU ``split -d`` numbers from ``00``
+    unless told ``--numeric-suffixes=1``, so ``x.tar.gz.part00`` is the first part of
+    a real split set.
+    """
+    return 0 if scheme == _SPLIT_PART_SCHEME and 0 in numbered else 1
 
 
 @dataclass(frozen=True)
