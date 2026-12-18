@@ -107,7 +107,8 @@ read many members. Reading one by name after listing resumes from the nearest re
   the one archive GNU tar wrote. A missing volume, or volumes out of order, raise
   `TruncatedError` naming the volume, when the files are listed. The one gap the bytes do not
   show, as GNU tar does not see it either, is a missing volume that both started and ended
-  exactly on a file boundary: the files in it are then not listed. A set written with `-V`
+  exactly on a file boundary: the files in it are then not listed. The same goes for one that
+  started inside the long name of a link or a folder. A set written with `-V`
   numbers its volumes, and that gap is refused too. A set in GNU tar's POSIX format
   (`--format=posix -M`) raises `UnsupportedFeatureError`. One volume opened alone is a cut
   archive: a file continued from the volume before is listed as `OTHER`, and a file cut at its

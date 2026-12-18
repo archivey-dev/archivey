@@ -1661,7 +1661,9 @@ def join_volumes(paths: Sequence[Path]) -> ConcatenatedFile:
     return ConcatenatedFile(paths)
 
 
-def _stitched_tar_volumes(joined: ConcatenatedFile) -> ConcatenatedFile | None:
+def _stitched_tar_volumes(
+    joined: ConcatenatedFile, *, byte_slices: bool
+) -> ConcatenatedFile | None:
     """``joined`` read as a GNU tar multi-volume set (``tar -M``), with the headers
     between volumes dropped; ``None`` when it is not one.
 
@@ -1669,7 +1671,9 @@ def _stitched_tar_volumes(joined: ConcatenatedFile) -> ConcatenatedFile | None:
     first blocks of every volume and the end of the last
     (:func:`~archivey.internal.backends.tar.multivolume.stitch_volumes`). Closes
     ``joined`` when it returns a stitched set, and when the set does not hold
-    together.
+    together. ``byte_slices``: the volumes are named as the parts of one cut file,
+    which a set with no ``M`` header is read as (the same bytes, since nothing is
+    dropped).
     """
     # Imported here: the layout is the TAR backend's, and most sets are not TAR.
     from archivey.internal.backends.tar.multivolume import stitch_volumes
@@ -1683,7 +1687,9 @@ def _stitched_tar_volumes(joined: ConcatenatedFile) -> ConcatenatedFile | None:
         for n, item in enumerate(joined.volume_items, start=1)
     ]
     try:
-        found = stitch_volumes(read_at, joined.volume_ranges, names)
+        found = stitch_volumes(
+            read_at, joined.volume_ranges, names, needs_continuation=byte_slices
+        )
         if found is None:
             joined.seek(0)
             return None
@@ -1870,15 +1876,15 @@ def _resolve_volume_list(
                 _validate_volume_sequence_bases(named)
                 _validate_byte_slice_completeness(named)
             joined = ConcatenatedFile(items)
+        # Only a list whose every name is a part of one byte-slice set is one cut
+        # file; the checks above have then held it to 1..N (or 0..N-1).
+        byte_slices = _byte_slice_set(named) if named else None
         # A GNU tar multi-volume set is one archive once the headers between its
         # volumes are dropped.
-        stitched = _stitched_tar_volumes(joined)
+        stitched = _stitched_tar_volumes(joined, byte_slices=byte_slices is not None)
     except BaseException:
         ranges.close_all()
         raise
-    # Only a list whose every name is a part of one byte-slice set is one cut file;
-    # the checks above have then held it to 1..N (or 0..N-1).
-    byte_slices = _byte_slice_set(named) if named else None
     name = source_name(items[0])
     if byte_slices is not None:
         name = _joined_name(name, named[0].name, byte_slices.scheme)
@@ -1956,7 +1962,7 @@ def _resolve_single(
                 name = _joined_name(name, siblings[0].name, byte_slices.scheme)
                 # ``tar -M`` writes volumes under any names, ``x.tar.part1`` too.
                 joined = join_volumes(siblings)
-                joined = _stitched_tar_volumes(joined) or joined
+                joined = _stitched_tar_volumes(joined, byte_slices=True) or joined
                 return ResolvedSource(
                     ArchiveSource.for_volumes(joined, name=name, byte_slices=True),
                     name,

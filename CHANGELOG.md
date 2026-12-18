@@ -23,8 +23,8 @@ line. How to write the entry: see
 - Multi-volume TAR sets written by GNU `tar -M` open from a list of their volumes, or
   from any one volume named `x.tar.part1`, `x.tar.part2` …, as the one archive GNU tar
   wrote. A missing volume raises `TruncatedError` naming it, unless it both started and
-  ended exactly on a file boundary in a set without `-V` labels, which GNU tar does not see
-  either.
+  ended exactly on a file boundary (or started inside the long name of a link or a folder)
+  in a set without `-V` labels, which GNU tar does not see either.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,

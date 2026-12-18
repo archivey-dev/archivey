@@ -1194,17 +1194,15 @@ class TarReader(BaseArchiveReader):
     def _step(self, walker: TarWalker) -> TarEntry | TarEnd:
         stitched = self._stitched_tar
         start = walker.position
-        if stitched is not None:
-            stitched.check_headers(start, start)
         with self._walk_guard():
             entry = walker.next_entry(self._header_budget())
         if stitched is not None:
-            # A volume join inside the member, or inside headers that do not parse,
+            # A volume join inside the member, or among headers that do not parse,
             # may be a missing volume (``tar/multivolume.py``).
             if isinstance(entry, TarEntry):
                 stitched.check_member(entry)
             elif entry.kind is TarEndKind.REJECTED:
-                stitched.check_headers(start, entry.offset)
+                stitched.check_rejected(start, entry.offset)
         return entry
 
     def _first_entry(

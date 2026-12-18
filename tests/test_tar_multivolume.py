@@ -85,6 +85,19 @@ def _expected() -> dict[str, dict[str, bytes]]:
         "dataless": dataless,
         "sparse": {"s.bin": bytes(sparse), "z.txt": b"after sparse\n" * 20},
         "links": {"a.bin": rnd.randbytes(9728)},
+        "cut-chain": {
+            "a.bin": rnd.randbytes(8704),
+            "x" * 120: rnd.randbytes(1024),
+            "y.bin": rnd.randbytes(7680),
+            "z.bin": rnd.randbytes(3000),
+        },
+        "same-size": {
+            "a.bin": rnd.randbytes(19456),
+            "x.bin": rnd.randbytes(5120),
+            "y.bin": rnd.randbytes(14336),
+            "z.bin": rnd.randbytes(4608) + bytes(512),
+        },
+        "link-chain": {"a.bin": rnd.randbytes(9216)},
     }
 
 
@@ -207,11 +220,52 @@ def test_a_later_volume_that_continues_nothing_is_refused() -> None:
         _list(volumes)  # type: ignore[arg-type]
 
 
-def test_a_later_volume_that_is_no_tar_is_corrupt() -> None:
+def test_a_later_volume_that_is_no_tar_is_refused() -> None:
+    """A volume with no ``M`` header that starts inside a member's data continues
+    nothing: GNU tar starts one so only among members with no data."""
     volumes = [io.BytesIO(p.read_bytes()) for p in _volumes("basic")]
     volumes[2] = io.BytesIO(b"\x01" * 10240)
-    with pytest.raises(CorruptionError, match="does not start with a TAR header"):
-        open_archive(volumes)  # type: ignore[arg-type]
+    with pytest.raises(TruncatedError, match="inside 'big.bin'"):
+        _list(volumes)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("name", "inside"), [("same-size", "x.bin"), ("cut-chain", "x" * 120)]
+)
+def test_an_offset_0_volume_inside_a_member_must_name_it(
+    name: str, inside: str
+) -> None:
+    """Without the middle volume, the third one's ``M`` header (offset 0, ``z.bin``)
+    falls at the start of ``x.bin``'s data (``same-size``, where ``z.bin`` is as long
+    as ``x.bin``) or inside its long-name record (``cut-chain``). Offset and size
+    cannot tell this from ``header-last``; the name can, as GNU tar checks it."""
+    first, _second, third = _volumes(name)
+    with pytest.raises(TruncatedError, match=f"inside '{inside}'"):
+        _list([first, third])
+
+
+def test_a_volume_that_starts_inside_a_links_long_name_is_read() -> None:
+    """``link-chain-2`` starts with the name block of the link's ``L`` record, whose
+    header ends ``link-chain-1``: no member with data follows, so GNU tar writes no
+    ``M`` header."""
+    assert _list(_volumes("link-chain")) == ["a.bin", "l" * 120]
+
+
+def test_a_plain_tar_cut_by_split_is_still_byte_slices(tmp_path: Path) -> None:
+    """Parts named as a cut file, with no ``M`` header or label, are read as the
+    bytes they were cut from, whatever their cuts start with."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for member, content in EXPECTED["basic"].items():
+            info = tarfile.TarInfo(member)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
+    raw = data.getvalue()
+    for number, at in enumerate(range(0, len(raw), 7000), start=1):
+        (tmp_path / f"x.tar.part{number}").write_bytes(raw[at : at + 7000])
+    with open_archive(tmp_path / "x.tar.part1") as archive:
+        files = {m.name: archive.read(m) for m in archive.members() if m.is_file}
+    assert files == EXPECTED["basic"]
 
 
 def test_a_volume_that_starts_with_a_member_after_a_boundary_is_read() -> None:

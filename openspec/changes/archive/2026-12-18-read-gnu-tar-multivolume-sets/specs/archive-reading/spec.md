@@ -60,19 +60,22 @@ part's name. A GNU tar multi-volume set (`tar -M`), as a list or by split-part
 names, SHALL be read as the one archive GNU tar wrote: every volume after the first
 opens with an optional `V` label and an `M` continuation header, which SHALL be
 dropped. Where nothing runs on into a volume, GNU tar may write no `M` header: the
-volume then starts with the end of the archive or with a member's own header. When
-the members are listed, each `M` header SHALL be checked against the member the walk
-finds where its volume joins: in the member's data, its offset and size add up to the
-member's size and its size is the bytes left from there; among the member's headers,
-its offset is 0. A volume with no `M` header SHALL join on a member boundary or in the
-end of the archive. A first volume that starts with an `M` header, a check that
+volume then starts with the end of the archive, with a member's own header, or inside
+the header chain of a member with no data. When the members are listed, each `M`
+header strictly inside a member SHALL be checked against it: inside a member with
+data, it names the member (cut to 100 bytes); in the member's data, its offset and
+size add up to the member's size and its size is the bytes left from there; among
+the member's headers, its offset is 0. A volume with no `M` header SHALL join on a
+member boundary, inside the header chain of a member with no data, or in the end of
+the archive; a volume join among headers that do not parse SHALL raise
+`TruncatedError`. A first volume that starts with an `M` header, a check that
 fails, a `V` label whose volume number ("LABEL Volume
 N") is not the volume's place in the set, and a last volume after which the archive has
 no end-of-archive marker SHALL raise `TruncatedError` naming the volume. A missing
 volume that both started and ended on a member boundary leaves the bytes around the
-gap whole, so it is
-not seen unless the volumes are labelled; GNU tar does not see it either; a later volume that does
-not start with a TAR header SHALL raise `CorruptionError`; a set in GNU tar's POSIX format
+gap whole, so it is not seen unless the volumes are labelled; GNU tar does not see it
+either. Nor is one that started inside the header chain of a member with no data,
+whose `M` header names a later member; a set in GNU tar's POSIX format
 (`g` headers with `GNU.volume.*` records) SHALL raise `UnsupportedFeatureError`. Any
 other list of two or more sources that are not named parts of one byte-slice set
 SHALL be read only as a multi-volume format (7z, RAR, ZIP), and any other detected
