@@ -647,9 +647,11 @@ class ReaderSource:
         file whose data the archive keeps in more than one place (an ISO file in
         several extents). Each span is ``(offset, length)``: ``length`` bytes from
         ``offset`` of this source, or ``length`` zero bytes when ``offset`` is
-        ``None`` (a run the format leaves unrecorded). The stream ends where a span
-        runs past the source's end: the spans after it are dropped, so no byte shows
-        at another span's place. Closing the stream closes the views it made. No
+        ``None`` (a run the format leaves unrecorded). A span that runs past the
+        source's end ends the stream there, and the spans after it are dropped. When
+        the source's size is not known, reading into the short span raises
+        ``TruncatedError`` instead. Either way, no byte
+        shows at another span's place. Closing the stream closes the views it made. No
         spans give an empty stream."""
         from archivey.internal.volumes import JoinedViews, ZeroRun
 
@@ -677,7 +679,7 @@ class ReaderSource:
             raise
 
     #: How far past an archive's end :meth:`first_nonzero` looks by default: 1 MiB,
-    #: the distance archivey's own readers look past ZIP, RAR, TAR and ISO archives.
+    #: the distance archivey's own readers look past ZIP, 7z, RAR, TAR and ISO archives.
     TRAILING_SCAN = MAX_TRAILING_SCAN
 
     def first_nonzero(self, start: int, length: int = TRAILING_SCAN) -> int | None:
