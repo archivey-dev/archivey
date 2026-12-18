@@ -106,8 +106,9 @@ KNOWN_MODELS = frozenset({"opus", "fable", *SECOND_MODELS})
 #: as its own app. A review by anyone else is not an approval, since anyone can post a
 #: COMMENT review on a public repository.
 TRUSTED_REVIEWERS = frozenset({MAINTAINER, "cursor", "cursor[bot]"})
-#: This workflow's own job, which is in progress on the head it was started for.
-OWN_CHECK = "Update the PR dashboard"
+#: `pr-dashboard-signal.yml`'s job, which only starts this script and says nothing about
+#: the code; a newer one may still be running on the head when this run reads it.
+SIGNAL_CHECK = "Signal the PR dashboard"
 #: Conclusions that say nothing about the code: a cancelled run is usually superseded.
 NEUTRAL = frozenset({"CANCELLED", "SKIPPED", "NEUTRAL", "STALE"})
 UPDATED_PREFIX = "_Updated "
@@ -826,7 +827,7 @@ def ci_state(rollup: dict | None) -> str:
         else:
             # A run not started yet is the newest one; "~" sorts after any timestamp.
             name, at = c.get("name", ""), c.get("startedAt") or "~"
-            if name == OWN_CHECK:
+            if name == SIGNAL_CHECK:
                 continue
             conclusion = c.get("conclusion")
             if c.get("status") != "COMPLETED" or not conclusion:
@@ -2026,10 +2027,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"- {STATUS_CONTEXT} {line}")
     for line in errors:
         print(f"::error::{line}", file=sys.stderr)
-    # A `pull_request_target` run's check sits on one pull request's head, and another
-    # pull request's failure must not turn it red; the annotation still shows it.
-    on_a_head = os.environ.get("GITHUB_EVENT_NAME") == "pull_request_target"
-    return 1 if errors and not on_a_head else 0
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":
