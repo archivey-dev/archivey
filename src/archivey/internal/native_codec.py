@@ -12,6 +12,7 @@ public ``NativeError``, so a codec writes and tests one branch.
 
 from __future__ import annotations
 
+import copy
 import functools
 import importlib.machinery
 import importlib.util
@@ -179,7 +180,12 @@ def _note_libraries_used(
     if method is None:
         used = allowed
     else:
-        returned = set(method())
+        answer = method()
+        if isinstance(built, ChildNative):
+            # The handler often asks again; a child round trip costs about as much
+            # as building a small stream's other objects.
+            built.keep_answer("libraries_used", answer)
+        returned = set(answer)
         used = tuple(name for name in allowed if name in returned)
     speedups = speedups_of(call)
     if speedups.usage is not None and call.probe_bound is None:
@@ -393,8 +399,10 @@ class _FloorChild(DecoderChild):
 
 class ChildNative:
     """A package codec's native object in a decoder child: each method call goes to
-    the child; ``eof`` and ``needs_input`` come from the last reply, and
-    ``unused_data`` and ``unconsumed_tail`` from the parent's copy of the input.
+    the child, except one whose answer archivey kept (:meth:`keep_answer`), which is
+    answered here, after a panic too; ``eof`` and ``needs_input`` come from the last
+    reply, and ``unused_data`` and ``unconsumed_tail`` from the parent's copy of the
+    input.
 
     Teardown (:meth:`close`) is a finalizer, so a stand-in the codec drops before the
     lease releases it is torn down the same way when it is collected."""
@@ -413,10 +421,22 @@ class ChildNative:
         self._teardown = weakref.finalize(
             self, _close_child, child, "close" in self._methods, self._panic
         )
+        # Answers of argument-less methods archivey already asked for, by name
+        # (:meth:`keep_answer`).
+        self._kept: dict[str, Any] = {}
+
+    def keep_answer(self, name: str, answer: Any) -> None:
+        """Answer later ``name()`` calls with a copy of ``answer`` here, without a
+        round trip to the child. For ``libraries_used``, whose answer
+        ``CodecCall.native`` documents as fixed once the object is built."""
+        self._kept[name] = answer
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
             raise AttributeError(name)
+        if name in self._kept:
+            kept = self._kept[name]
+            return lambda: copy.copy(kept)
         child = self._child
         if name in _FLAGS:
             return child.flag(name)

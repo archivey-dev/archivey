@@ -765,6 +765,35 @@ def test_finding_a_dotted_speedup_runs_none_of_its_packages_code(
     assert "archivey_test_initpkg" not in sys.modules
 
 
+@pytest.mark.usefixtures("fake_native")
+def test_a_child_stand_in_answers_libraries_used_without_the_child(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """archivey asks ``libraries_used()`` once when it builds an optional object; a
+    handler that asks again gets that answer, with no round trip to the child."""
+    from archivey.internal.kernels import speedups_of
+    from archivey.internal.streams.codecs.decoder_child import DecoderChild
+
+    call = _optional_call("NATIVE_DECODERS", ("zlib", "bz2"), target="Picky")
+    native = call.native("t", optional=True)
+    sent: list[str] = []
+    real = DecoderChild.call
+
+    def spy(self: DecoderChild, name: str, *args: Any, **kwargs: Any) -> Any:
+        sent.append(name)
+        return real(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(DecoderChild, "call", spy)
+    try:
+        first = native.libraries_used()
+        first.append("changed by the caller")
+        assert native.libraries_used() == ["zlib"]
+        assert native.libs() == ["t", "zlib", "bz2"]
+    finally:
+        speedups_of(call).lease.release()
+    assert sent == ["libs"]
+
+
 @_PLACES
 @pytest.mark.usefixtures("fake_native")
 def test_the_libraries_an_optional_object_uses_are_noted(isolation: str) -> None:

@@ -35,7 +35,7 @@ from archivey.internal.backends import squashfs_reader
 from archivey.internal.backends.squashfs_reader import SquashfsReader
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
 from archivey.internal.listing_limits import member_metadata_bytes
-from archivey.internal.streams.codecs import deps, lzo_codec as archivey_lzo
+from archivey.internal.streams.codecs import deps, lzop_codec
 from archivey.types import OptionalLibrary
 from tests.memory_util import traced_peak
 
@@ -121,8 +121,9 @@ def test_lists_and_reads_every_member(image: str) -> None:
 )
 def lzo_decoder(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
     """Each LZO decoder in turn: archivey's in Python, and compress-utils'."""
+    monkeypatch.setattr(lzop_codec, "_kernel", lambda call: None)
     if request.param == "python":
-        monkeypatch.setattr(archivey_lzo, "_compress_utils", lambda *_: None)
+        monkeypatch.setattr(lzop_codec, "_native", lambda call: None)
     return request.param
 
 

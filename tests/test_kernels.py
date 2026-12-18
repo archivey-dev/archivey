@@ -38,9 +38,11 @@ from archivey import (
     open_stream,
 )
 from archivey.config import ProcessIsolation
+from archivey.formats import CodecCall
 from archivey.internal import kernels
 from archivey.internal.backends.zip import zipcrypto
 from archivey.internal.kernels import (
+    CallSpeedups,
     _select,
     child as kernel_child,
     one_shot_decoder as decoder,
@@ -54,6 +56,7 @@ from archivey.internal.streams.codecs import (
     decoder_child,
     decoder_worker,
     deps,
+    lzop_codec,
     unix_compress_decoder as lzw_twin,
 )
 from archivey.internal.streams.codecs.adc_decoder import adc_decompress
@@ -66,7 +69,7 @@ from archivey.internal.streams.codecs.decoder_child import (
     DecoderChildStartError,
     rebuild_error,
 )
-from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
+from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED, Natives
 from archivey.internal.streams.codecs.lzfse_decoder import (
     lzfse_decompress,
     lzvn_decompress,
@@ -77,7 +80,6 @@ from archivey.internal.streams.codecs.lzh_decoder import (
 from archivey.internal.streams.codecs.lzma_filter_decoder import (
     branch_maker,
 )
-from archivey.internal.streams.codecs.lzo_codec import lzo1x_decompressor
 from archivey.internal.streams.codecs.lzo_decoder import (
     LzoError,
     lzo1x_decompress_python,
@@ -708,6 +710,17 @@ def test_a_panic_in_a_z_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -> N
         ) as stream:
             assert stream.read() == data
         assert _FakeLzw.built == 0
+
+
+def lzo1x_decompressor(
+    excluded: frozenset[OptionalLibrary] = frozenset(), natives: Natives = IN_PROCESS
+) -> Callable[[bytes, int], bytes]:
+    """The LZO1X block decoder raw LZO1X and lzop pick (``lzop_codec``), with
+    compress-utils left out: archivey-speedups' kernel when ``call.speedup`` gives it
+    under ``excluded`` and ``natives``' isolation, else the Python decoder."""
+    isolation = "NATIVE_DECODERS" if natives.isolated else "KNOWN_CRASHES"
+    call = CodecCall(_speedups=CallSpeedups(excluded, isolation=isolation))
+    return lzop_codec._kernel(call) or lzo1x_decompress_python
 
 
 # ``ab`` and one long match of distance 2: 1000 bytes from a few.
