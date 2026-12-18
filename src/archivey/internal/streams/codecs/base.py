@@ -640,8 +640,12 @@ class StreamCodec:
         """What :class:`FramedDecoder` builds each stream's decompressor with, at a
         restart block or at the stream's start: :meth:`restartable_decompressor`. A
         codec whose decompressors share setup across the streams of one decode (a
-        handler's call, read once for a file of many small frames) overrides it."""
-        return lambda restart: self.restartable_decompressor(params, config, restart)
+        handler's call, read once for a file of many small frames) overrides it.
+        ``input_again``, which ``FramedDecoder`` passes a codec with plugin restart
+        states, is for a handler's call only (``CodecCall.input_again``)."""
+        return lambda restart, input_again=None: self.restartable_decompressor(
+            params, config, restart
+        )
 
     def restartable_decompressor(
         self, params: CodecParams, config: StreamConfig, restart: BlockStart | None
