@@ -439,12 +439,12 @@ def test_ci_and_merge_state() -> None:
     assert (row.ci, row.conflict, row.behind) == ("none", False, True)
 
 
-def test_ci_keeps_the_latest_run_of_each_check_and_ignores_its_own() -> None:
+def test_ci_keeps_the_latest_run_of_each_check_and_ignores_the_signal() -> None:
     checks = [
         check("lint", conclusion="CANCELLED", at="2026-11-29T09:00:00Z"),
         check("lint", conclusion="SUCCESS", at="2026-11-29T10:00:00Z"),
         check("tests", conclusion="SKIPPED"),
-        check("Update the PR dashboard", conclusion=None, status="IN_PROGRESS"),
+        check("Signal the PR dashboard", conclusion=None, status="IN_PROGRESS"),
         {"__typename": "StatusContext", "context": "ext", "state": "SUCCESS"},
     ]
     assert dash.summarize(node(checks=checks)).ci == "success"
