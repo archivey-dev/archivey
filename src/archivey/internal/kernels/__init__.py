@@ -72,7 +72,6 @@ __all__ = [
     "LzhDecompressor",
     "LzhFactory",
     "Lzo1x",
-    "Lzw",
     "LzwDecompressor",
     "LzwFactory",
     "Lzx",
@@ -247,14 +246,6 @@ class ZipLegacy:
 
 
 @dataclass(frozen=True, slots=True)
-class Lzw:
-    """``archivey_speedups.lzw``."""
-
-    Decompressor: LzwFactory
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
 class Lzx:
     """``archivey_speedups.lzx``."""
 
@@ -280,14 +271,14 @@ def _bind(cls: Callable[..., Any], module: object) -> Any:
     return functools.partial(cls, module)
 
 
-def crc16_arc(excluded: frozenset[OptionalLibrary]) -> Crc16:
+def crc16_arc(excluded: frozenset[OptionalLibrary]) -> Crc16 | None:
     """``crc16_arc``: the package's when it is installed and ``excluded`` leaves it
-    on, else the Python one. Both give the same value."""
+    on, else ``None``. Its Python twin lives with the LHA reader, which leaves core
+    (:func:`archivey.internal.backends.lha_reader.crc16_arc`), so core never loads
+    it: the reader calls its own when this is ``None``."""
     module = kernels("crc16_arc", excluded)
     if module is None:
-        from archivey.internal.kernels import python
-
-        return python.crc16_arc
+        return None
     from archivey.internal.kernels import rust
 
     return rust.crc16_arc(module)
@@ -339,16 +330,17 @@ def lzo1x(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzo1x:
     return Lzo1x(decompress=rust.lzo1x_decompress(module), library=_CODECS)
 
 
-def lzw(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzw:
-    """``lzw`` (Unix ``compress``)."""
+def lzw(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> LzwFactory | None:
+    """``lzw.Decompressor`` (Unix ``compress``), or ``None`` when the package's cannot
+    run. Its Python twin lives with the ``.Z`` codec, which leaves core
+    (:mod:`archivey.internal.streams.codecs.unix_compress_decoder`), so core never
+    loads it: the codec calls its own when this is ``None``."""
     module = decoding_kernels("lzw", excluded, isolated=isolated)
     if module is None:
-        from archivey.internal.kernels.python import lzw as twin
-
-        return Lzw(Decompressor=twin.Decompressor, library=None)
+        return None
     from archivey.internal.kernels import rust
 
-    return Lzw(Decompressor=_bind(rust.LzwDecompressor, module), library=_CODECS)
+    return _bind(rust.LzwDecompressor, module)
 
 
 def zip_legacy(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> ZipLegacy:
@@ -652,26 +644,7 @@ def for_plugin(
     archivey-speedups is missing, too old for it, or excluded, or no decoder child can
     run it under ``isolated``. A usage error for a name that is not a
     :data:`~archivey.speedups.SpeedupName`."""
-    if name == "crc16_arc":
-        from archivey.internal.kernels import python
-
-        crc = crc16_arc(excluded)
-        return None if crc is python.crc16_arc else crc
-    if name == "lzo1x":
-        block = lzo1x(excluded, isolated=isolated)
-        return None if block.library is None else block.decompress
-    if name in ("adc", "lzfse", "lzvn"):
-        apple = _apple_lz(name, excluded, isolated=isolated)
-        return None if apple.library is None else apple.decompress
-    if name == "lzh":
-        stream: Lzh | Lzw | Lzx | ZipLegacy = lzh(excluded, isolated=isolated)
-    elif name == "lzw":
-        stream = lzw(excluded, isolated=isolated)
-    elif name == "lzx":
-        stream = lzx(excluded, isolated=isolated)
-    elif name == "zip_legacy":
-        stream = zip_legacy(excluded, isolated=isolated)
-    else:
+    if name not in get_args(SpeedupName):
         from archivey.exceptions import ArchiveyUsageError
         from archivey.terminal import quoted
 
@@ -679,4 +652,25 @@ def for_plugin(
         raise ArchiveyUsageError(
             f"no speedup is named {quoted(str(name))}; the speedups are {names}"
         )
-    return None if stream.library is None else lease.track(stream.Decompressor)
+    # Every branch asks for the package alone and never loads a Python twin: the
+    # twin of a plugin's kernel leaves core with the plugin, so core may not have it.
+    if name == "crc16_arc":
+        return crc16_arc(excluded)
+    if name == "lzw":
+        make = lzw(excluded, isolated=isolated)
+        return None if make is None else lease.track(make)
+    module = decoding_kernels(name, excluded, isolated=isolated)
+    if module is None:
+        return None
+    from archivey.internal.kernels import rust
+
+    if name == "lzo1x":
+        return rust.lzo1x_decompress(module)
+    if name in ("adc", "lzfse", "lzvn"):
+        return rust.apple_lz_decompress(module, name)
+    stream = {
+        "lzh": rust.LzhDecompressor,
+        "lzx": rust.LzxDecompressor,
+        "zip_legacy": rust.ZipLegacyDecompressor,
+    }[name]
+    return lease.track(_bind(stream, module))

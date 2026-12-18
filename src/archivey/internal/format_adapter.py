@@ -379,7 +379,8 @@ class _PluginAdapter(BaseArchiveReader):
         )
         context._nest = self._nest
         context._decompress_block = self._decompress_block
-        context._track_decoded = self._track_decompressed
+        if self._decompressed_counter is not None:
+            context._count_decoded = self._decompressed_counter.add
         context._spanning_check = self._new_spanning_check
         # The reader's own passes for checks no member read reaches
         # (``ReaderContext._spanning_pass``), run by ``verify_all()``.

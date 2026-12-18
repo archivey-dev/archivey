@@ -719,7 +719,9 @@ becomes a public call or goes:
 - `context._decompress_coder` (xar: one stream, bytes after it are damage): an option
   of `ReaderContext.decompress` (§6), `one_stream=True` (done, pull request 1855).
 - `context._nest`, `_track_decoded`, `_usage` (decoded-byte and decoder-use accounting
-  in CAB, ARJ, SquashFS, DMG, makeself).
+  in CAB, ARJ, SquashFS, DMG, makeself). ARJ's full check now draws through the public
+  `skip_decoded`, which also counts what it decodes toward the measurement counters
+  (`io_stats().bytes_decompressed`), and `_track_decoded` is gone.
 - `context._listing_draw`, `_keep_metadata` (DMG, UDIF, APFS listing budgets).
 - `source._origin`, `_will_read`, `_progress_reporter`, `_raw` (SFX offsets in LHA and
   ARJ; range hints in ISO, UDF, DMG; progress over a multi-file cue sheet). ISO's
