@@ -60,6 +60,7 @@ from archivey.internal.streams.counting import (
     SeekCountingStream,
 )
 from archivey.internal.streams.decompressor_stream import DecompressorStream
+from archivey.internal.streams.kept_ranges import KeptRangesStream
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.respawn import RespawnStream
 from archivey.internal.streams.streamtools.fullcount import FullCountStream
@@ -110,6 +111,9 @@ _FACTORIES: dict[type, Factory] = {
         make_decoder=lambda _point, _inner: _ScalingDecoder(1, honour_max_length=True),
     ),
     ForwardSource: ForwardSource,
+    KeptRangesStream: lambda inner: KeptRangesStream(
+        inner, reserve=lambda n: n, release=lambda _n: None, keep_from_start=True
+    ),
     FullCountStream: FullCountStream,
     LockedStream: lambda inner: LockedStream(inner, threading.Lock()),
     MemberDataView: _member_data_view,

@@ -1655,10 +1655,7 @@ def test_a_deflated_member_source_resumes_from_its_start() -> None:
     for src in _member_source(zipfile.ZIP_DEFLATED):
         end = src.size_hint
         assert end is not None
-        # The seek back to 0 made the stream keep what it decodes
-        # (``SpoolLimits.max_seek_bytes``): byte 0 is kept, and the decoder goes on
-        # from byte 1, where it stands. Either way the end is far from any resume point.
-        assert src.nearest_resume_offset(end - 10) == 1
+        assert src.nearest_resume_offset(end - 10) == 0
         assert not source_module.seeks_to_end_are_cheap(src)
 
 

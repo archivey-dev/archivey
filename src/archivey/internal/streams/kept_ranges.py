@@ -88,7 +88,8 @@ class KeptRangesStream(DelegatingStream):
         release: Callable[[int], None],
         keep_from_start: bool,
     ) -> None:
-        super().__init__(inner)
+        # Every field ``close()`` reads is set before ``DelegatingStream.__init__``,
+        # whose ``is_seekable(inner)`` can raise.
         self._reserve = reserve
         self._release = release
         self._keeping = keep_from_start
@@ -119,6 +120,7 @@ class KeptRangesStream(DelegatingStream):
         self._store_failed = False
         # An error a sized read met after bytes it returned: the next read raises it.
         self._held_error: Exception | None = None
+        super().__init__(inner)
 
     @classmethod
     def for_nest(
@@ -164,11 +166,12 @@ class KeptRangesStream(DelegatingStream):
         return self._restart_offset(gap) or 0
 
     def nearest_resume_offset(self, target: int) -> int | None:
-        """``target`` when it is kept; else where the decoder would start."""
-        if self._keeping:
-            if self._kept_index(target) is not None:
-                return target
-            return self._restart_offset(target)
+        """The decoder's own resume point for ``target``; kept bytes do not count.
+
+        What is kept depends on what was read before (detection's reads included), so
+        a probe that asks whether a seek is cheap (``seeks_to_end_are_cheap``) would
+        fill metadata, such as ``gzip.isize``, on one open and not on another. The
+        backward-seek report asks :meth:`redecode_resume`, which does count them."""
         return ask_resume_offset(self._inner, target)
 
     def try_get_size(self) -> int | None:
@@ -343,6 +346,8 @@ class KeptRangesStream(DelegatingStream):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
+        if not self.seekable():
+            raise io.UnsupportedOperation("seek")
         self._held_error = None
         if not self._keeping:
             here = self._inner_pos
