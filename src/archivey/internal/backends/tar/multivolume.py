@@ -32,6 +32,7 @@ from archivey.internal.backends.tar.parser import (
     parse_header_block,
     parse_number,
 )
+from archivey.terminal import quoted
 from archivey.types import ArchiveFormat
 
 # The continuation header's ``offset`` field (old GNU layout): bytes of the member that
@@ -127,7 +128,7 @@ def stitch_skips(
     if first.typeflag == _CONTINUATION:
         raise TruncatedError(
             f"Incomplete GNU tar multi-volume set: {names[0]} continues "
-            f"{_shown(_raw_name(first_block))!r} at byte "
+            f"{quoted(_shown(_raw_name(first_block)))} at byte "
             f"{parse_number(first_block[_OFFSET_FIELD])}; the volumes before it are "
             "missing",
             source_format=ArchiveFormat.TAR,
@@ -179,7 +180,7 @@ def stitch_skips(
         ):
             raise TruncatedError(
                 f"Incomplete GNU tar multi-volume set {names[0]}: {names[index]} "
-                f"continues {_shown(name)!r} at byte {offset}, but "
+                f"continues {quoted(_shown(name))} at byte {offset}, but "
                 f"{names[index - 1]} does not end there; a volume is missing or the "
                 "volumes are out of order",
                 source_format=ArchiveFormat.TAR,
