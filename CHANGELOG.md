@@ -20,6 +20,9 @@ line. How to write the entry: see
   from a list of them, as the file it was cut from, in any format. A missing part
   raises `TruncatedError` naming it. Numbered 7-Zip slices of a self-extractor
   (`x.exe.001`, `x.exe.002`) now open whatever the archive inside, a RAR one included.
+- Multi-volume TAR sets written by GNU `tar -M` open from a list of their volumes, or
+  from any one volume named `x.tar.part1`, `x.tar.part2` …, as the one archive GNU tar
+  wrote. A missing volume raises `TruncatedError` naming it.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,

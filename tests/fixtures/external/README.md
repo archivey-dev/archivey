@@ -26,6 +26,27 @@ the other spanned sets in that file are built from stdlib ZIPs. The two `.zNN` f
 have no `.zip` name, so only the `.zip` is in the `rglob("*.zip")` fixture sweeps, and
 those skip this directory: read alone, it is the last part of a set.
 
+## `tar_multivolume_gnu/`
+
+Multi-volume sets from GNU tar 1.35, `tar -c -M -L 10 --format=gnu
+--mtime=@1766016000 --owner=0 --group=0 --numeric-owner --mode=u=rw,go=r --sort=name
+-f NAME-1.tar -f NAME-2.tar …`, so every volume but the last is 10 KiB. Each later
+volume opens with an `M` continuation header (after a `V` label in `label`). The
+member contents come from `random.Random(20261218)` and fixed text;
+`tests/test_tar_multivolume.py` rebuilds them and compares every byte. Written on
+2026-12-18.
+
+| Set | What it pins |
+| --- | --- |
+| `basic-1..4` | `big.bin` (25 000 bytes) runs across three volumes; a 129-character name continues on the last one, whose `M` header GNU truncates to 100 characters |
+| `label-1..2` | `-V fixture`: a `V` header before the `M` header |
+| `boundary-1..2` | a member starts exactly on the volume boundary: an `M` header with offset 0, then the member's own header |
+| `header-last-1..2` | a member's header is the last block of the first volume: an `M` header with offset 0, then its data |
+| `end-split-1..2` | the end-of-archive marker is cut across the volumes: the second holds only zero blocks, with no `M` header |
+
+GNU tar is not on the macOS or Windows CI images (bsdtar has no `-M`), so these are
+committed rather than built at test time.
+
 ## `aes_ae1_pyzipper036.zip`
 
 A WinZip **AE-1** member (method 99, extra `0x9901` vendor version 1, AES-256, DEFLATE),

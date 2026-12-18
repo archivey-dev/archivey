@@ -263,10 +263,19 @@ is, in any format, with `ArchiveInfo.is_multivolume = True`. A RAR file cut that
 is one RAR file, not RAR volumes. A split set SHALL be read under its base name
 (`lean.tar.gz` for `lean.tar.gz.part01` …), so detection by extension and a
 single-file member's name see the file that was cut; a numbered set keeps its first
-part's name. A list of two or more sources that are not named parts of one
-byte-slice set SHALL be read only as a multi-volume format (7z, RAR, ZIP), and any
-other detected format SHALL raise `UnsupportedFeatureError`, since nothing says the
-sources are one file. RAR parses self-describing volumes in order and stitches
+part's name. A GNU tar multi-volume set (`tar -M`), as a list or by split-part
+names, SHALL be read as the one archive GNU tar wrote: every volume after the first
+opens with an optional `V` label and an `M` continuation header, which SHALL be dropped
+once checked against the bytes kept before it (the member it names has its header
+where its offset puts it, with the same name and size). A first volume that starts
+with an `M` header, a check that fails, and a last volume with no end-of-archive zero
+blocks SHALL raise `TruncatedError` naming the volume; a later volume with no
+continuation header SHALL raise `CorruptionError`; a set in GNU tar's POSIX format
+(`g` headers with `GNU.volume.*` records) SHALL raise `UnsupportedFeatureError`. Any
+other list of two or more sources that are not named parts of one byte-slice set
+SHALL be read only as a multi-volume format (7z, RAR, ZIP), and any other detected
+format SHALL raise `UnsupportedFeatureError`, since nothing says the sources are one
+file. RAR parses self-describing volumes in order and stitches
 boundary-spanning members. Incomplete/out-of-order sets SHALL raise
 `UnsupportedFeatureError` or a truncated/corrupt error — never a partial result
 presented as complete. A RAR set with volumes missing (first, middle or last) lists
@@ -324,6 +333,9 @@ names any format, which is then honoured and the one file read as that format.
 | `open_archive("x.tar.gz.part1", format=TAR_GZ)` with no siblings | The one file read as `TAR_GZ` |
 | `open_archive("x.rar.part1")` beside `x.rar.part2`, or `x.exe.001` + `.002` cut from a RAR SFX | One RAR archive, not a RAR volume set |
 | `open_archive([BytesIO(...), BytesIO(...)])` holding a cut `.tar.gz` | `UnsupportedFeatureError`: unnamed sources are not known to be one file |
+| `open_archive([v1.tar, v2.tar, v3.tar])` written by `tar -c -M -f v1.tar -f v2.tar -f v3.tar` (or `x.tar.part1` … by name) | One `TAR` reader over the archive GNU tar wrote, `is_multivolume = True` |
+| The same set missing `v2.tar`, or with `v1.tar` or `v3.tar` missing | `TruncatedError` naming the volume where the gap shows |
+| `open_archive([a.tar, b.tar])`, two whole archives | `UnsupportedFeatureError`: `b.tar` continues nothing |
 | `open_archive("q.part1.rar")` (or `x.7z.001`) beside its set and a stray `q.part02.rar` (`x.7z.0002`) | The set `q.part1`, `q.part2`, `q.part3`; the stray is not read |
 | `open_archive("archive.exe")` with `archive.r00` siblings | One logical RAR archive; `.exe` / `.sfx` is volume 1 |
 | `open_archive("vol.exe")` with a stub-only exe and `vol.exe.001` / `vol.7z.001` / `vol.zip.001` | One reader for that set |

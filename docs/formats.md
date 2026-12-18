@@ -102,6 +102,13 @@ read many members. Reading one by name after listing resumes from the nearest re
 - **Supported:** GNU, POSIX (pax), ustar and old v7 tars, which have no `ustar` signature and
   are recognised by their checksum. Hard links, extracted as hard links. Sparse members
   (`tar -S`). Every compressor in [Single-file compressors](#single-file-compressors).
+- **Multi-volume sets** written by GNU `tar -M` (GNU format, the default): pass the volumes as
+  a list, in order, or name them `x.tar.part1`, `x.tar.part2` … and open any one. They read as
+  the one archive GNU tar wrote. A missing volume, or volumes out of order, raise
+  `TruncatedError` naming the volume. A set in GNU tar's POSIX format (`--format=posix -M`)
+  raises `UnsupportedFeatureError`. One volume opened alone is a cut archive: a file continued
+  from the volume before is listed as `OTHER`, and a file cut at its end raises
+  `TruncatedError`.
 - **Headers** are read the way GNU tar reads them, the same on every Python version. Where tools
   disagree on a member's name, link target or size, archivey gives GNU tar's answer and reports a
   diagnostic.

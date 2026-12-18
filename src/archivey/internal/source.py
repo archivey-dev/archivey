@@ -720,7 +720,8 @@ class ArchiveSource(ReadOnlyIOStream):
         lengths it measured to place its offsets.
 
         ``byte_slices``: the parts are one file cut into pieces (``x.7z.001``,
-        ``x.tar.gz.part01``), so once joined they are that file. Such a source has no
+        ``x.tar.gz.part01``), or a GNU ``tar -M`` set whose headers between volumes
+        ``joined`` drops, so once joined they are that file. Such a source has no
         :attr:`volume_paths`, which name a format's own volumes (a RAR set unrar
         walks), and :attr:`is_byte_slices` tells a backend not to read the parts as
         those.
