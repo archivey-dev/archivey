@@ -207,7 +207,8 @@ def test_a_nine_bit_stream_reports_its_clears_with_its_layout(
     CLEAR is lost; before it, none is a seek point."""
     if not twin and not deps.archivey_speedups.available():
         pytest.skip("needs archivey-speedups")
-    make = PythonLzw if twin else kernels.lzw(frozenset(), isolated=False).Decompressor
+    make = PythonLzw if twin else kernels.lzw(frozenset(), isolated=False)
+    assert make is not None
     rng = random.Random(9)
     data = b"".join(
         bytes(rng.choices(b"abcd", k=3000)) + rng.randbytes(600) for _ in range(8)
@@ -264,7 +265,8 @@ def test_only_the_clears_past_the_first_fill_are_seek_points(twin: bool) -> None
     CLEARs come after: every read size reports exactly the body's CLEARs."""
     if not twin and not deps.archivey_speedups.available():
         pytest.skip("needs archivey-speedups")
-    make = PythonLzw if twin else kernels.lzw(frozenset(), isolated=False).Decompressor
+    make = PythonLzw if twin else kernels.lzw(frozenset(), isolated=False)
+    assert make is not None
     raw = _nine_bit_eras([50] * 5) + _FILLED_BODY
     data = b"x" * 250 + bytes(range(200)) * 6
     every = _all_clears(raw, make)
