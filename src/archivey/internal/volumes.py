@@ -911,8 +911,8 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
 
     ``skips`` drops that many bytes from the start of each volume: a GNU tar
     multi-volume set opens every later volume with headers that are not part of the
-    archive (:func:`stitch_gnu_multivolume`). Offsets and :attr:`volume_ranges` count
-    only the bytes kept.
+    archive (:func:`_stitched_tar_volumes`). Offsets and :attr:`volume_ranges` count
+    only the bytes kept, and :attr:`drops_volume_headers` is true.
     """
 
     def __init__(
@@ -931,6 +931,7 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
             source for source in sources if isinstance(source, Path)
         ]
         self._volume_items: list[Path | BinaryIO] = list(sources)
+        self._drops_volume_headers = bool(skips)
         self._skips: list[int] = list(skips) or [0] * len(sources)
         assert len(self._skips) == len(sources)
         # Every read seeks the volume it lands in, so one member stream among the
@@ -995,6 +996,12 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
         if len(self._volume_paths) != self.volume_count:
             return []
         return list(self._volume_paths)
+
+    @property
+    def drops_volume_headers(self) -> bool:
+        """Whether this joins a GNU tar multi-volume set, the headers between its
+        volumes dropped (``skips``)."""
+        return self._drops_volume_headers
 
     @property
     def volume_items(self) -> list[Path | BinaryIO]:

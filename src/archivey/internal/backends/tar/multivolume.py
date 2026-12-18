@@ -12,16 +12,23 @@ Dropping those headers leaves the archive GNU tar wrote, which the TAR reader re
 as one file. Each continuation is checked against the bytes kept before it: the
 member it names must have its header where its offset puts it, with a matching name
 and size. A volume missing from the middle, or volumes in the wrong order, fail
-that check. The last volume must end with the end-of-archive marker; without it, the
-volumes after it are missing, as GNU tar would ask for the next volume there.
+that check, except where a missing volume started on a member boundary: its ``M``
+header has offset 0 and the bytes before the next volume say nothing, so neither
+archivey nor GNU tar can see the gap. In a set written with ``-V``, each label numbers
+its volume ("LABEL Volume N"), and a number out of place is refused. The last volume
+must end with the end-of-archive marker: its tail is checked here, and the TAR reader
+raises when its walk of the joined set ends without one (``drops_volume_headers``).
+Without it, the volumes after it are missing, as GNU tar would ask for the next volume
+there.
 
 GNU tar's POSIX format writes continuations as ``g`` headers with ``GNU.volume.*``
 records instead; such a set is refused by name. The layout was taken from sets GNU
-tar 1.35 wrote (``tests/test_tar_multivolume.py`` builds them).
+tar 1.35 wrote (``tests/fixtures/external/tar_multivolume_gnu/``).
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 
 from archivey.exceptions import CorruptionError, TruncatedError, UnsupportedFeatureError
@@ -29,6 +36,7 @@ from archivey.internal.backends.tar.parser import (
     BLOCKSIZE,
     HeaderBlock,
     ZeroBlock,
+    _BadNumber as BadNumber,
     parse_header_block,
     parse_number,
 )
@@ -45,6 +53,9 @@ _GLOBAL_PAX = b"g"
 # How much of a ``g`` header's records is read to look for ``GNU.volume.*``: GNU
 # tar's continuation records are well under a block.
 _PAX_PROBE = 4 * BLOCKSIZE
+
+# GNU tar names each volume's ``V`` header "LABEL Volume N" when it writes ``-M -V``.
+_LABEL_NUMBER = re.compile(rb" Volume ([0-9]{1,9})\Z")
 
 ReadAt = Callable[[int, int], bytes]
 
@@ -65,15 +76,43 @@ def _header(read_at: ReadAt, at: int) -> tuple[bytes, HeaderBlock | ZeroBlock | 
 
 def _after_label(
     read_at: ReadAt, start: int
-) -> tuple[int, bytes, HeaderBlock | ZeroBlock | None]:
+) -> tuple[int, int | None, bytes, HeaderBlock | ZeroBlock | None]:
     """The block a volume holds at ``start`` and the header in it, past a leading
-    ``V`` label and its data; the first value is the label's length (0 without one)."""
+    ``V`` label and its data. The first value is the label's length (0 without one),
+    the second the volume number the label gives (``None`` without one)."""
     block, header = _header(read_at, start)
     if isinstance(header, HeaderBlock) and header.typeflag == _VOLUME_LABEL:
         skip = BLOCKSIZE + -(-header.size // BLOCKSIZE) * BLOCKSIZE
+        number = _LABEL_NUMBER.search(_raw_name(block))
         block, header = _header(read_at, start + skip)
-        return skip, block, header
-    return 0, block, header
+        return skip, int(number.group(1)) if number else None, block, header
+    return 0, None, block, header
+
+
+def _continuation_offset(block: bytes, name: str) -> int:
+    """The ``offset`` field of an ``M`` header: bytes of its member that earlier
+    volumes hold. The header parser checks the other numbers, not this one."""
+    try:
+        offset = parse_number(block[_OFFSET_FIELD])
+    except BadNumber:
+        offset = -1
+    if offset < 0:
+        raise CorruptionError(
+            f"{name} starts with a GNU tar continuation header whose offset field is "
+            "not a number",
+            source_format=ArchiveFormat.TAR,
+            archive_name=name,
+        )
+    return offset
+
+
+def _ends_in_one_zero_block(read_at: ReadAt, start: int, size: int) -> bool:
+    """Whether a volume ends with exactly one zero block: the first half of an
+    end-of-archive marker whose second block GNU tar wrote on the next volume."""
+    if size < 2 * BLOCKSIZE:
+        return False
+    tail = read_at(start + size - 2 * BLOCKSIZE, 2 * BLOCKSIZE)
+    return tail[BLOCKSIZE:] == bytes(BLOCKSIZE) and tail[:BLOCKSIZE] != bytes(BLOCKSIZE)
 
 
 def _is_posix_continuation(read_at: ReadAt, start: int, header: HeaderBlock) -> bool:
@@ -104,15 +143,19 @@ def stitch_skips(
     if len(ranges) < 2:
         return None
     first_start, first_size = ranges[0]
-    _label, first_block, first = _after_label(read_at, first_start)
+    _skip, first_number, first_block, first = _after_label(read_at, first_start)
     if not isinstance(first, HeaderBlock):
         return None
     second_start = ranges[1][0]
     _block, second = _header(read_at, second_start)
     if isinstance(second, ZeroBlock):
         # A last volume that holds only the end of the archive: GNU tar writes one when
-        # the end-of-archive marker does not fit in the volume before.
-        if len(ranges) != 2:
+        # the end-of-archive marker does not fit in the volume before, which then ends
+        # in one zero block. A whole archive ends in two, so two whole archives are not
+        # taken for this.
+        if len(ranges) != 2 or not _ends_in_one_zero_block(
+            read_at, first_start, first_size
+        ):
             return None
     elif not isinstance(second, HeaderBlock):
         return None
@@ -129,11 +172,12 @@ def stitch_skips(
         raise TruncatedError(
             f"Incomplete GNU tar multi-volume set: {names[0]} continues "
             f"{quoted(_shown(_raw_name(first_block)))} at byte "
-            f"{parse_number(first_block[_OFFSET_FIELD])}; the volumes before it are "
+            f"{_continuation_offset(first_block, names[0])}; the volumes before it are "
             "missing",
             source_format=ArchiveFormat.TAR,
             archive_name=names[0],
         )
+    _check_label_number(first_number, 0, names)
 
     skips = [0]
     # Where each volume's kept bytes start in the stitched archive, and their length.
@@ -155,7 +199,8 @@ def stitch_skips(
     last = len(ranges) - 1
     for index in range(1, len(ranges)):
         start, size = ranges[index]
-        skip, block, header = _after_label(read_at, start)
+        skip, number, block, header = _after_label(read_at, start)
+        _check_label_number(number, index, names)
         if isinstance(header, ZeroBlock) and index == last:
             # The end-of-archive marker, cut across the last two volumes: nothing is
             # continued.
@@ -171,9 +216,13 @@ def stitch_skips(
                 archive_name=names[index],
             )
         name = _raw_name(block)
-        offset = parse_number(block[_OFFSET_FIELD])
+        offset = _continuation_offset(block, names[index])
         member_size = offset + header.size
         skip += BLOCKSIZE
+        # At offset 0 the volume may start on a member boundary: the member's own
+        # header follows the ``M``. The bytes before it then say nothing, so a missing
+        # volume that also started on a boundary is not seen here; GNU tar does not see
+        # it either. In a labelled set the label numbers catch it.
         if not _continues(read_kept, end, offset, name, member_size) and not (
             offset == 0
             and _member_header_at(read_at(start + skip, BLOCKSIZE), name, header.size)
@@ -208,6 +257,19 @@ def stitch_skips(
             archive_name=names[last],
         )
     return skips
+
+
+def _check_label_number(number: int | None, index: int, names: Sequence[str]) -> None:
+    """Refuse a labelled volume whose label gives another position than its own."""
+    if number is None or number == index + 1:
+        return
+    raise TruncatedError(
+        f"Incomplete GNU tar multi-volume set {names[0]}: {names[index]} is labelled "
+        f"volume {number}, but it is volume {index + 1} of the set given; a volume is "
+        "missing or the volumes are out of order",
+        source_format=ArchiveFormat.TAR,
+        archive_name=names[index],
+    )
 
 
 def _member_header_at(block: bytes, name: bytes, size: int | None = None) -> bool:

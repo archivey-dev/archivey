@@ -105,7 +105,10 @@ read many members. Reading one by name after listing resumes from the nearest re
 - **Multi-volume sets** written by GNU `tar -M` (GNU format, the default): pass the volumes as
   a list, in order, or name them `x.tar.part1`, `x.tar.part2` … and open any one. They read as
   the one archive GNU tar wrote. A missing volume, or volumes out of order, raise
-  `TruncatedError` naming the volume. A set in GNU tar's POSIX format (`--format=posix -M`)
+  `TruncatedError` naming the volume. The one gap the bytes do not show, as GNU tar does not
+  see it either, is a missing volume that started exactly on a file boundary: the files in it
+  are then not listed. A set written with `-V` numbers its volumes, and that gap is refused
+  too. A set in GNU tar's POSIX format (`--format=posix -M`)
   raises `UnsupportedFeatureError`. One volume opened alone is a cut archive: a file continued
   from the volume before is listed as `OTHER`, and a file cut at its end raises
   `TruncatedError`.

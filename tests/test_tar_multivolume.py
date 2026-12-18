@@ -53,12 +53,19 @@ def _expected() -> dict[str, dict[str, bytes]]:
         "f2.txt": b"header on the volume before\n" * 50,
     }
     end_split = {"f1.bin": rnd.randbytes(9216)}
+    zero_end_f2 = rnd.randbytes(7168) + bytes(2048)
+    zero_end = {
+        "f1.bin": rnd.randbytes(9728),
+        "f2.bin": zero_end_f2,
+        "f3.txt": b"after a boundary\n" * 35,
+    }
     return {
         "basic": basic,
         "label": label,
         "boundary": boundary,
         "header-last": header_last,
         "end-split": end_split,
+        "zero-end": zero_end,
     }
 
 
@@ -215,3 +222,56 @@ def test_a_joined_file_drops_the_skipped_bytes_of_each_volume() -> None:
     joined.seek(4)
     assert joined.read(3) == b"efg"
     assert joined.nearest_resume_offset(4) == 4
+
+
+def _corrupt_continuation_offset(volume: Path) -> io.BytesIO:
+    block = bytearray(volume.read_bytes())
+    block[369:381] = b"zzzzzzzzzzz\0"
+    block[148:156] = b"        "
+    block[148:156] = b"%06o\0 " % sum(block[:512])
+    return io.BytesIO(bytes(block))
+
+
+def test_a_continuation_offset_that_is_not_a_number_is_corrupt() -> None:
+    volumes: list[object] = [io.BytesIO(p.read_bytes()) for p in _volumes("basic")]
+    volumes[1] = _corrupt_continuation_offset(_volumes("basic")[1])
+    with pytest.raises(CorruptionError, match="offset field is not a number"):
+        open_archive(volumes)  # type: ignore[arg-type]
+    with pytest.raises(CorruptionError, match="offset field is not a number"):
+        open_archive([volumes[1], volumes[2]])  # type: ignore[list-item]
+
+
+def test_a_set_cut_on_a_member_boundary_after_zero_data_is_refused() -> None:
+    """``zero-end-2`` ends where ``f2.bin`` ends, on zero bytes, so its tail looks like
+    the end-of-archive marker. The walk finds no marker after the last member, where
+    GNU tar asks for volume 3."""
+    with (
+        open_archive(_volumes("zero-end")[:2]) as archive,
+        pytest.raises(TruncatedError, match="zero-end-2.tar ends without"),
+    ):
+        archive.members()
+
+
+def test_a_missing_volume_that_started_on_a_member_boundary_is_not_seen() -> None:
+    """Pinned limit: ``zero-end-2`` starts on a member boundary, so without it
+    ``zero-end-3``'s ``M`` header (offset 0) continues nothing the bytes before can
+    check, and ``f2.bin`` is not listed. GNU tar 1.35 lists the same two files."""
+    first, _second, third = _volumes("zero-end")
+    with open_archive([first, third]) as archive:
+        assert [m.name for m in archive.members()] == ["f1.bin", "f3.txt"]
+
+
+def test_a_labelled_volume_out_of_place_is_refused() -> None:
+    """``-V`` labels number the volumes, which catches what offsets cannot."""
+    first = _volumes("label")[0]
+    with pytest.raises(TruncatedError, match="labelled volume 1, but it is volume 2"):
+        open_archive([first, first])
+
+
+def test_a_whole_archive_and_an_empty_one_are_not_a_set() -> None:
+    whole = io.BytesIO()
+    with tarfile.open(fileobj=whole, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        tar.addfile(tarfile.TarInfo("a.txt"), io.BytesIO(b""))
+    empty = io.BytesIO(bytes(10240))
+    with pytest.raises(UnsupportedFeatureError, match="does not support multi-volume"):
+        open_archive([io.BytesIO(whole.getvalue()), empty])

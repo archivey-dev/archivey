@@ -65,6 +65,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import BinaryIO, Literal, assert_never, cast
 
 from archivey.config import ArchiveyConfig
@@ -163,7 +164,7 @@ from archivey.internal.streams.streamtools import (
     SparseStream,
     ensure_bufferedio,
 )
-from archivey.internal.streams.streamtools.binaryio import read_blocking
+from archivey.internal.streams.streamtools.binaryio import read_blocking, source_name
 from archivey.internal.streams.verification import (
     ask_verification_proofs,
     drop_spanning_ceiling,
@@ -954,8 +955,20 @@ class TarReader(BaseArchiveReader):
         self._codec = encoding if encoding is not None else "utf-8"
         self._source = source
         # More than one only for a file cut into byte slices (``x.tar.gz.part01`` …),
-        # joined before this reader sees it.
+        # or a GNU ``tar -M`` set, joined before this reader sees it.
         self._volume_count = source.volume_count
+        # The last volume of a GNU ``tar -M`` set, named when the walk ends with no
+        # end-of-archive marker: GNU tar asks for the next volume there, so the
+        # volumes after it are missing (``tar/multivolume.py``).
+        joined = source.joined
+        self._last_tar_volume: str | None = None
+        if joined is not None and joined.drops_volume_headers:
+            last = joined.volume_items[-1]
+            self._last_tar_volume = (
+                last.name
+                if isinstance(last, Path)
+                else source_name(last) or f"part {joined.volume_count}"
+            )
         self._compressed = format.stream != StreamFormat.UNCOMPRESSED
         # Streaming only: the buffer in front of the codec stream or the source, built
         # by this reader, so closed by it. Random access keeps each walk's view
@@ -3056,6 +3069,13 @@ class TarReader(BaseArchiveReader):
                 "open as an empty one."
             )
             escalate_as = CorruptionError
+        elif self._last_tar_volume is not None:
+            message = (
+                f"Incomplete GNU tar multi-volume set: {self._last_tar_volume} ends "
+                "without the end-of-archive marker; the volumes after it are missing."
+            )
+            observed_kind = end
+            escalate_as = TruncatedError
         else:
             message = (
                 "TAR archive may be truncated: missing or short end-of-archive marker "

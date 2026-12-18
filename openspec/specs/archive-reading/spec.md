@@ -268,8 +268,11 @@ names, SHALL be read as the one archive GNU tar wrote: every volume after the fi
 opens with an optional `V` label and an `M` continuation header, which SHALL be dropped
 once checked against the bytes kept before it (the member it names has its header
 where its offset puts it, with the same name and size). A first volume that starts
-with an `M` header, a check that fails, and a last volume with no end-of-archive zero
-blocks SHALL raise `TruncatedError` naming the volume; a later volume with no
+with an `M` header, a check that fails, a `V` label whose volume number ("LABEL Volume
+N") is not the volume's place in the set, and a last volume after which the archive has
+no end-of-archive marker SHALL raise `TruncatedError` naming the volume. A missing
+volume that started on a member boundary leaves the bytes around the gap whole, so it is
+not seen unless the volumes are labelled; GNU tar does not see it either; a later volume with no
 continuation header SHALL raise `CorruptionError`; a set in GNU tar's POSIX format
 (`g` headers with `GNU.volume.*` records) SHALL raise `UnsupportedFeatureError`. Any
 other list of two or more sources that are not named parts of one byte-slice set
