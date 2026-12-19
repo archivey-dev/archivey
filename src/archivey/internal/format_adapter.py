@@ -735,7 +735,12 @@ class _PluginAdapter(BaseArchiveReader):
         # to; another method's ``size`` is an exact length (raw LZMA1 ends there).
         sized = method in (CompressionAlgorithm.LZO, CompressionAlgorithm.LZ4)
         with self._decompress(
-            io.BytesIO(data), method, size if sized else None, None, one_stream, block=True
+            io.BytesIO(data),
+            method,
+            size if sized else None,
+            None,
+            one_stream,
+            block=True,
         ) as decoded:
             try:
                 out = decoded.read(size + 1)
