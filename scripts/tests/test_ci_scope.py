@@ -392,6 +392,37 @@ def test_the_daily_only_legs_run_on_the_daily_run_and_a_dispatch_only() -> None:
     assert "ci.yml" in release.RELEASE_GATE_WORKFLOWS
 
 
+def test_the_newest_releases_legs_run_on_the_daily_run_and_a_dispatch_only() -> None:
+    """`test-newest` installs every dependency at its newest allowed release instead of
+    uv.lock's pin, so an upstream release that breaks a fresh install turns the daily
+    run red. It never runs on a pull request or in the merge queue, where a release
+    would eject pull requests that did not cause it, and no other leg ignores the
+    lock this way."""
+    yaml = pytest.importorskip("yaml")
+    jobs = yaml.safe_load(CI.read_text())["jobs"]
+    job = jobs["test-newest"]
+    assert job["if"] == (
+        "${{ github.event_name == 'schedule' "
+        "|| github.event_name == 'workflow_dispatch' }}"
+    )
+    assert not _needs(job)
+    assert "test-newest" not in _needs(jobs["gate"])
+    rows = job["strategy"]["matrix"]["include"]
+    assert {row["install"] for row in rows} == {"all-newest"}
+    assert {row["python-version"] for row in rows} == {"3.11", "3.15"}
+    others = [
+        row
+        for name in ("test", "test-queue", "test-lowest", "test-daily")
+        for row in jobs[name]["strategy"]["matrix"]["include"]
+    ]
+    assert all(row["install"] != "all-newest" for row in others)
+    # The leg shares the [all] steps, and its install step re-locks with --upgrade.
+    steps = job["steps"]
+    install = next(s for s in steps if s.get("if") == "matrix.install == 'all-newest'")
+    assert "uv lock --upgrade" in install["run"]
+    assert any(s.get("if") == "startsWith(matrix.install, 'all')" for s in steps)
+
+
 def test_two_linux_legs_stay_on_the_older_lts_image() -> None:
     """Linux follows ubuntu-latest, except the 3.11 [all] leg that every pull request
     runs and the 3.11 [all-lowest] leg, which stay on ubuntu-24.04 so the older LTS

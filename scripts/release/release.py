@@ -85,6 +85,8 @@ RELEASE_GATE_WORKFLOWS = (
     # suite; a dispatched run includes everything, as the daily run on main does. The
     # `test-daily` legs (Linux 3.12-3.14, macOS and Windows 3.11) run nowhere else
     # before a release, and the minimum versions only when the dependencies change.
+    # The `test-newest` legs (every dependency at its newest release, not uv.lock's)
+    # run only there too: a release that breaks them breaks a fresh install.
     "ci.yml",
     # The library on python.org, Ubuntu, Fedora and conda-forge Pythons, whose codec
     # libraries differ from uv's. It runs daily, on a dispatch, and on a pull request
