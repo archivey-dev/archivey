@@ -4,9 +4,10 @@ name: CI
 # `push` trigger: every commit on main arrives through the queue, whose run tested that
 # same commit, so a run after the merge only repeated it (about 23 jobs per merge on the
 # shared runners; dropped 2026-10-29). Instead a daily scheduled run tests main with
-# every job, PyPy's core-only suite included, so a runner image change, or a dependency
-# release (the `test-newest` legs, which ignore uv.lock), shows up within a day; the README badge shows that run. To get a verdict
-# sooner, dispatch this workflow on main.
+# every job, PyPy's core-only suite included, so a runner image change, or a
+# dependency release (the `test-newest` legs, which ignore uv.lock), shows up within a
+# day; the README badge shows that run. To get a verdict sooner, dispatch this
+# workflow on main.
 # `workflow_dispatch` is also the manual escape hatch: with only event triggers, a run
 # that never gets created cannot be retried, and there is nothing to click. That is
 # not hypothetical — during the 2026-08-06 Actions incident five consecutive events
@@ -73,10 +74,9 @@ on:
 # prerelease leg, which is allowed to fail. Only on the daily run and a dispatch (so
 # before each release): the `test-daily` legs (Linux [all] on 3.12, 3.13 and 3.14,
 # macOS and Windows 3.11), the newest dependency releases (`test-newest`), the
-# minimum versions whatever changed, and the link parity
-# soak (`link-parity-soak`). The Atheris fuzz runs nightly in atheris-fuzz.yml, not
-# here. The split exists because the
-# organization's runners are shared (20 jobs at once, 5 of them macOS): full runs on
+# minimum versions whatever changed, and the link parity soak (`link-parity-soak`).
+# The Atheris fuzz runs nightly in atheris-fuzz.yml, not here. The split exists
+# because the organization's runners are shared (20 jobs at once, 5 of them macOS): full runs on
 # every push kept the queue's runs waiting for a runner until they timed out
 # (2026-10-29). Dispatch this workflow on a branch to run everything before queueing.
 # Pull request runs read the Actions caches saved on main, which only the daily run
@@ -177,10 +177,13 @@ jobs:
     steps: &test-steps
       - uses: actions/checkout@v4
 
+      # The `all-newest` legs install releases nobody reviewed yet, so they neither
+      # restore nor save a cache that other jobs trust: this one, keyed on uv.lock before
+      # the leg re-locks, would match the pinned legs' key (and review-loop.yml's).
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
-          enable-cache: true
+          enable-cache: ${{ matrix.install != 'all-newest' }}
           cache-dependency-glob: "uv.lock"
 
       - name: Set up Python ${{ matrix.python-version }}
@@ -265,9 +268,11 @@ jobs:
         run: |
           uv lock --upgrade
           {
-            echo "### Releases newer than uv.lock (py${{ matrix.python-version }})"
+            echo "### Releases newer than uv.lock (one universal lock: every Python and platform)"
             echo '```'
-            git diff -U1 uv.lock | grep -E '^[-+ ](name|version) = ' || echo "(none)"
+            # Each package's `name` line, then its old and new `version`; the lock's own
+            # `version = 1` header line comes first in the diff and is dropped.
+            git diff -U1 uv.lock | grep -E '^[-+ ](name|version) = ' | grep -v '^ version = [0-9]*$' || echo "(none)"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           uv sync --python ${{ matrix.python-version }} --group dev --extra all
@@ -320,8 +325,9 @@ jobs:
         if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
         id: unar-image
         run: echo "image=$(. /etc/os-release && echo "${ID}${VERSION_ID}")" >> "$GITHUB_OUTPUT"
+      # Not on the `all-newest` legs (see "Install uv"): they build from source.
       - name: Cache unar 1.10.8 built from source (Linux)
-        if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
+        if: startsWith(matrix.install, 'all') && matrix.install != 'all-newest' && runner.os == 'Linux'
         id: unar-cache
         uses: actions/cache@v4
         with:
@@ -346,7 +352,7 @@ jobs:
       # against the image's libstdc++, so the key names the image too. The script
       # refuses a binary whose `7zz i` does not list RISCV, cached or not.
       - name: Cache 7-Zip 26.05 built from source (Linux)
-        if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
+        if: startsWith(matrix.install, 'all') && matrix.install != 'all-newest' && runner.os == 'Linux'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/7zip-26.05
@@ -648,7 +654,12 @@ jobs:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # 30 as in `test`, plus the unar and 7-Zip builds these legs do without a cache.
+    timeout-minutes: 40
+    # The job runs code from releases nobody reviewed yet: read-only token, and no
+    # cache saves (see "Install uv" in the shared steps).
+    permissions:
+      contents: read
     env: *test-env
     strategy:
       fail-fast: false

@@ -420,7 +420,21 @@ def test_the_newest_releases_legs_run_on_the_daily_run_and_a_dispatch_only() -> 
     steps = job["steps"]
     install = next(s for s in steps if s.get("if") == "matrix.install == 'all-newest'")
     assert "uv lock --upgrade" in install["run"]
-    assert any(s.get("if") == "startsWith(matrix.install, 'all')" for s in steps)
+    # Every [all] test step runs on it: a skipped step passes, so a leg whose test
+    # steps listed only 'all' and 'all-lowest' would install and stay green.
+    runs = [s for s in steps if s.get("name", "").startswith("Run ")]
+    runs = [s for s in runs if "core-only" not in s["name"]]
+    assert len(runs) == 4, [s["name"] for s in runs]
+    assert all(s["if"] == "startsWith(matrix.install, 'all')" for s in runs)
+    # It runs releases nobody reviewed yet, so it saves no cache other jobs restore
+    # and gets a read-only token.
+    assert job["permissions"] == {"contents": "read"}
+    setup_uv = next(s for s in steps if s.get("name") == "Install uv")
+    assert setup_uv["with"]["enable-cache"] == "${{ matrix.install != 'all-newest' }}"
+    caches = [s for s in steps if str(s.get("uses", "")).startswith("actions/cache")]
+    linux = [s for s in caches if "runner.os == 'Linux'" in s["if"]]
+    assert linux and all("matrix.install != 'all-newest'" in s["if"] for s in linux)
+    assert all(row["os"].startswith("ubuntu") for row in rows)
 
 
 def test_two_linux_legs_stay_on_the_older_lts_image() -> None:
