@@ -1733,13 +1733,13 @@ class ReaderContext:
         (block tables it reads on first use and keeps) pass
         ``ListingLimits.max_metadata_bytes``.
 
-        For a reader with its own accounting: one that keeps a table for as long as it
-        is open and does not charge it with :meth:`charge_retained_metadata`, the
-        recommended way, compares its own total with ``config.listing_limits`` and
-        raises this once the total passes; ``detail`` says what the reader keeps and
-        where it stopped. The error is archivey's own listing-limit refusal, so a caller
-        treats it as when a listing passes the limit. A call when ``max_metadata_bytes``
-        is ``None`` raises ``ArchiveyUsageError``.
+        A reader that keeps a table for as long as it is open should charge it with
+        :meth:`charge_retained_metadata`. A reader that keeps its own total instead
+        compares it with ``config.listing_limits`` and raises this once the total
+        passes; ``detail`` says what the reader keeps and where it stopped. The error
+        is archivey's own listing-limit refusal, so a caller treats it as when a
+        listing passes the limit. A call when ``max_metadata_bytes`` is ``None``
+        raises ``ArchiveyUsageError``.
         """
         from archivey.internal.listing_limits import metadata_limit_error
 

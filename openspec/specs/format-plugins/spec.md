@@ -278,7 +278,7 @@ return `False` on a context archivey did not build.
 | `max_metadata_bytes=100`, kept 60, 40, then 1 | The third `charge_retained_metadata` raises `ResourceLimitError` |
 | `charge_listing_decoded(n)` during a member read | Nothing counted |
 | `exclude={LZVN}`, `check_compression_allowed(LZFSE)` | `UnsupportedFeatureError`: LZFSE decodes with LZVN |
-| `max_ratio=10`, threshold 1000, total 1001 of a 100-byte archive | `ResourceLimitError` naming `counted` |
+| `max_ratio=10`, threshold 1000, total 1001 of a 100-byte archive | `ResourceLimitError` whose message names `what` |
 | A DMG image with partition CRC-32s, `verify_all()` | The pass runs after the members; a mismatch fails every covered file |
 
 ### Requirement: A reader source joins spans, scans past the end and passes hints
