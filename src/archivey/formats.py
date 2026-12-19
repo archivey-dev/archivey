@@ -1982,6 +1982,10 @@ class ReaderContext:
         code (or a :meth:`speedup`). :meth:`decompress` and :meth:`decompress_block`
         ask it themselves. In a context archivey did not build, only the policy is
         asked.
+
+        For ``LZ4`` the library check is for a raw block (``lz4.block``), what
+        :meth:`decompress_block` decodes; :meth:`decompress` checks for the LZ4 frame
+        module itself when it starts decoding.
         """
         refusal = self._config.formats._codec_refusal(method)
         if refusal is not None:

@@ -321,7 +321,7 @@ more, and a context archivey did not build, SHALL raise `ArchiveyUsageError`.
 `ReaderContext.check_compression_allowed(method)` SHALL raise `UnsupportedFeatureError`
 for a method `config.formats` turns off and `PackageNotInstalledError` for one whose
 library is missing or turned off, before any data is read; on a context archivey did not
-build it SHALL ask the policy only.
+build it SHALL ask the policy only. For `LZ4` it SHALL check the raw-block library only.
 
 #### Scenario: a block call
 
