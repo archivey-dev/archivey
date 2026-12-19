@@ -937,16 +937,18 @@ class _ReopenedInput(io.RawIOBase):
     @override
     def readinto(self, buffer: Any) -> int:
         self._check_open()
-        view = memoryview(buffer).cast("B")
         source = self._source
-        back = source.tell()
-        try:
-            source.seek(self._start + self._position)
-            data = source.read(len(view))
-        finally:
-            source.seek(back)
-        n = len(data)
-        view[:n] = data
+        # Released before returning: under PyPy a view left to the collector keeps
+        # ``read()``'s bytearray from shrinking to what arrived (``BufferError``).
+        with memoryview(buffer) as raw, raw.cast("B") as view:
+            back = source.tell()
+            try:
+                source.seek(self._start + self._position)
+                data = source.read(len(view))
+            finally:
+                source.seek(back)
+            n = len(data)
+            view[:n] = data
         self._position += n
         return n
 
