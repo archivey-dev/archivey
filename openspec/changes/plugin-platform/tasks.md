@@ -82,12 +82,11 @@
   library error in both places (R25, R26); its first users are the codec ports. Brotli
   is done: `BrotliHandler` with the probe on the public `ProbeContext` Protocol (a probe
   with a keyword-only `context`: `source_length`, `read_at`, `read_available`,
-  `decodes`), grading its own
-  match (`_brotli_probe_confidence` is out of core), its decoder through `call.native()`
-  (`brotli_worker.BrotliNative`), and `CodecCall.reopen_input()` for the replay that
-  tells bytes after the stream from damage (the plan had not covered that: brotli fails
-  the same way on both); core's table entry declares the probe and loads the handler on
-  the first probe
+  `decodes`), grading its own match (`_brotli_probe_confidence` is out of core), its
+  decoder through `call.native()` (`brotli_worker.BrotliNative`), and
+  `CodecCall.reopen_input()` for the replay that tells bytes after the stream from
+  damage (the plan had not covered that: brotli fails the same way on both); core's
+  table entry declares the probe and loads the handler on the first probe
 - [x] 0.4 The public kernel helper (revision check, panic guard, child), used by core
   and by the moved readers; `archivey-speedups` unchanged (R1). Shape: `speedup(name)`
   on `ReaderContext` and `CodecCall`, returning the kernel or `None`; the interfaces in

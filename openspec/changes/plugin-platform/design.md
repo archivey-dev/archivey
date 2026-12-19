@@ -480,8 +480,8 @@ to no data phase, and its rule is today's, kept:
   `read_at`, a `charge_decode` allowance, the caller's `process_isolation` and the
   decoder limits. Step 0 makes that a public argument (a probe context), optional so
   that a one-line probe stays one line: `ProbeContext` (a Protocol), given to a probe
-  with a keyword-only `context` parameter (done). A trial decode by a native library runs in
-  the child, as any other decode of that codec does (R4).
+  with a keyword-only `context` parameter (done). A trial decode by a native library
+  runs in the child, as any other decode of that codec does (R4).
 - A probe grades its answer. Today the grade for Brotli is worked out in core's
   own detection code (`_brotli_probe_confidence`, which imports Brotli's framing
   parser): `PROBABLE` when the extension agrees or the first block is compressed,

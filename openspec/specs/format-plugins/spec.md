@@ -767,16 +767,15 @@ a `mode` with more than permission bits, and a `name_key` that `extra` repeats.
 A `CodecHandler.probe` with a parameter named `context` SHALL be called with the
 detection bytes and a `ProbeContext` as `context=`; one without SHALL be called with the
 bytes alone, whatever else it accepts. `ProbeContext.read_at` and `read_available` SHALL
-serve the bytes detection holds first
-and read further only under the detection budget, returning `None` past it, and SHALL
-raise `ArchiveyUsageError` for a negative offset or length. `ProbeContext.decodes()`
-SHALL decode the handed bytes with the handler's own decompressor under the caller's
-decoder limits and process isolation, failing a stream that has not ended when the bytes
-are the whole source. `decodes(end)` SHALL decode the source's first `end` bytes,
-charged to the detection budget before they are read, and SHALL return `None` when the
-budget, the 1 MiB probe reach or the source does not cover them. A `ResourceLimitError`
-from the context SHALL propagate out of the probe as "can't tell"; any other error SHALL
-be no match, logged.
+serve the bytes detection holds first and read further only under the detection budget,
+returning `None` past it, and SHALL raise `ArchiveyUsageError` for a negative offset or
+length. `ProbeContext.decodes()` SHALL decode the handed bytes with the handler's own
+decompressor under the caller's decoder limits and process isolation, failing a stream
+that has not ended when the bytes are the whole source. `decodes(end)` SHALL decode the
+source's first `end` bytes, charged to the detection budget before they are read, and
+SHALL return `None` when the budget, the 1 MiB probe reach or the source does not cover
+them. A `ResourceLimitError` from the context SHALL propagate out of the probe as "can't
+tell"; any other error SHALL be no match, logged.
 
 #### Scenario: a probe that reads and decodes
 
@@ -795,11 +794,11 @@ be no match, logged.
 `CodecCall.reopen_input()` SHALL return, for a decompressor archivey builds over data
 that can seek, a new, independent seekable reader of that decompressor's input from the
 first byte it is fed (also after a restart) to the end of the data, past the stream's
-end; reading it SHALL NOT move the decode, and it is valid only during the active decode. It SHALL return
-`None` over data that cannot seek (a pipe), and for a call built outside a decode.
-Brotli SHALL use it to tell bytes after its stream (trailing data) from damage
-(`CorruptionError`), and over a pipe SHALL raise the error `brotli` gives for any byte
-after the stream, however the bytes arrive.
+end; reading it SHALL NOT move the decode, and it is valid only during the active
+decode. It SHALL return `None` over data that cannot seek (a pipe), and for a call built
+outside a decode. Brotli SHALL use it to tell bytes after its stream (trailing data)
+from damage (`CorruptionError`), and over a pipe SHALL raise the error `brotli` gives
+for any byte after the stream, however the bytes arrive.
 
 #### Scenario: reading the input again
 
