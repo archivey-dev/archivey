@@ -142,6 +142,7 @@ def core_handler_codec(
     restart_points: bool,
     holds_back_errors: bool,
     extension_aliases: tuple[str, ...] = (),
+    codec_name: str | None = None,
     requirement: MissingComponent | None = None,
     backend_present: Callable[[], bool] | None = None,
     checks_frames: bool = False,
@@ -176,6 +177,7 @@ def core_handler_codec(
         "restart_points": restart_points,
         "holds_back_errors": holds_back_errors,
         "extension_aliases": extension_aliases,
+        "codec_name": codec_name,
         "requirement": requirement,
         "checks_frames": checks_frames,
         "checks_content": checks_content,
@@ -321,4 +323,21 @@ def lzo1x() -> CoreHandlerCodec:
         holds_back_errors=False,
         # Core's own text and install hint.
         missing_speedups=speedups.missing_lzo_native,
+    )
+
+
+def lz4_block() -> CoreHandlerCodec:
+    """A raw LZ4 block, a block call's ``LZ4`` (a SquashFS block), which needs lz4."""
+    return core_handler_codec(
+        "archivey.internal.streams.codecs.lz4_block_codec:Lz4BlockHandler",
+        codec=Codec.LZ4_BLOCK,
+        stream_format=None,
+        magic=(),
+        concatenated=False,
+        restart_points=False,
+        holds_back_errors=False,
+        # Named as LZ4 in messages and ``backends_used``, as before the port.
+        codec_name="lz4",
+        requirement=LZ4_REQUIREMENT,
+        backend_present=lambda: deps.lz4_block is not None,
     )

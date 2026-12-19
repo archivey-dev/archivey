@@ -20,6 +20,12 @@ line. How to write the entry: see
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
   which `verify_all()` reports as `ok`. Unlike `ARCHIVE_INTEGRITY_CODES`, the group
   leaves out names that only display oddly.
+- `ReaderContext.decompress_block(data, method, max_size=, one_stream=False)` decodes
+  one block a format plugin holds whole, such as a SquashFS block, to at most
+  `max_size` bytes under the caller's limits and settings. `LZ4` there is one raw LZ4
+  block. `ReaderContext.check_compression_allowed(method)` refuses a method the policy
+  turns off, or whose library is missing or turned off, before any of its data is
+  read: SquashFS asks it at open for the compressor its superblock names.
 
 ### Changed
 

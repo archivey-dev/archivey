@@ -122,8 +122,9 @@ level or variant the same decoder reads.
 
 ### 2.3 Member data
 
-Every compressed block goes through `ReaderContext.decompress`, so archivey's decoder
-limits apply, or, for LZ4, through `lz4.block` capped at the block's size. LZO blocks
+Every compressed block goes through `ReaderContext.decompress_block`, so archivey's
+decoder limits, library policy and process isolation apply; an LZ4 block is one raw
+`lz4.block` block, capped at the block's size. LZO blocks
 are raw LZO1X (`CompressionAlgorithm.LZO`), decoded by the codec a `.lzo` file uses:
 `archivey-speedups` when it is installed (in the decoder child under `NATIVE_DECODERS`),
 then `compress-utils` when it is installed, in a child process under `NATIVE_DECODERS`,
@@ -249,10 +250,10 @@ offsets the image declares:
 ## 6. Decisions
 
 - **Built in, not a separate package.** The maintainer's call (2026-10-28), as for ar
-  and CPIO. Unlike those two, the reader also imports archivey's internal lz4 handling
-  (`deps`, `natives_for`, `as_reported`, `LZ4_REQUIREMENT`), so LZ4 blocks follow
-  the PyPy rule, `exclude_libraries` and process isolation as every other lz4 use does.
-  A test pins the internal names it imports.
+  and CPIO. It moves to the disk-images package with the plugin split
+  (`openspec/changes/plugin-platform`): it uses public names only, and its LZ4 blocks
+  go through `ReaderContext.decompress_block`, so they follow the PyPy rule,
+  `exclude_libraries` and process isolation as every other lz4 use does.
 - **SquashFS 4 only.** Big-endian images from SquashFS 3 and older have another layout;
   they are claimed by magic (`sqsh`) so the refusal names them, from a stream too.
 - **LZO goes through archivey's LZO codec.** An LZO image opens without any package;

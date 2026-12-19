@@ -1020,6 +1020,17 @@ class SpanningCheck(Protocol):
 class ReaderContext:
     """What an open archive needs from archivey. archivey builds it."""
 
+    # What :meth:`check_compression_allowed` asks after the policy: raises when the
+    # library the method decodes with cannot be used. Internal, set by the adapter.
+    _check_codec_library: Callable[[CompressionAlgorithm], None] | None = None
+    # What :meth:`decompress_block` calls. Internal, set by the adapter.
+    _decompress_block: (
+        Callable[
+            [bytes, CompressionAlgorithm | StreamFormat | PluginStream, int, bool],
+            bytes,
+        ]
+        | None
+    ) = None
     # ``_spanning_check(key)`` is what :meth:`spanning_check` calls. Internal, set by
     # the adapter.
     _spanning_check: Callable[[Hashable], SpanningCheck] | None = None
@@ -1746,6 +1757,78 @@ class ReaderContext:
         no end marker and needs it then.
         """
         return self._decompress(data, method, size, properties, one_stream)
+
+    def check_compression_allowed(self, method: CompressionAlgorithm) -> None:
+        """Refuse a compression method archivey would not decode here, before any
+        of its data is read: one ``config.formats`` turns off (``exclude=`` lists it,
+        or lists a method that decodes it) raises ``UnsupportedFeatureError``, and one
+        whose library is not installed or that ``exclude_libraries=`` or
+        ``only_libraries=`` turns off raises ``PackageNotInstalledError``.
+
+        Call it at open for a method the archive declares for all its data (a
+        SquashFS superblock's compressor), so that the archive is refused at open
+        rather than at its first compressed block, and before decoding with your own
+        code (or a :meth:`speedup`). :meth:`decompress` and :meth:`decompress_block`
+        ask it themselves. In a context archivey did not build, only the policy is
+        asked.
+
+        For ``LZ4`` the library check is for a raw block (``lz4.block``), what
+        :meth:`decompress_block` decodes; :meth:`decompress` checks for the LZ4 frame
+        module itself when it starts decoding.
+        """
+        from archivey.exceptions import UnsupportedFeatureError
+
+        refusal = self._config.formats._codec_refusal(method)
+        if refusal is not None:
+            raise UnsupportedFeatureError(f"{refusal}.")
+        check = self._check_codec_library
+        if check is not None:
+            check(method)
+
+    def decompress_block(
+        self,
+        data: bytes,
+        method: CompressionAlgorithm | StreamFormat | PluginStream,
+        *,
+        max_size: int,
+        one_stream: bool = False,
+    ) -> bytes:
+        """Decode one block a block format stores whole (a SquashFS block): ``data``,
+        all of the block's compressed bytes, decoded to at most ``max_size`` bytes,
+        which are returned.
+
+        For a format whose container gives each block's compressed length and the most
+        it decodes to, and not its exact decoded length: a SquashFS data block decodes
+        to the block size, the last one of a file to less. ``method`` is a method or a
+        stream format :meth:`decompress` takes, decoded as that call decodes it (a
+        stream format's bytes after its end are reported, not refused, and
+        ``one_stream`` means what it means there), except that raw ``LZMA`` and
+        ``LZMA2`` need properties this call does not take. ``max_size`` is a cap, not
+        the exact length :meth:`decompress`'s ``size`` is: the codecs that need one
+        to decode, ``LZO`` (raw LZO1X) and ``LZ4``, which here is one raw LZ4 block
+        with no frame, get it as the most the block decodes to. The caller's decoder
+        limits, process isolation, accelerator settings and ``FormatPolicy`` apply,
+        as for :meth:`decompress`. The decoded block is held in memory, so a
+        ``max_size`` above ``DecoderLimits.max_decoder_memory`` raises
+        ``ResourceLimitError`` before anything decodes.
+
+        A block that decodes to more than ``max_size`` bytes, or whose data ends before
+        its stream does, raises ``CorruptionError``: the block was handed over whole,
+        so it is damaged, not cut off. A block that must decode to an exact length is
+        the caller's to check. A context archivey did not build raises
+        ``ArchiveyUsageError``, as do raw ``LZMA`` and ``LZMA2`` and a ``max_size``
+        that is not an ``int`` of 0 or more.
+        """
+        if isinstance(max_size, bool) or not isinstance(max_size, int) or max_size < 0:
+            raise ArchiveyUsageError(
+                f"decompress_block() takes a max_size of 0 or more, not {max_size!r}"
+            )
+        decode = self._decompress_block
+        if decode is None:
+            raise ArchiveyUsageError(
+                "decompress_block() is for a reader that archivey opened"
+            )
+        return decode(data, method, max_size, one_stream)
 
 
 class FormatReader(ABC):
