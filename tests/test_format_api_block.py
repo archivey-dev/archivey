@@ -92,6 +92,15 @@ def test_one_stream_refuses_bytes_after_the_stream_as_decompress_does(
         _read(tmp_path, StreamFormat.ZLIB, stored, len(_PLAIN), one_stream=True)
 
 
+def test_one_stream_on_a_format_that_cannot_refuse_names_the_block_call(
+    tmp_path: Path,
+) -> None:
+    """A stream format whose decoder cannot refuse bytes after its end is refused with
+    ``one_stream=True``, as ``decompress`` refuses it, in a message naming this call."""
+    with pytest.raises(UnsupportedFeatureError, match=r"decompress_block\(one_stream"):
+        _read(tmp_path, StreamFormat.GZIP, b"", 10, one_stream=True)
+
+
 def test_a_block_whose_stream_stops_early_is_damage_not_truncation(
     tmp_path: Path,
 ) -> None:
