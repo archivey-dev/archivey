@@ -351,7 +351,10 @@ is damaged, not cut off. The decoded block is held in memory, so a `max_size` ab
 `decompress()` takes except raw `LZMA` and `LZMA2`, which need properties
 (`ArchiveyUsageError`), and `one_stream=True` as `decompress()` does (bytes after the
 stream are damage); `LZ4` here is one raw LZ4 block with no frame, as SquashFS stores
-it, and `LZO` is raw LZO1X.
+it, and `LZO` is raw LZO1X. The block call refuses a method the caller turned off only
+when it decodes a block; when the archive names one method for all its data (a
+SquashFS superblock's compressor), call `context.check_compression_allowed(method)` at
+open, so that the archive is refused when it opens.
 
 **Your own decoder.** For a method archivey does not decode, wrap the view in your
 library's decoder, or one of your own. Such a decoder is outside archivey's decoder
@@ -1000,7 +1003,7 @@ with the limit and keeps nothing.
 | `skip_decoded(read, n)` | `max_nest_decoded_bytes` | outside a member stream | for the whole archive |
 | `check_decoder_memory(declared, what=)` | `max_decoder_memory` | before making a decoder | nothing is kept |
 | `check_archive_ratio(total, archive_size=, what=)` | `DecoderLimits.max_ratio` | each time your total grows | nothing is kept: your reader keeps `total` |
-| `check_compression_allowed(method)` | `ArchiveyConfig.formats` | before decoding with your own code | nothing is kept |
+| `check_compression_allowed(method)` | `ArchiveyConfig.formats`, library settings | at open, or before decoding with your own code | nothing is kept |
 
 - `check_decoder_memory(declared, what=...)` refuses a decoder allocation the archive
   declares, such as a window size, when it passes `max_decoder_memory`. Call it before
@@ -1019,7 +1022,9 @@ with the limit and keeps nothing.
   `decompress_block()`, none of which draws this budget itself. During a member read it
   does nothing: the member's limits hold there.
 - `check_compression_allowed(method)` refuses, with `UnsupportedFeatureError`, a
-  compression method `ArchiveyConfig.formats` turns off. Ask it before decoding with
+  compression method `ArchiveyConfig.formats` turns off, and, with
+  `PackageNotInstalledError`, one whose library is missing or turned off. Ask it at
+  open for a method the archive declares for all its data, and before decoding with
   your own code or a speedup; `decompress()` and `decompress_block()` ask it
   themselves.
 - `check_archive_ratio(total, archive_size=..., what=...)` holds work your reader
