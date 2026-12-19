@@ -8,7 +8,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --python 3.15 --extra all --group dev
       - run: |
-          uv run python - <<'PY'
+          uv run --no-sync python - <<'PY'
           import io, rapidgzip
           from tests.test_rapidgzip_end_checks import _cut_last_members
           blob = _cut_last_members()["bgzf-cut-block-then-the-eof-block"]
