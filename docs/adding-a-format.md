@@ -258,8 +258,9 @@ and 0 on a local file, where hints change nothing: gather none then.
 
 A format that reads its bytes from other files beside the archive (a `.cue` sheet's
 track files) reports those reads to the caller's `on_source_read` through
-`ReaderSource.progress_for(name, size)`: call the `read(position, n, at_end=)` of what it
-returns after each read. It returns `None` when the caller asked for no reports.
+`ReaderSource.read_progress(name, size)`: call the `report(position, n, at_end=)` of what
+it returns after each read, with `position` the position just after the read. It
+returns `None` when the caller asked for no reports.
 
 **A compression method archivey decodes.** Hand the member's compressed bytes to
 `ReaderContext.decompress()` and return what it gives:
@@ -337,13 +338,16 @@ for each index, wherever the format stores them.
 **A block held whole.** When the format gives each block's compressed length and only
 the most it decodes to (a SquashFS block decodes to the block size, a file's last block
 to less), read the block's bytes and call `context.decompress_block(data, method,
-size=most)`. It returns the decoded bytes, at most `size` of them, under the same limits
-and settings as `decompress()`. A block that decodes to more, or whose stream stops
-before its end, raises `CorruptionError`: you handed it over whole, so it is damaged,
-not cut off. The decoded block is held in memory, so a `size` above `max_decoder_memory`
-raises `ResourceLimitError` before anything decodes. It takes what `decompress()` takes
-except raw `LZMA` and `LZMA2`, which need properties (`ArchiveyUsageError`); `LZ4` here
-is one raw LZ4 block with no frame, as SquashFS stores it, and `LZO` is raw LZO1X.
+max_size=most)`. It returns the decoded bytes, at most `max_size` of them, under the
+same limits and settings as `decompress()`; `max_size` is a cap, and a block that must
+decode to an exact length is yours to check. A block that decodes to more, or whose
+stream stops before its end, raises `CorruptionError`: you handed it over whole, so it
+is damaged, not cut off. The decoded block is held in memory, so a `max_size` above
+`max_decoder_memory` raises `ResourceLimitError` before anything decodes. It takes what
+`decompress()` takes except raw `LZMA` and `LZMA2`, which need properties
+(`ArchiveyUsageError`), and `one_stream=True` as `decompress()` does (bytes after the
+stream are damage); `LZ4` here is one raw LZ4 block with no frame, as SquashFS stores
+it, and `LZO` is raw LZO1X.
 
 **Your own decoder.** For a method archivey does not decode, wrap the view in your
 library's decoder, or one of your own. Such a decoder is outside archivey's decoder
@@ -902,10 +906,10 @@ Some damage is worth telling the caller about without refusing the archive: a da
 is not a date, a header field that had to be skipped, bytes after the end of the
 archive. Report it with `ReaderContext.report()`, using one of archivey's own diagnostic
 codes and the context type that code takes. For bytes after the end, when the format
-says where the archive ends, `ReaderSource.first_nonzero(end)` gives how far past `end`
-the first byte that is not zero padding is, looking at most `ReaderSource.TRAILING_SCAN`
-bytes (1 MiB), as archivey's own readers look; report a hit as
-`ARCHIVE_TRAILING_DATA`.
+says where the archive ends, `ReaderSource.first_nonzero(end)` gives the position of the
+first byte at or after `end` that is not zero padding (subtract `end` for the padding's
+length), looking at most `archivey.formats.DEFAULT_TRAILING_SCAN` bytes (1 MiB), as
+archivey's own readers look; report a hit as `ARCHIVE_TRAILING_DATA`.
 
 ```python
 from archivey.diagnostics import DiagnosticCode, MemberTimestampContext

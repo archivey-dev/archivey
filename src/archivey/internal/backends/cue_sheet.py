@@ -264,7 +264,7 @@ class _TrackFile:
             self._fp.seek(offset)
             data = self._fp.read(n)
         if self.progress is not None:
-            self.progress.read(offset + len(data), len(data), at_end=len(data) < n)
+            self.progress.report(offset + len(data), len(data), at_end=len(data) < n)
         return data
 
     def close(self) -> None:

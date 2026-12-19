@@ -133,6 +133,7 @@ from archivey.types import (
 )
 
 __all__ = [
+    "DEFAULT_TRAILING_SCAN",
     "BlockStart",
     "CodecCall",
     "CodecHandler",
@@ -557,15 +558,21 @@ class NeedsPassword(Generic[UnlockedT, ResultT]):
     request). ``None`` for a yielded request."""
 
 
-class ReadProgress(Protocol):
-    """Reports the reads of a file to the caller's ``on_source_read``
-    (:meth:`ReaderSource.progress_for`)."""
+DEFAULT_TRAILING_SCAN = MAX_TRAILING_SCAN
+"""How far past an archive's end archivey looks for bytes that are not zero padding:
+1 MiB, the distance its own readers look past ZIP, 7z, RAR, TAR, ISO, cpio and
+makeself archives, and :meth:`ReaderSource.first_nonzero`'s default."""
 
-    def read(self, position: int, n: int, *, at_end: bool = False) -> None:
-        """``n`` bytes were read, ending at ``position`` in the file. ``at_end``
-        says the read met the file's end. When the caller's ``on_source_read``
-        raises, this call raises the same error, and so does every later call:
-        stop reading the file."""
+
+class ReadProgress(Protocol):
+    """Reports the reads of a file the plugin opens itself to the caller's
+    ``on_source_read`` (:meth:`ReaderSource.read_progress`)."""
+
+    def report(self, position: int, n: int, *, at_end: bool = False) -> None:
+        """``n`` bytes were read; ``position`` is the position in the file just
+        after the read. ``at_end`` says the read met the file's end. When the
+        caller's ``on_source_read`` raises, this call raises the same error, and so
+        does every later call: stop reading the file."""
         ...
 
 
@@ -680,14 +687,13 @@ class ReaderSource:
                 part.close()
             raise
 
-    #: How far past an archive's end :meth:`first_nonzero` looks by default: 1 MiB,
-    #: the distance archivey's own readers look past ZIP, 7z, RAR, TAR and ISO archives.
-    TRAILING_SCAN = MAX_TRAILING_SCAN
-
-    def first_nonzero(self, start: int, length: int = TRAILING_SCAN) -> int | None:
-        """How far past ``start`` the first non-zero byte is, or ``None`` when every
-        byte up to ``length`` bytes past ``start``, or up to the source's end if that
-        comes first, is zero.
+    def first_nonzero(
+        self, start: int, length: int = DEFAULT_TRAILING_SCAN
+    ) -> int | None:
+        """The position in the source of the first non-zero byte at or after
+        ``start``, or ``None`` when every byte up to ``length`` bytes past ``start``,
+        or up to the source's end if that comes first, is zero. Subtract ``start``
+        for the length of the zero padding before it.
 
         For a format whose structure says where the archive ends: bytes after that
         end that are not zero padding are reported as
@@ -697,7 +703,8 @@ class ReaderSource:
         from archivey.internal.trailing_scan import first_nonzero_offset
 
         with self.view(start) as view:
-            return first_nonzero_offset(view, limit=length)
+            found = first_nonzero_offset(view, limit=length)
+        return None if found is None else start + found
 
     @property
     def max_read_hints(self) -> int:
@@ -710,20 +717,24 @@ class ReaderSource:
         return 0 if self._will_read is None else MAX_PENDING_HINTS
 
     def will_read(self, start: int, end: int) -> None:
-        """Say that bytes ``start`` to ``end`` of the source are read soon, so a
-        remote source fetches them in one request: a cluster of directories a
-        listing reads next, say. It changes no result, and does nothing when
-        :attr:`max_read_hints` is 0. A member's own spans go in
+        """Say that bytes ``start`` up to ``end`` (exclusive) of the source are read
+        soon, so a remote source fetches them in one request: a cluster of
+        directories a listing reads next, say. A hint never changes a result, and
+        does nothing when :attr:`max_read_hints` is 0. A member's own spans go in
         :attr:`MemberData.ranges` instead."""
         hint = self._will_read
         if hint is not None:
             hint(start, end)
 
-    def progress_for(self, name: str | None, size: int | None) -> ReadProgress | None:
-        """What reports the reads of another file that holds the archive's bytes
-        (the track file a ``.cue`` sheet names) to the caller's ``on_source_read``:
-        ``name`` and ``size`` name the file in each report. ``None`` when the
-        caller asked for no reports. Call its ``read`` after each read of the file.
+    def read_progress(self, name: str | None, size: int | None) -> ReadProgress | None:
+        """What reports the reads of a file the plugin opens itself, which holds the
+        archive's bytes (the track file a ``.cue`` sheet names), to the caller's
+        ``on_source_read``: ``name`` and ``size`` name the file in each report.
+        ``None`` when the caller asked for no reports. Call its
+        :meth:`~ReadProgress.report` after each read of the file.
+
+        archivey opens no such file for the plugin: the ``.cue`` reader opens its
+        track files with ``os.open``, so it finds them only on local disk.
         """
         reporter = self._progress_reporter
         return None if reporter is None else reporter(name, size)
@@ -1123,7 +1134,7 @@ class ReaderContext:
 
     # What :meth:`decompress_block` calls. Internal, set by the adapter.
     _decompress_block: (
-        Callable[[bytes, CompressionAlgorithm | StreamFormat, int], bytes] | None
+        Callable[[bytes, CompressionAlgorithm | StreamFormat, int, bool], bytes] | None
     ) = None
     # ``_spanning_check(key)`` is what :meth:`spanning_check` calls. Internal, set by
     # the adapter.
@@ -1952,41 +1963,49 @@ class ReaderContext:
         return self._decompress(data, method, size, properties, one_stream)
 
     def decompress_block(
-        self, data: bytes, method: CompressionAlgorithm | StreamFormat, *, size: int
+        self,
+        data: bytes,
+        method: CompressionAlgorithm | StreamFormat,
+        *,
+        max_size: int,
+        one_stream: bool = False,
     ) -> bytes:
         """Decode one block a block format stores whole (a SquashFS block): ``data``,
-        all of the block's compressed bytes, decoded to at most ``size`` bytes, which
-        are returned.
+        all of the block's compressed bytes, decoded to at most ``max_size`` bytes,
+        which are returned.
 
         For a format whose container gives each block's compressed length and the most
         it decodes to, and not its exact decoded length: a SquashFS data block decodes
         to the block size, the last one of a file to less. ``method`` is a method or a
         stream format :meth:`decompress` takes, decoded as that call decodes it (a
-        stream format's bytes after its end are reported, not refused), except that
-        raw ``LZMA`` and ``LZMA2`` need properties this call does not take, and
-        ``size`` goes only to ``LZO`` (raw LZO1X) and ``LZ4``, which here is one raw
-        LZ4 block with no frame. The caller's decoder limits, process isolation,
-        accelerator settings and ``FormatPolicy`` apply, as for :meth:`decompress`.
-        The decoded block is held in memory, so a ``size`` above
-        ``DecoderLimits.max_decoder_memory`` raises ``ResourceLimitError`` before
-        anything decodes.
+        stream format's bytes after its end are reported, not refused, and
+        ``one_stream`` means what it means there), except that raw ``LZMA`` and
+        ``LZMA2`` need properties this call does not take. ``max_size`` is a cap, not
+        the exact length :meth:`decompress`'s ``size`` is: the codecs that need one
+        to decode, ``LZO`` (raw LZO1X) and ``LZ4``, which here is one raw LZ4 block
+        with no frame, get it as the most the block decodes to. The caller's decoder
+        limits, process isolation, accelerator settings and ``FormatPolicy`` apply,
+        as for :meth:`decompress`. The decoded block is held in memory, so a
+        ``max_size`` above ``DecoderLimits.max_decoder_memory`` raises
+        ``ResourceLimitError`` before anything decodes.
 
-        A block that decodes to more than ``size`` bytes, or whose data ends before its
-        stream does, raises ``CorruptionError``: the block was handed over whole, so
-        it is damaged, not cut off. A context archivey did not build raises
-        ``ArchiveyUsageError``, as do raw ``LZMA`` and ``LZMA2`` and a ``size`` that
-        is not an ``int`` of 0 or more.
+        A block that decodes to more than ``max_size`` bytes, or whose data ends before
+        its stream does, raises ``CorruptionError``: the block was handed over whole,
+        so it is damaged, not cut off. A block that must decode to an exact length is
+        the caller's to check. A context archivey did not build raises
+        ``ArchiveyUsageError``, as do raw ``LZMA`` and ``LZMA2`` and a ``max_size``
+        that is not an ``int`` of 0 or more.
         """
-        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+        if isinstance(max_size, bool) or not isinstance(max_size, int) or max_size < 0:
             raise ArchiveyUsageError(
-                f"decompress_block() takes a size of 0 or more, not {size!r}"
+                f"decompress_block() takes a max_size of 0 or more, not {max_size!r}"
             )
         decode = self._decompress_block
         if decode is None:
             raise ArchiveyUsageError(
                 "decompress_block() is for a reader that archivey opened"
             )
-        return decode(data, method, size)
+        return decode(data, method, max_size, one_stream)
 
 
 class FormatReader(ABC):

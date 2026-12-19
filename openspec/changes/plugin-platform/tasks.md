@@ -86,12 +86,13 @@
   on `ReaderContext` and `CodecCall`, returning the kernel or `None`; the interfaces in
   `archivey.speedups`
 - [ ] 0.5 `ReaderContext.decompress` by name, with the single-stream option (xar); the
-  block call (SquashFS, DMG). The block call is done: `ReaderContext.decompress_block(
-  data, method, size=)`, bytes in and at most `size` bytes out, `LZ4` as one raw block
+  block call (SquashFS, DMG). The block call is done:
+  `ReaderContext.decompress_block( data, method, max_size=, one_stream=False)`, bytes in
+  and at most `max_size` bytes out, `LZ4` as one raw block
   (`lz4_block_codec.Lz4BlockHandler`, on mozlz4's package of the list, through
   `mozlz4_worker.Lz4Block`). SquashFS is ported on it: its module on the list, every
-  block through the call, its own lz4 handling (`Natives`, `deps`, the policy's
-  private attributes) gone
+  block through the call, its own lz4 handling (`Natives`, `deps`, the policy's private
+  attributes) gone
 - [ ] 0.6 Public listing-limit, timestamp and Unix-mode helpers (ISO, xar, CAB, DMG,
   LHA, ARJ). DMG's are public (its first step): `ReaderContext.charge_kept_metadata`,
   `charge_decoded`, `check_method`, `check_archive_ratio` and `spanning_pass`, and
@@ -116,9 +117,10 @@
   tables are in its package
 - [ ] 0.9 `ReaderSource` source helpers (ISO, DMG). ISO's are done, its six modules on
   the list of 0.1: `view_spans` (in place of `JoinedViews`), `first_nonzero` with
-  `TRAILING_SCAN` (the trailing scan), `will_read` and `max_read_hints` (range hints),
-  `progress_for` and `ReadProgress` (a cue sheet's track files); zisofs blocks decode
-  through `ReaderContext.decompress(one_stream=True)`. DMG waits for its own port
+  `formats.DEFAULT_TRAILING_SCAN` (the trailing scan; CPIO and makeself use it too),
+  `will_read` and `max_read_hints` (range hints), `read_progress` and
+  `ReadProgress.report` (a cue sheet's track files); zisofs blocks decode through
+  `ReaderContext.decompress_block(ZLIB, one_stream=True)`. DMG waits for its own port
 - [ ] 0.9a The test kit as a helper in the repository (R19): the first port that
   needs a check adds it there, and every later port runs the whole kit on its reader
 - [ ] 0.10 No behaviour change: the full suite and the corpus comparison pass
