@@ -97,6 +97,7 @@ class VolumeJoin(NamedTuple):
     # The ``M`` header's name field (cut to 100 bytes); ``None`` without one.
     name: bytes | None
     volume: str  # the volume's name, for messages
+    labelled: bool = False  # the volume has a ``V`` label, checked against its place
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,6 +107,9 @@ class StitchedTar:
     skips: tuple[int, ...]  # bytes dropped from the start of each volume
     joins: tuple[VolumeJoin, ...]  # one per later volume, sorted by ``at``
     names: tuple[str, ...]  # each volume's name, for messages
+    # Whether any volume has an ``M`` header or a ``V`` label. A set with neither may
+    # be no GNU set at all, such as a plain TAR cut by ``split`` under other names.
+    marked: bool = True
 
     def check_rejected(self, start: int, stop: int) -> None:
         """Raise :class:`TruncatedError` when headers from ``start`` to ``stop`` do
@@ -129,6 +133,14 @@ class StitchedTar:
                 self._refuse(join, f"inside {quoted(_shown(entry.name))}")
 
     def _refuse(self, join: VolumeJoin, where: str) -> None:
+        if not self.marked:
+            # Nothing says these are GNU volumes: refused as any other list of
+            # sources that are not one archive's volumes.
+            raise UnsupportedFeatureError(
+                f"Format {ArchiveFormat.TAR!r} does not support multi-volume archives.",
+                source_format=ArchiveFormat.TAR,
+                archive_name=self.names[0],
+            )
         what = (
             "holds only the end of the archive"
             if join.offset is None
@@ -214,10 +226,13 @@ def _continues(join: VolumeJoin, entry: TarEntry) -> bool:
         return False
     if join.at == entry.header_offset:
         # A volume that starts on a member boundary. Its ``M`` header, if any, names
-        # the next member with data, which need not be this one. GNU tar does not
-        # check it there, and with ``-V`` it sometimes writes one with a non-zero
-        # offset.
-        return True
+        # the next member with data, which need not be this one, so only its offset
+        # says no member's bytes came before: a missing volume that ended inside a
+        # member whose data holds a TAR header at the cut (a TAR inside the TAR) is
+        # refused here. GNU tar 1.35 with ``-V`` sometimes writes a non-zero offset
+        # at a boundary, and reads the set back; a labelled volume's place is already
+        # checked against its number, so its offset is not.
+        return not offset or join.labelled
     if entry.stored_size == 0 and join.at < entry.data_offset:
         # Inside the header chain of a member with no data: an ``M`` header names the
         # next member with data, if there is one, so there is nothing to compare.
@@ -263,9 +278,11 @@ def stitch_volumes(
     of one cut file), a set with no ``M`` header and no label is left to the caller,
     which reads the same bytes as one file. Anything else is left to the caller. A
     set that is one but does not hold together raises: :class:`TruncatedError` when a
-    volume is missing, :class:`CorruptionError` when a later volume does not continue
-    the archive, and :class:`UnsupportedFeatureError` for a POSIX-format set. The
-    joins are checked later, by the TAR reader's walk.
+    volume is missing, :class:`CorruptionError` when an ``M`` header's offset field is
+    not a number, and :class:`UnsupportedFeatureError` for a POSIX-format set. The
+    joins are checked later, by the TAR reader's walk; a join that fails in a set with
+    no ``M`` header and no label anywhere raises :class:`UnsupportedFeatureError`, as
+    for any list that is not one archive's volumes.
     """
     if len(ranges) < 2:
         return None
@@ -328,14 +345,18 @@ def stitch_volumes(
                     archive_name=names[index],
                 )
             skips.append(skip)
-            joins.append(VolumeJoin(end, None, None, None, names[index]))
+            joins.append(
+                VolumeJoin(end, None, None, None, names[index], number is not None)
+            )
             end += size - skip
             continue
         if not isinstance(header, HeaderBlock) or header.typeflag != _CONTINUATION:
             # No ``M`` header: a member's own header, or the rest of a header chain
             # of a member with no data. The walk checks the volume before ends there.
             skips.append(skip)
-            joins.append(VolumeJoin(end, 0, None, None, names[index]))
+            joins.append(
+                VolumeJoin(end, 0, None, None, names[index], number is not None)
+            )
             end += size - skip
             continue
         offset = _continuation_offset(block, names[index])
@@ -348,7 +369,14 @@ def stitch_volumes(
             )
         skips.append(skip)
         joins.append(
-            VolumeJoin(end, offset, header.size, _raw_name(block), names[index])
+            VolumeJoin(
+                end,
+                offset,
+                header.size,
+                _raw_name(block),
+                names[index],
+                number is not None,
+            )
         )
         marked = True
         end += size - skip
@@ -366,7 +394,7 @@ def stitch_volumes(
             source_format=ArchiveFormat.TAR,
             archive_name=names[last],
         )
-    return StitchedTar(tuple(skips), tuple(joins), tuple(names))
+    return StitchedTar(tuple(skips), tuple(joins), tuple(names), marked)
 
 
 def _check_label_number(number: int | None, index: int, names: Sequence[str]) -> None:

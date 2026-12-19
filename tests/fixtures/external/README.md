@@ -54,6 +54,7 @@ rebuilt byte for byte. Written on 2026-12-18.
 | `cut-chain-1..3` | a 120-character name's `L` record ends the first volume; the third starts on a boundary (`M` for `z.bin`, offset 0, then its header): without the second, that join falls inside the long name |
 | `same-size-1..3` | `x.bin`'s header is the last block of the first volume, and `z.bin`, which starts the third on a boundary, is as long as `x.bin`: without the second, offset and size match and only the `M` name differs |
 | `link-chain-1..2` | a symbolic link with a 120-character name ends the archive and its `L` header ends the first volume: the second starts with the name block, with no `M` header |
+| `nested-1..3` | `t.tar`, itself a TAR of 16 files of 512 bytes (`-b 2`), follows `a.bin`, which ends the first volume; the third continues `t.tar` at byte 9 216, where an inner header sits |
 | `sparse-1..5` | a sparse member (`-S`: 5 000 bytes, a hole, 30 000 bytes, 230 000 in all) across five volumes: each `M` offset counts logical bytes, its size stored bytes |
 
 GNU tar is not on the macOS or Windows CI images (bsdtar has no `-M`), so these are

@@ -440,3 +440,32 @@ def test_a_whole_archive_and_an_empty_one_are_not_a_set() -> None:
     empty = io.BytesIO(bytes(10240))
     with pytest.raises(UnsupportedFeatureError, match="does not support multi-volume"):
         open_archive([io.BytesIO(whole.getvalue()), empty])
+
+
+def test_a_missing_volume_ending_inside_a_nested_tar_is_refused() -> None:
+    """``t.tar`` holds a TAR, and ``nested-3`` continues it at byte 9216, where an
+    inner header sits. Without ``nested-2``, that header follows ``a.bin``, which
+    ends ``nested-1``: the walk would list the inner files as the outer archive's.
+    The ``M`` offset says bytes of a member came before, so the boundary is refused."""
+    first, _second, third = _volumes("nested")
+    with pytest.raises(TruncatedError, match="nested-3.tar continues a member at byte"):
+        _list([first, third])
+
+
+def test_a_split_tar_under_other_names_is_not_a_set(tmp_path: Path) -> None:
+    """A plain TAR cut by ``split`` into ``part_aa`` … has no ``M`` header and no
+    label: the list is refused as any list that is not one archive's volumes, not
+    as a GNU set with a volume missing."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        info = tarfile.TarInfo("big")
+        info.size = 30000
+        tar.addfile(info, io.BytesIO(bytes(range(256)) * 118))
+    raw = data.getvalue()
+    parts = []
+    for index, at in enumerate(range(0, len(raw), 7000)):
+        part = tmp_path / f"part_a{'abcdefgh'[index]}"
+        part.write_bytes(raw[at : at + 7000])
+        parts.append(part)
+    with pytest.raises(UnsupportedFeatureError, match="does not support multi-volume"):
+        _list(parts)
