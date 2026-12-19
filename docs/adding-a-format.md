@@ -331,7 +331,10 @@ is damaged, not cut off. The decoded block is held in memory, so a `max_size` ab
 `decompress()` takes except raw `LZMA` and `LZMA2`, which need properties
 (`ArchiveyUsageError`), and `one_stream=True` as `decompress()` does (bytes after the
 stream are damage); `LZ4` here is one raw LZ4 block with no frame, as SquashFS stores
-it, and `LZO` is raw LZO1X.
+it, and `LZO` is raw LZO1X. The block call refuses a method the caller turned off only
+when it decodes a block; when the archive names one method for all its data (a
+SquashFS superblock's compressor), call `context.check_compression_allowed(method)` at
+open, so that the archive is refused when it opens.
 
 **Your own decoder.** For a method archivey does not decode, wrap the view in your
 library's decoder, or one of your own. Such a decoder is outside archivey's decoder

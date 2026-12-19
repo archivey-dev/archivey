@@ -379,6 +379,7 @@ class _PluginAdapter(BaseArchiveReader):
         )
         context._nest = self._nest
         context._decompress_block = self._decompress_block
+        context._check_codec_library = self._check_codec_library
         if self._decompressed_counter is not None:
             context._count_decoded = self._decompressed_counter.add
         context._spanning_check = self._new_spanning_check
@@ -708,6 +709,25 @@ class _PluginAdapter(BaseArchiveReader):
         if hint is not None:
             mark_read_span(decoded, hint)
         return decoded
+
+    def _check_codec_library(self, method: CompressionAlgorithm) -> None:
+        """``ReaderContext.check_compression_allowed`` past the policy:
+        ``PackageNotInstalledError`` when the library ``method`` decodes with is
+        missing or the policy turns it off, as the decode itself would raise it."""
+        codec = _PLUGIN_CODECS.get(method)
+        if codec is None:
+            return
+        from archivey.internal.streams.codecs.registry import stream_codec
+
+        try:
+            sc = stream_codec(codec)
+        except KeyError:
+            return
+        excluded = self._config.formats._libraries_off
+        if not sc.available(excluded):
+            error = sc._missing(f"{method.name} data", excluded=excluded)
+            error.archive_name = self._archive_name
+            raise error
 
     def _decompress_block(
         self,
