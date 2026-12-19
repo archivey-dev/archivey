@@ -642,12 +642,23 @@ def ready_label_removals(pr: dict) -> list[tuple[str, str]]:
 
 def _conditional_fixes_pending(pr: dict) -> bool:
     """Whether the loop's last round approved with a condition and the head is still
-    the commit it read: the conditional's fixes are not pushed yet."""
+    the commit it read: the conditional's fixes are not pushed yet.
+
+    A condition can ask only for a PR-description edit, which moves no commit (#2147
+    sat at `next: fixes` after one). So the fixes also count as done when the
+    description was edited after the round was posted and no review thread is open:
+    the implementer resolves a thread once its fix is in."""
     last = _last_round(pr)
-    return (
-        last is not None
-        and last[1].get("verdict", "").rstrip("->") == "conditional"
-        and _is_head(pr, last[1].get("sha", "").rstrip("->"))
+    if (
+        last is None
+        or last[1].get("verdict", "").rstrip("->") != "conditional"
+        or not _is_head(pr, last[1].get("sha", "").rstrip("->"))
+    ):
+        return False
+    edited = pr.get("lastEditedAt") or ""
+    return not (
+        edited > last[0]
+        and not any(not t.get("isResolved") for t in _nodes(pr, "reviewThreads"))
     )
 
 
@@ -1617,7 +1628,7 @@ query($owner: String!, $name: String!, $after: String) {
       pageInfo { hasNextPage endCursor }
       nodes {
         id number title url isDraft baseRefName headRefName headRefOid mergeable mergeStateStatus
-        autoMergeRequest { enabledAt } isInMergeQueue
+        lastEditedAt autoMergeRequest { enabledAt } isInMergeQueue
         labels(first: 50) { nodes { name } }
         reviewRequests(first: 20) {
           nodes { requestedReviewer { ... on User { login } } }
