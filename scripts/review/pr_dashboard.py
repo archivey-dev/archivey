@@ -647,7 +647,9 @@ def _conditional_fixes_pending(pr: dict) -> bool:
     A condition can ask only for a PR-description edit, which moves no commit (#2147
     sat at `next: fixes` after one). So the fixes also count as done when the
     description was edited after the round was posted and no review thread is open:
-    the implementer resolves a thread once its fix is in."""
+    the implementer resolves a thread once its fix is in. A conditioned finding posted
+    in the review body has no thread, so nothing here sees its fix: the responder skill
+    has the implementer push code fixes before editing the description."""
     last = _last_round(pr)
     if (
         last is None
@@ -671,7 +673,9 @@ def recheck_label_additions(pr: dict) -> list[tuple[str, str]]:
     (a queued round), and has no sweep, waiver or second model's `ok:` label; the model
     that reviewed last did not approve, has rounds left, and the loop's last round
     approved after that review. After a conditional approval it waits until the head
-    has moved past the commit Opus read, so the model reads the conditional's fixes.
+    has moved past the commit Opus read, so the model reads the conditional's fixes, or
+    the description was edited after the round with no review thread open
+    (`_conditional_fixes_pending`).
 
     A label a person took off after that approval stays off: that was their decision.
     The dashboard's own removals (a commit made after its label) do not count, so the
