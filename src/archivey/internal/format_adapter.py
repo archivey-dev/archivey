@@ -653,11 +653,12 @@ class _PluginAdapter(BaseArchiveReader):
         # it straight through, and no codec below would refuse an over-read for it.
         data = _full_count(data)
         whole_file = not one_stream
+        call = "decompress_block" if block else "decompress"
         self._refuse_codec_off_by_policy(method)
         is_stream = isinstance(method, (StreamFormat, PluginStream))
         if one_stream and is_stream and method not in _ONE_STREAM_FORMATS:
             raise UnsupportedFeatureError(
-                f"ReaderContext.decompress(one_stream=True) does not decode "
+                f"ReaderContext.{call}(one_stream=True) does not decode "
                 f"{method.name}: its decoder cannot refuse bytes after its end",
                 source_format=self._format,
                 archive_name=self._archive_name,
@@ -674,7 +675,7 @@ class _PluginAdapter(BaseArchiveReader):
             codec = _PLUGIN_CODECS.get(method)
         if codec is None:
             raise UnsupportedFeatureError(
-                f"ReaderContext.decompress() does not decode {method.name}",
+                f"ReaderContext.{call}() does not decode {method.name}",
                 source_format=self._format,
                 archive_name=self._archive_name,
             )
