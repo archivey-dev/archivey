@@ -1030,7 +1030,8 @@ with the limit and keeps nothing.
 - `check_archive_ratio(total, archive_size=..., what=...)` holds work your reader
   repeats by its own choice (a cached block decoded again for each member that needs
   it) to `DecoderLimits.max_ratio` times the archive's size. The check is stateless:
-  keep one running total and call it each time the total grows.
+  keep one running total and call it each time the total grows. With `archive_size`
+  `None` (unknown) or 0, no ratio is checked.
 - `skip_decoded(read, n)` decodes and drops `n` bytes through your `read(k)`, counting
   them toward `max_nest_decoded_bytes`: the start of a solid block, decoded to reach a
   member inside it. A member stream's bytes are counted already. It returns the bytes

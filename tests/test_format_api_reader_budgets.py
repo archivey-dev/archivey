@@ -145,9 +145,10 @@ def test_a_total_past_the_ratio_is_refused_with_what_it_counts() -> None:
         context.check_archive_ratio(1001, archive_size=100, what="blocks decoded again")
 
 
-def test_an_unknown_archive_size_checks_no_ratio() -> None:
+@pytest.mark.parametrize("size", [None, 0], ids=["unknown", "zero"])
+def test_an_unknown_or_zero_archive_size_checks_no_ratio(size: int | None) -> None:
     context = _context(ArchiveyConfig(decoder_limits=_RATIO))
-    context.check_archive_ratio(1 << 40, archive_size=None, what="blocks")
+    context.check_archive_ratio(1 << 40, archive_size=size, what="blocks")
 
 
 def test_the_ratio_refusal_carries_the_readers_refusal_stamp() -> None:

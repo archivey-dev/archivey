@@ -255,8 +255,8 @@ nothing during a member read; `decompress()` and `decompress_block()` SHALL NOT 
 that budget themselves.
 `ReaderContext.check_archive_ratio(total, archive_size=, what=)` SHALL raise
 `ResourceLimitError`, stamped as the reader's own refusal, when `total` passes
-`max_ratio` times `archive_size` above the activation threshold, and SHALL keep no
-state between calls.
+`max_ratio` times `archive_size` above the activation threshold, SHALL check no ratio
+when `archive_size` is `None` or 0, and SHALL keep no state between calls.
 `ReaderContext.register_spanning_pass(run)` SHALL make `verify_all()` call
 `run(check_open)` after it reads the members and return `True`, and SHALL do nothing and
 return `False` on a context archivey did not build.
