@@ -1685,8 +1685,9 @@ class ReaderContext:
         check is stateless: the reader keeps one running ``total`` for that work and
         calls this each time it grows. ``what`` says what ``total`` counts, for the
         message ("blocks decoded again"). ``archive_size`` is the length of the bytes
-        ``total`` was decoded from, ``None`` when unknown (the ratio is then not
-        checked).
+        ``total`` was decoded from, ``None`` when unknown; with ``None`` or 0 the
+        ratio is not checked, as archivey's own ratio is not on a source of no known
+        length.
         """
         _check_declared(total, "check_archive_ratio")
         from archivey.internal.bomb_tracker import refuse_past_archive_ratio
