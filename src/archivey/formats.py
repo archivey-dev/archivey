@@ -2459,8 +2459,8 @@ class CodecHandler(ABC):
     built-in probe. It answers with a verdict, as :attr:`FormatHandler.probe`
     does. A probe opts into a :class:`ProbeContext`, to read further or to try its
     decoder, by a keyword-only parameter named ``context``
-    (``def probe(prefix, *, context)``). A probe without a parameter named
-    ``context`` is called with the bytes alone, whatever else it accepts."""
+    (``def probe(prefix, *, context)``). A probe that cannot take ``context`` by
+    keyword is called with the bytes alone, whatever else it accepts."""
 
     concatenated: ClassVar[bool] = True
     """Whether a stream may follow the first, its output after the first's, as

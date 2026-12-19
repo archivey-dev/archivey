@@ -764,18 +764,19 @@ a `mode` with more than permission bits, and a `name_key` that `extra` repeats.
 
 ### Requirement: A codec's probe may take a probe context
 
-A `CodecHandler.probe` with a parameter named `context` SHALL be called with the
-detection bytes and a `ProbeContext` as `context=`; one without SHALL be called with the
-bytes alone, whatever else it accepts. `ProbeContext.read_at` and `read_available` SHALL
-serve the bytes detection holds first and read further only under the detection budget,
-returning `None` past it, and SHALL raise `ArchiveyUsageError` for a negative offset or
-length. `ProbeContext.decodes()` SHALL decode the handed bytes with the handler's own
-decompressor under the caller's decoder limits and process isolation, failing a stream
-that has not ended when the bytes are the whole source. `decodes(end)` SHALL decode the
-source's first `end` bytes, charged to the detection budget before they are read, and
-SHALL return `None` when the budget, the 1 MiB probe reach or the source does not cover
-them. A `ResourceLimitError` from the context SHALL propagate out of the probe as "can't
-tell"; any other error SHALL be no match, logged.
+A `CodecHandler.probe` with a parameter named `context` that can be passed by keyword
+SHALL be called with the detection bytes and a `ProbeContext` as `context=`; one without
+SHALL be called with the bytes alone, whatever else it accepts. `ProbeContext.read_at`
+and `read_available` SHALL serve the bytes detection holds first and read further only
+under the detection budget, returning `None` past it, and SHALL raise
+`ArchiveyUsageError` for a negative offset or length. `ProbeContext.decodes()` SHALL
+decode the handed bytes with the handler's own decompressor under the caller's decoder
+limits and process isolation, failing a stream that has not ended when the bytes are the
+whole source. `decodes(end)` SHALL decode the source's first `end` bytes, charged to the
+detection budget before they are read, and SHALL return `None` when the budget, the 1
+MiB probe reach or the source does not cover them. A `ResourceLimitError` from the
+context SHALL propagate out of the probe as "can't tell"; any other error SHALL be no
+match, logged.
 
 #### Scenario: a probe that reads and decodes
 

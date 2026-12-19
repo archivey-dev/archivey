@@ -107,6 +107,8 @@ def test_a_probe_opts_in_by_a_parameter_named_context() -> None:
     # Another second parameter is not an opt-in: such a probe gets the bytes alone.
     assert not takes_context(lambda prefix, extra=None: None)
     assert not takes_context(lambda prefix, *args, **kwargs: None)
+    # A positional-only ``context`` cannot be passed by keyword: not an opt-in.
+    assert not takes_context(lambda prefix, context, /: None)
 
 
 def test_a_probe_without_a_context_parameter_gets_the_bytes_alone(
