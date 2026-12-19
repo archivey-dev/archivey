@@ -953,6 +953,9 @@ class TarReader(BaseArchiveReader):
         # PAX values that are not.
         self._codec = encoding if encoding is not None else "utf-8"
         self._source = source
+        # More than one only for a file cut into byte slices (``x.tar.gz.part01`` …),
+        # joined before this reader sees it.
+        self._volume_count = source.volume_count
         self._compressed = format.stream != StreamFormat.UNCOMPRESSED
         # Streaming only: the buffer in front of the codec stream or the source, built
         # by this reader, so closed by it. Random access keeps each walk's view
@@ -3786,7 +3789,7 @@ class TarReader(BaseArchiveReader):
             member_count=None,  # no central directory: a count requires a full scan
             comment=None,
             is_encrypted=False,
-            is_multivolume=False,
+            is_multivolume=self._volume_count > 1,
             cost=cost,
         )
 

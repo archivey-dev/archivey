@@ -282,6 +282,9 @@ class _PluginAdapter(BaseArchiveReader):
             open_site=open_site,
         )
         self._source = source
+        # More than one only for a file cut into byte slices (``x.cpio.part01`` …),
+        # joined before the plugin sees it.
+        self._volume_count = source.volume_count
         self._plugin = plugin
         self._usage.note_backend("reader", handler_name(plugin), format.display_name)
         # The caller's ``fallback_encoding``, for a nested reader (``_open_nested``).
@@ -1473,7 +1476,7 @@ class _PluginAdapter(BaseArchiveReader):
             member_count=None,
             comment=info.comment,
             is_encrypted=bool(info.is_encrypted),
-            is_multivolume=False,
+            is_multivolume=self._volume_count > 1,
             cost=cost,
             extra=extra,
         )

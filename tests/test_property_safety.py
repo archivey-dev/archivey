@@ -58,9 +58,9 @@ from archivey.internal.volumes import (
     _NUMBERED_VOLUME_RE,
     _OLD_RAR_CONTINUATION_RE,
     _RAR_PART_RE,
+    _SPLIT_PART_RE,
     _VOLUME_SCHEMES,
-    _numbered_part_number,
-    _rar_part_number,
+    _part_number,
     discover_volume_siblings,
     next_rar_volume_name,
     rar_volume_name,
@@ -573,6 +573,7 @@ _valid_volume_names = st.one_of(
     st.from_regex(r"[A-Za-z0-9_]{1,12}\.part[0-9]{1,3}\.sfx", fullmatch=True),
     st.from_regex(r"[A-Za-z0-9_]{1,12}\.r[0-9]{2}", fullmatch=True),
     st.from_regex(r"[A-Za-z0-9_]{1,12}\.rar", fullmatch=True),
+    st.from_regex(r"[A-Za-z0-9_]{1,12}(\.tar)?\.gz\.part[0-9]{1,3}", fullmatch=True),
 )
 _volume_style_names = st.one_of(
     _valid_volume_names,
@@ -587,13 +588,14 @@ _volume_style_names = st.one_of(
 @example(name="x.zip." + "1" * 5000)
 @example(name="x.part" + "1" * 5000 + ".rar")
 @example(name="x.part" + "1" * 5000 + ".exe")
+@example(name="x.tar.part" + "1" * 5000)
 # The old-scheme letter past ``U+10FFFF`` has no successor, and ``chr()`` raised.
 @example(name="a.\U0010ffff99")
 @given(name=_volume_style_names)
 def test_volume_part_helpers_total(name: str) -> None:
     for number in (
-        _numbered_part_number(name),
-        _rar_part_number(name),
+        _part_number(_NUMBERED_VOLUME_RE, name),
+        _part_number(_RAR_PART_RE, name),
     ):
         assert isinstance(number, int) and number >= 0
     following = next_rar_volume_name(name, old_numbering=True)
@@ -602,6 +604,8 @@ def test_volume_part_helpers_total(name: str) -> None:
     _NUMBERED_VOLUME_RE.match(name)
     _RAR_PART_RE.match(name)
     _OLD_RAR_CONTINUATION_RE.match(name)
+    _SPLIT_PART_RE.match(name)
+    assert _part_number(_SPLIT_PART_RE, name) >= 0
 
 
 # Discovery classifies a name by the first scheme that matches, so the schemes'
@@ -611,6 +615,9 @@ def test_volume_part_helpers_total(name: str) -> None:
 @example(name="my.part1.r00")
 # ``\d`` matched Arabic-Indic zeros, so this was numbered and old-scheme RAR at once.
 @example(name="0.7z.\u066000")
+@example(name="lean.tar.gz.part01")
+@example(name="x.part1.rar.part2")
+@example(name="x.rar.part1.rar")
 @given(name=_volume_style_names)
 def test_volume_schemes_are_disjoint(name: str) -> None:
     matched = [p.pattern for p in _VOLUME_SCHEMES if p.match(name) is not None]
@@ -656,7 +663,7 @@ def test_volume_part_numbers_sort_stable(
     base: str, extension: str, parts: list[int]
 ) -> None:
     names = [f"{base}.{extension}.{p:03d}" for p in parts]
-    parsed = [_numbered_part_number(n) for n in names]
+    parsed = [_part_number(_NUMBERED_VOLUME_RE, n) for n in names]
     assert parsed == parts
     assert sorted(parsed) == sorted(parts)
     assert len(parsed) == len(set(parsed))

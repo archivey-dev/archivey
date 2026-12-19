@@ -1873,7 +1873,7 @@ def test_numbered_volume_message_is_sized_by_file_count_not_part_number() -> Non
     be missing.
     """
     start = time.monotonic()
-    message = volumes_mod._numbered_volume_sequence_error("x.7z", [1, 10**9])
+    message = volumes_mod._byte_slice_sequence_error("x.7z", [1, 10**9])
     elapsed = time.monotonic() - start
 
     assert message == (
@@ -1887,7 +1887,7 @@ def test_numbered_volume_repeat_detection_does_not_rescan_per_part() -> None:
     """The repeat branch counts once; it used to call ``list.count`` per distinct part."""
     parts = list(range(1, 20_001)) + [1]
     start = time.monotonic()
-    message = volumes_mod._numbered_volume_sequence_error("x.7z", parts)
+    message = volumes_mod._byte_slice_sequence_error("x.7z", parts)
     elapsed = time.monotonic() - start
 
     assert "part 1 given more than once" in message
@@ -1933,7 +1933,7 @@ def test_lone_numbered_volume_message_is_not_sized_by_its_part_number(
 def test_lone_numbered_volume_message_names_up_to_the_cap(
     name: str, counted: bool
 ) -> None:
-    error = volumes_mod.incomplete_lone_numbered_volume_error(name)
+    error = volumes_mod.incomplete_lone_byte_slice_error(name)
     assert error is not None
     message = str(error)
     assert "vol.7z.008" in message
@@ -1965,18 +1965,23 @@ def test_numbered_part_number_too_long_to_parse_is_not_a_volume_name(
     with pytest.raises(TruncatedError, match="spanned"):
         open_archive(stream)
 
-    assert volumes_mod.incomplete_lone_numbered_volume_error(f"x.zip.{digits}") is None
-    assert volumes_mod.incomplete_lone_numbered_volume_error("x.zip.999999")
-    assert volumes_mod.incomplete_lone_numbered_volume_error("x.zip.1000000") is None
+    assert volumes_mod.incomplete_lone_byte_slice_error(f"x.zip.{digits}") is None
+    assert volumes_mod.incomplete_lone_byte_slice_error("x.zip.999999")
+    assert volumes_mod.incomplete_lone_byte_slice_error("x.zip.1000000") is None
 
     # The cap is on the value, not the width: zero padding does not count.
-    assert volumes_mod.incomplete_lone_numbered_volume_error("x.zip.0999999")
-    assert volumes_mod.incomplete_lone_numbered_volume_error("x.zip.0001000000") is None
-    assert volumes_mod.incomplete_lone_numbered_volume_error("x.zip." + "0" * 5000)
+    assert volumes_mod.incomplete_lone_byte_slice_error("x.zip.0999999")
+    assert volumes_mod.incomplete_lone_byte_slice_error("x.zip.0001000000") is None
+    assert volumes_mod.incomplete_lone_byte_slice_error("x.zip." + "0" * 5000)
     # The same value cap on the `.partN` scheme.
-    assert volumes_mod._rar_part_number("x.part0999999.rar") == 999999
-    assert volumes_mod._rar_part_number("x.part1000000.rar") == 0
-    assert volumes_mod._rar_part_number("x.part0001000000.rar") == 0
+    assert (
+        volumes_mod._part_number(volumes_mod._RAR_PART_RE, "x.part0999999.rar")
+        == 999999
+    )
+    assert volumes_mod._part_number(volumes_mod._RAR_PART_RE, "x.part1000000.rar") == 0
+    assert (
+        volumes_mod._part_number(volumes_mod._RAR_PART_RE, "x.part0001000000.rar") == 0
+    )
 
     # The explicit sequence: name validation used to raise before the open did.
     # The stat's own error, as for a first path (here the name is too long).
@@ -2003,7 +2008,7 @@ def test_numbered_volume_message_names_every_missing_part(
     answering, which is the opposite of the honest error the project promises for
     damaged input.
     """
-    assert volumes_mod._numbered_volume_sequence_error("x.7z", parts).endswith(expected)
+    assert volumes_mod._byte_slice_sequence_error("x.7z", parts).endswith(expected)
 
 
 @pytest.mark.parametrize("parts", [[0, 1], [0, 2], [0, 1, 2], [0, 1, 3]])
@@ -2017,7 +2022,7 @@ def test_zero_numbered_part_is_named_not_called_out_of_order(parts: list[int]) -
     out. ``split -b … -d`` numbers from ``000`` and leaves a base name the pattern
     matches, so this is a shape a caller can land on by accident.
     """
-    message = volumes_mod._numbered_volume_sequence_error("x.7z", parts)
+    message = volumes_mod._byte_slice_sequence_error("x.7z", parts)
     assert "is not numbered from 1" in message
     assert "part 0" in message
     assert "ascending order" not in message
