@@ -9,7 +9,10 @@ from typing import BinaryIO
 
 import pytest
 
+from archivey.exceptions import TruncatedError
 from archivey.formats import DEFAULT_TRAILING_SCAN, ReaderSource
+from archivey.internal.streams.streamtools.shared import SharedSource
+from tests.streams_util import ShortReadBytesIO
 
 _DATA = bytes(range(256)) * 4
 
@@ -90,6 +93,19 @@ def test_a_local_source_takes_no_read_hints() -> None:
 def test_a_source_with_no_progress_callback_gives_no_reporter() -> None:
     source, _ = _source()
     assert source.read_progress("track.bin", 100) is None
+
+
+@pytest.mark.parametrize("spans", [[(0, 8)], [(0, 2), (2, 6)]], ids=["one", "two"])
+def test_view_spans_past_the_end_of_a_source_of_unknown_size_is_truncated(
+    spans: list[tuple[int | None, int]],
+) -> None:
+    # The size is not known, so the short span shows only when it is read: one span
+    # raises as two do, rather than ending at an ordinary EOF.
+    shared = SharedSource(ShortReadBytesIO(b"ABC"))
+    assert shared.size is None
+    source = ReaderSource(shared.view, None, None, shared.read_at)
+    with source.view_spans(spans) as stream, pytest.raises(TruncatedError):
+        stream.read(8)
 
 
 def test_view_spans_ends_where_a_span_runs_past_the_source() -> None:

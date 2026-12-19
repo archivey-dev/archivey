@@ -676,7 +676,11 @@ class ReaderSource:
                     break
             if not parts:
                 return self.view(0, 0)
-            if len(parts) == 1:
+            # One span returns its view, unless the source's size is unknown: then a
+            # short span is found only by reading it, which the joined view checks.
+            if len(parts) == 1 and (
+                self._size is not None or isinstance(parts[0], ZeroRun)
+            ):
                 return parts[0]
             return JoinedViews(parts)
         except BaseException:
