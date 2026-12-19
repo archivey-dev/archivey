@@ -41,7 +41,6 @@ from archivey.exceptions import (
     ResourceUnavailableError,
     TruncatedError,
     UnsupportedFeatureError,
-    exception_detail,
 )
 from archivey.formats import (
     IndexedFormatHandler,
@@ -56,6 +55,8 @@ from archivey.formats import (
     ReaderSource,
     TimeField,
     block_stream,
+    is_callback_error,
+    str_retained_bytes,
 )
 from archivey.internal.backends import (
     apfs,
@@ -68,11 +69,9 @@ from archivey.internal.backends.udif import (
     UdifImage,
     UdifSource,
     crc32_value,
+    detail_of,
 )
-from archivey.internal.listing_limits import str_retained_bytes
-from archivey.internal.nesting import refusal_stamp_of
 from archivey.internal.overrides import override
-from archivey.internal.streams.callers_source import from_source_callback
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
@@ -258,8 +257,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
                     self._report_unlisted(
                         candidate,
                         candidate.label,
-                        "an APFS container archivey does not read "
-                        f"({exception_detail(exc)})",
+                        f"an APFS container archivey does not read ({detail_of(exc)})",
                     )
                 else:
                     self._open_failure = self._open_failure or exc
@@ -273,7 +271,6 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         self._load_failure: ArchiveyError | None = None
         self._fatal: ArchiveyError | None = None
         self._trees: dict[int, apfs.FsTree] = {}
-        self._kept = 0
         self._names: list[str] | None = None
         # The volumes whose whole partition the run tables' CRC-32s cover (design
         # §7.2): their files are CHECKSUM, which ``verify_all()``'s pass proves.
@@ -287,8 +284,11 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         # the image-wide one (data fork, master checksum).
         self._table_results: dict[int, CorruptionError | _NotRun | None] | None = None
         self._image_result: CorruptionError | None = None
-        if any(self._checked) and context._spanning_pass is not None:
-            context._spanning_pass(self._check_partitions)
+        # Whether ``verify_all()`` will run the partition checks: only then are
+        # checks made at listing (a context built by hand runs none).
+        self._spanning = any(self._checked) and context.register_spanning_pass(
+            self._check_partitions
+        )
 
     # ── Open ─────────────────────────────────────────────────────────────────────────
 
@@ -378,19 +378,8 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         and filesystem trees, which member reads need) against
         ``max_metadata_bytes``, with what the listing holds and, for an archive read
         inside another, what the outer levels hold: ``charge_metadata`` lasts only
-        for a listing. Without the adapter's hook, the kept bytes are bounded
-        alone."""
-        keep = self._context._keep_metadata
-        if keep is not None:
-            keep(nbytes, what)
-            return
-        self._kept += nbytes
-        budget = self._context.config.listing_limits.max_metadata_bytes
-        if budget is not None and self._kept > budget:
-            raise ResourceLimitError(
-                f"Listing limit reached: max_metadata_bytes={budget} ({what} and what "
-                f"was read before it hold {self._kept} bytes)"
-            )
+        for a listing."""
+        self._context.charge_retained_metadata(nbytes, what=what)
 
     def _load(self) -> list[_Unit]:
         """The volumes to list, in partition order: each HFS+ volume, and each volume
@@ -493,7 +482,6 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         units = self._load()
         names = self._volume_names()
         failure = self._load_failure
-        spanning = self._context._spanning_check
         check = None
         position = 0
         for index, unit in enumerate(units):
@@ -509,8 +497,8 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
             # APFS container share it.
             if index == 0 or units[index - 1].part != unit.part:
                 check = None
-                if self._checked[unit.part] and spanning is not None:
-                    check = self._checks[unit.part] = spanning(
+                if self._spanning and self._checked[unit.part]:
+                    check = self._checks[unit.part] = self._context.spanning_check(
                         ("dmg partition", unit.part)
                     )
             for record in self._ordered(unit, walk.members()):
@@ -745,7 +733,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
 
     # ── The checksum pass (design §7.2) ──────────────────────────────────────────────
 
-    def _check_partitions(self) -> None:
+    def _check_partitions(self, check_open: Callable[[], None]) -> None:
         """``verify_all()``'s pass: check each CRC-32 table that overlaps a checked
         volume's partition, whole, once; then pass or fail each volume's check. One
         table that overlaps two partitions fails both.
@@ -775,12 +763,12 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
                     if stopped is not None:
                         results[t] = _NotRun(stopped)
                         continue
-                    results[t] = result = self._check_table(t, draw)
+                    results[t] = result = self._check_table(t, draw, check_open)
                     if isinstance(result, _NotRun) and isinstance(
                         result.cause, ResourceLimitError
                     ):
                         stopped = result.cause
-            self._image_result = self._check_image()
+            self._image_result = self._check_image(check_open)
             self._table_results = results
         for index, table_indexes in over.items():
             check = self._checks.get(index)
@@ -801,38 +789,29 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
                 check.passed()
 
     def _pass_draw(self) -> Callable[[int], None]:
-        # Imported here, as the readers that hold member reads to the ratio do.
-        from archivey.internal.bomb_tracker import refuse_past_archive_ratio
-
-        config = self._context.config
+        context = self._context
         size = self._image.file_size
-        stamp = refusal_stamp_of(self._context)
         total = 0
 
         def draw(n: int) -> None:
             nonlocal total
             total += n
-            refuse_past_archive_ratio(
-                total,
-                limits=config.decoder_limits,
-                static_size=size,
-                consumed=None,
-                counted="runs the DMG checksum pass read",
-                owner=stamp,
+            context.check_archive_ratio(
+                total, archive_size=size, what="runs the DMG checksum pass read"
             )
 
         return draw
 
     def _check_table(
-        self, t: int, draw: Callable[[int], None]
+        self, t: int, draw: Callable[[int], None], check_open: Callable[[], None]
     ) -> CorruptionError | _NotRun | None:
         """Table ``t``'s CRC-32: ``None`` when it matches, the damage when it does not
         or a run does not decode, or why it could not be checked."""
         table = self._image.tables[t]
         try:
-            crc = self._image.table_crc(table, draw, self._context._checkpoint)
+            crc = self._image.table_crc(table, draw, check_open)
         except CorruptionError as exc:
-            if from_source_callback(exc):
+            if is_callback_error(exc):
                 raise
             error = CorruptionError(
                 f"the DMG run table {quoted(table.name)} could not be checked: "
@@ -841,7 +820,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
             error.__cause__ = exc
             return error
         except (UnsupportedFeatureError, ResourceLimitError) as exc:
-            if isinstance(exc, ResourceUnavailableError) or from_source_callback(exc):
+            if isinstance(exc, ResourceUnavailableError) or is_callback_error(exc):
                 raise
             return _NotRun(exc)
         if crc != table.checksum:
@@ -853,7 +832,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
             )
         return None
 
-    def _check_image(self) -> CorruptionError | None:
+    def _check_image(self, check_open: Callable[[], None]) -> CorruptionError | None:
         """The ``koly`` block's checksums, when they are CRC-32s: the data fork's (its
         stored bytes, read once more) and the master checksum (a CRC-32 of the tables'
         CRC-32s in property-list order, checked only when every table has one)."""
@@ -870,7 +849,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
                 )
         stored = crc32_value(koly.data_checksum)
         if stored is not None:
-            got = image.data_fork_crc(self._context._checkpoint)
+            got = image.data_fork_crc(check_open)
             if got != stored:
                 return CorruptionError(
                     f"the UDIF data fork ({koly.data_fork_length} bytes at offset "
@@ -1284,15 +1263,14 @@ class _VolumeWalk:
                 except ArchiveyError as exc:
                     problem = (
                         "has a com.apple.decmpfs attribute that cannot be read "
-                        f"({exception_detail(exc)})"
+                        f"({detail_of(exc)})"
                     )
             if head is not None and problem is None:
                 try:
                     size = hfsplus.parse_decmpfs(head).size
                 except ArchiveyError as exc:
                     problem = (
-                        "has a damaged com.apple.decmpfs attribute "
-                        f"({exception_detail(exc)})"
+                        f"has a damaged com.apple.decmpfs attribute ({detail_of(exc)})"
                     )
         if problem is not None:
             member.size = 0
@@ -1325,7 +1303,7 @@ class _VolumeWalk:
                 reason="damaged",
                 message=(
                     f"The target of the HFS+ symlink {quoted(member.name)} cannot be "
-                    f"read: {exception_detail(exc)}"
+                    f"read: {detail_of(exc)}"
                 ),
                 target_in_archive=True,
             )
@@ -1641,7 +1619,7 @@ class _ApfsWalk:
                     CorruptionError,
                     (
                         f"{what} has a damaged com.apple.decmpfs attribute "
-                        f"({exception_detail(exc)})"
+                        f"({detail_of(exc)})"
                     ),
                 ),
             )
@@ -1690,7 +1668,7 @@ class _ApfsWalk:
                 reason="damaged",
                 message=(
                     f"The target of the APFS symlink {quoted(member.name)} cannot be "
-                    f"read: {exception_detail(exc)}"
+                    f"read: {detail_of(exc)}"
                 ),
                 target_in_archive=True,
             )

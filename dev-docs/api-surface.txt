@@ -1468,7 +1468,10 @@ field archivey.formats.ReaderArchiveInfo.is_solid: bool
 class archivey.formats.ReaderContext()
 property archivey.formats.ReaderContext.archive_name: str | None
 method archivey.formats.ReaderContext.charge_key_derivation(self, rounds: int) -> None
+method archivey.formats.ReaderContext.charge_listing_decoded(self, nbytes: int) -> None
 method archivey.formats.ReaderContext.charge_metadata(self, nbytes: int, *, what: str) -> None
+method archivey.formats.ReaderContext.charge_retained_metadata(self, nbytes: int, *, what: str) -> None
+method archivey.formats.ReaderContext.check_archive_ratio(self, total: int, *, archive_size: int | None, what: str) -> None
 method archivey.formats.ReaderContext.check_compression_allowed(self, method: CompressionAlgorithm) -> None
 method archivey.formats.ReaderContext.check_decoder_memory(self, declared: int, *, what: str, counted_from: str | None = None) -> None
 property archivey.formats.ReaderContext.config: ArchiveyConfig
@@ -1485,6 +1488,7 @@ method archivey.formats.ReaderContext.normalize_name(self, name: str, member_typ
 method archivey.formats.ReaderContext.open_nested(self, data: BinaryIO | io.RawIOBase, format: ArchiveFormat, *, under: str | None = None, keep_out: Iterable[str] = ()) -> Iterator[MemberSpan]
 method archivey.formats.ReaderContext.options(self, cls: type[OptionsT]) -> OptionsT
 method archivey.formats.ReaderContext.read_nested(self, span: MemberSpan) -> tuple[bytes, MemberSpan]
+method archivey.formats.ReaderContext.register_spanning_pass(self, run: Callable[[Callable[[], None]], None]) -> bool
 method archivey.formats.ReaderContext.report(self, code: DiagnosticCode, message: str, details: DiagnosticContext, *, member: ArchiveMember | None = None) -> None
 method archivey.formats.ReaderContext.require_library(self, name: str, *, purpose: str) -> None
 method archivey.formats.ReaderContext.set_dos_time(self, member: ArchiveMember, field: TimeField, stamp: int, *, source: str) -> None
@@ -1546,10 +1550,12 @@ field archivey.formats.StoredMetadata.size: int | None = None
 class archivey.formats.StreamChecksumError(CorruptionError)
 init archivey.formats.StreamChecksumError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.formats.StreamChecksumError.report: ExtractionReport | None
+alias archivey.formats.TimeField = Literal['modified', 'accessed', 'created']
 function archivey.formats.block_stream(size: int, block_size: int, read_block: Callable[[int], bytes | BinaryIO]) -> BinaryIO
 function archivey.formats.buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO
 function archivey.formats.collision_key(name: str, policy: ExtractionPolicy) -> str
 function archivey.formats.extracted_segments(name: str) -> list[str]
+function archivey.formats.is_callback_error(exc: BaseException) -> bool
 function archivey.formats.register_codec(handler: type[CodecHandler]) -> None
 function archivey.formats.register_format(handler: type[IndexedFormatHandler | SequentialFormatHandler]) -> None
 function archivey.formats.str_retained_bytes(value: str) -> int

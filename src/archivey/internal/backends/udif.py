@@ -44,16 +44,15 @@ from archivey.diagnostics import (
     DiagnosticCode,
 )
 from archivey.exceptions import (
+    ArchiveyError,
+    ArchiveyUsageError,
     CorruptionError,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
-    exception_detail,
 )
-from archivey.formats import ReaderContext, ReaderSource
+from archivey.formats import ReaderContext, ReaderSource, str_retained_bytes
 from archivey.internal import kernels
-from archivey.internal.listing_limits import str_retained_bytes
-from archivey.internal.nesting import refusal_stamp_of
 from archivey.internal.overrides import override
 from archivey.terminal import quoted
 
@@ -74,6 +73,20 @@ KOLY_SIGNATURE = b"koly" + (4).to_bytes(4, "big") + (512).to_bytes(4, "big")
 # Core's format table (``internal/format_table.py``) declares this block as DMG's
 # trailer, and a test keeps the two equal.
 KOLY_SIZE = 512
+
+
+def detail_of(exc: BaseException) -> str:
+    """The text of a caught exception inside a new message: an archivey error's own
+    message (unescaped, as written), a one-key ``KeyError``'s key, else ``str()``, or
+    the type's name when that is empty, so that a message never ends at a colon."""
+    if isinstance(exc, (ArchiveyError, ArchiveyUsageError)):
+        text = exc.raw_message
+    elif isinstance(exc, KeyError) and len(exc.args) == 1:
+        text = str(exc.args[0])
+    else:
+        text = str(exc)
+    return text or type(exc).__name__
+
 
 _KOLY = struct.Struct(">4sIIIQQQQQII16sII128sQQ120sII128sIQ12s")
 assert _KOLY.size == KOLY_SIZE
@@ -565,18 +578,9 @@ class UdifImage:
             f"the UDIF property list's {len(parsed)} blkx tables and {total_runs} "
             "declared runs"
         )
-        keep = self._context._keep_metadata
-        if keep is not None:
-            # With the listing and what other readers keep, for the reader's life, as
-            # ``DmgReader._keep`` charges APFS's trees.
-            keep(kept, what)
-        else:
-            budget = self._context.config.listing_limits.max_metadata_bytes
-            if budget is not None and kept > budget:
-                raise ResourceLimitError(
-                    f"Listing limit reached: max_metadata_bytes={budget} ({what} "
-                    f"weigh {kept} bytes)"
-                )
+        # With the listing and what other readers keep, for the reader's life, as
+        # ``DmgReader._keep`` charges APFS's trees.
+        self._context.charge_retained_metadata(kept, what=what)
         # The master checksum in the koly block is a CRC-32 of these, in this order.
         self.plist_checksums = [table[3] for table in parsed]
         parsed.sort(key=lambda table: (table[1], table[2]))
@@ -696,8 +700,7 @@ class UdifImage:
         except TruncatedError:
             whole = "decrypted image" if self._decrypted else "file"
             raise TruncatedError(
-                f"{what} at {self._offsets} {self._source._origin + offset} runs past "
-                f"the end of the {whole}"
+                f"{what} at {self._offsets} {offset} runs past the end of the {whole}"
             ) from None
 
     def run_count(self) -> int:
@@ -715,10 +718,9 @@ class UdifImage:
 
     def _where(self, index: int) -> str:
         codec = RUN_CODECS.get(self._kind[index], f"type 0x{self._kind[index]:08x}")
-        origin = self._source._origin
         return (
             f"the {codec} run for disk sector {self._start[index]} (stored at "
-            f"{self._offsets} {origin + self._offset[index]})"
+            f"{self._offsets} {self._offset[index]})"
         )
 
     def _decode_run(self, index: int, *, keep: bool = True) -> bytes:
@@ -745,16 +747,12 @@ class UdifImage:
             )
         in_house = _IN_HOUSE.get(kind)
         if in_house is not None:
-            refusal = self._context.config.formats._codec_refusal(in_house[0])
-            if refusal is not None:
-                raise UnsupportedFeatureError(f"{refusal}.")
+            self._context.check_compression_allowed(in_house[0])
         raw = self._read_file(self._offset[index], length, self._where(index))
         self._spend(decoded)
         # Every miss counts toward the listing's cap: the cache holds a few runs, so a
         # catalog spread over more runs than that decodes some of them again and again.
-        draw = self._context._listing_draw
-        if draw is not None:
-            draw(decoded)
+        self._context.charge_listing_decoded(decoded)
         if keep:
             reading: _MemberRead | None = getattr(self._reading, "member", None)
             if reading is not None and reading.again(index):
@@ -776,7 +774,7 @@ class UdifImage:
             # size or damage, not a cut file. A kernel panic stays the cause: it is a
             # bug, not damage (kernels/_select.py).
             raise CorruptionError(
-                f"{self._where(index)}: {exception_detail(exc)}"
+                f"{self._where(index)}: {detail_of(exc)}"
             ) from kernels.panic_of(exc)
         if len(data) != decoded:
             got = f"more than {decoded}" if len(data) > decoded else str(len(data))
@@ -836,17 +834,10 @@ class UdifImage:
         800), each costing a whole run, would stay under any multiple of what they
         return."""
         self._again += decoded
-        # Imported here, as the checksum pass imports it: the bomb tracker is only
-        # needed once a run is decoded again.
-        from archivey.internal.bomb_tracker import refuse_past_archive_ratio
-
-        refuse_past_archive_ratio(
+        self._context.check_archive_ratio(
             self._again,
-            limits=self._context.config.decoder_limits,
-            static_size=self.file_size,
-            consumed=None,
-            counted="UDIF runs that member reads decoded again",
-            owner=refusal_stamp_of(self._context),
+            archive_size=self.file_size,
+            what="UDIF runs that member reads decoded again",
         )
 
     def decodes_twice(self, reads: Iterable[Iterable[tuple[int, int]]]) -> bool:
