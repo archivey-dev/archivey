@@ -1464,11 +1464,13 @@ class archivey.formats.ReaderContext()
 property archivey.formats.ReaderContext.archive_name: str | None
 method archivey.formats.ReaderContext.charge_key_derivation(self, rounds: int) -> None
 method archivey.formats.ReaderContext.charge_metadata(self, nbytes: int, *, what: str) -> None
+method archivey.formats.ReaderContext.check_compression_allowed(self, method: CompressionAlgorithm) -> None
 method archivey.formats.ReaderContext.check_decoder_memory(self, declared: int, *, what: str, counted_from: str | None = None) -> None
 property archivey.formats.ReaderContext.config: ArchiveyConfig
 method archivey.formats.ReaderContext.decode_name(self, raw: bytes) -> str
 method archivey.formats.ReaderContext.decode_name_and_encoding(self, raw: bytes) -> tuple[str, str | None]
 method archivey.formats.ReaderContext.decompress(self, data: BinaryIO, method: CompressionAlgorithm | StreamFormat | PluginStream, *, size: int | None = None, properties: bytes | None = None, one_stream: bool = False) -> BinaryIO
+method archivey.formats.ReaderContext.decompress_block(self, data: bytes, method: CompressionAlgorithm | StreamFormat | PluginStream, *, max_size: int, one_stream: bool = False) -> bytes
 property archivey.formats.ReaderContext.encoding: str | None
 method archivey.formats.ReaderContext.hold(self, member: ArchiveMember, *, reason: str | None = None) -> None
 method archivey.formats.ReaderContext.link_target_unavailable(self, member: ArchiveMember, *, reason: str, message: str, target_in_archive: bool) -> None

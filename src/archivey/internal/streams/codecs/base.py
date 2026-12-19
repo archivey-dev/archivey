@@ -119,6 +119,7 @@ class Codec(Enum):
     UU = "uu"  # uuencoded files, and their begin-base64 variant
     BASE64 = "base64"  # bare base64 text
     LZO = "lzo"  # raw LZO1X (a SquashFS block)
+    LZ4_BLOCK = "lz4_block"  # a raw LZ4 block, no frame (a SquashFS block)
     # Filter-only (composed with raw LZMA; see LZMA_FILTER_IDS).
     DELTA = "delta"
     BCJ_X86 = "bcj_x86"
