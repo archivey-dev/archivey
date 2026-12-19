@@ -15,6 +15,8 @@ line. How to write the entry: see
 
 ### Added
 
+- `SpoolLimits.max_seek_bytes` (1 GiB): the most decoded bytes the member streams of one
+  archive, and of the archives opened inside it with `parent=`, keep for seeking.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
@@ -23,6 +25,13 @@ line. How to write the entry: see
 
 ### Changed
 
+- With `seekable_members=True`, a stream over a compressed or encrypted member keeps
+  what it decodes after its first backward seek that decodes again: the first 8 MiB in
+  memory, the rest in a temporary file, removed when the stream closes. Seeking back
+  into kept bytes decodes nothing; an inner ZIP read in reverse order through an LZMA
+  member went from 28 s to 0.5 s. A stream read forward only writes nothing, and a
+  member of a compressed TAR keeps nothing. `SpoolLimits(max_seek_bytes=0)` restores
+  the old behaviour.
 - A RAR5 member name in bytes no RAR writer produces now reports
   `MEMBER_NAME_ENCODING_MISMATCH`, so `DiagnosticPolicy.STRICT` refuses it. RAR5
   declares every name UTF-8; the two forms RAR itself writes outside strict UTF-8 (a

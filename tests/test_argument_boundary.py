@@ -475,6 +475,12 @@ def _cases(archive: Path, dest: Path) -> list[_Case]:
                 lambda b=bad: SpoolLimits(max_bytes=b),
             ),
             _case(
+                "SpoolLimits",
+                "max_seek_bytes",
+                bad,
+                lambda b=bad: SpoolLimits(max_seek_bytes=b),
+            ),
+            _case(
                 "SalvageLimits",
                 "max_search_bytes",
                 bad,
