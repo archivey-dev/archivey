@@ -1,6 +1,6 @@
 """The two calls a codec with no signature gets to find its own data
 (``archivey.formats``): a probe that takes a :class:`ProbeContext`, and
-:meth:`CodecCall.input_again`, which Brotli's handler uses to tell bytes after its
+:meth:`CodecCall.reopen_input`, which Brotli's handler uses to tell bytes after its
 stream from damage."""
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ class _Seen:
     answers: ClassVar[list[Any]] = []
 
 
-def _context_probe(prefix: bytes, context: ProbeContext) -> DetectionConfidence:
+def _context_probe(prefix: bytes, *, context: ProbeContext) -> DetectionConfidence:
     _Seen.prefix = prefix
     _Seen.context = context
     _Seen.answers.clear()
@@ -99,11 +99,36 @@ def context_codec() -> Any:
         yield _CONTEXT
 
 
-def test_a_probe_of_two_arguments_gets_a_context() -> None:
+def test_a_probe_opts_in_by_a_parameter_named_context() -> None:
     assert takes_context(_context_probe)
     assert takes_context(lambda prefix, context=None: None)
     assert not takes_context(lambda prefix: None)
     assert not takes_context(len)
+    # Another second parameter is not an opt-in: such a probe gets the bytes alone.
+    assert not takes_context(lambda prefix, extra=None: None)
+    assert not takes_context(lambda prefix, *args, **kwargs: None)
+
+
+def test_a_probe_without_a_context_parameter_gets_the_bytes_alone(
+    tmp_path: Path,
+) -> None:
+    seen: list[tuple[bytes, object]] = []
+
+    def probe(prefix: bytes, extra: object = "unset") -> DetectionConfidence:
+        seen.append((prefix, extra))
+        return DetectionConfidence.REJECTED
+
+    class Handler(ContextHandler):
+        pass
+
+    Handler.probe = staticmethod(probe)  # type: ignore[assignment]
+    path = tmp_path / "data.bin"
+    path.write_bytes(_probed(_TEXT))
+    with registration_scope(), pytest.raises(FormatDetectionError):
+        register_codec(Handler)
+        detect_format(path, config=_PROBE_ALL)
+    assert seen
+    assert all(extra == "unset" for _, extra in seen)
 
 
 def test_the_context_reads_past_the_prefix_and_decodes(
@@ -175,7 +200,7 @@ def test_a_one_argument_probe_still_gets_the_bytes_alone() -> None:
     assert seen and all(len(args) == 1 for args in seen)
 
 
-# --- input_again -----------------------------------------------------------------------
+# --- reopen_input -----------------------------------------------------------------------
 
 
 class AgainStream(PluginStream):
@@ -195,7 +220,7 @@ class _AgainDecompressor(ProbedDecompressor):
     def decompress(self, data: bytes, max_length: int = -1) -> bytes:
         if not self._looked:
             self._looked = True
-            again = self._call.input_again()
+            again = self._call.reopen_input()
             if again is None:
                 _AgainDecompressor.read.append(None)
             else:
@@ -215,7 +240,7 @@ class AgainHandler(CodecHandler):
         return _AgainDecompressor(call)
 
 
-def test_input_again_reads_the_input_from_its_start() -> None:
+def test_reopen_input_reads_the_input_from_its_start() -> None:
     _AgainDecompressor.read.clear()
     data = _probed(_TEXT)
     with registration_scope():
@@ -226,7 +251,7 @@ def test_input_again_reads_the_input_from_its_start() -> None:
     assert _AgainDecompressor.read == [data]
 
 
-def test_input_again_is_none_on_a_pipe() -> None:
+def test_reopen_input_is_none_on_a_pipe() -> None:
     _AgainDecompressor.read.clear()
     with registration_scope():
         register_codec(AgainHandler)
@@ -237,11 +262,11 @@ def test_input_again_is_none_on_a_pipe() -> None:
     assert _AgainDecompressor.read == [None]
 
 
-def test_input_again_is_none_outside_a_decode() -> None:
-    assert CodecCall().input_again() is None
+def test_reopen_input_is_none_outside_a_decode() -> None:
+    assert CodecCall().reopen_input() is None
 
 
-def test_input_again_starts_at_each_concatenated_streams_own_start() -> None:
+def test_reopen_input_starts_at_each_concatenated_streams_own_start() -> None:
     _AgainDecompressor.read.clear()
     first, second = _probed(_TEXT), _probed(_TEXT[::-1])
     with registration_scope():
@@ -251,7 +276,7 @@ def test_input_again_starts_at_each_concatenated_streams_own_start() -> None:
     assert _AgainDecompressor.read == [first + second, second]
 
 
-def test_input_again_starts_at_the_stream_not_the_file_position() -> None:
+def test_reopen_input_starts_at_the_stream_not_the_file_position() -> None:
     _AgainDecompressor.read.clear()
     data = _probed(_TEXT)
     source = io.BytesIO(b"x" * 10 + data)
@@ -263,7 +288,7 @@ def test_input_again_starts_at_the_stream_not_the_file_position() -> None:
     assert _AgainDecompressor.read == [data]
 
 
-def test_input_again_starts_at_the_block_a_seek_restarts_from() -> None:
+def test_reopen_input_starts_at_the_block_a_seek_restarts_from() -> None:
     from tests.test_codec_api_restart import (
         _BLOCKS,
         _DATA,
@@ -277,7 +302,7 @@ def test_input_again_starts_at_the_block_a_seek_restarts_from() -> None:
 
     class Handler(BlockHandler):
         def decompressor(self, call: CodecCall) -> Any:
-            again = call.input_again()
+            again = call.reopen_input()
             seen.append(None if again is None else again.read())
             return super().decompressor(call)
 
@@ -292,26 +317,26 @@ def test_input_again_starts_at_the_block_a_seek_restarts_from() -> None:
     assert seen[-1] == data[_IN[1] :]
 
 
-def test_a_pickled_call_reads_no_input_again() -> None:
+def test_a_pickled_call_reads_no_reopen_input() -> None:
     import copy
     import pickle
 
-    call = CodecCall(_input_again=lambda: io.BytesIO(b"x"))
-    assert call.input_again() is not None
-    assert pickle.loads(pickle.dumps(call)).input_again() is None
-    assert copy.deepcopy(call).input_again() is None
+    call = CodecCall(_reopen_input=lambda: io.BytesIO(b"x"))
+    assert call.reopen_input() is not None
+    assert pickle.loads(pickle.dumps(call)).reopen_input() is None
+    assert copy.deepcopy(call).reopen_input() is None
     # A shallow copy stays in this process, so it keeps the reader.
-    assert copy.copy(call).input_again() is not None
+    assert copy.copy(call).reopen_input() is not None
 
 
 class _GreedyStream(PluginStream):
     GREEDY = "toygreedy"
 
 
-def _greedy_probe(prefix: bytes, context: ProbeContext) -> DetectionConfidence:
+def _greedy_probe(prefix: bytes, *, context: ProbeContext) -> DetectionConfidence:
     _Seen.answers = [
         context.read_at(0, 2 << 20),
-        context.read_arrived(0, 2 << 20),
+        context.read_available(0, 2 << 20),
         context.read_at(0, 1 << 40),
     ]
     return DetectionConfidence.REJECTED

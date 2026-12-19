@@ -13,7 +13,7 @@ import logging
 import weakref
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO, overload
 
 from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
 from archivey.detection import DetectionConfidence
@@ -621,20 +621,20 @@ class HandlerCalls:
     def decompressor(
         self,
         restart: BlockStart | None = None,
-        input_again: Callable[[], BinaryIO | None] | None = None,
+        reopen_input: Callable[[], BinaryIO | None] | None = None,
     ) -> LeasedDecompressor:
         """The handler's decompressor, at ``restart`` when that is set (else where
         ``params`` says), holding the lease of the speedups it takes.
-        ``input_again`` is what its ``CodecCall.input_again()`` calls."""
+        ``reopen_input`` is what its ``CodecCall.reopen_input()`` calls."""
         speedups = self._policy.fresh()
         if restart is None:
-            call = _with_speedups(self._call, speedups, input_again)
+            call = _with_speedups(self._call, speedups, reopen_input)
         else:
             call = codec_call(
                 replace(self._params, restart=restart),
                 self._config,
                 speedups,
-                input_again,
+                reopen_input,
             )
         try:
             decompressor = self._handler.decompressor(call)
@@ -650,16 +650,16 @@ class HandlerCalls:
 def _with_speedups(
     call: CodecCall,
     speedups: CallSpeedups,
-    input_again: Callable[[], BinaryIO | None] | None = None,
+    reopen_input: Callable[[], BinaryIO | None] | None = None,
 ) -> CodecCall:
-    """A copy of ``call`` with ``speedups`` and ``input_again``: what
+    """A copy of ``call`` with ``speedups`` and ``reopen_input``: what
     ``dataclasses.replace`` gives, at a fraction of the cost, since it runs no
-    ``__init__`` (``CodecCall`` keeps its fields, ``_speedups`` and ``_input_again``
+    ``__init__`` (``CodecCall`` keeps its fields, ``_speedups`` and ``_reopen_input``
     in the instance's ``__dict__``)."""
     copy = object.__new__(CodecCall)
     copy.__dict__.update(call.__dict__)
     copy.__dict__["_speedups"] = speedups
-    copy.__dict__["_input_again"] = input_again
+    copy.__dict__["_reopen_input"] = reopen_input
     return copy
 
 
@@ -683,8 +683,8 @@ def handler_decompressor_factory(
     ``handler``: one :class:`HandlerCalls` for the decode, each decompressor
     checked by :meth:`StreamCodec.checked_decompressor`."""
     calls = HandlerCalls(handler, params, config, codec.stream_name)
-    return lambda restart, input_again=None: codec.checked_decompressor(
-        calls.decompressor(restart, input_again), config
+    return lambda restart, reopen_input=None: codec.checked_decompressor(
+        calls.decompressor(restart, reopen_input), config
     )
 
 
@@ -692,7 +692,7 @@ def codec_call(
     params: CodecParams,
     config: StreamConfig,
     speedups: CallSpeedups | None = None,
-    input_again: Callable[[], BinaryIO | None] | None = None,
+    reopen_input: Callable[[], BinaryIO | None] | None = None,
 ) -> CodecCall:
     """The :class:`CodecCall` a handler's decoder is given for ``params`` and
     ``config``."""
@@ -703,7 +703,7 @@ def codec_call(
         probe_bound=config.probe_read_bound,
         restart=params.restart,
         _speedups=speedups,
-        _input_again=input_again,
+        _reopen_input=reopen_input,
     )
 
 
@@ -731,18 +731,54 @@ def core_decompressor(call: CodecCall, stream_format: StreamFormat) -> Decompres
 PROBE_DECODE_MAX_END = PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE
 
 
+class _DetectionProbeContext:
+    """The :class:`~archivey.formats.ProbeContext` archivey hands one probe call."""
+
+    __slots__ = ("_decodes", "_read_at", "_read_available", "_source_length")
+
+    def __init__(
+        self,
+        source_length: int | None,
+        read_at: Callable[[int, int], bytes | None],
+        read_available: Callable[[int, int], tuple[bytes, bool] | None],
+        decodes: Callable[[int | None], bool | None],
+    ) -> None:
+        self._source_length = source_length
+        self._read_at = read_at
+        self._read_available = read_available
+        self._decodes = decodes
+
+    @property
+    def source_length(self) -> int | None:
+        return self._source_length
+
+    def read_at(self, offset: int, length: int) -> bytes | None:
+        return self._read_at(offset, length)
+
+    def read_available(self, offset: int, length: int) -> tuple[bytes, bool] | None:
+        return self._read_available(offset, length)
+
+    @overload
+    def decodes(self) -> bool: ...
+    @overload
+    def decodes(self, end: int) -> bool | None: ...
+    def decodes(self, end: int | None = None) -> bool | None:
+        return self._decodes(end)
+
+
 def takes_context(probe: Callable[..., object]) -> bool:
-    """Whether a handler's ``probe`` takes a second argument, the
-    :class:`~archivey.formats.ProbeContext`."""
+    """Whether a handler's ``probe`` opts into a
+    :class:`~archivey.formats.ProbeContext`: it has a parameter named ``context``
+    that can be passed by keyword. Any other probe gets the bytes alone."""
     try:
         signature = inspect.signature(probe)
     except (TypeError, ValueError):
         return False
-    try:
-        signature.bind(b"", None)
-    except TypeError:
-        return False
-    return True
+    parameter = signature.parameters.get("context")
+    return parameter is not None and parameter.kind in (
+        inspect.Parameter.KEYWORD_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
 
 
 def _bytes_at(
@@ -796,7 +832,7 @@ def probe_context(
     def read(offset: int, length: int) -> bytes | None:
         return _bytes_at(prefix, source_length, offset, length, read_at)
 
-    def read_arrived(offset: int, length: int) -> tuple[bytes, bool] | None:
+    def read_available(offset: int, length: int) -> tuple[bytes, bool] | None:
         if available is not None and source_length is None:
             if offset < 0 or length < 0:
                 read(offset, length)  # raises for a negative offset or length
@@ -834,12 +870,7 @@ def probe_context(
             decoder_limits=decoder_limits,
         )
 
-    return ProbeContext(
-        source_length=source_length,
-        read_at=read,
-        read_arrived=read_arrived,
-        decodes=decodes,
-    )
+    return _DetectionProbeContext(source_length, read, read_available, decodes)
 
 
 def _decodes_to(
@@ -902,8 +933,8 @@ def handler_content_probe(
     """A handler's ``probe`` as :meth:`StreamCodec.content_probe`.
 
     A format plugin's probe wrapper (``format_adapter.prefix_probe``) does the work:
-    one that raises or answers no verdict is no match, logged. A probe of one
-    argument gets the peeked prefix only; one of two gets a
+    one that raises or answers no verdict is no match, logged. A probe without a
+    ``context`` parameter gets the peeked prefix only; one with it gets a
     :class:`~archivey.formats.ProbeContext` too (:func:`probe_context`).
     """
     # Called with ``context=`` too, which ``ContentProbe`` (the registry's shape)

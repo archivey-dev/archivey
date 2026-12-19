@@ -1360,12 +1360,14 @@ class FastBlocks:
 ### A format with no signature
 
 A format whose files start with no fixed bytes has no `magic`; its `probe` tells its
-data apart instead, as `FormatHandler.probe` does for a container. A probe that takes
-one argument gets the bytes detection already holds and nothing more. A probe that must
-read further, or try its decoder, takes a second argument, a `ProbeContext`:
+data apart instead, as `FormatHandler.probe` does for a container. A probe gets the
+bytes detection already holds and nothing more. A probe that must read further, or try
+its decoder, opts in with a keyword-only parameter named `context`, and gets a
+`ProbeContext` there; a probe without a parameter of that name is called with the bytes
+alone, whatever else it accepts:
 
 ```python
-def probe(prefix: bytes, context: ProbeContext) -> DetectionConfidence:
+def probe(prefix: bytes, *, context: ProbeContext) -> DetectionConfidence:
     if not prefix.startswith(b"\x0b"):
         return DetectionConfidence.REJECTED
     if not context.decodes():  # the decoder takes the bytes handed over
@@ -1377,8 +1379,9 @@ def probe(prefix: bytes, context: ProbeContext) -> DetectionConfidence:
   know it cheaply. Do not reject because it is unknown.
 - `context.read_at(offset, length)` reads further, and returns `None` when the detection
   budget does not reach that far: keep the answer you have then. On a pipe it waits for
-  the bytes; `context.read_arrived(offset, length)` returns those that have arrived and
-  whether the source ended, so a writer that holds the pipe open does not stall it.
+  the bytes; `context.read_available(offset, length)` waits for the first byte, then
+  returns those that have arrived and whether the source ended, so a writer that holds
+  the pipe open does not stall it.
 - `context.decodes()` runs your own `decompressor()` over the bytes handed over, under
   the caller's limits and process isolation; with the whole source in hand, a stream that
   has not ended by its last byte does not decode. `context.decodes(end)` decodes the
@@ -1393,10 +1396,12 @@ Answer `PROBABLE` for a match, or `GUESS` for a weak one, which detection raises
 
 A library that fails the same way on damage and on bytes after the end of its stream
 (`brotli` does) cannot tell its caller where the stream ended. Its decoder can find out
-by decoding part of the input a second time: `call.input_again()` returns a new
-seekable reader of the decoder's input from its first byte, to the end of the data,
-without moving the decode. Read it only inside a call archivey makes to the decoder. It
-is `None` when the data cannot be read twice, such as a pipe: there, report the failure.
+by decoding part of the input a second time: `call.reopen_input()` returns a new,
+independent, seekable reader of the decoder's input. Its offset 0 is the first byte fed
+to this decoder (also for one built at a restart point), and it reads to the end of the
+data, past the stream's end too, without moving the decode. It is valid only during the
+active decode: read it inside a call archivey makes to the decoder. It is `None` when the
+data cannot be read twice, such as a pipe: there, report the failure.
 
 ### Reporting what the header stores
 

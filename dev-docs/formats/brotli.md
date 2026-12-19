@@ -149,7 +149,7 @@ last point where everything handed over had been decoded and returned. That poin
 a call that returned nothing: the library holds output back even from a call with no
 limit, so input is handed over in 64 KiB pieces and each is drained until it settles. It
 builds a fresh decompressor, brings it to that point by decoding the input again from
-its first byte (`CodecCall.input_again()`) with the output thrown away, and then hands
+its first byte (`CodecCall.reopen_input()`) with the output thrown away, and then hands
 over the bytes up to the failure one at a time, draining output before each byte. If the
 stream finishes on one of them, the rest is trailing data: the output lost with the
 failed call is delivered, skipping what the caller already had, and the bytes after the

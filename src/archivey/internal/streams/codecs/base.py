@@ -393,7 +393,7 @@ class ForwardProbeSample(io.BufferedIOBase, BinaryIO):
     decodes there.
 
     The workspace retains every fetched byte, so a decoder that reads its input again
-    (``CodecCall.input_again``) can seek inside this view. BufferedIOBase keeps the
+    (``CodecCall.reopen_input``) can seek inside this view. BufferedIOBase keeps the
     codec from adding a fill-count buffering layer: each arrived chunk must reach the
     decoder before another source read. Once the decompressor reaches the end of its
     stream (:meth:`watching`), the view ends without an optional pipe read.
@@ -641,9 +641,9 @@ class StreamCodec:
         restart block or at the stream's start: :meth:`restartable_decompressor`. A
         codec whose decompressors share setup across the streams of one decode (a
         handler's call, read once for a file of many small frames) overrides it.
-        ``input_again``, which ``FramedDecoder`` passes a codec with plugin restart
-        states, is for a handler's call only (``CodecCall.input_again``)."""
-        return lambda restart, input_again=None: self.restartable_decompressor(
+        ``reopen_input``, which ``FramedDecoder`` passes a codec with plugin restart
+        states, is for a handler's call only (``CodecCall.reopen_input``)."""
+        return lambda restart, reopen_input=None: self.restartable_decompressor(
             params, config, restart
         )
 

@@ -764,9 +764,10 @@ a `mode` with more than permission bits, and a `name_key` that `extra` repeats.
 
 ### Requirement: A codec's probe may take a probe context
 
-A `CodecHandler.probe` that takes a second argument SHALL be called with the detection
-bytes and a `ProbeContext`; one that takes one SHALL be called with the bytes alone.
-`ProbeContext.read_at` and `read_arrived` SHALL serve the bytes detection holds first
+A `CodecHandler.probe` with a parameter named `context` SHALL be called with the
+detection bytes and a `ProbeContext` as `context=`; one without SHALL be called with the
+bytes alone, whatever else it accepts. `ProbeContext.read_at` and `read_available` SHALL
+serve the bytes detection holds first
 and read further only under the detection budget, returning `None` past it, and SHALL
 raise `ArchiveyUsageError` for a negative offset or length. `ProbeContext.decodes()`
 SHALL decode the handed bytes with the handler's own decompressor under the caller's
@@ -787,12 +788,14 @@ be no match, logged.
 | `decodes(2 MiB)` on a 1.3 MB source | `None` |
 | `read_at(-1, 4)`, `decodes(-1)` | `ArchiveyUsageError` |
 | a probe of one argument | called with the bytes alone |
+| a probe `(prefix, extra=None)` | called with the bytes alone |
 
 ### Requirement: A decoder may read its input again
 
-`CodecCall.input_again()` SHALL return, for a decompressor archivey builds over data
-that can seek, a new seekable reader of that decompressor's input from the first byte it
-is fed to the end of the data; reading it SHALL NOT move the decode. It SHALL return
+`CodecCall.reopen_input()` SHALL return, for a decompressor archivey builds over data
+that can seek, a new, independent seekable reader of that decompressor's input from the
+first byte it is fed (also after a restart) to the end of the data, past the stream's
+end; reading it SHALL NOT move the decode, and it is valid only during the active decode. It SHALL return
 `None` over data that cannot seek (a pipe), and for a call built outside a decode.
 Brotli SHALL use it to tell bytes after its stream (trailing data) from damage
 (`CorruptionError`), and over a pipe SHALL raise the error `brotli` gives for any byte
@@ -804,7 +807,7 @@ after the stream, however the bytes arrive.
 | --- | --- |
 | a decoder reads its input again on its first call, from a seekable source | the whole data; the read output is unchanged |
 | the same from a pipe | `None` |
-| `CodecCall().input_again()` | `None` |
+| `CodecCall().reopen_input()` | `None` |
 | a `.br` file with bytes appended | the payload, then `ARCHIVE_TRAILING_DATA` |
 | the same from a pipe | `CorruptionError` |
 

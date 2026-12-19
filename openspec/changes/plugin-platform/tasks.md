@@ -80,10 +80,11 @@
   `native_isolation` and `native_errors`, `CodecCall.native()` (the object in this
   process, or a stand-in in a child of core's pool), and `NativeError` for every listed
   library error in both places (R25, R26); its first users are the codec ports. Brotli
-  is done: `BrotliHandler` with the probe on the public `ProbeContext` (a probe of two
-  arguments: `source_length`, `read_at`, `read_arrived`, `decodes`), grading its own
+  is done: `BrotliHandler` with the probe on the public `ProbeContext` Protocol (a probe
+  with a keyword-only `context`: `source_length`, `read_at`, `read_available`,
+  `decodes`), grading its own
   match (`_brotli_probe_confidence` is out of core), its decoder through `call.native()`
-  (`brotli_worker.BrotliNative`), and `CodecCall.input_again()` for the replay that
+  (`brotli_worker.BrotliNative`), and `CodecCall.reopen_input()` for the replay that
   tells bytes after the stream from damage (the plan had not covered that: brotli fails
   the same way on both); core's table entry declares the probe and loads the handler on
   the first probe

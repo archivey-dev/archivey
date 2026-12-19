@@ -4313,8 +4313,8 @@ def prefix_probe(probe: object) -> ContentProbe:
     """Adapt a plugin's ``probe(prefix)`` to the registry's probe shape.
 
     The plugin gets the peeked prefix only: no ``read_at`` and no decode allowance, so
-    it cannot make detection read more of an untrusted source. A codec's probe that
-    takes a second argument is called with ``context=``, a
+    it cannot make detection read more of an untrusted source. A codec's probe with a
+    parameter named ``context`` is called with ``context=``, a
     :class:`~archivey.formats.ProbeContext` held to the detection budget
     (``codec_adapter``), and a ``ResourceLimitError`` from it propagates: "can't
     tell", which detection records. Its answer must be a
@@ -4342,7 +4342,9 @@ def prefix_probe(probe: object) -> ContentProbe:
         # one plugin must not change how unrelated input fails to be detected. Out of
         # memory and OS errors are not the probe's parsing, and propagate as everywhere.
         try:
-            verdict = probe(prefix) if context is None else probe(prefix, context)
+            verdict = (
+                probe(prefix) if context is None else probe(prefix, context=context)
+            )
         except (MemoryError, OSError):
             raise
         except Exception as exc:

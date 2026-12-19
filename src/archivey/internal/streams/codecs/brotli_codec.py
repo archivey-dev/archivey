@@ -47,7 +47,7 @@ _REPLAY_CHUNK = 65536
 _EMPTY_STREAM = b";"
 
 
-def probe_brotli(prefix: bytes, context: ProbeContext) -> DetectionConfidence:
+def probe_brotli(prefix: bytes, *, context: ProbeContext) -> DetectionConfidence:
     """Recognize a raw Brotli stream, which has no magic, from its framing and a
     bounded trial decode.
 
@@ -72,7 +72,7 @@ def probe_brotli(prefix: bytes, context: ProbeContext) -> DetectionConfidence:
         prefix,
         length,
         read_at=context.read_at,
-        read_available=context.read_arrived,
+        read_available=context.read_available,
     )
     if walk.proves_invalid or not context.decodes():
         return DetectionConfidence.REJECTED
@@ -104,7 +104,7 @@ class BrotliDecompressor:
     the error cannot tell the two apart. The decompressor finds out by replaying: a
     fresh decoder is brought to the last point where everything handed over had been
     decoded and delivered (``_settled``), by decoding the input again from the start
-    (:meth:`~archivey.formats.CodecCall.input_again`) with the output discarded, and
+    (:meth:`~archivey.formats.CodecCall.reopen_input`) with the output discarded, and
     the input from there to the failure is then handed over one byte at a time. If the
     stream finishes on one of those bytes, what follows is in :attr:`unused_data` and
     the output lost with the failed call is delivered; if not, the original error was
@@ -433,7 +433,7 @@ class BrotliHandler(CodecHandler):
 
     @override
     def decompressor(self, call: CodecCall) -> BrotliDecompressor:
-        return BrotliDecompressor(call.native, call.input_again())
+        return BrotliDecompressor(call.native, call.reopen_input())
 
     @override
     def translate_exception(self, exc: Exception) -> ArchiveyError | None:

@@ -22,8 +22,8 @@ line. How to write the entry: see
   leaves out names that only display oddly.
 - A compression format registered with `register_codec()` and no signature can read past
   the bytes its probe is handed, and try its decoder, under the detection budget: a
-  `CodecHandler.probe` that takes a second argument gets an
-  `archivey.formats.ProbeContext`. `CodecCall.input_again()` lets a decoder read its
+  `CodecHandler.probe` with a keyword-only `context` parameter gets an
+  `archivey.formats.ProbeContext`. `CodecCall.reopen_input()` lets a decoder read its
   input a second time, from its first byte, when the data can be read twice.
 
 ### Changed

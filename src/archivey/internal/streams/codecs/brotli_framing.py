@@ -21,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 
-# What ``ProbeContext.read_arrived`` is: the bytes at an offset that have arrived, and
+# What ``ProbeContext.read_available`` is: the bytes at an offset that have arrived, and
 # whether the source ended; ``None`` when the read is declined.
 ProbeReadAvailable = Callable[[int, int], "tuple[bytes, bool] | None"]
 

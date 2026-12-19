@@ -309,7 +309,7 @@ class FramedDecoder(BaseDecoder):
     ) -> None:
         self._new = new_decompressor
         # The data this decodes, which a handler's decompressor may read again
-        # (``CodecCall.input_again``): only with ``plugin_states``, a handler's codec.
+        # (``CodecCall.reopen_input``): only with ``plugin_states``, a handler's codec.
         self._source = source if plugin_states else None
         self._codec_name = codec_name
         self._plugin_states = plugin_states
@@ -404,15 +404,15 @@ class FramedDecoder(BaseDecoder):
 
     def _build(self, restart: BlockStart | None, start: int) -> Decompressor:
         """A decompressor whose first input byte is at ``start`` in the source, built
-        at ``restart`` when that is set. A handler's is given ``input_again``, which
+        at ``restart`` when that is set. A handler's is given ``reopen_input``, which
         reads the source again from ``start`` when it can seek."""
         if not self._plugin_states:
             return self._new(restart)
         source = self._source
         new: Any = self._new
         if source is None or not source.seekable():
-            return new(restart, input_again=None)
-        return new(restart, input_again=lambda: _InputAgain(source, start))
+            return new(restart, reopen_input=None)
+        return new(restart, reopen_input=lambda: _ReopenedInput(source, start))
 
     def recreate(self, point: SeekPoint, inner: BinaryIO) -> Decoder:
         return FramedDecoder(
@@ -887,8 +887,8 @@ class FramedDecoder(BaseDecoder):
         return self._index.build(inner, last_known)
 
 
-class _InputAgain(io.RawIOBase):
-    """:meth:`archivey.formats.CodecCall.input_again`: ``source`` read again from
+class _ReopenedInput(io.RawIOBase):
+    """:meth:`archivey.formats.CodecCall.reopen_input`: ``source`` read again from
     ``start``, as a reader of its own at offset 0. Each read puts ``source`` back where
     it was, so the decode that holds it does not move."""
 
