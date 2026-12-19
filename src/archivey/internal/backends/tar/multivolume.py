@@ -131,16 +131,18 @@ class StitchedTar:
 
     def check_member(self, entry: TarEntry) -> None:
         """Raise :class:`TruncatedError` when a join inside ``entry`` does not
-        continue it: a volume before the join is missing, or the volumes are out of
-        order."""
+        continue it (a volume before the join is missing, or the volumes are out of
+        order), or when ``entry`` has data and starts at or after a volume GNU tar
+        would have opened with an ``M`` header. In a list with no ``M`` header and no
+        label, raise :class:`UnsupportedFeatureError` instead."""
         start = entry.header_offset
         end = entry.data_offset + entry.stored_size
-        last = self.no_continuation
-        if last is not None and entry.stored_size > 0 and last.at <= start:
+        bare = self.no_continuation
+        if bare is not None and entry.stored_size > 0 and bare.at <= start:
             # A member with data after a volume GNU tar would have opened with an
             # ``M`` header: the volumes in between are missing.
             self._refuse(
-                last,
+                bare,
                 f"but {quoted(_shown(entry.name))}, which has data, comes after it, "
                 "and GNU tar writes one there",
             )

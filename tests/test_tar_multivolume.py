@@ -515,3 +515,21 @@ def test_a_gap_followed_only_by_empty_files_is_not_seen(tmp_path: Path) -> None:
     names = _list(_split_list_without_second_part(tmp_path, 0))
     assert names[0] == "a.bin"
     assert "t.tar" not in names
+
+
+def test_a_foreign_tar_after_a_gnu_volume_is_refused() -> None:
+    """``zero-end-2`` (an ``M`` header) ends on a member boundary; a plain TAR put in
+    place of ``zero-end-3`` starts with a member's own header, and that member has
+    data, where GNU tar would have written an ``M`` header."""
+    plain = io.BytesIO()
+    with tarfile.open(fileobj=plain, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        info = tarfile.TarInfo("z.bin")
+        info.size = 4000
+        tar.addfile(info, io.BytesIO(b"z" * 4000))
+    first, second, _third = _volumes("zero-end")
+    volumes = [io.BytesIO(first.read_bytes()), io.BytesIO(second.read_bytes())]
+    volumes.append(io.BytesIO(plain.getvalue()))
+    with pytest.raises(
+        TruncatedError, match="part 3 starts with no continuation header"
+    ):
+        _list(volumes)  # type: ignore[arg-type]
