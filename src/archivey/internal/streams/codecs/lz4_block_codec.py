@@ -34,6 +34,12 @@ else:
     override = getattr(typing, "override", lambda method: method)
 
 
+# The most an LZ4 block decodes to per byte of it, and the largest buffer size
+# ``lz4.block.decompress`` takes (a C ``int``).
+_MAX_RATIO = 255
+_INT_MAX = 2**31 - 1
+
+
 class Lz4BlockDecompressor:
     """One raw LZ4 block, decoded once its input has ended, to at most ``size``
     bytes. ``native`` builds the ``lz4.block`` decoder object (``call.native``).
@@ -42,6 +48,9 @@ class Lz4BlockDecompressor:
     and bounded already (a SquashFS block is no longer than the block size)."""
 
     def __init__(self, native: Callable[[], Any], size: int) -> None:
+        # ``size`` is a cap the caller gives, up to ``max_decoder_memory``, and
+        # ``lz4.block`` takes the buffer it decodes into as a C ``int`` and allocates
+        # it whole. :meth:`end_input` asks for no more than the block can decode to.
         self._native = native
         self._size = size
         self._in = bytearray()
@@ -63,8 +72,12 @@ class Lz4BlockDecompressor:
     def end_input(self) -> None:
         data = bytes(self._in)
         self._in = bytearray()
+        # An LZ4 sequence decodes to at most 255 bytes per byte it holds (each
+        # length byte adds at most 255), so a buffer of ``_MAX_RATIO * len(data)``
+        # bytes holds any block this input can be, and no buffer passes ``INT_MAX``.
+        capacity = min(self._size, _MAX_RATIO * len(data), _INT_MAX)
         try:
-            self._out = self._native().decompress(data, self._size)
+            self._out = self._native().decompress(data, capacity)
         except NativeError as exc:
             raise CorruptionError(
                 f"LZ4 block: {exc.message or exc.type_name}"
