@@ -76,9 +76,9 @@ on:
 # macOS and Windows 3.11), the newest dependency releases (`test-newest`), the
 # minimum versions whatever changed, and the link parity soak (`link-parity-soak`).
 # The Atheris fuzz runs nightly in atheris-fuzz.yml, not here. The split exists
-# because the organization's runners are shared (20 jobs at once, 5 of them macOS): full runs on
-# every push kept the queue's runs waiting for a runner until they timed out
-# (2026-10-29). Dispatch this workflow on a branch to run everything before queueing.
+# because the organization's runners are shared (20 jobs at once, 5 of them macOS):
+# full runs on every push kept the queue's runs waiting for a runner until they timed
+# out (2026-10-29). Dispatch this workflow on a branch to run everything before queueing.
 # Pull request runs read the Actions caches saved on main, which only the daily run
 # saves now, so after a `uv.lock` change they may install cold until the next daily run
 # (or a dispatch on main).
@@ -177,9 +177,11 @@ jobs:
     steps: &test-steps
       - uses: actions/checkout@v4
 
-      # The `all-newest` legs install releases nobody reviewed yet, so they neither
-      # restore nor save a cache that other jobs trust: this one, keyed on uv.lock before
-      # the leg re-locks, would match the pinned legs' key (and review-loop.yml's).
+      # The `all-newest` legs install releases nobody reviewed yet, so the workflow
+      # configures no cache restore or save for them: this one, keyed on uv.lock before
+      # the leg re-locks, would match the pinned legs' key (and review-loop.yml's). Code
+      # in such a release could still write cache entries itself, through the runner's
+      # own cache token; see `test-newest`.
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
@@ -657,7 +659,12 @@ jobs:
     # 30 as in `test`, plus the unar and 7-Zip builds these legs do without a cache.
     timeout-minutes: 40
     # The job runs code from releases nobody reviewed yet: read-only token, and no
-    # cache saves (see "Install uv" in the shared steps).
+    # cache saves configured (see "Install uv" in the shared steps). Not closed: code
+    # in a malicious release can read the runner's ACTIONS_RUNTIME_TOKEN (passwordless
+    # sudo) and save main-scoped cache entries under keys no entry holds yet, which
+    # later jobs would restore. No YAML setting removes that token. Accepted (no
+    # cooldown on the re-lock): the same code reaches every user who installs that
+    # day, and a cooldown would delay every alert by days.
     permissions:
       contents: read
     env: *test-env
