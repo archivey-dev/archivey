@@ -555,8 +555,11 @@ def _translate_rapidgzip(exc: Exception, label: str) -> ArchiveyError | None:
         return StreamChecksumError(
             f"Error reading {label} stream (rapidgzip): {exception_detail(exc)}"
         )
-    if isinstance(exc, (ValueError, RuntimeError)) and "IsalInflateWrapper" in text:
-        # RuntimeError up to 0.16.1; ValueError from 0.16.2.
+    if isinstance(exc, (ValueError, RuntimeError)) and (
+        "IsalInflateWrapper" in text or "ZlibInflateWrapper" in text
+    ):
+        # RuntimeError up to 0.16.1; ValueError from 0.16.2. The zlib wrapper is what
+        # 0.17's macOS build uses: it is built without ISA-L there.
         return CorruptionError(
             f"Error reading {label} stream (rapidgzip): {exception_detail(exc)}"
         )

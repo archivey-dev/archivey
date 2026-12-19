@@ -34,7 +34,7 @@ import pytest
 from archivey import open_archive
 from archivey.config import ArchiveyConfig, DecoderLimits
 from archivey.diagnostics import DiagnosticCode
-from archivey.exceptions import TruncatedError
+from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.hashing import crc32_combine
 from archivey.internal.streams import codecs
@@ -48,6 +48,7 @@ from archivey.internal.streams.codecs.rapidgzip_child import (
 )
 from archivey.internal.streams.codecs.rapidgzip_select import (
     _deflate_family_uses_accelerator,
+    _translate_rapidgzip,
 )
 from archivey.types import ArchiveFormat
 from tests.conftest import requires
@@ -1657,3 +1658,25 @@ def test_a_bzip2_layout_walk_that_failed_walks_again_on_the_retry(
             s.read()
         assert s.read() == expected
     assert calls[0] >= 2
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        # macOS: 0.17 builds without ISA-L, so its zlib wrapper reports a body error
+        # (seen on a cut BGZF block followed by the EOF block, macOS CI, 2026-12-19).
+        (
+            "[ZlibInflateWrapper][Thread 0x16f187000] Decoding failed with error code"
+            " -3 invalid block type! Already decoded 0 B."
+        ),
+        (
+            "[IsalInflateWrapper][Thread 1] Decoding failed with error code -1:"
+            " Invalid deflate block!"
+        ),
+    ],
+)
+def test_an_inflate_wrapper_error_is_corruption(message: str) -> None:
+    """Both of rapidgzip's inflate wrappers raise a body error as ValueError, and it
+    must reach the caller as the same CorruptionError the standard library gives."""
+    error = _translate_rapidgzip(ValueError(message), "gzip")
+    assert type(error) is CorruptionError
