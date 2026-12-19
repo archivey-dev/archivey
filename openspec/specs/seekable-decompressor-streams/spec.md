@@ -171,15 +171,16 @@ signature, so that whether the isolation is still needed stays measurable.
 
 ### Requirement: DEFLATE-family random access uses rapidgzip
 
-The system SHALL use `rapidgzip` (the `[seekable]` accelerator, `>=0.16.0`) as the optional
-random-access/parallel backend for raw DEFLATE (`deflate` codec) and zlib-wrapped DEFLATE
-(`zlib` codec), in addition to gzip. rapidgzip auto-detects `GZIP`/`ZLIB`/`DEFLATE`, so the
-codec SHALL pass the stream through unwrapped — no synthetic gzip header/footer. Selection is
-gated identically to gzip (`use_rapidgzip` × declared seekability × availability, plus the
-`AUTO` minimum-input-size threshold, and the large sequential read of the demand
-requirement above). The default sequential backend is stdlib `zlib`, except for that large
-sequential read. When rapidgzip is unavailable, `OFF`, or below the `AUTO` threshold,
-deflate/zlib always decode through stdlib `zlib`.
+The system SHALL use `rapidgzip` (the `[seekable]` accelerator, `>=0.17.0`) as the
+optional random-access/parallel backend for raw DEFLATE (`deflate` codec) and
+zlib-wrapped DEFLATE (`zlib` codec), in addition to gzip. rapidgzip auto-detects
+`GZIP`/`ZLIB`/`DEFLATE`, so the codec SHALL pass the stream through unwrapped — no
+synthetic gzip header/footer. Selection is gated identically to gzip (`use_rapidgzip` ×
+declared seekability × availability, plus the `AUTO` minimum-input-size threshold, and
+the large sequential read of the demand requirement above). The default sequential
+backend is stdlib `zlib`, except for that large sequential read. When rapidgzip is
+unavailable, `OFF`, or below the `AUTO` threshold, deflate/zlib always decode through
+stdlib `zlib`.
 
 Because rapidgzip auto-detects the format, the codec SHALL decode with the stdlib backend a
 source rapidgzip could take for another format: a `deflate` source that starts with `1f 8b`, a

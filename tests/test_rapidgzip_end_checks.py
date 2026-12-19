@@ -1232,11 +1232,16 @@ def _forged_second_stream(first: bytes, *rest: bytes) -> bytes:
     return b"".join(streams)[:-4] + forged
 
 
-# Streams whose last trailer matches the Adler-32 of everything rapidgzip delivers: after
-# empty streams it needs no forging, otherwise it is forged.
+# Streams whose last trailer matches the Adler-32 of everything rapidgzip delivers, with
+# no forging: after empty streams, the last stream's own Adler-32 is that of all output.
 _MATCHING_TRAILER_STREAMS = [
     pytest.param(zlib.compress(b"") + zlib.compress(b"hello"), id="one-empty"),
     pytest.param(zlib.compress(b"") * 2 + zlib.compress(b"hello"), id="two-empty"),
+]
+
+# The same shape with the last trailer forged. rapidgzip 0.16 took these as one stream;
+# 0.17 checks each stream's own Adler-32, so the forged one fails it.
+_FORGED_TRAILER_STREAMS = [
     pytest.param(_forged_second_stream(b"first stream", b"second"), id="forged-short"),
     pytest.param(
         _forged_second_stream(b"first stream", random.Random(7).randbytes(1 << 17)),
@@ -1285,6 +1290,41 @@ def test_a_matching_trailer_after_several_zlib_streams_reads_them_all(
     assert off[1] is None and on[1] is None
     assert on[0].startswith(off[0])
     assert len(on[0]) > len(off[0])
+
+
+@requires("rapidgzip")
+@pytest.mark.parametrize("blob", _FORGED_TRAILER_STREAMS)
+def test_a_seek_to_the_end_stops_at_the_first_zlib_stream_under_a_forged_trailer(
+    blob: bytes,
+) -> None:
+    """A seek to the end lands at the end of the first stream on both paths, and a read
+    from 0 after it returns that stream. rapidgzip 0.16 took the forged trailer's match
+    and landed past every stream; 0.17 fails the forged stream's own Adler-32, and the
+    read goes to the standard library."""
+    _require_the_accelerator_in_use()
+    first = _outcome(Codec.ZLIB, blob, _OFF, _no_seek)[0]
+    assert _outcome(Codec.ZLIB, blob, _ON, _no_seek)[0] == first
+    for mode in (_OFF, _ON):
+        with open_codec_stream(Codec.ZLIB, io.BytesIO(blob), config=_config(mode)) as s:
+            assert s.seek(0, io.SEEK_END) == len(first)
+            s.seek(0)
+            assert s.read() == first
+
+
+@requires("rapidgzip")
+@pytest.mark.parametrize("blob", _FORGED_TRAILER_STREAMS)
+def test_a_forged_trailer_after_several_zlib_streams_reads_the_first(
+    blob: bytes,
+) -> None:
+    """A read to the end returns the first stream on both paths, even when the last
+    trailer is forged to match every stream. rapidgzip 0.16 delivered every stream as
+    content (an accepted difference then); 0.17 fails the forged stream's own Adler-32,
+    and the read goes to the standard library."""
+    _require_the_accelerator_in_use()
+    off = _outcome(Codec.ZLIB, blob, _OFF, _no_seek)
+    on = _outcome(Codec.ZLIB, blob, _ON, _no_seek)
+    assert off[1] is None and on[1] is None
+    assert on[0] == off[0]
 
 
 @requires("rapidgzip")

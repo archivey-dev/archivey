@@ -1124,6 +1124,11 @@ class Bzip2Codec(StreamCodec):
         # byte) arrives readable, as a RuntimeError: see ``_error_payload`` in
         # ``rapidgzip_worker.py``.
         text = str(exc)
+        if isinstance(exc, ValueError) and "Truncated bzip2 stream" in text:
+            # 0.17 raises this where 0.16 read to the end of the input without an error.
+            return TruncatedError(
+                f"{truncated_message('bzip2')} (rapidgzip bzip2): {exception_detail(exc)}"
+            )
         if isinstance(exc, RuntimeError) and "Calculated CRC" in text:
             return CorruptionError(
                 f"Error reading bzip2 stream (rapidgzip bzip2): {exception_detail(exc)}"

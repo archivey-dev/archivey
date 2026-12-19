@@ -548,11 +548,15 @@ def _translate_rapidgzip_shared(
 def _translate_rapidgzip(exc: Exception, label: str) -> ArchiveyError | None:
     """Map rapidgzip exceptions for a DEFLATE-family codec (gzip / zlib / deflate)."""
     text = str(exc)
-    if isinstance(exc, ValueError) and "Mismatching CRC32" in text:
+    if isinstance(exc, ValueError) and (
+        "Mismatching CRC32" in text or "Mismatching Adler32" in text
+    ):
+        # 0.17 checks a zlib stream's Adler-32 as well as a gzip member's CRC-32.
         return StreamChecksumError(
             f"Error reading {label} stream (rapidgzip): {exception_detail(exc)}"
         )
-    if isinstance(exc, RuntimeError) and "IsalInflateWrapper" in text:
+    if isinstance(exc, (ValueError, RuntimeError)) and "IsalInflateWrapper" in text:
+        # RuntimeError up to 0.16.1; ValueError from 0.16.2.
         return CorruptionError(
             f"Error reading {label} stream (rapidgzip): {exception_detail(exc)}"
         )
