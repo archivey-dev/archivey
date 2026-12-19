@@ -171,6 +171,7 @@ from archivey.internal.streams.verification import (
     raise_member_level,
 )
 from archivey.internal.timestamps import TimestampIssue, unix_to_datetime
+from archivey.internal.trailing_scan import MAX_TRAILING_SCAN
 from archivey.internal.unix_mode import special_file_type_from_tar_typeflag
 from archivey.internal.walk_handoff import MemberDataView
 from archivey.terminal import quoted
@@ -205,7 +206,7 @@ _TRAILING_SCAN_CHUNK = 64 * 1024
 # field: promoting it later is backward compatible, demoting a field is not, and on
 # ``ListingLimits`` a ``None`` would have to mean "scan to EOF", inverting what ``None``
 # means on every other field there.
-_MAX_TRAILING_SCAN = 1 * 2**20
+_MAX_TRAILING_SCAN = MAX_TRAILING_SCAN
 
 # Stream formats that carry, or can carry, a checksum over the whole decoded stream
 # or its last block, which is checked only when the stream's end is read. For these a

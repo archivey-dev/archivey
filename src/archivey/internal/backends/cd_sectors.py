@@ -22,14 +22,21 @@ the first track.
 from __future__ import annotations
 
 import io
+import typing
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, BinaryIO
 
 from archivey.exceptions import CorruptionError, UnsupportedFeatureError
 from archivey.formats import ReaderSource
-from archivey.internal.overrides import override
 from archivey.types import ArchiveFormat
+
+# ``typing.override`` (Python 3.12) where there is one. A format written outside
+# archivey carries the same lines, so the module imports no internal name for it.
+if TYPE_CHECKING:
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
 
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer

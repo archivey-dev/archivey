@@ -51,6 +51,7 @@ import itertools
 import re
 import stat
 import struct
+import typing
 import zlib
 from collections.abc import Callable, Iterator
 from datetime import datetime
@@ -63,9 +64,6 @@ from typing import (
     cast,
 )
 
-from archivey.internal.nesting import refusal_stamp_of
-from archivey.internal.overrides import override
-
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
 
@@ -77,6 +75,7 @@ from archivey.diagnostics import (
     MemberTimestampContext,
     NameEncodingContext,
     ReaderDisagreementContext,
+    SpecialFileDataContext,
     UnreadSessionContext,
     raw_name_to_base64,
 )
@@ -88,6 +87,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    DEFAULT_TRAILING_SCAN,
     IndexedFormatHandler,
     IndexedReader,
     Magic,
@@ -96,6 +96,8 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+    str_retained_bytes,
+    unix_member_type,
 )
 from archivey.internal.backends.cd_sectors import (
     PROBE_SIZE,
@@ -131,32 +133,11 @@ from archivey.internal.backends.udf import (
     UdfEntry,
     UdfName,
     UdfVolume,
-    ZeroRun,
     has_volume_recognition,
     udf_timestamp,
 )
-from archivey.internal.base_reader import special_file_has_data_report
-from archivey.internal.listing_limits import (
-    check_metadata_budget,
-    metadata_limit_error,
-    str_retained_bytes,
-)
-from archivey.internal.streams.codecs.isolated import (
-    IN_PROCESS,
-    Natives,
-    natives_for,
-)
-from archivey.internal.streams.decompressor_stream import release_decoder
-from archivey.internal.streams.streamtools import (
-    resolve_seek,
-)
-from archivey.internal.timestamps import TimestampIssue
-from archivey.internal.trailing_scan import MAX_TRAILING_SCAN, first_nonzero_offset
-from archivey.internal.unix_mode import special_file_type
-from archivey.internal.volumes import JoinedViews
 from archivey.terminal import quoted
 from archivey.types import (
-    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
@@ -164,8 +145,15 @@ from archivey.types import (
     CompressionMethod,
     MemberExtra,
     MemberType,
-    SpecialFileType,
+    StreamFormat,
 )
+
+# ``typing.override`` (Python 3.12) where there is one. A format written outside
+# archivey carries the same lines, so the module imports no internal name for it.
+if TYPE_CHECKING:
+    from typing_extensions import override
+else:
+    override = getattr(typing, "override", lambda method: method)
 
 
 class _ParseBudget:
@@ -202,11 +190,11 @@ class _ParseBudget:
     of its own held to ``max_metadata_bytes`` (:meth:`add_udf_path`).
     """
 
-    def __init__(self, limits: ListingLimits, stamp: object | None) -> None:
+    def __init__(self, limits: ListingLimits, context: ReaderContext) -> None:
         self._limits = limits
-        # What its refusals are stamped with: the reader's refusal stamp
-        # (``callback_scope.own_refusal``).
-        self._stamp = stamp
+        # Builds its refusals of max_metadata_bytes, so they read and are stamped
+        # as every listing's (``ReaderContext.metadata_limit_error``).
+        self._context = context
         # Members per tree: ``iso9660.PRIMARY_TREE``, ``JOLIET_TREE`` or ``_UDF_TREE``.
         self._members: dict[int, int] = {}
         # Bytes of every tree together: one image-wide budget (see above).
@@ -243,11 +231,9 @@ class _ParseBudget:
         self._udf_path_bytes += str_retained_bytes(path) + len(raw_path)
         max_meta = self._limits.max_metadata_bytes
         if max_meta is not None and self._udf_path_bytes > max_meta:
-            raise metadata_limit_error(
-                max_meta,
+            raise self._context.metadata_limit_error(
                 f"its {_UDF_TREE_NAME} holds at least {self._udf_path_bytes} bytes "
-                f"of paths before the members are made, at {quoted(path[:200])}",
-                owner=self._stamp,
+                f"of paths before the members are made, at {quoted(path[:200])}"
             )
 
     def _add_member(self, tree: int) -> None:
@@ -264,15 +250,12 @@ class _ParseBudget:
     def _add_bytes(self, nbytes: int, source: str) -> None:
         """Add ``nbytes`` to the image-wide sum; ``source`` says where they came from."""
         self._bytes += nbytes
-        check_metadata_budget(
-            self._limits,
-            self._bytes,
-            detail=(
+        max_meta = self._limits.max_metadata_bytes
+        if max_meta is not None and self._bytes > max_meta:
+            raise self._context.metadata_limit_error(
                 f"ISO image has {self._bytes} bytes of parsed directory metadata; "
                 f"the last came from {source}"
-            ),
-            owner=self._stamp,
-        )
+            )
 
 
 # How many files only another tree holds are reported per tree
@@ -290,6 +273,10 @@ _UDF_TREE = -1
 # Joliet tree, or the UDF tree.
 _ISO_TREE_NAME = "ISO directory tree"
 _UDF_TREE_NAME = "UDF directory tree"
+
+# The Unix file types that name no special file: none, a regular file, a directory
+# and a symlink.
+_NOT_SPECIAL = frozenset({0, stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK})
 
 
 # MBR and GPT count in 512-byte sectors, whatever the ISO's logical block size. A GPT
@@ -552,11 +539,21 @@ def _zisofs_refusal(entry: Zisofs) -> str | None:
     return None
 
 
+def _inflate_zisofs_block(context: ReaderContext, packed: bytes, most: int) -> bytes:
+    """One zisofs block's zlib stream decoded, up to ``most`` bytes, through archivey's
+    block call (its limits and process isolation). The block is handed over whole, so
+    a stream cut short, bytes after its end and a stream that decodes to more than
+    ``most`` bytes all raise ``CorruptionError``."""
+    return context.decompress_block(
+        packed, StreamFormat.ZLIB, max_size=most, one_stream=True
+    )
+
+
 class _ZisofsStream(io.RawIOBase):
     """Seekable decoded view of one zisofs-compressed file.
 
     ``inner`` is the file's data as stored. Each read inflates the block it lands in,
-    capped one byte past the block size, so a crafted block that inflates further is
+    capped at the block's length, so a crafted block that inflates further is
     detected as corruption rather than cut to fit. The zlib stream must also end,
     checksum included, exactly at the next pointer, and a span longer than any deflated
     block of the block size is refused before it is read.
@@ -567,11 +564,13 @@ class _ZisofsStream(io.RawIOBase):
         inner: BinaryIO,
         entry: Zisofs,
         stored_size: int | None,
-        natives: Natives = IN_PROCESS,
+        inflate: Callable[[bytes, int], bytes],
     ) -> None:
         super().__init__()
         self._inner = inner
-        self._natives = natives
+        # Decodes one block's zlib stream to the bytes it holds, given the most the
+        # block may hold (``_inflate_zisofs_block``).
+        self._inflate = inflate
         self._stored_size = stored_size
         header = inner.read(_ZISOFS_HEADER_SIZE)
         if len(header) < _ZISOFS_HEADER_SIZE:
@@ -615,10 +614,18 @@ class _ZisofsStream(io.RawIOBase):
         # A relative seek to before the start clamps to 0, as io.BytesIO and the other
         # member streams do. ArchiveStream.seek rejects a negative SEEK_SET and a bad
         # whence before they reach here.
-        self._position = resolve_seek(
-            offset, whence, pos=self._position, end=lambda: self._size
-        )
-        return self._position
+        if whence == io.SEEK_SET:
+            if offset < 0:
+                raise ValueError(f"negative seek position {offset}")
+            position = offset
+        elif whence == io.SEEK_CUR:
+            position = max(0, self._position + offset)
+        elif whence == io.SEEK_END:
+            position = max(0, self._size + offset)
+        else:
+            raise ValueError(f"invalid whence ({whence})")
+        self._position = position
+        return position
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
@@ -667,25 +674,17 @@ class _ZisofsStream(io.RawIOBase):
             packed = self._inner.read(end - start)
             if len(packed) < end - start:
                 raise TruncatedError(f"zisofs block {index} is cut short")
-            # One byte past the block size, so a block that inflates further is seen
-            # rather than cut to fit.
-            decompressor = self._natives.zlib_decompressobj()
+            # Capped at the block's length, so a block that inflates further is seen
+            # rather than cut to fit. The stream has to end, checksum included, where
+            # the pointers say: a block cut before its Adler-32 or followed by other
+            # bytes is not verified. The block call raises all three as corruption.
             try:
-                data = decompressor.decompress(packed, expected + 1)
-                ended = decompressor.eof and not decompressor.unused_data
-            except zlib.error as exc:
+                data = self._inflate(packed, expected)
+            except CorruptionError as exc:
                 raise CorruptionError(f"zisofs block {index}: {exc}") from exc
-            finally:
-                release_decoder(decompressor)
             if len(data) != expected:
                 raise CorruptionError(
                     f"zisofs block {index} holds {len(data)} bytes, not {expected}"
-                )
-            # The stream has to end, checksum included, where the pointers say: a
-            # block cut before its Adler-32 or followed by other bytes is not verified.
-            if not ended:
-                raise CorruptionError(
-                    f"zisofs block {index} does not end where its pointers say"
                 )
         self._cached_index, self._cached = index, data
         return data
@@ -759,7 +758,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             budget = (
                 None
                 if limits.max_members is None and limits.max_metadata_bytes is None
-                else _ParseBudget(limits, refusal_stamp_of(context))
+                else _ParseBudget(limits, context)
             )
             self._image_length = self._iso_fp.seek(0, 2)
             udf_present = has_volume_recognition(source.read_at)
@@ -796,7 +795,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         """Parse the image's ISO 9660 and Joliet trees."""
         # A raw sector image's offsets are not the file's, so it is not hinted.
         gap = min(_DIRECTORY_CLUSTER_GAP, self._context.config.max_read_through)
-        will_read = None if isinstance(source, CookedSource) else source._will_read
+        max_hints = 0 if isinstance(source, CookedSource) else source.max_read_hints
         describe_cut: Callable[[int], str] | None = None
         if isinstance(source, CookedSource):
             raw_size = source.raw_size
@@ -815,7 +814,11 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             self._image_length,
             archive_name=self._archive_name,
             budget=budget,
-            hint=None if will_read is None or gap == 0 else (will_read, gap),
+            hint=(
+                None
+                if max_hints == 0 or gap == 0
+                else (source.will_read, gap, max_hints)
+            ),
             describe_cut=describe_cut,
         )
 
@@ -964,22 +967,22 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             self._report_hidden_session(self._source)
             # Only the rest of the chosen track: what follows it is another track
             # of the disc, which the .cue sheet accounts for.
-            end, image_length = self._source.trailing_window(end, MAX_TRAILING_SCAN)
+            end, image_length = self._source.trailing_window(end, DEFAULT_TRAILING_SCAN)
         elif isinstance(self._source, CookedSource) and end < image_length:
             # A raw image holds every track of the disc, and only the first is read.
             # What follows the data track (audio, or another track's pregap) is the
             # disc's own; only data sectors that continue the track are scanned.
-            image_length = self._source.data_end(end, MAX_TRAILING_SCAN)
+            image_length = self._source.data_end(end, DEFAULT_TRAILING_SCAN)
             if self._report_unread_session(end, image_length):
                 return
         if end >= image_length:
             return
-        self._iso_fp.seek(end)
-        found = first_nonzero_offset(
-            self._iso_fp, limit=min(MAX_TRAILING_SCAN, image_length - end)
+        at = self._source.first_nonzero(
+            end, min(DEFAULT_TRAILING_SCAN, image_length - end)
         )
-        if found is None:
+        if at is None:
             return
+        found = at - end
         self._context.report(
             DiagnosticCode.ARCHIVE_TRAILING_DATA,
             (
@@ -1643,7 +1646,10 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         """
         entry = name.entry
         raw_mode = entry.mode
-        special = special_file_type(raw_mode)
+        # A device, FIFO, socket or unknown type, for ``extra["special_file_type"]``.
+        special = None
+        if stat.S_IFMT(raw_mode) not in _NOT_SPECIAL:
+            _, special = unix_member_type(raw_mode, has_data=True)
         if entry.is_directory:
             member_type = MemberType.DIRECTORY
         elif entry.is_symlink:
@@ -1654,7 +1660,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             member_type = MemberType.OTHER
         extra = MemberExtra()
         if special is not None:
-            extra[EXTRA_SPECIAL_FILE_TYPE] = special
+            extra["special_file_type"] = special
         invalid: list[tuple[str, str, str]] = []
 
         def convert(raw: bytes | None, field: str) -> datetime | None:
@@ -1689,7 +1695,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             extra=extra,
         )
         if special is not None and is_file:
-            self._context.report(*special_file_has_data_report(member), member=member)
+            _report_special_file_has_data(self._context, member)
         self._report_invalid_dates(member, invalid, tree="UDF")
         return member
 
@@ -1727,7 +1733,10 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         raw_mode, uid, gid = (
             (None, None, None) if rr is None else (rr.mode, rr.uid, rr.gid)
         )
-        special = special_file_type(raw_mode) if raw_mode is not None else None
+        # A device, FIFO, socket or unknown type, for ``extra["special_file_type"]``.
+        special = None
+        if raw_mode is not None and stat.S_IFMT(raw_mode) not in _NOT_SPECIAL:
+            _, special = unix_member_type(raw_mode, has_data=True)
         member_type = self._member_type(entry, rr, raw_mode, special)
         name, version = self._member_name(ns_path, member_type, superseded)
         extra = (
@@ -1739,7 +1748,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             # Only a mode that names a special or unknown file type: a non-regular mode
             # that is a directory's (``S_IFDIR`` on a file record) still makes OTHER
             # in ``_member_type`` but recorded no special file, so it gets no key.
-            extra[EXTRA_SPECIAL_FILE_TYPE] = special
+            extra["special_file_type"] = special
 
         modified, accessed, created, ctime, invalid_dates = self._timestamps(entry, rr)
         mode = stat.S_IMODE(raw_mode) if raw_mode is not None else None
@@ -1768,7 +1777,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         )
         self._emit_system_use_cut(member, rr, index)
         if special is not None and member.type is MemberType.FILE:
-            self._context.report(*special_file_has_data_report(member), member=member)
+            _report_special_file_has_data(self._context, member)
         self._report_invalid_dates(member, invalid_dates)
         self._report_name_fallbacks(member, entry, rr, index, fallback)
         return member
@@ -1778,7 +1787,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         entry: IsoEntry,
         rr: RockRidge | None,
         raw_mode: int | None,
-        special: SpecialFileType | None,
+        special: str | None,
     ) -> MemberType:
         """The member type of an entry; ``raw_mode`` and ``special`` come from its
         Rock Ridge ``PX`` entry, when it has one."""
@@ -1854,18 +1863,14 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         The message names the member, so it is built here, not in ``_timestamps``.
         """
         for field, source, value_repr in invalid_dates:
-            message = f"Invalid {tree} date for {quoted(member.name)}: {value_repr}"
-            issue = TimestampIssue(
-                field=field, source=source, value_repr=value_repr, message=message
-            )
             self._context.report(
                 DiagnosticCode.MEMBER_TIMESTAMP_INVALID,
-                issue.message,
+                f"Invalid {tree} date for {quoted(member.name)}: {value_repr}",
                 MemberTimestampContext(
                     member_name=member.name,
-                    field=issue.field,
-                    source=issue.source,
-                    value_repr=issue.value_repr,
+                    field=field,
+                    source=source,
+                    value_repr=value_repr,
                 ),
                 member=member,
             )
@@ -2230,25 +2235,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             ranges = tuple(self._source.raw_range(*span) for span in ranges)
         elif isinstance(self._source, DiscSource):
             ranges = ()
-        streams: list[BinaryIO] = []
-        try:
-            for span in kept:
-                streams.append(
-                    cast(BinaryIO, ZeroRun(span.length))
-                    if span.offset is None
-                    else self._source.view(span.offset, span.length)
-                )
-            stream: BinaryIO
-            if len(streams) == 1:
-                stream = streams[0]
-            elif not streams:
-                stream = self._source.view(0, 0)
-            else:
-                stream = JoinedViews(streams)
-        except BaseException:
-            for part in streams:
-                part.close()
-            raise
+        stream = self._source.view_spans([(span.offset, span.length) for span in kept])
         return MemberData(stream, bounded=True, ranges=ranges)
 
     def _data_stream(
@@ -2259,21 +2246,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
     ) -> BinaryIO:
         # A view of the source per extent (``_data_spans``), joined when there are
         # several.
-        stream: BinaryIO
-        if len(spans) == 1:
-            stream = self._source.view(*spans[0])
-        elif not spans:
-            stream = self._source.view(0, 0)
-        else:
-            views: list[BinaryIO] = []
-            try:
-                for start, length in spans:
-                    views.append(self._source.view(start, length))
-                stream = JoinedViews(views)
-            except BaseException:
-                for view in views:
-                    view.close()
-                raise
+        stream = self._source.view_spans(spans)
         if zisofs is None:
             return stream
         try:
@@ -2283,7 +2256,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
                     stream,
                     zisofs,
                     member.compressed_size,
-                    natives_for(self._context.config.process_isolation),
+                    functools.partial(_inflate_zisofs_block, self._context),
                 ),
             )
         except BaseException:
@@ -2416,6 +2389,35 @@ def _cue_for(path: Path | None, raw: bool) -> Path | None:
     return None
 
 
+def _report_special_file_has_data(
+    context: ReaderContext, member: ArchiveMember
+) -> None:
+    """Report ``MEMBER_SPECIAL_FILE_HAS_DATA`` for a ``FILE`` whose stored type is a
+    device, FIFO or socket (``extra["special_file_type"]`` is set)."""
+    special = member.extra.get("special_file_type")
+    assert isinstance(special, str)
+    size = member.size
+    stored = "data" if size is None else f"{size} bytes"
+    # "unknown" stands for file-type bits no Unix type uses; the four named kinds
+    # read as nouns.
+    kind = (
+        "an unrecognized file type"
+        if special == "unknown"
+        else f"a {special.replace('_', ' ')}"
+    )
+    context.report(
+        DiagnosticCode.MEMBER_SPECIAL_FILE_HAS_DATA,
+        (
+            f"Member {quoted(member.name)} is listed as a file: the archive marks it "
+            f"as {kind} and stores {stored} for it."
+        ),
+        SpecialFileDataContext(
+            member_name=member.name, special_file_type=special, size=size
+        ),
+        member=member,
+    )
+
+
 class IsoHandler(IndexedFormatHandler):
     """ISO 9660 images (plain, Joliet, Rock Ridge and UDF), read through
     ``archivey.formats``; no optional package."""
@@ -2461,8 +2463,25 @@ class IsoHandler(IndexedFormatHandler):
                 archive_name=context.archive_name,
             )
         cue = _cue_for(source.path, layout is not None)
+        if (
+            cue is None
+            and source.path is None
+            and layout is None
+            and (context.archive_name or "").lower().endswith(".cue")
+            and source.read_at(32769, 5) not in (b"CD001", b"BEA01")
+        ):
+            # A sheet's track files are opened from local disk beside it, by path
+            # (cue_sheet.py): a sheet read from a stream or through fsspec has no
+            # directory to find them in, and its text is no ISO image.
+            raise UnsupportedFeatureError(
+                "A .cue sheet is read only from a local path: its track files are "
+                "found on disk beside it. Open the .cue by its path, or open the "
+                "track file itself.",
+                source_format=ArchiveFormat.ISO,
+                archive_name=context.archive_name,
+            )
         if cue is not None:
-            disc = disc_source(cue, context.archive_name, source._progress_reporter)
+            disc = disc_source(cue, context.archive_name, source.read_progress)
             try:
                 return IsoReader(disc, context)
             except BaseException:

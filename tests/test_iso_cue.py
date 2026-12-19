@@ -569,3 +569,33 @@ def test_a_bin_read_without_its_sheet_reports_the_session_it_does_not_read(
         (diagnostic,) = archive.diagnostics.retained
     assert diagnostic.code is DiagnosticCode.ARCHIVE_UNREAD_SESSION
     assert diagnostic.context.sector == len(first) // 2352 + 16
+
+
+@requires("pycdlib")
+@pytest.mark.parametrize("protocol", ["file", "memory"])
+def test_a_sheet_opened_through_fsspec_is_refused_by_name(
+    protocol: str, tmp_path: Path
+) -> None:
+    """A sheet's track files are found on local disk beside it, by path. A sheet
+    opened through fsspec has no such directory, so it is refused with a message that
+    says so, not read as an ISO image cut short. The track file itself still reads."""
+    fsspec = pytest.importorskip("fsspec")
+    raw = to_raw(_plain_iso())
+    sheet = b'FILE "disc.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n'
+    memory = fsspec.filesystem("memory")
+    if protocol == "file":
+        (tmp_path / "disc.bin").write_bytes(raw)
+        (tmp_path / "disc.cue").write_bytes(sheet)
+        base = f"file://{tmp_path.as_posix()}"
+    else:
+        memory.pipe("/cue-test/disc.bin", raw)
+        memory.pipe("/cue-test/disc.cue", sheet)
+        base = "memory:///cue-test"
+    try:
+        with pytest.raises(UnsupportedFeatureError, match="only from a local path"):
+            open_archive(fsspec.open(f"{base}/disc.cue"))
+        with open_archive(fsspec.open(f"{base}/disc.bin")) as archive:
+            assert archive.read("a.txt") == b"hello\n"
+    finally:
+        if memory.exists("/cue-test"):
+            memory.rm("/cue-test", recursive=True)

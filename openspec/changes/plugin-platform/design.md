@@ -724,7 +724,11 @@ becomes a public call or goes:
   (`io_stats().bytes_decompressed`), and `_track_decoded` is gone.
 - `context._listing_draw`, `_keep_metadata` (DMG, UDIF, APFS listing budgets).
 - `source._origin`, `_will_read`, `_progress_reporter`, `_raw` (SFX offsets in LHA and
-  ARJ; range hints in ISO, UDF, DMG; progress over a multi-file cue sheet).
+  ARJ; range hints in ISO, UDF, DMG; progress over a multi-file cue sheet). ISO's
+  are public now: `ReaderSource.will_read`, `max_read_hints` (which also stands in
+  for `MAX_PENDING_HINTS`) and `read_progress`, returning a `ReadProgress` (in place of
+  `SourceReadReporter`); `view_spans` and `first_nonzero` replace `JoinedViews` and the
+  trailing scan. ISO writes its own `MEMBER_SPECIAL_FILE_HAS_DATA` report, as CPIO does.
 - Found by review AG7, each needing a public call or a line in the entry:
   `MAX_PENDING_HINTS` from `internal.remote` (ISO), `special_file_has_data_report`,
   `release_decoder` and stream helpers (ISO), `SourceReadReporter` (cue sheets),

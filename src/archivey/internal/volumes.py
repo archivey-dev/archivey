@@ -1201,6 +1201,44 @@ class JoinedViews(ConcatenatedFile):
                 view.close()
 
 
+class ZeroRun(io.RawIOBase):
+    """``length`` zero bytes, seekable: an unrecorded extent of a file."""
+
+    def __init__(self, length: int) -> None:
+        super().__init__()
+        self._length = length
+        self._position = 0
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def seekable(self) -> bool:
+        return True
+
+    @override
+    def tell(self) -> int:
+        return self._position
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        base = {io.SEEK_SET: 0, io.SEEK_CUR: self._position, io.SEEK_END: self._length}
+        position = base[whence] + offset
+        if position < 0:
+            raise ValueError("negative seek position")
+        self._position = position
+        return position
+
+    @override
+    def readinto(self, b: WriteableBuffer, /) -> int:
+        with memoryview(b) as outer, outer.cast("B") as view:
+            n = max(0, min(len(view), self._length - self._position))
+            view[:n] = bytes(n)
+        self._position += n
+        return n
+
+
 def _enumerate_parts(parts: Sequence[int], total: int | None = None) -> str:
     """Render part numbers for an error message, capped so a big set stays readable.
 

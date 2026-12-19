@@ -63,6 +63,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    DEFAULT_TRAILING_SCAN,
     ForwardStream,
     Magic,
     MemberDigest,
@@ -88,9 +89,6 @@ TRAILER = b"TRAILER!!!"
 # A stored name longer than this is damage: no file system takes a path this long, and
 # newc's 32-bit name size would otherwise let a header ask for 4 GiB.
 MAX_NAME_BYTES = 64 * 1024
-# How far past the trailer the reader looks for bytes that are not zero padding (GNU cpio
-# pads the archive to a 512-byte block; TAR's check reads up to 1 MiB too).
-TRAILING_SCAN = 1024 * 1024
 
 _BINARY_LE = b"\xc7\x71"  # 0o070707 as a little-endian 16-bit word
 _BINARY_BE = b"\x71\xc7"
@@ -834,8 +832,8 @@ class CpioReader(SequentialReader):
         listed, as archivey's TAR does (``dev-docs/formats/tar.md`` §6): its members
         belong to an archive the caller did not name."""
         scanned = 0
-        while scanned < TRAILING_SCAN:
-            chunk = stream.read(min(64 * 1024, TRAILING_SCAN - scanned))
+        while scanned < DEFAULT_TRAILING_SCAN:
+            chunk = stream.read(min(64 * 1024, DEFAULT_TRAILING_SCAN - scanned))
             if not chunk:
                 return
             stripped = chunk.lstrip(b"\0")

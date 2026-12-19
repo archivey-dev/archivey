@@ -153,8 +153,12 @@ def test_directory_clusters_span_no_gap_longer_than_max_read_through() -> None:
 
     volume: Any = _Volume()
     tree: Any = _Tree()
-    iso9660.directory_hints(volume, tree, lambda a, b: hints.append((a, b)), 16 * 1024)
+    iso9660.directory_hints(
+        volume, tree, lambda a, b: hints.append((a, b)), 16 * 1024, 8
+    )
     assert hints == [(20 * 2048, 22 * 2048), (40 * 2048, 42 * 2048)]
     hints.clear()
-    iso9660.directory_hints(volume, tree, lambda a, b: hints.append((a, b)), 64 * 1024)
+    iso9660.directory_hints(
+        volume, tree, lambda a, b: hints.append((a, b)), 64 * 1024, 8
+    )
     assert hints == [(20 * 2048, 42 * 2048)]

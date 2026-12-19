@@ -1358,6 +1358,7 @@ method archivey.formats.CodecHandler.seek_index(self, source: BinaryIO) -> Gener
 attribute archivey.formats.CodecHandler.speedups = ()
 method archivey.formats.CodecHandler.stored_metadata(self, head: bytes) -> StoredMetadata | None
 method archivey.formats.CodecHandler.translate_exception(self, exc: Exception) -> ArchiveyError | None
+constant archivey.formats.DEFAULT_TRAILING_SCAN = 1048576
 class archivey.formats.Decompressor(Protocol)
 init archivey.formats.Decompressor(*args, **kwargs)
 method archivey.formats.Decompressor.decompress(self, data: bytes, max_length: int = -1) -> bytes
@@ -1455,6 +1456,9 @@ class archivey.formats.PluginContainer(StrEnum)
 enum archivey.formats.PluginContainer
 class archivey.formats.PluginStream(StrEnum)
 enum archivey.formats.PluginStream
+class archivey.formats.ReadProgress(Protocol)
+init archivey.formats.ReadProgress(*args, **kwargs)
+method archivey.formats.ReadProgress.report(self, position: int, n: int, *, at_end: bool = False) -> None
 class archivey.formats.ReaderArchiveInfo(tuple)
 field archivey.formats.ReaderArchiveInfo.comment: str | None
 field archivey.formats.ReaderArchiveInfo.extra: Mapping[str, object]
@@ -1489,12 +1493,17 @@ method archivey.formats.ReaderContext.skip_decoded(self, read: Callable[[int], b
 method archivey.formats.ReaderContext.spanning_check(self, key: Hashable) -> SpanningCheck
 method archivey.formats.ReaderContext.speedup(self, name: SpeedupName) -> object | None
 class archivey.formats.ReaderSource()
+method archivey.formats.ReaderSource.first_nonzero(self, start: int, length: int = 1048576) -> int | None
+property archivey.formats.ReaderSource.max_read_hints: int
 property archivey.formats.ReaderSource.path: Path | None
 method archivey.formats.ReaderSource.read_at(self, offset: int, n: int) -> bytes
 method archivey.formats.ReaderSource.read_exact(self, offset: int, n: int) -> bytes
+method archivey.formats.ReaderSource.read_progress(self, name: str | None, size: int | None) -> ReadProgress | None
 method archivey.formats.ReaderSource.read_struct(self, offset: int, fmt: str | struct.Struct) -> tuple[Any, ...]
 property archivey.formats.ReaderSource.size: int | None
 method archivey.formats.ReaderSource.view(self, start: int, length: int | None = None) -> BinaryIO
+method archivey.formats.ReaderSource.view_spans(self, spans: Sequence[tuple[int | None, int]]) -> BinaryIO
+method archivey.formats.ReaderSource.will_read(self, start: int, end: int) -> None
 class archivey.formats.RestartableDecompressor(Decompressor, Protocol)
 init archivey.formats.RestartableDecompressor(*args, **kwargs)
 method archivey.formats.RestartableDecompressor.block_starts(self) -> list[BlockStart]

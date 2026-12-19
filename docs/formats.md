@@ -285,8 +285,10 @@ and says which in `ArchiveInfo.extra["iso.namespace"]`.
 - **Boot catalog:** a bootable image's boot catalog is listed as an ordinary file, as a mounted
   image shows it.
 - **CD images:** archivey reads the session an operating system would mount, from one track file
-  or one per track, with or without the `.cue`. When the sector addresses can't place a later
-  session, it reads the first and reports `ARCHIVE_UNREAD_SESSION`.
+  or one per track, with or without the `.cue`. Open the `.cue` by its path: its track files are
+  found on disk beside it, so a `.cue` passed as a file object or through fsspec raises
+  `UnsupportedFeatureError`. When the sector addresses can't place a later session, it reads the
+  first and reports `ARCHIVE_UNREAD_SESSION`.
 - **Damage:** ISO 9660 stores no checksums, so damaged data comes back without an error. A
   truncated image still opens when its folders survive, and only the files the cut reaches raise
   `TruncatedError`. A cut that reaches the folders, or the UDF anchor at block 256, makes
