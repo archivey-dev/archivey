@@ -1012,6 +1012,8 @@ class GzipCodec(_DeflateFamilyCodec):
         # library (the ISIZE of a member before the last is not checked). Capture the ISIZE
         # tri-state up front so no per-read reopen is needed and `size < 18` truncation
         # is preserved.
+        if True:  # PROBE ONLY: backstop off to soak rapidgzip 0.17 without it
+            return None
         source_len, isize = _gzip_isize_and_length(source)
         return lambda stream: _GzipTruncationCheckStream(
             stream,
