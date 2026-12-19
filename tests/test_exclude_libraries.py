@@ -42,8 +42,7 @@ from archivey.detection import DetectionConfidence
 from archivey.formats import ReaderContext, ReaderSource
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
 from archivey.internal.format_adapter import registration_scope
-from archivey.internal.streams.codecs import deps
-from archivey.internal.streams.codecs.brotli_codec import BrotliCodec
+from archivey.internal.streams.codecs import deps, stream_codec_for_format
 from archivey.types import FormatSupport, OptionalLibrary, OptionalLibraryStr
 from tests.conftest import requires, requires_binary, requires_zstd, run_7z
 from tests.test_format_api import _ENTRIES, _MAGIC, _plugin_with, build_toya
@@ -394,7 +393,8 @@ def test_detection_does_not_probe_with_an_excluded_package(
     def refuse(*args: object, **kwargs: object) -> bool:
         raise AssertionError("the Brotli probe ran although the policy excludes it")
 
-    monkeypatch.setattr(BrotliCodec, "content_probe", refuse)
+    brotli_entry = type(stream_codec_for_format(StreamFormat.BROTLI))
+    monkeypatch.setattr(brotli_entry, "content_probe", refuse)
     with pytest.raises(FormatDetectionError):
         detect_format(
             io.BytesIO(data), config=_excluding(L.BROTLI, always_probe_content=True)

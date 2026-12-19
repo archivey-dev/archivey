@@ -17,8 +17,8 @@ from archivey.exceptions import (
     CorruptionError,
     FormatDetectionError,
 )
-from archivey.internal.probe_verdict import PROBE_MATCH
-from archivey.internal.streams.codecs import BrotliCodec, LzmaAloneCodec
+from archivey.internal.probe_verdict import is_match
+from archivey.internal.streams.codecs import LzmaAloneCodec, stream_codec_for_format
 from archivey.internal.streams.codecs.brotli_framing import (
     BrotliBlock,
     _check_end,
@@ -26,6 +26,7 @@ from archivey.internal.streams.codecs.brotli_framing import (
     parse_metablock,
     walk_chain,
 )
+from archivey.types import StreamFormat
 from tests.conftest import requires
 from tests.streams_util import (
     brotli_compressed_metablock_header,
@@ -37,6 +38,9 @@ from tests.streams_util import (
 # The sources below are unnamed, and detection runs content probes on an unnamed source
 # only when the config asks for all of them.
 PROBE_ALL = ArchiveyConfig(always_probe_content=True)
+
+# Core's table entry for Brotli, whose probe is the handler's.
+_BROTLI = stream_codec_for_format(StreamFormat.BROTLI)
 
 
 @requires("brotli")
@@ -170,7 +174,7 @@ def test_ole_and_coff_residuals_honest_detect_format() -> None:
         return ole[offset : offset + length]
 
     assert (
-        BrotliCodec().content_probe(prefix, source_length=len(ole), read_at=read_at)
+        _BROTLI.content_probe(prefix, source_length=len(ole), read_at=read_at)
         is DetectionConfidence.REJECTED
     )
     with pytest.raises(FormatDetectionError):
@@ -199,7 +203,7 @@ def test_ole_and_coff_residuals_honest_detect_format() -> None:
         return coff[offset : offset + length]
 
     assert (
-        BrotliCodec().content_probe(
+        _BROTLI.content_probe(
             coff_prefix, source_length=len(coff), read_at=coff_read_at
         )
         is DetectionConfidence.REJECTED
@@ -285,9 +289,9 @@ def test_unknown_length_skips_framing_gate() -> None:
     # Without a known length the gate must not reject; MZ+0x90 is accepted by the
     # decode sample today and must stay accepted when source_length is omitted.
     blob = b"MZ" + b"\x90" * 8000
-    assert BrotliCodec().content_probe(blob, source_length=None) is PROBE_MATCH
+    assert is_match(_BROTLI.content_probe(blob, source_length=None))
     assert (
-        BrotliCodec().content_probe(blob, source_length=len(blob))
+        _BROTLI.content_probe(blob, source_length=len(blob))
         is DetectionConfidence.REJECTED
     )
 

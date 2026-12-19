@@ -438,9 +438,20 @@ class PrefixWorkspace:
             return False
         return True
 
+    def _probe_length_allowed(self, length: int) -> bool:
+        """Whether one probe read may take ``length`` bytes: no more than the probe
+        reach, whatever the source, so a length a probe took from the bytes it
+        reads cannot size an allocation (a plugin probe's ``ProbeContext``)."""
+        if length > PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE:
+            self.record_skip("content_probe_read_at", TierSkipReason.BUDGET_EXHAUSTED)
+            return False
+        return True
+
     def probe_read_at(self, offset: int, length: int) -> bytes | None:
         """A probe range read under the source's forward-read policy."""
-        if not self.probe_read_allowed(offset + length):
+        if not self._probe_length_allowed(length) or not self.probe_read_allowed(
+            offset + length
+        ):
             return None
         return self.read_at(offset, length)
 
@@ -453,7 +464,9 @@ class PrefixWorkspace:
         bytes are buffered, return them without waiting for optional following bytes.
         A successor header with no buffered byte waits only for its first arrival.
         """
-        if not self.probe_read_allowed(offset + length):
+        if not self._probe_length_allowed(length) or not self.probe_read_allowed(
+            offset + length
+        ):
             return None
         if not self.forward_only:
             data = self.read_at(offset, length)

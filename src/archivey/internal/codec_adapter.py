@@ -8,19 +8,24 @@ same rules for padding, further streams and trailing data as those codecs have.
 
 from __future__ import annotations
 
+import inspect
 import logging
 import weakref
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO, overload
 
 from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode, SeekIndexContext
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError
-from archivey.formats import CodecCall
+from archivey.formats import CodecCall, ProbeContext
 from archivey.internal import logs
 from archivey.internal.config import StreamConfig
+from archivey.internal.detection_workspace import (
+    DETECTION_LIMIT,
+    PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE,
+)
 from archivey.internal.diagnostics_collector import resolve_collector
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
@@ -41,7 +46,11 @@ from archivey.internal.resource_usage import handler_name
 from archivey.internal.streams import decompressor_stream
 from archivey.internal.streams.codecs.base import (
     CodecParams,
+    ForwardProbeSample,
     MetadataContext,
+    ProbeChargeDecode,
+    ProbeReadAccess,
+    ProbeReadAt,
     StreamCodec,
 )
 from archivey.internal.streams.codecs.framed_decoder import (
@@ -609,15 +618,23 @@ class HandlerCalls:
         )
         self._call = codec_call(params, config, self._policy)
 
-    def decompressor(self, restart: BlockStart | None = None) -> LeasedDecompressor:
+    def decompressor(
+        self,
+        restart: BlockStart | None = None,
+        reopen_input: Callable[[], BinaryIO | None] | None = None,
+    ) -> LeasedDecompressor:
         """The handler's decompressor, at ``restart`` when that is set (else where
-        ``params`` says), holding the lease of the speedups it takes."""
+        ``params`` says), holding the lease of the speedups it takes.
+        ``reopen_input`` is what its ``CodecCall.reopen_input()`` calls."""
         speedups = self._policy.fresh()
         if restart is None:
-            call = _with_speedups(self._call, speedups)
+            call = _with_speedups(self._call, speedups, reopen_input)
         else:
             call = codec_call(
-                replace(self._params, restart=restart), self._config, speedups
+                replace(self._params, restart=restart),
+                self._config,
+                speedups,
+                reopen_input,
             )
         try:
             decompressor = self._handler.decompressor(call)
@@ -630,13 +647,19 @@ class HandlerCalls:
         return LeasedDecompressor(decompressor, speedups.lease)
 
 
-def _with_speedups(call: CodecCall, speedups: CallSpeedups) -> CodecCall:
-    """A copy of ``call`` with ``speedups``: what ``dataclasses.replace`` gives, at a
-    fraction of the cost, since it runs no ``__init__`` (``CodecCall`` keeps its
-    fields and ``_speedups`` in the instance's ``__dict__``)."""
+def _with_speedups(
+    call: CodecCall,
+    speedups: CallSpeedups,
+    reopen_input: Callable[[], BinaryIO | None] | None = None,
+) -> CodecCall:
+    """A copy of ``call`` with ``speedups`` and ``reopen_input``: what
+    ``dataclasses.replace`` gives, at a fraction of the cost, since it runs no
+    ``__init__`` (``CodecCall`` keeps its fields, ``_speedups`` and ``_reopen_input``
+    in the instance's ``__dict__``)."""
     copy = object.__new__(CodecCall)
     copy.__dict__.update(call.__dict__)
     copy.__dict__["_speedups"] = speedups
+    copy.__dict__["_reopen_input"] = reopen_input
     return copy
 
 
@@ -660,13 +683,16 @@ def handler_decompressor_factory(
     ``handler``: one :class:`HandlerCalls` for the decode, each decompressor
     checked by :meth:`StreamCodec.checked_decompressor`."""
     calls = HandlerCalls(handler, params, config, codec.stream_name)
-    return lambda restart: codec.checked_decompressor(
-        calls.decompressor(restart), config
+    return lambda restart, reopen_input=None: codec.checked_decompressor(
+        calls.decompressor(restart, reopen_input), config
     )
 
 
 def codec_call(
-    params: CodecParams, config: StreamConfig, speedups: CallSpeedups | None = None
+    params: CodecParams,
+    config: StreamConfig,
+    speedups: CallSpeedups | None = None,
+    reopen_input: Callable[[], BinaryIO | None] | None = None,
 ) -> CodecCall:
     """The :class:`CodecCall` a handler's decoder is given for ``params`` and
     ``config``."""
@@ -677,6 +703,7 @@ def codec_call(
         probe_bound=config.probe_read_bound,
         restart=params.restart,
         _speedups=speedups,
+        _reopen_input=reopen_input,
     )
 
 
@@ -697,29 +724,248 @@ def core_decompressor(call: CodecCall, stream_format: StreamFormat) -> Decompres
     )
 
 
-def _content_probe(
-    probe: Callable[[bytes], DetectionConfidence],
+# How far ``ProbeContext.decodes(end)`` reaches: the 1 MiB reach of a non-seekable
+# ``read_at``, applied to seekable sources too, so no source is decoded further for
+# detection. Under detection the caller's ``charge_decode`` applies this bound with the
+# budget's (and records the skip); the context applies it itself when it is not metered.
+PROBE_DECODE_MAX_END = PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE
+
+
+class _DetectionProbeContext:
+    """The :class:`~archivey.formats.ProbeContext` archivey hands one probe call."""
+
+    __slots__ = ("_decodes", "_read_at", "_read_available", "_source_length")
+
+    def __init__(
+        self,
+        source_length: int | None,
+        read_at: Callable[[int, int], bytes | None],
+        read_available: Callable[[int, int], tuple[bytes, bool] | None],
+        decodes: Callable[[int | None], bool | None],
+    ) -> None:
+        self._source_length = source_length
+        self._read_at = read_at
+        self._read_available = read_available
+        self._decodes = decodes
+
+    @property
+    def source_length(self) -> int | None:
+        return self._source_length
+
+    def read_at(self, offset: int, length: int) -> bytes | None:
+        return self._read_at(offset, length)
+
+    def read_available(self, offset: int, length: int) -> tuple[bytes, bool] | None:
+        return self._read_available(offset, length)
+
+    @overload
+    def decodes(self) -> bool: ...
+    @overload
+    def decodes(self, end: int) -> bool | None: ...
+    def decodes(self, end: int | None = None) -> bool | None:
+        return self._decodes(end)
+
+
+def takes_context(probe: Callable[..., object]) -> bool:
+    """Whether a handler's ``probe`` opts into a
+    :class:`~archivey.formats.ProbeContext`: it has a parameter named ``context``
+    that can be passed by keyword. Any other probe gets the bytes alone."""
+    try:
+        signature = inspect.signature(probe)
+    except (TypeError, ValueError):
+        return False
+    parameter = signature.parameters.get("context")
+    return parameter is not None and parameter.kind in (
+        inspect.Parameter.KEYWORD_ONLY,
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+    )
+
+
+def _bytes_at(
+    prefix: bytes,
+    source_length: int | None,
+    offset: int,
+    length: int,
+    read_at: ProbeReadAt | None,
+) -> bytes | None:
+    """``length`` bytes at ``offset``, served from ``prefix`` first, then ``read_at``.
+
+    ``None`` when the bytes cannot be reached: ``read_at`` declined, or it is absent
+    and the prefix is not the whole source. Short or empty at EOF.
+    """
+    if offset < 0 or length < 0:
+        raise ArchiveyUsageError(
+            f"ProbeContext reads need a non-negative offset and length, not "
+            f"{offset} and {length}"
+        )
+    end = offset + length
+    whole = source_length is not None and len(prefix) >= source_length
+    if end <= len(prefix) or (whole and read_at is None):
+        return prefix[offset:end]
+    if read_at is None:
+        # Past the prefix with nothing to read further: cannot see, cannot disprove.
+        return None
+    if offset < len(prefix):
+        rest = read_at(len(prefix), end - len(prefix))
+        return None if rest is None else prefix[offset:] + rest
+    return read_at(offset, length)
+
+
+def probe_context(
+    codec: StreamCodec,
+    prefix: bytes,
+    *,
+    source_length: int | None,
+    read_at: ProbeReadAt | None,
+    charge_decode: ProbeChargeDecode | None,
+    isolation: ProcessIsolation,
+    decoder_limits: DecoderLimits,
+) -> ProbeContext:
+    """The :class:`~archivey.formats.ProbeContext` for one call of ``codec``'s probe
+    on ``prefix``, from what detection hands :meth:`StreamCodec.content_probe`."""
+    available = read_at.available if isinstance(read_at, ProbeReadAccess) else None
+    # The verdict of the decode of the bytes the probe was handed, once it ran: a
+    # second ``decodes()`` returns it, and a later decode those bytes already covered
+    # needs no second run.
+    window: bool | None = None
+
+    def read(offset: int, length: int) -> bytes | None:
+        return _bytes_at(prefix, source_length, offset, length, read_at)
+
+    def read_available(offset: int, length: int) -> tuple[bytes, bool] | None:
+        if available is not None and source_length is None:
+            if offset < 0 or length < 0:
+                read(offset, length)  # raises for a negative offset or length
+            return available(offset, length)
+        data = read(offset, length)
+        return None if data is None else (data, len(data) < length)
+
+    def decodes(end: int | None) -> bool | None:
+        nonlocal window
+        if end is None:
+            if window is None:
+                window = codec._decodes_sample(
+                    prefix,
+                    source_length=source_length,
+                    isolation=isolation,
+                    decoder_limits=decoder_limits,
+                )
+            return window
+        if isinstance(end, bool) or not isinstance(end, int) or end < 0:
+            raise ArchiveyUsageError(
+                f"ProbeContext.decodes() takes a non-negative end, not {end!r}"
+            )
+        if source_length is not None and end > source_length:
+            return None  # the source does not reach ``end``
+        whole = source_length is not None and source_length <= len(prefix)
+        if window is True and (whole or end <= min(len(prefix), DETECTION_LIMIT)):
+            return True  # the decode of the bytes handed over covered these
+        return _decodes_to(
+            codec,
+            prefix,
+            end,
+            source_length=source_length,
+            read_at=read_at,
+            read_available=available,
+            charge_decode=charge_decode,
+            isolation=isolation,
+            decoder_limits=decoder_limits,
+        )
+
+    return _DetectionProbeContext(source_length, read, read_available, decodes)
+
+
+def _decodes_to(
+    codec: StreamCodec,
+    prefix: bytes,
+    end: int,
+    *,
+    source_length: int | None,
+    read_at: ProbeReadAt | None,
+    read_available: Callable[[int, int], tuple[bytes, bool] | None] | None,
+    charge_decode: ProbeChargeDecode | None,
+    isolation: ProcessIsolation,
+    decoder_limits: DecoderLimits,
+) -> bool | None:
+    """``ProbeContext.decodes(end)``: whether the source's first ``end`` bytes decode
+    as ``codec``, the stream free to run past them; ``None`` when the budget or the
+    source does not reach them.
+
+    The input is charged before it is fetched. On a pipe the decode reads arrived
+    bytes only as it needs them and stops once its stream ends
+    (:class:`ForwardProbeSample`), so a writer that holds the pipe open after a whole
+    stream does not stall it.
+    """
+    if read_available is not None and source_length is None:
+        if end > PROBE_DECODE_MAX_END:
+            if charge_decode is not None:
+                charge_decode(end)  # records why the bytes are out of reach
+            return None
+        if charge_decode is not None and not charge_decode(end):
+            return None
+        with ForwardProbeSample(read_available, end) as sample:
+            return codec._decodes_probe_stream(
+                sample,
+                out_budget=end,
+                isolation=isolation,
+                decoder_limits=decoder_limits,
+            )
+    if charge_decode is None:
+        if end > PROBE_DECODE_MAX_END:
+            return None
+    elif not charge_decode(end):
+        return None
+    data = _bytes_at(prefix, source_length, 0, end, read_at)
+    if data is None:
+        return None
+    # ``source_length`` is left out on purpose: a sample that ends at EOF would
+    # otherwise get the 64 KiB completeness drain, which a stored block's copy alone
+    # can fill before the decoder reaches what follows it.
+    return codec._decodes_sample(
+        data,
+        sample_bytes=len(data),
+        isolation=isolation,
+        decoder_limits=decoder_limits,
+    )
+
+
+def handler_content_probe(
+    probe: Callable[..., DetectionConfidence],
 ) -> Callable[..., DetectionConfidence]:
-    """A handler's ``probe(prefix)`` as :meth:`StreamCodec.content_probe`.
+    """A handler's ``probe`` as :meth:`StreamCodec.content_probe`.
 
     A format plugin's probe wrapper (``format_adapter.prefix_probe``) does the work:
-    the probe gets the peeked prefix only, and one that raises or answers no verdict
-    is no match, logged.
+    one that raises or answers no verdict is no match, logged. A probe without a
+    ``context`` parameter gets the peeked prefix only; one with it gets a
+    :class:`~archivey.formats.ProbeContext` too (:func:`probe_context`).
     """
-    check = prefix_probe(probe)
+    # Called with ``context=`` too, which ``ContentProbe`` (the registry's shape)
+    # does not name.
+    check: Callable[..., DetectionConfidence] = prefix_probe(probe)
+    with_context = takes_context(probe)
 
     def content_probe(
         self: StreamCodec,
         prefix: bytes,
         *,
         source_length: int | None = None,
-        read_at: object = None,
-        charge_decode: object = None,
+        read_at: ProbeReadAt | None = None,
+        charge_decode: ProbeChargeDecode | None = None,
         isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
     ) -> DetectionConfidence:
-        del self, source_length, read_at, charge_decode, isolation, decoder_limits
-        return check(prefix)
+        if not with_context:
+            return check(prefix)
+        context = probe_context(
+            self,
+            prefix,
+            source_length=source_length,
+            read_at=read_at,
+            charge_decode=charge_decode,
+            isolation=isolation,
+            decoder_limits=decoder_limits,
+        )
+        return check(prefix, context=context)
 
     return content_probe
 
@@ -741,7 +987,7 @@ def plugin_codec_class(handler: type[CodecHandler]) -> type[PluginCodec]:
         "checks_frames": handler.frame_check is not None,
     }
     if handler.probe is not None:
-        attrs["content_probe"] = _content_probe(handler.probe)
+        attrs["content_probe"] = handler_content_probe(handler.probe)
     return type(f"{handler.__name__}Codec", (PluginCodec,), attrs)
 
 
