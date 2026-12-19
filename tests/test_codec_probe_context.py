@@ -170,6 +170,24 @@ def test_an_unreachable_decode_is_none(context_codec: ArchiveFormat) -> None:
     assert context.decodes(2 << 20) is None
 
 
+@pytest.mark.parametrize("copies", [1, 8], ids=["held-whole", "prefix"])
+def test_a_decode_past_the_source_is_none(
+    context_codec: ArchiveFormat, tmp_path: Path, copies: int
+) -> None:
+    # The source does not reach ``end``: no verdict, whether the probe holds the
+    # whole source (its window decode already passed) or a prefix of it.
+    data = _probed(_TEXT * copies)
+    path = tmp_path / "notes.toyctx"
+    path.write_bytes(data)
+    detect_format(path, config=_PROBE_ALL)
+    context = _Seen.context
+    assert context is not None
+    assert (len(_Seen.prefix) == len(data)) is (copies == 1)
+    assert context.decodes(len(data)) is True
+    assert context.decodes(len(data) + 1) is None
+    assert context.decodes(2 << 20) is None
+
+
 def test_a_bad_read_is_the_probes_bug(context_codec: ArchiveFormat) -> None:
     detect_format(io.BytesIO(_probed(_TEXT)), config=_PROBE_ALL)
     context = _Seen.context
@@ -251,6 +269,45 @@ def test_reopen_input_reads_the_input_from_its_start() -> None:
             # Reading it again does not move the decode.
             assert stream.read() == _TEXT
     assert _AgainDecompressor.read == [data]
+
+
+class _ClosedAgainDecompressor(ProbedDecompressor):
+    """Closes the reader ``reopen_input()`` gives, then uses it."""
+
+    errors: ClassVar[list[str]] = []
+
+    def __init__(self, call: CodecCall) -> None:
+        super().__init__()
+        self._call = call
+        self._looked = False
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        if not self._looked:
+            self._looked = True
+            again = self._call.reopen_input()
+            assert again is not None
+            again.close()
+            for use in (lambda: again.read(1), again.tell, lambda: again.seek(0)):
+                try:
+                    use()
+                except ValueError:
+                    _ClosedAgainDecompressor.errors.append("ValueError")
+        return super().decompress(data, max_length)
+
+
+class ClosedAgainHandler(AgainHandler):
+    def decompressor(self, call: CodecCall) -> _ClosedAgainDecompressor:
+        return _ClosedAgainDecompressor(call)
+
+
+def test_a_closed_reopened_input_refuses_reads() -> None:
+    _ClosedAgainDecompressor.errors.clear()
+    with registration_scope():
+        register_codec(ClosedAgainHandler)
+        with open_stream(io.BytesIO(_probed(_TEXT)), format="toyagain") as stream:
+            # Closing it leaves the decode's own input alone.
+            assert stream.read() == _TEXT
+    assert _ClosedAgainDecompressor.errors == ["ValueError"] * 3
 
 
 def test_reopen_input_is_none_on_a_pipe() -> None:

@@ -2411,7 +2411,8 @@ class ProbeContext(Protocol):
         they are the whole source, a stream that has not ended by its last byte does
         not decode. With ``end``: the source's first ``end`` bytes, which the stream
         may run past, read under the detection budget; ``None`` when the budget or
-        the source does not reach that far, so the probe keeps the answer it has.
+        the source does not reach that far (an ``end`` past ``source_length``
+        included), so the probe keeps the answer it has.
 
         A decoder over the caller's ``max_decoder_memory`` raises
         ``ResourceLimitError``: let it propagate, and detection records that it

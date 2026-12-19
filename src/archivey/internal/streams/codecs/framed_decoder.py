@@ -898,6 +898,10 @@ class _ReopenedInput(io.RawIOBase):
         self._start = start
         self._position = 0
 
+    def _check_open(self) -> None:
+        if self.closed:
+            raise ValueError("I/O operation on closed file.")
+
     @override
     def readable(self) -> bool:
         return True
@@ -908,10 +912,12 @@ class _ReopenedInput(io.RawIOBase):
 
     @override
     def tell(self) -> int:
+        self._check_open()
         return self._position
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._check_open()
         if whence == io.SEEK_CUR:
             offset += self._position
         elif whence == io.SEEK_END:
@@ -930,6 +936,7 @@ class _ReopenedInput(io.RawIOBase):
 
     @override
     def readinto(self, buffer: Any) -> int:
+        self._check_open()
         view = memoryview(buffer).cast("B")
         source = self._source
         back = source.tell()

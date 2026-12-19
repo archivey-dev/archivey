@@ -774,9 +774,9 @@ decode the handed bytes with the handler's own decompressor under the caller's d
 limits and process isolation, failing a stream that has not ended when the bytes are the
 whole source. `decodes(end)` SHALL decode the source's first `end` bytes, charged to the
 detection budget before they are read, and SHALL return `None` when the budget, the 1
-MiB probe reach or the source does not cover them. A `ResourceLimitError` from the
-context SHALL propagate out of the probe as "can't tell"; any other error SHALL be no
-match, logged.
+MiB probe reach or the source does not cover them, a cached verdict included. A
+`ResourceLimitError` from the context SHALL propagate out of the probe as "can't tell";
+any other error SHALL be no match, logged.
 
 #### Scenario: a probe that reads and decodes
 
@@ -786,6 +786,7 @@ match, logged.
 | `decodes()` and `decodes(len(prefix) + 100)` on a good stream | both `True` |
 | the same on a damaged stream | both `False`; detection refuses the source |
 | `decodes(2 MiB)` on a 1.3 MB source | `None` |
+| `decodes(source_length + 1)`, whole source held or a prefix | `None` |
 | `read_at(-1, 4)`, `decodes(-1)` | `ArchiveyUsageError` |
 | a probe of one argument | called with the bytes alone |
 | a probe `(prefix, extra=None)` | called with the bytes alone |

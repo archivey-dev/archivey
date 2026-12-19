@@ -84,7 +84,10 @@ def probe_brotli(prefix: bytes, *, context: ProbeContext) -> DetectionConfidence
         return grade
     # A real stream keeps decoding or runs out of input, and both are a match; so is
     # a decode the budget does not reach (``None``).
-    if context.decodes(walk.compressed_at + CHAIN_DECODE_MARGIN) is False:
+    end = walk.compressed_at + CHAIN_DECODE_MARGIN
+    if length is not None:
+        end = min(end, length)  # a stream that ends before the margin still decodes
+    if context.decodes(end) is False:
         return DetectionConfidence.REJECTED
     return grade
 

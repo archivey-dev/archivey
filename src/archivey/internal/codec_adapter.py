@@ -855,13 +855,15 @@ def probe_context(
             raise ArchiveyUsageError(
                 f"ProbeContext.decodes() takes a non-negative end, not {end!r}"
             )
+        if source_length is not None and end > source_length:
+            return None  # the source does not reach ``end``
         whole = source_length is not None and source_length <= len(prefix)
         if window is True and (whole or end <= min(len(prefix), DETECTION_LIMIT)):
             return True  # the decode of the bytes handed over covered these
         return _decodes_to(
             codec,
             prefix,
-            end if source_length is None else min(end, source_length),
+            end,
             source_length=source_length,
             read_at=read_at,
             read_available=available,
