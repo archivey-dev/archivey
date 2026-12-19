@@ -37,12 +37,13 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   process](#decoders-in-a-child-process).
 
     ??? note "Why every PPMd member?"
-        pyppmd, the PPMd decoder, has a known issue that can crash it on damaged or crafted
-        data, fixed in an upcoming pyppmd release. Until then, archivey decodes every PPMd
-        member in a child process, where a crash becomes a `CorruptionError` for that member.
-        Archivey reuses the processes, so each PPMd member costs about 1.4 to 2 ms more than
-        decoding in your process. A solid PPMd folder is decoded as one, so it pays that once,
-        plus about 0.1 to 0.35 ms for each 4 KiB member read from it.
+        pyppmd, the PPMd decoder, had a known issue that could crash it on damaged or crafted data.
+        pyppmd 1.3.2 fixes it, and archivey requires 1.3.3. Until the fix has been tested against
+        archivey's crash cases, archivey still decodes every PPMd member in a child process, where a
+        crash becomes a `CorruptionError` for that member. Archivey reuses the processes, so each
+        PPMd member costs about 1.4 to 2 ms more than decoding in your process. A solid PPMd folder
+        is decoded as one, so it pays that once, plus about 0.1 to 0.35 ms for each 4 KiB member
+        read from it.
 
 - **Running out of memory raises `MemoryError`, not an `ArchiveyError`,** so it's never mistaken for
   a damaged archive. `DecoderLimits` caps the memory an archive can ask one decoder for, 2 GiB by

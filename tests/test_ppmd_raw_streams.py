@@ -1271,32 +1271,8 @@ def test_ppmd8_end_probe_that_parks_the_worker_quiesces_it_on_close() -> None:
     assert fake.calls == [(b"", 1), (b"\0", 1)]
 
 
-@pytest.mark.parametrize(
-    ("version", "expected"),
-    [
-        ("1.3.1", False),
-        ("1.2.0", False),
-        ("1.3.2", True),
-        ("1.3.3", True),
-        ("1.4.0rc1", True),
-        ("2.0", True),
-    ],
-)
-def test_ppmd7_end_check_follows_the_installed_pyppmd(
-    monkeypatch: pytest.MonkeyPatch, version: str, expected: bool
-) -> None:
-    """pyppmd 1.3.2 stopped setting a PPMd7 ``eof`` without an end mark, so the end
-    check switches from ``eof`` to the withheld last byte by version."""
-    from importlib import metadata
-
-    from archivey.internal.streams.codecs import ppmd_decoder
-
-    monkeypatch.setattr(metadata, "version", lambda _name: version)
-    assert ppmd_decoder._ppmd7_eof_needs_end_mark.__wrapped__() is expected
-
-
 class _FakePpmd7After132:
-    """A PPMd7 decoder as pyppmd 1.3.2 and later run a 7z stream: ``eof`` never rises
+    """A PPMd7 decoder as pyppmd (1.3.2 and later) runs a 7z stream: ``eof`` never rises
     (no end mark), and the last symbol needs the stream's last byte, so without it
     the output stops one byte short with ``needs_input`` up."""
 
@@ -1326,16 +1302,13 @@ _STREAM = b"s" * 20
 
 
 def _withholding_decoder(
-    monkeypatch: pytest.MonkeyPatch,
     fake: _FakePpmd7After132,
     *,
     unpack_size: int,
     pack_size: int,
 ) -> PpmdDecoder:
     from archivey.config import ProcessIsolation
-    from archivey.internal.streams.codecs import ppmd_decoder
 
-    monkeypatch.setattr(ppmd_decoder, "_ppmd7_eof_needs_end_mark", lambda: True)
     dec = PpmdDecoder(
         order=_ORDER,
         mem_size=_MEM,
@@ -1351,17 +1324,13 @@ def _withholding_decoder(
 
 @pytest.mark.parametrize("pieces", [False, True])
 @pytest.mark.parametrize("end", ["flush", "feed"])
-def test_ppmd7_after_132_hands_the_last_pack_byte_over_when_asked(
-    monkeypatch: pytest.MonkeyPatch, pieces: bool, end: str
-) -> None:
-    """pyppmd 1.3.2+: the pack's last byte is held back from the chunk that completes
+def test_ppmd7_hands_the_last_pack_byte_over_when_asked(pieces: bool, end: str) -> None:
+    """The pack's last byte is held back from the chunk that completes
     the pack, and handed over on the next empty decode, from ``feed(b"")`` or from
     ``flush``. A valid member then ends clean, with no NUL fed."""
     payload = bytes(range(10))
     fake = _FakePpmd7After132(payload, stream_len=len(_STREAM))
-    dec = _withholding_decoder(
-        monkeypatch, fake, unpack_size=len(payload), pack_size=len(_STREAM)
-    )
+    dec = _withholding_decoder(fake, unpack_size=len(payload), pack_size=len(_STREAM))
     if pieces:
         dec._held = None  # fed in pieces, as a member past the hold limit is
         out = dec.feed(_STREAM[:8], max_length=100).data
@@ -1383,17 +1352,13 @@ def test_ppmd7_after_132_hands_the_last_pack_byte_over_when_asked(
     assert dec.pending_error is None
 
 
-def test_ppmd7_after_132_output_complete_with_the_byte_held_is_input_after_end(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_ppmd7_output_complete_with_the_byte_held_is_input_after_end() -> None:
     """A pack with a byte after the stream: the output completes without the held
     last byte, which is input the member does not use."""
     payload = bytes(range(10))
     pack = _STREAM + b"\x07"
     fake = _FakePpmd7After132(payload, stream_len=len(_STREAM))
-    dec = _withholding_decoder(
-        monkeypatch, fake, unpack_size=len(payload), pack_size=len(pack)
-    )
+    dec = _withholding_decoder(fake, unpack_size=len(payload), pack_size=len(pack))
     assert dec.feed(pack, max_length=100).data == payload
     assert dec.flush().data == b""
     assert [data for data, _ in fake.calls] == [_STREAM]
@@ -1401,16 +1366,14 @@ def test_ppmd7_after_132_output_complete_with_the_byte_held_is_input_after_end(
 
 
 @pytest.mark.parametrize("end", ["flush", "feed"])
-def test_ppmd7_after_132_short_member_gets_no_nul(
-    monkeypatch: pytest.MonkeyPatch, end: str
-) -> None:
+def test_ppmd7_short_member_gets_no_nul(end: str) -> None:
     """A declared size past the stream's output: once the held byte is in and the
     output is still short, the member is truncated, and no NUL is fed, also when
     the byte went over from ``feed(b"")`` before ``flush``."""
     payload = bytes(range(10))
     fake = _FakePpmd7After132(payload, stream_len=len(_STREAM))
     dec = _withholding_decoder(
-        monkeypatch, fake, unpack_size=len(payload) + 1, pack_size=len(_STREAM)
+        fake, unpack_size=len(payload) + 1, pack_size=len(_STREAM)
     )
     out = dec.feed(_STREAM, max_length=100).data
     if end == "feed":
