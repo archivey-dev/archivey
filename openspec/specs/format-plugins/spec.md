@@ -246,20 +246,22 @@ SHALL raise `ArchiveyUsageError` when that limit is `None`.
 each read's bytes from the nest's `max_nest_decoded_bytes`, ask at most one byte past
 what the cap leaves, and return the bytes skipped. `ReaderContext.mark_checked(member)`
 SHALL make the member's listed `verifiable` `CHECKSUM`.
-`ReaderContext.charge_kept_metadata(nbytes, what=)` SHALL count `nbytes` against
+`ReaderContext.charge_retained_metadata(nbytes, what=)` SHALL count `nbytes` against
 `max_metadata_bytes` with what the listing holds, at any time, until the reader closes,
 and SHALL raise `ResourceLimitError` when they would cross it; on a context archivey did
-not build it SHALL bound the kept bytes alone. `ReaderContext.charge_decoded(n)` SHALL
-count `n` toward `max_decoded_bytes` while archivey lists the archive and SHALL do
-nothing during a member read. `ReaderContext.check_method(method)` SHALL raise
-`UnsupportedFeatureError` for a method `config.formats` turns off.
-`ReaderContext.check_archive_ratio(total, archive_size=, counted=)` SHALL raise
+not build it SHALL bound the kept bytes alone. `ReaderContext.charge_listing_decoded(n)`
+SHALL count `n` toward `max_decoded_bytes` while archivey lists the archive and SHALL do
+nothing during a member read; `decompress()` and `decompress_block()` SHALL NOT draw
+that budget themselves. `ReaderContext.check_compression_allowed(method)` SHALL
+raise `UnsupportedFeatureError` for a method `config.formats` turns off.
+`ReaderContext.check_archive_ratio(total, archive_size=, what=)` SHALL raise
 `ResourceLimitError`, stamped as the reader's own refusal, when `total` passes
-`max_ratio` times `archive_size` above the activation threshold.
-`ReaderContext.spanning_pass(run)` SHALL make `verify_all()` call `run(check_open)`
-after it reads the members and return `True`, and SHALL do nothing and return `False` on
-a context archivey did not build.
-`archivey.formats.is_callers_stop(exc)` SHALL be true for an exception the caller's
+`max_ratio` times `archive_size` above the activation threshold, and SHALL keep no
+state between calls.
+`ReaderContext.register_spanning_pass(run)` SHALL make `verify_all()` call
+`run(check_open)` after it reads the members and return `True`, and SHALL do nothing and
+return `False` on a context archivey did not build.
+`archivey.formats.is_callback_error(exc)` SHALL be true for an exception the caller's
 `on_source_read` or `on_diagnostic` raised.
 
 #### Scenario: limits outside the walk
@@ -273,9 +275,9 @@ a context archivey did not build.
 | `read` returns `b""` after 50 of 70 bytes | Returns 50 |
 | A file member marked, no `hashes` | `verifiable` is `CHECKSUM` |
 | `declared` or `n` negative, a `bool` or not an `int` | `ArchiveyUsageError`; nothing noted or read |
-| `max_metadata_bytes=100`, kept 60, 40, then 1 | The third `charge_kept_metadata` raises `ResourceLimitError` |
-| `charge_decoded(n)` during a member read | Nothing counted |
-| `exclude={LZVN}`, `check_method(LZFSE)` | `UnsupportedFeatureError`: LZFSE decodes with LZVN |
+| `max_metadata_bytes=100`, kept 60, 40, then 1 | The third `charge_retained_metadata` raises `ResourceLimitError` |
+| `charge_listing_decoded(n)` during a member read | Nothing counted |
+| `exclude={LZVN}`, `check_compression_allowed(LZFSE)` | `UnsupportedFeatureError`: LZFSE decodes with LZVN |
 | `max_ratio=10`, threshold 1000, total 1001 of a 100-byte archive | `ResourceLimitError` naming `counted` |
 | A DMG image with partition CRC-32s, `verify_all()` | The pass runs after the members; a mismatch fails every covered file |
 
@@ -286,11 +288,12 @@ a context archivey did not build.
 closing it SHALL close the views it made. A span that runs past the source's end SHALL
 end the stream there (on a source of unknown size, reading into it SHALL raise
 `TruncatedError` instead); no byte SHALL show at another span's place.
-`ReaderSource.first_nonzero(start, length)` SHALL return how far past `start` the first
-non-zero byte is, within `length` bytes (`ReaderSource.TRAILING_SCAN`, 1 MiB, by
-default), or `None`. `ReaderSource.max_read_hints` SHALL be 0 on a source that acts on
-no hint, and `will_read(start, end)` SHALL then do nothing. `progress_for(name, size)`
-SHALL return `None` when the caller passed no `on_source_read`.
+`ReaderSource.first_nonzero(start, length)` SHALL return the position in the source of
+the first non-zero byte at or after `start`, within `length` bytes
+(`archivey.formats.DEFAULT_TRAILING_SCAN`, 1 MiB, by default), or `None`.
+`ReaderSource.max_read_hints` SHALL be 0 on a source that acts on no hint, and
+`will_read(start, end)` SHALL then do nothing. `read_progress(name, size)` SHALL return
+`None` when the caller passed no `on_source_read`.
 
 #### Scenario: source helpers
 
@@ -306,26 +309,28 @@ SHALL return `None` when the caller passed no `on_source_read`.
 
 ### Requirement: A block format decodes a block it holds whole
 
-`ReaderContext.decompress_block(data, method, size=)` SHALL decode `data`, one block's
-compressed bytes, with archivey's decoder for `method` (a method or a stream format
-`decompress` takes, other than raw `LZMA` and `LZMA2`), under the caller's limits,
-isolation and `FormatPolicy`, and SHALL return at most `size` decoded bytes. `LZ4` SHALL
-mean one raw LZ4 block with no frame. A `size` above `max_decoder_memory` SHALL raise
+`ReaderContext.decompress_block(data, method, max_size=, one_stream=False)` SHALL decode
+`data`, one block's compressed bytes, with archivey's decoder for `method` (a method or
+a stream format `decompress` takes, other than raw `LZMA` and `LZMA2`), under the
+caller's limits, isolation and `FormatPolicy`, and SHALL return at most `max_size`
+decoded bytes; `one_stream` SHALL mean what it means for `decompress`. `LZ4` SHALL mean
+one raw LZ4 block with no frame. A `max_size` above `max_decoder_memory` SHALL raise
 `ResourceLimitError` before the decode, for every method. A block that decodes to more
-than `size` bytes, or whose stream stops before its end, SHALL raise `CorruptionError`.
-Raw `LZMA` or `LZMA2`, a `size` that is not an `int` of 0 or more, and a context
-archivey did not build, SHALL raise `ArchiveyUsageError`.
+than `max_size` bytes, or whose stream stops before its end, SHALL raise
+`CorruptionError`. Raw `LZMA` or `LZMA2`, a `max_size` that is not an `int` of 0 or
+more, and a context archivey did not build, SHALL raise `ArchiveyUsageError`.
 
 #### Scenario: a block call
 
 | Case | Expected |
 | --- | --- |
-| A zlib block, `size` past its length | Its bytes |
-| A zlib block that decodes past `size` | `CorruptionError` |
+| A zlib block, `max_size` past its length | Its bytes |
+| A zlib block that decodes past `max_size` | `CorruptionError` |
 | A zlib block cut short | `CorruptionError`, not `TruncatedError` |
-| `LZ4`, a raw block | Its bytes; past `size`, `CorruptionError` |
+| A zlib block with bytes after it, `one_stream=True` | `CorruptionError` |
+| `LZ4`, a raw block | Its bytes; past `max_size`, `CorruptionError` |
 | `LZ4` with lz4 excluded by `exclude_libraries` | `PackageNotInstalledError` |
-| A zlib bomb, `size` above `max_decoder_memory` | `ResourceLimitError`, nothing decoded |
+| A zlib bomb, `max_size` above `max_decoder_memory` | `ResourceLimitError`, nothing decoded |
 | Raw `LZMA` or `LZMA2` | `ArchiveyUsageError` |
 
 ### Requirement: Plugin key derivation is charged to the reader's budget

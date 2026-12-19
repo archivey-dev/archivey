@@ -1358,6 +1358,7 @@ method archivey.formats.CodecHandler.seek_index(self, source: BinaryIO) -> Gener
 attribute archivey.formats.CodecHandler.speedups = ()
 method archivey.formats.CodecHandler.stored_metadata(self, head: bytes) -> StoredMetadata | None
 method archivey.formats.CodecHandler.translate_exception(self, exc: Exception) -> ArchiveyError | None
+constant archivey.formats.DEFAULT_TRAILING_SCAN = 1048576
 class archivey.formats.Decompressor(Protocol)
 init archivey.formats.Decompressor(*args, **kwargs)
 method archivey.formats.Decompressor.decompress(self, data: bytes, max_length: int = -1) -> bytes
@@ -1457,7 +1458,7 @@ class archivey.formats.PluginStream(StrEnum)
 enum archivey.formats.PluginStream
 class archivey.formats.ReadProgress(Protocol)
 init archivey.formats.ReadProgress(*args, **kwargs)
-method archivey.formats.ReadProgress.read(self, position: int, n: int, *, at_end: bool = False) -> None
+method archivey.formats.ReadProgress.report(self, position: int, n: int, *, at_end: bool = False) -> None
 class archivey.formats.ReaderArchiveInfo(tuple)
 field archivey.formats.ReaderArchiveInfo.comment: str | None
 field archivey.formats.ReaderArchiveInfo.extra: Mapping[str, object]
@@ -1466,18 +1467,18 @@ field archivey.formats.ReaderArchiveInfo.is_encrypted: bool
 field archivey.formats.ReaderArchiveInfo.is_solid: bool
 class archivey.formats.ReaderContext()
 property archivey.formats.ReaderContext.archive_name: str | None
-method archivey.formats.ReaderContext.charge_decoded(self, nbytes: int) -> None
-method archivey.formats.ReaderContext.charge_kept_metadata(self, nbytes: int, *, what: str) -> None
 method archivey.formats.ReaderContext.charge_key_derivation(self, rounds: int) -> None
+method archivey.formats.ReaderContext.charge_listing_decoded(self, nbytes: int) -> None
 method archivey.formats.ReaderContext.charge_metadata(self, nbytes: int, *, what: str) -> None
-method archivey.formats.ReaderContext.check_archive_ratio(self, total: int, *, archive_size: int | None, counted: str) -> None
+method archivey.formats.ReaderContext.charge_retained_metadata(self, nbytes: int, *, what: str) -> None
+method archivey.formats.ReaderContext.check_archive_ratio(self, total: int, *, archive_size: int | None, what: str) -> None
+method archivey.formats.ReaderContext.check_compression_allowed(self, method: CompressionAlgorithm) -> None
 method archivey.formats.ReaderContext.check_decoder_memory(self, declared: int, *, what: str, counted_from: str | None = None) -> None
-method archivey.formats.ReaderContext.check_method(self, method: CompressionAlgorithm) -> None
 property archivey.formats.ReaderContext.config: ArchiveyConfig
 method archivey.formats.ReaderContext.decode_name(self, raw: bytes) -> str
 method archivey.formats.ReaderContext.decode_name_and_encoding(self, raw: bytes) -> tuple[str, str | None]
 method archivey.formats.ReaderContext.decompress(self, data: BinaryIO, method: CompressionAlgorithm | StreamFormat | PluginStream, *, size: int | None = None, properties: bytes | None = None, one_stream: bool = False) -> BinaryIO
-method archivey.formats.ReaderContext.decompress_block(self, data: bytes, method: CompressionAlgorithm | StreamFormat, *, size: int) -> bytes
+method archivey.formats.ReaderContext.decompress_block(self, data: bytes, method: CompressionAlgorithm | StreamFormat, *, max_size: int, one_stream: bool = False) -> bytes
 property archivey.formats.ReaderContext.encoding: str | None
 method archivey.formats.ReaderContext.hold(self, member: ArchiveMember, *, reason: str | None = None) -> None
 method archivey.formats.ReaderContext.link_target_unavailable(self, member: ArchiveMember, *, reason: str, message: str, target_in_archive: bool) -> None
@@ -1487,22 +1488,21 @@ method archivey.formats.ReaderContext.normalize_name(self, name: str, member_typ
 method archivey.formats.ReaderContext.open_nested(self, data: BinaryIO | io.RawIOBase, format: ArchiveFormat, *, under: str | None = None, keep_out: Iterable[str] = ()) -> Iterator[MemberSpan]
 method archivey.formats.ReaderContext.options(self, cls: type[OptionsT]) -> OptionsT
 method archivey.formats.ReaderContext.read_nested(self, span: MemberSpan) -> tuple[bytes, MemberSpan]
+method archivey.formats.ReaderContext.register_spanning_pass(self, run: Callable[[Callable[[], None]], None]) -> bool
 method archivey.formats.ReaderContext.report(self, code: DiagnosticCode, message: str, details: DiagnosticContext, *, member: ArchiveMember | None = None) -> None
 method archivey.formats.ReaderContext.require_library(self, name: str, *, purpose: str) -> None
 method archivey.formats.ReaderContext.set_dos_time(self, member: ArchiveMember, field: TimeField, stamp: int, *, source: str) -> None
 method archivey.formats.ReaderContext.set_unix_time(self, member: ArchiveMember, field: TimeField, seconds: int, *, nanoseconds: int = 0, source: str) -> None
 method archivey.formats.ReaderContext.skip_decoded(self, read: Callable[[int], bytes], n: int) -> int
 method archivey.formats.ReaderContext.spanning_check(self, key: Hashable) -> SpanningCheck
-method archivey.formats.ReaderContext.spanning_pass(self, run: Callable[[Callable[[], None]], None]) -> bool
 method archivey.formats.ReaderContext.speedup(self, name: SpeedupName) -> object | None
 class archivey.formats.ReaderSource()
-attribute archivey.formats.ReaderSource.TRAILING_SCAN = 1048576
 method archivey.formats.ReaderSource.first_nonzero(self, start: int, length: int = 1048576) -> int | None
 property archivey.formats.ReaderSource.max_read_hints: int
 property archivey.formats.ReaderSource.path: Path | None
-method archivey.formats.ReaderSource.progress_for(self, name: str | None, size: int | None) -> ReadProgress | None
 method archivey.formats.ReaderSource.read_at(self, offset: int, n: int) -> bytes
 method archivey.formats.ReaderSource.read_exact(self, offset: int, n: int) -> bytes
+method archivey.formats.ReaderSource.read_progress(self, name: str | None, size: int | None) -> ReadProgress | None
 method archivey.formats.ReaderSource.read_struct(self, offset: int, fmt: str | struct.Struct) -> tuple[Any, ...]
 property archivey.formats.ReaderSource.size: int | None
 method archivey.formats.ReaderSource.view(self, start: int, length: int | None = None) -> BinaryIO
@@ -1555,7 +1555,7 @@ function archivey.formats.block_stream(size: int, block_size: int, read_block: C
 function archivey.formats.buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO
 function archivey.formats.collision_key(name: str, policy: ExtractionPolicy) -> str
 function archivey.formats.extracted_segments(name: str) -> list[str]
-function archivey.formats.is_callers_stop(exc: BaseException) -> bool
+function archivey.formats.is_callback_error(exc: BaseException) -> bool
 function archivey.formats.register_codec(handler: type[CodecHandler]) -> None
 function archivey.formats.register_format(handler: type[IndexedFormatHandler | SequentialFormatHandler]) -> None
 function archivey.formats.str_retained_bytes(value: str) -> int

@@ -57,7 +57,7 @@ from archivey.formats import (
     ReaderSource,
     TimeField,
     block_stream,
-    is_callers_stop,
+    is_callback_error,
     str_retained_bytes,
 )
 from archivey.internal.backends import apfs, dmg_encrypted, hfsplus
@@ -288,7 +288,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         self._image_result: CorruptionError | None = None
         # Whether ``verify_all()`` will run the partition checks: only then are
         # checks made at listing (a context built by hand runs none).
-        self._spanning = any(self._checked) and context.spanning_pass(
+        self._spanning = any(self._checked) and context.register_spanning_pass(
             self._check_partitions
         )
 
@@ -381,7 +381,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         ``max_metadata_bytes``, with what the listing holds and, for an archive read
         inside another, what the outer levels hold: ``charge_metadata`` lasts only
         for a listing."""
-        self._context.charge_kept_metadata(nbytes, what=what)
+        self._context.charge_retained_metadata(nbytes, what=what)
 
     def _load(self) -> list[_Unit]:
         """The volumes to list, in partition order: each HFS+ volume, and each volume
@@ -799,7 +799,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
             nonlocal total
             total += n
             context.check_archive_ratio(
-                total, archive_size=size, counted="runs the DMG checksum pass read"
+                total, archive_size=size, what="runs the DMG checksum pass read"
             )
 
         return draw
@@ -813,7 +813,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         try:
             crc = self._image.table_crc(table, draw, check_open)
         except CorruptionError as exc:
-            if is_callers_stop(exc):
+            if is_callback_error(exc):
                 raise
             error = CorruptionError(
                 f"the DMG run table {quoted(table.name)} could not be checked: "
@@ -822,7 +822,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
             error.__cause__ = exc
             return error
         except (UnsupportedFeatureError, ResourceLimitError) as exc:
-            if isinstance(exc, ResourceUnavailableError) or is_callers_stop(exc):
+            if isinstance(exc, ResourceUnavailableError) or is_callback_error(exc):
                 raise
             return _NotRun(exc)
         if crc != table.checksum:

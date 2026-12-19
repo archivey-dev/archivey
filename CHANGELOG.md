@@ -20,23 +20,26 @@ line. How to write the entry: see
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
   which `verify_all()` reports as `ok`. Unlike `ARCHIVE_INTEGRITY_CODES`, the group
   leaves out names that only display oddly.
-- `ReaderContext.decompress_block(data, method, size=)` decodes one block a format
-  plugin holds whole, such as a SquashFS block, to at most `size` bytes under the
-  caller's limits and settings. `LZ4` there is one raw LZ4 block.
+- `ReaderContext.decompress_block(data, method, max_size=, one_stream=False)` decodes
+  one block a format plugin holds whole, such as a SquashFS block, to at most
+  `max_size` bytes under the caller's limits and settings. `LZ4` there is one raw LZ4
+  block.
 - `ReaderSource` helpers for a format plugin that addresses the archive by offset:
   `view_spans()` reads a file kept in several places as one stream, `first_nonzero()`
-  finds bytes after an archive's end (with `TRAILING_SCAN`, 1 MiB), `will_read()` and
-  `max_read_hints` let a listing tell a remote source what it reads next, and
-  `progress_for()` reports reads of another file (a `.cue` sheet's tracks) to
-  `on_source_read` through the new `archivey.formats.ReadProgress`.
+  finds bytes after an archive's end (within `archivey.formats.DEFAULT_TRAILING_SCAN`,
+  1 MiB), `will_read()` and `max_read_hints` let a listing tell a remote source what it
+  reads next, and `read_progress()` reports reads of a file the plugin opens itself (a
+  `.cue` sheet's tracks) to `on_source_read` through the new
+  `archivey.formats.ReadProgress`.
 - `ReaderContext` calls for a format plugin that decodes, keeps or checks data with its
-  own code: `charge_kept_metadata()` counts what the reader keeps for as long as it
-  is open, `charge_decoded()` counts bytes it decodes to list the archive,
-  `check_method()` asks whether `ArchiveyConfig.formats` allows a method,
+  own code: `charge_retained_metadata()` counts what the reader keeps for as long as it
+  is open, `charge_listing_decoded()` counts bytes decoded to list the archive,
+  `check_compression_allowed()` asks whether `ArchiveyConfig.formats` allows a method,
   `check_archive_ratio()` holds work the reader repeats to `max_ratio`, and
-  `spanning_pass()` registers a check `verify_all()` runs after reading the members.
-  `archivey.formats.is_callers_stop()` tells the caller's own stop from archivey's
-  errors, and `archivey.formats.TimeField` names the `set_unix_time()` field type.
+  `register_spanning_pass()` registers a check `verify_all()` runs after reading the
+  members. `archivey.formats.is_callback_error()` tells the caller's own stop from
+  archivey's errors, and `archivey.formats.TimeField` names the `set_unix_time()` field
+  type.
 
 ### Changed
 
@@ -67,6 +70,9 @@ line. How to write the entry: see
 
 ### Fixed
 
+- A `.cue` sheet opened through fsspec or from a stream raises `UnsupportedFeatureError`
+  saying a sheet is read only from a local path (its track files are found beside it),
+  where it was read as an ISO image and failed as cut short.
 - With `OverwritePolicy.REPLACE`, a symlink member no longer deletes the file or symlink
   it would replace and then fail. Its checks run before anything is removed, so a link
   refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will

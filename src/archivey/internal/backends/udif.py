@@ -92,7 +92,7 @@ def apple_decoder(context: ReaderContext, codec: AppleCodec) -> AppleDecode:
     """The ADC, LZFSE or raw LZVN decoder for ``context``'s reader: archivey-speedups'
     kernel when ``context.speedup`` gives it (installed, allowed by the policy, in a
     decoder child under ``NATIVE_DECODERS``), else the Python decoder. Both give the
-    same bytes and the same errors. Ask ``context.check_method`` first."""
+    same bytes and the same errors. Ask ``context.check_compression_allowed`` first."""
     kernel = context.speedup(codec)
     if kernel is not None:
         decompress = kernel
@@ -632,7 +632,7 @@ class UdifImage:
         )
         # With the listing and what other readers keep, for the reader's life, as
         # ``DmgReader._keep`` charges APFS's trees.
-        self._context.charge_kept_metadata(kept, what=what)
+        self._context.charge_retained_metadata(kept, what=what)
         # The master checksum in the koly block is a CRC-32 of these, in this order.
         self.plist_checksums = [table[3] for table in parsed]
         parsed.sort(key=lambda table: (table[1], table[2]))
@@ -799,12 +799,12 @@ class UdifImage:
             )
         in_house = _IN_HOUSE.get(kind)
         if in_house is not None:
-            self._context.check_method(in_house[0])
+            self._context.check_compression_allowed(in_house[0])
         raw = self._read_file(self._offset[index], length, self._where(index))
         self._spend(decoded)
         # Every miss counts toward the listing's cap: the cache holds a few runs, so a
         # catalog spread over more runs than that decodes some of them again and again.
-        self._context.charge_decoded(decoded)
+        self._context.charge_listing_decoded(decoded)
         if keep:
             reading: _MemberRead | None = getattr(self._reading, "member", None)
             if reading is not None and reading.again(index):
@@ -887,7 +887,7 @@ class UdifImage:
         self._context.check_archive_ratio(
             self._again,
             archive_size=self.file_size,
-            counted="UDIF runs that member reads decoded again",
+            what="UDIF runs that member reads decoded again",
         )
 
     def decodes_twice(self, reads: Iterable[Iterable[tuple[int, int]]]) -> bool:

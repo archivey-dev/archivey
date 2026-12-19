@@ -238,9 +238,12 @@ Whichever you pick, an archive read by range from an `fsspec` file system fetche
 member's bytes in one request, rather than in steps that start small, when archivey knows
 where they are. It knows when the stream is a `ReaderSource.view()`, a
 `ReaderContext.decompress()` over one, or a `block_stream()` whose blocks are those, as
-TOYA's is. For any other stream, such as one from your own library, name the spans it
+TOYA's is. For any other stream, such as one from your own library, name the ranges it
 reads in `MemberData.ranges` as `(start, end)` pairs; they win over what archivey
-infers. On a local file the spans do nothing, and they never change what a read returns.
+infers. On a local file the ranges do nothing, and they never change what a read returns.
+
+In these calls a *span* is always `(start, length)` and a *range* is always `(start,
+end)`, with `end` exclusive.
 
 **Stored bytes.** `ReaderSource.view(start, length)` is a stream over part of the archive
 with its own position, so two members open at the same time do not move each other. A
@@ -253,13 +256,15 @@ the format leaves unrecorded.
 A reader that knows which parts of the archive its listing reads next (the ISO reader
 reads a path table that says where the directories are) can say so with
 `ReaderSource.will_read(start, end)`, so a remote source fetches each part in one
-request. `ReaderSource.max_read_hints` is how many such spans the source keeps at once,
+request. `end` is exclusive, and a hint never changes what a read returns.
+`ReaderSource.max_read_hints` is how many such ranges the source keeps at once,
 and 0 on a local file, where hints change nothing: gather none then.
 
 A format that reads its bytes from other files beside the archive (a `.cue` sheet's
 track files) reports those reads to the caller's `on_source_read` through
-`ReaderSource.progress_for(name, size)`: call the `read(position, n, at_end=)` of what it
-returns after each read. It returns `None` when the caller asked for no reports.
+`ReaderSource.read_progress(name, size)`: call the `report(position, n, at_end=)` of what
+it returns after each read, with `position` the position just after the read. It
+returns `None` when the caller asked for no reports.
 
 **A compression method archivey decodes.** Hand the member's compressed bytes to
 `ReaderContext.decompress()` and return what it gives:
@@ -337,13 +342,16 @@ for each index, wherever the format stores them.
 **A block held whole.** When the format gives each block's compressed length and only
 the most it decodes to (a SquashFS block decodes to the block size, a file's last block
 to less), read the block's bytes and call `context.decompress_block(data, method,
-size=most)`. It returns the decoded bytes, at most `size` of them, under the same limits
-and settings as `decompress()`. A block that decodes to more, or whose stream stops
-before its end, raises `CorruptionError`: you handed it over whole, so it is damaged,
-not cut off. The decoded block is held in memory, so a `size` above `max_decoder_memory`
-raises `ResourceLimitError` before anything decodes. It takes what `decompress()` takes
-except raw `LZMA` and `LZMA2`, which need properties (`ArchiveyUsageError`); `LZ4` here
-is one raw LZ4 block with no frame, as SquashFS stores it, and `LZO` is raw LZO1X.
+max_size=most)`. It returns the decoded bytes, at most `max_size` of them, under the
+same limits and settings as `decompress()`; `max_size` is a cap, and a block that must
+decode to an exact length is yours to check. A block that decodes to more, or whose
+stream stops before its end, raises `CorruptionError`: you handed it over whole, so it
+is damaged, not cut off. The decoded block is held in memory, so a `max_size` above
+`max_decoder_memory` raises `ResourceLimitError` before anything decodes. It takes what
+`decompress()` takes except raw `LZMA` and `LZMA2`, which need properties
+(`ArchiveyUsageError`), and `one_stream=True` as `decompress()` does (bytes after the
+stream are damage); `LZ4` here is one raw LZ4 block with no frame, as SquashFS stores
+it, and `LZO` is raw LZO1X.
 
 **Your own decoder.** For a method archivey does not decode, wrap the view in your
 library's decoder, or one of your own. Such a decoder is outside archivey's decoder
@@ -902,10 +910,10 @@ Some damage is worth telling the caller about without refusing the archive: a da
 is not a date, a header field that had to be skipped, bytes after the end of the
 archive. Report it with `ReaderContext.report()`, using one of archivey's own diagnostic
 codes and the context type that code takes. For bytes after the end, when the format
-says where the archive ends, `ReaderSource.first_nonzero(end)` gives how far past `end`
-the first byte that is not zero padding is, looking at most `ReaderSource.TRAILING_SCAN`
-bytes (1 MiB), as archivey's own readers look; report a hit as
-`ARCHIVE_TRAILING_DATA`.
+says where the archive ends, `ReaderSource.first_nonzero(end)` gives the position of the
+first byte at or after `end` that is not zero padding (subtract `end` for the padding's
+length), looking at most `archivey.formats.DEFAULT_TRAILING_SCAN` bytes (1 MiB), as
+archivey's own readers look; report a hit as `ARCHIVE_TRAILING_DATA`.
 
 ```python
 from archivey.diagnostics import DiagnosticCode, MemberTimestampContext
@@ -977,7 +985,22 @@ charge, since archivey counts the member. A table kept to look names up in is
 charged, though its entries become names. In a reader that `open_nested` built, the
 charge counts toward the outer archive's total too.
 
-These calls cover work a reader does outside the walk and the member streams:
+These calls cover work a reader does outside the walk and the member streams. Their
+names follow one rule: a `charge_x(n)` call adds `n` to a count archivey keeps and
+raises past the limit, and a `check_x(value)` call compares a value your reader holds
+with the limit and keeps nothing.
+
+| Call | Limit | When to call it | How long it counts |
+| --- | --- | --- | --- |
+| `hold(member)` | `max_members`, `max_metadata_bytes` | listing (`walk()`, `iter_members()`) | until the member is yielded, or the walk ends |
+| `charge_metadata(n, what=)` | `max_metadata_bytes` | listing | until the walk ends |
+| `charge_retained_metadata(n, what=)` | `max_metadata_bytes` | any time | until the reader closes |
+| `charge_listing_decoded(n)` | `ListingLimits.max_decoded_bytes` | listing (does nothing in a member read) | for the listing |
+| `charge_key_derivation(rounds)` | `max_key_derivation_rounds` | a `NeedsPassword` check | for the whole archive |
+| `skip_decoded(read, n)` | `max_nest_decoded_bytes` | outside a member stream | for the whole archive |
+| `check_decoder_memory(declared, what=)` | `max_decoder_memory` | before making a decoder | nothing is kept |
+| `check_archive_ratio(total, archive_size=, what=)` | `DecoderLimits.max_ratio` | each time your total grows | nothing is kept: your reader keeps `total` |
+| `check_compression_allowed(method)` | `ArchiveyConfig.formats` | before decoding with your own code | nothing is kept |
 
 - `check_decoder_memory(declared, what=...)` refuses a decoder allocation the archive
   declares, such as a window size, when it passes `max_decoder_memory`. Call it before
@@ -985,20 +1008,24 @@ These calls cover work a reader does outside the walk and the member streams:
   header values, `counted_from=` names them, and the message says the count is counted
   from them.
 - A table the reader keeps for as long as it is open, read on first use, is not a
-  `charge_metadata` charge. `charge_kept_metadata(nbytes, what=...)` counts it against
-  `max_metadata_bytes` with what the listing holds, at any time, and the charge lasts
-  until the reader closes. A reader that keeps its own total instead raises
+  `charge_metadata` charge. `charge_retained_metadata(nbytes, what=...)` counts it
+  against `max_metadata_bytes` with what the listing holds, at any time, and the charge
+  lasts until the reader closes. This is the recommended way. A reader with its own
+  accounting, which keeps its own total instead, raises
   `context.metadata_limit_error(detail)`, archivey's own listing-limit error, past it.
-- `charge_decoded(n)` counts bytes your own code decodes to list the archive (a
-  compressed catalog block) toward `max_decoded_bytes`. During a member read it does
-  nothing: the member's limits hold there.
-- `check_method(method)` refuses, with `UnsupportedFeatureError`, a compression method
-  `ArchiveyConfig.formats` turns off. Ask it before decoding with your own code or a
-  speedup; `decompress()` and `decompress_block()` ask it themselves.
-- `check_archive_ratio(total, archive_size=..., counted=...)` holds work your reader
+- `charge_listing_decoded(n)` counts bytes decoded to list the archive (a compressed
+  catalog block) toward `max_decoded_bytes`. Your reader charges its listing work
+  whatever decodes it: your own code, a speedup, `decompress()` or
+  `decompress_block()`, none of which draws this budget itself. During a member read it
+  does nothing: the member's limits hold there.
+- `check_compression_allowed(method)` refuses, with `UnsupportedFeatureError`, a
+  compression method `ArchiveyConfig.formats` turns off. Ask it before decoding with
+  your own code or a speedup; `decompress()` and `decompress_block()` ask it
+  themselves.
+- `check_archive_ratio(total, archive_size=..., what=...)` holds work your reader
   repeats by its own choice (a cached block decoded again for each member that needs
-  it) to `DecoderLimits.max_ratio` times the archive's size. Keep one running total
-  and call it each time the total grows.
+  it) to `DecoderLimits.max_ratio` times the archive's size. The check is stateless:
+  keep one running total and call it each time the total grows.
 - `skip_decoded(read, n)` decodes and drops `n` bytes through your `read(k)`, counting
   them toward `max_nest_decoded_bytes`: the start of a solid block, decoded to reach a
   member inside it. A member stream's bytes are counted already. It returns the bytes
@@ -1007,18 +1034,58 @@ These calls cover work a reader does outside the walk and the member streams:
 - `mark_checked(member)`, while listing, says that a read to the end checks every byte
   of a member whose `hashes` holds no checksum, because your reader checks a checksum
   per block. The member's `verifiable` is then `CHECKSUM`.
-- `spanning_pass(run)`, called at open, registers a check whose bytes no member read
-  reaches, such as a disk image's per-partition checksum that also covers free space.
-  `verify_all()` calls `run(check_open)` after reading the members; `run` reports
-  through its `spanning_check` checks and keeps its result, and calls `check_open()`
-  between its reads, so that closing the reader stops it. It returns whether the pass
-  will run: on a context you build yourself in a test it does nothing and returns
-  `False`, and `spanning_check` raises `ArchiveyUsageError` there, so make your
-  checks only when it returned `True`.
-- `is_callers_stop(exc)`, from `archivey.formats`, tells an exception the caller's own
+- `register_spanning_pass(run)`, called once at open, registers a check whose bytes no
+  member read reaches, such as a disk image's per-partition checksum that also covers
+  free space. `verify_all()` calls `run(check_open)` after reading the members, at
+  every `verify_all()` call. `run` reports through its `spanning_check` checks, and
+  your reader keeps the results, so a second call decodes nothing. `run` calls
+  `check_open()` between its reads, so that closing the reader stops it. It returns
+  whether the pass was registered: on a context you build yourself in a test it does
+  nothing and returns `False`, and `spanning_check` raises `ArchiveyUsageError` there,
+  so make your checks only when it returned `True`.
+- `is_callback_error(exc)`, from `archivey.formats`, tells an exception the caller's own
   callback raised to stop (`on_source_read`, `on_diagnostic`). A reader that catches
   archivey's errors to turn them into a result of its own raises such an exception
   again unchanged.
+
+A partition checksum pass, as DMG runs one. The checks are made while listing; the
+pass computes each result once and reports it to the check of the latest listing:
+
+```python
+class MyImageReader(IndexedReader[MyEntry]):
+    def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
+        self._source = source
+        self._context = context
+        self._partitions = read_partition_table(source)
+        self._checks: dict[int, SpanningCheck] = {}
+        self._crc_ok: dict[int, bool] = {}  # kept for every later verify_all()
+        self._checking = context.register_spanning_pass(self._check_partitions)
+
+    def iter_members(self) -> Iterator[MemberRecord[MyEntry]]:
+        for index, partition in enumerate(self._partitions):
+            if self._checking:
+                check = self._context.spanning_check(("partition", index))
+                self._checks[index] = check
+            for entry in partition.entries():
+                if self._checking:
+                    check.cover(entry.member)
+                yield MemberRecord(entry.member, entry)
+
+    def _check_partitions(self, check_open: Callable[[], None]) -> None:
+        for index, check in self._checks.items():
+            if index not in self._crc_ok:
+                partition = self._partitions[index]
+                crc = 0
+                for offset in range(partition.start, partition.end, 1 << 20):
+                    check_open()  # raises once the reader is closed
+                    length = min(1 << 20, partition.end - offset)
+                    crc = zlib.crc32(self._source.read_at(offset, length), crc)
+                self._crc_ok[index] = crc == partition.crc
+            if self._crc_ok[index]:
+                check.passed()
+            else:
+                check.failed(f"partition {index} does not match its CRC-32")
+```
 
 ## Archive details
 

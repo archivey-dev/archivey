@@ -2415,7 +2415,7 @@ def test_a_damaged_zisofs_block_is_corruption() -> None:
 @pytest.mark.parametrize(
     ("mangle", "match"),
     [
-        (lambda chunk: chunk[:-4], "does not end"),
+        (lambda chunk: chunk[:-4], "zisofs block 0: .*truncated"),
         (lambda chunk: chunk + b"junk" * 10, "zisofs block 0: .*left after its end"),
         (lambda chunk: chunk + bytes(40_000), "spans"),
     ],
@@ -2477,6 +2477,51 @@ def test_a_zisofs_block_that_inflates_past_the_block_size_is_corruption() -> Non
     with (
         open_archive(io.BytesIO(data)) as ar,
         raises_corruption_not_truncation(match="block 0"),
+    ):
+        ar.read("zzz")
+
+
+def _one_block_zisofs_image(packed: bytes) -> bytes:
+    """A one-block (32 KiB) zisofs member whose block holds ``packed``."""
+    good = _zisofs(bytes(range(256)) * 128)
+    stored = good[:16] + struct.pack("<II", 24, 24 + len(packed)) + packed
+
+    def populate(iso: Any) -> None:
+        iso.add_fp(io.BytesIO(stored), len(stored), "/ZZZ.;1", rr_name="zzz")
+
+    return _replace_tf(
+        _build_rr_iso(populate), b"zzz", _zf_entry(32 * 1024) + _UNKNOWN_ENTRY
+    )
+
+
+def test_a_zisofs_block_that_inflates_short_of_the_block_size_is_corruption() -> None:
+    """A block that is not the file's last must decode to the whole block size."""
+    import zlib
+
+    data = _one_block_zisofs_image(zlib.compress(bytes(range(256)) * 127))
+    with (
+        open_archive(io.BytesIO(data)) as ar,
+        raises_corruption_not_truncation(match="zisofs block 0 holds 32512 bytes"),
+    ):
+        ar.read("zzz")
+
+
+def test_a_zisofs_block_is_held_under_max_decoder_memory() -> None:
+    """Each block is decoded whole into memory, so its size is checked against
+    ``max_decoder_memory`` before it decodes."""
+    import zlib
+
+    from archivey.config import DecoderLimits
+    from archivey.exceptions import ResourceLimitError
+
+    block = bytes(range(256)) * 128
+    data = _one_block_zisofs_image(zlib.compress(block))
+    with open_archive(io.BytesIO(data)) as ar:
+        assert ar.read("zzz") == block
+    config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=16 * 1024))
+    with (
+        open_archive(io.BytesIO(data), config=config) as ar,
+        pytest.raises(ResourceLimitError, match="max_decoder_memory=16384"),
     ):
         ar.read("zzz")
 
