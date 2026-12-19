@@ -335,6 +335,9 @@ build it SHALL ask the policy only.
 | `LZ4` with lz4 excluded by `exclude_libraries` | `PackageNotInstalledError` |
 | A zlib bomb, `max_size` above `max_decoder_memory` | `ResourceLimitError`, nothing decoded |
 | Raw `LZMA` or `LZMA2` | `ArchiveyUsageError` |
+| `check_compression_allowed(LZ4)`, `exclude={LZ4}` | `UnsupportedFeatureError` |
+| `check_compression_allowed(LZ4)`, `exclude_libraries={LZ4}` | `PackageNotInstalledError` |
+| The same on a context archivey did not build | returns: the policy only is asked |
 
 ### Requirement: Plugin key derivation is charged to the reader's budget
 
