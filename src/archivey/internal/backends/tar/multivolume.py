@@ -22,7 +22,10 @@ headers the offset is 0. A volume missing from the middle, or volumes in the wro
 order, fail that check, except a missing volume that both started and ended on a
 member boundary, which neither archivey nor GNU tar can see, and one that started
 inside the header chain of a member with no data (a link or a directory with a long
-name), where the ``M`` header names a later member and nothing can be compared. In a
+name), where the ``M`` header names a later member and nothing can be compared, and
+one after which only members with no data follow. A member with data at or after a
+volume with no ``M`` header is a gap too: GNU tar writes one only once no member with
+data is left. In a
 set written with ``-V``, each label numbers its volume ("LABEL Volume N"), and a
 number out of place is refused. The last volume must end with the end-of-archive
 marker: its tail is checked here, and the TAR reader raises when its walk of the
@@ -110,6 +113,9 @@ class StitchedTar:
     # Whether any volume has an ``M`` header or a ``V`` label. A set with neither may
     # be no GNU set at all, such as a plain TAR cut by ``split`` under other names.
     marked: bool = True
+    # The first volume with no ``M`` header that a member's own header or a header
+    # chain starts: GNU tar writes one only once no member with data is left.
+    no_continuation: VolumeJoin | None = None
 
     def check_rejected(self, start: int, stop: int) -> None:
         """Raise :class:`TruncatedError` when headers from ``start`` to ``stop`` do
@@ -117,7 +123,11 @@ class StitchedTar:
         missing, or the volumes are out of order."""
         index = bisect_left(self.joins, start, key=lambda join: join.at)
         if index < len(self.joins) and self.joins[index].at <= stop:
-            self._refuse(self.joins[index], "among headers that do not parse")
+            self._refuse(
+                self.joins[index],
+                "but the volumes before it end elsewhere, among headers that do not "
+                "parse",
+            )
 
     def check_member(self, entry: TarEntry) -> None:
         """Raise :class:`TruncatedError` when a join inside ``entry`` does not
@@ -125,14 +135,27 @@ class StitchedTar:
         order."""
         start = entry.header_offset
         end = entry.data_offset + entry.stored_size
+        last = self.no_continuation
+        if last is not None and entry.stored_size > 0 and last.at <= start:
+            # A member with data after a volume GNU tar would have opened with an
+            # ``M`` header: the volumes in between are missing.
+            self._refuse(
+                last,
+                f"but {quoted(_shown(entry.name))}, which has data, comes after it, "
+                "and GNU tar writes one there",
+            )
         index = bisect_left(self.joins, start, key=lambda join: join.at)
         while index < len(self.joins) and self.joins[index].at < end:
             join = self.joins[index]
             index += 1
             if not _continues(join, entry):
-                self._refuse(join, f"inside {quoted(_shown(entry.name))}")
+                self._refuse(
+                    join,
+                    "but the volumes before it end elsewhere, inside "
+                    f"{quoted(_shown(entry.name))}",
+                )
 
-    def _refuse(self, join: VolumeJoin, where: str) -> None:
+    def _refuse(self, join: VolumeJoin, why: str) -> None:
         if not self.marked:
             # Nothing says these are GNU volumes: refused as any other list of
             # sources that are not one archive's volumes.
@@ -150,8 +173,7 @@ class StitchedTar:
         )
         raise TruncatedError(
             f"Incomplete GNU tar multi-volume set {self.names[0]}: {join.volume} "
-            f"{what}, but the volumes before it end elsewhere, {where}; a volume is "
-            "missing or the volumes are out of order",
+            f"{what}, {why}; a volume is missing or the volumes are out of order",
             source_format=ArchiveFormat.TAR,
             archive_name=join.volume,
         )
@@ -394,7 +416,12 @@ def stitch_volumes(
             source_format=ArchiveFormat.TAR,
             archive_name=names[last],
         )
-    return StitchedTar(tuple(skips), tuple(joins), tuple(names), marked)
+    no_continuation = next(
+        (join for join in joins if join.offset == 0 and join.size is None), None
+    )
+    return StitchedTar(
+        tuple(skips), tuple(joins), tuple(names), marked, no_continuation
+    )
 
 
 def _check_label_number(number: int | None, index: int, names: Sequence[str]) -> None:

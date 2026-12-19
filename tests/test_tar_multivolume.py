@@ -469,3 +469,49 @@ def test_a_split_tar_under_other_names_is_not_a_set(tmp_path: Path) -> None:
         parts.append(part)
     with pytest.raises(UnsupportedFeatureError, match="does not support multi-volume"):
         _list(parts)
+
+
+def _split_list_without_second_part(tmp_path: Path, inner_size: int) -> list[Path]:
+    """A plain TAR holding ``a.bin`` (ending exactly at byte 10 240) and then
+    ``t.tar``, a TAR of twenty files of ``inner_size`` bytes, cut every 10 240
+    bytes; the list leaves out the second part."""
+    inner = io.BytesIO()
+    with tarfile.open(fileobj=inner, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for number in range(20):
+            info = tarfile.TarInfo(f"inner{number:02d}")
+            info.size = inner_size
+            tar.addfile(info, io.BytesIO(b"i" * inner_size))
+    outer = io.BytesIO()
+    with tarfile.open(fileobj=outer, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        info = tarfile.TarInfo("a.bin")
+        info.size = 9728
+        tar.addfile(info, io.BytesIO(b"a" * 9728))
+        info = tarfile.TarInfo("t.tar")
+        info.size = len(inner.getvalue())
+        tar.addfile(info, io.BytesIO(inner.getvalue()))
+    raw = outer.getvalue()
+    parts = []
+    for index, at in enumerate(range(0, len(raw), 10240)):
+        part = tmp_path / f"part_a{'abcdefgh'[index]}"
+        part.write_bytes(raw[at : at + 10240])
+        parts.append(part)
+    del parts[1]
+    return parts
+
+
+def test_a_member_with_data_after_a_volume_with_no_continuation_is_refused(
+    tmp_path: Path,
+) -> None:
+    """The third part starts with an inner header of ``t.tar``, on a boundary after
+    ``a.bin``, with no ``M`` header. GNU tar writes a volume with no ``M`` header only
+    once no member with data is left, so a file with data after one is a gap."""
+    with pytest.raises(UnsupportedFeatureError, match="does not support multi-volume"):
+        _list(_split_list_without_second_part(tmp_path, 512))
+
+
+def test_a_gap_followed_only_by_empty_files_is_not_seen(tmp_path: Path) -> None:
+    """Pinned limit: when only members with no data follow the gap, the bytes are
+    those of a GNU set ending with such members."""
+    names = _list(_split_list_without_second_part(tmp_path, 0))
+    assert names[0] == "a.bin"
+    assert "t.tar" not in names
