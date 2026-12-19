@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import itertools
 import os
+from functools import cache
+from importlib import metadata
 from typing import BinaryIO, NoReturn, Protocol
 
 from archivey.config import DecoderLimits, ProcessIsolation
@@ -83,6 +86,30 @@ _PPMD7_EMPTY_STREAM = b"\x00" * 5
 # (a truncated member, or a password check's capped input): the stream drains the rest
 # through further calls rather than taking it all from ``flush``.
 _PPMD_FLUSH_DRAIN_CHUNK = 65536
+
+
+@cache
+def _ppmd7_eof_needs_end_mark() -> bool:
+    """Whether pyppmd sets a PPMd7 decoder's ``eof`` only at an end mark (1.3.2 on).
+
+    pyppmd 1.3.1 sets ``eof`` once the range coder's code is zero, which is how a 7z
+    PPMd7 stream (no end mark) ends, and builds ``unused_data`` then. 1.3.2 sets it only
+    when the model decodes an end mark (GHSA-rhhf-rggw-xcx8), so a 7z stream never
+    reaches ``eof`` and ``unused_data`` stays empty. :meth:`PpmdDecoder._check_end` then
+    holds back the pack's last byte instead (``_withheld``). Read from the installed
+    version, not by importing pyppmd: the decode may run in a child process.
+    """
+    try:
+        version = metadata.version("pyppmd")
+    except metadata.PackageNotFoundError:
+        return True
+    parts: list[int] = []
+    for piece in version.split(".")[:3]:
+        digits = "".join(itertools.takewhile(str.isdigit, piece))
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts) >= (1, 3, 2)
 
 
 def _request_size(max_length: int) -> int:
@@ -260,6 +287,13 @@ class PpmdDecoder(BaseDecoder):
         self._probe_parked = False
         # Set by ``spoil_child``: a check above this decoder failed.
         self._spoiled = False
+        # PPMd7 on pyppmd 1.3.2 and later: the pack's last byte, held back from pyppmd
+        # until it asks for more input. A 7z PPMd7 stream uses every byte of its input
+        # (see ``_check_end``), so a decode that reaches the declared output without it
+        # leaves input unused. ``_withholding`` says this decoder does it, and
+        # ``_withheld`` is the byte while it is held.
+        self._withholding = variant == 7 and _ppmd7_eof_needs_end_mark()
+        self._withheld = b""
 
     def _open_native(self, *, in_child: bool) -> None:
         """Create the decoder ``_decomp``, in this process or in a child one.
@@ -503,6 +537,18 @@ class PpmdDecoder(BaseDecoder):
             and getattr(self._native, "needs_input", False)
             and not self._native.eof
         ):
+            if self._withheld:
+                # pyppmd needs the pack's last byte: hand it over.
+                data, self._withheld = self._withheld, b""
+                max_length = _request_size(max_length)
+                return self._note_decoded(
+                    self._native_decode(data, max_length), max_length
+                )
+            if self._withholding and self._pack_complete() is True:
+                # Every byte of the pack is in and pyppmd wants more: the member is
+                # shorter than its declared size. No NUL: pyppmd 1.3.2 and later
+                # decode a whole 7z stream from its own bytes.
+                return b""
             if not self._compressed_eof:
                 return b""
             return self._inject_nul_once(max_length)
@@ -581,6 +627,17 @@ class PpmdDecoder(BaseDecoder):
                 chunk = self._release_now()
             else:
                 return DecodeOut(b"")
+        if (
+            self._withholding
+            and chunk
+            and self._pack_size is not None
+            and self._fed_compressed - len(chunk)
+            < self._pack_size
+            <= self._fed_compressed
+        ):
+            # The chunk that completes the pack: keep its last byte back.
+            self._withheld = chunk[-1:]
+            chunk = chunk[:-1]
         if self._at_declared_size():
             return self._feed_after_size(chunk)
         # Honour both the container unpack_size cap and the stream-layer read budget.
@@ -695,7 +752,12 @@ class PpmdDecoder(BaseDecoder):
         native = self._native
         if self._variant != 8:
             if self._produced == 0:
-                return self._tail in (b"", _PPMD7_EMPTY_STREAM)
+                return self._tail + self._withheld in (b"", _PPMD7_EMPTY_STREAM)
+            if self._withholding:
+                # pyppmd 1.3.2 and later never set ``eof`` here (no end mark); the
+                # range decoder reads its last byte while it decodes the last symbol,
+                # so output complete with the last byte still held back is input left.
+                return not self._withheld and not self._tail
             return native.eof and self._unused_ok(native) and not self._tail
         if not native.eof:
             out = native.decode(self._tail, 1)
@@ -760,7 +822,8 @@ class PpmdDecoder(BaseDecoder):
             return DecodeOut(b"")
         out = b""
         if not self._native.eof and getattr(self._native, "needs_input", False):
-            more = self._inject_nul_once(max_length)
+            # The withheld last byte (``_decode``), else one NUL.
+            more = self._decode(b"", max_length)
             out += more
             self._produced += len(more)
             max_length = self._max_length()

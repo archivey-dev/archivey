@@ -1269,3 +1269,27 @@ def test_ppmd8_end_probe_that_parks_the_worker_quiesces_it_on_close() -> None:
     assert fake.calls == [(b"", 1)]
     dec.close()
     assert fake.calls == [(b"", 1), (b"\0", 1)]
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("1.3.1", False),
+        ("1.2.0", False),
+        ("1.3.2", True),
+        ("1.3.3", True),
+        ("1.4.0rc1", True),
+        ("2.0", True),
+    ],
+)
+def test_ppmd7_end_check_follows_the_installed_pyppmd(
+    monkeypatch: pytest.MonkeyPatch, version: str, expected: bool
+) -> None:
+    """pyppmd 1.3.2 stopped setting a PPMd7 ``eof`` without an end mark, so the end
+    check switches from ``eof`` to the withheld last byte by version."""
+    from importlib import metadata
+
+    from archivey.internal.streams.codecs import ppmd_decoder
+
+    monkeypatch.setattr(metadata, "version", lambda _name: version)
+    assert ppmd_decoder._ppmd7_eof_needs_end_mark.__wrapped__() is expected
