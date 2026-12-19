@@ -170,7 +170,7 @@ __all__ = [
     "buffered_stream",
     "collision_key",
     "extracted_segments",
-    "is_callers_stop",
+    "is_callback_error",
     "register_codec",
     "register_format",
     "str_retained_bytes",
@@ -1139,11 +1139,11 @@ class ReaderContext:
     # ``_spanning_check(key)`` is what :meth:`spanning_check` calls. Internal, set by
     # the adapter.
     _spanning_check: Callable[[Hashable], SpanningCheck] | None = None
-    # What :meth:`spanning_pass` calls. Internal, set by the adapter.
+    # What :meth:`register_spanning_pass` calls. Internal, set by the adapter.
     _spanning_pass: Callable[[Callable[[], None]], None] | None = None
-    # Raises the closed error when the reader was closed while a spanning pass runs:
-    # the ``check_open`` :meth:`spanning_pass` hands its ``run``. Internal, set by the
-    # adapter.
+    # Raises the closed error when the reader was closed while a spanning pass runs: the
+    # ``check_open`` :meth:`register_spanning_pass` hands its ``run``. Internal, set by
+    # the adapter.
     _checkpoint: Callable[[], None] | None = None
     # What the reader draws decoded bytes from on its nest's account, for a built-in
     # reader that decodes past members itself (CAB's folder skip). Internal, set by
@@ -1153,7 +1153,7 @@ class ReaderContext:
     # measurement counter (``io_stats().bytes_decompressed``); ``None`` when
     # measurement is off. Internal, set by the adapter; not for plugins.
     _count_decoded: Callable[[int], None] | None = None
-    # What :meth:`charge_decoded` calls; ``None`` when ``max_decoded_bytes`` is
+    # What :meth:`charge_listing_decoded` calls; ``None`` when ``max_decoded_bytes`` is
     # ``None``. Internal, set by the adapter.
     _listing_draw: Callable[[int], None] | None = None
     # ``_salvage(stream)`` gives the salvage search of the layer ``stream`` reads
@@ -1161,9 +1161,10 @@ class ReaderContext:
     # salvage or reads that layer forward only. Internal, set by the adapter; not
     # for plugins.
     _salvage: Callable[[ForwardStream], WalkSalvage | None] | None = None
-    # What :meth:`charge_kept_metadata` calls. Internal, set by the adapter.
+    # What :meth:`charge_retained_metadata` calls. Internal, set by the adapter.
     _keep_metadata: Callable[[int, str], None] | None = None
-    # What :meth:`charge_kept_metadata` has counted in a context archivey did not build.
+    # What :meth:`charge_retained_metadata` has counted in a context archivey did not
+    # build.
     _kept_alone: int = 0
 
     def __init__(
@@ -1337,8 +1338,8 @@ class ReaderContext:
         Call it from ``walk()`` or ``iter_members()``, as :meth:`hold` is called. In
         a walk archivey starts over to reach a member's data, the bytes were counted
         when listed, and it does nothing. A call from anywhere else (at open, in
-        ``open_member``) raises ``ArchiveyUsageError``; a reader that keeps a table
-        for the life of the archive bounds it by ``config.listing_limits`` itself.
+        ``open_member``) raises ``ArchiveyUsageError``. For a table the reader keeps
+        for as long as it is open, call :meth:`charge_retained_metadata` instead.
         """
         self._charge_metadata(nbytes, what)
 
@@ -1586,22 +1587,22 @@ class ReaderContext:
             )
         return new_check(key)
 
-    def spanning_pass(self, run: Callable[[Callable[[], None]], None]) -> bool:
+    def register_spanning_pass(self, run: Callable[[Callable[[], None]], None]) -> bool:
         """Register ``run``, a check over several members whose bytes no member read
         reaches (a disk image's per-partition checksums, which cover filesystem
-        metadata and free space too). Call it at open.
+        metadata and free space too). Call it once, at open.
 
         ``verify_all()`` calls ``run(check_open)`` after it has read the members, at
-        every call. ``run`` decodes what it needs itself, reports through its
-        :meth:`spanning_check` checks (``passed`` or ``failed``, whose error
-        ``verify_all()`` gives every covered file) and keeps its result, so a second
-        call decodes nothing. ``check_open()`` raises archivey's closed-archive error
-        once the reader is closed: call it between the bounded reads the pass makes,
-        so that ``close()`` stops the pass within one of them.
+        every ``verify_all()`` call. ``run`` decodes what it needs itself and reports
+        through its :meth:`spanning_check` checks (``passed`` or ``failed``, whose
+        error ``verify_all()`` gives every covered file). The plugin keeps the
+        results, so a second call decodes nothing. ``check_open()`` raises archivey's
+        closed-archive error once the reader is closed: call it between the bounded
+        reads the pass makes, so that ``close()`` stops the pass within one of them.
 
-        Returns whether the pass will run: ``False`` in a context archivey did not
-        build, where nothing runs ``verify_all()`` and :meth:`spanning_check` raises,
-        so a reader then makes no checks.
+        Returns whether the pass was registered: ``False`` in a context archivey did
+        not build, where nothing runs ``verify_all()`` and :meth:`spanning_check`
+        raises, so a reader then makes no checks.
         """
         register = self._spanning_pass
         if register is None:
@@ -1611,7 +1612,7 @@ class ReaderContext:
         register(functools.partial(run, check_open))
         return True
 
-    def charge_kept_metadata(self, nbytes: int, *, what: str) -> None:
+    def charge_retained_metadata(self, nbytes: int, *, what: str) -> None:
         """Count ``nbytes`` the reader keeps for as long as it is open (a block map or
         a filesystem tree its member reads need) against ``max_metadata_bytes``.
 
@@ -1623,7 +1624,7 @@ class ReaderContext:
         walk, in a member read). In a context archivey did not build, the kept bytes
         are bounded alone. ``nbytes`` is an ``int`` of 0 or more.
         """
-        _check_declared(nbytes, "charge_kept_metadata")
+        _check_declared(nbytes, "charge_retained_metadata")
         keep = self._keep_metadata
         if keep is not None:
             keep(nbytes, what)
@@ -1640,23 +1641,26 @@ class ReaderContext:
             )
         self._kept_alone = kept
 
-    def charge_decoded(self, nbytes: int) -> None:
-        """Count ``nbytes`` the reader decodes itself to list the archive (a
-        compressed catalog block it decodes with its own code, not through
-        :meth:`decompress`) toward ``ListingLimits.max_decoded_bytes``, raising
+    def charge_listing_decoded(self, nbytes: int) -> None:
+        """Count ``nbytes`` the reader decodes to list the archive (a compressed
+        catalog block) toward ``ListingLimits.max_decoded_bytes``, raising
         ``ResourceLimitError`` past it. Call it before decoding them.
+
+        The reader charges its listing work, whatever decodes it: its own code, a
+        :meth:`speedup`, :meth:`decompress` or :meth:`decompress_block`, none of
+        which draws this budget itself. A member stream's bytes are not charged here.
 
         Only bytes decoded while archivey lists the archive count: during a member
         read the call does nothing, since the member's own limits hold there, and so
         it does in a context archivey did not build. ``nbytes`` is an ``int`` of 0 or
         more.
         """
-        _check_declared(nbytes, "charge_decoded")
+        _check_declared(nbytes, "charge_listing_decoded")
         draw = self._listing_draw
         if draw is not None:
             draw(nbytes)
 
-    def check_method(self, method: CompressionAlgorithm) -> None:
+    def check_compression_allowed(self, method: CompressionAlgorithm) -> None:
         """Refuse, with ``UnsupportedFeatureError``, a compression method
         ``config.formats`` turns off: ``exclude=`` lists it, or lists a method that
         decodes it. Call it before decoding with your own code (or a
@@ -1668,7 +1672,7 @@ class ReaderContext:
             raise UnsupportedFeatureError(f"{refusal}.")
 
     def check_archive_ratio(
-        self, total: int, *, archive_size: int | None, counted: str
+        self, total: int, *, archive_size: int | None, what: str
     ) -> None:
         """Refuse, with ``ResourceLimitError``, ``total`` bytes the reader has
         decoded past what the archive's own data accounts for: more than
@@ -1676,12 +1680,13 @@ class ReaderContext:
         ``ratio_activation_threshold``. The refusal stops an extraction, as archivey's
         own archive-wide ratio does.
 
-        For work the reader repeats by its own choice (a cached block decoded again
-        for each member that needs it, a checksum pass), which no member's limits
-        see. Keep one running ``total`` for that work and call this each time it
-        grows. ``counted`` says what ``total`` counts, for the message ("blocks
-        decoded again"). ``archive_size`` is the length of the bytes ``total`` was
-        decoded from, ``None`` when unknown (the ratio is then not checked).
+        For work the reader repeats by its own choice (a cached block decoded again for
+        each member that needs it, a checksum pass), which no member's limits see. The
+        check is stateless: the reader keeps one running ``total`` for that work and
+        calls this each time it grows. ``what`` says what ``total`` counts, for the
+        message ("blocks decoded again"). ``archive_size`` is the length of the bytes
+        ``total`` was decoded from, ``None`` when unknown (the ratio is then not
+        checked).
         """
         _check_declared(total, "check_archive_ratio")
         from archivey.internal.bomb_tracker import refuse_past_archive_ratio
@@ -1692,7 +1697,7 @@ class ReaderContext:
             limits=self._config.decoder_limits,
             static_size=archive_size,
             consumed=None,
-            counted=counted,
+            counted=what,
             owner=None if nest is None else nest.refusal_stamp,
         )
 
@@ -1728,12 +1733,13 @@ class ReaderContext:
         (block tables it reads on first use and keeps) pass
         ``ListingLimits.max_metadata_bytes``.
 
-        :meth:`charge_metadata` counts only during a walk. A reader that keeps a table
-        past it compares its own total with ``config.listing_limits`` and raises this
-        once the total passes; ``detail`` says what the reader keeps and where it
-        stopped. The error is archivey's own listing-limit refusal, so a caller treats
-        it as when a listing passes the limit. A call when ``max_metadata_bytes`` is
-        ``None`` raises ``ArchiveyUsageError``.
+        For a reader with its own accounting: one that keeps a table for as long as it
+        is open and does not charge it with :meth:`charge_retained_metadata`, the
+        recommended way, compares its own total with ``config.listing_limits`` and
+        raises this once the total passes; ``detail`` says what the reader keeps and
+        where it stopped. The error is archivey's own listing-limit refusal, so a caller
+        treats it as when a listing passes the limit. A call when ``max_metadata_bytes``
+        is ``None`` raises ``ArchiveyUsageError``.
         """
         from archivey.internal.listing_limits import metadata_limit_error
 
@@ -2835,7 +2841,7 @@ def unix_member_type(
     return (MemberType.FILE if has_data else MemberType.OTHER), special
 
 
-def is_callers_stop(exc: BaseException) -> bool:
+def is_callback_error(exc: BaseException) -> bool:
     """Whether ``exc`` is the caller's own stop: raised by the caller's
     ``on_source_read``, or by its ``on_diagnostic`` or a log handler while archivey
     delivered a diagnostic.

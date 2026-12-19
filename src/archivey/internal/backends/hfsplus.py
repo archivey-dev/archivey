@@ -1040,7 +1040,7 @@ def decmpfs_reader(
         else None
     )
     if method is not None:
-        context.check_method(method)
+        context.check_compression_allowed(method)
     # The file's LZFSE or LZVN decoder: archivey-speedups' kernel when the call allows
     # it.
     apple = (

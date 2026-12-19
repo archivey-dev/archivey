@@ -716,7 +716,7 @@ becomes a public call or goes:
 
 - `context._spanning_check`, `_spanning_pass` (makeself digests, DMG `verify_all()`):
   `ReaderContext.spanning_check(key)` (ruling R30, task 0.7), and for DMG's partition
-  checksums `ReaderContext.spanning_pass(run)`, which `verify_all()` calls as
+  checksums `ReaderContext.register_spanning_pass(run)`, which `verify_all()` calls as
   `run(check_open)` (standing in for `context._checkpoint`).
 - `context._decompress_coder` (xar: one stream, bytes after it are damage): an option
   of `ReaderContext.decompress` (§6), `one_stream=True` (done, pull request 1855).
@@ -725,10 +725,11 @@ becomes a public call or goes:
   `skip_decoded`, which also counts what it decodes toward the measurement counters
   (`io_stats().bytes_decompressed`), and `_track_decoded` is gone.
 - `context._listing_draw`, `_keep_metadata` (DMG, UDIF, APFS listing budgets):
-  `ReaderContext.charge_decoded(n)` and `charge_kept_metadata(n, what=)`. The archive
-  ratio DMG holds its repeated run decodes to is `check_archive_ratio(total,
-  archive_size=, counted=)`, and `archivey.formats.is_callers_stop(exc)` replaces
-  `from_source_callback`. DMG drops `source._origin`: no stub sits before an image.
+  `ReaderContext.charge_listing_decoded(n)` and `charge_retained_metadata(n, what=)`.
+  The archive ratio DMG holds its repeated run decodes to is
+  `check_archive_ratio(total, archive_size=, what=)`, and
+  `archivey.formats.is_callback_error(exc)` replaces `from_source_callback`. DMG drops
+  `source._origin`: no stub sits before an image.
 - `source._origin`, `_will_read`, `_progress_reporter`, `_raw` (SFX offsets in LHA and
   ARJ; range hints in ISO, UDF, DMG; progress over a multi-file cue sheet). ISO's
   are public now: `ReaderSource.will_read`, `max_read_hints` (which also stands in
@@ -740,9 +741,9 @@ becomes a public call or goes:
   `release_decoder` and stream helpers (ISO), `SourceReadReporter` (cue sheets),
   `context._checkpoint` (DMG), `config.formats._codec_refusal` and `_libraries_off`
   (HFS+, UDIF, SquashFS, LHA, makeself, CAB: "may this method or library be used"
-  becomes a public question on the context: `ReaderContext.check_method(method)` for
-  a method, and `require_library` for a library), `member._listing_checksum` and the
-  reader's `_park` and `_read` (CAB).
+  becomes a public question on the context:
+  `ReaderContext.check_compression_allowed(method)` for a method, and `require_library`
+  for a library), `member._listing_checksum` and the reader's `_park` and `_read` (CAB).
 
 Seven couplings sit outside the readers (reviews AG7 and F2), and no step may find
 them by breaking:
