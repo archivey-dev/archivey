@@ -297,6 +297,10 @@ one raw LZ4 block with no frame. A `max_size` above `max_decoder_memory` SHALL r
 than `max_size` bytes, or whose stream stops before its end, SHALL raise
 `CorruptionError`. Raw `LZMA` or `LZMA2`, a `max_size` that is not an `int` of 0 or
 more, and a context archivey did not build, SHALL raise `ArchiveyUsageError`.
+`ReaderContext.check_compression_allowed(method)` SHALL raise `UnsupportedFeatureError`
+for a method `config.formats` turns off and `PackageNotInstalledError` for one whose
+library is missing or turned off, before any data is read; on a context archivey did not
+build it SHALL ask the policy only.
 
 #### Scenario: a block call
 

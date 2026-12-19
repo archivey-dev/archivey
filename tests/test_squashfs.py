@@ -35,7 +35,7 @@ from archivey.internal.backends.squashfs_reader import SquashfsReader
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.streams.codecs import Codec, deps, lzop_codec, registry
-from archivey.types import OptionalLibrary
+from archivey.types import CompressionAlgorithm, OptionalLibrary
 from tests.memory_util import traced_peak
 
 SQUASHFS = archivey.ArchiveFormat.SQUASHFS
@@ -1180,18 +1180,23 @@ def test_the_reader_is_an_indexed_reader() -> None:
 
 
 @pytest.mark.skipif(not _LZ4, reason="needs lz4")
-def test_lz4_turned_off_by_the_policy_reads_as_not_installed() -> None:
+def test_lz4_turned_off_by_the_policy_reads_as_not_installed_at_open() -> None:
+    """The superblock names LZ4 for every block, so the image is refused at open,
+    before its first compressed block (``ReaderContext.check_compression_allowed``)."""
     config = ArchiveyConfig(
         formats=FormatPolicy(exclude_libraries={OptionalLibrary.LZ4})
     )
-    with (
-        pytest.raises(PackageNotInstalledError, match="exclude_libraries") as e,
-        open_archive(DATA / "lz4.sqfs", config=config) as archive,
-    ):
-        archive.read("a.txt")
+    with pytest.raises(PackageNotInstalledError, match="exclude_libraries") as e:
+        open_archive(DATA / "lz4.sqfs", config=config)
     (component,) = e.value.missing
     assert component.name is OptionalLibrary.LZ4
     assert component.reason == EXCLUDED_REASON
+
+
+def test_lz4_excluded_as_a_method_is_refused_at_open() -> None:
+    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm.LZ4}))
+    with pytest.raises(UnsupportedFeatureError, match="LZ4"):
+        open_archive(DATA / "lz4.sqfs", config=config)
 
 
 def test_lz4_under_pypy_gives_the_reason_not_install_advice(
@@ -1199,16 +1204,16 @@ def test_lz4_under_pypy_gives_the_reason_not_install_advice(
 ) -> None:
     reason = "archivey does not use lz4 under PyPy, for the test"
     # What deps does under PyPy: no lz4.block, and the reason on the requirement.
+    # Both LZ4 entries carry it: the open asks for LZ4 as a method
+    # (``check_compression_allowed``), a block decodes as a raw block.
     monkeypatch.setattr(deps, "lz4_block", None)
-    entry = registry._BY_CODEC[Codec.LZ4_BLOCK]
-    assert entry.requirement is not None
-    requirement = dataclasses.replace(entry.requirement, reason=reason)
-    monkeypatch.setattr(entry, "requirement", requirement)
-    with (
-        pytest.raises(PackageNotInstalledError, match="for the test") as exc_info,
-        open_archive(DATA / "lz4.sqfs") as archive,
-    ):
-        archive.read("a.txt")
+    for codec in (Codec.LZ4, Codec.LZ4_BLOCK):
+        entry = registry._BY_CODEC[codec]
+        assert entry.requirement is not None
+        requirement = dataclasses.replace(entry.requirement, reason=reason)
+        monkeypatch.setattr(entry, "requirement", requirement)
+    with pytest.raises(PackageNotInstalledError, match="for the test") as exc_info:
+        open_archive(DATA / "lz4.sqfs")
     (component,) = exc_info.value.missing
     assert component.name is OptionalLibrary.LZ4
     assert component.reason == reason

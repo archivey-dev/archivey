@@ -377,6 +377,10 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
                 f"{compressor.upper()}-compressed SquashFS is not supported"
             )
         context = self._context
+        if isinstance(method, CompressionAlgorithm):
+            # The superblock names one method for every block: refuse it at open, as
+            # the policy or a missing library would refuse its first block.
+            context.check_compression_allowed(method)
 
         def decode(start: int, length: int, limit: int) -> bytes:
             # One locked read of the block, then decode from memory, rather than a view

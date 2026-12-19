@@ -1129,6 +1129,9 @@ class SpanningCheck(Protocol):
 class ReaderContext:
     """What an open archive needs from archivey. archivey builds it."""
 
+    # What :meth:`check_compression_allowed` asks after the policy: raises when the
+    # library the method decodes with cannot be used. Internal, set by the adapter.
+    _check_codec_library: Callable[[CompressionAlgorithm], None] | None = None
     # What :meth:`decompress_block` calls. Internal, set by the adapter.
     _decompress_block: (
         Callable[
@@ -1863,6 +1866,29 @@ class ReaderContext:
         no end marker and needs it then.
         """
         return self._decompress(data, method, size, properties, one_stream)
+
+    def check_compression_allowed(self, method: CompressionAlgorithm) -> None:
+        """Refuse a compression method archivey would not decode here, before any
+        of its data is read: one ``config.formats`` turns off (``exclude=`` lists it,
+        or lists a method that decodes it) raises ``UnsupportedFeatureError``, and one
+        whose library is not installed or that ``exclude_libraries=`` or
+        ``only_libraries=`` turns off raises ``PackageNotInstalledError``.
+
+        Call it at open for a method the archive declares for all its data (a
+        SquashFS superblock's compressor), so that the archive is refused at open
+        rather than at its first compressed block, and before decoding with your own
+        code (or a :meth:`speedup`). :meth:`decompress` and :meth:`decompress_block`
+        ask it themselves. In a context archivey did not build, only the policy is
+        asked.
+        """
+        from archivey.exceptions import UnsupportedFeatureError
+
+        refusal = self._config.formats._codec_refusal(method)
+        if refusal is not None:
+            raise UnsupportedFeatureError(f"{refusal}.")
+        check = self._check_codec_library
+        if check is not None:
+            check(method)
 
     def decompress_block(
         self,

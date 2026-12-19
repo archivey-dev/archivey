@@ -23,7 +23,9 @@ line. How to write the entry: see
 - `ReaderContext.decompress_block(data, method, max_size=, one_stream=False)` decodes
   one block a format plugin holds whole, such as a SquashFS block, to at most
   `max_size` bytes under the caller's limits and settings. `LZ4` there is one raw LZ4
-  block.
+  block. `ReaderContext.check_compression_allowed(method)` refuses a method the policy
+  turns off, or whose library is missing or turned off, before any of its data is
+  read: SquashFS asks it at open for the compressor its superblock names.
 - `ReaderSource` helpers for a format plugin that addresses the archive by offset:
   `view_spans()` reads a file kept in several places as one stream, `first_nonzero()`
   finds bytes after an archive's end (within `archivey.formats.DEFAULT_TRAILING_SCAN`,
