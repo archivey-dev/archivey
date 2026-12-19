@@ -743,22 +743,22 @@ class PpmdDecoder(BaseDecoder):
     def _check_end(self) -> bool:
         """Whether the input ends where the declared output does, as 7-Zip checks.
 
-        The input given to pyppmd past the last symbol is ``unused_data``, and the
-        input fed after the output was complete is :attr:`_tail`. pyppmd 1.3.1 builds
+        The input given to pyppmd past the last symbol is ``unused_data``, and the input
+        fed after the output was complete is :attr:`_tail`. pyppmd 1.3.1 builds
         ``unused_data`` on its first read after ``eof`` and keeps it, and ``eof`` can
         rise early and stay up (``ppmd_child``), so it is read here only, once the
-        output is complete. The extra NUL fed at compressed EOF (:meth:`_inject_nul_once`)
-        is not the member's input, and may be left over. A PPMd7 stream (7z) has no
-        end mark: it ends where its range coder's code is zero, and every byte of its
-        input is used by then (7-Zip's range decoder, which pyppmd runs, reads ahead
-        eagerly). pyppmd 1.3.1 reports that zero code as ``eof``. Measured on 7-Zip
-        23.01 and py7zr output: ``eof``, and no ``unused_data``. pyppmd 1.3.2 and later
-        expose neither the code nor ``unused_data`` here, so the check is that the
-        held-back last byte (``_withheld``) was needed; that is weaker than 7-Zip's
-        (see the comment below). A PPMd8 stream (ZIP) ends with an end mark, which one more
-        one-symbol decode reaches without output; 7-Zip refuses a member without
-        one. A member that declares no output has the empty stream's bytes, or
-        nothing, as its whole input.
+        output is complete. The extra NUL fed at compressed EOF
+        (:meth:`_inject_nul_once`) is not the member's input, and may be left over. A
+        PPMd7 stream (7z) has no end mark: it ends where its range coder's code is zero,
+        and every byte of its input is used by then (7-Zip's range decoder, which pyppmd
+        runs, reads ahead eagerly). pyppmd 1.3.1 reports that zero code as ``eof``.
+        Measured on 7-Zip 23.01 and py7zr output: ``eof``, and no ``unused_data``.
+        pyppmd 1.3.2 and later expose neither the code nor ``unused_data`` here, so the
+        check is that the held-back last byte (``_withheld``) was needed; that is weaker
+        than 7-Zip's (see the comment below). A PPMd8 stream (ZIP) ends with an end
+        mark, which one more one-symbol decode reaches without output; 7-Zip refuses a
+        member without one. A member that declares no output has the empty stream's
+        bytes, or nothing, as its whole input.
         """
         native = self._native
         if self._variant != 8:
