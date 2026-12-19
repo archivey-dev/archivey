@@ -242,6 +242,10 @@ until the maintainer moves it, so revisit the child-process rule then. 1.3.2 als
 PPMd7 decoder's `eof` only at an end mark, which a 7z stream does not have:
 `PpmdDecoder` holds back the pack's last byte on 1.3.2 and later to check that a 7z
 member uses all its input (`_ppmd7_eof_needs_end_mark`), and reads `eof` on 1.3.1.
+On both versions a 7z PPMd member whose declared size stops a few symbols before the
+end of compressible data reads clean: those symbols need no more input, and 1.3.2 does
+not expose the range code 7-Zip checks. The 7z CRC catches it where the member has one
+(`dev-docs/formats/7z.md`).
 
 ## PyPy: rapidgzip, python-lz4, pyppmd and inflate64 misbehave (open)
 
