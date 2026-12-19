@@ -165,7 +165,9 @@ malformed `TRACK`, `INDEX` or time, a track without `INDEX 01`, a `FILE` with no
 after it, track numbers that do not increase, or more than 99 tracks `CorruptionError`,
 before any file is opened. `FILE` lines that name the same file, by device and inode,
 SHALL share one handle. Member data hints SHALL be empty, since the opened file is the
-sheet.
+sheet. The track files are found on local disk beside the sheet, so a `.cue` sheet whose
+source has no local path (a file object, `fsspec`, `file://` included), and that holds
+no `CD001` or `BEA01` at offset 32 769, SHALL raise `UnsupportedFeatureError`.
 
 When the sector addresses of a data track after the chosen one jump past the track
 before it by a session gap the sheet's addresses do not have (a sheet with no
@@ -191,6 +193,7 @@ that passes is not reported, since both readings list the same files.
 | A `FILE` with no `TRACK` after it; a track number not above the one before | `CorruptionError`; no track file opened |
 | Audio only | `UnsupportedFeatureError` |
 | `detect_format` on a `.cue` | `ISO`, `GUESS`, `detected_by="extension"` |
+| A `.cue` opened through fsspec or from a file object | `UnsupportedFeatureError`; the track file opened alone still reads |
 
 ### Requirement: List every ISO directory record as its own member
 
