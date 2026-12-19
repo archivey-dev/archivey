@@ -1382,12 +1382,13 @@ def probe(prefix: bytes, *, context: ProbeContext) -> DetectionConfidence:
   the bytes; `context.read_available(offset, length)` waits for the first byte, then
   returns those that have arrived and whether the source ended, so a writer that holds
   the pipe open does not stall it.
-- `context.decodes()` runs your own `decompressor()` over the bytes handed over, under
-  the caller's limits and process isolation; with the whole source in hand, a stream that
-  has not ended by its last byte does not decode. `context.decodes(end)` decodes the
-  source's first `end` bytes, which the stream may run past, and returns `None` when the
-  budget does not reach them. A decoder over `max_decoder_memory` raises
-  `ResourceLimitError`: let it propagate, and detection records that it could not tell.
+- `context.decodes()` runs your own `decompressor()` over the bytes handed over, under the caller's
+  limits and process isolation; with the whole source in hand, a stream that has not ended by its
+  last byte does not decode. `context.decodes(end)` decodes the source's first `end` bytes, which
+  the stream may run past, and returns `None` when the detection budget, the 1 MiB probe reach or
+  the source does not reach them; to decode a short source to its end, cap `end` at
+  `context.source_length`. A decoder over `max_decoder_memory` raises `ResourceLimitError`: let it
+  propagate, and detection records that it could not tell.
 
 Answer `PROBABLE` for a match, or `GUESS` for a weak one, which detection raises to
 `PROBABLE` when the file's name agrees.
