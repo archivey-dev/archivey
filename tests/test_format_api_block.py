@@ -30,10 +30,10 @@ _PLAIN = b"block of plugin member data " * 40
 
 
 def _block_plugin(
-    method: CompressionAlgorithm | StreamFormat, size: int
+    method: CompressionAlgorithm | StreamFormat, size: int, one_stream: bool = False
 ) -> type[ToyHandler]:
     """A TOYA plugin whose one member is one block, read whole and decoded with
-    ``decompress_block(..., size=size)``."""
+    ``decompress_block(..., max_size=size)``."""
 
     class BlockReader(ToyReader):
         def open_member(
@@ -42,7 +42,9 @@ def _block_plugin(
             offset, _ = locator
             with self._source.view(offset) as view:  # to the end of the file
                 raw = view.read()
-            decoded = self._context.decompress_block(raw, method, size=size)
+            decoded = self._context.decompress_block(
+                raw, method, max_size=size, one_stream=one_stream
+            )
             return MemberData(io.BytesIO(decoded))
 
     class BlockHandler(ToyHandler):
@@ -58,9 +60,11 @@ def _read(
     stored: bytes,
     size: int,
     config: ArchiveyConfig | None = None,
+    *,
+    one_stream: bool = False,
 ) -> bytes:
     with registration_scope():
-        register_format(_block_plugin(method, size))
+        register_format(_block_plugin(method, size, one_stream))
         path = _compressed_archive(tmp_path, stored, _PLAIN)
         with open_archive(path, config=config) as reader:
             return reader.read(reader.members()[0])
@@ -75,6 +79,17 @@ def test_a_block_past_its_size_is_damage(tmp_path: Path) -> None:
     stored = zlib.compress(_PLAIN)
     with pytest.raises(CorruptionError, match="decodes to more than 10 bytes"):
         _read(tmp_path, StreamFormat.ZLIB, stored, 10)
+
+
+def test_one_stream_refuses_bytes_after_the_stream_as_decompress_does(
+    tmp_path: Path,
+) -> None:
+    """``one_stream=True`` means what it means for ``decompress``: bytes after the
+    stream's end are damage. Without it they are only reported."""
+    stored = zlib.compress(_PLAIN) + b"after"
+    assert _read(tmp_path, StreamFormat.ZLIB, stored, len(_PLAIN)) == _PLAIN
+    with pytest.raises(CorruptionError):
+        _read(tmp_path, StreamFormat.ZLIB, stored, len(_PLAIN), one_stream=True)
 
 
 def test_a_block_whose_stream_stops_early_is_damage_not_truncation(
@@ -140,11 +155,11 @@ def test_a_method_the_policy_excludes_is_refused(tmp_path: Path) -> None:
 @pytest.mark.parametrize("size", [-1, True, 1.5])
 def test_a_size_must_be_an_int_of_0_or_more(size: object) -> None:
     context = _context()
-    with pytest.raises(ArchiveyUsageError, match="size of 0 or more"):
-        context.decompress_block(b"", CompressionAlgorithm.STORED, size=size)  # type: ignore[arg-type]
+    with pytest.raises(ArchiveyUsageError, match="max_size of 0 or more"):
+        context.decompress_block(b"", CompressionAlgorithm.STORED, max_size=size)  # type: ignore[arg-type]
 
 
 def test_a_context_archivey_did_not_build_refuses_the_call() -> None:
     context = _context()
     with pytest.raises(ArchiveyUsageError, match="archivey opened"):
-        context.decompress_block(b"", CompressionAlgorithm.STORED, size=0)
+        context.decompress_block(b"", CompressionAlgorithm.STORED, max_size=0)

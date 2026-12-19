@@ -709,10 +709,14 @@ class _PluginAdapter(BaseArchiveReader):
         return decoded
 
     def _decompress_block(
-        self, data: bytes, method: CompressionAlgorithm | AnyStreamFormat, size: int
+        self,
+        data: bytes,
+        method: CompressionAlgorithm | AnyStreamFormat,
+        size: int,
+        one_stream: bool,
     ) -> bytes:
         """``ReaderContext.decompress_block``: one block, held whole, decoded to at
-        most ``size`` bytes."""
+        most ``size`` bytes (its ``max_size``)."""
         if method in (CompressionAlgorithm.LZMA, CompressionAlgorithm.LZMA2):
             # Raw LZMA needs properties the call cannot carry.
             raise ArchiveyUsageError(
@@ -731,7 +735,7 @@ class _PluginAdapter(BaseArchiveReader):
         # to; another method's ``size`` is an exact length (raw LZMA1 ends there).
         sized = method in (CompressionAlgorithm.LZO, CompressionAlgorithm.LZ4)
         with self._decompress(
-            io.BytesIO(data), method, size if sized else None, None, block=True
+            io.BytesIO(data), method, size if sized else None, None, one_stream, block=True
         ) as decoded:
             try:
                 out = decoded.read(size + 1)

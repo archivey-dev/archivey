@@ -87,7 +87,7 @@
   `archivey.speedups`
 - [ ] 0.5 `ReaderContext.decompress` by name, with the single-stream option (xar); the
   block call (SquashFS, DMG). The block call is done: `ReaderContext.decompress_block(
-  data, method, size=)`, bytes in and at most `size` bytes out, `LZ4` as one raw block
+  data, method, max_size=, one_stream=False)`, bytes in and at most `max_size` bytes out, `LZ4` as one raw block
   (`lz4_block_codec.Lz4BlockHandler`, on mozlz4's package of the list, through
   `mozlz4_worker.Lz4Block`). SquashFS is ported on it: its module on the list, every
   block through the call, its own lz4 handling (`Natives`, `deps`, the policy's
