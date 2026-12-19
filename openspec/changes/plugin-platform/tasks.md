@@ -114,9 +114,10 @@
   tables are in its package
 - [ ] 0.9 `ReaderSource` source helpers (ISO, DMG). ISO's are done, its six modules on
   the list of 0.1: `view_spans` (in place of `JoinedViews`), `first_nonzero` with
-  `TRAILING_SCAN` (the trailing scan), `will_read` and `max_read_hints` (range hints),
-  `progress_for` and `ReadProgress` (a cue sheet's track files); zisofs blocks decode
-  through `ReaderContext.decompress(one_stream=True)`. DMG waits for its own port
+  `formats.DEFAULT_TRAILING_SCAN` (the trailing scan; CPIO and makeself use it too),
+  `will_read` and `max_read_hints` (range hints), `read_progress` and
+  `ReadProgress.report` (a cue sheet's track files); zisofs blocks decode through
+  `ReaderContext.decompress_block(ZLIB, one_stream=True)`. DMG waits for its own port
 - [ ] 0.9a The test kit as a helper in the repository (R19): the first port that
   needs a check adds it there, and every later port runs the whole kit on its reader
 - [ ] 0.10 No behaviour change: the full suite and the corpus comparison pass

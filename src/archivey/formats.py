@@ -132,6 +132,7 @@ from archivey.types import (
 )
 
 __all__ = [
+    "DEFAULT_TRAILING_SCAN",
     "BlockStart",
     "CodecCall",
     "CodecHandler",
@@ -554,15 +555,21 @@ class NeedsPassword(Generic[UnlockedT, ResultT]):
     request). ``None`` for a yielded request."""
 
 
-class ReadProgress(Protocol):
-    """Reports the reads of a file to the caller's ``on_source_read``
-    (:meth:`ReaderSource.progress_for`)."""
+DEFAULT_TRAILING_SCAN = MAX_TRAILING_SCAN
+"""How far past an archive's end archivey looks for bytes that are not zero padding:
+1 MiB, the distance its own readers look past ZIP, 7z, RAR, TAR, ISO, cpio and
+makeself archives, and :meth:`ReaderSource.first_nonzero`'s default."""
 
-    def read(self, position: int, n: int, *, at_end: bool = False) -> None:
-        """``n`` bytes were read, ending at ``position`` in the file. ``at_end``
-        says the read met the file's end. When the caller's ``on_source_read``
-        raises, this call raises the same error, and so does every later call:
-        stop reading the file."""
+
+class ReadProgress(Protocol):
+    """Reports the reads of a file the plugin opens itself to the caller's
+    ``on_source_read`` (:meth:`ReaderSource.read_progress`)."""
+
+    def report(self, position: int, n: int, *, at_end: bool = False) -> None:
+        """``n`` bytes were read; ``position`` is the position in the file just
+        after the read. ``at_end`` says the read met the file's end. When the
+        caller's ``on_source_read`` raises, this call raises the same error, and so
+        does every later call: stop reading the file."""
         ...
 
 
@@ -677,14 +684,13 @@ class ReaderSource:
                 part.close()
             raise
 
-    #: How far past an archive's end :meth:`first_nonzero` looks by default: 1 MiB,
-    #: the distance archivey's own readers look past ZIP, 7z, RAR, TAR and ISO archives.
-    TRAILING_SCAN = MAX_TRAILING_SCAN
-
-    def first_nonzero(self, start: int, length: int = TRAILING_SCAN) -> int | None:
-        """How far past ``start`` the first non-zero byte is, or ``None`` when every
-        byte up to ``length`` bytes past ``start``, or up to the source's end if that
-        comes first, is zero.
+    def first_nonzero(
+        self, start: int, length: int = DEFAULT_TRAILING_SCAN
+    ) -> int | None:
+        """The position in the source of the first non-zero byte at or after
+        ``start``, or ``None`` when every byte up to ``length`` bytes past ``start``,
+        or up to the source's end if that comes first, is zero. Subtract ``start``
+        for the length of the zero padding before it.
 
         For a format whose structure says where the archive ends: bytes after that
         end that are not zero padding are reported as
@@ -694,7 +700,8 @@ class ReaderSource:
         from archivey.internal.trailing_scan import first_nonzero_offset
 
         with self.view(start) as view:
-            return first_nonzero_offset(view, limit=length)
+            found = first_nonzero_offset(view, limit=length)
+        return None if found is None else start + found
 
     @property
     def max_read_hints(self) -> int:
@@ -707,20 +714,24 @@ class ReaderSource:
         return 0 if self._will_read is None else MAX_PENDING_HINTS
 
     def will_read(self, start: int, end: int) -> None:
-        """Say that bytes ``start`` to ``end`` of the source are read soon, so a
-        remote source fetches them in one request: a cluster of directories a
-        listing reads next, say. It changes no result, and does nothing when
-        :attr:`max_read_hints` is 0. A member's own spans go in
+        """Say that bytes ``start`` up to ``end`` (exclusive) of the source are read
+        soon, so a remote source fetches them in one request: a cluster of
+        directories a listing reads next, say. A hint never changes a result, and
+        does nothing when :attr:`max_read_hints` is 0. A member's own spans go in
         :attr:`MemberData.ranges` instead."""
         hint = self._will_read
         if hint is not None:
             hint(start, end)
 
-    def progress_for(self, name: str | None, size: int | None) -> ReadProgress | None:
-        """What reports the reads of another file that holds the archive's bytes
-        (the track file a ``.cue`` sheet names) to the caller's ``on_source_read``:
-        ``name`` and ``size`` name the file in each report. ``None`` when the
-        caller asked for no reports. Call its ``read`` after each read of the file.
+    def read_progress(self, name: str | None, size: int | None) -> ReadProgress | None:
+        """What reports the reads of a file the plugin opens itself, which holds the
+        archive's bytes (the track file a ``.cue`` sheet names), to the caller's
+        ``on_source_read``: ``name`` and ``size`` name the file in each report.
+        ``None`` when the caller asked for no reports. Call its
+        :meth:`~ReadProgress.report` after each read of the file.
+
+        archivey opens no such file for the plugin: the ``.cue`` reader opens its
+        track files with ``os.open``, so it finds them only on local disk.
         """
         reporter = self._progress_reporter
         return None if reporter is None else reporter(name, size)

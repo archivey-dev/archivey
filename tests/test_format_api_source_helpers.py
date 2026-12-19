@@ -1,6 +1,6 @@
 """``ReaderSource``'s helpers for a reader that addresses the archive by offset
 (plugin-platform task 0.9, the ISO port): ``view_spans``, ``first_nonzero``,
-``max_read_hints`` and ``will_read``, and ``progress_for``."""
+``max_read_hints`` and ``will_read``, and ``read_progress``."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import BinaryIO
 
 import pytest
 
-from archivey.formats import ReaderSource
+from archivey.formats import DEFAULT_TRAILING_SCAN, ReaderSource
 
 _DATA = bytes(range(256)) * 4
 
@@ -67,7 +67,7 @@ def test_view_spans_closes_the_views_it_made_when_one_fails() -> None:
 def test_first_nonzero_finds_the_first_byte_past_zeros() -> None:
     data = b"head" + bytes(5000) + b"x" + bytes(10)
     source, views = _source(data)
-    assert source.first_nonzero(4) == 5000
+    assert source.first_nonzero(4) == 5004  # a position in the source
     assert source.first_nonzero(4, 5000) is None  # the limit stops short of it
     assert source.first_nonzero(5005) is None  # zeros to the end
     assert source.first_nonzero(len(data)) is None
@@ -75,10 +75,10 @@ def test_first_nonzero_finds_the_first_byte_past_zeros() -> None:
 
 
 def test_first_nonzero_looks_one_mib_by_default() -> None:
-    data = bytes(ReaderSource.TRAILING_SCAN) + b"x"
+    data = bytes(DEFAULT_TRAILING_SCAN) + b"x"
     source, _ = _source(data)
     assert source.first_nonzero(0) is None
-    assert source.first_nonzero(1) == ReaderSource.TRAILING_SCAN - 1
+    assert source.first_nonzero(1) == DEFAULT_TRAILING_SCAN
 
 
 def test_a_local_source_takes_no_read_hints() -> None:
@@ -89,7 +89,7 @@ def test_a_local_source_takes_no_read_hints() -> None:
 
 def test_a_source_with_no_progress_callback_gives_no_reporter() -> None:
     source, _ = _source()
-    assert source.progress_for("track.bin", 100) is None
+    assert source.read_progress("track.bin", 100) is None
 
 
 def test_view_spans_ends_where_a_span_runs_past_the_source() -> None:

@@ -87,6 +87,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    DEFAULT_TRAILING_SCAN,
     IndexedFormatHandler,
     IndexedReader,
     Magic,
@@ -540,25 +541,19 @@ def _zisofs_refusal(entry: Zisofs) -> str | None:
 
 def _inflate_zisofs_block(context: ReaderContext, packed: bytes, most: int) -> bytes:
     """One zisofs block's zlib stream decoded, up to ``most`` bytes, through archivey's
-    decoder (its limits and process isolation). The stream must end with the data:
-    a stream cut short raises ``TruncatedError``, and bytes after its end
-    ``CorruptionError``."""
-    with context.decompress(
-        io.BytesIO(packed), StreamFormat.ZLIB, one_stream=True
-    ) as decoded:
-        data = decoded.read(most)
-        # The decoder checks the Adler-32 and the bytes after the stream when it
-        # reaches the end, so read on until it does.
-        while len(data) < most and (more := decoded.read(most - len(data))):
-            data += more
-    return data
+    block call (its limits and process isolation). The block is handed over whole, so
+    a stream cut short, bytes after its end and a stream that decodes to more than
+    ``most`` bytes all raise ``CorruptionError``."""
+    return context.decompress_block(
+        packed, StreamFormat.ZLIB, max_size=most, one_stream=True
+    )
 
 
 class _ZisofsStream(io.RawIOBase):
     """Seekable decoded view of one zisofs-compressed file.
 
     ``inner`` is the file's data as stored. Each read inflates the block it lands in,
-    capped one byte past the block size, so a crafted block that inflates further is
+    capped at the block's length, so a crafted block that inflates further is
     detected as corruption rather than cut to fit. The zlib stream must also end,
     checksum included, exactly at the next pointer, and a span longer than any deflated
     block of the block size is refused before it is read.
@@ -573,8 +568,8 @@ class _ZisofsStream(io.RawIOBase):
     ) -> None:
         super().__init__()
         self._inner = inner
-        # Decodes one block's zlib stream to the bytes it holds, given one byte more
-        # than the block may hold (``_inflate_zisofs_block``).
+        # Decodes one block's zlib stream to the bytes it holds, given the most the
+        # block may hold (``_inflate_zisofs_block``).
         self._inflate = inflate
         self._stored_size = stored_size
         header = inner.read(_ZISOFS_HEADER_SIZE)
@@ -679,16 +674,12 @@ class _ZisofsStream(io.RawIOBase):
             packed = self._inner.read(end - start)
             if len(packed) < end - start:
                 raise TruncatedError(f"zisofs block {index} is cut short")
-            # One byte past the block size, so a block that inflates further is seen
+            # Capped at the block's length, so a block that inflates further is seen
             # rather than cut to fit. The stream has to end, checksum included, where
             # the pointers say: a block cut before its Adler-32 or followed by other
-            # bytes is not verified.
+            # bytes is not verified. The block call raises all three as corruption.
             try:
-                data = self._inflate(packed, expected + 1)
-            except TruncatedError:
-                raise CorruptionError(
-                    f"zisofs block {index} does not end where its pointers say"
-                ) from None
+                data = self._inflate(packed, expected)
             except CorruptionError as exc:
                 raise CorruptionError(f"zisofs block {index}: {exc}") from exc
             if len(data) != expected:
@@ -976,23 +967,22 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             self._report_hidden_session(self._source)
             # Only the rest of the chosen track: what follows it is another track
             # of the disc, which the .cue sheet accounts for.
-            end, image_length = self._source.trailing_window(
-                end, ReaderSource.TRAILING_SCAN
-            )
+            end, image_length = self._source.trailing_window(end, DEFAULT_TRAILING_SCAN)
         elif isinstance(self._source, CookedSource) and end < image_length:
             # A raw image holds every track of the disc, and only the first is read.
             # What follows the data track (audio, or another track's pregap) is the
             # disc's own; only data sectors that continue the track are scanned.
-            image_length = self._source.data_end(end, ReaderSource.TRAILING_SCAN)
+            image_length = self._source.data_end(end, DEFAULT_TRAILING_SCAN)
             if self._report_unread_session(end, image_length):
                 return
         if end >= image_length:
             return
-        found = self._source.first_nonzero(
-            end, min(ReaderSource.TRAILING_SCAN, image_length - end)
+        at = self._source.first_nonzero(
+            end, min(DEFAULT_TRAILING_SCAN, image_length - end)
         )
-        if found is None:
+        if at is None:
             return
+        found = at - end
         self._context.report(
             DiagnosticCode.ARCHIVE_TRAILING_DATA,
             (
@@ -2473,8 +2463,25 @@ class IsoHandler(IndexedFormatHandler):
                 archive_name=context.archive_name,
             )
         cue = _cue_for(source.path, layout is not None)
+        if (
+            cue is None
+            and source.path is None
+            and layout is None
+            and (context.archive_name or "").lower().endswith(".cue")
+            and source.read_at(32769, 5) not in (b"CD001", b"BEA01")
+        ):
+            # A sheet's track files are opened from local disk beside it, by path
+            # (cue_sheet.py): a sheet read from a stream or through fsspec has no
+            # directory to find them in, and its text is no ISO image.
+            raise UnsupportedFeatureError(
+                "A .cue sheet is read only from a local path: its track files are "
+                "found on disk beside it. Open the .cue by its path, or open the "
+                "track file itself.",
+                source_format=ArchiveFormat.ISO,
+                archive_name=context.archive_name,
+            )
         if cue is not None:
-            disc = disc_source(cue, context.archive_name, source.progress_for)
+            disc = disc_source(cue, context.archive_name, source.read_progress)
             try:
                 return IsoReader(disc, context)
             except BaseException:

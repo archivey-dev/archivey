@@ -263,14 +263,14 @@ SHALL make the member's listed `verifiable` `CHECKSUM`.
 
 `ReaderSource.view_spans(spans)` SHALL return one seekable stream reading each
 `(offset, length)` span in turn, `length` zero bytes for an offset of `None`, and
-closing it SHALL close the views it made. A span that runs past the source's end
-SHALL end the stream there (on a source of unknown size, reading into it SHALL raise
+closing it SHALL close the views it made. A span that runs past the source's end SHALL
+end the stream there (on a source of unknown size, reading into it SHALL raise
 `TruncatedError` instead); no byte SHALL show at another span's place.
-`ReaderSource.first_nonzero(start, length)`
-SHALL return how far past `start` the first non-zero byte is, within `length` bytes
-(`ReaderSource.TRAILING_SCAN`, 1 MiB, by default), or `None`.
+`ReaderSource.first_nonzero(start, length)` SHALL return the position in the source of
+the first non-zero byte at or after `start`, within `length` bytes
+(`archivey.formats.DEFAULT_TRAILING_SCAN`, 1 MiB, by default), or `None`.
 `ReaderSource.max_read_hints` SHALL be 0 on a source that acts on no hint, and
-`will_read(start, end)` SHALL then do nothing. `progress_for(name, size)` SHALL return
+`will_read(start, end)` SHALL then do nothing. `read_progress(name, size)` SHALL return
 `None` when the caller passed no `on_source_read`.
 
 #### Scenario: source helpers

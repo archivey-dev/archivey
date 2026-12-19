@@ -258,8 +258,9 @@ and 0 on a local file, where hints change nothing: gather none then.
 
 A format that reads its bytes from other files beside the archive (a `.cue` sheet's
 track files) reports those reads to the caller's `on_source_read` through
-`ReaderSource.progress_for(name, size)`: call the `read(position, n, at_end=)` of what it
-returns after each read. It returns `None` when the caller asked for no reports.
+`ReaderSource.read_progress(name, size)`: call the `report(position, n, at_end=)` of what
+it returns after each read, with `position` the position just after the read. It
+returns `None` when the caller asked for no reports.
 
 **A compression method archivey decodes.** Hand the member's compressed bytes to
 `ReaderContext.decompress()` and return what it gives:
@@ -905,10 +906,10 @@ Some damage is worth telling the caller about without refusing the archive: a da
 is not a date, a header field that had to be skipped, bytes after the end of the
 archive. Report it with `ReaderContext.report()`, using one of archivey's own diagnostic
 codes and the context type that code takes. For bytes after the end, when the format
-says where the archive ends, `ReaderSource.first_nonzero(end)` gives how far past `end`
-the first byte that is not zero padding is, looking at most `ReaderSource.TRAILING_SCAN`
-bytes (1 MiB), as archivey's own readers look; report a hit as
-`ARCHIVE_TRAILING_DATA`.
+says where the archive ends, `ReaderSource.first_nonzero(end)` gives the position of the
+first byte at or after `end` that is not zero padding (subtract `end` for the padding's
+length), looking at most `archivey.formats.DEFAULT_TRAILING_SCAN` bytes (1 MiB), as
+archivey's own readers look; report a hit as `ARCHIVE_TRAILING_DATA`.
 
 ```python
 from archivey.diagnostics import DiagnosticCode, MemberTimestampContext

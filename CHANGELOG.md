@@ -26,10 +26,11 @@ line. How to write the entry: see
   block.
 - `ReaderSource` helpers for a format plugin that addresses the archive by offset:
   `view_spans()` reads a file kept in several places as one stream, `first_nonzero()`
-  finds bytes after an archive's end (with `TRAILING_SCAN`, 1 MiB), `will_read()` and
-  `max_read_hints` let a listing tell a remote source what it reads next, and
-  `progress_for()` reports reads of another file (a `.cue` sheet's tracks) to
-  `on_source_read` through the new `archivey.formats.ReadProgress`.
+  finds bytes after an archive's end (within `archivey.formats.DEFAULT_TRAILING_SCAN`,
+  1 MiB), `will_read()` and `max_read_hints` let a listing tell a remote source what it
+  reads next, and `read_progress()` reports reads of a file the plugin opens itself (a
+  `.cue` sheet's tracks) to `on_source_read` through the new
+  `archivey.formats.ReadProgress`.
 
 ### Changed
 
@@ -60,6 +61,9 @@ line. How to write the entry: see
 
 ### Fixed
 
+- A `.cue` sheet opened through fsspec or from a stream raises `UnsupportedFeatureError`
+  saying a sheet is read only from a local path (its track files are found beside it),
+  where it was read as an ISO image and failed as cut short.
 - With `OverwritePolicy.REPLACE`, a symlink member no longer deletes the file or symlink
   it would replace and then fail. Its checks run before anything is removed, so a link
   refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will

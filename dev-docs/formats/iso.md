@@ -147,31 +147,34 @@ with `UnsupportedFeatureError`, before the tree is parsed (`refuse_raw_sector_im
 replacement reader is refused every raw image.
 
 A `.cue` sheet (claimed by extension; it has no magic) or a `.bin` with a same-stem
-`.cue` beside it that lists it is read through `cue_sheet.disc_source`: a `DiscSource`
-that places every data track's sectors at its absolute address (files back to back,
-plus `PREGAP`s and the 11 400 / 6 900-sector gaps between sessions), reads sectors 0 to
-the end of the volume descriptor set (plus the version descriptor after it) from the
-chosen track's start, and fails a read of a sector in no data track. The chosen track
-is the first data track of the last session with one, as a mount picks it. The session
-gap is checked against the root directory's `.` record (it names its own sector) and
-searched for in the track's first 4096 sectors when it disagrees. `FILE` names must be
-plain names beside the sheet. `parse_cue` refuses a `FILE` with no `TRACK` after it, so
-a sheet names at most 99 files and opens at most 99 handles (a 64 KiB sheet of bare
-`FILE` lines held about 5 000 open at once), and `FILE` lines naming one file share its
-handle, which is found by device and inode, so through a link or another case of the
-name too. It also refuses track numbers that do not increase: the chosen track is found
-by number, so a repeated number picked the first session's track. When the sector
-addresses of a data track after the chosen one jump past the track before it by a
-session gap the sheet's addresses lack (a sheet with no `REM SESSION` lines), and
-`cue_sheet.find_volume` finds a volume there (the same check the sheet-less reading
-runs, on the tracks placed by their addresses), `ARCHIVE_UNREAD_SESSION` names that
-volume's descriptor address (`cue_sheet._hidden_session`, two header reads per track):
-without the sheet the image lists that session, and the listing follows the sheet. A
-later session with no volume is not reported, since both readings agree. The
-trailing-data scan covers only the rest of the chosen track, and member hints are empty
-(the opened file is the sheet). A non-seekable source is refused with
-`StreamNotSeekableError`: the descriptors and records sit at absolute offsets. The
-extension is `.iso`.
+`.cue` beside it that lists it is read through `cue_sheet.disc_source`. The track files
+are opened by path on local disk (`os.open`, beside the sheet), so only a sheet opened
+by its local path is read: a `.cue` opened from a stream or through fsspec (even
+`file://`) is refused with `UnsupportedFeatureError` that says so, and its track file
+opened alone reads as a sheet-less `.bin`. The `DiscSource` places every data track's
+sectors at its absolute address (files back to back, plus `PREGAP`s and the 11 400 / 6
+900-sector gaps between sessions), reads sectors 0 to the end of the volume descriptor
+set (plus the version descriptor after it) from the chosen track's start, and fails a
+read of a sector in no data track. The chosen track is the first data track of the last
+session with one, as a mount picks it. The session gap is checked against the root
+directory's `.` record (it names its own sector) and searched for in the track's first
+4096 sectors when it disagrees. `FILE` names must be plain names beside the sheet.
+`parse_cue` refuses a `FILE` with no `TRACK` after it, so a sheet names at most 99 files
+and opens at most 99 handles (a 64 KiB sheet of bare `FILE` lines held about 5 000 open
+at once), and `FILE` lines naming one file share its handle, which is found by device
+and inode, so through a link or another case of the name too. It also refuses track
+numbers that do not increase: the chosen track is found by number, so a repeated number
+picked the first session's track. When the sector addresses of a data track after the
+chosen one jump past the track before it by a session gap the sheet's addresses lack (a
+sheet with no `REM SESSION` lines), and `cue_sheet.find_volume` finds a volume there
+(the same check the sheet-less reading runs, on the tracks placed by their addresses),
+`ARCHIVE_UNREAD_SESSION` names that volume's descriptor address
+(`cue_sheet._hidden_session`, two header reads per track): without the sheet the image
+lists that session, and the listing follows the sheet. A later session with no volume is
+not reported, since both readings agree. The trailing-data scan covers only the rest of
+the chosen track, and member hints are empty (the opened file is the sheet). A
+non-seekable source is refused with `StreamNotSeekableError`: the descriptors and
+records sit at absolute offsets. The extension is `.iso`.
 
 A UDF-only image has `BEA01` at 32 769, where an ISO 9660 image has `CD001`: a third far
 magic, matched the same way. The reader then checks for `NSR02` or `NSR03` after it, and
@@ -380,12 +383,17 @@ What is ISO-specific in turning a record into a member:
   stream, with two equal pointers standing for a block of zeros. It lists `size` from
   the `ZF` entry, `compressed_size` from its extents, and one `DEFLATE` entry in
   `compression`. `_ZisofsStream` reads it decoded and seeks by block, inflating one block
-  at a time through `ReaderContext.decompress(..., StreamFormat.ZLIB, one_stream=True)`
-  (archivey's limits and process isolation) and never past the block size, so a crafted
-  block cannot inflate further. The header must agree with the `ZF` entry, and each
-  block's zlib stream must end, checksum included, exactly at the next pointer; a
-  pointer span longer than zlib's bound for the block size is refused before it is read.
-  zisofs2 (`ZF` version 2, or the `Z2` tag libisofs offers for kernels that misread it;
+  at a time through
+  `ReaderContext.decompress_block(..., StreamFormat.ZLIB, max_size=, one_stream=True)`
+  (archivey's limits and process isolation) and never past the block's length, so a
+  crafted block cannot inflate further. The block call checks the block's length (32 to
+  128 KiB) against `max_decoder_memory` before it decodes, and raises a cut stream,
+  bytes after its end and an over-long block as `CorruptionError`
+  (`zisofs block N: ...`); a block that decodes short of its length is checked here. The
+  header must agree with the `ZF` entry, and each block's zlib stream must end, checksum
+  included, exactly at the next pointer; a pointer span longer than zlib's bound for the
+  block size is refused before it is read. zisofs2 (`ZF` version 2, or the `Z2` tag
+  libisofs offers for kernels that misread it;
   `xorriso -zisofs version_2=on -set_filter_r --zisofs /`), a `ZF` or `Z2` entry too
   short to parse, another algorithm, a header size other than 16 bytes, or a block size
   outside 32 to 128 KiB lists with `UNKNOWN` in `compression` and refuses to read with
