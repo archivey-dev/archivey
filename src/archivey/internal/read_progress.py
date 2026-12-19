@@ -90,6 +90,11 @@ class SourceReadReporter:
         # caller's thread, or :meth:`flush`, delivers it.
         self._deferred: SourceProgress | None = None
 
+    def report(self, position: int, n: int, *, at_end: bool = False) -> None:
+        """:meth:`archivey.formats.ReadProgress.report`, for a file a format plugin
+        opens itself (a ``.cue`` sheet's track files): :meth:`read`."""
+        self.read(position, n, at_end=at_end)
+
     def read(self, position: int, n: int, *, at_end: bool = False) -> None:
         """``n`` bytes were taken from a local source; the read ended at ``position``.
 
