@@ -714,6 +714,10 @@ jobs:
     runs-on: ubuntu-latest
     container: mirror.gcr.io/library/${{ matrix.image }}
     timeout-minutes: 15
+    # A row with `broken_upstream` is set aside while its distribution cannot install
+    # unar at all: the leg still runs and shows red, but it does not fail the run or
+    # the merge queue's `CI gate`.
+    continue-on-error: ${{ matrix.broken_upstream == true }}
     strategy:
       fail-fast: false
       matrix:
@@ -723,6 +727,12 @@ jobs:
             install: apt-get update && apt-get install -y --no-install-recommends unar ca-certificates
           - image: debian:unstable
             expect: clean
+            # Set aside 2026-12-19: Debian unstable cannot install unar (unar needs
+            # libgnustep-base1.31, which depends on gnustep-base-common (= 1.31.1-5),
+            # not installable during the gnustep-base transition). Remove this line
+            # once this leg's "Install the distribution's unar" step passes again
+            # (https://tracker.debian.org/pkg/gnustep-base).
+            broken_upstream: true
             install: apt-get update && apt-get install -y --no-install-recommends unar ca-certificates
           - image: fedora:latest
             expect: clean
