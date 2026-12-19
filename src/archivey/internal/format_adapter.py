@@ -713,8 +713,16 @@ class _PluginAdapter(BaseArchiveReader):
     def _check_codec_library(self, method: CompressionAlgorithm) -> None:
         """``ReaderContext.check_compression_allowed`` past the policy:
         ``PackageNotInstalledError`` when the library ``method`` decodes with is
-        missing or the policy turns it off, as the decode itself would raise it."""
-        codec = _PLUGIN_CODECS.get(method)
+        missing or the policy turns it off, as the decode itself would raise it.
+
+        For ``LZ4`` it asks for ``lz4.block`` only, what a raw block needs (SquashFS
+        asks at open, then decodes blocks); a frame decode also needs ``lz4.frame``,
+        which ``decompress()`` itself asks for."""
+        codec: CodecId | None
+        if method is CompressionAlgorithm.LZ4:
+            codec = Codec.LZ4_BLOCK
+        else:
+            codec = _PLUGIN_CODECS.get(method)
         if codec is None:
             return
         from archivey.internal.streams.codecs.registry import stream_codec
