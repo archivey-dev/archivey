@@ -22,7 +22,12 @@ from archivey import (
 from archivey.config import DecoderLimits
 from archivey.formats import MemberData, register_format
 from archivey.internal.format_adapter import registration_scope
-from archivey.types import ArchiveMember, CompressionAlgorithm, StreamFormat
+from archivey.types import (
+    ArchiveMember,
+    CompressionAlgorithm,
+    PluginStream,
+    StreamFormat,
+)
 from tests.test_format_api import ToyHandler, ToyReader, _compressed_archive
 from tests.test_format_api_limits import _context
 
@@ -30,7 +35,9 @@ _PLAIN = b"block of plugin member data " * 40
 
 
 def _block_plugin(
-    method: CompressionAlgorithm | StreamFormat, size: int, one_stream: bool = False
+    method: CompressionAlgorithm | StreamFormat | PluginStream,
+    size: int,
+    one_stream: bool = False,
 ) -> type[ToyHandler]:
     """A TOYA plugin whose one member is one block, read whole and decoded with
     ``decompress_block(..., max_size=size)``."""
@@ -56,7 +63,7 @@ def _block_plugin(
 
 def _read(
     tmp_path: Path,
-    method: CompressionAlgorithm | StreamFormat,
+    method: CompressionAlgorithm | StreamFormat | PluginStream,
     stored: bytes,
     size: int,
     config: ArchiveyConfig | None = None,
@@ -143,6 +150,27 @@ def test_lz4_in_a_block_call_is_one_raw_block(tmp_path: Path) -> None:
     # A block that decodes to more than its size: ``lz4.block`` refuses it.
     with pytest.raises(CorruptionError, match="LZ4 block"):
         _read(tmp_path, CompressionAlgorithm.LZ4, stored, 100)
+
+
+def test_a_raw_lz4_block_under_a_cap_past_a_c_int_decodes(tmp_path: Path) -> None:
+    """``lz4.block`` takes its buffer size as a C ``int``: a cap of 2 GiB, which the
+    default ``max_decoder_memory`` allows, still decodes a small block, and the
+    buffer asked for is bounded by what the block can decode to."""
+    block = pytest.importorskip("lz4.block")
+    stored = block.compress(_PLAIN, store_size=False)
+    assert _read(tmp_path, CompressionAlgorithm.LZ4, stored, 2**31) == _PLAIN
+
+
+def test_a_registered_stream_codec_decodes_in_a_block_call(tmp_path: Path) -> None:
+    """A codec added with ``register_codec`` is a method the block call takes, as
+    ``decompress`` takes it."""
+    from archivey.formats import register_codec
+    from tests.test_codec_api import ToyHandler as ToyCodec, ToyStream, toy_compress
+
+    with registration_scope():
+        register_codec(ToyCodec)
+        stored = toy_compress(_PLAIN)
+        assert _read(tmp_path, ToyStream.TOY, stored, len(_PLAIN)) == _PLAIN
 
 
 def test_lz4_turned_off_by_the_policy_is_not_installed(tmp_path: Path) -> None:
