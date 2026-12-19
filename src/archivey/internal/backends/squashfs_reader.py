@@ -385,7 +385,7 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
             # the block size (1 MiB at most) for data.
             raw = self._read_exact(start, length, "a compressed block")
             try:
-                return context.decompress_block(raw, method, size=limit)
+                return context.decompress_block(raw, method, max_size=limit)
             except CorruptionError as exc:
                 raise CorruptionError(f"the block at {start}: {exc}") from None
 

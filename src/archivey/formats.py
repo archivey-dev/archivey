@@ -1120,7 +1120,7 @@ class ReaderContext:
 
     # What :meth:`decompress_block` calls. Internal, set by the adapter.
     _decompress_block: (
-        Callable[[bytes, CompressionAlgorithm | StreamFormat, int], bytes] | None
+        Callable[[bytes, CompressionAlgorithm | StreamFormat, int, bool], bytes] | None
     ) = None
     # ``_spanning_check(key)`` is what :meth:`spanning_check` calls. Internal, set by
     # the adapter.
@@ -1850,41 +1850,49 @@ class ReaderContext:
         return self._decompress(data, method, size, properties, one_stream)
 
     def decompress_block(
-        self, data: bytes, method: CompressionAlgorithm | StreamFormat, *, size: int
+        self,
+        data: bytes,
+        method: CompressionAlgorithm | StreamFormat,
+        *,
+        max_size: int,
+        one_stream: bool = False,
     ) -> bytes:
         """Decode one block a block format stores whole (a SquashFS block): ``data``,
-        all of the block's compressed bytes, decoded to at most ``size`` bytes, which
-        are returned.
+        all of the block's compressed bytes, decoded to at most ``max_size`` bytes,
+        which are returned.
 
         For a format whose container gives each block's compressed length and the most
         it decodes to, and not its exact decoded length: a SquashFS data block decodes
         to the block size, the last one of a file to less. ``method`` is a method or a
         stream format :meth:`decompress` takes, decoded as that call decodes it (a
-        stream format's bytes after its end are reported, not refused), except that
-        raw ``LZMA`` and ``LZMA2`` need properties this call does not take, and
-        ``size`` goes only to ``LZO`` (raw LZO1X) and ``LZ4``, which here is one raw
-        LZ4 block with no frame. The caller's decoder limits, process isolation,
-        accelerator settings and ``FormatPolicy`` apply, as for :meth:`decompress`.
-        The decoded block is held in memory, so a ``size`` above
-        ``DecoderLimits.max_decoder_memory`` raises ``ResourceLimitError`` before
-        anything decodes.
+        stream format's bytes after its end are reported, not refused, and
+        ``one_stream`` means what it means there), except that raw ``LZMA`` and
+        ``LZMA2`` need properties this call does not take. ``max_size`` is a cap, not
+        the exact length :meth:`decompress`'s ``size`` is: the codecs that need one
+        to decode, ``LZO`` (raw LZO1X) and ``LZ4``, which here is one raw LZ4 block
+        with no frame, get it as the most the block decodes to. The caller's decoder
+        limits, process isolation, accelerator settings and ``FormatPolicy`` apply,
+        as for :meth:`decompress`. The decoded block is held in memory, so a
+        ``max_size`` above ``DecoderLimits.max_decoder_memory`` raises
+        ``ResourceLimitError`` before anything decodes.
 
-        A block that decodes to more than ``size`` bytes, or whose data ends before its
-        stream does, raises ``CorruptionError``: the block was handed over whole, so
-        it is damaged, not cut off. A context archivey did not build raises
-        ``ArchiveyUsageError``, as do raw ``LZMA`` and ``LZMA2`` and a ``size`` that
-        is not an ``int`` of 0 or more.
+        A block that decodes to more than ``max_size`` bytes, or whose data ends before
+        its stream does, raises ``CorruptionError``: the block was handed over whole,
+        so it is damaged, not cut off. A block that must decode to an exact length is
+        the caller's to check. A context archivey did not build raises
+        ``ArchiveyUsageError``, as do raw ``LZMA`` and ``LZMA2`` and a ``max_size``
+        that is not an ``int`` of 0 or more.
         """
-        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+        if isinstance(max_size, bool) or not isinstance(max_size, int) or max_size < 0:
             raise ArchiveyUsageError(
-                f"decompress_block() takes a size of 0 or more, not {size!r}"
+                f"decompress_block() takes a max_size of 0 or more, not {max_size!r}"
             )
         decode = self._decompress_block
         if decode is None:
             raise ArchiveyUsageError(
                 "decompress_block() is for a reader that archivey opened"
             )
-        return decode(data, method, size)
+        return decode(data, method, max_size, one_stream)
 
 
 class FormatReader(ABC):
