@@ -447,15 +447,15 @@ def _open_rapidgzip(
     """Open ``source`` through rapidgzip, in a child process; ``label`` is the codec
     (``gzip``, ``zlib``, ``deflate`` or ``bzip2``).
 
-    rapidgzip 0.16 aborts the process on a gzip, zlib or raw DEFLATE stream that ends
-    early, so it never decodes one in this process: see ``rapidgzip_child``. Its bzip2
-    decoder runs in a child too, as a precaution: no abort has been seen in it, but it
-    comes from the same library. A path source is opened by the child. On POSIX, a stream
-    that is a byte range of a regular file (``file_region``: a ZIP member of an archive on
-    disk) is read by the child from an inherited descriptor; the parent still checks
-    before each call that the stream could be read, and raises what that read would. Any
-    other stream source is read for the child here, so the caller's own exception from
-    it still reaches the caller.
+    rapidgzip 0.16 aborted the process on a gzip, zlib or raw DEFLATE stream that ends
+    early, so it never decodes one in this process: see ``rapidgzip_child`` (which says
+    why the child stays with 0.17). Its bzip2 decoder runs in a child too, as a
+    precaution: no abort has been seen in it, but it comes from the same library. A path
+    source is opened by the child. On POSIX, a stream that is a byte range of a regular
+    file (``file_region``: a ZIP member of an archive on disk) is read by the child from
+    an inherited descriptor; the parent still checks before each call that the stream
+    could be read, and raises what that read would. Any other stream source is read for
+    the child here, so the caller's own exception from it still reaches the caller.
 
     Where no child can be started (the spawn or its temporary file refused: a process
     cap, no writable temporary directory, too many open files, a child that cannot

@@ -626,8 +626,10 @@ source raises, with two exceptions. First, where every byte of output is covered
 checks the data itself declares, those checks give the verdict, and an accelerator MAY
 differ from the standard-library decoder on a stream-boundary malformation they cannot
 see: for a standalone multi-member gzip, a wrong ISIZE on a member other than the last,
-when every member's CRC-32 is still checked. Second, rapidgzip on a container member's
-raw DEFLATE data MAY read a second stream as content (below).
+when every member's CRC-32 is still checked. rapidgzip from 0.17, the floor, compares
+that ISIZE and raises as the standard library does, so archivey no longer uses this
+exception. Second, rapidgzip on a container member's raw DEFLATE data MAY read a second
+stream as content (below).
 
 A container member's compressed data (a ZIP member's, a 7z coder's declared input) is
 one stream of its codec and nothing else. A byte of it the codec leaves after the

@@ -102,8 +102,8 @@ recommended = [
 # rapidgzip backs BOTH gzip (RapidgzipFile) and bzip2 (its bundled IndexedBzip2File). The
 # separate indexed_bzip2 package is deliberately NOT a dependency: loading both libraries into
 # one process corrupts the heap and aborts on macOS (overlapping statically-linked C++ symbols).
-# >=0.17.0: PyPI yanked 0.16.0 and 0.16.1 (2026-12-19), and 0.16.2 raises
-# ValueError where the other releases abort on a truncated stream. See ADR 0008 and
+# >=0.17.0: PyPI yanked 0.16.0 and 0.16.1 (2026-12-19); 0.16.2 changed its error types and
+# was never locked or tested. 0.17.0 exposes IndexedBzip2File. See ADR 0008 and
 # dev-docs/investigations/rapidgzip-upstream-report.md §7.
 #
 # Kept OUT of [recommended] on purpose: it is a heavy native build that can fail to compile.

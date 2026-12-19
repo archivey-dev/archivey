@@ -344,25 +344,28 @@ start: blocks decode on their own, so that decode gives the same bytes before it
 same error. One that runs out of input first SHALL raise the standard library's
 `TruncatedError`.
 
-rapidgzip does not validate zlib's Adler-32 and returns a silent short read on some
-mid-stream DEFLATE truncations. For a zlib stream the system SHALL check the Adler-32 after
-rapidgzip: once the stream has been read to its end (a forward seek reads the skipped bytes,
-so a reader that skips is still covered), a mismatch the standard library confirms SHALL
-raise `CorruptionError` from the read or seek that reached the end, and the TAR
-end-of-archive scan SHALL re-raise it. Where the standard library agrees with every byte
-rapidgzip delivered and then has more output, or meets the end of the source inside the
-stream (a cut stream), the read SHALL be handed to the standard library at the delivered
-position, so the bytes and the `TruncatedError` match `use_rapidgzip=OFF`. A stream
-rapidgzip ends before any output SHALL go to the standard library without the Adler-32
-check, since the Adler-32 of no output is 1 and a cut stream's last four bytes can read
-`00 00 00 01`. A trailer that matches ends the check: where several zlib streams precede it
-and it matches the Adler-32 of all of them (forged, or after empty streams), a read or seek
-that reaches the end (a completing read, bounded reads, or a seek to the end or past the
-frontier) MAY return every stream as content and land past every stream, with no
-trailing-data report, an accepted difference from the standard library.
-Where the standard library's
-decode ends the first zlib stream before the bytes rapidgzip delivered (rapidgzip decodes on
-into a second stream) and the caller has no byte past that end yet, the read or seek SHALL
+rapidgzip before 0.17 did not validate zlib's Adler-32 and returned a silent short read
+on some mid-stream DEFLATE truncations; 0.17 checks each stream's own Adler-32, and the
+check below stays as the backstop. For a zlib stream the system SHALL check the Adler-32
+after rapidgzip: once the stream has been read to its end (a forward seek reads the
+skipped bytes, so a reader that skips is still covered), a mismatch the standard library
+confirms SHALL raise `CorruptionError` from the read or seek that reached the end, and
+the TAR end-of-archive scan SHALL re-raise it. Where the standard library agrees with
+every byte rapidgzip delivered and then has more output, or meets the end of the source
+inside the stream (a cut stream), the read SHALL be handed to the standard library at
+the delivered position, so the bytes and the `TruncatedError` match `use_rapidgzip=OFF`.
+A stream rapidgzip ends before any output SHALL go to the standard library without the
+Adler-32 check, since the Adler-32 of no output is 1 and a cut stream's last four bytes
+can read `00 00 00 01`. A trailer that matches ends the check: where several zlib
+streams precede it and it matches the Adler-32 of all of them (forged, or after empty
+streams), a read or seek that reaches the end (a completing read, bounded reads, or a
+seek to the end or past the frontier) MAY return every stream as content and land past
+every stream, with no trailing-data report, an accepted difference from the standard
+library. From rapidgzip 0.17 a forged last trailer fails rapidgzip's own check of that
+stream and the read goes to the standard library, so in practice only the empty-streams
+shape reaches this permission. Where the standard library's decode ends the first zlib
+stream before the bytes rapidgzip delivered (rapidgzip decodes on into a second stream)
+and the caller has no byte past that end yet, the read or seek SHALL
 be handed to the standard library at that end, so a completing read returns the first stream
 and the rest is reported as trailing data, as with `use_rapidgzip=OFF`. A caller that
 already has bytes past that end MAY keep the rapidgzip reading, which the decode of the

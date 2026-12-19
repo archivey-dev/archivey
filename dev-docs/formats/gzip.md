@@ -285,12 +285,15 @@ interpreter, and no `try` can catch it. So gzip, zlib and raw DEFLATE go through
 The abort then costs the member, not the caller. `rapidgzip` 0.17, the floor since
 2026-12-19, raises an exception on the same cuts in its prebuilt Linux wheels (the
 canaries in `tests/test_accelerator_truncation_abort.py`,
-`test_accelerator_bug3_trap.py` and `test_accelerator_shutdown.py` record it); whether
-the child can go is still open. bzip2 has not been seen to abort, and runs in
-the same kind of child anyway ([`bzip2.md`](bzip2.md) §2.3). The child turns off its own core
-dumps before it imports `rapidgzip`: an expected abort is no use to anyone as a core, and a crash
-handler that `core_pattern` pipes to (apport, systemd-coredump) gets the whole address space,
-about 4 GB with every core decoding, whatever `RLIMIT_CORE` says, while the parent waits for it
+`test_accelerator_bug3_trap.py` and `test_accelerator_shutdown.py` record it). The child
+stays until that holds on every platform, and because it caps the decoder's memory: 0.17
+still holds decoded chunks, about 2 GiB for a 2 MiB gzip of zeros read front to back
+(measured 2026-12-19, Linux, `parallelization=0`). bzip2 has not been seen to abort, and
+runs in the same kind of child anyway ([`bzip2.md`](bzip2.md) §2.3). The child turns off
+its own core dumps before it imports `rapidgzip`: an expected abort is no use to anyone
+as a core, and a crash handler that `core_pattern` pipes to (apport, systemd-coredump)
+gets the whole address space, about 4 GB with every core decoding, whatever
+`RLIMIT_CORE` says, while the parent waits for it
 ([`investigations/rapidgzip-worker-deaths.md`](../investigations/rapidgzip-worker-deaths.md)).
 
 What crosses the boundary:
