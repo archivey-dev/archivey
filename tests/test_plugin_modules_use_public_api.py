@@ -54,6 +54,14 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.streams.codecs.lzo_decoder",
     "archivey.internal.streams.codecs.lzo_codec",
     "archivey.internal.backends.squashfs_reader",
+    "archivey.internal.backends.dmg_reader",
+    "archivey.internal.backends.dmg_encrypted",
+    "archivey.internal.backends.hfsplus",
+    "archivey.internal.backends.apfs",
+    "archivey.internal.backends.udif",
+    "archivey.internal.backends.disk_partitions",
+    "archivey.internal.streams.codecs.adc_decoder",
+    "archivey.internal.streams.codecs.lzfse_decoder",
     "archivey.internal.backends.iso_reader",
     "archivey.internal.backends.iso9660",
     "archivey.internal.backends.udf",
@@ -69,6 +77,18 @@ PUBLIC_ONLY_MODULES = (
 # and change together: pkg's reader extends xar's, and deb's salvage reuses ar's header
 # search and confirmation.
 SAME_PACKAGE = (
+    (
+        # archivey-dmg: DMG with HFS+, APFS and encryption.
+        "archivey.internal.backends.dmg_reader",
+        "archivey.internal.backends.dmg_encrypted",
+        "archivey.internal.backends.hfsplus",
+        "archivey.internal.backends.apfs",
+        "archivey.internal.backends.udif",
+        "archivey.internal.backends.disk_partitions",
+        # The ADC, LZFSE and LZVN decoders, archivey-speedups' Python twins.
+        "archivey.internal.streams.codecs.adc_decoder",
+        "archivey.internal.streams.codecs.lzfse_decoder",
+    ),
     (
         # archivey-disk-images: ISO with its UDF, CD-sector and cue-sheet modules,
         # and SquashFS.
@@ -176,6 +196,21 @@ def test_the_import_guard_admits_a_sibling_and_nothing_else_internal(
     with pytest.raises(AssertionError):
         assert_only_public_archivey(
             str(probe), siblings=("archivey.internal.backends.cpio_reader",)
+        )
+
+
+def test_the_import_guard_admits_a_sibling_module_imported_from_its_package(
+    tmp_path: Path,
+) -> None:
+    """DMG's reader imports its siblings as modules: ``from ... import apfs``."""
+    probe = tmp_path / "probe.py"
+    probe.write_text("from archivey.internal.backends import apfs\n", encoding="utf-8")
+    assert_only_public_archivey(
+        str(probe), siblings=("archivey.internal.backends.apfs",)
+    )
+    with pytest.raises(AssertionError):
+        assert_only_public_archivey(
+            str(probe), siblings=("archivey.internal.backends.hfsplus",)
         )
 
 

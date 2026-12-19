@@ -68,6 +68,9 @@ def assert_only_public_archivey(
     for module, name in _imported_names(Path(module_file)):
         if module.split(".")[0] != "archivey" or module in allowed:
             continue
+        if f"{module}.{name}" in allowed:
+            # ``from archivey.internal.backends import apfs``: a sibling module.
+            continue
         if module == "archivey.internal.salvage":
             # The salvage search, which plugins get later through a hook of their
             # own (openspec/changes/archive/2026-12-06-salvage-mode, design decision 4).

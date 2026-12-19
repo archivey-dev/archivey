@@ -53,7 +53,6 @@ from archivey.speedups import (
 from archivey.types import OptionalLibrary
 
 if TYPE_CHECKING:
-    from archivey.config import ArchiveyConfig
     from archivey.internal.native_codec import NativeTarget
     from archivey.internal.resource_usage import ResourceUsageRecorder
 
@@ -77,7 +76,6 @@ __all__ = [
     "Lzx",
     "LzxDecompressor",
     "LzxFactory",
-    "OneShotDecode",
     "Readable",
     "ZipCrypto",
     "ZipCryptoDecryptor",
@@ -98,8 +96,6 @@ __all__ = [
     "lzvn",
     "lzw",
     "lzx",
-    "one_shot_decoder",
-    "one_shot_decoder_for",
     "panic_of",
     "zip_legacy",
     "zipcrypto",
@@ -434,54 +430,6 @@ def _apple_lz(
     from archivey.internal.kernels import rust
 
     return AppleLz(decompress=rust.apple_lz_decompress(module, kernel), library=_CODECS)
-
-
-OneShotDecode = Callable[[bytes, int], bytes]
-"""``decode(data, max_length)``: one whole ADC run, LZFSE stream or raw LZVN, to at
-most ``max_length`` bytes."""
-
-
-def one_shot_decoder(
-    kernel: AppleLzName,
-    excluded: frozenset[OptionalLibrary],
-    *,
-    isolated: bool,
-) -> OneShotDecode:
-    """The ADC, LZFSE or raw LZVN decoder to use: archivey-speedups' ``kernel`` when it
-    may run (installed, not in ``excluded``; in a decoder child when ``isolated``, for
-    ``NATIVE_DECODERS``), else archivey's Python decoder itself, without the twin's
-    size argument checks. Both give the same bytes and the same errors."""
-    chosen = _apple_lz(kernel, excluded, isolated=isolated)
-    if chosen.library is None:
-        if kernel == "adc":
-            from archivey.internal.streams.codecs.adc_decoder import adc_decompress
-
-            return adc_decompress
-        from archivey.internal.streams.codecs.lzfse_decoder import (
-            lzfse_decompress,
-            lzvn_decompress,
-        )
-
-        return lzfse_decompress if kernel == "lzfse" else lzvn_decompress
-    decompress = chosen.decompress
-
-    def decode(data: bytes, max_length: int) -> bytes:
-        return decompress(data, max_size=max_length)
-
-    return decode
-
-
-def one_shot_decoder_for(kernel: AppleLzName, config: ArchiveyConfig) -> OneShotDecode:
-    """:func:`one_shot_decoder` for a reader's call: its policy's switched-off
-    packages, and whether its ``process_isolation`` is ``NATIVE_DECODERS``."""
-    # Imported here: archivey.config imports the codecs package.
-    from archivey.config import ProcessIsolation
-
-    return one_shot_decoder(
-        kernel,
-        config.formats._libraries_off,
-        isolated=config.process_isolation is ProcessIsolation.NATIVE_DECODERS,
-    )
 
 
 # ── The plugin helper ─────────────────────────────────────────────────────────────────

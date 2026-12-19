@@ -24,10 +24,12 @@ until the parts of the plan that read them land.
 from __future__ import annotations
 
 import struct
+import typing
 import zlib
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+import archivey.internal.backends.disk_partitions as partitions
 from archivey.diagnostics import (
     ArchiveStructureContext,
     DiagnosticCode,
@@ -58,12 +60,7 @@ from archivey.formats import (
     is_callback_error,
     str_retained_bytes,
 )
-from archivey.internal.backends import (
-    apfs,
-    disk_partitions as partitions,
-    dmg_encrypted,
-    hfsplus,
-)
+from archivey.internal.backends import apfs, dmg_encrypted, hfsplus
 from archivey.internal.backends.udif import (
     KOLY_SIGNATURE,
     UdifImage,
@@ -71,7 +68,6 @@ from archivey.internal.backends.udif import (
     crc32_value,
     detail_of,
 )
-from archivey.internal.overrides import override
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
@@ -81,7 +77,13 @@ from archivey.types import (
 )
 
 if TYPE_CHECKING:
+    from typing_extensions import override
+
     from archivey.formats import SpanningCheck
+else:
+    # ``typing.override`` (Python 3.12) where there is one. A format written outside
+    # archivey carries the same lines, so the module imports no internal name for it.
+    override = getattr(typing, "override", lambda method: method)
 
 # An encrypted image (``hdiutil create -encryption``) starts with the ``encrcdsa`` (v2)
 # header (``dmg_encrypted``); a pre-10.5 one ends with ``cdsaencr`` (v1), which is
@@ -939,7 +941,7 @@ def _open_encrypted(
                 "decrypted data: it holds a read-write (raw disk) image, which "
                 "archivey does not read, or its last block is damaged."
             )
-        image = dmg_encrypted.EncryptedDmgSource(source, header, keys, unlocker.backend)
+        image = dmg_encrypted.EncryptedDmgSource(source, header, keys, unlocker.ciphers)
         return DmgReader(image, context, encryption=f"AES-{header.key_size * 8}")
 
     return NeedsPassword("the disk image", unlocker.check, then=then)

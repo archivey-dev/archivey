@@ -31,6 +31,7 @@ import io
 import plistlib
 import struct
 import threading
+import typing
 import xml.parsers.expat
 import zlib
 from array import array
@@ -52,12 +53,15 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import ReaderContext, ReaderSource, str_retained_bytes
-from archivey.internal import kernels
-from archivey.internal.overrides import override
 from archivey.terminal import quoted
 
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
+    from typing_extensions import override
+else:
+    # ``typing.override`` (Python 3.12) where there is one. A format written outside
+    # archivey carries the same lines, so the module imports no internal name for it.
+    override = getattr(typing, "override", lambda method: method)
 
 
 from archivey.types import (
@@ -73,6 +77,54 @@ KOLY_SIGNATURE = b"koly" + (4).to_bytes(4, "big") + (512).to_bytes(4, "big")
 # Core's format table (``internal/format_table.py``) declares this block as DMG's
 # trailer, and a test keeps the two equal.
 KOLY_SIZE = 512
+
+
+AppleCodec = Literal["adc", "lzfse", "lzvn"]
+AppleDecode = Callable[[bytes, int], bytes]
+"""``decode(data, max_length)``: one whole ADC run, LZFSE stream or raw LZVN block, to
+at most ``max_length`` bytes."""
+
+# The names a Rust panic's type has, in this process and from a decoder child.
+_PANICS = frozenset({"PanicException", "ChildPanic"})
+
+
+def apple_decoder(context: ReaderContext, codec: AppleCodec) -> AppleDecode:
+    """The ADC, LZFSE or raw LZVN decoder for ``context``'s reader: archivey-speedups'
+    kernel when ``context.speedup`` gives it (installed, allowed by the policy, in a
+    decoder child under ``NATIVE_DECODERS``), else the Python decoder. Both give the
+    same bytes and the same errors. Ask ``context.check_compression_allowed`` first."""
+    kernel = context.speedup(codec)
+    if kernel is not None:
+        decompress = kernel
+
+        def decode(data: bytes, max_length: int) -> bytes:
+            return decompress(data, max_size=max_length)
+
+        return decode
+    if codec == "adc":
+        from archivey.internal.streams.codecs.adc_decoder import adc_decompress
+
+        return adc_decompress
+    from archivey.internal.streams.codecs.lzfse_decoder import (
+        lzfse_decompress,
+        lzvn_decompress,
+    )
+
+    return lzfse_decompress if codec == "lzfse" else lzvn_decompress
+
+
+def panic_of(exc: BaseException) -> BaseException | None:
+    """The Rust panic in ``exc``'s ``__cause__`` chain, or ``None``. A caller that
+    raises a new error in place of ``exc`` raises it ``from panic_of(exc)``, so that a
+    kernel bug keeps its panic as the cause: it is a bug, never damage."""
+    seen: set[int] = set()
+    cause = exc.__cause__
+    while cause is not None and id(cause) not in seen:
+        if type(cause).__name__ in _PANICS:
+            return cause
+        seen.add(id(cause))
+        cause = cause.__cause__
+    return None
 
 
 def detail_of(exc: BaseException) -> str:
@@ -333,7 +385,7 @@ class UdifImage:
         self._context = context
         # The ADC and LZFSE decoders, each chosen at its first run
         # (:meth:`_decode_run`).
-        self._decoders: dict[int, kernels.OneShotDecode] = {}
+        self._decoders: dict[int, AppleDecode] = {}
         # Whether the source's offsets are a decrypted image's, which the run and
         # truncation messages name, not the file's.
         self._decrypted = isinstance(source, DecryptedImageSource)
@@ -761,9 +813,7 @@ class UdifImage:
             if in_house is not None:
                 decode = self._decoders.get(kind)
                 if decode is None:
-                    decode = kernels.one_shot_decoder_for(
-                        in_house[1], self._context.config
-                    )
+                    decode = apple_decoder(self._context, in_house[1])
                     self._decoders[kind] = decode
                 # Each refuses output past the limit itself.
                 data = decode(raw, decoded)
@@ -772,10 +822,10 @@ class UdifImage:
         except (CorruptionError, TruncatedError) as exc:
             # The run was read whole, so a stream that stops early is a wrong stored
             # size or damage, not a cut file. A kernel panic stays the cause: it is a
-            # bug, not damage (kernels/_select.py).
+            # bug, not damage.
             raise CorruptionError(
                 f"{self._where(index)}: {detail_of(exc)}"
-            ) from kernels.panic_of(exc)
+            ) from panic_of(exc)
         if len(data) != decoded:
             got = f"more than {decoded}" if len(data) > decoded else str(len(data))
             raise CorruptionError(
