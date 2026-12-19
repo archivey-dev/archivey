@@ -739,8 +739,9 @@ jobs:
       # A row with `broken_upstream` is one whose distribution cannot install unar at
       # all, for a reason outside archivey. Its install may fail without failing the
       # leg; the later steps then skip. When the install succeeds again, the last step
-      # fails the leg, so the scheduled-run alert says to drop the flag and the
-      # package's expectation is checked again.
+      # fails the leg: the scheduled-run alert opens an issue naming this job, and the
+      # step's error says to drop the flag. The package's expectation is then checked
+      # again.
       - name: Install the distribution's unar
         id: install
         continue-on-error: ${{ matrix.broken_upstream == true }}
