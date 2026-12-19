@@ -1022,7 +1022,11 @@ class ReaderContext:
 
     # What :meth:`decompress_block` calls. Internal, set by the adapter.
     _decompress_block: (
-        Callable[[bytes, CompressionAlgorithm | StreamFormat, int, bool], bytes] | None
+        Callable[
+            [bytes, CompressionAlgorithm | StreamFormat | PluginStream, int, bool],
+            bytes,
+        ]
+        | None
     ) = None
     # ``_spanning_check(key)`` is what :meth:`spanning_check` calls. Internal, set by
     # the adapter.
@@ -1754,7 +1758,7 @@ class ReaderContext:
     def decompress_block(
         self,
         data: bytes,
-        method: CompressionAlgorithm | StreamFormat,
+        method: CompressionAlgorithm | StreamFormat | PluginStream,
         *,
         max_size: int,
         one_stream: bool = False,
