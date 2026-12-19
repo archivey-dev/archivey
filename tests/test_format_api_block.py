@@ -25,6 +25,7 @@ from archivey.internal.format_adapter import registration_scope
 from archivey.types import (
     ArchiveMember,
     CompressionAlgorithm,
+    OptionalLibrary,
     PluginStream,
     StreamFormat,
 )
@@ -200,3 +201,22 @@ def test_a_context_archivey_did_not_build_refuses_the_call() -> None:
     context = _context()
     with pytest.raises(ArchiveyUsageError, match="archivey opened"):
         context.decompress_block(b"", CompressionAlgorithm.STORED, max_size=0)
+
+
+# --- check_compression_allowed ----------------------------------------------------------
+# A context archivey built asks the library too (SquashFS's open-time tests in
+# test_squashfs.py); a hand-built one asks the policy only.
+
+
+def test_a_method_the_policy_excludes_is_not_allowed() -> None:
+    config = ArchiveyConfig(formats=FormatPolicy(exclude={CompressionAlgorithm.LZ4}))
+    with pytest.raises(UnsupportedFeatureError):
+        _context(config).check_compression_allowed(CompressionAlgorithm.LZ4)
+
+
+def test_a_hand_built_context_asks_the_policy_only() -> None:
+    config = ArchiveyConfig(
+        formats=FormatPolicy(exclude_libraries={OptionalLibrary.LZ4})
+    )
+    _context(config).check_compression_allowed(CompressionAlgorithm.LZ4)
+    _context().check_compression_allowed(CompressionAlgorithm.LZ4)
