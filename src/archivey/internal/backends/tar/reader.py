@@ -954,9 +954,17 @@ class TarReader(BaseArchiveReader):
         self._codec = encoding if encoding is not None else "utf-8"
         self._source = source
         # More than one only for a file cut into byte slices (``x.tar.gz.part01`` …),
-        # joined before this reader sees it.
+        # or a GNU ``tar -M`` set, joined before this reader sees it.
         self._volume_count = source.volume_count
         self._compressed = format.stream != StreamFormat.UNCOMPRESSED
+        # A GNU ``tar -M`` set (``tar/multivolume.py``): each member walked is checked
+        # against the volume joins inside it, and a walk that ends with no
+        # end-of-archive marker names the last volume, as GNU tar asks for the next
+        # volume there.
+        joined = source.joined
+        self._stitched_tar = (
+            joined.stitched_tar if joined is not None and not self._compressed else None
+        )
         # Streaming only: the buffer in front of the codec stream or the source, built
         # by this reader, so closed by it. Random access keeps each walk's view
         # (``_walker_view``) and each compressed member's view instead, so a reader
@@ -1184,8 +1192,18 @@ class TarReader(BaseArchiveReader):
         return self._handle_guard() if self._streaming else nullcontext()
 
     def _step(self, walker: TarWalker) -> TarEntry | TarEnd:
+        stitched = self._stitched_tar
+        start = walker.position
         with self._walk_guard():
-            return walker.next_entry(self._header_budget())
+            entry = walker.next_entry(self._header_budget())
+        if stitched is not None:
+            # A volume join inside the member, or among headers that do not parse,
+            # may be a missing volume (``tar/multivolume.py``).
+            if isinstance(entry, TarEntry):
+                stitched.check_member(entry)
+            elif entry.kind is TarEndKind.REJECTED:
+                stitched.check_rejected(start, entry.offset)
+        return entry
 
     def _first_entry(
         self, walker: TarWalker, salvage: _SalvageWalk
@@ -3056,6 +3074,14 @@ class TarReader(BaseArchiveReader):
                 "open as an empty one."
             )
             escalate_as = CorruptionError
+        elif self._stitched_tar is not None:
+            message = (
+                "Incomplete GNU tar multi-volume set: "
+                f"{self._stitched_tar.names[-1]} ends "
+                "without the end-of-archive marker; the volumes after it are missing."
+            )
+            observed_kind = end
+            escalate_as = TruncatedError
         else:
             message = (
                 "TAR archive may be truncated: missing or short end-of-archive marker "

@@ -14,10 +14,12 @@ they were cut from, whatever its format. If a part of a numbered set like these 
 reading a shorter archive. The exception is the first part of a set numbered from `.part00`: such
 a set cannot be told from one numbered from `.part01`, so it fails when it is read
 (`CorruptionError`). A single file named like a part (`x.tar.gz.part1`) with no other parts
-beside it is refused the same way; pass `format=` to read it as that one file. A RAR set with a
-volume missing still opens, as `unrar` would, but `members()` raises `TruncatedError` naming the
-missing volume, and so does reading a member with data in it. A part archivey finds on its own that
-is a symbolic link is refused with `OpenError`; pass the parts as a list to read it. If listing the
+beside it is refused the same way; pass `format=` to read it as that one file. The volumes of a GNU
+`tar -M` set open the same ways, as a list or by `.partN` names
+([TAR](formats.md#tar-and-compressed-tar)). A RAR set with a volume missing still opens, as `unrar`
+would, but `members()` raises `TruncatedError` naming the missing volume, and so does reading a
+member with data in it. A part archivey finds on its own that is a symbolic link is refused with
+`OpenError`; pass the parts as a list to read it. If listing the
 folder fails with an `OSError`, such as no permission to list it, archivey finds no other volumes:
 the path opens alone, and a missing part is reported as above. Any other error from the listing is
 raised as is. `ArchiveyConfig(discover_volumes=False)` turns the search off, so a path opens only

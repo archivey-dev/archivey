@@ -26,6 +26,40 @@ the other spanned sets in that file are built from stdlib ZIPs. The two `.zNN` f
 have no `.zip` name, so only the `.zip` is in the `rglob("*.zip")` fixture sweeps, and
 those skip this directory: read alone, it is the last part of a set.
 
+## `tar_multivolume_gnu/`
+
+Multi-volume sets from GNU tar 1.35, `tar -c -M -L 10 --format=gnu
+--mtime=@1766016000 --owner=0 --group=0 --numeric-owner --mode=u=rw,go=r --sort=name
+-f NAME-1.tar -f NAME-2.tar …`, so every volume but the last is 10 KiB. Each later
+volume opens with an `M` continuation header (after a `V` label in `label`), except
+where `links` says. `sparse` adds `-S`. The member contents come from
+`random.Random(20261218)` and fixed text; `tests/test_tar_multivolume.py` rebuilds them
+and compares every byte. A `V` header's mtime is the time of writing, so `label` is not
+rebuilt byte for byte. Written on 2026-12-18.
+
+| Set | What it pins |
+| --- | --- |
+| `basic-1..4` | `big.bin` (25 000 bytes) runs across three volumes; a 129-character name continues on the last one, whose `M` header GNU truncates to 100 characters |
+| `label-1..2` | `-V fixture`: a `V` header before the `M` header |
+| `boundary-1..2` | a member starts exactly on the volume boundary: an `M` header with offset 0, then the member's own header |
+| `header-last-1..2` | a member's header is the last block of the first volume: an `M` header with offset 0, then its data |
+| `end-split-1..2` | the end-of-archive marker is cut across the volumes: the second holds only zero blocks, with no `M` header |
+| `end-next-1..2` | the only member's data ends exactly at the end of the first volume, so the whole end-of-archive marker is on the second |
+| `zero-end-1..3` | the second and third volumes each start on a member boundary, and the second ends with `f2.bin`, whose last 2 048 bytes are zero: dropping a volume shows in no byte nearby |
+| `mid-gap-1..3` | `f1.bin` fills the first two volumes and the third starts on a member boundary (an `M` header with offset 0, then `f2.txt`): without the second, the first ends inside `f1.bin` |
+| `long-name-1..2` | a 120-character name starts the second volume: an `M` header with the name cut to 100 characters and offset 0, then the `L` record |
+| `long-name-cut-1..2` | the same name's `L` header is the last block of the first volume: the `M` header (offset 0) comes between it and the name it carries |
+| `dataless-1..2` | a directory and a symbolic link start the second volume: its `M` header names `z.txt`, the next member with data, with offset 0 |
+| `links-1..2` | two symbolic links start the second volume and no member with data follows: GNU writes no `M` header, the volume starts with the link's own header |
+| `cut-chain-1..3` | a 120-character name's `L` record ends the first volume; the third starts on a boundary (`M` for `z.bin`, offset 0, then its header): without the second, that join falls inside the long name |
+| `same-size-1..3` | `x.bin`'s header is the last block of the first volume, and `z.bin`, which starts the third on a boundary, is as long as `x.bin`: without the second, offset and size match and only the `M` name differs |
+| `link-chain-1..2` | a symbolic link with a 120-character name ends the archive and its `L` header ends the first volume: the second starts with the name block, with no `M` header |
+| `nested-1..3` | `t.tar`, itself a TAR of 16 files of 512 bytes (`-b 2`), follows `a.bin`, which ends the first volume; the third continues `t.tar` at byte 9 216, where an inner header sits |
+| `sparse-1..5` | a sparse member (`-S`: 5 000 bytes, a hole, 30 000 bytes, 230 000 in all) across five volumes: each `M` offset counts logical bytes, its size stored bytes |
+
+GNU tar is not on the macOS or Windows CI images (bsdtar has no `-M`), so these are
+committed rather than built at test time.
+
 ## `aes_ae1_pyzipper036.zip`
 
 A WinZip **AE-1** member (method 99, extra `0x9901` vendor version 1, AES-256, DEFLATE),

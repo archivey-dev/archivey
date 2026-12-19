@@ -123,6 +123,7 @@ from archivey.internal.streams.streamtools.binaryio import (
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
 
+    from archivey.internal.backends.tar.multivolume import StitchedTar
     from archivey.internal.remote import FsspecDecompressed, RangeSource
     from archivey.types import OnSourceRead
 
@@ -147,6 +148,8 @@ class JoinedVolumes(Protocol):
 
     @property
     def volume_items(self) -> list[Path | BinaryIO]: ...
+    @property
+    def stitched_tar(self) -> StitchedTar | None: ...
     @property
     def seek_is_expensive(self) -> bool: ...
     def read(self, n: int = -1, /) -> bytes: ...
@@ -720,7 +723,8 @@ class ArchiveSource(ReadOnlyIOStream):
         lengths it measured to place its offsets.
 
         ``byte_slices``: the parts are one file cut into pieces (``x.7z.001``,
-        ``x.tar.gz.part01``), so once joined they are that file. Such a source has no
+        ``x.tar.gz.part01``), or a GNU ``tar -M`` set whose headers between volumes
+        ``joined`` drops, so once joined they are that file. Such a source has no
         :attr:`volume_paths`, which name a format's own volumes (a RAR set unrar
         walks), and :attr:`is_byte_slices` tells a backend not to read the parts as
         those.
