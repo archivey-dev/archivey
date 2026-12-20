@@ -384,3 +384,27 @@ def test_a_lone_first_part_of_a_tar_gz_reads_up_to_the_cut(tmp_path: Path) -> No
     shutil.copy(parts[0], alone)
     with pytest.raises(TruncatedError, match="truncated"):
         _contents(alone / "lean.tar.gz.part01")
+
+
+def test_a_lone_whole_tar_without_its_marker_names_the_way_to_read_it(
+    tmp_path: Path,
+) -> None:
+    """A whole TAR written without its end marker, named as a first part, looks cut.
+    The error says how to read it as one file, which there is no part to join to."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for name in ("first.txt", "second.txt"):
+            info = tarfile.TarInfo(name)
+            info.size = 100
+            tar.addfile(info, io.BytesIO(b"x" * 100))
+    lone = tmp_path / "x.tar.part1"
+    lone.write_bytes(data.getvalue()[:2048])
+    with (
+        open_archive(lone) as archive,
+        pytest.raises(TruncatedError, match="discover_volumes=False") as caught,
+    ):
+        archive.members()
+    assert "join the parts" not in str(caught.value)
+    off = ArchiveyConfig(discover_volumes=False)
+    with open_archive(lone, config=off) as archive:
+        assert [m.name for m in archive.members()] == ["first.txt", "second.txt"]

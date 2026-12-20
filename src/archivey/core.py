@@ -362,7 +362,8 @@ def _refuse_unjoined_volume_names(
             raise error
     # An Info-ZIP ``.zNN`` part not joined: the ``.zip`` that ends its set is not
     # beside it, or discovery is off. A middle part has no magic at offset 0, so the
-    # name answers here. A ``.zip.NNN`` part with discovery off is refused the same way.
+    # name answers here. A later ``.zip.NNN`` part with discovery off is refused the same
+    # way; a first ``.zip.001`` is read as the start of the ZIP.
     if is_zip_split_segment_name(archive_name) and (
         format is None or format == ArchiveFormat.ZIP
     ):
@@ -1069,7 +1070,7 @@ def _decide_format(
     # ``format=TAR_GZ`` (etc.) is honoured or refused as a format conflict, never
     # rewritten as a volume error.
     #
-    # A lone numbered part names the missing siblings (``TruncatedError``). Info-ZIP
+    # A lone later numbered part names the missing siblings (``TruncatedError``). Info-ZIP
     # ``.zNN`` stays the ZIP rejoin-first ``UnsupportedFeatureError`` — those are
     # never concatenated.
     _refuse_unjoined_volume_names(

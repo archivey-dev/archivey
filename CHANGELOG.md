@@ -22,7 +22,8 @@ line. How to write the entry: see
   when the archive is read, wherever the format shows the cut (always for a TAR). A
   first part found alone (`x.tar.gz.part01`, and now `x.zip.001` or `x.7z.001` too,
   which were refused) is read as the start of the file that was cut: the files it holds
-  are listed, then the error comes where it ends. Numbered 7-Zip slices of a
+  are listed, then the error comes where it ends (a 7z one fails at open, its index
+  being at the end). Numbered 7-Zip slices of a
   self-extractor (`x.exe.001`, `x.exe.002`) now open whatever the archive inside, a RAR
   one included.
 - Multi-volume TAR sets written by GNU `tar -M` open from a list of their volumes, or
