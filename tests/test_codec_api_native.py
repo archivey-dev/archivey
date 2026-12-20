@@ -1182,7 +1182,11 @@ def test_an_import_that_failed_in_a_child_is_still_offered_here(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A decoder child imports on its own: a library that failed there may work in
-    this process, and the other way round. Each place keeps its own record."""
+    this process, and the other way round. Each place keeps its own record.
+
+    Each object is held until the lease's release closes it: a dropped temporary is
+    closed by its finalizer, which PyPy runs at some later collection, after the
+    test's leak check has seen its decoder child still running."""
     from archivey.internal.kernels import speedups_of
 
     monkeypatch.setattr(native_codec, "_FAILED", {})
@@ -1193,10 +1197,13 @@ def test_an_import_that_failed_in_a_child_is_still_offered_here(
         ("NATIVE_DECODERS", ()),
     ]:
         call = _optional_call(isolation, ("zlib", "bz2"), target="Broken")
+        native = None
         try:
-            passed.append(call.native(broken=broken, optional=True).libs())
+            native = call.native(broken=broken, optional=True)
+            passed.append(native.libs())
         finally:
             speedups_of(call).lease.release()
+            del native
     assert passed == [["zlib", "bz2"], ["zlib", "bz2"], ["bz2"]]
 
 
