@@ -4741,7 +4741,11 @@ class _EntryBackend(_PluginBackend):
 
 
 def _lazy(path: str) -> Callable[..., Any]:
-    """A function that imports the one ``path`` names on its first call, and calls it."""
+    """A function that imports the one ``path`` names on its first call, and calls it.
+
+    Its name is ``lazy <path>``, so a log line about it (a probe that raised) names the
+    function it stands for.
+    """
     loaded: list[Callable[..., Any]] = []
 
     def call(*args: Any, **kwargs: Any) -> Any:
@@ -4749,6 +4753,7 @@ def _lazy(path: str) -> Callable[..., Any]:
             loaded.append(cast("Callable[..., Any]", load(path)))
         return loaded[0](*args, **kwargs)
 
+    call.__name__ = call.__qualname__ = f"lazy {path}"
     return call
 
 

@@ -56,9 +56,10 @@ class HandlerEntry:
     ``magic`` as ``(offset, bytes)`` pairs, ``probe`` as the dotted path of the
     handler's content probe, ``supports_password``, ``requires`` and
     ``install_hint``, ``sequential`` for a ``SequentialFormatHandler``,
-    ``uses_encoding`` and, for an indexed handler, ``non_seekable_reason``. Detection
-    and the registry are to read these without importing the handler's module (step
-    1.2); ``tests/test_format_table.py`` holds each to its handler. ``before_open``
+    ``uses_encoding`` and, for an indexed handler, ``non_seekable_reason``. The
+    registry and detection read these without importing the handler's module; a
+    probe, refinement check or stub validator imports it on its first call.
+    ``tests/test_format_table.py`` holds each to its handler. ``before_open``
     names a check ``(source, archive_name, replaced) -> str | None`` that
     ``open_archive`` runs on a seekable source resolved as this format before the
     reader opens it: it raises for bytes the reader refuses by name, and returns what

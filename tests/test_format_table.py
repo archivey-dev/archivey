@@ -56,3 +56,11 @@ def test_a_named_check_is_importable() -> None:
         ):
             if path is not None:
                 assert callable(load(path))
+
+
+def test_a_lazy_check_names_the_function_it_stands_for() -> None:
+    from archivey.internal.format_adapter import _lazy
+
+    path = "archivey.internal.backends.cpio_reader:_binary_probe"
+    wrapper = _lazy(path)
+    assert path in repr(wrapper)
