@@ -119,7 +119,7 @@ from archivey.internal.plugin_passwords import (
     resolve_request,
 )
 from archivey.internal.probe_verdict import PROBE_REJECTED, PROBE_VERDICTS, ProbeVerdict
-from archivey.internal.registry import ContentProbe, get_registry
+from archivey.internal.registry import BackendRegistry, ContentProbe, get_registry
 from archivey.internal.remote import MAX_PENDING_HINTS
 from archivey.internal.resource_usage import handler_name
 from archivey.internal.salvage import (
@@ -4732,9 +4732,10 @@ def registered_plugins() -> tuple[type[FormatHandler], ...]:
 
 
 def register_builtin_format(
-    plugin: type[FormatHandler], **overrides: object
+    registry: BackendRegistry, plugin: type[FormatHandler], **overrides: object
 ) -> type[ReadBackend]:
-    """Register a built-in format whose reader is written against ``archivey.formats``.
+    """Register in ``registry`` a built-in format whose reader is written against
+    ``archivey.formats``.
 
     The format keeps its built-in container, extensions, magic and place among the
     built-in backends, so detection does not change and ``FormatInfo.from_plugin`` is
@@ -4745,7 +4746,7 @@ def register_builtin_format(
     """
     assert "SUPPORTS_PASSWORD" not in overrides, "set supports_password on the handler"
     backend = _backend_class(plugin, plugin.format, overrides)
-    get_registry().register_reader(backend)
+    registry.register_reader(backend)
     if issubclass(plugin, SequentialFormatHandler):
         # Its container is sequential and pair-spelled already, from its entry in
         # core's table (``format_args``); its compressed pairs (``ar.gz``) have no

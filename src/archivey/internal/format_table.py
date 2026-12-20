@@ -290,8 +290,16 @@ def register_core_backends(registry: BackendRegistry) -> None:
     """Register every format of :data:`CORE_FORMATS` in ``registry``, in table order.
 
     This imports every reader module of the table. The registry calls it on its first
-    use (``registry.get_registry``), so ``import archivey`` imports none.
+    use (``registry.get_registry``), so ``import archivey`` imports none. Every backend
+    goes to ``registry``, which must be the process-wide one: the compressed-pair
+    spellings (``"ar.gz"``) it adds are process-wide too, so a second registry would
+    disagree with them.
     """
+    from archivey.internal import registry as registry_module
+
+    assert registry is registry_module._registry, (
+        "core registers in the shared registry"
+    )
     from archivey.formats import FormatHandler
     from archivey.internal.base_reader import ReadBackend
     from archivey.internal.format_adapter import register_builtin_format
@@ -304,4 +312,6 @@ def register_core_backends(registry: BackendRegistry) -> None:
             continue
         handler = load(entry.handler)
         assert isinstance(handler, type) and issubclass(handler, FormatHandler)
-        register_builtin_format(handler, **_backend_attributes(entry, handler))
+        register_builtin_format(
+            registry, handler, **_backend_attributes(entry, handler)
+        )
