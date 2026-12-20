@@ -354,7 +354,6 @@ class Unlocker:
     def _report_skipped(self) -> None:
         """Report each password entry skipped as unusable: a password that belongs
         to it is rejected as wrong."""
-        origin = self._source._origin
         for at, why in self._header.skipped:
             self._context.report(
                 DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT,
@@ -364,9 +363,7 @@ class Unlocker:
                     f"One of the encrypted DMG image's password key entries is "
                     f"skipped: {why}. A password for that entry is rejected as wrong."
                 ),
-                ArchiveStructureContext(
-                    format="dmg", structure="key_entry", offset=origin + at
-                ),
+                ArchiveStructureContext(format="dmg", structure="key_entry", offset=at),
             )
 
     def _report_tail(self) -> None:
@@ -378,13 +375,12 @@ class Unlocker:
         found = first_nonzero(self._source.read_exact, start, end)
         if found is None:
             return
-        origin = self._source._origin
         self._context.report(
             DiagnosticCode.ARCHIVE_TRAILING_DATA,
             (
                 f"The encrypted DMG image holds {end - start} bytes at file offset "
-                f"{origin + start}, after its encrypted data, with a non-zero byte at "
-                f"file offset {origin + found}. The listing does not account for them."
+                f"{start}, after its encrypted data, with a non-zero byte at "
+                f"file offset {found}. The listing does not account for them."
             ),
             ArchiveEofContext(
                 format="dmg",
@@ -487,8 +483,8 @@ def decrypt_blocks(
 
 class EncryptedDmgSource(DecryptedImageSource):
     """The decrypted image, as a :class:`~archivey.formats.ReaderSource` the UDIF
-    reader opens as it would the file. Offsets are the decrypted image's, so its
-    ``_origin`` stays 0: no byte of the file sits at them."""
+    reader opens as it would the file. Offsets are the decrypted image's: no byte of
+    the file sits at them."""
 
     def __init__(
         self,

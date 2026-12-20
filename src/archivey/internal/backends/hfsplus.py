@@ -35,11 +35,10 @@ from archivey.exceptions import (
     CorruptionError,
     TruncatedError,
     UnsupportedFeatureError,
-    exception_detail,
 )
-from archivey.formats import ReaderContext, ReaderSource
+from archivey.formats import ReaderContext, ReaderSource, str_retained_bytes
 from archivey.internal import kernels
-from archivey.internal.listing_limits import str_retained_bytes
+from archivey.internal.backends.udif import detail_of
 from archivey.types import CompressionAlgorithm, StreamFormat
 
 # Seconds from the HFS epoch (1904-01-01 UTC) to the Unix epoch.
@@ -1041,9 +1040,7 @@ def decmpfs_reader(
         else None
     )
     if method is not None:
-        refusal = context.config.formats._codec_refusal(method)
-        if refusal is not None:
-            raise UnsupportedFeatureError(f"{refusal}.")
+        context.check_compression_allowed(method)
     # The file's LZFSE or LZVN decoder: archivey-speedups' kernel when the call allows
     # it.
     apple = (
@@ -1177,7 +1174,7 @@ def _decode_chunk(
     except (CorruptionError, TruncatedError) as exc:
         # A kernel panic stays the cause: it is a bug, not damage (kernels/_select.py).
         raise CorruptionError(
-            f"the compressed data of file {cnid}: {exception_detail(exc)}"
+            f"the compressed data of file {cnid}: {detail_of(exc)}"
         ) from kernels.panic_of(exc)
     if len(out) != want:
         raise CorruptionError(

@@ -52,6 +52,14 @@ line. How to write the entry: see
   reads next, and `read_progress()` reports reads of a file the plugin opens itself (a
   `.cue` sheet's tracks) to `on_source_read` through the new
   `archivey.formats.ReadProgress`.
+- `ReaderContext` calls for a format plugin that decodes, keeps or checks data with its
+  own code: `charge_retained_metadata()` counts what the reader keeps for as long as it
+  is open, `charge_listing_decoded()` counts bytes decoded to list the archive,
+  `check_archive_ratio()` holds work the reader repeats to `max_ratio`, and
+  `register_spanning_pass()` registers a check `verify_all()` runs after reading the
+  members. `archivey.formats.is_callback_error()` tells the caller's own stop from
+  archivey's errors, and `archivey.formats.TimeField` names the `set_unix_time()` field
+  type.
 - A compression format registered with `register_codec()` and no signature can read past
   the bytes its probe is handed, and try its decoder, under the detection budget: a
   `CodecHandler.probe` with a keyword-only `context` parameter gets an
