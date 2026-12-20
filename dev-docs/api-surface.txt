@@ -659,8 +659,9 @@ init archivey.config.SalvageLimits(max_search_bytes: int | None = None, max_repo
 field archivey.config.SalvageLimits.max_reported_regions: int = 1000
 field archivey.config.SalvageLimits.max_search_bytes: int | None = None
 class archivey.config.SpoolLimits()
-init archivey.config.SpoolLimits(max_bytes: int | None = 1073741824) -> None
+init archivey.config.SpoolLimits(max_bytes: int | None = 1073741824, max_seek_bytes: int | None = 1073741824) -> None
 field archivey.config.SpoolLimits.max_bytes: int | None = 1073741824
+field archivey.config.SpoolLimits.max_seek_bytes: int | None = 1073741824
 attribute archivey.config.SpoolLimits.UNLIMITED = SpoolLimits(...)
 module archivey.cost
 class archivey.cost.AccessCost(Enum)

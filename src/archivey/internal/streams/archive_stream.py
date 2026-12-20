@@ -55,6 +55,7 @@ from archivey.internal.streams.decompressor_stream import (
     retire_decoder_children,
 )
 from archivey.internal.streams.kept_errors import KeptError
+from archivey.internal.streams.kept_ranges import quiet_seeks
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.stream_level import StreamLevel, ceiling_of, level_of
 from archivey.internal.streams.streamtools import (
@@ -1306,7 +1307,9 @@ class ArchiveStreamImpl(ArchiveStream):
             self._stop_if_closed(calls, "verify()")
         self._rewind_quiet = True
         try:
-            self._seek(pos, io.SEEK_SET)
+            # verify()'s own return: no rewind report, and no reason to keep.
+            with quiet_seeks():
+                self._seek(pos, io.SEEK_SET)
         finally:
             self._rewind_quiet = False
 
@@ -1611,7 +1614,9 @@ class ArchiveStreamImpl(ArchiveStream):
 
         **The cost is what the rewind throws away**, not what the seek call itself
         decodes: ``before - nearest_resume_offset(after)`` — the bytes that must be
-        decoded again to get back to where the caller was. The seek call alone is a poor
+        decoded again to get back to where the caller was. Over a layer that keeps
+        decoded ranges (``KeptRangesStream``), ``redecode_resume(after, before)`` answers
+        instead, since kept bytes are not decoded again. The seek call alone is a poor
         proxy; ``seek(10)`` after reading a gigabyte decodes ten bytes and destroys a
         gigabyte of progress, and it is the gigabyte that makes a seek loop quadratic.
 
@@ -1626,7 +1631,15 @@ class ArchiveStreamImpl(ArchiveStream):
         # a decompressing stream (the only kind that carries a RewindWarning at all — see
         # StoredCodec) means the decoder restarts at the origin. Falling back to 0 keeps
         # the index-less codecs — stdlib LZMA Alone, brotli, lz4 — reporting.
-        resume = ask_resume_offset(self._inner, after) or 0
+        kept_resume = getattr(self._inner, "redecode_resume", None)
+        if kept_resume is not None:
+            # A layer that keeps decoded ranges (``KeptRangesStream``): a seek back
+            # into bytes it holds decodes nothing.
+            resume = kept_resume(after, before)
+            if resume is None:
+                return
+        else:
+            resume = ask_resume_offset(self._inner, after) or 0
         distance = max(before - resume, warning.min_redecode_bytes)
         if distance < REWIND_REDECODE_WARN_BYTES:
             return
@@ -1637,6 +1650,11 @@ class ArchiveStreamImpl(ArchiveStream):
             accelerator=warning.accelerator,
         )
         message = self._rewind_message(warning, distance, resume, after)
+        if getattr(self._inner, "room_short", False) is True:
+            message += (
+                " Some decoded bytes were not kept for seeking: the nest's "
+                "SpoolLimits.max_seek_bytes allowance ran out."
+            )
         collector = resolve_collector(self._diagnostics_collector)
         if self._rewind_warned:
             collector.escalate_only(

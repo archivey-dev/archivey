@@ -415,11 +415,15 @@ class ArchiveStream(ReadOnlyIOStream):
 
     @abstractmethod
     def nearest_resume_offset(self, target: int) -> int | None:
-        """The offset, at or before ``target``, that a seek to ``target`` decodes from.
+        """The offset, at or before ``target``, that the decoder resumes from for a
+        seek to ``target``.
 
         ``None`` when the stream cannot say. Which offsets a stream can resume from
         depends on the decoder, so the answer for the same member can change between
-        releases.
+        releases. A stream that keeps what it decoded (``seekable_members=True``,
+        ``SpoolLimits.max_seek_bytes``) serves a seek into kept bytes without decoding,
+        even when this names an earlier offset: the answer does not depend on what was
+        read before.
         """
 
     @override
