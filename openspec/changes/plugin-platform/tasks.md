@@ -139,11 +139,13 @@
 
 - [ ] 1.1 The entry shape and core's own table: one entry per format on main, the 13
   plugin-shaped readers and ZIP, TAR, 7z, RAR, single-file and directory
+  (the 13 handler entries carry their handlers' declarations, held to them by
+  `tests/test_format_table.py`; the six `BaseArchiveReader` formats still name a module)
 - [ ] 1.1a Core's table has codec entries too (review F5): for every stream codec on
   main, its stream facet, the method it runs and the methods it also decodes, so
   the policy's tables can be read from data in step 2. Method bindings and
   eligibility stay in group 4
-- [ ] 1.1b The two imports of reader modules in `core.py` go (review F2): the ISO
+- [x] 1.1b The two imports of reader modules in `core.py` go (review F2): the ISO
   raw-sector refusal becomes a check the entry names, run before open and for a
   replacement too; the makeself hint reads the magic from the entry
 - [ ] 1.2 Registry built from entries; handler modules imported on first open

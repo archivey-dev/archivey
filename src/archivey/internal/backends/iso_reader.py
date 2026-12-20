@@ -2322,6 +2322,19 @@ def raw_layout_of(source: BinaryIO) -> RawSectorLayout | None:
     return raw_sector_layout(head)
 
 
+def check_raw_sectors(
+    source: BinaryIO, archive_name: str | None, replaced: bool
+) -> str | None:
+    """The ISO entry's ``before_open`` check (``format_table.HandlerEntry``): for a
+    replacement reader (``replaced``), ``"a raw CD sector image"`` when ``source`` is
+    one, which ``open_archive`` refuses, since only this reader strips the sectors;
+    for this reader, :func:`refuse_raw_sector_image`."""
+    if replaced:
+        return None if raw_layout_of(source) is None else "a raw CD sector image"
+    refuse_raw_sector_image(source, ArchiveFormat.ISO, archive_name)
+    return None
+
+
 def refuse_raw_sector_image(
     source: BinaryIO,
     format: ArchiveFormat,
