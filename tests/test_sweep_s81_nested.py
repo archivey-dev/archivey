@@ -46,14 +46,6 @@ def _make_zip(
     return buf.getvalue()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "S81-NEST-1: closing the outer reader during open_nested() raises raw "
-        "ValueError instead of ArchiveyUsageError"
-    ),
-)
 def test_s81_NEST_1_outer_close_during_open_nested_raises_usage_error() -> None:
     """🟡 important (CONFIRMED).
 
@@ -95,14 +87,6 @@ def test_s81_NEST_1_outer_close_during_open_nested_raises_usage_error() -> None:
             )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "S81-NEST-1: outer.close() from another thread during open_nested() raises "
-        "raw ValueError instead of ArchiveyUsageError"
-    ),
-)
 def test_s81_NEST_1_outer_close_from_thread_during_open_nested_raises_usage_error() -> (
     None
 ):
@@ -168,14 +152,6 @@ def test_s81_NEST_1_outer_close_from_thread_during_open_nested_raises_usage_erro
         raise caught[0]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "S81-NEST-2: open_nested() attaches a self-referential _after_teardown "
-        "lambda that pins the inner reader in a reference cycle"
-    ),
-)
 def test_s81_NEST_2_closed_open_nested_reader_is_freed_without_gc() -> None:
     """🟡 important (CONFIRMED).
 
@@ -211,6 +187,11 @@ def test_s81_NEST_2_closed_open_nested_reader_is_freed_without_gc() -> None:
                 assert inner.read("a.txt") == b"hello" * 2000
             alive = weakref.ref(inner)
             del inner
+            assert alive() is None
+            # Dropped without close(): freed the same way.
+            unclosed = outer.open_nested("inner.zip")
+            alive = weakref.ref(unclosed)
+            del unclosed
             assert alive() is None
     finally:
         gc.enable()
