@@ -420,11 +420,12 @@ another (`address-review-findings` §7):
   with `ok:opus`, no queued round and no sweep, waiver or second model's `ok:`, when
   the model that reviewed last asked for changes, has rounds left, and the loop's last
   round approved after that review (after a conditional approval, once the head has
-  moved past the commit Opus read, so the model reads the conditional's fixes). A
-  recheck label a person takes off after that approval stays off; one the dashboard
-  took off itself after a later commit goes back on. The dashboard also takes a recheck
-  label off unless the loop's last round approved (conditional included) after the
-  model's review and before the label went on.
+  moved past the commit Opus read, so the model reads the conditional's fixes, or when
+  the condition was only a PR-description edit: the description edited after the round
+  and no review thread open). A recheck label a person takes off after that approval
+  stays off; one the dashboard took off itself after a later commit goes back on. The
+  dashboard also takes a recheck label off unless the loop's last round approved
+  (conditional included) after the model's review and before the label went on.
 
 `batch_cold_review.py` (below) reviews only pull requests that carry the model's label,
 and takes the label off when it posts the review. The PR dashboard takes it off too
@@ -457,7 +458,7 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 | `next: opus` | an Opus round: `review` is on, a round or a `working: opus` review is running, or the implementer adds `review` (no round yet, fixes pushed since the last one, or `ok:opus` taken off). When fixes came after the last round, the last commit is 30 minutes old (by commit date: a session still testing keeps its `working: fixes` marker on), nobody is on it and agent rounds are left, the dashboard adds `review` itself and runs the loop, once per head, unless a person took `review` off since that round |
 | `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the dashboard adds it and runs the pass once the last commit is 30 minutes old and nobody is on it, once per head, unless a person took `proof` off (the implementer may add it sooner) |
 | `next: cold-review` | the first cold read: the dashboard puts `cold-review: codex` on in the same run, unless a person took a ready label off (then the implementer puts one on) |
-| `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), or its ready label is on (for a recheck, the dashboard puts it on once Opus has approved the fixes and a conditional's fixes are pushed; until they are, `next: fixes`) |
+| `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), or its ready label is on (for a recheck, the dashboard puts it on once Opus has approved the fixes and a conditional's fixes are pushed, or the description edited with no thread open; until then, `next: fixes`) |
 | `next: ci` | CI, pending or red, on an approved head |
 | `next: merge` | the merge queue: the dashboard enables squash auto-merge with the merge-queue App's token (once per head; not on a stacked pull request, and not again after a person turned it off or a queue run failed), or an agent does |
 | `next: hold` | the maintainer taking `hold` off: approved and green, held back on purpose (for the next minor, say). Nothing queues it and the `approvals` status fails while it is on. Put on a queued pull request, the dashboard's run on that label event takes it out of the queue (`release_held`, with the merge-queue App's token; without it, dequeue by hand), and the queue's own `approvals` job fails a held pull request whenever it builds a group. Those two `approvals` failures stop a merge only while `approvals` is a required check in the `main` ruleset (not yet, 2026-12-17); until then the dashboard alone enforces the hold, so never enable auto-merge on a held pull request by hand. Once the label comes off, the dashboard queues the head again |

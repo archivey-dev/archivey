@@ -102,14 +102,15 @@ recommended = [
 # rapidgzip backs BOTH gzip (RapidgzipFile) and bzip2 (its bundled IndexedBzip2File). The
 # separate indexed_bzip2 package is deliberately NOT a dependency: loading both libraries into
 # one process corrupts the heap and aborts on macOS (overlapping statically-linked C++ symbols).
-# >=0.16.0 is the floor known to expose IndexedBzip2File. See ADR 0008 and
+# >=0.17.0: PyPI yanked 0.16.0 and 0.16.1 (2026-12-19); 0.16.2 changed its error types and
+# was never locked or tested. 0.17.0 exposes IndexedBzip2File. See ADR 0008 and
 # dev-docs/investigations/rapidgzip-upstream-report.md §7.
 #
 # Kept OUT of [recommended] on purpose: it is a heavy native build that can fail to compile.
 # archivey imports it only in its decoder process, so the caller's process (and its GIL on a
 # free-threaded build) is unaffected.
 seekable = [
-    "rapidgzip>=0.16.0",
+    "rapidgzip>=0.17.0",
 ]
 # bzip3 reads .bz3 files, a format little else reads, so it is in neither [recommended]
 # nor [all]. Its wheels bundle libbzip3 (LGPL-3). 0.1.10 publishes wheels for CPython
