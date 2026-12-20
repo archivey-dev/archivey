@@ -963,7 +963,7 @@ class TarReader(BaseArchiveReader):
         # any N.
         joined = source.joined
         self._last_slice: str | None = None
-        if joined is not None and source.is_byte_slices and source.volume_count > 1:
+        if joined is not None and source.is_byte_slices:
             last = joined.volume_items[-1]
             self._last_slice = (
                 last.name

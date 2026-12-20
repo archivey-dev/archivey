@@ -1532,6 +1532,23 @@ def _byte_slice_set(paths: Sequence[PurePath]) -> _ByteSliceSet | None:
     return found
 
 
+def _lone_first_split_part(path: Path) -> ResolvedSource | None:
+    """A first split part found alone (``x.tar.gz.part01``, or ``.part00``), as the
+    start of the file that was cut: read under the base name, as a joined set is, and
+    marked as byte slices, so that a TAR walk that ends with no end-of-archive marker
+    names it. ``None`` for any other name."""
+    match = _SPLIT_PART_RE.match(path.name)
+    if match is None or int(match.group("part")) > 1:
+        return None
+    path.stat()
+    name = _joined_name(source_name(path), path.name, _SPLIT_PART_SCHEME)
+    return ResolvedSource(
+        ArchiveSource.for_volumes(join_volumes([path]), name=name, byte_slices=True),
+        name,
+        1,
+    )
+
+
 def _joined_name(name: str | None, first_part: str, scheme: int) -> str | None:
     """The name a joined byte-slice set is read under, from its first part's ``name``.
 
@@ -1592,6 +1609,15 @@ def incomplete_lone_byte_slice_error(
         return None
     base = match.group("base")
     part = int(match.group("part"))
+    if not remote and (part <= 1 if match.re is _SPLIT_PART_RE else part == 1):
+        # A lone first part (``.part1``, ``.part0`` as ``split -d`` numbers, or
+        # ``.001``) is read as the start of the file that was cut (maintainer
+        # ruling, 2026-12-20): what it holds is listed, and reading past it raises
+        # where the bytes end. A file merely named like a part then reads with no
+        # error. A format that keeps its index at the end (7z) fails at open. A
+        # remote part is still refused: nothing looked for the rest of its set, and
+        # the refusal names the one way to read it, as a list.
+        return None
     if match.re is _SPLIT_PART_RE:
         # Spelled as the name was, padding and all, as ``split`` numbers its parts.
         def part_name(n: int) -> str:
@@ -1904,6 +1930,8 @@ def _resolve_single(
                 name,
                 len(siblings),
             )
+        if discover_volumes and (first := _lone_first_split_part(path)) is not None:
+            return first
         if _byte_slice_set([path]) is not None:
             # A lone numbered or split part is refused by name before anything is read,
             # as an incomplete set. A part that is not there at all is a missing file,

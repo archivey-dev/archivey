@@ -8,7 +8,8 @@ Also: :func:`is_zip_split_segment_name` — Info-ZIP ``.zNN`` and 7-Zip
 ``name.zip.NNN`` split naming. A part with either name that reaches ``open_archive``
 alone (its set was not found beside it, or discovery is off) is refused there with
 ``TruncatedError`` before format detection, because middle parts have no magic at
-offset 0; the ZIP reader refuses one that reached it unjoined the same way. See
+offset 0; the ZIP reader refuses one that reached it unjoined the same way. A first
+``name.zip.001`` is no such segment: alone, it is read as the start of the ZIP. See
 ``internal/volumes.py`` for how both kinds of set are found and joined.
 """
 
@@ -40,8 +41,15 @@ _ZIP_SPLIT_SEGMENT_RE = re.compile(
 )
 
 
+# The first part of a 7-Zip ``name.zip.001`` set: it starts the ZIP that was cut, so
+# read alone it lists the members it holds and raises where its bytes end
+# (maintainer ruling, 2026-12-20), and is not a segment to refuse.
+_FIRST_7ZIP_SPLIT_PART_RE = re.compile(r"\.zip\.0*1\Z", re.IGNORECASE | re.ASCII)
+
+
 def is_zip_split_segment_name(archive_name: str | None) -> bool:
-    """True when ``archive_name`` is an Info-ZIP ``.zNN`` or 7-Zip ``.zip.NNN`` part.
+    """True when ``archive_name`` is an Info-ZIP ``.zNN`` or a 7-Zip ``.zip.NNN`` part
+    other than the first (``.zip.001``, which reads alone as the start of the ZIP).
 
     Callers must pair this with "was the set joined?" before refusing: a joined set
     keeps part one's name, so the name alone no longer decides the answer.
@@ -49,7 +57,11 @@ def is_zip_split_segment_name(archive_name: str | None) -> bool:
     if not archive_name:
         return False
     # PurePath so Windows ``\\`` and POSIX ``/`` both yield the final segment.
-    return _ZIP_SPLIT_SEGMENT_RE.search(PurePath(archive_name).name) is not None
+    name = PurePath(archive_name).name
+    return (
+        _ZIP_SPLIT_SEGMENT_RE.search(name) is not None
+        and _FIRST_7ZIP_SPLIT_PART_RE.search(name) is None
+    )
 
 
 LOCAL_HEADER_SIGNATURE = b"PK\x03\x04"

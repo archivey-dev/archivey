@@ -230,11 +230,12 @@ def test_a_remote_volume_that_expects_no_other_names_the_list(
     assert REMOTE_VOLUMES_AS_LIST not in str(caught.value)
 
 
-def test_a_local_numbered_first_part_alone_keeps_its_message(tmp_path: Path) -> None:
-    """The remedy is for a remote part: a local one was searched for."""
-    (tmp_path / "x.zip.001").write_bytes(b"part")
-    with pytest.raises(TruncatedError, match="found part 1 only") as caught:
-        open_archive(tmp_path / "x.zip.001")
+def test_a_local_numbered_part_alone_keeps_its_message(tmp_path: Path) -> None:
+    """The remedy is for a remote part: a local one was searched for. (A local first
+    part alone is read as the file it starts.)"""
+    (tmp_path / "x.zip.002").write_bytes(b"part")
+    with pytest.raises(TruncatedError, match="found part 2 only") as caught:
+        open_archive(tmp_path / "x.zip.002")
     assert REMOTE_VOLUMES_AS_LIST not in str(caught.value)
 
 

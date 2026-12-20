@@ -147,12 +147,12 @@ def test_a_set_numbered_from_zero_with_a_gap_names_it(tmp_path: Path) -> None:
         open_archive([renamed[0], *renamed[2:]])
 
 
-def test_a_lone_part_zero_names_the_next_part(tmp_path: Path) -> None:
-    (tmp_path / "x.tar.gz.part00").write_bytes(_tar_gz())
-    with pytest.raises(
-        TruncatedError, match=r"found part 0 only; missing x\.tar\.gz\.part01"
-    ):
-        open_archive(tmp_path / "x.tar.gz.part00")
+def test_a_whole_archive_named_as_a_first_part_reads(tmp_path: Path) -> None:
+    """A lone first part is read as the start of the file that was cut; a whole
+    archive under such a name reads with no error, as ``.part00`` or ``.part1``."""
+    for name in ("x.tar.gz.part00", "y.tar.gz.part1"):
+        (tmp_path / name).write_bytes(_tar_gz())
+        assert _contents(tmp_path / name) == MEMBERS
 
 
 def test_discovery_orders_parts_numerically_and_keeps_one_width(
@@ -214,10 +214,9 @@ def test_the_extension_names_a_format_with_no_magic(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("present", "named", "missing"),
     [
-        ([1], 1, ["lean.tar.gz.part02"]),
         ([3], 3, ["lean.tar.gz.part01", "lean.tar.gz.part02", "lean.tar.gz.part04"]),
     ],
-    ids=["first", "later"],
+    ids=["later"],
 )
 def test_a_lone_part_names_the_missing_parts(
     tmp_path: Path, present: list[int], named: int, missing: list[str]
@@ -354,3 +353,34 @@ def test_a_split_tar_missing_its_last_parts_is_truncated(tmp_path: Path) -> None
         ),
     ):
         archive.members()
+
+
+def test_a_lone_first_part_lists_what_it_holds_then_raises(tmp_path: Path) -> None:
+    """Maintainer ruling, 2026-12-20: the first part alone shows what is in it.
+    Its members are read, and the walk raises where the bytes end, naming it."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for name in ("first.txt", "second.txt"):
+            info = tarfile.TarInfo(name)
+            info.size = 100
+            tar.addfile(info, io.BytesIO(b"x" * 100))
+    (tmp_path / "x.tar.part1").write_bytes(data.getvalue()[:1024])
+    seen = []
+    with (
+        open_archive(tmp_path / "x.tar.part1") as archive,
+        pytest.raises(
+            TruncatedError, match="x.tar.part1 ends without the TAR .* probably missing"
+        ),
+    ):
+        for member, stream in archive.stream_members():
+            seen.append((member.name, stream.read() if stream else None))
+    assert seen == [("first.txt", b"x" * 100)]
+
+
+def test_a_lone_first_part_of_a_tar_gz_reads_up_to_the_cut(tmp_path: Path) -> None:
+    parts = _cut(tmp_path / "all", "lean.tar.gz", _tar_gz(), 4)
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    shutil.copy(parts[0], alone)
+    with pytest.raises(TruncatedError, match="truncated"):
+        _contents(alone / "lean.tar.gz.part01")

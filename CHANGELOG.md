@@ -17,11 +17,14 @@ line. How to write the entry: see
 
 - An archive cut into byte slices named `.part1`, `.part2` … (`split`, or a download
   site publishing `lean.tar.gz.part01` through `.part14`) opens from any one part, or
-  from a list of them, as the file it was cut from, in any format. A missing part
-  raises `TruncatedError` naming it; missing last parts, which the names cannot show,
-  raise it when the archive is read, wherever the format shows the cut (always for a
-  TAR). Numbered 7-Zip slices of a self-extractor (`x.exe.001`, `x.exe.002`) now open
-  whatever the archive inside, a RAR one included.
+  from a list of them, as the file it was cut from, in any format. A missing part raises
+  `TruncatedError` naming it; missing last parts, which the names cannot show, raise it
+  when the archive is read, wherever the format shows the cut (always for a TAR). A
+  first part found alone (`x.tar.gz.part01`, and now `x.zip.001` or `x.7z.001` too,
+  which were refused) is read as the start of the file that was cut: the files it holds
+  are listed, then the error comes where it ends. Numbered 7-Zip slices of a
+  self-extractor (`x.exe.001`, `x.exe.002`) now open whatever the archive inside, a RAR
+  one included.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,

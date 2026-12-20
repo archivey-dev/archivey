@@ -251,7 +251,8 @@ a link afterwards is not caught.
 | A stub `vol.exe` beside `vol.zip.001` with `discover_volumes=False` | `FormatDetectionError` from `open_archive()` and `detect_format()` |
 | A stub `vol.exe` beside `vol.zip.001`, a symlink | `OpenError` naming `vol.zip.001` |
 | `l.zip.001`, a symlink the caller named, beside a regular `l.zip.002` | Read as before |
-| `x.zip.001` with `discover_volumes=False`, `x.zip.002` beside it | Refused by its name as a ZIP split segment (`UnsupportedFeatureError`) with nothing opened, not "part 2 missing" |
+| `x.zip.001` with `discover_volumes=False`, `x.zip.002` beside it | Read alone as the start of the ZIP that was cut, not "part 2 missing" |
+| `x.zip.002` with `discover_volumes=False` | Refused by its name as a ZIP split segment with nothing opened |
 | `x.7z.001` with `discover_volumes=False`, `x.7z.002` beside it | Opened alone; the 7z reader refuses what it finds (`TruncatedError`), not "part 2 missing" |
 
 Joining depends on the naming scheme. Numbered parts (`name.EXT.NNN`, three digits or
@@ -319,17 +320,26 @@ For a TAR, whose walk would otherwise warn of a missing end-of-archive marker, t
 walk of a joined byte-slice set that ends with no marker SHALL raise `TruncatedError`
 naming the last part; members listed before it stay readable.
 
-A lone numbered or split part, with discovery on and no sibling found, SHALL raise
-`TruncatedError` naming the missing parts before anything is read: a numbered part
-unless `format=` names a format other than ZIP or 7z, a split part unless `format=`
-names any format, which is then honoured and the one file read as that format.
+A lone first part (`.001`, `.part1`, or `.part0` as `split -d` numbers) SHALL be read
+as the start of the file that was cut (maintainer ruling, 2026-12-20): the members it
+holds are listed, and reading past its end raises as for any archive cut there, such
+as `TruncatedError` from a TAR walk with no end-of-archive marker (naming the part), a
+ZIP with no central directory or a cut gzip stream. A format whose index is at the end
+(7z) fails at open. A file merely named like a first part then reads with no error. A
+lone later part, with discovery on and no sibling found, SHALL raise `TruncatedError`
+naming the missing parts before anything is read: a numbered part unless `format=`
+names a format other than ZIP or 7z, a split part unless `format=` names any format,
+which is then honoured and the one file read as that format. A lone remote
+(`OpenFile`) part, never searched, is refused the same way even when it is the first,
+with the advice to pass the parts as a list.
 
 #### Scenario: volume input matrix
 
 | Case | Expected |
 | --- | --- |
 | `open_archive("disc.7z.001")` with siblings present | One reader for the whole set |
-| `open_archive("vol.exe.001")` (or `.7z.001` / `.zip.001` / `.tar.gz.part01`) with no siblings | `TruncatedError` names the missing parts |
+| `open_archive("vol.zip.001")` (or `.tar.gz.part01`) with no siblings | Read as the start of the cut file: its whole members listed, then `TruncatedError` where it ends; a whole archive under the name reads with no error |
+| `open_archive("vol.7z.003")` (or `.zip.002` / `.tar.gz.part05`) with no siblings | `TruncatedError` names the missing parts |
 | `open_archive("lean.tar.gz.part05")` beside `.part01` … `.part14` | One `TAR_GZ` reader over the joined bytes, read as `lean.tar.gz`; same from a list of the parts, local or `OpenFile` |
 | `open_archive("x.tar.gz.part1", format=TAR_GZ)` with no siblings | The one file read as `TAR_GZ` |
 | `open_archive("x.rar.part1")` beside `x.rar.part2`, or `x.exe.001` + `.002` cut from a RAR SFX | One RAR archive, not a RAR volume set |
