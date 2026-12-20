@@ -1211,11 +1211,14 @@ class TarReader(BaseArchiveReader):
             entry = walker.next_entry(self._header_budget())
         if stitched is not None:
             # A volume join inside the member, or among headers that do not parse,
-            # may be a missing volume (``tar/multivolume.py``).
+            # may be a missing volume, and an end marker inside the first volume
+            # makes the list two whole archives (``tar/multivolume.py``).
             if isinstance(entry, TarEntry):
                 stitched.check_member(entry)
             elif entry.kind is TarEndKind.REJECTED:
                 stitched.check_rejected(start, entry.offset)
+            else:
+                stitched.check_end(entry)
         return entry
 
     def _first_entry(

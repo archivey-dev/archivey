@@ -57,6 +57,7 @@ from archivey.exceptions import CorruptionError, TruncatedError, UnsupportedFeat
 from archivey.internal.backends.tar.parser import (
     BLOCKSIZE,
     HeaderBlock,
+    TarEndKind,
     ZeroBlock,
     _BadNumber as BadNumber,
     carries_data,
@@ -82,7 +83,7 @@ _PAX_PROBE = 4 * BLOCKSIZE
 _LABEL_NUMBER = re.compile(rb" Volume ([0-9]{1,9})\Z")
 
 if TYPE_CHECKING:
-    from archivey.internal.backends.tar.parser import TarEntry
+    from archivey.internal.backends.tar.parser import TarEnd, TarEntry
 
 ReadAt = Callable[[int, int], bytes]
 
@@ -117,6 +118,23 @@ class StitchedTar:
     # The first volume with no ``M`` header that a member's own header or a header
     # chain starts: GNU tar writes one only once no member with data is left.
     no_continuation: VolumeJoin | None = None
+    # Where the first volume ends, when it ends in two zero blocks and the second
+    # has no ``M`` header: those blocks may be its end-of-archive marker (two whole
+    # archives) or a member's data (a set). ``None`` when the probe could tell.
+    unsure_end: int | None = None
+
+    def check_end(self, end: TarEnd) -> None:
+        """Raise :class:`UnsupportedFeatureError` when the walk ends at a marker
+        inside the first volume, with two whole blocks of it there: the first
+        volume is a whole archive, and the list is not one archive's volumes. A
+        marker that starts in the volume's last block is cut across the volumes,
+        as GNU tar writes it."""
+        if (
+            self.unsure_end is not None
+            and end.kind is TarEndKind.ZERO_BLOCK
+            and end.offset + 2 * BLOCKSIZE <= self.unsure_end
+        ):
+            raise _not_volumes(self.names)
 
     def check_rejected(self, start: int, stop: int) -> None:
         """Raise :class:`TruncatedError` when headers from ``start`` to ``stop`` do
@@ -241,31 +259,31 @@ def _ends_without_end_marker(read_at: ReadAt, start: int, size: int) -> bool:
     return read_at(start + size - 2 * BLOCKSIZE, 2 * BLOCKSIZE) != bytes(2 * BLOCKSIZE)
 
 
-def _headers_reach_the_end(read_at: ReadAt, start: int, size: int) -> bool:
-    """Whether the TAR headers of a volume, walked from its start, reach its end with
-    no whole end-of-archive marker where a header could start: its last blocks, though
-    zero, are then a member's data. Only the headers are read, one block per member.
-    A block that is neither a header nor zero stops the walk: the volume is then not
-    taken for the first of a set."""
+# How many headers of the first volume :func:`_first_volume_is_whole` reads at
+# open; past them the TAR reader's walk decides, when the files are listed.
+_OPEN_HEADER_LIMIT = 16
+
+
+def _first_volume_is_whole(read_at: ReadAt, start: int, size: int) -> bool | None:
+    """Whether a first volume ending in zero blocks is a whole archive (its walk
+    meets a whole end-of-archive marker) or ends in a member's data (``False``),
+    from at most :data:`_OPEN_HEADER_LIMIT` headers; ``None`` past them. A block
+    that is neither a header nor zero counts as a whole archive: no set."""
     at = start
     stop = start + size
-    while at < stop:
+    for _ in range(_OPEN_HEADER_LIMIT):
+        if at >= stop:
+            return False
         _block, header = _header(read_at, at)
         if isinstance(header, ZeroBlock):
-            return stop - at < 2 * BLOCKSIZE
-        if not isinstance(header, HeaderBlock):
-            return False
+            return stop - at >= 2 * BLOCKSIZE
+        if not isinstance(header, HeaderBlock) or header.sparse_extended:
+            # Old GNU sparse extension blocks are left to the reader's walk.
+            return None if isinstance(header, HeaderBlock) else True
         at += BLOCKSIZE
-        if header.sparse_extended:
-            # Old GNU sparse map extension blocks: byte 504 says another follows.
-            while True:
-                extension = read_at(at, BLOCKSIZE)
-                at += BLOCKSIZE
-                if len(extension) < BLOCKSIZE or extension[504] == 0:
-                    break
         if carries_data(header.typeflag):
             at += -(-header.size // BLOCKSIZE) * BLOCKSIZE
-    return True
+    return None
 
 
 def _is_posix_continuation(read_at: ReadAt, start: int, header: HeaderBlock) -> bool:
@@ -331,7 +349,8 @@ def stitch_volumes(
     one when its first volume starts with a TAR header and its second with an ``M``
     header, after a ``V`` label if it has one, or with anything else when the first
     ends without the end-of-archive marker (GNU tar writes no ``M`` header where no
-    member with data is left). Zero blocks that are a member's data are no marker.
+    member with data is left). When the first ends in zero blocks, which may be its
+    marker or a member's data, the TAR reader's walk tells which (``unsure_end``).
     With ``needs_continuation`` (volumes named as the parts of one cut file), a set
     with no ``M`` header and no label is left to the caller, which reads the same
     bytes as one file. Anything else is left to the caller. A set that is one but
@@ -368,22 +387,28 @@ def stitch_volumes(
             source_format=ArchiveFormat.TAR,
             archive_name=names[0],
         )
+    unsure_end: int | None = None
     if (
         not isinstance(second, HeaderBlock) or second.typeflag != _CONTINUATION
-    ) and not (
-        _ends_without_end_marker(read_at, first_start, first_size)
-        or _headers_reach_the_end(read_at, first_start, first_size)
-    ):
+    ) and not _ends_without_end_marker(read_at, first_start, first_size):
         # GNU tar starts a later volume without an ``M`` header when nothing of a
         # member's data runs on into it: with the end of the archive, or within the
         # members with no data, such as links, that end the archive (at one's header,
         # or inside the long-name record before it). The volume before then ends
         # without the end-of-archive marker. A whole archive ends with it, so a whole
         # archive after another, labelled or not, and an empty one, are not taken for
-        # a set. Zero blocks at the end of a volume are the marker only where a
-        # header could start: when they are a member's data, its headers run past
-        # them, so the first volume's headers are walked (only in that case).
-        return None
+        # a set. But zero blocks at the end of a volume are the marker only where a
+        # header could start, and they may be a member's data instead: only a walk of
+        # the volume's headers tells. Past a few headers that walk is the TAR
+        # reader's own, when the files are listed (:meth:`StitchedTar.check_end`),
+        # so the work at open stays bounded.
+        # The first few headers are read here, so that a short list of small
+        # whole archives is refused at open; past them the walk decides.
+        whole = _first_volume_is_whole(read_at, first_start, first_size)
+        if whole or first_size < 2 * BLOCKSIZE:
+            return None
+        if whole is None:
+            unsure_end = first_size
     _check_label_number(first_number, 0, names)
 
     skips = [0]
@@ -466,7 +491,7 @@ def stitch_volumes(
         (join for join in joins if join.offset == 0 and join.size is None), None
     )
     return StitchedTar(
-        tuple(skips), tuple(joins), tuple(names), marked, no_continuation
+        tuple(skips), tuple(joins), tuple(names), marked, no_continuation, unsure_end
     )
 
 

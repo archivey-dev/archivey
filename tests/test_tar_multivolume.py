@@ -302,6 +302,16 @@ def test_a_volume_that_starts_with_a_member_after_a_boundary_is_read() -> None:
     assert names == ["a.bin", "l1", "l2"]
 
 
+def _refused_when_listed(parts: list[io.BytesIO] | list[Path]) -> None:
+    """The list is refused as not one archive's volumes, at open or, where the
+    first volume ends in zero blocks, when the files are listed."""
+    with (
+        pytest.raises(UnsupportedFeatureError, match="does not support multi-volume"),
+        open_archive(parts) as archive,  # type: ignore[arg-type]
+    ):
+        archive.members()
+
+
 def test_a_list_of_whole_tar_archives_is_still_refused() -> None:
     """Two complete archives are not volumes of one: the second does not start with
     a continuation header."""
@@ -309,8 +319,7 @@ def test_a_list_of_whole_tar_archives_is_still_refused() -> None:
     with tarfile.open(fileobj=whole, mode="w", format=tarfile.GNU_FORMAT) as tar:
         tar.addfile(tarfile.TarInfo("one.txt"), io.BytesIO(b""))
     parts = [io.BytesIO(whole.getvalue()) for _ in range(2)]
-    with pytest.raises(UnsupportedFeatureError, match="does not support multi-volume"):
-        open_archive(parts)
+    _refused_when_listed(parts)
 
 
 def test_a_posix_format_set_is_refused_by_name() -> None:
@@ -455,8 +464,7 @@ def test_a_labelled_whole_archive_after_another_is_not_a_set() -> None:
     with tarfile.open(fileobj=whole, mode="w", format=tarfile.GNU_FORMAT) as tar:
         tar.addfile(tarfile.TarInfo("a.txt"), io.BytesIO(b""))
     parts = [io.BytesIO(whole.getvalue()), io.BytesIO(labelled.getvalue())]
-    with pytest.raises(UnsupportedFeatureError, match="does not support multi-volume"):
-        open_archive(parts)
+    _refused_when_listed(parts)
 
 
 def test_a_whole_archive_and_an_empty_one_are_not_a_set() -> None:
@@ -464,8 +472,7 @@ def test_a_whole_archive_and_an_empty_one_are_not_a_set() -> None:
     with tarfile.open(fileobj=whole, mode="w", format=tarfile.GNU_FORMAT) as tar:
         tar.addfile(tarfile.TarInfo("a.txt"), io.BytesIO(b""))
     empty = io.BytesIO(bytes(10240))
-    with pytest.raises(UnsupportedFeatureError, match="does not support multi-volume"):
-        open_archive([io.BytesIO(whole.getvalue()), empty])
+    _refused_when_listed([io.BytesIO(whole.getvalue()), empty])
 
 
 def test_a_missing_volume_ending_inside_a_nested_tar_is_refused() -> None:
@@ -581,5 +588,53 @@ def test_an_unmarked_list_with_zeros_starting_a_middle_part_is_not_a_set(
         part = tmp_path / f"p{number}"
         part.write_bytes(volume.read_bytes())
         parts.append(part)
-    with pytest.raises(UnsupportedFeatureError, match="does not support multi-volume"):
-        open_archive(parts)
+    _refused_when_listed(parts)
+
+
+class _CountingBytes(io.BytesIO):
+    """Counts the bytes read from it."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self.bytes_read = 0
+
+    def read(self, size: int | None = -1) -> bytes:
+        data = super().read(size)
+        self.bytes_read += len(data)
+        return data
+
+    def readinto(self, buffer) -> int:  # type: ignore[no-untyped-def,override]
+        count = super().readinto(buffer)
+        self.bytes_read += count
+        return count
+
+
+def test_a_first_volume_ending_in_zero_data_is_not_walked_at_open() -> None:
+    """A first volume that ends in zero blocks, with no ``M`` header on the next,
+    is only told from a whole archive by its headers. Opening reads a bounded
+    prefix, not the 2,000 headers; the TAR reader's walk tells the two apart when
+    the files are listed."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for number in range(2000):
+            tar.addfile(tarfile.TarInfo(f"e{number:04d}"), io.BytesIO(b""))
+        info = tarfile.TarInfo("z.bin")
+        info.size = 1024
+        tar.addfile(info, io.BytesIO(bytes(1024)))
+    first = _CountingBytes(data.getvalue()[: 2001 * 512 + 1024])
+    second = io.BytesIO(bytes(10240))
+    with open_archive([first, second]) as archive:
+        assert first.bytes_read <= 64 * 1024
+        names = [member.name for member in archive.members()]
+    assert names[-1] == "z.bin"
+    assert len(names) == 2001
+
+
+def test_a_long_whole_archive_before_zeros_is_refused_when_listed() -> None:
+    """Past the headers read at open, the TAR reader's walk finds the first
+    volume's own end-of-archive marker: the list is two archives, not a set."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for number in range(100):
+            tar.addfile(tarfile.TarInfo(f"e{number:03d}"), io.BytesIO(b""))
+    _refused_when_listed([io.BytesIO(data.getvalue()), io.BytesIO(bytes(10240))])
