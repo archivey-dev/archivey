@@ -915,12 +915,17 @@ def _hold_core_lock_for_fork() -> None:
     ``os.fork()`` ignores an exception from this hook and forks anyway, so an interrupt
     that left the lock untaken would give the child a copy held by a thread it does
     not have, and its first open would wait forever. The interrupt is lost either
-    way, since ``os.fork()`` discards it.
+    way, since ``os.fork()`` discards it. An interrupt can also arrive just after
+    ``acquire()`` has taken the lock; the hold count tells that case apart, so the
+    lock is taken exactly once (``after_in_parent`` releases it once).
     """
+    count = _core_lock._recursion_count()  # type: ignore[attr-defined]
     while True:
         try:
             _core_lock.acquire()
-        except BaseException:  # noqa: BLE001, S112 - see the docstring
+        except BaseException:  # noqa: BLE001 - see the docstring
+            if _core_lock._recursion_count() > count:  # type: ignore[attr-defined]
+                return
             continue
         return
 

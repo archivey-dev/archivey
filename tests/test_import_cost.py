@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -244,3 +245,40 @@ def test_a_ctrl_c_while_a_fork_waits_for_registration_does_not_hang_the_child() 
     ).stdout.split()
     child, status, parent = out
     assert (status, child) == ("0", parent)
+
+
+def test_the_fork_hook_takes_the_lock_once_when_an_interrupt_follows_acquire() -> None:
+    """An interrupt that lands just after ``acquire()`` took the lock must not make the
+    hook take it again: ``after_in_parent`` releases once, and a lock still held
+    would hang every later fork."""
+    from archivey.internal import registry
+
+    class _Interrupted:
+        """``acquire()`` that takes the lock, then raises as a pending signal would."""
+
+        def __init__(self) -> None:
+            self.lock = threading.RLock()
+            self.raised = False
+
+        def acquire(self) -> bool:
+            self.lock.acquire()
+            if not self.raised:
+                self.raised = True
+                raise KeyboardInterrupt
+            return True
+
+        def release(self) -> None:
+            self.lock.release()
+
+        def _recursion_count(self) -> int:
+            return self.lock._recursion_count()  # type: ignore[attr-defined]
+
+    fake = _Interrupted()
+    real = registry._core_lock
+    registry._core_lock = fake  # type: ignore[assignment]
+    try:
+        registry._hold_core_lock_for_fork()
+        fake.release()
+        assert fake.lock._is_owned() is False  # type: ignore[attr-defined]
+    finally:
+        registry._core_lock = real
