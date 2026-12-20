@@ -320,18 +320,19 @@ For a TAR, whose walk would otherwise warn of a missing end-of-archive marker, t
 walk of a joined byte-slice set that ends with no marker SHALL raise `TruncatedError`
 naming the last part; members listed before it stay readable.
 
-A lone first part (`.001`, `.part1`, or `.part0` as `split -d` numbers) SHALL be read
-as the start of the file that was cut (maintainer ruling, 2026-12-20): the members it
-holds are listed, and reading past its end raises as for any archive cut there, such
-as `TruncatedError` from a TAR walk with no end-of-archive marker (naming the part), a
-ZIP with no central directory or a cut gzip stream. A format whose index is at the end
-(7z) fails at open. A file merely named like a first part then reads with no error. A
-lone later part, with discovery on and no sibling found, SHALL raise `TruncatedError`
-naming the missing parts before anything is read: a numbered part unless `format=`
-names a format other than ZIP or 7z, a split part unless `format=` names any format,
-which is then honoured and the one file read as that format. A lone remote
-(`OpenFile`) part, never searched, is refused the same way even when it is the first,
-with the advice to pass the parts as a list.
+With discovery on, a lone first part (`.001`, `.part1`, or `.part0` as `split -d`
+numbers) SHALL be read as the start of the file that was cut (maintainer ruling,
+2026-12-20): the members it holds are listed, and reading past its end raises as for
+any archive cut there, such as `TruncatedError` from a TAR walk with no end-of-archive
+marker (naming the part), a ZIP with no central directory or a cut gzip stream. A
+format whose index is at the end (7z) fails at open. A file merely named like a first
+part then reads with no error. A lone later part, with discovery on and no sibling
+found, SHALL raise `TruncatedError` naming the missing parts before anything is read:
+a numbered part unless `format=` names a format other than ZIP or 7z, a split part
+unless `format=` names any format, which is then honoured and the one file read as
+that format. With discovery off a part is read as the one file it is, under its own
+name. A lone remote (`OpenFile`) part, never searched, is refused the same way even
+when it is the first, with the advice to pass the parts as a list.
 
 #### Scenario: volume input matrix
 

@@ -3071,11 +3071,18 @@ class TarReader(BaseArchiveReader):
             )
             escalate_as = CorruptionError
         elif self._last_slice is not None:
+            # A lone first part has no parts to join: the way to read a whole TAR
+            # written without the marker is to open it as the one file it is.
+            remedy = (
+                "to read it as one file, open it with "
+                "ArchiveyConfig(discover_volumes=False)"
+                if self._volume_count == 1
+                else "to read one, join the parts into one file"
+            )
             message = (
                 f"Incomplete split archive: {self._last_slice} ends without the TAR "
                 "end-of-archive marker, so the parts after it are probably missing. A "
-                "TAR written without the marker looks the same; to read one, join the "
-                "parts into one file."
+                f"TAR written without the marker looks the same; {remedy}."
             )
             observed_kind = end
             escalate_as = TruncatedError

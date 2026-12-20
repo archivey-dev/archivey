@@ -116,10 +116,11 @@ SourceSequence = Sequence[SourceItem]
 # handing back the wrong file's contents with no error. The completeness check cannot
 # catch it either: ``[1, 2]`` is exactly ``1..N``. ``.exe`` is format-agnostic (7-Zip
 # writes it for a 7z or ZIP payload), so this pattern is not kept in step with
-# ``is_zip_split_segment_name`` (still ``zip\.[0-9]{3,}`` / ``.zNN``). A lone
-# numbered part (``.7z.001`` / ``.zip.001`` / ``.exe.001``) is refused at
-# ``open_archive`` as an incomplete set, naming the missing parts. A lone Info-ZIP
-# ``.zNN`` is refused there too, by ``is_zip_split_segment_name``.
+# ``is_zip_split_segment_name`` (still ``zip\.[0-9]{3,}`` / ``.zNN``). A lone later
+# numbered part (``.7z.002`` / ``.zip.002`` / ``.exe.002``) is refused at
+# ``open_archive`` as an incomplete set, naming the missing parts; a lone first part
+# (``.001``) is read as the start of the cut file. A lone Info-ZIP ``.zNN`` is refused
+# there too, by ``is_zip_split_segment_name``.
 #
 # The part number is capped at 999 999 parts, which no real set comes near. The cap is
 # on the value, not the width: leading zeros are matched outside the ``part`` group, so
@@ -1587,13 +1588,15 @@ def incomplete_lone_byte_slice_error(
     numbered: bool = True,
     split: bool = True,
 ) -> TruncatedError | None:
-    """``TruncatedError`` when ``archive_name`` is a numbered or split volume part.
+    """``TruncatedError`` when ``archive_name`` is a numbered or split volume part
+    that is not the first, or a first one read remotely.
 
-    Discovery returns ``None`` for a single matching file, so a lone
-    ``name.7z.001`` / ``name.zip.001`` / ``name.exe.001`` would otherwise fall
+    Discovery returns ``None`` for a single matching file, so a lone later
+    ``name.7z.002`` / ``name.zip.002`` / ``name.exe.002`` would otherwise fall
     through to detection and surface as ``CorruptionError``, and a lone
-    ``name.tar.gz.part01`` as a cut ``.tar.gz``. The missing parts are a truncated
-    set. ``numbered`` and ``split`` say which of the two schemes to refuse: callers
+    ``name.tar.gz.part03`` likewise. The missing parts are a truncated set. A lone
+    first part is read as the start of the cut file instead, except a remote one,
+    whose set nothing looked for. ``numbered`` and ``split`` say which of the two schemes to refuse: callers
     turn ``numbered`` off when ``format=`` names a format other than ZIP or 7z, and
     ``split`` off whenever ``format=`` names one, because that format is honoured or
     refused as a conflict, not reported as a missing volume. ``remote`` (a lone
@@ -1933,7 +1936,7 @@ def _resolve_single(
         if discover_volumes and (first := _lone_first_split_part(path)) is not None:
             return first
         if _byte_slice_set([path]) is not None:
-            # A lone numbered or split part is refused by name before anything is read,
+            # A lone later numbered or split part is refused by name before anything is read,
             # as an incomplete set. A part that is not there at all is a missing file,
             # not "found part 3 only". ``stat`` raises what the OS says (ENOENT, EACCES,
             # ELOOP) with the path as ``filename``; ``exists()`` would turn all of
