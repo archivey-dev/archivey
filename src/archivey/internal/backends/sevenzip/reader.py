@@ -2813,7 +2813,7 @@ class SevenZipReader(BaseArchiveReader):
         assert isinstance(raw, _MemberRaw)
         if raw.folder_index is None:
             return self._empty_member_parts(member)
-        want_seekable = self._stream_config.seekable
+        want_seekable = self._seek_declared()
         prefix = self._member_prefix(member)
         size = _member_stream_size(member)
         folder_stream = self._open_folder_stream(

@@ -23,7 +23,10 @@ It starts in one of two modes (maintainer ruling 12-14, Q1b):
   forward only writes nothing (the fsspec filesystem opens every archive with
   ``seekable_members=True``).
 - ``keep_from_start=True``: keeps from the first byte, for a stream whose reader is
-  known to seek (an archive read from inside a member).
+  known to seek: ``ArchiveReader.open_nested`` (:meth:`KeptRangesStream.for_nested`)
+  puts one above the member's public stream, which may not seek at all. With a
+  ``reopen`` callable it can still serve every seek: kept bytes serve one back, and
+  where none are kept it opens the member again and decodes from its start.
 
 Every kept byte is charged before it is written, to the nest's allowance
 (``SpoolLimits.max_seek_bytes``, :meth:`NestDraws.reserve_seek_bytes`). A charge
@@ -77,6 +80,24 @@ def quiet_seeks() -> Generator[None]:
         _QUIET.reset(token)
 
 
+_COUNT_KEPT: ContextVar[bool] = ContextVar(
+    "archivey_kept_ranges_count_kept", default=False
+)
+
+
+@contextlib.contextmanager
+def counting_kept() -> Generator[None]:
+    """Resume queries made inside count kept bytes
+    (:meth:`KeptRangesStream.nearest_resume_offset`): whether a member stream one
+    level up needs its own keeping is asked this way, since bytes this layer keeps
+    cost it no decoding."""
+    token = _COUNT_KEPT.set(True)
+    try:
+        yield
+    finally:
+        _COUNT_KEPT.reset(token)
+
+
 # Kept bytes held in memory per stream before the rest goes to the temporary file:
 # the value RAR file-copy sources use (``backends/rar/copy_sources.py``). A tuning
 # value that never changes what a read returns; memory bytes count toward the
@@ -97,6 +118,9 @@ class KeptRangesStream(DelegatingStream):
 
     # Every read goes through ``read``, which picks kept bytes or the decoder.
     readinto_passthrough = False
+    # A seek here may decode (``archivey.internal.source.seek_is_expensive``): asked
+    # when an archive is opened from this stream (``open_nested``).
+    seek_is_expensive = True
     # Changes no byte and no position: the decoder's proofs are the member's.
     forwards_verification = True
 
@@ -107,9 +131,17 @@ class KeptRangesStream(DelegatingStream):
         reserve: Callable[[int], int],
         release: Callable[[int], None],
         keep_from_start: bool,
+        reopen: Callable[[], BinaryIO] | None = None,
+        needs_keeping: Callable[[], bool] | None = None,
     ) -> None:
         # Every field ``close()`` reads is set before ``DelegatingStream.__init__``,
         # whose ``is_seekable(inner)`` can raise.
+        # A fresh stream of the same member, at its start: how a decoder that cannot
+        # seek gets back to a range not kept. ``None``: the inner seeks.
+        self._reopen = reopen
+        # Asked once, at the first byte to keep: whether the member needs decoding.
+        # One stored as-is seeks for free and keeps nothing.
+        self._needs_keeping = needs_keeping
         self._reserve = reserve
         self._release = release
         self._keeping = keep_from_start
@@ -137,6 +169,8 @@ class KeptRangesStream(DelegatingStream):
         # Set by a seek that let the decoder go back itself and then started keeping:
         # (where it landed, where the decoder restarted). Cleared by the next call.
         self._flipped_resume: tuple[int, int] | None = None
+        # Keeping turned off for a member read in place (``_keeping_off``).
+        self._in_place = False
         # A charge came back short: seeks into what was not kept decode again.
         self._room_short = False
         # The store failed (no temporary file, a full disk): nothing more is kept.
@@ -159,6 +193,43 @@ class KeptRangesStream(DelegatingStream):
             release=nest.release_seek_bytes,
             keep_from_start=keep_from_start,
         )
+
+    @classmethod
+    def for_nested(
+        cls,
+        inner: BinaryIO,
+        nest: NestDraws,
+        reopen: Callable[[], BinaryIO],
+        needs_keeping: Callable[[], bool],
+    ) -> KeptRangesStream:
+        """The stream an archive inside a member is read from (``open_nested``):
+        keeps from the first byte, seeks whether or not ``inner`` can, and goes back
+        to a range not kept with ``inner``'s own seek or, when it has none, with a
+        fresh stream from ``reopen()``. The member is opened as under
+        ``seekable_members=True``, so the built-in formats give a decoder that seeks;
+        the reopen covers one that does not (a backend's decoder built for forward
+        reads only). With ``max_seek_bytes=0`` it keeps nothing and every seek back
+        decodes again."""
+        return cls(
+            inner,
+            reserve=nest.reserve_seek_bytes,
+            release=nest.release_seek_bytes,
+            keep_from_start=True,
+            reopen=reopen,
+            needs_keeping=needs_keeping,
+        )
+
+    @override
+    def seekable(self) -> bool:
+        return self._reopen is not None or super().seekable()
+
+    @override
+    def _checkClosed(self) -> None:
+        super()._checkClosed()
+        if self._reopen is not None and self._inner.closed:
+            # The member stream was closed under this one: its reader closed. Kept
+            # bytes are not served past that, as a file's are not after close.
+            raise ValueError("I/O operation on closed file.")
 
     # --- What the public handle asks --------------------------------------------
 
@@ -199,8 +270,23 @@ class KeptRangesStream(DelegatingStream):
         What is kept depends on what was read before (detection's reads included), so
         a probe that asks whether a seek is cheap (``seeks_to_end_are_cheap``) would
         fill metadata, such as ``gzip.isize``, on one open and not on another. The
-        backward-seek report asks :meth:`redecode_resume`, which does count them."""
+        backward-seek report asks :meth:`redecode_resume`, which does count them.
+
+        Inside :func:`counting_kept`, a ``target`` this layer serves without decoding
+        answers ``target``: kept, or not read yet while keeping, so kept when read.
+        A member stream of an archive read from this stream (a stored member one
+        level up a chain of nested archives) then keeps nothing of its own."""
+        if _COUNT_KEPT.get() and self._serves_without_decoding(target):
+            return target
         return ask_resume_offset(self._inner, target)
+
+    def _serves_without_decoding(self, target: int) -> bool:
+        if not self._keeping or self._in_place or self._store_failed:
+            return False
+        if self._kept_index(target) is not None:
+            return True
+        furthest = max(self._high, self._ends[-1] if self._ends else 0)
+        return target >= furthest and not self._room_short
 
     def try_get_size(self) -> int | None:
         return source_byte_size(self._inner)
@@ -341,24 +427,57 @@ class KeptRangesStream(DelegatingStream):
         """
         if self._inner_pos == target:
             return
-        # Planned, so a decoder that builds its index on a forward seek (an xz or
-        # lzip trailer read) builds it now and names the block holding ``target``,
-        # as its own seek would jump there; never further back than that seek.
-        start, planned = self._restart_offset(target, planning=True)
-        if start is None:
-            self._inner_seek(target)
-            return
-        if start != self._inner_pos:
-            self._inner_seek(start)
-        if planned is not None:
-            # A report the index build escalated belongs to this seek: it raises
-            # once the decoder has moved, as the decoder's own seek raises it.
-            raise planned
+        if self._inner_seeks():
+            try:
+                # Planned, so a decoder that builds its index on a forward seek (an
+                # xz or lzip trailer read) builds it now and names the block holding
+                # ``target``, as its own seek would jump there; never further back.
+                start, planned = self._restart_offset(target, planning=True)
+                if start is None:
+                    self._inner_seek(target)
+                    return
+                if start != self._inner_pos:
+                    self._inner_seek(start)
+            except io.UnsupportedOperation:
+                # A member stream that said it seeks, whose decoder turned out not to
+                # (one built for forward reads): open it again instead, from now on.
+                if self._reopen is None:
+                    raise
+                self._seekable = False
+            else:
+                if planned is not None:
+                    # A report the index build escalated belongs to this seek: it
+                    # raises once the decoder has moved, as its own seek raises it.
+                    raise planned
+        if not self._inner_seeks():
+            here = self._inner_pos
+            if here is None or here > target:
+                self._start_again()
         while (at := self._inner_pos) is not None and at < target:
             data = self._inner_read(min(_STEP, target - at))
             if not data:
                 return  # the member ends before ``target``: reads there find the end
             self._keep(at, data)
+
+    def _keeping_off(self) -> None:
+        """Keep nothing from now on: a member stored as-is is read in place."""
+        self._needs_keeping = lambda: False
+        self._in_place = True
+
+    def _inner_seeks(self) -> bool:
+        """Whether the decoder seeks; one that does not is opened again instead."""
+        return self._reopen is None or self._seekable
+
+    def _start_again(self) -> None:
+        """Replace a decoder that cannot seek with a fresh one at the member's start."""
+        reopen = self._reopen
+        assert reopen is not None
+        self._inner_pos = None
+        # The old stream closes first: the reader may allow one member stream at a
+        # time, and this one counts.
+        self._inner.close()
+        self._replace_inner(reopen())
+        self._inner_pos = 0
 
     def _restart_offset(
         self, target: int, *, planning: bool = False
@@ -371,6 +490,8 @@ class KeptRangesStream(DelegatingStream):
         any, comes back second; without, the plain query, which changes nothing."""
         here = self._inner_pos
         planned: BaseException | None = None
+        if not self._inner_seeks():
+            return (here if here is not None and here <= target else 0), None
         if planning:
             resume, planned = ask_seek_resume_offset(self._inner, target)
         else:
@@ -509,6 +630,13 @@ class KeptRangesStream(DelegatingStream):
 
     def _keep(self, at: int, data: bytes) -> None:
         """Keep the bytes of ``data`` (decoded at ``at``) that are not kept yet."""
+        needs = self._needs_keeping
+        if needs is not None:
+            if self._inner_seeks() and not needs():
+                # Stored as-is: the member stream seeks for free.
+                self._keeping_off()
+                return
+            self._needs_keeping = None
         end = at + len(data)
         pos = at
         while pos < end:

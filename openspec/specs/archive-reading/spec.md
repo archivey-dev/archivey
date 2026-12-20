@@ -166,8 +166,9 @@ report `seekable() is True` and `seek()` SHALL work, including a backward seek
 that returns the same bytes. The cost MAY be a full re-decode from the member
 start (loud-slow-rewind).
 
-Such a stream over a member that needs decoding (encrypted, or listed with a compression
-method other than `STORED`, 7z folder members included) SHALL keep nothing until its
+Such a stream over a member that needs decoding (encrypted, listed with a compression
+method other than `STORED`, 7z folder members included, or a slice of a decoded archive
+stream, as a member of a compressed TAR is) SHALL keep nothing until its
 first seek to before the furthest offset it has decoded, and SHALL keep every range it
 decodes from then on, the first 8 MiB in memory and the rest in one temporary file, so a
 later seek into kept bytes decodes nothing and `STREAM_REWIND_REDECOMPRESSES` reports
@@ -176,8 +177,8 @@ one allowance per nest, `SpoolLimits.max_seek_bytes` of the outermost reader (a 
 config may lower it), and given back when the stream closes, which removes the file. A
 charge the allowance cannot cover, or a temporary file that cannot be written, SHALL
 stop the keeping without raising; `max_seek_bytes=0` keeps nothing. A member of a
-compressed TAR is listed `STORED` and SHALL NOT be kept: its seeks decode the archive
-stream the reader shares across opens, which `STREAM_REWIND_REDECOMPRESSES` reports.
+compressed TAR is listed `STORED`, but a seek back in it decodes the archive stream
+again, so it SHALL be kept like a compressed member.
 Basis: change `public-open-nested`, design D2 (maintainer rulings 2026-12-14, Q1 "copy
 as you go" and Q1b "fold into `seekable_members=True`").
 
@@ -217,7 +218,7 @@ re-decode from block start) stays under `AccessCost` / `solid_block_count` /
 | Stream without `seekable_members` (incl. real directory file) | `seekable()` false; `seek()` → `io.UnsupportedOperation`; `tell()` + forward reads OK |
 | Same member via random `open()` with `seekable_members=True` | `seekable()` true; backward seek rereads; loud-slow-rewind when there is no index/accelerator |
 | That stream, compressed member, read forward only | Keeps nothing, writes no temporary file |
-| That stream, seek back, per format | ZIP deflate, 7z LZMA/LZMA2 keep; ZIP stored, 7z copy, a `.tar.gz` member keep nothing |
+| That stream, seek back, per format | ZIP deflate, 7z LZMA/LZMA2, a `.tar.gz` member keep; ZIP stored, 7z copy keep nothing |
 | That stream, second visit to a range after a seek back | Read from the kept bytes; decodes nothing; no rewind report |
 | That stream, `SpoolLimits(max_seek_bytes=0)` or the nest's allowance spent | Every backward seek decodes again, as before; nothing raises; the rewind report names `max_seek_bytes` when room was the reason |
 | `stream_members()` handle with `seekable_members=True`, `streaming=False` or `True`, file source, every format | `seekable()` false; `seek()` → `io.UnsupportedOperation`; `tell()` + forward reads OK |
@@ -2213,7 +2214,8 @@ before.
 ### Requirement: A reader opened inside another joins its nest
 
 A nest SHALL be an archive's reader and every reader opened inside it: by
-`ReaderContext.open_nested`, or by `open_archive(..., parent=reader)` at any depth. With
+`ReaderContext.open_nested`, by `open_archive(..., parent=reader)` or by
+`ArchiveReader.open_nested` at any depth. With
 `parent=` and no `config`, the reader SHALL use its parent's config. `parent` SHALL be
 an archivey reader, open or closed, else `ArchiveyUsageError`. A nest SHALL hold at most
 nine archives in a chain, the outermost included, both kinds of nesting counted: opening
@@ -2237,6 +2239,43 @@ provider or an `on_diagnostic` callback) SHALL NOT join the nest.
 | Ten archives chained with `parent=` | The tenth open raises `UnsupportedFeatureError`; the ninth opens |
 | `parent=` child whose archive holds the same name twice | `MEMBER_NAME_DUPLICATE` on the child's diagnostics |
 | `ListingLimits(max_members=5)`, outer of 3 members, listed, then closed; inner of 3 opened with `parent=outer` | The inner listing raises `ResourceLimitError` naming `max_members=5` |
+
+### Requirement: A member opens as an archive in its reader's nest
+
+`ArchiveReader.open_nested(member, ...)` SHALL open the member as an archive with the
+reader as its parent: the same outcome, limits, totals and detection (the member's bytes
+and its name) as `open_archive(stream, parent=reader, ...)` over that member's data,
+taking the same keyword arguments except `parent`, `pipe` and `encoding`. It SHALL NOT
+need `seekable_members=True` on the reader or on any reader of the chain: its source
+SHALL seek, keeping what it decodes for seeking from the member's first byte under the
+nest's `SpoolLimits.max_seek_bytes` allowance, and SHALL keep nothing for a member
+stored as-is in the archive file (a member of a compressed TAR is kept). With the
+allowance spent, a backward seek SHALL decode the member again and nothing SHALL raise.
+The password SHALL NOT pass from the outer reader to the inner one. The returned reader
+SHALL own its source: closing it SHALL close the member stream and give back its kept
+bytes, and an error during the open SHALL do the same. While it is open it SHALL count
+as an open member stream of the outer reader (the busy rule of `concurrent_operations`).
+Closing the outer reader SHALL close every reader `open_nested` returned from it, giving
+back their kept bytes, and a later call on one SHALL raise `ArchiveyUsageError`. A
+streaming reader SHALL refuse it with `ArchiveyUsageError`. Basis: change
+`public-open-nested` (maintainer rulings 2026-12-14 Q1/Q1b, 2026-12-15 Q3 password not
+inherited and Q5 name, 2026-12-16 Q2 no pass support and Q4).
+
+#### Scenario: opening a member as an archive
+
+- **WHEN** `open_nested` is called as each row says
+- **THEN** the outcome is the row's Expected column
+
+| Case | Expected |
+| --- | --- |
+| ZIP in a ZIP member (stored, deflated, bzip2), outer opened without `seekable_members` | Lists and reads the inner members |
+| ZIP in TAR in ZIP, no `seekable_members` anywhere | Reads; a tenth level raises `UnsupportedFeatureError` |
+| A member that is no archive | `FormatDetectionError`; nothing kept; the outer reader takes the next `open()` |
+| Reverse-order reads of an inner ZIP in a bzip2 member | The member is decoded once |
+| Inner reader open, then `outer.open(other)` without `concurrent_operations` | `ArchiveyUsageError` |
+| Outer closed, then an inner read | `ArchiveyUsageError` |
+| Outer opened with a password, `open_nested` without one, encrypted inner member | `EncryptionError` on the inner read |
+| `streaming=True` inner | Same members as `streaming=False` |
 
 ### Requirement: Limits apply per nest
 

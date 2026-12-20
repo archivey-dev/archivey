@@ -545,8 +545,9 @@ def open_archive(
       decompress again from the start. After the first such seek, a stream over a
       compressed or encrypted member keeps what it decodes, in memory and then in a
       temporary file, so seeking back again reads the kept bytes
-      (``SpoolLimits.max_seek_bytes``). A member of a compressed TAR keeps nothing. A
-      ``stream_members()`` stream never seeks.
+      (``SpoolLimits.max_seek_bytes``); so does a member of a compressed TAR, whose
+      seek back decodes the archive stream again. A ``stream_members()`` stream
+      never seeks.
     - ``concurrent_operations=True``: any number of member streams may be open, and
       ``open()``, ``read()``, ``get()``, ``members()``, ``members_report()`` and
       iteration may run from several threads at once. Each member stream belongs to
@@ -598,6 +599,9 @@ def open_archive(
     ``seekable_members`` from its parent: to open a member of the child as an archive
     too, pass ``seekable_members=True`` at that level again. Keep each member stream
     open while the reader opened from it is in use.
+    :meth:`ArchiveReader.open_nested() <archivey.ArchiveReader.open_nested>` does all
+    of this for a member: it needs no ``seekable_members`` at any level and owns the
+    member stream.
 
     ``ArchiveyConfig(salvage=SalvageLimits())`` reads past damage that ends the
     default listing (salvage mode, see ``ArchiveyConfig.salvage``). It needs a

@@ -566,15 +566,14 @@ however far in it starts.
 A compressed file such as `notes.txt.gz` or `data.zz` counts as an archive here, since it can expand
 as much as one. So do Office documents, JAR files and wheels, which are ZIP archives.
 
-If you need to look inside, open each inner archive with `parent=` set to the reader you found it
-in, and refuse the upload when archives are nested more deeply than you allow. The levels then
-count against the upload's totals together: its members, its ratio, and the decoded bytes you allow
-for one upload:
+If you need to look inside, open each member with `open_nested`, and refuse the upload when
+archives are nested more deeply than you allow. The inner reader joins the upload's nest, so the
+levels count against the upload's totals together: its members, its ratio, and the decoded bytes
+you allow for one upload:
 
 ```python
 import dataclasses
 import io
-import tempfile
 import zipfile
 
 import archivey
@@ -593,29 +592,20 @@ CONFIG = dataclasses.replace(
 MAX_DEPTH = 2
 
 
-def scan(source, parent=None, depth=0):
+def scan(archive, depth=0):
     names = []
-    # An inner archive takes its parent's config.
-    config = CONFIG if parent is None else None
-    with archivey.open_archive(
-        source, streaming=True, config=config, parent=parent
-    ) as archive:
-        for member, stream in archive.stream_members():
-            names.append("  " * depth + member.name)
-            if not member.is_file or stream is None:
-                continue
-            with tempfile.TemporaryFile() as copy:
-                while chunk := stream.read(2**20):
-                    copy.write(chunk)
-                copy.seek(0)
-                try:
-                    archivey.detect_format(copy, config=CONFIG)
-                except archivey.FormatDetectionError:
-                    continue
-                if depth + 1 > MAX_DEPTH:
-                    raise RuntimeError("archives are nested too deeply")
-                copy.seek(0)
-                names += scan(copy, archive, depth + 1)
+    for member in archive.members():
+        names.append("  " * depth + member.name)
+        if not member.is_file:
+            continue
+        try:
+            inner = archive.open_nested(member)
+        except archivey.FormatDetectionError:
+            continue
+        with inner:
+            if depth + 1 > MAX_DEPTH:
+                raise RuntimeError("archives are nested too deeply")
+            names += scan(inner, depth + 1)
     return names
 
 
@@ -626,14 +616,19 @@ with zipfile.ZipFile("upload.zip", "w") as zf:
     zf.writestr("report.txt", "hello")
     zf.writestr("more.zip", inner.getvalue())
 
-print("\n".join(scan("upload.zip")))
+with archivey.open_archive("upload.zip", config=CONFIG) as upload:
+    print("\n".join(scan(upload)))
 ```
 
-Going over a total raises `ResourceLimitError`. Each member is copied to a temporary file, which can
-seek, so an inner 7z, RAR or ISO archive opens too. The copy counts as decoded before anything is
-opened from it, so a nested archive can't use more than what's left. An inner archive's bytes count
-twice: once as the outer member, and again as it's decoded. The temporary files take disk space up
-to `max_nest_decoded_bytes` at each level.
+Going over a total raises `ResourceLimitError`. `open_nested` reads the member where it is, with no
+copy up front, and an inner 7z, RAR or ISO archive opens too. With no `config`, the inner reader
+takes the upload's, `always_probe_content` included. Detection goes by the member's bytes and its
+name, as `open_archive` does for a file, so a member named `data.br` opens as Brotli. When the inner
+archive seeks back in a member that has to be decoded, a member of a `.tar.gz` included, the decoded
+bytes are kept so they aren't decoded again: in memory first, then in a temporary file, up to
+`SpoolLimits.max_seek_bytes` for the whole upload, and removed when the inner reader closes. Past
+that allowance, a seek back decodes the member again. The upload itself is opened without
+`streaming=True`: a streaming reader has no `open_nested`.
 
 ### Pin the code that reads uploads
 

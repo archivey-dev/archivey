@@ -119,6 +119,7 @@ method archivey.ArchiveReader.members(self) -> list[ArchiveMember]
 method archivey.ArchiveReader.members_report(self) -> MemberListReport
 method archivey.ArchiveReader.members_report_if_available(self) -> MemberListReport | None
 method archivey.ArchiveReader.open(self, member: str | ArchiveMember) -> ArchiveStream
+method archivey.ArchiveReader.open_nested(self, member: str | ArchiveMember, *, format: ArchiveFormat | str | None = None, streaming: bool = False, seekable_members: bool = False, concurrent_operations: bool = False, password: PasswordInput = None, config: ArchiveyConfig | None = None, on_diagnostic: OnDiagnostic | None = None, on_source_read: OnSourceRead | None = None, source_read_step: int | None = None) -> ForwardArchiveReader
 method archivey.ArchiveReader.read(self, member: str | ArchiveMember) -> bytes
 method archivey.ArchiveReader.stream_members(self, members: MemberSelector = None, *, file_copy_streams: bool = True) -> MemberPass[tuple[ArchiveMember, ArchiveStream | None]]
 method archivey.ArchiveReader.verify_all(self) -> VerifyReport

@@ -65,6 +65,7 @@ import sys
 import threading
 import uuid
 import warnings
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import (
     Callable,
@@ -78,6 +79,7 @@ from collections.abc import (
     Set as AbstractSet,
 )
 from contextlib import AbstractContextManager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -105,6 +107,8 @@ from archivey.internal.overrides import override
 from archivey.internal.pe_resources import ProgramResources
 
 if TYPE_CHECKING:
+    from archivey.config import PasswordInput
+    from archivey.diagnostics import OnDiagnostic
     from archivey.internal.bomb_tracker import ReadRatioTally
     from archivey.internal.config import StreamConfig
     from archivey.internal.password import _PasswordCandidates
@@ -219,6 +223,7 @@ from archivey.internal.reader_state import (
     OperationToken,
     PassKind,
     ReaderState,
+    closed_reader_error,
     is_closed_reader_error,
 )
 from archivey.internal.remote import source_change
@@ -261,6 +266,7 @@ from archivey.internal.streams.streamtools import (
     read_exact,
     source_byte_size,
 )
+from archivey.internal.streams.streamtools.binaryio import ask_resume_offset
 from archivey.internal.streams.verification import (
     SpanningCheckError,
     raise_member_level,
@@ -368,6 +374,12 @@ _UNUSED_SALVAGE_LIMITS = SalvageLimits()
 
 # The read size verify_all() uses to read a member again for a spanning check.
 _VERIFY_ALL_CHUNK = 1 << 20
+
+# The reader whose ``open_nested`` is opening its member on this thread now: that
+# open sees seeking as declared (``_seek_declared``).
+_SEEK_FOR_NESTED: ContextVar[BaseArchiveReader | None] = ContextVar(
+    "archivey_seek_for_nested", default=None
+)
 
 
 def _closer_of(source: Iterator[object]) -> Callable[[], None] | None:
@@ -964,6 +976,30 @@ class ProviderAwareRLock:
         return self._owner == threading.get_ident()
 
 
+def _member_decodes(member: ArchiveMember) -> bool:
+    """Whether reading ``member`` decodes: it is encrypted, or its listed compression
+    has a method other than ``STORED``. A member of a compressed TAR is listed
+    ``STORED``: the archive stream it is a slice of is decoded, which
+    :func:`_seek_back_decodes` tells."""
+    return member.is_encrypted or any(
+        method.algo is not CompressionAlgorithm.STORED for method in member.compression
+    )
+
+
+def _seek_back_decodes(stream: object) -> bool:
+    """Whether a seek to byte 1 of the member ``stream`` reads restarts before it: a
+    decoder under it, the member's own or the archive stream a member of a
+    compressed TAR is a slice of, decodes the way there again. A slice of a seekable
+    source answers 1; a stream that cannot answer counts as one. Bytes a layer below
+    keeps count as served without decoding (``counting_kept``): a stored member of
+    an archive read through ``open_nested`` keeps nothing of its own."""
+    from archivey.internal.streams.kept_ranges import counting_kept
+
+    with counting_kept():
+        resume = ask_resume_offset(stream, 1)
+    return resume is not None and resume < 1
+
+
 class BaseArchiveReader(ArchiveReader):
     """Internal helper base for all format readers — the backend contract lives here.
 
@@ -1206,6 +1242,15 @@ class BaseArchiveReader(ArchiveReader):
         # Its scope stack tells whether a thread is inside a member-stream call.
         self._state.scopes = self._diagnostics_collector.thread_state()
         self._closed = False
+        # The readers ``open_nested`` returned that are still open: ``close()`` closes
+        # them first (design D1, one lifetime for every source). Weak: an inner reader
+        # the caller dropped unclosed is not kept alive by its outer one.
+        # An inner reader leaves the set only when its own teardown completes, so one
+        # whose close was interrupted stays for the next ``close()`` to finish. The
+        # lock covers add, discard and the drain's snapshot: a teardown on another
+        # thread may discard while the drain copies.
+        self._nested_readers: weakref.WeakSet[BaseArchiveReader] = weakref.WeakSet()
+        self._nested_lock = threading.Lock()
         # Run once, right after teardown completes, on whichever path ran it: close(),
         # the last call out, or a pass's own end. Internal; each must not raise. The
         # fsspec file system drops its collection finalizer here.
@@ -1541,8 +1586,9 @@ class BaseArchiveReader(ArchiveReader):
 
     def _seek_declared(self) -> bool:
         """Whether the caller asked for seekable member streams
-        (``open_archive(seekable_members=True)``): the most a member stream may offer."""
-        return self._state.seekable
+        (``open_archive(seekable_members=True)``): the most a member stream may offer.
+        Also true while ``open_nested`` opens its member, on its thread."""
+        return self._state.seekable or _SEEK_FOR_NESTED.get() is self
 
     def _register_public_stream(
         self,
@@ -5288,7 +5334,19 @@ class BaseArchiveReader(ArchiveReader):
         concurrent ``open`` is supported. Positioning requires
         ``open_archive(seekable_members=True)``.
         """
-        self._require_random_access("open()/read()")
+        return self._open_public(member, hold_kept=True)
+
+    def _open_public(
+        self,
+        member: str | ArchiveMember,
+        *,
+        hold_kept: bool,
+        op: str = "open()/read()",
+    ) -> ArchiveStreamImpl:
+        """``open()``; ``hold_kept=False`` leaves out the layer that keeps decoded
+        ranges (``open_nested`` puts its own above the stream). ``op`` names the call
+        in a refusal."""
+        self._require_random_access(op)
         token = self._state.acquire_worker("open")
         try:
             materialized = self._materialize_members()
@@ -5365,7 +5423,8 @@ class BaseArchiveReader(ArchiveReader):
                 if judged:
                     self._settle_solid_open(judged[0], decoded=True)
                     judged.clear()
-                self._hold_kept_ranges(stream, member=opened[0], keep_from_start=False)
+                if hold_kept:
+                    self._hold_kept_ranges(stream, member=opened[0])
                 self._hold_to_ratio(stream, _data_owner(opened[0]), counted_as=member)
                 stream._level.member = self._level_member(opened[0])
                 stream._level.refresh = self._level_refresh_fn
@@ -5403,38 +5462,138 @@ class BaseArchiveReader(ArchiveReader):
         finally:
             self._state.release_worker(token)
 
+    @override
+    def open_nested(
+        self,
+        member: str | ArchiveMember,
+        *,
+        format: ArchiveFormat | str | None = None,
+        streaming: bool = False,
+        seekable_members: bool = False,
+        concurrent_operations: bool = False,
+        password: PasswordInput = None,
+        config: ArchiveyConfig | None = None,
+        on_diagnostic: OnDiagnostic | None = None,
+        on_source_read: OnSourceRead | None = None,
+        source_read_step: int | None = None,
+    ) -> ArchiveReader:
+        """Open the archive inside ``member`` (:meth:`ArchiveReader.open_nested`).
+
+        ``open_archive(stream, parent=self)`` over ``open(member)``, with a layer
+        between the two that keeps from the first byte what the member's decoder
+        produces and serves every seek (:meth:`KeptRangesStream.for_nested`). The
+        layer is the inner reader's source; the inner reader closes it when it closes
+        (``_after_teardown``), which closes the member stream and gives the kept bytes
+        back.
+        """
+        # Imported here: ``core`` imports the backends, which import this module.
+        from archivey.core import open_archive
+        from archivey.internal.streams.kept_ranges import KeptRangesStream
+
+        call = "open_nested()"
+        self._require_random_access(call)
+
+        def open_member() -> ArchiveStreamImpl:
+            # Opened as under ``seekable_members=True``, whatever this reader was
+            # opened with: a member stored as-is then seeks in place. A decoder built
+            # for forward reads still cannot seek; the layer opens it again instead.
+            token = _SEEK_FOR_NESTED.set(self)
+            try:
+                return self._open_public(member, hold_kept=False, op=call)
+            finally:
+                _SEEK_FOR_NESTED.reset(token)
+
+        def needs_keeping() -> bool:
+            # The member needs decoding (``_hold_kept_ranges``'s rule): the stream
+            # reports a seek back as decoding again, the member is encrypted or
+            # compressed, or a seek back in it decodes the archive stream again.
+            handle = cast("ArchiveStreamImpl", source._inner)
+            data_member = handle._level.member
+            return (
+                handle._rewind_warning is not None
+                or (data_member is not None and _member_decodes(data_member))
+                or _seek_back_decodes(handle)
+            )
+
+        source = KeptRangesStream.for_nested(
+            open_member(), self._nest, open_member, needs_keeping
+        )
+        try:
+            inner = open_archive(
+                source,
+                format=format,
+                streaming=streaming,
+                seekable_members=seekable_members,
+                concurrent_operations=concurrent_operations,
+                password=password,
+                config=config,
+                on_diagnostic=on_diagnostic,
+                on_source_read=on_source_read,
+                source_read_step=source_read_step,
+                parent=self,
+            )
+        except BaseException as exc:
+            try:
+                source.close()
+            except Exception as close_exc:  # noqa: BLE001 - the open's error wins
+                exc.add_note(f"closing the member stream also failed: {close_exc}")
+            raise
+
+        def close_source() -> None:
+            # A teardown hook must not raise; the inner reader has closed already.
+            with contextlib.suppress(Exception):
+                source.close()
+
+        # One runtime class serves both access modes; the overloads narrow it.
+        reader = cast("BaseArchiveReader", inner)
+        reader._after_teardown.append(close_source)
+        # Closing this reader closes the inner one first (``_close_nested_readers``),
+        # so a later call there raises even when the bytes it needs sit in a buffer
+        # above the member stream (``io.DEFAULT_BUFFER_SIZE`` is 128 KiB from
+        # Python 3.15).
+        with self._nested_lock:
+            self._nested_readers.add(reader)
+        reader._after_teardown.append(lambda: self._forget_nested_reader(reader))
+        if not self._state.lifecycle_is_open():
+            # ``close()`` on another thread marked this reader closed after this
+            # call's admission; its drain may have run before the ``add``. Checked
+            # after the ``add``: one of the two sees the other, so no inner reader
+            # outlives this one.
+            with contextlib.suppress(Exception):
+                reader.close()
+            raise closed_reader_error(call)
+        return reader
+
     def _hold_kept_ranges(
-        self, stream: ArchiveStreamImpl, *, member: ArchiveMember, keep_from_start: bool
+        self, stream: ArchiveStreamImpl, *, member: ArchiveMember
     ) -> None:
         """Let a member stream ``open()`` returns keep what it decodes for seeking
         (``SpoolLimits.max_seek_bytes``, :mod:`~archivey.internal.streams.kept_ranges`).
 
         Only under ``seekable_members=True``, and only for a member that needs
         decoding: an encrypted one, one whose listed compression has a method other
-        than ``STORED`` (a 7z folder's coders included), or one whose backward seek
-        the stream reports as decoding again (it carries a ``RewindWarning``).
-        Settled when the stream opens its inner, for a lazy one. A member stored
-        as-is is a slice of the archive and seeks for free. So is a member of a
-        compressed TAR as far as this layer sees: it is listed ``STORED``, and its
-        seeks decode the archive stream the reader shares across opens, which keeps
-        its own position and reports its own rewinds.
+        than ``STORED`` (a 7z folder's coders included), one whose backward seek
+        the stream reports as decoding again (it carries a ``RewindWarning``), or one
+        whose stream restarts a seek before its target (:func:`_seek_back_decodes`):
+        a member of a compressed TAR, listed ``STORED``, is a slice of the decoded
+        archive stream. Settled when the stream opens its inner, for a lazy one. A
+        member stored as-is in an archive file is a slice of it and seeks for free.
         """
         nest = self._nest
         if not self._seek_declared() or nest.max_seek_bytes == 0:
             return
         from archivey.internal.streams.kept_ranges import KeptRangesStream
 
-        decodes = member.is_encrypted or any(
-            method.algo is not CompressionAlgorithm.STORED
-            for method in member.compression
-        )
+        decodes = _member_decodes(member)
 
         def keep(inner: BinaryIO) -> BinaryIO:
-            if stream._rewind_warning is None and not decodes:
+            if (
+                stream._rewind_warning is None
+                and not decodes
+                and not _seek_back_decodes(inner)
+            ):
                 return inner
-            return KeptRangesStream.for_nest(
-                inner, nest, keep_from_start=keep_from_start
-            )
+            return KeptRangesStream.for_nest(inner, nest, keep_from_start=False)
 
         stream._hold_inner(keep)
 
@@ -6294,6 +6453,7 @@ class BaseArchiveReader(ArchiveReader):
         # the check above. The next close() reaches it, and so does the suspended
         # pass's own finally (see _finish_stream_shutdown_step()).
         self._state.mark_reader_closed()
+        self._close_nested_readers()
         pending = self._finish_stream_shutdown_step()
         # Unconditional: claim_teardown() refuses while a lease or a running call
         # remains, or once claimed. A running call's own release runs it then
@@ -6302,6 +6462,24 @@ class BaseArchiveReader(ArchiveReader):
         self._maybe_teardown(pending)
         if self._state.stream_shutdown_done():
             self._closed = True
+
+    def _close_nested_readers(self) -> None:
+        """Close every reader ``open_nested`` returned that is still open, and so its
+        member stream and kept bytes; a later call on one raises the closed error. An
+        inner reader's own teardown failure is dropped, as ``close_source`` drops the
+        source's: this close goes on. An interrupt propagates and leaves the inner
+        reader recorded (it leaves only when its teardown completes), so the next
+        ``close()`` finishes it."""
+        with self._nested_lock:
+            children = list(self._nested_readers)
+        for child in children:
+            with contextlib.suppress(Exception):
+                child.close()
+
+    def _forget_nested_reader(self, reader: BaseArchiveReader) -> None:
+        """Drop an inner reader whose teardown completed; run by its teardown."""
+        with self._nested_lock:
+            self._nested_readers.discard(reader)
 
     def _finish_stream_shutdown_step(self) -> BaseException | None:
         """Wind a suspended pass down and close member streams, if this call may.
