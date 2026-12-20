@@ -7,9 +7,9 @@ stream that ends early: a destructor in its chunk decoder throws (``BitReader::t
 buffer alike, and no Python ``try/except`` can catch it. In a child process the abort
 costs the member, and the caller gets an archivey error.
 
-rapidgzip 0.17, the floor, raises an exception instead in its prebuilt Linux wheels (the
-canaries in ``tests/test_accelerator_truncation_abort.py`` record it). The child stays
-until that holds on every platform, and because it caps the decoder's memory
+rapidgzip 0.17, the floor, raises an exception instead in its prebuilt wheels on Linux,
+macOS and Windows (the canaries in ``tests/test_accelerator_truncation_abort.py`` record
+it). The child stays because it caps the decoder's memory
 (``DecoderLimits.max_decoder_memory``): 0.17 still holds decoded chunks, about 2 GiB of
 memory for a 2 MiB gzip of zeros read front to back (``dev-docs/formats/gzip.md`` §2.3).
 

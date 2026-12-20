@@ -104,16 +104,14 @@ def _run(script: str) -> subprocess.CompletedProcess[bytes]:
     )
 
 
-def test_bug3_untrapped_raw_rapidgzip_does_not_abort_on_linux() -> None:
+def test_bug3_untrapped_raw_rapidgzip_does_not_abort() -> None:
     """Canary: the raw accelerator over a source closed underneath it.
 
     rapidgzip 0.16 aborted the process here, which is the hazard archivey's trap
-    contains. 0.17 survives it on Linux. If this assertion fails again, the trap is
-    still load-bearing; while it holds, the trap can be reconsidered.
+    contains. 0.17 survives it on Linux, macOS and Windows. If this assertion fails
+    again, the trap is still load-bearing; while it holds, the trap can be reconsidered.
     """
     pytest.importorskip("rapidgzip")
-    if not sys.platform.startswith("linux"):
-        pytest.skip("characterised on Linux only")
     proc = _run(_UNTRAPPED)
     assert proc.returncode == 0, (proc.returncode, proc.stdout, proc.stderr[-2000:])
     assert b"NO_ABORT" in proc.stdout

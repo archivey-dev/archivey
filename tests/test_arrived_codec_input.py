@@ -355,9 +355,9 @@ def test_open_stream_reads_the_same_from_short_feeds(
 
 
 # Brotli finds its end only by failing the call that reads past it, which loses that
-# call's output (``BrotliDecoder``). On a source that cannot seek there is no replay,
-# so which output is lost, and which read of a TAR raises, depends on where a feed
-# ends. Those cases have a test of their own below.
+# call's output (``BrotliDecompressor``). On a source that cannot seek there is no
+# replay, so which output is lost, and which read of a TAR raises, depends on where a
+# feed ends. Those cases have a test of their own below.
 _BROTLI_AFTER_END = {"trailing-junk", "zeros-at-end", "zeros-then-junk"}
 
 
@@ -412,12 +412,13 @@ def test_a_brotli_tar_with_bytes_after_its_end_gives_right_bytes_or_brotli_error
 
 @requires("brotli")
 def test_the_brotli_probe_stream_is_complete_and_empty() -> None:
-    """``BrotliDecoder._bytes_after_end`` gets the combined call's error by decoding
-    ``_EMPTY_STREAM`` and one more byte. That is the error for the byte after the end
+    """``BrotliDecompressor._raise_after_end`` gets the combined call's error by
+    decoding ``_EMPTY_STREAM`` and one more byte. That is the error for the byte after
+    the end
     only while ``_EMPTY_STREAM`` is itself a whole stream that decodes cleanly."""
     import brotli
 
-    from archivey.internal.streams.codecs.brotli_decoder import _EMPTY_STREAM
+    from archivey.internal.streams.codecs.brotli_codec import _EMPTY_STREAM
 
     assert brotli.compress(b"") == _EMPTY_STREAM
     decoder = brotli.Decompressor()

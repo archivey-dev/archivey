@@ -17,9 +17,13 @@ from archivey.config import ArchiveyConfig
 from archivey.detection import DetectionConfidence
 from archivey.exceptions import FormatDetectionError
 from archivey.internal.detection_workspace import DETECTION_LIMIT
-from archivey.internal.probe_verdict import PROBE_MATCH
+from archivey.internal.probe_verdict import PROBE_MATCH, is_match
 from archivey.internal.source import ArchiveSource
-from archivey.internal.streams.codecs import BrotliCodec, LzmaAloneCodec, ZlibCodec
+from archivey.internal.streams.codecs import (
+    LzmaAloneCodec,
+    ZlibCodec,
+    stream_codec_for_format,
+)
 from archivey.internal.streams.codecs.brotli_framing import (
     CHAIN_MAX_LINKS,
     BrotliBlock,
@@ -27,6 +31,7 @@ from archivey.internal.streams.codecs.brotli_framing import (
     first_block_overruns_source,
     parse_metablock,
 )
+from archivey.types import StreamFormat
 from tests.conftest import requires
 from tests.detection_cost_util import within_budget
 from tests.streams_util import (
@@ -39,6 +44,9 @@ from tests.streams_util import (
 # The sources below are unnamed, and detection runs content probes on an unnamed source
 # only when the config asks for all of them.
 PROBE_ALL = ArchiveyConfig(always_probe_content=True)
+
+# Core's table entry for Brotli, whose probe is the handler's.
+_BROTLI = stream_codec_for_format(StreamFormat.BROTLI)
 
 
 def _compressed_second_header() -> bytes:
@@ -65,7 +73,7 @@ def test_small_real_brotli_survives_completeness() -> None:
     for payload in (b"", b"hello", b"x" * 50, b"payload " * 10):
         data = brotli.compress(payload)
         assert len(data) <= DETECTION_LIMIT
-        assert BrotliCodec().content_probe(data, source_length=len(data)) is PROBE_MATCH
+        assert is_match(_BROTLI.content_probe(data, source_length=len(data)))
         info = detect_format(io.BytesIO(data), config=PROBE_ALL)
         assert info.format == ArchiveFormat.BROTLI
 
@@ -127,7 +135,7 @@ def test_completeness_rejects_tiny_nonterminating_file() -> None:
     blob = b"hello"
     assert parse_metablock(blob).outcome is BrotliBlock.COMPRESSED
     assert (
-        BrotliCodec().content_probe(blob, source_length=len(blob))
+        _BROTLI.content_probe(blob, source_length=len(blob))
         is DetectionConfidence.REJECTED
     )
     with pytest.raises(FormatDetectionError):
@@ -141,7 +149,7 @@ def test_completeness_skipped_when_source_larger_than_prefix() -> None:
     data = brotli.compress(os.urandom(64 * 1024))
     assert len(data) > DETECTION_LIMIT
     prefix = data[:DETECTION_LIMIT]
-    assert BrotliCodec().content_probe(prefix, source_length=len(data)) is PROBE_MATCH
+    assert is_match(_BROTLI.content_probe(prefix, source_length=len(data)))
 
 
 @requires("brotli")
@@ -283,7 +291,7 @@ def test_ole_coff_residuals_still_accepted_above_prefix() -> None:
     # The decode past the window rejects it; detection does not run the probes on an
     # OLE signature in any case.
     assert (
-        BrotliCodec().content_probe(prefix, source_length=len(ole), read_at=read_at)
+        _BROTLI.content_probe(prefix, source_length=len(ole), read_at=read_at)
         is DetectionConfidence.REJECTED
     )
     with pytest.raises(FormatDetectionError):
@@ -308,9 +316,9 @@ def test_ole_coff_residuals_still_accepted_above_prefix() -> None:
 @requires("brotli")
 def test_unknown_length_keeps_today_behaviour_for_both_rules() -> None:
     blob = b"MZ" + b"\x90" * 8000
-    assert BrotliCodec().content_probe(blob, source_length=None) is PROBE_MATCH
+    assert is_match(_BROTLI.content_probe(blob, source_length=None))
     assert (
-        BrotliCodec().content_probe(blob, source_length=len(blob))
+        _BROTLI.content_probe(blob, source_length=len(blob))
         is DetectionConfidence.REJECTED
     )
 
@@ -348,7 +356,7 @@ def test_sixteen_mib_vacuous_first_block_caught_by_walk(tmp_path: Path) -> None:
 
     assert chain_proves_invalid(b"/**\n" + b"\x00" * 20, size, read_at=read_at) is True
     assert (
-        BrotliCodec().content_probe(
+        _BROTLI.content_probe(
             (b"/**\n" + b"\x00" * 100)[:DETECTION_LIMIT],
             source_length=size,
             read_at=read_at,
@@ -381,7 +389,7 @@ _PERL_LIKE_TEXT = b"package Bar;\n\nuse warnings handler source" + (
 def test_text_that_decodes_for_256_bytes_is_not_brotli() -> None:
     assert len(_PERL_LIKE_TEXT) > DETECTION_LIMIT
     # Positive control: a 256-byte sample of this text is a Brotli meta-block.
-    assert BrotliCodec().content_probe(
+    assert _BROTLI.content_probe(
         _PERL_LIKE_TEXT[:256], source_length=len(_PERL_LIKE_TEXT)
     )
     # Both the known-length and the unknown-length paths: a pipe gets no completion
@@ -398,7 +406,7 @@ def test_probe_hit_under_the_completion_window_is_checked_whole() -> None:
     blob = truncated_brotli(20_000)
     assert DETECTION_LIMIT < len(blob) <= BALANCED_BUDGET.completion_window_bytes
     # The window alone says Brotli; the whole source says the stream never ends.
-    assert BrotliCodec().content_probe(blob[:DETECTION_LIMIT], source_length=len(blob))
+    assert _BROTLI.content_probe(blob[:DETECTION_LIMIT], source_length=len(blob))
     with pytest.raises(FormatDetectionError):
         detect_format(io.BytesIO(blob), config=PROBE_ALL)
 
