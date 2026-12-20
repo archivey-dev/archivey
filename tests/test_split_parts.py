@@ -349,6 +349,8 @@ def test_a_split_tar_missing_its_last_parts_is_truncated(tmp_path: Path) -> None
         (tmp_path / f"x.tar.part{number}").write_bytes(raw[at : at + 512])
     with (
         open_archive(tmp_path / "x.tar.part1") as archive,
-        pytest.raises(TruncatedError, match="x.tar.part2 ends without the TAR .* probably missing"),
+        pytest.raises(
+            TruncatedError, match="x.tar.part2 ends without the TAR .* probably missing"
+        ),
     ):
         archive.members()
