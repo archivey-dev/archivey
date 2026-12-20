@@ -559,3 +559,27 @@ def test_a_foreign_tar_after_a_gnu_volume_is_refused() -> None:
         TruncatedError, match="part 3 starts with no continuation header"
     ):
         _list(volumes)  # type: ignore[arg-type]
+
+
+def test_a_marked_set_with_an_end_only_volume_in_the_middle_is_refused() -> None:
+    """A volume of only zero blocks ends a GNU set, so one in the middle of a set
+    that has ``M`` headers means the volumes are out of order."""
+    first, second, third = _volumes("zero-end")
+    end_only = _volumes("end-split")[1]
+    with pytest.raises(TruncatedError, match="holds only the end of the archive, but"):
+        open_archive([first, end_only, second, third])
+
+
+def test_an_unmarked_list_with_zeros_starting_a_middle_part_is_not_a_set(
+    tmp_path: Path,
+) -> None:
+    """With no ``M`` header or label, a part starting with zero blocks before the
+    last is refused as any list that is not one archive's volumes."""
+    first, second = _volumes("zero-data")
+    parts = []
+    for number, volume in enumerate((first, second, second), start=1):
+        part = tmp_path / f"p{number}"
+        part.write_bytes(volume.read_bytes())
+        parts.append(part)
+    with pytest.raises(UnsupportedFeatureError, match="does not support multi-volume"):
+        open_archive(parts)
