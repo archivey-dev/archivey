@@ -1,15 +1,14 @@
 """Format backends: one reader module per archive format, registered from core's table.
 
-Importing this package is required: it registers every format of core's table
-(``internal/format_table.py``), so a bare ``import archivey.internal.backends`` fills
-the registry. The modules written against ``BaseArchiveReader`` register on import
-(``register_reader(...)``); for those written against ``archivey.formats`` the table
-names the handler, and the module does not register itself.
+No module here registers itself, and importing this package imports none of them. The
+registry registers every format of core's table (``internal/format_table.py``) on its
+first use (``registry.get_registry``), importing each reader module then: a
+``*ReadBackend`` class for a module written against ``BaseArchiveReader``, a handler
+for one written against ``archivey.formats``.
 
-Module map. These are written against ``BaseArchiveReader`` and register with
-``register_reader``. A reading backend usually has a ``*ReadBackend`` (registry /
-``open_read``) and a ``*Reader``. The extra modules on a bullet
-are that reader's helpers:
+Module map. These are written against ``BaseArchiveReader``. A reading backend usually
+has a ``*ReadBackend`` (registry / ``open_read``) and a ``*Reader``. The extra modules
+on a bullet are that reader's helpers:
 
 - :mod:`.zip.reader` / ``zip.parser`` — ZIP (native central-directory parser;
   codecs/crypto for member data); ``zip.local_walk`` / ``zip.forward_reader`` read a
@@ -59,8 +58,3 @@ sync at once. Format-agnostic detection (``detection.py``, ``detection_workspace
 
 Native 7z and RAR also split parse from decode.
 """
-
-from archivey.internal.format_table import register_core_formats
-
-# Imports each reader module and registers its format, in the table's order.
-register_core_formats()

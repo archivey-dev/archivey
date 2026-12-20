@@ -1,0 +1,82 @@
+"""``import archivey`` imports no reader module (plugin plan step 1, task 1.6).
+
+The registry registers core's format table on its first use, so a program that only
+imports archivey, or reads its types, pays for no reader. Each check runs in a fresh
+interpreter, since this test process has imported every reader long before.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+
+from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
+
+
+def _reader_modules() -> set[str]:
+    """The module each entry of core's table names."""
+    return {
+        (entry.handler if isinstance(entry, HandlerEntry) else entry.backend).partition(
+            ":"
+        )[0]
+        for entry in CORE_FORMATS
+    }
+
+
+def _modules_after(code: str) -> set[str]:
+    """The ``archivey`` modules a fresh interpreter has loaded after running ``code``."""
+    script = (
+        f"{code}\nimport json, sys\n"
+        "print(json.dumps(sorted(m for m in sys.modules if m.startswith('archivey'))))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script], check=True, capture_output=True, text=True
+    ).stdout
+    return set(json.loads(out.splitlines()[-1]))
+
+
+def test_import_archivey_loads_no_reader_module() -> None:
+    loaded = _modules_after("import archivey, archivey.formats")
+    assert loaded & _reader_modules() == set()
+
+
+def test_the_registry_loads_every_reader_on_first_use() -> None:
+    loaded = _modules_after(
+        "from archivey.core import list_supported_formats\nlist_supported_formats()"
+    )
+    assert _reader_modules() <= loaded
+
+
+def test_a_pair_spelling_loads_the_registry() -> None:
+    """``ar.gz`` is spelled only once ar registers; asking for it loads the registry."""
+    script = (
+        "from archivey.internal.format_args import coerce_archive_format\n"
+        "print(coerce_archive_format('ar.gz', call='t').display_name)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script], check=True, capture_output=True, text=True
+    ).stdout
+    assert out.strip()
+
+
+def test_threads_that_use_the_registry_first_see_all_of_core() -> None:
+    """A thread that asks while another registers waits, so no caller lists part of
+    core's formats."""
+    script = (
+        "import threading\n"
+        "from archivey.core import list_supported_formats\n"
+        "barrier = threading.Barrier(8)\n"
+        "counts = []\n"
+        "def run():\n"
+        "    barrier.wait()\n"
+        "    counts.append(len(list_supported_formats()))\n"
+        "threads = [threading.Thread(target=run) for _ in range(8)]\n"
+        "for t in threads: t.start()\n"
+        "for t in threads: t.join()\n"
+        "print(len(set(counts)), len(counts))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script], check=True, capture_output=True, text=True
+    ).stdout
+    assert out.split() == ["1", "8"]

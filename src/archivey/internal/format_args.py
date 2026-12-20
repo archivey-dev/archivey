@@ -43,9 +43,10 @@ The module also holds the tables that registration extends. A plugin format or c
 spellings with :func:`add_plugin_spellings`, after checking them with
 :func:`plugin_spelling_clash`. A built-in sequential format
 (``format_adapter.register_builtin_format``) adds its compressed pairs' spellings the
-same way (``ar.gz``), and its container joins ``SEQUENTIAL_CONTAINERS``, which
+same way (``ar.gz``). Its container is in ``SEQUENTIAL_CONTAINERS``, which
 :func:`outer_stream_format` reads, and ``PAIR_SPELLED_CONTAINERS``, which
-``codec_adapter`` reads so that a codec registered later spells its pair too.
+``codec_adapter`` reads so that a codec registered later spells its pair too; both
+are read from core's format table, so they hold before any reader is imported.
 """
 
 from __future__ import annotations
@@ -60,6 +61,7 @@ from archivey.exceptions import (
     _UsageValueError,
 )
 from archivey.internal.enum_args import _lookup, normalize_spelling, spelling_table
+from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
 from archivey.types import (
     _FORMAT_NAMES,
     ArchiveFormat,
@@ -94,18 +96,39 @@ def _archive_format_spellings() -> dict[str, ArchiveFormat]:
 # have no named constant, so the built-in table cannot spell them.
 _plugin_spellings: dict[str, ArchiveFormat] = {}
 
-# The built-in containers read in one forward pass, so also inside any single-file
-# compression stream. ``register_builtin_format`` adds each sequential format-API
-# container. ``cli/common.py`` keeps a copy of the rule that uses this, and
-# ``tests/test_cli_outer.py`` pins the copy to it.
-SEQUENTIAL_CONTAINERS: set[ContainerFormat] = {ContainerFormat.TAR}
-
 # The built-in containers whose compressed pairs are spelled as a plugin's (``ar.gz``),
-# because they have no named constant. TAR is not one: its pairs are named constants,
-# and the three without one (``(TAR, LZIP)`` and the rest) are unspelled on purpose.
-# ``register_builtin_format`` adds each; ``register_codec`` spells a later codec's
-# pair for them too.
-PAIR_SPELLED_CONTAINERS: set[ContainerFormat] = set()
+# because they have no named constant: each sequential format-API container of core's
+# table, read from its entry, so no reader is imported. TAR is not one: its pairs are
+# named constants, and the three without one (``(TAR, LZIP)`` and the rest) are
+# unspelled on purpose. ``register_codec`` spells a later codec's pair for them too.
+PAIR_SPELLED_CONTAINERS: set[ContainerFormat] = {
+    container
+    for entry in CORE_FORMATS
+    if isinstance(entry, HandlerEntry) and entry.sequential
+    for container in (entry.format.container,)
+    if isinstance(container, ContainerFormat)
+}
+
+# The built-in containers read in one forward pass, so also inside any single-file
+# compression stream: TAR and those above. ``cli/common.py`` keeps a copy of the rule
+# that uses this, and ``tests/test_cli_outer.py`` pins the copy to it.
+SEQUENTIAL_CONTAINERS: set[ContainerFormat] = {
+    ContainerFormat.TAR,
+    *PAIR_SPELLED_CONTAINERS,
+}
+
+
+def _registered_spellings() -> dict[str, ArchiveFormat]:
+    """The registered formats' spellings, once core's own formats are registered.
+
+    A built-in sequential format adds its compressed pairs' spellings (``ar.gz``) when
+    it registers, which is on the registry's first use (``registry.get_registry``),
+    not on ``import archivey``.
+    """
+    from archivey.internal.registry import get_registry
+
+    get_registry()
+    return _plugin_spellings
 
 
 def _plugin_format_spellings(fmt: ArchiveFormat) -> tuple[str, str]:
@@ -123,15 +146,10 @@ def plugin_spelling_clash(fmt: ArchiveFormat) -> tuple[str, ArchiveFormat] | Non
     """
     for spelling in _plugin_format_spellings(fmt):
         key = normalize_spelling(spelling)
-        owner = _archive_format_spellings().get(key) or _plugin_spellings.get(key)
+        owner = _archive_format_spellings().get(key) or _registered_spellings().get(key)
         if owner is not None:
             return spelling, owner
     return None
-
-
-def add_sequential_container(container: ContainerFormat) -> None:
-    """Read ``container`` inside a compression layer too (``open_stream`` peels it)."""
-    SEQUENTIAL_CONTAINERS.add(container)
 
 
 def add_plugin_spellings(fmt: ArchiveFormat) -> None:
@@ -153,7 +171,7 @@ def _accepted_archive_formats() -> str:
     """
     spellings = sorted(
         {fmt.file_extension().lower() for fmt in _FORMAT_NAMES if fmt.file_extension()}
-        | {fmt.file_extension().lower() for fmt in _plugin_spellings.values()}
+        | {fmt.file_extension().lower() for fmt in _registered_spellings().values()}
     )
     return ", ".join(repr(s) for s in spellings)
 
@@ -201,7 +219,7 @@ def _accepted_stream_formats() -> str:
     spellings = sorted(
         {
             fmt.file_extension().lower()
-            for fmt in (*_FORMAT_NAMES, *_plugin_spellings.values())
+            for fmt in (*_FORMAT_NAMES, *_registered_spellings().values())
             if outer_stream_format(fmt) is not None and fmt.file_extension()
         }
     )
@@ -248,7 +266,7 @@ def coerce_archive_format(
         _reject_wrong_enum(value, call=call, expected="an ArchiveFormat")
     if isinstance(value, str):
         key = normalize_spelling(value)
-        fmt = _archive_format_spellings().get(key) or _plugin_spellings.get(key)
+        fmt = _archive_format_spellings().get(key) or _registered_spellings().get(key)
         if fmt is not None:
             return fmt
     raise _usage_error_for(value)(
@@ -288,7 +306,7 @@ def coerce_stream_or_archive_format(
             return stream
         # A registered codec, or a compressed pair a sequential format reads through
         # (``ar.gz``): the same rule as the accepted list below.
-        plugin = _plugin_spellings.get(spelling)
+        plugin = _registered_spellings().get(spelling)
         if plugin is not None and outer_stream_format(plugin) is not None:
             return plugin
     raise _usage_error_for(value)(

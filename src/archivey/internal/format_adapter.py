@@ -104,7 +104,6 @@ from archivey.internal.detection import INNER_CONTAINER_PROBE_BYTES
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.format_args import (
     add_plugin_spellings,
-    add_sequential_container,
     plugin_spelling_clash,
 )
 from archivey.internal.logs import detection as detection_logger
@@ -4748,13 +4747,12 @@ def register_builtin_format(
     backend = _backend_class(plugin, plugin.format, overrides)
     get_registry().register_reader(backend)
     if issubclass(plugin, SequentialFormatHandler):
-        container = plugin.format.container
-        assert isinstance(container, ContainerFormat), (
-            "a built-in has a named container"
+        # Its container is sequential and pair-spelled already, from its entry in
+        # core's table (``format_args``); its compressed pairs (``ar.gz``) have no
+        # named constant.
+        assert plugin.format.container in format_args.PAIR_SPELLED_CONTAINERS, (
+            "the table entry says sequential"
         )
-        add_sequential_container(container)
-        # Its compressed pairs (``ar.gz``) have no named constant.
-        format_args.PAIR_SPELLED_CONTAINERS.add(container)
         for each in compressed_formats(plugin.format):
             add_plugin_spellings(each)
     return backend

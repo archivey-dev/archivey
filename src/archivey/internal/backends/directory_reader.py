@@ -48,7 +48,6 @@ from archivey.internal.open_site import OpenSite
 from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
-from archivey.internal.registry import register_reader
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.internal.timestamps import unix_to_datetime
@@ -796,4 +795,3 @@ class DirectoryReadBackend(ReadBackend):
 
 
 # Self-register at import time
-register_reader(DirectoryReadBackend)

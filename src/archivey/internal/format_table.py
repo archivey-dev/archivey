@@ -15,7 +15,9 @@ read them without importing the reader; ``tests/test_format_table.py`` holds eac
 entry to its handler.
 
 A reader written against ``BaseArchiveReader`` (ZIP, TAR, 7z, RAR, single-file and
-directory) still registers when its module is imported; its entry names the module.
+directory) is named by its backend class. No reader module registers itself: the
+registry registers the whole table on its first use (:func:`register_core_backends`),
+so ``import archivey`` imports no reader.
 
 Order matters: detection takes the first magic that matches, so deb comes before ar,
 whose magic a ``.deb`` starts with.
@@ -32,6 +34,7 @@ from archivey.types import ArchiveFormat, MagicSignature, TrailerSignature
 
 if TYPE_CHECKING:
     from archivey.formats import FormatHandler
+    from archivey.internal.registry import BackendRegistry
     from archivey.internal.sfx import HitValidator
 
 _BACKENDS = "archivey.internal.backends"
@@ -93,9 +96,10 @@ class HandlerEntry:
 
 @dataclass(frozen=True)
 class ModuleEntry:
-    """A reader written against ``BaseArchiveReader``, which registers on import."""
+    """A reader written against ``BaseArchiveReader``: ``backend`` is the
+    ``"module:Class"`` path of its ``ReadBackend``, which the registry registers."""
 
-    module: str
+    backend: str
 
 
 CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
@@ -140,7 +144,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         sequential=True,
         salvage=True,
     ),
-    ModuleEntry(f"{_BACKENDS}.directory_reader"),
+    ModuleEntry(f"{_BACKENDS}.directory_reader:DirectoryReadBackend"),
     HandlerEntry(
         f"{_BACKENDS}.dmg_reader:DmgHandler",
         ArchiveFormat.DMG,
@@ -216,7 +220,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         extensions=(".pkg", ".mpkg", ".xip"),
         refines=((ArchiveFormat.XAR, f"{_BACKENDS}.pkg_reader:is_package"),),
     ),
-    ModuleEntry(f"{_BACKENDS}.rar.reader"),
+    ModuleEntry(f"{_BACKENDS}.rar.reader:RarReadBackend"),
     HandlerEntry(
         f"{_BACKENDS}.rpm_reader:RpmHandler",
         ArchiveFormat.RPM,
@@ -224,16 +228,16 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         magic=((0, b"\xed\xab\xee\xdb"),),
         sequential=True,
     ),
-    ModuleEntry(f"{_BACKENDS}.sevenzip.reader"),
-    ModuleEntry(f"{_BACKENDS}.single_file_reader"),
+    ModuleEntry(f"{_BACKENDS}.sevenzip.reader:SevenZipReadBackend"),
+    ModuleEntry(f"{_BACKENDS}.single_file_reader:SingleFileBackend"),
     HandlerEntry(
         f"{_BACKENDS}.squashfs_reader:SquashfsHandler",
         ArchiveFormat.SQUASHFS,
         extensions=(".squashfs", ".sqfs", ".snap"),
         magic=((0, b"hsqs"), (0, b"sqsh")),
     ),
-    ModuleEntry(f"{_BACKENDS}.tar.reader"),
-    ModuleEntry(f"{_BACKENDS}.zip.reader"),
+    ModuleEntry(f"{_BACKENDS}.tar.reader:TarReadBackend"),
+    ModuleEntry(f"{_BACKENDS}.zip.reader:ZipReadBackend"),
 )
 
 
@@ -282,14 +286,21 @@ def _backend_attributes(
     return attrs
 
 
-def register_core_formats() -> None:
-    """Register every format of :data:`CORE_FORMATS`, in table order."""
+def register_core_backends(registry: BackendRegistry) -> None:
+    """Register every format of :data:`CORE_FORMATS` in ``registry``, in table order.
+
+    This imports every reader module of the table. The registry calls it on its first
+    use (``registry.get_registry``), so ``import archivey`` imports none.
+    """
     from archivey.formats import FormatHandler
+    from archivey.internal.base_reader import ReadBackend
     from archivey.internal.format_adapter import register_builtin_format
 
     for entry in CORE_FORMATS:
         if isinstance(entry, ModuleEntry):
-            importlib.import_module(entry.module)
+            backend = load(entry.backend)
+            assert isinstance(backend, type) and issubclass(backend, ReadBackend)
+            registry.register_reader(backend)
             continue
         handler = load(entry.handler)
         assert isinstance(handler, type) and issubclass(handler, FormatHandler)

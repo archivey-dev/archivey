@@ -55,13 +55,14 @@ def _uses_a_registration_call(path: Path) -> bool:
         if isinstance(node, ast.ImportFrom)
         for alias in node.names
     } | {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
-    return bool(used & _REGISTRATION_CALLS - {"register_reader"})
+    return bool(used & _REGISTRATION_CALLS)
 
 
-def test_no_backend_module_registers_a_handler_itself() -> None:
-    """Every module under ``backends/``, subpackages included, so that a new reader written against
-    ``archivey.formats`` needs its entry in the table: one that called
-    ``register_builtin_format`` itself would fail here."""
+def test_no_backend_module_registers_itself() -> None:
+    """Every module under ``backends/``, subpackages included, so that a new reader needs
+    its entry in the table: one that called ``register_builtin_format`` or
+    ``register_reader`` itself would fail here, and would register out of table order
+    whenever something imported it before the registry's first use."""
     backends = _module_file("ar_reader").parent
     assert [
         path.relative_to(backends).as_posix()

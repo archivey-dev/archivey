@@ -632,10 +632,6 @@ def open_archive(
         FileNotFoundError: The path does not exist. Other ``OSError`` from reading the
             source is not wrapped either.
     """
-    # Safety net for `from archivey.core import open_archive` (package __init__ also
-    # imports backends so list_supported_formats works on a bare `import archivey`).
-    import archivey.internal.backends  # noqa: F401
-
     open_site = capture_open_site()
 
     format = coerce_archive_format(format, call="open_archive(format=…)")
@@ -1641,8 +1637,6 @@ def open_stream(
             format passed as ``format=``.
         FileNotFoundError: The path does not exist.
     """
-    import archivey.internal.backends  # noqa: F401
-
     # Before any I/O: a value of neither format type must not fall through to
     # auto-detection, which would silently discard the caller's assertion.
     format = coerce_stream_or_archive_format(format, call="open_stream(format=…)")
