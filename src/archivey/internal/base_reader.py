@@ -219,7 +219,6 @@ from archivey.internal.open_site import OpenSite
 from archivey.internal.password import is_unverified_data_error
 from archivey.internal.password_confirm import UnverifiedPasswordReadWatch
 from archivey.internal.reader_state import (
-    LifecycleState,
     LiveStreamReservation,
     OperationToken,
     PassKind,
@@ -5549,7 +5548,7 @@ class BaseArchiveReader(ArchiveReader):
         # Python 3.15).
         self._nested_readers.add(reader)
         reader._after_teardown.append(lambda: self._nested_readers.discard(reader))
-        if self._state.lifecycle is not LifecycleState.OPEN:
+        if not self._state.lifecycle_is_open():
             # ``close()`` on another thread marked this reader closed after this
             # call's admission; its drain may have run before the ``add``. Checked
             # after the ``add``: one of the two sees the other, so no inner reader
