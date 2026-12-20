@@ -529,6 +529,32 @@ def test_closing_the_outer_reader_closes_the_inner_one() -> None:
     nested.close()
 
 
+def test_an_interrupted_inner_close_is_finished_by_the_next_outer_close() -> None:
+    """An interrupt (``KeyboardInterrupt``) inside an inner reader's close, during
+    the outer reader's close, leaves the inner reader recorded: the next outer
+    ``close()`` finishes it, as a later close finishes any interrupted one."""
+    outer = _zip({"inner.zip": _INNER}, zipfile.ZIP_BZIP2)
+    reader = archivey.open_archive(io.BytesIO(outer))
+    nested = reader.open_nested("inner.zip")
+    assert nested.read("c.bin") == _PAYLOAD[::-1]
+    real_close = nested.close
+    interrupts = [KeyboardInterrupt()]
+
+    def close_once_interrupted() -> None:
+        if interrupts:
+            raise interrupts.pop()
+        real_close()
+
+    nested.close = close_once_interrupted  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        reader.close()
+    assert reader._nest.account.seek_kept > 0  # type: ignore[attr-defined]
+    reader.close()
+    assert reader._nest.account.seek_kept == 0  # type: ignore[attr-defined]
+    with pytest.raises(ArchiveyUsageError, match="has been closed"):
+        nested.members()
+
+
 def test_a_close_during_open_nested_closes_the_new_reader(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

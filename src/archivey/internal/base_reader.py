@@ -1245,7 +1245,12 @@ class BaseArchiveReader(ArchiveReader):
         # The readers ``open_nested`` returned that are still open: ``close()`` closes
         # them first (design D1, one lifetime for every source). Weak: an inner reader
         # the caller dropped unclosed is not kept alive by its outer one.
+        # An inner reader leaves the set only when its own teardown completes, so one
+        # whose close was interrupted stays for the next ``close()`` to finish. The
+        # lock covers add, discard and the drain's snapshot: a teardown on another
+        # thread may discard while the drain copies.
         self._nested_readers: weakref.WeakSet[BaseArchiveReader] = weakref.WeakSet()
+        self._nested_lock = threading.Lock()
         # Run once, right after teardown completes, on whichever path ran it: close(),
         # the last call out, or a pass's own end. Internal; each must not raise. The
         # fsspec file system drops its collection finalizer here.
@@ -5546,8 +5551,9 @@ class BaseArchiveReader(ArchiveReader):
         # so a later call there raises even when the bytes it needs sit in a buffer
         # above the member stream (``io.DEFAULT_BUFFER_SIZE`` is 128 KiB from
         # Python 3.15).
-        self._nested_readers.add(reader)
-        reader._after_teardown.append(lambda: self._nested_readers.discard(reader))
+        with self._nested_lock:
+            self._nested_readers.add(reader)
+        reader._after_teardown.append(lambda: self._forget_nested_reader(reader))
         if not self._state.lifecycle_is_open():
             # ``close()`` on another thread marked this reader closed after this
             # call's admission; its drain may have run before the ``add``. Checked
@@ -6461,15 +6467,19 @@ class BaseArchiveReader(ArchiveReader):
         """Close every reader ``open_nested`` returned that is still open, and so its
         member stream and kept bytes; a later call on one raises the closed error. An
         inner reader's own teardown failure is dropped, as ``close_source`` drops the
-        source's: this close goes on. An inner reader's teardown on another thread
-        may discard it from the set at any moment, so the drain never tests first."""
-        while True:
-            try:
-                child = self._nested_readers.pop()
-            except KeyError:
-                return
+        source's: this close goes on. An interrupt propagates and leaves the inner
+        reader recorded (it leaves only when its teardown completes), so the next
+        ``close()`` finishes it."""
+        with self._nested_lock:
+            children = list(self._nested_readers)
+        for child in children:
             with contextlib.suppress(Exception):
                 child.close()
+
+    def _forget_nested_reader(self, reader: BaseArchiveReader) -> None:
+        """Drop an inner reader whose teardown completed; run by its teardown."""
+        with self._nested_lock:
+            self._nested_readers.discard(reader)
 
     def _finish_stream_shutdown_step(self) -> BaseException | None:
         """Wind a suspended pass down and close member streams, if this call may.
