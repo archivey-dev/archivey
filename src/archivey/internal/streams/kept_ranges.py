@@ -134,6 +134,9 @@ class KeptRangesStream(DelegatingStream):
         self._memory = bytearray()
         self._file: BinaryIO | None = None
         self._stored = 0  # bytes written to the store, all charged
+        # Set by a seek that let the decoder go back itself and then started keeping:
+        # (where it landed, where the decoder restarted). Cleared by the next call.
+        self._flipped_resume: tuple[int, int] | None = None
         # A charge came back short: seeks into what was not kept decode again.
         self._room_short = False
         # The store failed (no temporary file, a full disk): nothing more is kept.
@@ -180,6 +183,11 @@ class KeptRangesStream(DelegatingStream):
         nothing). For the backward-seek report (``STREAM_REWIND_REDECOMPRESSES``)."""
         if not self._keeping:
             return ask_resume_offset(self._inner, target) or 0
+        flipped = self._flipped_resume
+        if flipped is not None and flipped[0] == target:
+            # The seek that started keeping let the decoder go back itself: its
+            # restart is the one this layer no longer sees.
+            return flipped[1]
         gap = self._first_unkept(target)
         if gap >= before:
             return None
@@ -226,6 +234,7 @@ class KeptRangesStream(DelegatingStream):
     @override
     def read(self, n: int | None = -1, /) -> bytes:
         self._checkClosed()
+        self._flipped_resume = None
         if not self._keeping:
             if self._inner_pos is None:
                 self._inner_pos = self._inner.tell()
@@ -385,6 +394,7 @@ class KeptRangesStream(DelegatingStream):
         if not self.seekable():
             raise io.UnsupportedOperation("seek")
         self._held_error = None
+        self._flipped_resume = None
         if not self._keeping:
             here = self._inner_pos
             target = (
@@ -409,6 +419,10 @@ class KeptRangesStream(DelegatingStream):
                 # from here on the stream keeps.
                 self._keeping = True
                 self._pos = landed
+                self._flipped_resume = (
+                    landed,
+                    ask_resume_offset(self._inner, landed) or 0,
+                )
             return landed
         return self._seek_keeping(offset, whence)
 
@@ -535,11 +549,18 @@ class KeptRangesStream(DelegatingStream):
                         buffering=0, prefix="archivey-seek-"
                     )
                 file.seek(where + len(data) - len(rest) - _MEMORY_FIRST)
-                written = file.write(rest)
-                if written != len(rest):
-                    raise OSError(
-                        f"short write to the seek store: {written} of {len(rest)}"
-                    )
+                # A raw file may take fewer bytes than given (one call writes at
+                # most about 2 GiB on Linux): write on; only a write of nothing
+                # (a full disk) fails.
+                view = memoryview(rest)
+                while view:
+                    written = file.write(view)
+                    if not written:
+                        raise OSError(
+                            "short write to the seek store: "
+                            f"{len(rest) - len(view)} of {len(rest)}"
+                        )
+                    view = view[written:]
         except BaseException as exc:
             # Undo this write and its charge, and keep nothing more: the read goes
             # on, and a seek into what was not kept decodes again. An interrupt or a
@@ -582,13 +603,17 @@ class KeptRangesStream(DelegatingStream):
             file = self._file
             assert file is not None
             file.seek(at - _MEMORY_FIRST)
-            data = file.read(count)
-            if len(data) != count:
-                raise OSError(
-                    "the temporary file of kept member bytes is shorter than what was "
-                    "written to it"
-                )
-            parts.append(data)
+            # A raw read may return fewer bytes than asked: read on to ``count``.
+            data = bytearray()
+            while len(data) < count:
+                chunk = file.read(count - len(data))
+                if not chunk:
+                    raise OSError(
+                        "the temporary file of kept member bytes is shorter than "
+                        "what was written to it"
+                    )
+                data += chunk
+            parts.append(bytes(data))
         return parts[0] if len(parts) == 1 else b"".join(parts)
 
     # --- Close --------------------------------------------------------------------

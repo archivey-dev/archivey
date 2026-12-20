@@ -579,8 +579,9 @@ def test_verify_does_not_start_the_keeping(tmp_path: Path) -> None:
 def test_a_short_write_to_the_temporary_file_stops_keeping(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A full disk shows as a short write on an unbuffered file: it must fail the
-    # cache write there, not a later flush or the stream's close.
+    # A full disk shows as a write of nothing on an unbuffered file: it must fail
+    # the cache write there, not a later flush or the stream's close. A partial
+    # write is not a failure: the store writes on.
     import tempfile
 
     from archivey.internal.streams import kept_ranges
@@ -590,6 +591,7 @@ def test_a_short_write_to_the_temporary_file_stops_keeping(
     class _Full(io.RawIOBase):
         def __init__(self) -> None:
             self._file = real(buffering=0)
+            self._writes = 0
 
         def writable(self) -> bool:
             return True
@@ -598,6 +600,9 @@ def test_a_short_write_to_the_temporary_file_stops_keeping(
             return self._file.seek(offset, whence)
 
         def write(self, data: object) -> int:
+            self._writes += 1
+            if self._writes > 1:
+                return 0
             return self._file.write(bytes(data)[:1])  # type: ignore[call-overload]
 
         def read(self, size: int = -1) -> bytes:
@@ -641,3 +646,80 @@ def test_a_seek_back_from_the_end_starts_keeping(tmp_path: Path) -> None:
         stream.seek(-10, io.SEEK_END)
         assert stream.read() == _PAYLOAD[-10:]
         assert _decoded(reader) == before
+
+
+def test_a_raw_store_that_moves_few_bytes_per_call_still_serves_kept_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A raw file reads and writes at most about 2 GiB per call on Linux: a call
+    that moves fewer bytes than asked is not a short file or a full disk."""
+    import tempfile
+
+    from archivey.internal.streams import kept_ranges
+
+    real = tempfile.TemporaryFile
+
+    class _Small(io.RawIOBase):
+        def __init__(self) -> None:
+            self._file = real(buffering=0)
+
+        def writable(self) -> bool:
+            return True
+
+        def readable(self) -> bool:
+            return True
+
+        def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+            return self._file.seek(offset, whence)
+
+        def write(self, data: object) -> int:
+            return self._file.write(bytes(data)[:4096])  # type: ignore[call-overload]
+
+        def read(self, size: int = -1) -> bytes:
+            return self._file.read(min(size, 4096) if size >= 0 else 4096)
+
+        def close(self) -> None:
+            self._file.close()
+            super().close()
+
+    def small(*args: object, **kwargs: object) -> io.RawIOBase:
+        return _Small()
+
+    monkeypatch.setattr(kept_ranges, "_MEMORY_FIRST", 100)
+    monkeypatch.setattr(tempfile, "TemporaryFile", small)
+    with (
+        open_archive(_zip(tmp_path), seekable_members=True) as reader,
+        reader.open("m.bin") as stream,
+    ):
+        assert stream.read(20_000) == _PAYLOAD[:20_000]
+        stream.seek(0)
+        assert stream.read(20_000) == _PAYLOAD[:20_000]
+        stream.seek(0)
+        assert stream.read(20_000) == _PAYLOAD[:20_000]
+        kept = _kept(stream)
+        assert kept is not None
+        assert kept.kept_bytes == 20_000
+
+
+def test_a_seek_back_from_the_end_reports_the_decoders_restart(
+    tmp_path: Path,
+) -> None:
+    """A seek from the end lets the decoder go back itself, then starts keeping:
+    the rewind report still names the decoder's restart, as with keeping off."""
+    path = tmp_path / "lzma.zip"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_LZMA) as zf:
+        zf.writestr("m.bin", _PAYLOAD * 10)
+    for config in (_config(0), None):
+        with (
+            open_archive(path, seekable_members=True, config=config) as reader,
+            reader.open("m.bin") as stream,
+        ):
+            stream.read()
+            stream.seek(-10, io.SEEK_END)
+            assert stream.read() == _PAYLOAD[-10:]
+            counts = reader.diagnostics.counts
+            assert counts.get(DiagnosticCode.STREAM_REWIND_REDECOMPRESSES, 0) == 1
+            stream.seek(-10, io.SEEK_END)
+            assert stream.read() == _PAYLOAD[-10:]
+            counts = reader.diagnostics.counts
+            assert counts.get(DiagnosticCode.STREAM_REWIND_REDECOMPRESSES, 0) == 1
