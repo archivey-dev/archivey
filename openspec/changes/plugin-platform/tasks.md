@@ -148,10 +148,10 @@
 - [x] 1.1b The two imports of reader modules in `core.py` go (review F2): the ISO
   raw-sector refusal becomes a check the entry names, run before open and for a
   replacement too; the makeself hint reads the magic from the entry
-- [ ] 1.2 Registry built from entries; handler modules imported on first open
-  (first cut: the registry registers the whole table on its first use, and the
-  sequential containers come from the entries; one module per open comes with 1.3,
-  when detection reads the entries)
+- [x] 1.2 Registry built from entries; handler modules imported on first open
+  (the registry registers the whole table on its first use; a handler module loads on
+  the first open, probe or check of its format; the six `BaseArchiveReader` modules
+  still load with the table until they become handlers)
 - [ ] 1.3 Detection in three phases (design.md §4): family from data, bounded
   refinement after a signature match, availability; the probe step between them
 - [ ] 1.4 `refines` and `preempts` replace the deb-before-ar import order and the
