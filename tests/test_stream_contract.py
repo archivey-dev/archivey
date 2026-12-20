@@ -197,7 +197,6 @@ _NOT_BUILT: dict[str, str] = {
     "_ArrivedView": "an ArchiveSource",
     "Bcj2DecoderStream": "four BCJ2 input streams",
     "_Bzip2EmptyStreamCheck": "codec source views",
-    "_GzipTruncationCheckStream": "codec source views",
     "RapidgzipChildStream": "the rapidgzip extra",
     "_StdlibOnAcceleratorError": "codec source views",
     "_DeflateEndCheckStream": "codec source views",

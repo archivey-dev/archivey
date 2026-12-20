@@ -257,48 +257,18 @@ bzip2, deflate, and zlib into the same `compressed-streams` errors as stdlib pat
 `CorruptionError` or `TruncatedError`, never raw third-party exceptions. This
 translator SHALL account for platform-varying rapidgzip exception types/messages.
 
-For gzip through rapidgzip, the system SHALL backstop truncation by comparing full-read
-decompressed length modulo 2^32 with the gzip ISIZE trailer, for **any declared-seekable
-source** — a path or a caller-owned `BinaryIO` alike — not only path sources, and also when
-a declared decompressed size is set, since that checks only the length (no container
-declares a gzip size today, so this is a guard, not a reachable case). The ISIZE trailer
-value SHALL be captured up front (when the source is first inspected for backstop
-eligibility), so no per-read reopen of a path is required and a non-path source needs no
-seek while the accelerator is live. Where the whole output went through the reader, in
-order, the trailer SHALL instead be found by the CRC-32 of that output and its length: the
-eight bytes that end the file but for zero padding, and only where that CRC-32 occurs once
-from 72 bytes before the end of the non-zero data to 12 bytes after it. In a one-member file
-a forged copy of the eight bytes, appended after a wrong trailer, overlapping it or reaching
-back into the compressed data, SHALL NOT pass for it, since the real CRC-32 is then a second
-occurrence; a copy more than 56 bytes after the end of the real trailer is not excluded, and
-needs rapidgzip to read past those bytes without an error, which rapidgzip 0.16 does not do
-for ten or more unless they start a gzip header that runs past the end of the file, a shape
-the system SHALL hand to the stdlib engine before looking for the trailer. Where rapidgzip reaches EOF having delivered zero bytes, the system SHALL
-rewind the seekable source and re-decode through the stdlib gzip engine so recoverable
-prefixes stream and truncation still raises from a read (never `close()`). The backstop SHALL
-run once, on the first read or seek that meets the end of rapidgzip's output, and is spent
-after it; a seek short of that end SHALL leave it armed. The length compared is the position
-at that end, which a read that meets the end has whatever seeks came before. A seek that stops
-at the end of rapidgzip's output (a seek to the end, or one rapidgzip clamped short of its
-target) SHALL run the backstop there, the empty-EOF arm included. It SHALL first read the
-output from the end of the CRC-32 to the end of the output, so that the trailer is found by
-its CRC-32 as on a read, not by the ISIZE comparison alone. After a handover, at the backstop
-or during that read, the stdlib engine SHALL seek to the caller's target. So
-`seek(0, SEEK_END)` on a cut file raises as with the accelerator off and never returns a
-short size, and a read after a seek past the end never returns bytes from offset 0. On a
-mismatch the read SHALL be handed to the standard library decoder, whose verdict it then
-gives (`TruncatedError` for a cut, `CorruptionError` for a wrong ISIZE, a trailing-data
-report for appended bytes), except where a further gzip member follows the first: then the
-trailer records only the last member, and the backstop SHALL stand down when that trailer
-holds the CRC-32 and the length of the end of the output (`compressed-streams`, *An
-accelerator preserves the error contract*). A further member alone SHALL NOT stand it down,
-since rapidgzip ends a last member cut right after its header with no error. Before it compares
-the length or stands down, the backstop SHALL check that rapidgzip's decode reached the end
-of the source; a decode that stopped short of it SHALL be handed to the standard library
-decoder the same way. A `1f 8b 08` in the file SHALL count as a further member only when
-zlib's gzip decoder accepts the header there and decodes from it without an error, to the
-member's verified end or through a bounded probe; three bytes that turn up by chance in a
-compressed body, or a member the source ends inside, SHALL NOT silence the backstop.
+For gzip through rapidgzip, truncation and a wrong trailer SHALL raise as with the
+accelerator off, for any declared-seekable source, after any seek. rapidgzip 0.17, the
+floor, checks every member's CRC-32 and ISIZE and raises on a cut stream itself, so the
+system adds no trailer check of its own (the trailer backstop that 0.16 needed was
+removed on 2026-12-19, after a fuzz soak with it off found no difference). Where
+rapidgzip reaches EOF having delivered zero bytes, the system SHALL rewind the seekable
+source and re-decode through the stdlib gzip engine, so recoverable prefixes stream and
+truncation still raises from a read (never `close()`); a seek that meets the end of an
+empty output SHALL do the same. A data error from rapidgzip SHALL hand the read to the
+standard library decoder, whose verdict it then gives, and that decoder SHALL seek to
+the caller's target, so a read after a seek past the end never returns bytes from
+offset 0.
 
 A **caller-owned** source driven through the accelerator SHALL NOT be closed by the accelerator
 or its truncation wrapper (archivey never closes a source the caller owns); the accelerator's
@@ -386,8 +356,8 @@ accelerator path, and corruption inside a DEFLATE block SHALL still surface as
 | Case | Expected |
 | --- | --- |
 | Corrupt gzip/bzip2/deflate/zlib through rapidgzip | `CorruptionError`; raw accelerator exception never escapes |
-| Truncated gzip through rapidgzip from a seekable **path** | `TruncatedError` via ISIZE backstop / empty→stdlib, or `CorruptionError` from accelerator; never silent short read |
-| Truncated gzip through rapidgzip from a seekable **non-path** `BinaryIO` | Same as the path case — backstop active; caller source left open afterward |
+| Truncated gzip through rapidgzip from a seekable **path** | `TruncatedError` from rapidgzip's own check or empty→stdlib (on a read or a seek), or `CorruptionError` from accelerator; never silent short read |
+| Truncated gzip through rapidgzip from a seekable **non-path** `BinaryIO` | Same as the path case; caller source left open afterward |
 | Cut gzip or raw DEFLATE through rapidgzip: `seek(0, SEEK_END)`, or a seek past the end then a read | What the accelerator off gives (`TruncatedError`); never a short size, never bytes from offset 0 at the caller's position |
 | Truncated gzip/zlib/deflate that aborts rapidgzip, any source, any access pattern | The process survives; the bytes and the error of the standard library decoder (`TruncatedError`) |
 | A fault signal ends the child on a valid stream | The standard library reads on from the delivered position; the caller loses nothing |
@@ -403,9 +373,9 @@ accelerator path, and corruption inside a DEFLATE block SHALL still surface as
 | Valid concatenated multi-member gzip | Decompresses fully without false truncation |
 | A gzip member cut short and followed by a complete member, through rapidgzip, with the last trailer right or forged to match the bytes delivered | The error of the accelerator `OFF` |
 | Concatenated gzip or BGZF through rapidgzip whose last member is cut anywhere, right after its header included, or has a wrong ISIZE, however many members come before it | The bytes and the error of the accelerator `OFF` |
-| Valid concatenated gzip or BGZF through rapidgzip, an empty last member included, whatever the size of the last member | Read by rapidgzip to the end, with no handover to the standard library and a read-back of at most 4 MiB per trailer candidate; an empty last member whose header starts more than 1 KiB before the end of the non-zero data (a long `FNAME`) is handed over, with the same bytes and no error |
-| Concatenated gzip through rapidgzip whose last member is cut, with its last four bytes forged to the length, read after a seek that skipped output, the forged length starting before or after the seek target, or after a `SEEK_SET` to exactly the length of the output | `TruncatedError`, as with the accelerator `OFF`; a candidate starting before the seek target reads back the skipped part, up to 64 MiB in all, past which the standard library decides |
-| Cut or wrong-ISIZE one-member gzip through rapidgzip, after any seek, or with `1f 8b 08` in its body | The error of the accelerator `OFF`; after a seek short of the end that skipped output, then a read to the end, a wrong ISIZE hidden by four appended bytes equal to the length is the one exception |
+| Valid concatenated gzip or BGZF through rapidgzip, an empty last member included (a long `FNAME` too), whatever the size of the last member | Read to the end with the bytes of the accelerator `OFF` and no error |
+| Concatenated gzip through rapidgzip whose last member is cut, with its last four bytes forged to the length, read after a seek that skipped output, the forged length starting before or after the seek target, or after a `SEEK_SET` to exactly the length of the output | `TruncatedError`, as with the accelerator `OFF` |
+| Cut or wrong-ISIZE one-member gzip through rapidgzip, after any seek, or with `1f 8b 08` in its body | The error of the accelerator `OFF` |
 | Cut gzip whose last four bytes are forged to the length rapidgzip delivers: `seek(0, SEEK_END)`, or that seek, then `seek(0)` and a read | `TruncatedError`, as with the accelerator `OFF` |
 | Valid gzip with NUL padding, seek through rapidgzip | Lands and reads as with the accelerator `OFF` |
 | bzip2 through the accelerator with junk, a damaged stream header, or a stream whose block and end-of-stream magics are damaged, before or between streams | The bytes and the error of the accelerator `OFF`; no byte from after the skipped region reaches the caller, also after a seek past it |

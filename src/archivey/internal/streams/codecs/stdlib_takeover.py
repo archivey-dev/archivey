@@ -222,10 +222,11 @@ class _StdlibOnAcceleratorError(DelegatingStream):
     error (a closed source) that ``ArchiveStream`` reports as one.
 
     ``empty_to_stdlib`` hands a stream that ends before its first byte to the standard
-    library, which decodes a valid empty stream to nothing as well and raises on a cut
-    one. rapidgzip ends a raw DEFLATE stream cut before any output softly (``03``, a
-    final block with no end code, reads as empty). The second decode costs nothing that
-    matters: the stream produced no output.
+    library, on the read or the seek that meets that end, and the standard library
+    decodes a valid empty stream to nothing as well and raises on a cut one. rapidgzip
+    ends a raw DEFLATE stream cut before any output softly (``03``, a final block with
+    no end code, reads as empty), and a gzip cut after its header too. The second
+    decode costs nothing that matters: the stream produced no output.
     """
 
     readinto_passthrough = False
@@ -337,6 +338,16 @@ class _StdlibOnAcceleratorError(DelegatingStream):
                 if not self._takes_over(exc):
                     raise
                 self._switch(resume=True)
+                self._position = self._restarting(inner_seek)
+            if (
+                self._empty_to_stdlib
+                and not self.switched
+                and self._position == 0
+                and _seek_reached_end(offset, whence, self._position)
+            ):
+                # A seek that meets the end of an empty output reads nothing, so the
+                # read's empty-output switch above never runs for it.
+                self._switch()
                 self._position = self._restarting(inner_seek)
         return self._position
 

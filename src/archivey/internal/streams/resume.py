@@ -6,7 +6,7 @@ on decompressing streams. Implementations:
 
 - own a table — ``DecompressorStream``, ``RapidgzipChildStream`` (the child's index)
 - preserve that offset space — ``ArchiveStream``, ``OutputCountingStream``,
-  ``VerifyingStream``, ``_GzipTruncationCheckStream``
+  ``VerifyingStream``
 - translate the offset space — ``AesDecryptStream`` (ciphertext to plaintext),
   ``SlicingStream`` (contiguous window; ``SharedView`` inherits it)
 

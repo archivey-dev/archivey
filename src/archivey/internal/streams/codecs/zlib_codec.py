@@ -198,9 +198,8 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
     ``MemberVerifier.read`` in ``verify.py``), so up to one chunk fewer arrives than
     with the accelerator off. The error type is the same.
 
-    As in :class:`_GzipTruncationCheckStream`, the check runs on the call that reaches
-    the end (ADR 0014: never from ``close()``), and a verdict once raised is raised again
-    at every later end of data.
+    The check runs on the call that reaches the end (ADR 0014: never from ``close()``),
+    and a verdict once raised is raised again at every later end of data.
     """
 
     readinto_passthrough = False
@@ -483,17 +482,16 @@ class _DeflateEndCheckStream(_EndCheckStream):
     and an error from it is the caller's source failing, which reaches the caller.
 
     The check runs once, on the first read or seek that meets the end of rapidgzip's
-    output, as in :class:`_GzipTruncationCheckStream` (ADR 0014: never from
-    ``close()``), and is spent after it. A completing ``read()`` reaches the end itself
-    so that it raises. A seek short of the end leaves the check armed. A seek that stops
-    at the end (a seek to the end, or one rapidgzip clamped) runs the same check a read
-    there runs, at the same offset: raw DEFLATE has no checksum that a skipped stretch
-    of output would leave behind. When the standard library takes over, it seeks to the
-    caller's target, and raises or holds that position, as with the accelerator off.
-    After a takeover the standard library owns the end. With a declared size, the
-    ``VerifyingStream`` probe past that size is the read that meets the end,
-    and a failed verifying event withholds its chunk (as for zlib, see
-    :class:`_ZlibAdlerCheckStream`): the error type is the same as with the
+    output (ADR 0014: never from ``close()``), and is spent after it. A completing
+    ``read()`` reaches the end itself so that it raises. A seek short of the end leaves
+    the check armed. A seek that stops at the end (a seek to the end, or one rapidgzip
+    clamped) runs the same check a read there runs, at the same offset: raw DEFLATE has
+    no checksum that a skipped stretch of output would leave behind. When the standard
+    library takes over, it seeks to the caller's target, and raises or holds that
+    position, as with the accelerator off. After a takeover the standard library owns
+    the end. With a declared size, the ``VerifyingStream`` probe past that size is the
+    read that meets the end, and a failed verifying event withholds its chunk (as for
+    zlib, see :class:`_ZlibAdlerCheckStream`): the error type is the same as with the
     accelerator off, and up to one chunk fewer arrives.
     """
 

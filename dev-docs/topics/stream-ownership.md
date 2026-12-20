@@ -79,7 +79,6 @@ to reach.
 | Class | Close must reach |
 | --- | --- |
 | `LockedStream` | tar `extractfile` / the stream a plugin's `open_member` returned |
-| `_GzipTruncationCheckStream` | the rapidgzip accelerator |
 | `OutputCountingStream` | mid-chain; inner is already a non-closing wrapper (see above) |
 | `SeekCountingStream` | mid-chain; inner is already a non-closing wrapper (see above) |
 | `CountingReader` | mid-chain; inner is already a non-closing wrapper (see above) |

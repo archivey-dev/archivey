@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import lzma
 import os
-import zlib
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -807,49 +806,6 @@ def _check_against_reference(what: str, got: bytes, ref: bytes, *, at: int = 0) 
         )
 
 
-def _gzip_ignoring_lengths(data: bytes) -> bytes | None:
-    """The content of a concatenated gzip ``data`` whose ISIZE may be wrong where the
-    spec accepts that, or ``None`` when it fails on anything else, or is a single member.
-
-    rapidgzip checks each member's CRC-32, and the spec accepts a wrong ISIZE over data
-    the CRC-32 confirms in a file of several members: a malformed trailer, not damaged
-    data. That is a member another member follows. The last member's is checked by the
-    backstop, against the end of the output, whatever comes before it, so a wrong ISIZE
-    there is never excused, nor in a file of one member, with or without padding or other
-    bytes after it.
-    zlib checks the CRC-32 before the length, so a member that fails only "incorrect
-    length check" has its data confirmed. Fed a byte at a time so the output before that
-    error is kept and the member's end is known; only called on the rare input where the
-    two decodes disagree that way.
-    """
-    out = bytearray()
-    pos = 0
-    members: list[bool] = []  # whether each failed the length check
-    while pos < len(data):
-        if not any(data[pos:]):
-            break  # zero padding after the last member, as GzipFile skips it
-        decoder = zlib.decompressobj(31)
-        bad_length = False
-        while True:
-            if pos >= len(data):
-                return None  # cut inside a member
-            try:
-                out += decoder.decompress(data[pos : pos + 1])
-            except zlib.error as exc:
-                if "incorrect length check" not in str(exc):
-                    return None
-                pos += 1
-                bad_length = True
-                break
-            pos += 1
-            if decoder.eof:
-                break
-        members.append(bad_length)
-    if len(members) < 2 or members[-1]:
-        return None
-    return bytes(out)
-
-
 def make_accel_codec_one(codec: Codec, *, sized: bool) -> Callable[[bytes], None]:
     """Build a differential target for ``codec`` with its accelerator forced on.
 
@@ -876,11 +832,6 @@ def make_accel_codec_one(codec: Codec, *, sized: bool) -> Callable[[bytes], None
                     error is None
                     and ref_error is not None
                     and len(got) < _MAX_STREAM_READ_BYTES
-                    and not (
-                        codec is Codec.GZIP
-                        and "incorrect length check" in str(ref_error)
-                        and _gzip_ignoring_lengths(data) == got
-                    )
                 ):
                     raise AssertionError(
                         f"accelerated read ended cleanly after {len(got)} bytes; "

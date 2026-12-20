@@ -224,11 +224,12 @@ class _Bzip2EmptyStreamCheck(_EndCheckStream):
     concatenated empty record.
 
     A caller ``seek`` that lands away from offset 0 before the first read disarms the
-    check, as it does for the gzip backstop: the stream has shown it has content there.
-    That cannot hide garbage. For input it reads as empty, the decoder clamps every seek
-    to 0 (measured on rapidgzip 0.16: ``seek(100)`` over 40 000 zero bytes returns 0), so
-    the check stays armed, and that seek, landing short of its target at the decoder's
-    end, falls back there: the error arrives at the seek, as it would at a read.
+    check, as it does for the takeover's ``empty_to_stdlib``: the stream has shown it
+    has content there. That cannot hide garbage. For input it reads as empty, the
+    decoder clamps every seek to 0 (measured on rapidgzip 0.16: ``seek(100)`` over
+    40 000 zero bytes returns 0), so the check stays armed, and that seek, landing short
+    of its target at the decoder's end, falls back there: the error arrives at the seek,
+    as it would at a read.
 
     The decoder also skips what it cannot read between blocks. It finds blocks by their
     magic, so junk between a stream header at the start of the file and the first block,

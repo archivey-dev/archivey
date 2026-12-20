@@ -84,6 +84,12 @@ line. How to write the entry: see
   0.16.1. With 0.17.0, a gzip member before the last with a wrong size field raises,
   as it does without rapidgzip, and several zlib streams under a forged trailer read
   back as the first stream only.
+- With rapidgzip installed, a gzip member after the first whose header sets a reserved
+  flag bit now reads like a normal member; without rapidgzip it raises
+  `UnsupportedFeatureError`. On macOS the same goes for a later member whose header
+  checksum does not match (`CorruptionError` without rapidgzip). archivey no longer
+  re-reads the end of each gzip file to check its size field, since rapidgzip 0.17.0
+  checks every member itself.
 - The `[recommended]` extra needs pyppmd 1.3.3 or later. pyppmd 1.3.2 fixes crashes on
   damaged or crafted PPMd data, and 1.3.3 an abort while decoding. With an older pyppmd
   installed, every 7z PPMd member now fails with `TruncatedError`; upgrade pyppmd.

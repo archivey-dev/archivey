@@ -153,17 +153,19 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
     unzip read the first stream and report a bad CRC. No known tool writes such a member. The second
     is a `.zz` file holding several zlib streams whose last checksum covers them all, opened with
     `use_rapidgzip=ON`: reading it to the end, or seeking there, returns every stream, where the
-    standard library returns the first and reports the rest as trailing data. The third is a cut
-    `.gz` file whose last eight bytes are made the CRC-32 and length of the data before the cut: it
-    can read short with no error, where the standard library raises `CorruptionError`. ZIP and 7z
-    members aren't affected, since their stored size and CRC catch short data. Turn rapidgzip off if
-    your code must refuse the first or third shape, or read only the first stream of the second (add
-    `DiagnosticPolicy.STRICT` to refuse the second).
+    standard library returns the first and reports the rest as trailing data. The third is a `.gz`
+    file whose second or later member sets a header flag bit the format reserves: it reads with no
+    error, where the standard library raises `UnsupportedFeatureError`. On macOS, where rapidgzip is
+    built without ISA-L, the same goes for a later member whose header checksum does not match (the
+    standard library raises `CorruptionError`). Each member's data is still checked against its
+    CRC-32. Turn rapidgzip off if your code must refuse the first or third
+    shape, or read only the first stream of the second (add `DiagnosticPolicy.STRICT` to refuse the
+    second).
 
     ??? note "Why not check for it?"
         rapidgzip doesn't say where a DEFLATE stream ends. Archivey checks the end of the data
-        from the last place rapidgzip can restart from, which catches a cut stream (unless it's
-        crafted as the third shape is) and any bytes after the last one. Finding where an earlier
+        from the last place rapidgzip can restart from, which catches a cut stream and any bytes
+        after the last one. Finding where an earlier
         stream ended would mean decompressing the member again from the start, which costs as much
         as reading it without rapidgzip.
 

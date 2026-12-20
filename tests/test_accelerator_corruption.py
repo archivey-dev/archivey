@@ -29,16 +29,12 @@ from archivey.internal.config import (
     StreamConfig,
 )
 from archivey.internal.streams.codecs import Codec, CodecParams, open_codec_stream
-from archivey.internal.streams.codecs.gzip_codec import (
-    _GzipTruncationCheckStream,
-    _stdlib_gzip,
-)
 from archivey.internal.streams.codecs.stdlib_takeover import (
     _SourceViews,
     _StdlibOnAcceleratorError,
 )
 from archivey.internal.streams.decompressor_stream import DataAfterEndError
-from tests.conftest import CPYTHON, assert_raised_again
+from tests.conftest import CPYTHON
 from tests.corruption_util import (
     is_corruption_not_truncation,
     raises_corruption_not_truncation,
@@ -49,7 +45,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import BinaryIO
 
-    from archivey.internal.streams.codecs import CodecSource
 
 _GZ_ON = StreamConfig(use_rapidgzip=AcceleratorMode.ON)
 _BZ_ON = StreamConfig(use_indexed_bzip2=AcceleratorMode.ON)
@@ -427,11 +422,9 @@ def test_gzip_cut_member_with_a_forged_isize_raises(
             action(s)
 
 
-# --- rapidgzip truncation backstop on non-path (caller-owned) seekable sources ---------
-# The backstop was path-only; these assert parity for a caller-owned BinaryIO (BytesIO or a
-# real file object), where the accelerator + multi-member scan coordinate through a
-# SharedSource view and the caller's source is never closed (see OpenSpec
-# `gzip-truncation-backstop-any-seekable`).
+# --- rapidgzip truncation on non-path (caller-owned) seekable sources -------------------
+# A cut gzip from a caller-owned BinaryIO (BytesIO or a real file object) raises as from
+# a path, and the caller's source is never closed.
 
 
 def test_rapidgzip_stream_truncation_is_reported() -> None:
@@ -683,73 +676,6 @@ def test_indexed_bzip2_seek_before_read_still_raises(
     ):
         s.seek(100)
         s.read()
-
-
-def _soft_short_backstop() -> tuple[_GzipTruncationCheckStream, bytes]:
-    """The gzip backstop, as ``GzipCodec.open`` builds it, over a cut file and an inner
-    that ends early without raising, as rapidgzip does on some cuts: a prefix, then a
-    clean EOF."""
-    payload = b"".join(f"line {i:05d} of the payload\n".encode() for i in range(4000))
-    whole = gzip.compress(payload)
-    cut = whole[: len(whole) // 2]
-    prefix = payload[: len(payload) // 8]
-    views = _SourceViews(lambda: io.BytesIO(cut))
-
-    def open_stdlib(fallback: CodecSource) -> BinaryIO:
-        return _stdlib_gzip(fallback, DEFAULT_STREAM_CONFIG)
-
-    stream = _GzipTruncationCheckStream(
-        _StdlibOnAcceleratorError(
-            io.BytesIO(prefix),
-            views=views,
-            open_stdlib=open_stdlib,
-            label="gzip",
-            empty_to_stdlib=True,
-        ),
-        views=views,
-        isize=int.from_bytes(cut[-4:], "little"),
-        source_len=len(cut),
-    )
-    return stream, prefix
-
-
-def _drain(stream: _GzipTruncationCheckStream, read_all: bool, got: bytearray) -> None:
-    if read_all:
-        got += stream.read()
-        return
-    while block := stream.read(4096):
-        got += block
-
-
-@pytest.mark.parametrize("read_all", [True, False], ids=["read_all", "chunked"])
-def test_gzip_backstop_keeps_raising_after_its_own_truncation(read_all: bool) -> None:
-    """The ISIZE backstop hands a soft EOF on a cut file to the standard library, which
-    raises the truncation; a later read raises the same error instead of reading as a
-    clean, empty end, and a seek back re-reads the prefix to the same error, not to a
-    clean EOF."""
-    stream, prefix = _soft_short_backstop()
-    got = bytearray()
-    with pytest.raises(TruncatedError) as first:
-        _drain(stream, read_all, got)
-    with pytest.raises(TruncatedError) as again:
-        stream.read(4096)
-    assert_raised_again(again.value, first.value)
-    assert stream.seek(0) == 0
-    reread = bytearray()
-    with pytest.raises(TruncatedError) as second:
-        _drain(stream, read_all, reread)
-    # The seek restarts the standard library's decoder, which reaches the same error
-    # again at the same place: a new instance, of the same type, with the same message.
-    assert type(second.value) is type(first.value)
-    assert str(second.value) == str(first.value)
-    # A chunked read delivers what the standard library decodes before the cut, past
-    # the accelerator's prefix, and the re-read delivers it again before the error;
-    # read() raises without returning it, both times.
-    if read_all:
-        assert got == reread == b""
-    else:
-        assert bytes(got).startswith(prefix) and len(got) > len(prefix)
-        assert reread == got
 
 
 class _SourceFailingMidway(io.BytesIO):
