@@ -229,7 +229,9 @@ class RarSpool:
             return SharedSource(source, wrap_handle=wrap), None
 
         joined = source.joined
-        if isinstance(joined, ConcatenatedFile):
+        # A RAR file cut into byte slices (``x.rar.part1`` …) is one RAR file once
+        # joined, read as a stream below; only RAR's own volumes are a set here.
+        if isinstance(joined, ConcatenatedFile) and not source.is_byte_slices:
             paths = source.volume_paths
             if paths:
                 # An explicit list of volume files is used as given, in the order

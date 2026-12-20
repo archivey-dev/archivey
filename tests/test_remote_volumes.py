@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import shutil
 import struct
+import tarfile
 import zipfile
 import zlib
 from collections.abc import Iterator
@@ -229,11 +230,12 @@ def test_a_remote_volume_that_expects_no_other_names_the_list(
     assert REMOTE_VOLUMES_AS_LIST not in str(caught.value)
 
 
-def test_a_local_numbered_first_part_alone_keeps_its_message(tmp_path: Path) -> None:
-    """The remedy is for a remote part: a local one was searched for."""
-    (tmp_path / "x.zip.001").write_bytes(b"part")
-    with pytest.raises(TruncatedError, match="found part 1 only") as caught:
-        open_archive(tmp_path / "x.zip.001")
+def test_a_local_numbered_part_alone_keeps_its_message(tmp_path: Path) -> None:
+    """The remedy is for a remote part: a local one was searched for. (A local first
+    part alone is read as the file it starts.)"""
+    (tmp_path / "x.zip.002").write_bytes(b"part")
+    with pytest.raises(TruncatedError, match="found part 2 only") as caught:
+        open_archive(tmp_path / "x.zip.002")
     assert REMOTE_VOLUMES_AS_LIST not in str(caught.value)
 
 
@@ -248,6 +250,36 @@ def test_a_list_of_open_files_opens_a_numbered_set(fs: CountingMemoryFS) -> None
             members
         )
     assert fs.listings == 0
+
+
+def test_a_list_of_open_files_opens_a_split_tar_gz(fs: CountingMemoryFS) -> None:
+    """A file cut by ``split`` and published as ``x.tar.gz.part01`` … is read as the
+    ``.tar.gz`` it was, from a list of its parts."""
+    members = {f"m{i}.txt": f"member {i}\n".encode() * 300 for i in range(4)}
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    data = buf.getvalue()
+    step = -(-len(data) // 3)
+    for index, start in enumerate(range(0, len(data), step), 1):
+        fs.pipe(f"/d/x.tar.gz.part{index:02d}", data[start : start + step])
+    files = [
+        OpenFile(fs, f"/d/x.tar.gz.part{index:02d}", mode="rb") for index in (1, 2, 3)
+    ]
+    with open_archive(files) as reader:
+        assert reader.info.is_multivolume is True
+        assert {m.name: reader.read(m) for m in reader.members() if m.is_file} == (
+            members
+        )
+    assert fs.listings == 0
+    gapped = [
+        OpenFile(fs, f"/d/x.tar.gz.part{index:02d}", mode="rb") for index in (1, 3)
+    ]
+    with pytest.raises(TruncatedError, match="missing part 2"):
+        open_archive(gapped)
 
 
 @pytest.mark.parametrize("named", sorted(RAR_SETS))

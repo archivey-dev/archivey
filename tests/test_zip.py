@@ -1252,13 +1252,13 @@ def test_split_segment_name_rejected(tmp_path: Path) -> None:
 def test_sevenzip_split_segment_without_siblings_rejected(tmp_path: Path) -> None:
     # A 7-Zip .zip.NNN part whose siblings are not on disk cannot be rejoined.
     # Each file gets its own directory so no set can be discovered around it.
+    # A first part alone is read as the ZIP it starts (maintainer ruling,
+    # 2026-12-20): here the whole archive, so it reads with no error.
     first = tmp_path / "alone" / "archive.zip.001"
     first.parent.mkdir()
     first.write_bytes(_stdlib_zip_bytes())
-    with pytest.raises(TruncatedError, match="Incomplete multi-volume set") as excinfo:
-        open_archive(first)
-    assert "found part 1 only" in str(excinfo.value)
-    assert "archive.zip.002" in str(excinfo.value)
+    with open_archive(first) as archive:
+        assert archive.members()
 
     later = tmp_path / "orphan" / "archive.zip.003"
     later.parent.mkdir()
@@ -1272,7 +1272,7 @@ def test_sevenzip_split_segment_without_siblings_rejected(tmp_path: Path) -> Non
 
 def test_volume_shaped_name_honours_explicit_non_zip_format(tmp_path: Path) -> None:
     # A volume-shaped suffix must not override an explicit non-ZIP format= (P8).
-    # Real tar.gz bytes under a .z01 / .zip.001 name still open when the caller asserts TAR_GZ.
+    # Real tar.gz bytes under a .z01 / .zip.002 name still open when the caller asserts TAR_GZ.
     import io
     import tarfile
 
@@ -1292,7 +1292,7 @@ def test_volume_shaped_name_honours_explicit_non_zip_format(tmp_path: Path) -> N
         assert [m.name for m in ar.members()] == ["hello.txt"]
         assert ar.read("hello.txt") == b"hello"
 
-    numbered = tmp_path / "payload.zip.001"
+    numbered = tmp_path / "payload.zip.002"
     numbered.write_bytes(raw)
     with pytest.raises(TruncatedError, match="Incomplete multi-volume set"):
         open_archive(numbered)

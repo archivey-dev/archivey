@@ -254,6 +254,9 @@ class SingleFileReader(BaseArchiveReader):
             open_site=open_site,
         )
         self._source = source
+        # More than one only for a file cut into byte slices (``x.gz.part01`` …),
+        # joined before this reader sees it.
+        self._volume_count = source.volume_count
         self._stream_codec = stream_codec_for_format(format.stream)
         self._codec = self._stream_codec.codec
         self._seekable = source.seekable()
@@ -798,7 +801,7 @@ class SingleFileReader(BaseArchiveReader):
             member_count=1,
             comment=None,
             is_encrypted=False,
-            is_multivolume=False,
+            is_multivolume=self._volume_count > 1,
             cost=cost,
         )
 
