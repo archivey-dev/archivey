@@ -440,6 +440,52 @@ def _drain_into(
         buf += more
 
 
+class _EndCheckStream(DelegatingStream):
+    """A check around rapidgzip's output that reads on at the end (an end check, a
+    handover to the standard library) inside a read to the end.
+
+    Such a read takes output in several reads from below before it returns. When a
+    later one raises, the earlier ones have left the stream below, so the read seeks
+    back to where it started (the stream is seekable), and a retry returns every byte
+    or raises again. An archivey error is a verdict on the data, which the checks
+    raise again on later reads themselves, so the read does not seek back for it.
+    A check that marks itself run before its own reads re-arms itself when one of them
+    raises with no verdict (before any handover), so the retry checks again.
+    Subclasses read in :meth:`_read`. A seek back that fails too leaves the read's
+    own error to propagate.
+    """
+
+    # The read to the end seeks back on a failure; readinto goes through it.
+    readinto_passthrough = False
+
+    @override
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._checkClosed()
+        if size is not None and size >= 0:
+            return self._read(size)
+        start = self.tell()
+        try:
+            return self._read(-1)
+        except ArchiveyError:
+            # A verdict on the data (a cut, a bad check): the stream raises it again
+            # on later reads itself, from where the read stopped.
+            raise
+        except BaseException:
+            try:
+                self.seek(start)
+            except Exception:  # noqa: BLE001, S110 - the read's error is the one to raise
+                pass
+            raise
+
+    def _read(self, size: int, /) -> bytes:
+        raise NotImplementedError
+
+    def nearest_resume_offset(self, target: int) -> int | None:
+        # Each subclass defines its own as well: the resume-offset inventory
+        # (tests/test_stream_bases.py) wants every forwarding class to opt in.
+        return ask_resume_offset(self._inner, target)
+
+
 class _TypedAfterSwitch:
     """:meth:`_StdlibOnAcceleratorError._typed_after_switch`. A class rather than a
     ``contextlib.contextmanager`` generator: on CPython 3.12 a generator that raises a

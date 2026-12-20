@@ -8,9 +8,9 @@ proxy forwards each call with its arguments unchanged, so a codec's per-library 
 (zlib's ``max_length=0`` meaning "no limit", the others' ``-1``) stay where they are.
 
 The libraries that re-enable the GIL on a free-threaded build (brotli, inflate64,
-pyppmd) are never imported here when isolated, nor is compress-utils: their exception
-types have stand-ins (:class:`BrotliChildError`, :class:`PpmdChildError`,
-:class:`LzoChildError`) that the codecs catch and translate alongside the real ones.
+pyppmd) are never imported here when isolated: their exception types have stand-ins
+(:class:`BrotliChildError`, :class:`PpmdChildError`) that the codecs catch and
+translate alongside the real ones.
 """
 
 from __future__ import annotations
@@ -29,7 +29,6 @@ from archivey.internal.streams.codecs.decoder_child import (
     decoder_child_unavailable_reason,
     isolation_error,
 )
-from archivey.internal.streams.codecs.decoder_worker import compress_utils_has
 from archivey.internal.streams.native_memory import note_native_memory
 
 if TYPE_CHECKING:
@@ -64,11 +63,6 @@ class PpmdChildError(ValueError):
     """
 
 
-class LzoChildError(ValueError):
-    """Stand-in for ``compress_utils.CompressError`` raised by its LZO1X decoder in a
-    child process."""
-
-
 def _known(*classes: type[Exception] | None) -> dict[tuple[str, str], type[Exception]]:
     return {
         (cls.__module__, cls.__qualname__): cls for cls in classes if cls is not None
@@ -80,9 +74,6 @@ _LZMA_ERRORS = _known(lzma.LZMAError)
 
 
 # Matched by type name alone ("*"): the modules that raise them differ by build.
-_LZO_ERRORS: dict[tuple[str, str], type[Exception]] = {
-    ("*", "CompressError"): LzoChildError
-}
 _BROTLI_ERRORS: dict[tuple[str, str], type[Exception]] = {
     ("*", "error"): BrotliChildError
 }
@@ -362,43 +353,6 @@ class Natives:
             return child.call("decompress", block, (), kwargs)
         finally:
             child.close()
-
-    def lzo_decompress(self, block: bytes, limit: int) -> bytes:
-        """``compress_utils.decompress(block, "lzo", expected_size=limit)``: one raw
-        LZO1X block, decoded to at most ``limit`` bytes. Needs compress-utils; not
-        imported here when isolated, where it raises :class:`LzoChildError` for
-        ``CompressError``."""
-        if not self.isolated:
-            module = deps.compress_utils.load()
-            assert module is not None
-            return module.decompress(block, "lzo", expected_size=limit)
-        child = self._child("lzo", known=_LZO_ERRORS)
-        try:
-            return child.call("decompress", block, ("lzo", limit))
-        finally:
-            child.close()
-
-    def lzo_available(self) -> bool:
-        """Whether compress-utils, where :meth:`lzo_decompress` runs, was built with
-        LZO1X. Needs compress-utils; isolated, the child is asked."""
-        if not self.isolated:
-            module = deps.compress_utils.load()
-            assert module is not None
-            return compress_utils_has(module, "lzo")
-        child = self._child("lzo", known=_LZO_ERRORS)
-        try:
-            child.call("available", None, ("lzo",))
-            return child.result is True
-        finally:
-            child.close()
-
-    def lzo_errors(self) -> tuple[type[Exception], ...]:
-        """The exception types :meth:`lzo_decompress` raises on bad data."""
-        if self.isolated:
-            return (LzoChildError,)
-        module = deps.compress_utils.load()
-        assert module is not None
-        return (module.CompressError,)
 
     def brotli_decompressor(self) -> Any:
         """A ``brotli.Decompressor``; needs brotli installed. Not imported here when

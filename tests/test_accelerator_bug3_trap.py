@@ -1,14 +1,15 @@
 """Bug 3 containment: rapidgzip must not abort the process when its caller-owned source
 faults mid-decode (``dev-docs/known-issues.md`` Bug 3).
 
-rapidgzip ``std::terminate``s (SIGABRT) when a Python source callback raises while it is
-decoding — classically, the caller closes their own source underneath a live accelerator. No
-Python ``try/except`` can contain that abort. ``_open_rapidgzip`` runs rapidgzip in a child
-process and serves the child's reads of a caller-owned source from this process, so the fault
-is raised here as a normal Python exception, and rapidgzip only ever sees an end of input. The
-bzip2 decoder runs in the same kind of child. Each scenario runs in its own subprocess
-so an abort is contained; the assertion is that the **untrapped** raw path aborts
-(documenting the hazard) while archivey's path exits cleanly with a Python-level error.
+rapidgzip 0.16 ``std::terminate``d (SIGABRT) when a Python source callback raised while
+it was decoding — classically, the caller closes their own source underneath a live
+accelerator. No Python ``try/except`` can contain that abort. ``_open_rapidgzip`` runs
+rapidgzip in a child process and serves the child's reads of a caller-owned source from
+this process, so the fault is raised here as a normal Python exception, and rapidgzip
+only ever sees an end of input. The bzip2 decoder runs in the same kind of child. Each
+scenario runs in its own subprocess so an abort is contained. archivey's path must exit
+cleanly with a Python-level error. The **untrapped** raw path is a canary: 0.16 aborted
+there, 0.17 does not on Linux.
 """
 
 from __future__ import annotations
@@ -103,18 +104,19 @@ def _run(script: str) -> subprocess.CompletedProcess[bytes]:
     )
 
 
-def test_bug3_untrapped_raw_rapidgzip_aborts() -> None:
-    """Baseline: the raw accelerator over a source closed underneath it aborts the process.
+def test_bug3_untrapped_raw_rapidgzip_does_not_abort_on_linux() -> None:
+    """Canary: the raw accelerator over a source closed underneath it.
 
-    This is the hazard archivey contains; if a future rapidgzip stops aborting here, this
-    assertion flips and the trap can be reconsidered.
+    rapidgzip 0.16 aborted the process here, which is the hazard archivey's trap
+    contains. 0.17 survives it on Linux. If this assertion fails again, the trap is
+    still load-bearing; while it holds, the trap can be reconsidered.
     """
     pytest.importorskip("rapidgzip")
+    if not sys.platform.startswith("linux"):
+        pytest.skip("characterised on Linux only")
     proc = _run(_UNTRAPPED)
-    # SIGABRT: negative return code (killed by signal) or the 134 convention; and it never
-    # reached the NO_ABORT print.
-    assert proc.returncode != 0, proc.stdout
-    assert b"NO_ABORT" not in proc.stdout
+    assert proc.returncode == 0, (proc.returncode, proc.stdout, proc.stderr[-2000:])
+    assert b"NO_ABORT" in proc.stdout
 
 
 def test_bug3_trapped_archivey_survives_and_reraises() -> None:

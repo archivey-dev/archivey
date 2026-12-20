@@ -1040,12 +1040,10 @@ class ReaderContext:
     # reader that decodes past members itself (CAB's folder skip). Internal, set by
     # the adapter; not for plugins.
     _nest: NestDraws | None = None
-    # ``_track_decoded(stream)`` counts and draws ``stream``'s bytes as a member
-    # stream's are (the measurement counter, the nest's decoded-byte cap, and the
-    # listing's while listing work runs), for a built-in reader that decodes a member
-    # outside its stream (ARJ's password full check). Internal, set by the adapter;
-    # not for plugins.
-    _track_decoded: Callable[[BinaryIO], BinaryIO] | None = None
+    # ``_count_decoded(n)`` adds ``n`` bytes ``skip_decoded`` decodes to the reader's
+    # measurement counter (``io_stats().bytes_decompressed``); ``None`` when
+    # measurement is off. Internal, set by the adapter; not for plugins.
+    _count_decoded: Callable[[int], None] | None = None
     # ``_listing_draw(n)`` counts ``n`` bytes the reader decodes itself (DMG's runs)
     # toward ``ListingLimits.max_decoded_bytes``, raising past the cap. It counts only
     # while listing work runs on this thread, so a member read is not counted.
@@ -1561,6 +1559,8 @@ class ReaderContext:
                 break
             if nest is not None:
                 nest._draw_bytes(got)
+            if self._count_decoded is not None:
+                self._count_decoded(got)
             skipped += got
         return skipped
 
@@ -2221,6 +2221,9 @@ class CodecCall:
         fails. If the object has a ``libraries_used()`` method, it
         returns those it uses: archivey lists them in ``ArchiveReader.backends_used``,
         and returns ``None`` when it uses none (one that imports but cannot decode).
+        archivey asks once, right after building the object; where the object runs in
+        a decoder child, the handler's later calls get that answer without asking the
+        child again. So the answer must not change once the object is built.
         Without that method, every library passed is listed. If it has a
         ``libraries_failed()`` method, it returns a dict of each library passed that
         was found but failed to import, to why (a string): archivey logs a warning for

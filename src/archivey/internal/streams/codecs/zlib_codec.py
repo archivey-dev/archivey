@@ -37,6 +37,7 @@ from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
 from archivey.internal.streams.codecs.stdlib_takeover import (
     _DRAIN_CHUNK,
     _drain_into,
+    _EndCheckStream,
     _OutputChecksum,
     _seek_reached_end,
     _SourceViews,
@@ -51,7 +52,6 @@ from archivey.internal.streams.decompressor_stream import (
 )
 from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.resume import ask_resume_offset
-from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import decode_to
 from archivey.types import StreamFormat
 
@@ -133,7 +133,7 @@ class _ZlibFirstStreamEnds(Exception):
         self.end = end
 
 
-class _ZlibAdlerCheckStream(DelegatingStream):
+class _ZlibAdlerCheckStream(_EndCheckStream):
     """Check a zlib stream's Adler-32 after rapidgzip, which does not check it.
 
     rapidgzip decodes a zlib stream with a damaged body or a wrong Adler-32 without an
@@ -231,7 +231,7 @@ class _ZlibAdlerCheckStream(DelegatingStream):
         self._verdict: KeptError | None = None
 
     @override
-    def read(self, size: int = -1, /) -> bytes:
+    def _read(self, size: int, /) -> bytes:
         self._checkClosed()
         if size == 0:
             return b""
@@ -277,6 +277,7 @@ class _ZlibAdlerCheckStream(DelegatingStream):
         self._checkClosed()
         return self._pos
 
+    @override
     def nearest_resume_offset(self, target: int) -> int | None:
         return ask_resume_offset(self._inner, target)
 
@@ -316,6 +317,19 @@ class _ZlibAdlerCheckStream(DelegatingStream):
         if self._checked or self._pos < self._sum.frontier:
             return b""
         self._checked = True
+        try:
+            return self._check_adler(size, start)
+        except ArchiveyError:
+            raise  # a verdict (kept above), or the standard library's after a handover
+        except BaseException:
+            # No verdict (the source, memory, Ctrl-C): the read that met the end seeks
+            # back to where it started, so the check stays armed for the retry.
+            if not self._takeover.switched:
+                self._checked = False
+            raise
+
+    def _check_adler(self, size: int, start: int) -> bytes:
+        """The check of :meth:`_at_end`, which arms it and runs it once: call that."""
         if self._trailer == self._sum.value:
             # Trusted knowing it may cover several zlib streams: rapidgzip delivers
             # them all, so a last trailer matching all of them (forged, or after empty
@@ -417,7 +431,7 @@ class _ZlibAdlerCheckStream(DelegatingStream):
             )
 
 
-class _DeflateEndCheckStream(DelegatingStream):
+class _DeflateEndCheckStream(_EndCheckStream):
     """Check that a raw DEFLATE stream rapidgzip ends without an error reached its end.
 
     rapidgzip ends a raw DEFLATE stream cut after a whole block, or inside its last
@@ -502,7 +516,7 @@ class _DeflateEndCheckStream(DelegatingStream):
         self._checked = False
 
     @override
-    def read(self, size: int = -1, /) -> bytes:
+    def _read(self, size: int, /) -> bytes:
         self._checkClosed()
         if size == 0:
             return b""
@@ -536,6 +550,7 @@ class _DeflateEndCheckStream(DelegatingStream):
             return decode_to(self._inner, target)
         return result
 
+    @override
     def nearest_resume_offset(self, target: int) -> int | None:
         return ask_resume_offset(self._inner, target)
 
@@ -545,6 +560,20 @@ class _DeflateEndCheckStream(DelegatingStream):
         if self._checked or self._takeover.switched:
             return False
         self._checked = True
+        try:
+            return self._check_stream_end()
+        except ArchiveyError:
+            raise  # a verdict: bytes after the end
+        except BaseException:
+            # No verdict (the source, memory, Ctrl-C): the read that met the end seeks
+            # back to where it started, so the check stays armed for the retry.
+            if not self._takeover.switched:
+                self._checked = False
+            raise
+
+    def _check_stream_end(self) -> bool:
+        """The check of :meth:`_hands_over_at_end`, which arms it and runs it once:
+        call that."""
         end = self._takeover.position
         accelerator = self._takeover.accelerator
         # Under the flag the point can change the verdict, so it is the same on every

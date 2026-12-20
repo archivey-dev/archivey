@@ -18,7 +18,12 @@
   `context.speedup("crc16_arc")` with the Python twin in the reader, LZH with its own
   copy of the Huffman table builder (LZX keeps core's for CAB), and the stub scan's
   names (`internal.sfx`) allowed by the test until core runs the scan from the
-  entry (task 4.8)
+  entry (task 4.8). ARJ is done: its reader joins LHA's package on the list (it
+  decodes with LHA's LZH and ARJ fast decoders), its times through `set_unix_time`
+  and `set_dos_time`, its password full check drawn through `skip_decoded`, a
+  member a garbled password fails to decode raising a plain `EncryptionError`
+  (ARJ keeps no link target in member data, so core's private mark for that case
+  changes nothing), and the same stub-scan names allowed
 - [ ] 0.3 The same for the eight stream codecs that move (the seven of R11 and pbzx,
   whose xz chunks come from `CodecCall` as capped core decoders), onto `CodecHandler`
   with the hooks of R15; `.Z` goes first among those that need the richer decoder (its
@@ -59,7 +64,12 @@
   done for `.lzo` files: `LzopHandler` with `stored_metadata` (name, time, mode),
   archivey-speedups' LZO1X kernel from `call.speedup`, else compress-utils from
   `call.native(optional=True)` (`lzop_worker.LzoNative`), else Python. Raw LZO1X
-  (SquashFS blocks) stays core's `lzo_codec` until the richer decoder is public.
+  (SquashFS blocks) is done: `Lzo1xHandler` in `lzo_codec`, on lzop's package of the
+  list, with no restart points; its decompressor holds the input (bounded by the most
+  LZO1X takes to store `call.size` bytes) and decodes at `end_input()`, after
+  `call.check_decoder_memory(size)`; the block decoder is lzop's; core's table
+  entry has no stream format (a member method only). Core's own compress-utils LZO
+  path (`Natives.lzo_*`, the worker's `lzo` loader) is gone.
 - [ ] 0.3a The in-process registration a ported codec uses before the manifest
   exists: the handler class declares its native target and takes the probe context
   in Python, and core's present dispatch by method id and by block call reaches the

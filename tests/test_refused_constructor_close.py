@@ -309,6 +309,9 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.streams.counting.OutputCountingStream": "plain assignments only",
     "archivey.internal.streams.counting.BudgetDrawStream": "plain assignments only",
     "archivey.internal.streams.counting.SeekCountingStream": "plain assignments only",
+    "archivey.internal.streams.codecs.stdlib_takeover._EndCheckStream": (
+        "abstract base: no __init__ of its own (DelegatingStream's)"
+    ),
     "archivey.internal.streams.codecs.zlib_codec._DeflateEndCheckStream": (
         "plain assignments only"
     ),

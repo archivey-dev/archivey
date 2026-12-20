@@ -7,6 +7,12 @@ stream that ends early: a destructor in its chunk decoder throws (``BitReader::t
 buffer alike, and no Python ``try/except`` can catch it. In a child process the abort
 costs the member, and the caller gets an archivey error.
 
+rapidgzip 0.17, the floor, raises an exception instead in its prebuilt Linux wheels (the
+canaries in ``tests/test_accelerator_truncation_abort.py`` record it). The child stays
+until that holds on every platform, and because it caps the decoder's memory
+(``DecoderLimits.max_decoder_memory``): 0.17 still holds decoded chunks, about 2 GiB of
+memory for a 2 MiB gzip of zeros read front to back (``dev-docs/formats/gzip.md`` §2.3).
+
 :class:`RapidgzipChildStream` is the seekable decompressed stream the codec layer
 wraps, as it wrapped rapidgzip's own reader in-process. The child runs the shared
 ``decoder_worker.py`` with the ``rapidgzip`` argument, which hands over to

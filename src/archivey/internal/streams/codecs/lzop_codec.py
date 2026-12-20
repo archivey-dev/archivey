@@ -11,7 +11,7 @@ This module uses public archivey names only, as a codec outside archivey would: 
 leaves core with the compressors package (``openspec/changes/plugin-platform``). Until
 the manifest exists, core's codec table names :class:`LzopHandler` and loads it on the
 first decode (``internal/streams/codecs/core_handler.py``). Raw LZO1X as a member
-method (a SquashFS block) stays core's ``lzo_codec`` until the richer decoder is public.
+method (a SquashFS block) is ``lzo_codec``, which picks its block decoder here.
 """
 
 from __future__ import annotations

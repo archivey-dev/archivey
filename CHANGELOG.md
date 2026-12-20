@@ -32,6 +32,10 @@ line. How to write the entry: see
   member went from 28 s to 0.5 s. A stream read forward only writes nothing, and a
   member of a compressed TAR keeps nothing. `SpoolLimits(max_seek_bytes=0)` restores
   the old behaviour.
+- The `[seekable]` extra needs rapidgzip 0.17.0 or later. PyPI withdrew 0.16.0 and
+  0.16.1. With 0.17.0, a gzip member before the last with a wrong size field raises,
+  as it does without rapidgzip, and several zlib streams under a forged trailer read
+  back as the first stream only.
 - A RAR5 member name in bytes no RAR writer produces now reports
   `MEMBER_NAME_ENCODING_MISMATCH`, so `DiagnosticPolicy.STRICT` refuses it. RAR5
   declares every name UTF-8; the two forms RAR itself writes outside strict UTF-8 (a
@@ -56,6 +60,12 @@ line. How to write the entry: see
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
+
+### Removed
+
+- **Breaking:** `OptionalLibrary.PYCDLIB` is gone, as 0.6.0 announced. ISO images have
+  needed no optional package since 0.6.0; a policy that names `"pycdlib"` now raises a
+  usage error instead of a `DeprecationWarning`.
 
 ### Fixed
 

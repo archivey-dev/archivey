@@ -91,26 +91,22 @@ def test_a_short_run_reports_every_codec(tmp_path: Path) -> None:
 
 
 @requires("rapidgzip")
-def test_a_cut_gzip_is_the_known_abort(tmp_path: Path) -> None:
-    """The cut from ``test_raw_rapidgzip_aborts_on_truncated_gzip``: the search finds the
-    abort, names it known, saves the input, and exits 0 by default and 1 under
-    ``--fail-on any``. Only a prebuilt Linux wheel is known to abort on it with that
-    message (see the canary)."""
+def test_a_cut_gzip_is_no_crash(tmp_path: Path) -> None:
+    """The cut from ``test_raw_rapidgzip_raises_on_truncated_gzip``: rapidgzip 0.16's
+    prebuilt Linux wheels aborted on it, and 0.17's raise. So a replay finds no crash
+    and
+    exits 0 even under ``--fail-on any``."""
     if not sys.platform.startswith("linux") or not _rapidgzip_is_prebuilt_linux_wheel():
-        pytest.skip("only rapidgzip's prebuilt Linux wheels are known to abort here")
+        pytest.skip("characterised on rapidgzip's prebuilt Linux wheels only")
     payload = base64.encodebytes(random.Random(0).randbytes(1_600_000))
     cut = tmp_path / "cut.gz"
     cut.write_bytes(gzip.compress(payload)[:-1500])
     out = tmp_path / "crashes"
     report = tmp_path / "report.json"
     args = ["--codec", "gzip", "--replay", str(cut), "--out", str(out)]
-    proc = _run(*args, "--json-out", str(report))
+    proc = _run(*args, "--json-out", str(report), "--fail-on", "any")
     assert proc.returncode == 0, proc.stdout + proc.stderr[-2000:]
-    (finding,) = json.loads(report.read_text())["codecs"][0]["findings"]
-    assert finding["kind"] == "crash"
-    assert finding["known"]
-    assert Path(finding["saved"]).read_bytes() == cut.read_bytes()
-    assert _run(*args, "--fail-on", "any").returncode == 1
+    assert json.loads(report.read_text())["codecs"][0]["findings"] == []
 
 
 def test_an_abort_with_no_message_on_a_cut_deflate_stream_is_known() -> None:
