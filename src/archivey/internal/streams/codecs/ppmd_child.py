@@ -30,11 +30,11 @@ from archivey.internal.streams.codecs.isolated import (
 class PpmdChildAllocationError(RuntimeError):
     """The child started, then died or raised ``MemoryError`` constructing the decoder.
 
-    The constructor allocates the member's declared ``mem_size``, and pyppmd aborts
-    the process rather than raising when that allocation is refused (a container
-    memory limit, ``RLIMIT_AS``). Decoding in-process would allocate the same amount
-    and abort the caller, so ``PpmdDecoder`` refuses the member with this message and
-    does not suggest it.
+    The constructor allocates the member's declared ``mem_size``, and that allocation
+    can be refused (a container memory limit, ``RLIMIT_AS``): pyppmd 1.3.3 raises
+    ``MemoryError``, and older versions aborted the process. Decoding in-process would
+    allocate the same amount and fail the same way, so ``PpmdDecoder`` refuses the
+    member with this message and does not suggest it.
     """
 
 
@@ -43,7 +43,7 @@ def _allocation_error(mem_size: int, detail: str) -> PpmdChildAllocationError:
         f"The PPMd decoder process could not allocate this member's model "
         f"(mem_size={mem_size} bytes): {detail}. A memory limit on this process (a "
         "container limit, RLIMIT_AS) is the likely cause, and decoding in-process "
-        "would fail the same way and take this process down with it. Run with more "
+        "would fail the same way. Run with more "
         "memory, or lower DecoderLimits.max_decoder_memory to refuse such members up "
         "front."
     )
