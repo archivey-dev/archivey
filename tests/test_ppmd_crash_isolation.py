@@ -291,8 +291,8 @@ def test_truncated_member_read_whole_asks_bounded_chunks(
     after = calls[handover:]
     assert all(length <= 65536 for _, length, _ in after), after
     first_short = next(i for i, (_, length, out) in enumerate(after) if out < length)
-    # At most the one documented extra NUL follows the short return, bounded at 64.
-    assert all(length <= 64 for _, length, _ in after[first_short + 1 :]), after
+    # No input is made up after the short return.
+    assert not any(size for size, _, _ in after[first_short + 1 :]), after
 
 
 @pytest.mark.parametrize(
@@ -423,8 +423,8 @@ def test_a_child_is_reused_after_a_clean_member_and_not_after_a_cut_one(
 
 
 def test_a_read_stopped_part_way_retires_its_child() -> None:
-    """Closing a member before its end sends the quiesce decode, so its child is not
-    reused (a confirmation probe pays a fresh child for this)."""
+    """Closing a member before its end retires its child, which is not reused (a
+    confirmation probe pays a fresh child for this)."""
     data = b"clean member " * 10_000
     packed = _encode_ppmd7(data)
     with open_codec_stream(

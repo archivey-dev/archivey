@@ -29,6 +29,7 @@ import pytest
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.streams.codecs import Codec, CodecParams, open_codec_stream
 from archivey.internal.streams.codecs.ppmd_decoder import (
+    _PPMD_FLUSH_DRAIN_CHUNK,
     PpmdDecoder,
     PpmdDecompressorStream,
 )
@@ -122,12 +123,10 @@ def test_archivey_ppmd7_via_open_codec_stream_properties() -> None:
 
 
 def test_archivey_ppmd7_trailing_null_payload() -> None:
-    """Trailing NUL plaintext: sized decode must not overshoot (pyppmd extra-byte note).
+    """Trailing NUL plaintext: a sized decode reads it exactly, without overshoot.
 
-    pyppmd documents that the encoder may omit a final null and the decoder may need
-    an extra NUL input when output is short. With ``unpack_size``, archivey passes
-    remaining length as ``max_length`` (py7zr-style) so ``decode(..., -1)`` cannot
-    invent bytes past the member.
+    With ``unpack_size``, archivey passes the remaining length as ``max_length``
+    (py7zr-style), so a decode cannot invent bytes past the member.
     """
     payload = b"hello world" + b"\0"
     packed = _encode_ppmd7(payload)
@@ -171,12 +170,10 @@ def test_archivey_ppmd7_unpack_size_prevents_overshoot() -> None:
         assert stream.read(1) == b""
 
 
-def test_ppmd_decoder_complete_pack_drains_past_premature_eof() -> None:
-    """Fully delivered pack may finish via chunked empty drains after premature eof.
+def test_ppmd_decoder_small_requests_read_a_compressible_member_in_full() -> None:
+    """A highly compressible member asked for 64 bytes a call reads in full.
 
-    Highly compressible PPMd7 often sets native ``eof`` after the first capped
-    output request; with ``pack_size`` satisfied, empty drains / flush must still
-    reach ``unpack_size``.
+    pyppmd 1.3.1 set PPMd7 ``eof`` early here, after the first request.
     """
     payload = b"a" * 1024
     packed = _encode_ppmd7(payload)
@@ -278,8 +275,8 @@ def test_ppmd_decoder_fed_compressed_matches_pack_size_on_complete_member() -> N
     assert dec._pack_complete() is True
 
 
-def test_ppmd_decoder_extra_null_flush_respects_remaining() -> None:
-    """Flush feeds at most remaining unpack_size bytes when needs_input (PyPI sample)."""
+def test_ppmd_decoder_flush_adds_nothing_past_unpack_size() -> None:
+    """A member ending in a NUL byte reads exactly, and flush adds nothing after it."""
     payload = b"x" * 50 + b"\0"
     packed = _encode_ppmd7(payload)
     dec = PpmdDecoder(
@@ -364,12 +361,11 @@ def test_archivey_ppmd7_repeated_construct_destroy() -> None:
 
 
 # ---------------------------------------------------------------------------
-# quiesce-on-close wiring + logic (deterministic; no native abort dependency)
+# Decoder logic with a fake native decoder (deterministic).
 #
-# The teardown issue (dev-docs/known-issues.md) does not reproduce reliably
-# in-process, so these tests
-# assert the *mechanism* — that a parked worker is driven to exit on dispose and
-# the happy path is skipped — with fakes, not by trying to provoke a crash.
+# pyppmd 1.3.1 wrote into freed memory when a decoder waiting for input was freed,
+# so close() used to feed it NULs first. pyppmd 1.3.2 fixed that
+# (GHSA-56q7-p87j-g8vc); close() now makes no decode call.
 # ---------------------------------------------------------------------------
 
 
@@ -397,30 +393,11 @@ def _ppmd7_with_fake(fake: _FakeDecomp, *, produced: int) -> PpmdDecoder:
     return dec
 
 
-def test_ppmd7_close_quiesces_parked_worker() -> None:
-    """Incomplete member with a parked worker: close() feeds bounded NUL(s) until
-    the worker exits on budget (a non-empty return)."""
+def test_ppmd7_close_of_a_decoder_waiting_for_input_decodes_nothing() -> None:
+    """An unfinished member whose decoder waits for input is freed as it is: close()
+    feeds it nothing."""
     fake = _FakeDecomp(needs_input=True, eof=False, returns=[b"", b"x"])
     dec = _ppmd7_with_fake(fake, produced=0)  # not finished
-    dec.close()
-    # First NUL returns b"" (worker blocked again) -> feed once more; second returns
-    # a byte (worker hit its 1-symbol budget and exited) -> stop.
-    assert fake.calls == [(b"\0", 1), (b"\0", 1)]
-
-
-def test_ppmd7_close_skips_finished_decoder() -> None:
-    """A completed member (produced >= unpack_size) must not decode on close."""
-    fake = _FakeDecomp(needs_input=True, eof=False, returns=[b"x"])
-    dec = _ppmd7_with_fake(fake, produced=100)  # finished
-    dec.close()
-    assert fake.calls == []
-
-
-def test_ppmd7_close_skips_at_native_eof() -> None:
-    """At native eof the worker is not parked and a decode-after-eof is unsafe;
-    close() must issue nothing."""
-    fake = _FakeDecomp(needs_input=True, eof=True, returns=[b"x"])
-    dec = _ppmd7_with_fake(fake, produced=0)
     dec.close()
     assert fake.calls == []
 
@@ -557,10 +534,8 @@ def _run_ppmd_child(script: str, *, timeout: float = 60.0) -> None:
 def test_archivey_ppmd7_truncated_input_raises_truncated_error() -> None:
     """Truncated member: flush must not fabricate the missing output.
 
-    ``PpmdDecoder.flush`` injects at most one documented extra NUL with a *capped*
-    output budget; a stream cut mid-payload must surface as ``TruncatedError``,
-    not silently complete (and must not native-abort on pyppmd 1.3.x).
-    Pass the true ``pack_size`` so post-eof empty drains stay gated off.
+    A stream cut mid-payload must surface as ``TruncatedError``, not silently
+    complete, and no input is made up at compressed EOF.
     """
     _run_ppmd_child(
         textwrap.dedent(
@@ -719,52 +694,6 @@ def test_archivey_ppmd7_hostile_tail_stays_bounded() -> None:
     )
 
 
-def test_ppmd_decoder_truncated_flush_caps_nul_max_length() -> None:
-    """Truncated flush must not pass a large ``max_length`` with the extra NUL.
-
-    ``decode(b"\\0", remaining_unpack_size)`` on mid-stream truncation is the
-    exit-after-green / mid-suite abort trigger on pyppmd 1.3.x — cap the NUL
-    recovery budget (see ``_PPMD_EXTRA_NUL_MAX_OUTPUT``).
-    """
-    _run_ppmd_child(
-        textwrap.dedent(
-            """\
-            from archivey.internal.streams.codecs import ppmd_decoder
-            from archivey.internal.streams.codecs.ppmd_decoder import PpmdDecoder
-            from tests.test_ppmd_raw_streams import (
-                _CONTENT,
-                _ORDER,
-                _MEM,
-                _encode_ppmd7,
-                _MaxLengthSpy,
-            )
-
-            packed = _encode_ppmd7(_CONTENT)
-            dec = PpmdDecoder(
-                order=_ORDER,
-                mem_size=_MEM,
-                variant=7,
-                unpack_size=len(_CONTENT),
-                pack_size=len(packed),
-            )
-            dec._open_native(in_child=False)
-            dec._held = None  # the chunked path, as a member past the hold limit
-            spy = _MaxLengthSpy(dec._decomp)
-            dec._decomp = spy
-            _ = dec.feed(packed[: len(packed) // 2]).data
-            _ = dec.flush().data
-            assert not dec.finished
-            assert spy.lengths, "expected native decode calls"
-            assert all(length >= 0 for length in spy.lengths), spy.lengths
-            assert (
-                spy.lengths[-1] <= ppmd_decoder._PPMD_EXTRA_NUL_MAX_OUTPUT
-            ), spy.lengths
-            print("ok")
-            """
-        )
-    )
-
-
 class _MaxLengthSpy:
     """Wraps a pyppmd decoder, recording every ``max_length`` passed to ``decode``."""
 
@@ -882,13 +811,11 @@ def _calls_after_payload_spent(
 _K6_PAYLOAD = b"hello ppmd world, compress me a little bit more please\n"
 
 # A member of several stream chunks that pyppmd 1.3.1, fed one chunk at a time with
-# whole-remainder requests, returned short at ``eof`` on its last chunk: a parked
-# worker, resumed, counted its earlier output against the new request (see
-# ``PpmdDecoder._native_decode``). A random block repeated decodes fast enough after
-# its first copy for that to happen; measured: the unsplit decoder raised
-# ``TruncatedError`` on ``read()``. The model needs the larger memory to remember a
-# whole block. The ``_K6_PAYLOAD`` tail makes an overstated size end short at once, as
-# it does for ``_K6_PAYLOAD`` alone.
+# whole-remainder requests, returned short at ``eof`` on its last chunk: a resumed
+# decode counted its earlier output against the new request. A random block repeated
+# decodes fast enough after its first copy for that to happen. The model needs the
+# larger memory to remember a whole block. The ``_K6_PAYLOAD`` tail makes an overstated
+# size end short at once, as it does for ``_K6_PAYLOAD`` alone.
 _PIECES_PAYLOAD = random.Random(0).randbytes(1 << 16) * 4 + _K6_PAYLOAD
 _PIECES_MEM = 1 << 24
 
@@ -914,13 +841,9 @@ def test_archivey_ppmd7_overstated_unpack_size_raises_truncated_error(
 ) -> None:
     """A complete pack under an overstated ``unpack_size`` ends in ``TruncatedError``.
 
-    The payload itself comes back intact, and once pyppmd has returned short at
-    ``eof`` no further ``decode`` is issued while reading — that later call is the
-    one that raised ``MemoryError``. A single read larger than a C ``int`` reaches
-    pyppmd capped, where it used to raise ``OverflowError``. ``pieces`` feeds a
-    member of several stream chunks to pyppmd one chunk at a time, the path that
-    splits each call (``PpmdDecoder._native_decode``): its ``b""`` second call must
-    never reach a worker parked on empty input.
+    The payload itself comes back intact. A single read larger than a C ``int``
+    reaches pyppmd capped, where it used to raise ``OverflowError``. ``pieces``
+    feeds a member of several stream chunks to pyppmd one chunk at a time.
     """
     if feed == "whole":
         payload, mem, max_input = "_K6_PAYLOAD", "_MEM", "None"
@@ -1031,17 +954,14 @@ def test_archivey_ppmd7_fed_in_pieces_decodes_in_full(
 
 @pytest.mark.parametrize("request_size", [4096, 1], ids=["4KiB-requests", "1-byte"])
 @pytest.mark.parametrize("overstate", [0, 1 << 40], ids=["exact", "plus-1TiB"])
-def test_archivey_ppmd7_fed_a_byte_at_a_time_never_resumes_a_parked_worker_empty(
+def test_archivey_ppmd7_fed_a_byte_at_a_time_decodes_in_full(
     overstate: int, request_size: int
 ) -> None:
-    """Fed one compressed byte per piece, a resumed worker often parks again before
-    its first symbol: the 1-byte call comes back empty. ``_native_decode`` must then
-    not ask the rest with ``b""``, which would resume that worker on empty input
-    (pyppmd reads past its input and raises ``MemoryError``). The exact size reads in
-    full; an overstated one ends in ``TruncatedError`` with the payload intact.
+    """Fed one compressed byte per piece, a member reads in full at its exact size,
+    and an overstated size ends in ``TruncatedError`` with the payload intact.
+    (pyppmd 1.3.1 raised ``MemoryError`` or stopped short on this shape.)
 
-    ``1-byte`` asks one byte of every call, as ``read(1)`` does, so each piece resumes
-    the worker with a request ``_native_decode`` does not split. The stream layer
+    ``1-byte`` asks one byte of every call, as ``read(1)`` does. The stream layer
     cannot reach that shape cheaply: it reads 64 KiB of compressed input per piece,
     and a member of two pieces read a byte at a time is 64 K stream reads."""
     _run_ppmd_child(
@@ -1091,7 +1011,6 @@ def test_archivey_ppmd7_fed_a_byte_at_a_time_never_resumes_a_parked_worker_empty
             error = decoder._pending_error
             calls = list(spy.calls)
             decoder.close()
-            assert any(n == 1 and length == 1 and out == 0 for n, length, out, _ in calls)
             assert bytes(got) == payload, len(got)
             if {overstate}:
                 assert isinstance(error, TruncatedError), error
@@ -1103,11 +1022,10 @@ def test_archivey_ppmd7_fed_a_byte_at_a_time_never_resumes_a_parked_worker_empty
     )
 
 
-def test_archivey_ppmd7_truncated_in_pieces_sends_one_nul_and_no_empty_decode() -> None:
-    """A pack cut short and fed in pieces gets the documented extra NUL at compressed
-    EOF as one ``decode``, not split into a NUL and an empty decode: with the pack
-    known short, this decoder makes no empty decode past what it was given. The read
-    ends in ``TruncatedError`` with the bytes before it intact."""
+def test_archivey_ppmd7_truncated_in_pieces_gets_no_made_up_input() -> None:
+    """A pack cut short and fed in pieces: pyppmd gets the cut's bytes and nothing
+    else (no NUL at compressed EOF), and the read ends in ``TruncatedError`` with the
+    bytes before it intact."""
     _run_ppmd_child(
         textwrap.dedent(
             """\
@@ -1145,66 +1063,11 @@ def test_archivey_ppmd7_truncated_in_pieces_sends_one_nul_and_no_empty_decode() 
             calls = list(spy.calls)
             stream.close()
             assert _PIECES_PAYLOAD.startswith(bytes(got)), len(got)
-            fed = 0
-            for i, (data_len, length, _, _) in enumerate(calls):
-                fed += data_len
-                if fed > len(cut):
-                    break
-            else:
-                raise SystemExit(f"no NUL after the cut: {calls[-4:]}")
-            # Call i is the NUL; nothing after it decodes from empty input.
-            assert calls[i][0] == 1, calls[i - 1 :]
-            assert all(n for n, _, _, _ in calls[i + 1 :]), calls[i:]
+            assert sum(n for n, _, _, _ in calls) == len(cut), calls[-4:]
             print("ok")
             """
         )
     )
-
-
-def test_ppmd7_close_quiesces_worker_after_payload_spent() -> None:
-    """A spent payload reports ``eof`` with ``needs_input`` False even when its
-    worker is parked, so close() must quiesce it regardless of those flags."""
-    fake = _FakeDecomp(needs_input=False, eof=True, returns=[b"", b"x"])
-    dec = _ppmd7_with_fake(fake, produced=0)
-    dec._exhausted = True
-    dec.close()
-    assert fake.calls == [(b"\0", 1), (b"\0", 1)]
-
-
-def test_ppmd7_payload_spent_needs_complete_pack() -> None:
-    """A short return at ``eof`` mid-pack is not the end: more input may follow.
-
-    This is the chunked path, which a member takes only past
-    ``DecoderLimits.max_ppmd_held_input``, inside a child process: ``eof`` also rises on a
-    valid stream whose compressed bytes end in zeros at a chunk boundary, so stopping
-    here would cut valid members short.
-    """
-    fake = _FakeDecomp(needs_input=False, eof=True, returns=[b"ab"])
-    dec = _ppmd7_with_fake(fake, produced=0)  # pack_size=50
-    assert dec.feed(b"x" * 10, max_length=64).data == b"ab"
-    assert not dec._exhausted
-    fake._returns = [b"cd"]
-    assert dec.feed(b"x" * 40, max_length=64).data == b"cd"
-    assert dec._exhausted
-    # Spent: nothing more reaches the native decoder, and flush reports truncation.
-    before = len(fake.calls)
-    assert dec.feed(b"", max_length=64).data == b""
-    assert dec.flush().data == b""
-    assert len(fake.calls) == before
-    assert dec.pending_error is not None
-
-
-def test_ppmd7_drain_stops_at_the_first_short_return_at_eof() -> None:
-    """The flush drain's own stop: a full premature-eof return lets the drain start,
-    and the first short return at ``eof`` inside it ends it with no further call."""
-    fake = _FakeDecomp(needs_input=False, eof=True, returns=[b"a" * 10, b"bcd"])
-    dec = _ppmd7_with_fake(fake, produced=0)  # unpack_size=100, pack_size=50
-    assert dec.feed(b"x" * 50, max_length=10).data == b"a" * 10
-    assert not dec._exhausted  # a full return, however premature its eof
-    assert dec.flush().data == b"bcd"
-    assert dec._exhausted
-    assert fake.calls[1:] == [(b"", 64)]
-    assert dec.pending_error is not None
 
 
 class _FakePpmd8(_FakeDecomp):
@@ -1255,10 +1118,10 @@ def test_ppmd8_end_mark_decoded_before_the_size_check_reads_unused_data(
     assert fake.calls == []
 
 
-def test_ppmd8_end_probe_that_parks_the_worker_quiesces_it_on_close() -> None:
-    """No end mark at the size: the member is corrupt, as 7-Zip reads it, and the
-    probe's empty return parks the worker, so close() must send it the NUL although
-    the member is finished."""
+def test_ppmd8_without_an_end_mark_at_its_size_is_corrupt() -> None:
+    """No end mark at the size: the member is corrupt, as 7-Zip reads it. The
+    probe's empty return leaves pyppmd waiting for input, and close() feeds it
+    nothing."""
     fake = _FakePpmd8(needs_input=False, eof=False, returns=[b"", b"x"], unused=b"")
     dec = _ppmd8_at_size(fake)
     assert dec.flush().data == b""
@@ -1268,7 +1131,7 @@ def test_ppmd8_end_probe_that_parks_the_worker_quiesces_it_on_close() -> None:
     assert "no end mark" in str(dec.pending_error)
     assert fake.calls == [(b"", 1)]
     dec.close()
-    assert fake.calls == [(b"", 1), (b"\0", 1)]
+    assert fake.calls == [(b"", 1)]
 
 
 class _FakePpmd7NoEndMark:
@@ -1380,7 +1243,54 @@ def test_ppmd7_short_member_gets_no_nul(end: str) -> None:
         out += dec.feed(b"", max_length=100).data
     out += dec.flush().data
     assert out == payload
-    # The held byte goes over as ``_native_decode`` splits a call with new input: one
-    # byte, then the rest from input pyppmd holds. No NUL follows.
-    assert [data for data, _ in fake.calls] == [_STREAM[:-1], _STREAM[-1:], b""]
+    # The held byte goes over, and no NUL follows.
+    assert [data for data, _ in fake.calls] == [_STREAM[:-1], _STREAM[-1:]]
     assert isinstance(dec.pending_error, TruncatedError)
+
+
+class _ScriptedPpmd7:
+    """A PPMd7 stand-in that returns scripted output and sets ``needs_input`` when a
+    call returns short of its request."""
+
+    def __init__(self, returns: list[bytes]) -> None:
+        self._returns = list(returns)
+        self.eof = False
+        self.needs_input = True
+        self.calls: list[tuple[bytes, int]] = []
+
+    def decode(self, data: bytes, length: int) -> bytes:
+        self.calls.append((bytes(data), length))
+        out = self._returns.pop(0) if self._returns else b""
+        self.needs_input = len(out) < length
+        return out
+
+
+def test_ppmd7_output_after_the_withheld_byte_drains_in_bounded_chunks() -> None:
+    """The withheld last byte can unlock more output than one flush should return:
+    flush asks for one bounded chunk, the stream drains the rest through
+    ``feed(b"")``, and the next flush ends the member clean."""
+    from archivey.config import ProcessIsolation
+
+    chunk = _PPMD_FLUSH_DRAIN_CHUNK
+    payload_size = chunk + 5
+    fake = _ScriptedPpmd7([b"", b"a" * chunk, b"b" * 5])
+    dec = PpmdDecoder(
+        order=_ORDER,
+        mem_size=_MEM,
+        variant=7,
+        unpack_size=payload_size,
+        pack_size=len(_STREAM),
+        isolation=ProcessIsolation.NONE,
+    )
+    dec._decomp = fake  # type: ignore[assignment]  # test double for the native decoder
+    assert dec.feed(_STREAM, max_length=-1).data == b""
+    out = dec.flush().data
+    assert out == b"a" * chunk
+    assert fake.calls[1] == (_STREAM[-1:], chunk)
+    assert dec.drains_after_flush
+    out += dec.feed(b"", max_length=-1).data
+    assert not dec.drains_after_flush
+    out += dec.flush().data
+    assert len(out) == payload_size
+    assert dec.finished
+    assert dec.pending_error is None

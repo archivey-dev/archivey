@@ -396,9 +396,10 @@ def check_decoder_memory(
 
     Callers run this before the decoder object is constructed, because the
     allocation it guards is made inside a C extension, and what a refused native
-    allocation does differs by extension. pyppmd 1.3.1's failure path is unsound —
-    measured, ``Ppmd7Decoder(6, 0xFFFFFFFF)`` under a 2 GiB ``RLIMIT_AS`` aborts on
-    ``double free or corruption`` with SIGABRT, leaving nothing to catch. liblzma
+    allocation does differs by extension. pyppmd 1.3.1's failure path was unsound —
+    measured, ``Ppmd7Decoder(6, 0xFFFFFFFF)`` under a 2 GiB ``RLIMIT_AS`` aborted on
+    ``double free or corruption`` with SIGABRT, leaving nothing to catch (1.3.3
+    raises ``MemoryError``, measured 2026-12-20). liblzma
     does return ``MemoryError`` when the reservation itself fails, but a reservation
     that succeeds is the worse case there: the dictionary is touched as output is
     written, so a 151 KB stream declaring 4 GiB holds 1.1 GiB resident after
