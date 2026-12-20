@@ -247,16 +247,20 @@ Tests: `tests/test_ppmd_crash_isolation.py` and `tests/test_ppmd_raw_streams.py`
 non-blocking PPMd native stress workflow watches for regressions.
 
 **What remains.** Required CI keeps `--allow-exit-after-green` for
-`tests/test_ppmd_raw_streams.py`. The child-process rule and the workarounds for 1.3.1
-in `PpmdDecoder` stay until they are measured against 1.3.3; dropping the rule is the
-maintainer's call. pyppmd sets a PPMd7 decoder's `eof` only at an end mark (from 1.3.2),
-which a 7z stream does not have, so `PpmdDecoder` holds back the pack's last byte to
-check that a 7z member uses all its input. A 7z PPMd member whose declared size stops a
-few symbols before the end of compressible data reads clean: those symbols need no more
-input, and pyppmd does not expose the range code 7-Zip checks. The 7z CRC catches it
-where the member has one (`dev-docs/formats/7z.md`). With pyppmd 1.3.1 still installed
-(below the `[recommended]` floor, which archivey does not check at run time), every 7z
-PPMd member fails with `TruncatedError`.
+`tests/test_ppmd_raw_streams.py`. Measured against 1.3.3 on 2026-12-20 (no crash in
+7,200 generated damaged and edge-case decodes, whose first 1,200 crashed 1.3.1 in 22 of
+their 60 batches; valgrind clean on a freed decoder waiting for input; `MemoryError`,
+not an abort, on a refused allocation), `PpmdDecoder` dropped its workarounds for 1.3.1:
+the NULs fed at teardown and at compressed EOF, the split decode calls, and the drains
+past an early `eof`. The child-process rule and the held member stay; dropping them is
+the maintainer's call. pyppmd sets a PPMd7 decoder's `eof` only at an end mark (from
+1.3.2), which a 7z stream does not have, so `PpmdDecoder` holds back the pack's last
+byte to check that a 7z member uses all its input. A 7z PPMd member whose declared size
+stops a few symbols before the end of compressible data reads clean: those symbols need
+no more input, and pyppmd does not expose the range code 7-Zip checks. The 7z CRC
+catches it where the member has one (`dev-docs/formats/7z.md`). With pyppmd 1.3.1 still
+installed (below the `[recommended]` floor, which archivey does not check at run time),
+every 7z PPMd member fails with `TruncatedError`.
 
 ## PyPy: rapidgzip, python-lz4, pyppmd and inflate64 misbehave (open)
 

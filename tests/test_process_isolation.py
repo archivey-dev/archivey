@@ -173,8 +173,8 @@ def test_a_ppmd_member_pyppmd_stopped_short_of_in_pieces_reads_under_every_value
     tmp_path: Path, feed: str
 ) -> None:
     """Fed to pyppmd in pieces, this valid member used to stop at a false end about
-    28 KiB short (pyppmd 1.3.1: a resumed worker counted its earlier output against
-    the new request; ``PpmdDecoder._native_decode``). Under the limit every setting
+    28 KiB short (pyppmd 1.3.1: a resumed decode counted its earlier output against
+    the new request). Under the limit every setting
     hands it over whole, and with a 1 MiB limit it is fed in pieces, in the child or
     in this process; it reads in full either way."""
     limits = None if feed == "whole" else DecoderLimits(max_ppmd_held_input=2**20)

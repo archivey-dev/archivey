@@ -742,8 +742,8 @@ def test_zip_ppmd_member_without_an_end_mark_is_corrupt(
 ) -> None:
     # A ZIP PPMd8 member carries an end mark; without one its input cannot be told
     # from a declared size cut short of the stream, and 7-Zip 23.01 fails it ("Data
-    # Error"). Read in 7-byte chunks, this payload's end-mark probe parks the worker,
-    # which close() then has to quiesce.
+    # Error"). Read in 7-byte chunks, this payload's end-mark probe leaves pyppmd
+    # waiting for input.
     import pyppmd
 
     enc = pyppmd.Ppmd8Encoder(6, 16 << 20, 0)

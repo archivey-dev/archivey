@@ -32,23 +32,11 @@ from archivey.internal.streams.decompressor_stream import (
 )
 
 # Per-call output request for PPMd8 decodes without a declared size; 64 KiB matches
-# the stream layer's read chunk. The bound avoids pyppmd's ``-1`` path (see
-# ``dev-docs/known-issues.md``). PPMd8's end mark stops the worker on valid data;
-# PPMd7 has none, which is why PpmdDecoder refuses to decode it without
-# ``unpack_size``.
+# the stream layer's read chunk. pyppmd's ``-1`` asks for all the output at once, so
+# the bound keeps one call's output, and on corrupt data its fill, to one chunk.
+# PPMd8's end mark stops the decode on valid data; PPMd7 has none, which is why
+# PpmdDecoder refuses to decode it without ``unpack_size``.
 _PPMD_UNSIZED_DECODE_CHUNK = 65536
-
-# Per-call ceiling for extra-NUL recovery and post-NUL empty drains. When the container
-# pack is known-complete, empty ``decode(b"", 64)`` drains may still finish a large tail
-# (including past premature ``eof``); when the pack is known-incomplete, we refuse those
-# post-eof drains (near-EOF MemoryError otherwise).
-_PPMD_EXTRA_NUL_MAX_OUTPUT = 64
-
-# Bounded number of single-symbol NUL decodes used to quiesce a parked native
-# worker before the decoder is freed (see ``PpmdDecoder._quiesce_worker``). A
-# parked worker only needs the range coder's few-byte tail lookahead satisfied to
-# reach its 1-symbol budget and exit; 8 is a safe cushion over the observed need.
-_PPMD_QUIESCE_MAX_CALLS = 8
 
 # pyppmd parses ``decode``'s ``length`` as a C ``int``; anything larger raises a bare
 # ``OverflowError``. A request is capped here and the rest is asked for on the next
@@ -58,13 +46,12 @@ _PPMD_QUIESCE_MAX_CALLS = 8
 # that overstates ``unpack_size`` past that.
 _PPMD_MAX_REQUEST = (1 << 31) - 1
 
-# How PPMd works around pyppmd's known issue (``dev-docs/known-issues.md``): handed
-# the whole member at once, a short return is the end and little more is asked of
-# pyppmd, so ``PpmdDecoder`` holds compressed input until it has the whole member,
-# or compressed EOF, or ``DecoderLimits.max_ppmd_held_input``; past that it is fed in
-# pieces. That holds under every ``process_isolation``, which decides only where the
-# decode runs: in a child process, where a crash costs the member only, unless it is
-# ``NONE``, where a crash on a member fed in pieces takes down this process.
+# ``PpmdDecoder`` holds compressed input until it has the whole member, or compressed
+# EOF, or ``DecoderLimits.max_ppmd_held_input``; past that it is fed in pieces. Held,
+# a member under the limit reaches pyppmd in one call, the path measured most; whether
+# to keep the hold is open. That holds under every ``process_isolation``, which decides
+# only where the decode runs: in a child process, where a crash costs the member only,
+# unless it is ``NONE``.
 
 _DEFAULT_MAX_HELD_INPUT = DecoderLimits().max_ppmd_held_input
 
@@ -117,11 +104,9 @@ class PpmdDecoder(BaseDecoder):
 
     ``unpack_size`` (the 7z folder / ZIP member size) is passed through as
     ``max_length`` on every ``decode`` call, matching py7zr's
-    ``PpmdDecompressor.decompress(..., max_length)``. Requesting exactly the remaining
-    output avoids pyppmd's known issue on a valid member. A container that overstates
-    ``unpack_size`` cannot be detected before decoding; there the spent-payload stop
-    (:meth:`_note_decoded`) and :meth:`_quiesce_worker` apply; see
-    ``dev-docs/known-issues.md``.
+    ``PpmdDecompressor.decompress(..., max_length)``. A container that overstates
+    ``unpack_size`` cannot be detected before decoding; the member then ends short of
+    it at compressed EOF, which is ``TruncatedError``.
 
     Because PPMd7 has no end mark, there is no safe request size without knowing the
     payload length — so ``unpack_size`` is **required** for variant 7 (the 7z header
@@ -130,19 +115,14 @@ class PpmdDecoder(BaseDecoder):
     :data:`_PPMD_UNSIZED_DECODE_CHUNK` requests in a drain loop, never ``-1``.
 
     ``pack_size`` is the container-declared compressed length (7z pack stream / ZIP
-    compressed size, or the sized view length). When set, empty post-``eof`` drains
-    that chase ``unpack_size`` are allowed only after ``fed_compressed >= pack_size``;
-    a short pack delivery stops instead (avoids near-EOF ``MemoryError`` on
-    truncated members). It is **required for PPMd7** (see ``__init__``): without it a
-    premature native ``eof`` cannot be told from truncation, and the only safe choice
-    left is to refuse the drain, which silently truncates valid members on chunked
-    reads. ``PpmdCodec`` fills it from the sized source (``compressed_input_size``) or,
-    for chained 7z folders whose PPMd input is unsized (AES), from the plumbed coder
-    input size. PPMd8 may leave it unknown; recovery is then conservative — at most one
-    capped NUL and **no** chunked empty drains. At compressed EOF, at most one
-    documented extra NUL is injected with a per-call budget of
-    :data:`_PPMD_EXTRA_NUL_MAX_OUTPUT`; unsized PPMd8 gets **no** post-eof drain at all
-    (its end mark terminates valid decodes; a drain would only fabricate trailing bytes).
+    compressed size, or the sized view length). It says when the whole member is
+    here, so held input can be handed over, and it is **required for PPMd7** (see
+    ``__init__``): its end check holds back the pack's last byte (:attr:`_withheld`).
+    ``PpmdCodec`` fills it from the sized source (``compressed_input_size``) or, for
+    chained 7z folders whose PPMd input is unsized (AES), from the plumbed coder input
+    size. PPMd8 may leave it unknown. No input is ever made up: a member whose input
+    ends before its output does is ``TruncatedError``, and unsized PPMd8 ends at its
+    end mark.
 
     ``refuse_input_after_end`` (``StreamConfig.refuse_input_after_end``: a ZIP member,
     a 7z coder) checks that the member's input ends where its declared output does, as
@@ -161,8 +141,8 @@ class PpmdDecoder(BaseDecoder):
     ``feed()`` accumulates into ``_fed_compressed`` (the PPMd coder's compressed
     input — after ZIP method-98 header stripping / as the 7z pack ``SlicingStream``
     length). If a wrapper sets ``compressed_input_size`` to a larger enclosing
-    member while feeding only a subset, the gate would wrongly treat a complete
-    pack as short and suppress legitimate post-eof drains.
+    member while feeding only a subset, the decoder would never see the pack
+    complete: it would hold the input to compressed EOF and withhold no byte.
     """
 
     def __init__(
@@ -194,18 +174,14 @@ class PpmdDecoder(BaseDecoder):
                 "(see dev-docs/known-issues.md)"
             )
         if variant != 8 and pack_size is None:
-            # Without pack_size, a premature native ``eof`` (pyppmd flips it early on a
-            # small ``max_length`` over compressible data) is indistinguishable from
-            # truncation: draining toward unpack_size to finish the tail can MemoryError
-            # on 1.3.x, so the decoder must refuse it — which silently truncates a valid
-            # member on chunked reads. PPMd7 is 7z-only and 7z always knows the pack
-            # length (sized pack slice, or the preceding coder's output for AES folders),
-            # so require it rather than choose between truncation and a crash.
+            # The end check (``_check_end``) holds back the pack's last byte, so it
+            # needs to know which byte that is. PPMd7 is 7z-only and 7z always knows
+            # the pack length (sized pack slice, or the preceding coder's output for
+            # AES folders).
             raise ValueError(
-                "PPMd7 (7z var.H) requires pack_size: it has no end mark, so completing "
-                "a member past a premature native eof needs the declared compressed "
-                "length to tell full delivery from truncation (see "
-                "dev-docs/known-issues.md)"
+                "PPMd7 (7z var.H) requires pack_size: it has no end mark, so the check "
+                "that its input ends where its output does needs the declared "
+                "compressed length"
             )
         self._order = order
         self._mem_size = mem_size
@@ -215,12 +191,7 @@ class PpmdDecoder(BaseDecoder):
         self._pack_size = pack_size
         self._produced = 0
         self._fed_compressed = 0
-        self._nul_injected = False
         self._compressed_eof = False
-        # Set once the payload is provably spent (see ``_note_decoded``); from then on
-        # nothing on the decode path calls the native decoder. Teardown still does:
-        # ``_quiesce_worker`` sends its bounded NUL in exactly this state.
-        self._exhausted = False
         # Every member decodes in a child process, or ``ResourceUnavailableError`` where
         # none can start, unless ``isolation`` is ``NONE``.
         self._isolation = isolation
@@ -245,8 +216,6 @@ class PpmdDecoder(BaseDecoder):
         # no decoder to go on with.
         self._refusal: str | None = None
         self._decomp: _PpmdNativeDecoder | None = None
-        # Set once ``_native_decode`` has made its first call (see there).
-        self._native_called = False
         self._refuse_input_after_end = refuse_input_after_end
         self._input_runs_on = input_runs_on
         # Set once an ``input_runs_on`` stream has decoded its end mark.
@@ -255,9 +224,6 @@ class PpmdDecoder(BaseDecoder):
         # (``_check_end``), and whether that check has run.
         self._tail = b""
         self._end_checked = False
-        # Set when the end check's one-symbol probe left the worker waiting for input
-        # (a PPMd8 stream with no end mark), so ``_quiesce_worker`` must still run.
-        self._probe_parked = False
         # Set by ``spoil_child``: a check above this decoder failed.
         self._spoiled = False
         # PPMd7: the pack's last byte, held back from pyppmd until it asks for more
@@ -274,13 +240,14 @@ class PpmdDecoder(BaseDecoder):
         """Create the decoder ``_decomp``, in this process or in a child one.
 
         ``mem_size`` is bounded one layer up, by ``check_decoder_memory`` in
-        ``codecs/ppmd_codec.py``, against ``DecoderLimits.max_decoder_memory`` — not here,
-        because these constructor calls are the allocation and there is no catching
-        it once it has been made (pyppmd 1.3.1 aborts the process rather than raising
-        when it is refused). Two paths reach this class without passing that guard: a
-        direct ``PpmdDecompressorStream`` in the tests, and ``recreate()`` rebuilding
-        from a ``mem_size`` the guard already passed. Anything new that constructs a
-        decoder from an archive-declared number calls the guard first.
+        ``codecs/ppmd_codec.py``, against ``DecoderLimits.max_decoder_memory`` — not
+        here, because these constructor calls are the allocation and there is no
+        catching it once it has been made (pyppmd 1.3.3 raises ``MemoryError`` when it
+        is refused, but a ``mem_size`` admitted here is memory this process pays). Two
+        paths reach this class without passing that guard: a direct
+        ``PpmdDecompressorStream`` in the tests, and ``recreate()`` rebuilding from a
+        ``mem_size`` the guard already passed. Anything new that constructs a decoder
+        from an archive-declared number calls the guard first.
         """
         if self._decomp is not None:  # a test double installed before first use
             return
@@ -342,195 +309,27 @@ class PpmdDecoder(BaseDecoder):
             return None
         return self._fed_compressed >= self._pack_size
 
-    def _note_decoded(self, out: bytes, requested: int) -> bytes:
-        """Record whether a sized native call proved the payload spent; return ``out``.
-
-        On pyppmd 1.3.1 a ``decode`` returns short of ``requested`` only when its
-        worker blocked on empty input or decoded the model's end. Short **and** at
-        ``eof`` **and** with every compressed byte already fed, no more input is
-        coming and the payload has nothing left: another decode-path call could only
-        resume a worker parked on empty input, which raises a spurious
-        ``MemoryError`` (it reads past the input buffer) rather than returning. So
-        ``feed`` and ``flush`` make no further call; ``_quiesce_worker`` still sends
-        its bounded NUL at teardown, which is what keeps the parked worker from
-        writing into freed memory when the decoder is freed. While input is still
-        arriving, a short return is the worker waiting for the next piece, and
-        ``eof`` can already be up then (the ``Code == 0`` proxy rises early), so the
-        stop needs all three: short, ``eof``, and every compressed byte fed. A valid
-        member never meets them, because its ``unpack_size`` matches the payload:
-        once all input is in, its requests are met in full. Fed in pieces, that
-        holds because :meth:`_native_decode` makes a short return there mean that
-        the worker waited for input, not a resumed worker's miscount. Reached when
-        the container overstates ``unpack_size``; ``flush`` then reports
-        ``TruncatedError``.
-
-        ``_decode_unsized`` (PPMd8 without ``unpack_size``) is deliberately not
-        wrapped: its end mark stops the worker on valid data, ``_decode`` refuses to
-        call it again once ``eof`` is set, and ``flush`` runs no post-eof drain without
-        a size, so it never reaches the parked-worker resume this guards against.
-        """
-        if (
-            len(out) < requested
-            and self._native.eof
-            and (self._compressed_eof or self._pack_complete() is True)
-        ):
-            self._exhausted = True
-        return out
-
-    def _native_decode(self, data: bytes, length: int) -> bytes:
-        """One ``decode`` of new input, made so that a short return means what it says.
-
-        pyppmd 1.3.1 runs each decode in a worker thread that keeps its own output
-        budget and output count from the call that started it. A worker that ran out
-        of input stays parked, and the next ``decode`` with input resumes it with that
-        old budget and count. When the resumed worker stops, pyppmd subtracts its whole
-        count, output of earlier calls included, from this call's request, so the call
-        can return short of its request although the stream has more output and the
-        worker did not wait for input. With ``eof`` up that looks like a spent payload,
-        and a valid member fed in pieces ended in ``TruncatedError`` some KiB short.
-
-        So a call with new input after the first one asks for 1 byte, which makes a
-        resumed worker stop after one symbol: its output buffer is full. A full 1-byte
-        return means that the worker has stopped, so the rest is asked of a new worker
-        with ``decode(b"", length - 1)``, which starts from zero and reads only input
-        that pyppmd holds; it never resumes a parked worker on empty input (the
-        spurious ``MemoryError``). An empty return means the worker parked again, and
-        no second call is made. The first call is not split: no worker exists yet,
-        and a member handed over whole goes to pyppmd in one ``decode``, as before.
-        A request of 1 byte is not split either: it already is the first half. Its
-        output buffer holds 1 byte, so a resumed worker stops after one symbol, and
-        the return is that byte or empty, never short of it by a miscount. The two
-        1-byte calls made without this helper (``_check_end``'s end-mark probe and
-        ``_quiesce_worker``'s NUL) rely on the same.
-        """
-        native = self._native
-        if not data or length <= 1 or not self._native_called:
-            self._native_called = True
-            return native.decode(data, length)
-        first = native.decode(data, 1)
-        if not first:
-            return first
-        return first + native.decode(b"", length - 1)
-
-    def _decode_unsized(self, data: bytes) -> bytes:
-        # Unsized PPMd8 only (PPMd7 without a size is rejected in __init__). Never
-        # hand pyppmd max_length=-1; request one bounded chunk per call. Valid PPMd8
-        # stops at its end mark before any over-decode; the bound avoids the -1
-        # allocation path and caps the damage on corrupt data. One chunk, not a
-        # drain loop: a held member arrives whole, and draining it here would build
-        # its entire output in one call. The stream asks again while ``needs_input``
-        # is False.
-        return self._native_decode(data, _request_size(-1))
-
-    def _nul_budget(self, max_length: int) -> int:
-        budget = _PPMD_EXTRA_NUL_MAX_OUTPUT
-        if max_length >= 0:
-            budget = min(max_length, budget)
-        return budget
-
-    def _inject_nul_once(self, max_length: int) -> bytes:
-        """Documented single extra NUL (pyppmd / py7zr); never loop fabricated input.
-
-        On a pack known short, or of unknown size, the NUL is one
-        ``decode(b"\\0", budget)``. Split, its second half would be an empty decode,
-        and if the 1-byte call lifted ``eof`` that is an empty decode past native
-        ``eof`` on such a pack: the shape ``feed``'s gate and ``_finish_input``
-        refuse (the near-EOF ``MemoryError``, the exit-after-green abort).
-
-        On a pack known complete the NUL goes through :meth:`_native_decode`, so a
-        resumed worker's miscount cannot make the payload look spent. That arm is
-        defence in depth for a corrupt pack that declares itself complete: on the
-        valid members measured, pyppmd was at ``eof`` by then and sent no NUL. No
-        test pins it, deliberately: the inputs found to reach it crash pyppmd
-        in-process.
-        """
-        if self._exhausted or self._nul_injected or self._native.eof:
-            return b""
-        if not getattr(self._native, "needs_input", False):
-            return b""
-        self._nul_injected = True
-        budget = self._nul_budget(max_length)
-        if self._pack_complete() is True:
-            out = self._native_decode(b"\0", budget)
-        else:
-            # A call with input: a worker may now exist (see ``_native_decode``).
-            self._native_called = True
-            out = self._native.decode(b"\0", budget)
-        return self._note_decoded(out, budget)
-
-    def _drain_empty_chunked(self, max_length: int) -> bytes:
-        """Pull remaining output in ``_PPMD_EXTRA_NUL_MAX_OUTPUT`` empty decodes.
-
-        Only for a **known-complete** pack (see :meth:`flush`): premature native
-        ``eof`` after a small ``max_length`` can still leave legitimate symbols
-        reachable via ``decode(b"", …)`` — so this intentionally continues past
-        native ``eof`` (breaking on eof would defeat premature-eof recovery).
-        Stops on ``needs_input``, a short return at ``eof`` (the payload is spent;
-        see :meth:`_note_decoded`), quiet empty, or budget exhaustion. Does **not**
-        run when ``pack_size`` is unknown or short. Corrupt-but-declared-complete
-        packs can still fill toward ``unpack_size`` here; container CRC is the
-        backstop. Worst-case iteration count is ``remaining + 2`` at 64 bytes
-        per call (perf cliff on huge members if this path is hit).
-        """
+    def _decode(self, data: bytes, max_length: int) -> bytes:
         if max_length == 0:
             return b""
-        parts: list[bytes] = []
-        remaining = max_length
-        quiet = 0
-        # Bound iterations: worst case one byte per call up to remaining.
-        for _ in range(remaining + 2):
-            if remaining <= 0:
-                break
-            if getattr(self._native, "needs_input", False):
-                break
-            budget = min(_PPMD_EXTRA_NUL_MAX_OUTPUT, remaining)
-            chunk = self._note_decoded(self._native.decode(b"", budget), budget)
-            parts.append(chunk)
-            remaining -= len(chunk)
-            if self._exhausted:
-                break
-            if not chunk:
-                quiet += 1
-                if quiet >= 2:
-                    break
-                continue
-            quiet = 0
-        return b"".join(parts)
-
-    def _decode(self, data: bytes, max_length: int) -> bytes:
-        if max_length == 0 or self._exhausted:
-            return b""
-        # Decoding after native EOF is trailing garbage at best (and the crashy
-        # runaway path on pyppmd 1.3.x when unbounded) — drop the input instead.
+        # Decoding after native EOF is trailing garbage at best; drop the input.
         if self._native.eof and max_length < 0:
             return b""
-        # Empty + needs_input after compressed EOF: at most one documented NUL.
-        # Before compressed EOF, empty+needs_input means "read more pack bytes" —
-        # do not fabricate input.
         if (
             not data
             and getattr(self._native, "needs_input", False)
             and not self._native.eof
         ):
-            if self._withheld:
-                # pyppmd needs the pack's last byte: hand it over.
-                data, self._withheld = self._withheld, b""
-                max_length = _request_size(max_length)
-                return self._note_decoded(
-                    self._native_decode(data, max_length), max_length
-                )
-            if self._withholding and self._pack_complete() is True:
-                # Every byte of the pack is in and pyppmd wants more: the member is
-                # shorter than its declared size. No NUL: pyppmd decodes a whole 7z
-                # stream from its own bytes.
+            if not self._withheld:
+                # pyppmd needs input that is not here: wait for it, or, at compressed
+                # EOF, the member is truncated. No input is made up.
                 return b""
-            if not self._compressed_eof:
-                return b""
-            return self._inject_nul_once(max_length)
-        if max_length < 0:
-            return self._decode_unsized(data)
-        max_length = _request_size(max_length)
-        return self._note_decoded(self._native_decode(data, max_length), max_length)
+            # pyppmd needs the pack's last byte: hand it over.
+            data, self._withheld = self._withheld, b""
+        # Unsized PPMd8 (PPMd7 without a size is rejected in __init__) asks for one
+        # bounded chunk per call, never pyppmd's ``-1``: the stream asks again while
+        # ``needs_input`` is False. Valid PPMd8 stops at its end mark.
+        return self._native.decode(data, _request_size(max_length))
 
     def _refuse(self, reason: str, cause: BaseException | None = None) -> NoReturn:
         """Refuse this member for good; see ``_refusal``."""
@@ -566,7 +365,7 @@ class PpmdDecoder(BaseDecoder):
             self._refuse(refusal(exc), exc)
         except PpmdChildAllocationError as exc:
             # The child started, so the advice above does not apply: in-process, the
-            # same allocation would abort this process.
+            # same allocation would fail too.
             self._refuse(str(exc), exc)
 
     def _release_now(self) -> bytes:
@@ -632,17 +431,8 @@ class PpmdDecoder(BaseDecoder):
                 if limit < 0
                 else min(limit, _PPMD_FLUSH_DRAIN_CHUNK)
             )
-        # Empty drains past native eof are only safe when every compressed byte the
-        # decoder will ever get has been handed over: the declared pack was fully
-        # delivered, or ``flush`` handed over everything up to compressed EOF (and
-        # then a short return ends the drain, below). Otherwise refuse (near-EOF
-        # MemoryError / garbage fill). Callers must pass pack_size (or sized-view
-        # compressed_input_size) for correct premature-eof completion.
-        if (
-            not chunk
-            and not (self._draining or self._pack_complete() is True)
-            and self._native.eof
-        ):
+        if not chunk and self._native.eof:
+            # pyppmd sets ``eof`` at the end mark only: nothing follows it.
             return DecodeOut(b"")
         out = self._decode(chunk, limit)
         self._produced += len(out)
@@ -658,10 +448,10 @@ class PpmdDecoder(BaseDecoder):
     def _note_end_mark(self, produced: int, limit: int) -> None:
         """Mark an ``input_runs_on`` stream ended once a decode reached its end mark.
 
-        A decode that stops short of its request at ``eof`` has decoded the end mark
-        (see :meth:`_note_decoded`); a full one at ``eof`` may be pyppmd's early
-        ``eof`` on a small request, so it does not count. pyppmd's ``unused_data``
-        is then the input after the end mark, exactly.
+        A decode that stops short of its request at ``eof`` has decoded the end mark;
+        a full one is not counted, as pyppmd stops at its request before it reads
+        what follows. pyppmd's ``unused_data`` is then the input after the end mark,
+        exactly.
         """
         if self._end_marked or not self._native.eof:
             return
@@ -710,17 +500,15 @@ class PpmdDecoder(BaseDecoder):
         """Whether the input ends where the declared output does, as 7-Zip checks.
 
         The input given to pyppmd past the last symbol is ``unused_data``, and the input
-        fed after the output was complete is :attr:`_tail`. The extra NUL fed at
-        compressed EOF (:meth:`_inject_nul_once`) is not the member's input, and may be
-        left over. A PPMd7 stream (7z) has no end mark: it ends where its range coder's
-        code is zero, and every byte of its input is used by then (7-Zip's range
-        decoder, which pyppmd runs, reads ahead eagerly). pyppmd exposes neither the
-        code nor, without an end mark, ``eof`` or ``unused_data``, so the check is that
-        the held-back last byte (``_withheld``) was needed; that is weaker than 7-Zip's
-        (see the comment below). A PPMd8 stream (ZIP) ends with an end mark, which one
-        more one-symbol decode reaches without output; 7-Zip refuses a member without
-        one. A member that declares no output has the empty stream's bytes, or nothing,
-        as its whole input.
+        fed after the output was complete is :attr:`_tail`. A PPMd7 stream (7z) has no
+        end mark: it ends where its range coder's code is zero, and every byte of its
+        input is used by then (7-Zip's range decoder, which pyppmd runs, reads ahead
+        eagerly). pyppmd exposes neither the code nor, without an end mark, ``eof`` or
+        ``unused_data``, so the check is that the held-back last byte (``_withheld``)
+        was needed; that is weaker than 7-Zip's (see the comment below). A PPMd8 stream
+        (ZIP) ends with an end mark, which one more one-symbol decode reaches without
+        output; 7-Zip refuses a member without one. A member that declares no output has
+        the empty stream's bytes, or nothing, as its whole input.
         """
         native = self._native
         if self._variant != 8:
@@ -739,18 +527,12 @@ class PpmdDecoder(BaseDecoder):
             if out:
                 return False
             if not native.eof:
-                # No end mark: the worker waits for input that is not coming.
-                self._probe_parked = True
+                # No end mark: pyppmd waits for input that is not coming.
                 self._pending_error = CorruptionError(
                     "PPMd8 stream has no end mark after its declared size"
                 )
                 return True
-        return self._unused_ok(native) and not self._tail
-
-    def _unused_ok(self, native: _PpmdNativeDecoder) -> bool:
-        """Whether pyppmd's leftover input is none, or only the injected NUL."""
-        unused = _unused(native)
-        return not unused or (self._nul_injected and unused == b"\0")
+        return not _unused(native) and not self._tail
 
     def flush(self) -> DecodeOut:
         self._check_refusal()
@@ -772,7 +554,7 @@ class PpmdDecoder(BaseDecoder):
             self._produced += len(out)
             # Only a full return leaves output to drain: short, the member has ended
             # and pyppmd is asked nothing more (see ``feed``).
-            if len(out) == limit and not self.finished and not self._exhausted:
+            if len(out) == limit and not self.finished:
                 self._draining = True
                 return DecodeOut(out)
             return DecodeOut(out + self._finish_input().data)
@@ -782,40 +564,26 @@ class PpmdDecoder(BaseDecoder):
     @override
     def drains_after_flush(self) -> bool:
         """True while ``flush`` has handed input over and output may still follow."""
-        return self._draining and not self.finished and not self._exhausted
+        return self._draining and not self.finished
 
     def _finish_input(self) -> DecodeOut:
-        # Compressed EOF: optionally one documented extra NUL, then (only when the
-        # pack is known-complete) chunked empty drains. Never inject fabricated
-        # NULs in a loop. Unknown pack_size is treated like incomplete for drains:
-        # single capped NUL only — do not chase unpack_size.
+        # Compressed EOF. The only input still to give pyppmd is PPMd7's withheld last
+        # byte; nothing is made up. Output after it comes in bounded chunks, drained
+        # like a held member's (``flush``).
         self._draining = False
         max_length = self._max_length()
-        if max_length == 0:
-            self._maybe_check_end()
-            return DecodeOut(b"")
         out = b""
-        if not self._native.eof and getattr(self._native, "needs_input", False):
-            # The withheld last byte (``_decode``), else one NUL.
-            more = self._decode(b"", max_length)
-            out += more
-            self._produced += len(more)
-            max_length = self._max_length()
-        # Empty drains past a premature native ``eof`` only run when the pack is
-        # known-complete AND a container ``unpack_size`` bounds them (``max_length >= 0``).
-        # Without that bound the drain is pure fabrication: an unsized PPMd8 stream ends
-        # at its end mark, so any post-eof pull is trailing garbage (measured: +N bytes
-        # on compressible payloads). Corrupt-but-declared-complete sized packs can still
-        # fill toward ``unpack_size`` here — container CRC is the backstop.
-        if (
-            max_length > 0
-            and self._pack_complete() is True
-            and not self._exhausted
-            and not getattr(self._native, "needs_input", False)
-        ):
-            drained = self._drain_empty_chunked(max_length)
-            out += drained
-            self._produced += len(drained)
+        if max_length != 0 and self._withheld:
+            limit = (
+                _PPMD_FLUSH_DRAIN_CHUNK
+                if max_length < 0
+                else min(max_length, _PPMD_FLUSH_DRAIN_CHUNK)
+            )
+            out = self._decode(b"", limit)
+            self._produced += len(out)
+            if len(out) == limit and not self.finished:
+                self._draining = True
+                return DecodeOut(out)
         if not self.finished:
             self._pending_error = TruncatedError("File is truncated")
         self._maybe_check_end()
@@ -837,49 +605,6 @@ class PpmdDecoder(BaseDecoder):
             return True
         return bool(getattr(self._decomp, "needs_input", True))
 
-    def _quiesce_worker(self) -> None:
-        """Drive a parked native decode worker to exit before the decoder is freed.
-
-        Works around pyppmd's known issue at teardown of a truncated or abandoned
-        member (``dev-docs/known-issues.md``): one bounded single-symbol NUL lets the
-        worker finish on its own before the decoder is freed. Best-effort and
-        idempotent; safe to call more than once.
-        """
-        decomp = getattr(self, "_decomp", None)
-        if decomp is None:
-            return
-        try:
-            # A fully-decoded member exited its worker on budget / the end mark;
-            # only an incomplete (truncated / abandoned) decode can leave one
-            # parked, or the end check's probe of a PPMd8 stream with no end mark.
-            # Skip the happy path so valid closes cost nothing.
-            if self.finished and not self._probe_parked:
-                return
-            for _ in range(_PPMD_QUIESCE_MAX_CALLS):
-                # ``not needs_input`` is the "worker not parked" signal — the last
-                # call exited on budget, so Free is already a no-op. The ``eof``
-                # short-circuit is deliberately kept ahead of it: at native eof the
-                # worker is finished, so never issue a NUL — skip instead. The
-                # exception is a spent payload (``_exhausted``): its last call returned
-                # short at ``eof``, which pyppmd reports with ``needs_input`` False
-                # even when the worker is parked on empty input, so neither flag can
-                # be trusted and the NUL is sent anyway (``dev-docs/known-issues.md``).
-                # After a ``ValueError`` pyppmd reports ``eof``, so the check above
-                # returns without decoding.
-                if not self._exhausted and (
-                    decomp.eof or not getattr(decomp, "needs_input", False)
-                ):
-                    return
-                # One-symbol budget: the worker resumes, consumes the NUL, and
-                # exits on budget (returns the byte), or blocks needing one more
-                # tail byte — the next iteration feeds it. A non-empty return means
-                # the worker hit its budget and exited, so it will not be resumed.
-                if decomp.decode(b"\0", 1):
-                    return
-        except Exception:  # noqa: BLE001, S110
-            # Teardown hygiene; never raise from close()/__del__.
-            pass
-
     @override
     def spoil_child(self) -> None:
         self._spoiled = True
@@ -887,13 +612,10 @@ class PpmdDecoder(BaseDecoder):
     def _ended_cleanly(self) -> bool:
         """Whether the member decoded to its end with nothing left wrong: the one state
         a child may serve another member from. Anything else may have left pyppmd's
-        memory corrupt without a crash, and ``_quiesce_worker`` may still send its NUL
-        after the model ended."""
+        memory corrupt without a crash."""
         return (
             self.finished
             and not self._spoiled
-            and not self._exhausted
-            and not self._probe_parked
             and self._pending_error is None
             and self._refusal is None
             and not self._input_after_end
@@ -904,14 +626,12 @@ class PpmdDecoder(BaseDecoder):
         decomp = getattr(self, "_decomp", None)
         if isinstance(decomp, ChildPpmdDecoder) and not self._ended_cleanly():
             decomp.spoil()
-        self._quiesce_worker()
         if isinstance(decomp, ChildPpmdDecoder):
             decomp.close()
 
     def __del__(self) -> None:
-        # GC safety net: quiesce even when the owning stream's close() did not run
-        # (decoder used directly, or stream leaked). Runs before self._decomp is
-        # dropped, so the native worker is finished before Ppmd7T_Free executes.
+        # GC safety net: release a child even when the owning stream's close() did
+        # not run (decoder used directly, or stream leaked).
         self.close()
 
 
@@ -935,9 +655,8 @@ def PpmdDecompressorStream(
     ``variant=7`` is 7z PPMd var.H; ``variant=8`` is ZIP method 98 (PPMd8).
     ``unpack_size`` and ``pack_size`` are required for PPMd7 (no end mark — see
     :class:`PpmdDecoder`). ``pack_size`` is the container-declared compressed length
-    (or sized view); post-eof empty drains are gated on full pack delivery.
-    For PPMd8, ``unpack_size`` / ``pack_size`` are recommended when the container
-    declares them; unsized PPMd8 relies on the end mark (no post-eof drain).
+    (or sized view). For PPMd8, ``unpack_size`` / ``pack_size`` are recommended when
+    the container declares them; unsized PPMd8 relies on the end mark.
     """
     return DecompressorStream(
         path,
