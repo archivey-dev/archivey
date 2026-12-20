@@ -605,9 +605,9 @@ class DecoderLimits:
 
     Under a memory cap (a container limit, ``RLIMIT_AS``, a small machine) a
     refused native allocation does not always surface as ``MemoryError`` —
-    pyppmd 1.3.1 dies on ``double free or corruption`` and takes the
-    interpreter with it, so no ``try``/``except`` around the decode can contain
-    it.
+    pyppmd 1.3.1 died on ``double free or corruption`` and took the
+    interpreter with it, so no ``try``/``except`` around the decode could contain
+    it (1.3.3 raises ``MemoryError``, measured 2026-12-20).
     """
 
     max_decoder_memory: int | None = 2 * 2**30
