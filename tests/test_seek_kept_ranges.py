@@ -1,10 +1,10 @@
 """Seekable member streams keep what they decode (``SpoolLimits.max_seek_bytes``).
 
-Design: ``openspec/changes/public-open-nested/design.md`` D2 (maintainer rulings
-12-14, Q1 "copy as you go" and Q1b "fold into ``seekable_members=True``"). A stream
-from ``reader.open()`` keeps nothing until its first seek back over bytes it has
-decoded; from then on it keeps every range it decodes, and a seek into kept bytes
-decodes nothing.
+Design: ``openspec/changes/archive/2026-12-20-public-open-nested/design.md`` D2
+(maintainer rulings 12-14, Q1 "copy as you go" and Q1b "fold into
+``seekable_members=True``"). A stream from ``reader.open()`` keeps nothing until its
+first seek back over bytes it has decoded; from then on it keeps every range it decodes,
+and a seek into kept bytes decodes nothing.
 """
 
 from __future__ import annotations

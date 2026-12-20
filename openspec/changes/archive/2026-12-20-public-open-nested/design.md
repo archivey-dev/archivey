@@ -135,19 +135,10 @@ options".
 - The stream `open_nested` reads keeps from the first byte: the inner reader's use is
   random access by construction (an inner ZIP reads its end first).
 
-**Serving a seek.** The stream holds a set of kept ranges in one temporary file, a few
-parked decoders, and the seek points it knows.
+**Serving a seek.** The stream holds a set of kept ranges in one temporary file and the
+seek points it knows.
 
 - A position inside a kept range is read from the file; nothing is decoded.
-- A position where a parked decoder stands, or a little ahead of one, continues that
-  decoder. When the reader seeks away, the live decoder is parked instead of dropped,
-  and a new one starts from the nearest seek point before the new position. No
-  decoder state is copied (bz2, lzma and zstd decoders cannot be). Parked decoders are
-  few (proposed: up to 4). The stream's live and parked decoders are live at the same
-  time, so their declared working sets count together against `max_decoder_memory`,
-  as a 7z folder's coders do (threat model, Decoder memory): a decoder is parked only
-  while the sum stays under the cap, the least recently used is dropped first to make
-  room, and all are dropped when the new decoder alone needs the whole cap.
 - Otherwise the stream starts a decoder at the nearest seek point before the position:
   one the file carries (xz block index, BGZF, multi-frame zstd, bzip2 block starts),
   or one recorded while decoding (deflate checkpoints, decoder snapshots). Bytes it
@@ -157,34 +148,32 @@ parked decoders, and the seek points it knows.
   decoding, and nothing is written for the skipped bytes.
 
 Worked case (davi, 12-14): points every 1 MB; the reader reads 1.5-1.6 MB, goes
-elsewhere, then seeks to 1.7 MB. 1.0-1.6 MB is kept, and the decoder that stopped at
-1.6 MB was parked, so it continues to 1.7 MB and on; nothing is decoded twice. If that
-decoder had been dropped from the parked set, the stream restarts at the 1.0 MB point
-and decodes 1.0-1.6 MB again without writing it (bounded by the point spacing). The
+elsewhere, then seeks to 1.7 MB. The stream restarts its decoder at the 1.0 MB point
+and decodes up to 1.7 MB again to reach it, at most one point spacing of work. The
 stream never decodes ahead to the next point before leaving a region: that is work
 the reader may never need, and where points are sparse it can reach the end of the
 member.
 
 **Budget.** A new field, `SpoolLimits.max_seek_bytes` (1 GiB default; `0` keeps nothing:
-seeks use parked decoders and seek points, and decode again from the start when neither
-covers the position, as today; nothing raises), apart from `max_bytes`, so turning one
+seeks use seek points, and decode again from the start when none covers the
+position, as today; nothing raises), apart from `max_bytes`, so turning one
 off does not refuse the other (a RAR source copy stays allowed). One allowance covers a
 whole nest: readers opened with `open_nested` or `parent=` draw from the outermost
 reader's. Writes reserve before they write (`SpoolBudget.try_reserve` of at most the
 room left), stop at the reservation without recording a refusal, and give the
 reservation back when a stream closes and its file is removed. With no room the file
-stops growing and seeks go through the parked decoders and seek points; nothing raises
+stops growing and seeks go through the seek points; nothing raises
 for lack of room. The first 8 MiB of each stream's kept bytes stay in memory, as RAR
 file-copy sources already do; those bytes count toward `max_seek_bytes` like the file's.
 
 **Charges.** Decoded bytes count toward `max_decoded_bytes`, the nest ratio and
 `max_nest_decoded_bytes` as any member read does: once per decode. Bytes read from the
-file count nothing; bytes decoded again (after a dropped parked decoder, or with no
-room) count again, as every second decode does today.
+file count nothing; bytes decoded again (between a seek point and a kept range,
+or with no room) count again, as every second decode does today.
 
 **Reporting.** No diagnostic for normal keeping. `STREAM_REWIND_REDECOMPRESSES` keeps
-reporting a backward seek that decodes again, now only when nothing kept or parked
-covers it, and its message names `max_seek_bytes` when room was the reason.
+reporting a backward seek that decodes again, now only when nothing kept covers
+it, and its message names `max_seek_bytes` when room was the reason.
 
 **Not in this change:** an accelerator index that already makes backward seeks cheap
 (rapidgzip) could skip keeping; the implementation decides per accelerator, with a
@@ -291,8 +280,6 @@ than a full decode each; bzip2 and LZMA decode again from the start.
   close, never a reason to raise. `max_seek_bytes=0` restores today's behaviour. On
   `tmpfs` it is memory, as `SpoolLimits` says already. A behaviour change for existing
   callers: a CHANGELOG line, `needs-minor`.
-- Parked decoders hold memory: a stream's live and parked decoders together stay under
-  `max_decoder_memory`, and their count is capped.
 - Two methods named `open_nested` with different meanings (`ArchiveReader` for callers,
   `ReaderContext` for plugins). Accepted in Q5.
 - A caller on a pass (`stream_members()`) still writes `open_archive(stream,
@@ -305,8 +292,12 @@ than a full decode each; bzip2 and LZMA decode again from the start.
   davi's comment, asked again as "copy as you go / whole copy up front / never spool".
 - **Q1b. RULED 12-14 (davi, decision card): fold into `seekable_members=True`, Fable's
   shape (D2):** spool on demand for `open()`, from the first byte for `open_nested`,
-  new `SpoolLimits.max_seek_bytes` (1 GiB, 0 = off), memory first. Parked decoders and
-  "cheap = needs no decoding" are this design's, written after the card.
+  new `SpoolLimits.max_seek_bytes` (1 GiB, 0 = off), memory first. "Cheap = needs no
+  decoding" is this design's, written after the card. Parked decoders (keep a decoder
+  that seeks away, to continue it later) were also written after the card; **dropped
+  12-20 (davi, decision card)**: kept ranges already cover most re-reads, so one saves
+  at most a block's decoding, and each codec would have to report its declared memory.
+  Tracked internally.
 - **Q2. RULED 12-15 (davi, project chat): not in this change.** `open_nested` is on
   `ArchiveReader` outside a pass, and the docs keep `open_archive(stream, parent=reader,
   pipe=True)` for a pass. Rejected: `open_nested` also takes the current member of a pass

@@ -39,7 +39,7 @@ and 62 s to read in reverse order, against about 0.5 s through a temporary copy
   decoded twice (design.md D2, Q1 ruled 12-14).
 - **Every `seekable_members=True` stream gets the same mechanism** (Q1b ruled 12-14):
   it keeps nothing until its first backward seek that would decode again, then keeps
-  decoded ranges; seek points, a few parked decoders and the kept ranges serve seeks.
+  decoded ranges; seek points and the kept ranges serve seeks.
   New field `SpoolLimits.max_seek_bytes` (1 GiB, 0 = today's behaviour), one allowance
   per nest.
 - Detection sees the member's name, as it sees a file's name, so the inner archive is

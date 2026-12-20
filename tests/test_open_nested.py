@@ -1,7 +1,8 @@
 """``ArchiveReader.open_nested``: open the archive stored in a member.
 
-Design: ``openspec/changes/public-open-nested/design.md`` (D1 shape and the lifetime
-and busy rules, D2 the stream it reads from, D3 detection, D4 errors, D6 password).
+Design: ``openspec/changes/archive/2026-12-20-public-open-nested/design.md`` (D1 shape
+and the lifetime and busy rules, D2 the stream it reads from, D3 detection, D4 errors,
+D6 password).
 Maintainer rulings: Q1/Q1b 2026-12-14, Q2-Q5 2026-12-15.
 """
 
