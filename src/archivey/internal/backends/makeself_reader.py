@@ -56,6 +56,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    DEFAULT_TRAILING_SCAN,
     ForwardStream,
     Magic,
     MemberSpan,
@@ -82,9 +83,6 @@ else:
 
 MAGIC = b"#!/bin/sh\n# This script was generated using Makeself "
 _CHUNK = 16 * 1024
-# How far past the last payload the check for trailing bytes reads: makeself writes
-# nothing there, so this only bounds a report.
-TRAILING_SCAN = 1024 * 1024
 _READ_SIZE = 64 * 1024
 
 # A function definition at the start of a line ends the variable block.
@@ -535,9 +533,9 @@ class MakeselfReader(SequentialReader):
         scanned = 0
         chunk = pending.data
         pending.data = b""
-        while scanned < TRAILING_SCAN:
+        while scanned < DEFAULT_TRAILING_SCAN:
             if not chunk:
-                chunk = stream.read(min(_READ_SIZE, TRAILING_SCAN - scanned))
+                chunk = stream.read(min(_READ_SIZE, DEFAULT_TRAILING_SCAN - scanned))
                 if not chunk:
                     return
             stripped = chunk.lstrip(b"\0")

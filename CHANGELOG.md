@@ -45,6 +45,13 @@ line. How to write the entry: see
   block. `ReaderContext.check_compression_allowed(method)` refuses a method the policy
   turns off, or whose library is missing or turned off, before any of its data is
   read: SquashFS asks it at open for the compressor its superblock names.
+- `ReaderSource` helpers for a format plugin that addresses the archive by offset:
+  `view_spans()` reads a file kept in several places as one stream, `first_nonzero()`
+  finds bytes after an archive's end (within `archivey.formats.DEFAULT_TRAILING_SCAN`,
+  1 MiB), `will_read()` and `max_read_hints` let a listing tell a remote source what it
+  reads next, and `read_progress()` reports reads of a file the plugin opens itself (a
+  `.cue` sheet's tracks) to `on_source_read` through the new
+  `archivey.formats.ReadProgress`.
 - A compression format registered with `register_codec()` and no signature can read past
   the bytes its probe is handed, and try its decoder, under the detection budget: a
   `CodecHandler.probe` with a keyword-only `context` parameter gets an
@@ -100,6 +107,9 @@ line. How to write the entry: see
 
 ### Fixed
 
+- A `.cue` sheet opened through fsspec or from a stream raises `UnsupportedFeatureError`
+  saying a sheet is read only from a local path (its track files are found beside it),
+  where it was read as an ISO image and failed as cut short.
 - With `OverwritePolicy.REPLACE`, a symlink member no longer deletes the file or symlink
   it would replace and then fail. Its checks run before anything is removed, so a link
   refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will

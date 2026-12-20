@@ -63,6 +63,7 @@ from collections.abc import (
     Iterable,
     Iterator,
     Mapping,
+    Sequence,
 )
 from dataclasses import InitVar, dataclass, field
 from pathlib import Path
@@ -105,6 +106,7 @@ from archivey.internal.salvage import WalkSalvage
 from archivey.internal.streams.blocks import BlockStream
 from archivey.internal.streams.streamtools import ensure_bufferedio
 from archivey.internal.timestamps import dos_to_datetime, unix_to_datetime
+from archivey.internal.trailing_scan import MAX_TRAILING_SCAN
 from archivey.internal.unix_mode import special_file_type
 from archivey.speedups import (
     BlockDecompress,
@@ -130,6 +132,7 @@ from archivey.types import (
 )
 
 __all__ = [
+    "DEFAULT_TRAILING_SCAN",
     "BlockStart",
     "CodecCall",
     "CodecHandler",
@@ -152,6 +155,7 @@ __all__ = [
     "PluginContainer",
     "PluginStream",
     "ProbeContext",
+    "ReadProgress",
     "ReaderArchiveInfo",
     "ReaderContext",
     "ReaderSource",
@@ -552,6 +556,24 @@ class NeedsPassword(Generic[UnlockedT, ResultT]):
     request). ``None`` for a yielded request."""
 
 
+DEFAULT_TRAILING_SCAN = MAX_TRAILING_SCAN
+"""How far past an archive's end archivey looks for bytes that are not zero padding:
+1 MiB, the distance its own readers look past ZIP, 7z, RAR, TAR, ISO, cpio and
+makeself archives, and :meth:`ReaderSource.first_nonzero`'s default."""
+
+
+class ReadProgress(Protocol):
+    """Reports the reads of a file the plugin opens itself to the caller's
+    ``on_source_read`` (:meth:`ReaderSource.read_progress`)."""
+
+    def report(self, position: int, n: int, *, at_end: bool = False) -> None:
+        """``n`` bytes were read; ``position`` is the position in the file just
+        after the read. ``at_end`` says the read met the file's end. When the
+        caller's ``on_source_read`` raises, this call raises the same error, and so
+        does every later call: stop reading the file."""
+        ...
+
+
 class ReaderSource:
     """The archive's bytes for an indexed reader. Always seekable.
 
@@ -627,6 +649,97 @@ class ReaderSource:
         if isinstance(fmt, struct.Struct):
             return fmt.unpack(self.read_exact(offset, fmt.size))
         return struct.unpack(fmt, self.read_exact(offset, struct.calcsize(fmt)))
+
+    def view_spans(self, spans: Sequence[tuple[int | None, int]]) -> BinaryIO:
+        """One seekable stream over several runs of bytes, read back to back: for a
+        file whose data the archive keeps in more than one place (an ISO file in
+        several extents). Each span is ``(offset, length)``: ``length`` bytes from
+        ``offset`` of this source, or ``length`` zero bytes when ``offset`` is
+        ``None`` (a run the format leaves unrecorded). A span that runs past the
+        source's end ends the stream there, and the spans after it are dropped. When
+        the source's size is not known, reading into the short span raises
+        ``TruncatedError`` instead. Either way, no byte shows at another span's place.
+        Closing the stream closes the views it made. No spans give an empty stream."""
+        from archivey.internal.volumes import JoinedViews, ZeroRun
+
+        parts: list[BinaryIO] = []
+        try:
+            for offset, length in spans:
+                if offset is None:
+                    parts.append(cast(BinaryIO, ZeroRun(length)))
+                    continue
+                view = self.view(offset, length)
+                parts.append(view)
+                # A view stops at the source's end: a short one ends the stream here.
+                present = view.seek(0, io.SEEK_END)
+                view.seek(0)
+                if present < length:
+                    break
+            if not parts:
+                return self.view(0, 0)
+            # One span returns its view, unless the source's size is unknown: then a
+            # short span is found only by reading it, which the joined view checks.
+            if len(parts) == 1 and (
+                self._size is not None or isinstance(parts[0], ZeroRun)
+            ):
+                return parts[0]
+            return JoinedViews(parts)
+        except BaseException:
+            for part in parts:
+                part.close()
+            raise
+
+    def first_nonzero(
+        self, start: int, length: int = DEFAULT_TRAILING_SCAN
+    ) -> int | None:
+        """The position in the source of the first non-zero byte at or after
+        ``start``, or ``None`` when every byte up to ``length`` bytes past ``start``,
+        or up to the source's end if that comes first, is zero. Subtract ``start``
+        for the length of the zero padding before it.
+
+        For a format whose structure says where the archive ends: bytes after that
+        end that are not zero padding are reported as
+        ``DiagnosticCode.ARCHIVE_TRAILING_DATA``, a warning by default, as
+        archivey's own readers report them. The scan reads in bounded chunks.
+        """
+        from archivey.internal.trailing_scan import first_nonzero_offset
+
+        with self.view(start) as view:
+            found = first_nonzero_offset(view, limit=length)
+        return None if found is None else start + found
+
+    @property
+    def max_read_hints(self) -> int:
+        """How many spans given to :meth:`will_read` the source keeps at once: more
+        than 0 only for a remote source, which fetches each span in one request. A
+        reader gathers hints only when this is above 0, since they change nothing
+        elsewhere."""
+        from archivey.internal.remote import MAX_PENDING_HINTS
+
+        return 0 if self._will_read is None else MAX_PENDING_HINTS
+
+    def will_read(self, start: int, end: int) -> None:
+        """Say that bytes ``start`` up to ``end`` (exclusive) of the source are read
+        soon, so a remote source fetches them in one request: a cluster of
+        directories a listing reads next, say. A hint never changes a result, and
+        does nothing when :attr:`max_read_hints` is 0. A member's own spans go in
+        :attr:`MemberData.ranges` instead."""
+        hint = self._will_read
+        if hint is not None:
+            hint(start, end)
+
+    def read_progress(self, name: str | None, size: int | None) -> ReadProgress | None:
+        """What reports the reads of a file the plugin opens itself, which holds the
+        archive's bytes (the track file a ``.cue`` sheet names), to the caller's
+        ``on_source_read``: ``name`` and ``size`` name the file in each report.
+        ``None`` when the caller asked for no reports. Call its
+        :meth:`~ReadProgress.report` after each read of the file.
+
+        archivey opens no such file for the plugin: the ``.cue`` reader opens its
+        track files with ``os.open``, so it finds them only on local disk.
+        """
+        reporter = self._progress_reporter
+        return None if reporter is None else reporter(name, size)
 
 
 class ForwardStream:

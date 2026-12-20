@@ -62,7 +62,6 @@ from datetime import UTC, datetime, timedelta, timezone
 from typing import NamedTuple, Protocol
 
 from archivey.exceptions import CorruptionError, TruncatedError
-from archivey.internal.remote import MAX_PENDING_HINTS
 from archivey.types import ArchiveFormat
 
 # ECMA-119 6.2.1 and 8.1: the volume descriptors start at sector 16 and take one
@@ -270,8 +269,9 @@ _PX_BE = struct.Struct(">I4xI4xI4xI")
 class IsoVolume:
     """The ISO 9660 trees of an image, parsed at construction.
 
-    ``hint`` is the source's read-hint callback, with the longest gap a cluster of
-    directories may span; ``None`` when the source takes no hints.
+    ``hint`` is the source's read-hint callback, the longest gap a cluster of
+    directories may span and how many hints the source keeps
+    (``ReaderSource.max_read_hints``); ``None`` when the source takes no hints.
     """
 
     def __init__(
@@ -281,7 +281,7 @@ class IsoVolume:
         *,
         archive_name: str | None,
         budget: IsoBudget | None,
-        hint: tuple[Callable[[int, int], None], int] | None = None,
+        hint: tuple[Callable[[int, int], None], int, int] | None = None,
         describe_cut: Callable[[int], str] | None = None,
     ) -> None:
         self._read_at = read_at
@@ -994,6 +994,7 @@ def directory_hints(
     tree: IsoTree,
     hint: Callable[[int, int], None],
     max_gap: int,
+    max_hints: int,
 ) -> None:
     """Hint where a tree's directories lie, from its little-endian path table.
 
@@ -1039,7 +1040,7 @@ def directory_hints(
     # The clusters holding the most directories, at most as many as the source keeps.
     chosen = sorted(
         (c for c in clusters if c[2] > 1), key=lambda c: c[2], reverse=True
-    )[:MAX_PENDING_HINTS]
+    )[:max_hints]
     for first, last, _ in sorted(chosen):
         # The last directory's extent is at least one block; a longer one is read on
         # past the span as an ordinary forward read.
