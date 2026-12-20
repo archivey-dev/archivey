@@ -8,8 +8,11 @@ interpreter, since this test process has imported every reader long before.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+
+import pytest
 
 from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
 
@@ -108,3 +111,61 @@ def test_an_interrupted_first_registration_starts_over() -> None:
         [sys.executable, "-c", script], check=True, capture_output=True, text=True
     ).stdout
     assert out.split() == ["interrupted", "True", "True"]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_fork_during_registration_gives_the_child_every_format() -> None:
+    """A fork while another thread registers waits for it, so the child's first open
+    neither hangs on the copied lock nor sees part of the table."""
+    script = (
+        "import os, threading, time\n"
+        "from archivey.internal import format_table\n"
+        "from archivey.core import list_supported_formats\n"
+        "real = format_table.load\n"
+        "def load(path):\n"
+        "    time.sleep(0.01)\n"
+        "    return real(path)\n"
+        "format_table.load = load\n"
+        "t = threading.Thread(target=list_supported_formats)\n"
+        "t.start()\n"
+        "time.sleep(0.05)\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    os.write(1, str(len(list_supported_formats())).encode() + b'\\n')\n"
+        "    os._exit(0)\n"
+        "os.waitpid(pid, 0)\n"
+        "t.join()\n"
+        "print(len(list_supported_formats()))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout
+    child, parent = out.split()
+    assert child == parent
+
+
+def test_an_interrupt_before_the_tables_change_leaves_nothing_half_loaded() -> None:
+    """An interrupt between marking registration under way and starting it must not
+    leave the mark behind: the next use registers every format."""
+    script = (
+        "from archivey.internal import registry\n"
+        "from archivey.core import list_supported_formats\n"
+        "real = registry.BackendRegistry.save_builtin_state\n"
+        "def save(self):\n"
+        "    registry.BackendRegistry.save_builtin_state = real\n"
+        "    raise KeyboardInterrupt\n"
+        "registry.BackendRegistry.save_builtin_state = save\n"
+        "try:\n"
+        "    list_supported_formats()\n"
+        "except KeyboardInterrupt:\n"
+        "    print('interrupted')\n"
+        "print(len(list_supported_formats()) > 0)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script], check=True, capture_output=True, text=True
+    ).stdout
+    assert out.split() == ["interrupted", "True"]

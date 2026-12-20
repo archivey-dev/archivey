@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import functools
 import importlib
+import os
 import threading
 from collections.abc import Callable
 from types import ModuleType
@@ -900,6 +901,16 @@ _CORE_NOT_LOADED, _CORE_LOADING, _CORE_LOADED = range(3)
 _core_state = _CORE_NOT_LOADED
 _core_lock = threading.RLock()
 
+# A fork while another thread registers would copy the lock held by a thread the child
+# does not have, and the child's first open would wait on it forever. So a fork waits
+# until registration has finished or been undone, and the child gets the lock free.
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before=_core_lock.acquire,
+        after_in_parent=_core_lock.release,
+        after_in_child=_core_lock.release,
+    )
+
 
 def _register_core_formats() -> None:
     """Register core's own formats, once (``format_table.register_core_backends``).
@@ -908,28 +919,31 @@ def _register_core_formats() -> None:
     with part of core in it. An attempt that fails part way (an import error, or
     ``KeyboardInterrupt`` during the first open) is undone: the registry's built-in
     backends and the registered spellings go back to what they were, and the state to
-    not loaded, so the next call starts over.
+    not loaded, so the next call starts over. The state is set in a ``finally``, so no
+    interrupt can leave it at loading once this frame is gone.
     """
     global _core_state
     with _core_lock:
         if _core_state != _CORE_NOT_LOADED:
             return
-        _core_state = _CORE_LOADING
         from archivey.internal import format_args
+        from archivey.internal.format_table import register_core_backends
 
-        restore_builtins = _registry.save_builtin_state()
-        spellings = dict(format_args._plugin_spellings)
+        loaded = False
         try:
-            from archivey.internal.format_table import register_core_backends
-
-            register_core_backends(_registry)
-        except BaseException:
-            restore_builtins()
-            format_args._plugin_spellings.clear()
-            format_args._plugin_spellings.update(spellings)
-            _core_state = _CORE_NOT_LOADED
-            raise
-        _core_state = _CORE_LOADED
+            _core_state = _CORE_LOADING
+            restore_builtins = _registry.save_builtin_state()
+            spellings = dict(format_args._plugin_spellings)
+            try:
+                register_core_backends(_registry)
+                loaded = True
+            finally:
+                if not loaded:
+                    restore_builtins()
+                    format_args._plugin_spellings.clear()
+                    format_args._plugin_spellings.update(spellings)
+        finally:
+            _core_state = _CORE_LOADED if loaded else _CORE_NOT_LOADED
 
 
 def get_registry() -> BackendRegistry:
