@@ -792,6 +792,3 @@ class DirectoryReadBackend(ReadBackend):
         # directory source holds nothing open; this keeps one close path, not two.
         reader._source = source
         return reader
-
-
-# Self-register at import time

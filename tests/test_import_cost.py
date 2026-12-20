@@ -80,3 +80,31 @@ def test_threads_that_use_the_registry_first_see_all_of_core() -> None:
         [sys.executable, "-c", script], check=True, capture_output=True, text=True
     ).stdout
     assert out.split() == ["1", "8"]
+
+
+def test_an_interrupted_first_registration_starts_over() -> None:
+    """Ctrl-C during the first open must not break every later one: the next use
+    registers again from the start, after ar, cpio and deb added their pair spellings
+    (``ar.gz``) the first time."""
+    script = (
+        "from archivey.internal import format_table\n"
+        "from archivey.core import list_supported_formats\n"
+        "real = format_table.load\n"
+        "def load(path):\n"
+        "    if path.endswith(':ZipReadBackend') and not hits:\n"
+        "        hits.append(path)\n"
+        "        raise KeyboardInterrupt\n"
+        "    return real(path)\n"
+        "hits = []\n"
+        "format_table.load = load\n"
+        "try:\n"
+        "    list_supported_formats()\n"
+        "except KeyboardInterrupt:\n"
+        "    print('interrupted')\n"
+        "formats = list_supported_formats()\n"
+        "print(len(formats) == len(set(formats)), len(formats) > 0)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script], check=True, capture_output=True, text=True
+    ).stdout
+    assert out.split() == ["interrupted", "True", "True"]

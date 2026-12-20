@@ -169,6 +169,9 @@
 - [ ] 1.7b Core's binary CPIO check (R13): a binary `.cpio` is CPIO with no stream
   format, and a binary `initrd.cpio.gz` is `(CPIO, GZIP)`, named and unnamed
 - [ ] 1.8 Spec deltas: `format-manifest` (new), `backend-registry`, `format-detection`
+  (`backend-registry`'s "Backends self-register at import time" and its example's
+  `register_reader(...)` call: registration now happens on the registry's first use,
+  from the table)
 
 ## 2. Open names (breaking)
 

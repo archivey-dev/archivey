@@ -298,6 +298,23 @@ class BackendRegistry:
                     )
         return list(known)
 
+    def save_builtin_state(self) -> Callable[[], None]:
+        """Snapshot the built-in backends; the returned callable restores it.
+
+        For :func:`_register_core_formats`, which undoes a failed first registration.
+        """
+        readers = dict(self._readers)
+        classes = list(self._reader_classes)
+        raw_stream = self._raw_stream_backend
+
+        def restore() -> None:
+            self._readers = readers
+            self._reader_classes = classes
+            self._raw_stream_backend = raw_stream
+            self._extension_map_cache = None
+
+        return restore
+
     def register_plugin_backend(self, backend_cls: type[ReadBackend]) -> None:
         """Register a plugin's backend after every built-in one (see ``_plugin_classes``)."""
         self._plugin_classes.append(backend_cls)
@@ -888,20 +905,28 @@ def _register_core_formats() -> None:
     """Register core's own formats, once (``format_table.register_core_backends``).
 
     Another thread that asks meanwhile waits for the lock, so it never sees a registry
-    with part of core in it. A failed import leaves the state at not loaded, so the
-    next call raises again rather than answering from a partial registry: a module of
-    core that cannot be imported is a broken install.
+    with part of core in it. An attempt that fails part way (an import error, or
+    ``KeyboardInterrupt`` during the first open) is undone: the registry's built-in
+    backends and the registered spellings go back to what they were, and the state to
+    not loaded, so the next call starts over.
     """
     global _core_state
     with _core_lock:
         if _core_state != _CORE_NOT_LOADED:
             return
         _core_state = _CORE_LOADING
+        from archivey.internal import format_args
+
+        restore_builtins = _registry.save_builtin_state()
+        spellings = dict(format_args._plugin_spellings)
         try:
             from archivey.internal.format_table import register_core_backends
 
             register_core_backends(_registry)
         except BaseException:
+            restore_builtins()
+            format_args._plugin_spellings.clear()
+            format_args._plugin_spellings.update(spellings)
             _core_state = _CORE_NOT_LOADED
             raise
         _core_state = _CORE_LOADED
