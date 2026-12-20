@@ -143,7 +143,7 @@ from archivey.internal.volumes import (
     ResolvedSource,
     SourceItem,
     first_volume_for_stub,
-    incomplete_lone_numbered_volume_error,
+    incomplete_lone_byte_slice_error,
     is_sfx_stub_name,
     is_source_sequence,
     resolve_source,
@@ -348,17 +348,22 @@ def _refuse_unjoined_volume_names(
     # so the part is read as the one file it is, and its reader says what it finds.
     # A lone ``OpenFile`` is never searched, but with discovery on its name is read
     # as a local part's is: refused as a part, with the message naming the list.
-    if discover_volumes and (
-        format is None or format in (ArchiveFormat.ZIP, ArchiveFormat.SEVEN_Z)
-    ):
-        error = incomplete_lone_numbered_volume_error(
-            archive_name, remote=resolved.source.is_lone_remote
+    # A split part (``x.tar.gz.part01``) can be a part of any format, so any explicit
+    # ``format=`` is honoured for it.
+    if discover_volumes:
+        error = incomplete_lone_byte_slice_error(
+            archive_name,
+            remote=resolved.source.is_lone_remote,
+            numbered=format is None
+            or format in (ArchiveFormat.ZIP, ArchiveFormat.SEVEN_Z),
+            split=format is None,
         )
         if error is not None:
             raise error
     # An Info-ZIP ``.zNN`` part not joined: the ``.zip`` that ends its set is not
     # beside it, or discovery is off. A middle part has no magic at offset 0, so the
-    # name answers here. A ``.zip.NNN`` part with discovery off is refused the same way.
+    # name answers here. A later ``.zip.NNN`` part with discovery off is refused the same
+    # way; a first ``.zip.001`` is read as the start of the ZIP.
     if is_zip_split_segment_name(archive_name) and (
         format is None or format == ArchiveFormat.ZIP
     ):
@@ -1065,7 +1070,7 @@ def _decide_format(
     # ``format=TAR_GZ`` (etc.) is honoured or refused as a format conflict, never
     # rewritten as a volume error.
     #
-    # A lone numbered part names the missing siblings (``TruncatedError``). Info-ZIP
+    # A lone later numbered part names the missing siblings (``TruncatedError``). Info-ZIP
     # ``.zNN`` stays the ZIP rejoin-first ``UnsupportedFeatureError`` — those are
     # never concatenated.
     _refuse_unjoined_volume_names(
@@ -1201,11 +1206,18 @@ def _refuse_unopenable_format(
 
     # ZIP is here for 7-Zip's ``-v`` byte slices, which rejoin into an ordinary ZIP,
     # and for Info-ZIP's ``zip -s`` spanned sets, whose parts are joined the same way
-    # and whose (disk, offset) pairs the ZIP parser moves into the join.
-    if decision.resolved.volume_count > 1 and resolved_format.container not in (
-        ContainerFormat.SEVEN_Z,
-        ContainerFormat.RAR,
-        ContainerFormat.ZIP,
+    # and whose (disk, offset) pairs the ZIP parser moves into the join. A set named
+    # as byte slices of one file (``x.tar.gz.part01`` …) is that file once joined,
+    # so it is read whatever its format.
+    if (
+        decision.resolved.volume_count > 1
+        and not archive_source.is_byte_slices
+        and resolved_format.container
+        not in (
+            ContainerFormat.SEVEN_Z,
+            ContainerFormat.RAR,
+            ContainerFormat.ZIP,
+        )
     ):
         raise UnsupportedFeatureError(
             f"Format {resolved_format!r} does not support multi-volume archives.",

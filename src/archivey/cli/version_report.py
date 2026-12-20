@@ -333,9 +333,7 @@ def unimportable_packages(skip: Collection[str] = ()) -> dict[OptionalLibrary, s
     """
     broken: dict[OptionalLibrary, str] = {}
     for library in OptionalLibrary:
-        # pycdlib is deprecated and nothing uses it (ISO needs no package), and
-        # naming it in exclude_libraries= warns, so it is never reported broken.
-        if library is OptionalLibrary.PYCDLIB or library in skip:
+        if library in skip:
             continue
         try:
             if importlib.util.find_spec(library) is None:

@@ -388,6 +388,82 @@ class _ProbeSample(io.BytesIO):
         return super().read(size)
 
 
+class ForwardProbeSample(io.BufferedIOBase, BinaryIO):
+    """A bounded, replayable view of a source still arriving (a pipe), that fetches
+    arrived bytes only as decoding needs them: what ``ProbeContext.decodes(end)``
+    decodes there.
+
+    The workspace retains every fetched byte, so a decoder that reads its input again
+    (``CodecCall.reopen_input``) can seek inside this view. BufferedIOBase keeps the
+    codec from adding a fill-count buffering layer: each arrived chunk must reach the
+    decoder before another source read. Once the decompressor reaches the end of its
+    stream (:meth:`watching`), the view ends without an optional pipe read.
+    """
+
+    def __init__(self, read_available: ProbeReadAvailable, end: int) -> None:
+        super().__init__()
+        self._read_available = read_available
+        self._end = end
+        self._position = 0
+        self.finished: Callable[[], bool] = lambda: False
+
+    def watching(
+        self, factory: Callable[..., Decompressor]
+    ) -> Callable[..., Decompressor]:
+        """``factory``, whose last decompressor ends this view when it reaches the
+        end of its stream."""
+
+        def build(*args: object, **kwargs: object) -> Decompressor:
+            decompressor = factory(*args, **kwargs)
+            self.finished = lambda: bool(decompressor.eof)
+            return decompressor
+
+        return build
+
+    @override
+    def close(self) -> None:
+        # Do not keep the decompressor alive through ``finished`` after the trial.
+        self.finished = lambda: False
+        super().close()
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def seekable(self) -> bool:
+        return True
+
+    @override
+    def tell(self) -> int:
+        return self._position
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if whence == io.SEEK_CUR:
+            offset += self._position
+        elif whence != io.SEEK_SET:
+            raise io.UnsupportedOperation("The probe source length is unknown")
+        if offset < 0:
+            raise ValueError("negative probe seek")
+        self._position = offset
+        return offset
+
+    @override
+    def read(self, size: int | None = -1, /) -> bytes:
+        if self._position >= self._end or self.finished() or size == 0:
+            return b""
+        if size is None or size < 0:
+            size = DETECTION_LIMIT
+        wanted = min(size, DETECTION_LIMIT, self._end - self._position)
+        observed = self._read_available(self._position, wanted)
+        if observed is None:
+            return b""
+        data, _ended = observed
+        self._position += len(data)
+        return data
+
+
 # --- the codec descriptors -------------------------------------------------------------
 
 
@@ -526,9 +602,12 @@ class StreamCodec:
             raise self._missing(
                 f"{self.stream_name} streams", note=self.missing_note, excluded=excluded
             )
+        factory = self.decompressor_factory(params, config)
+        if isinstance(source, ForwardProbeSample):
+            factory = source.watching(factory)
         return FramedDecompressorStream(
             source,
-            self.decompressor_factory(params, config),
+            factory,
             codec_name=self.stream_name,
             magic=self.stream_start(params),
             index=self.stream_index(params, config),
@@ -562,8 +641,12 @@ class StreamCodec:
         """What :class:`FramedDecoder` builds each stream's decompressor with, at a
         restart block or at the stream's start: :meth:`restartable_decompressor`. A
         codec whose decompressors share setup across the streams of one decode (a
-        handler's call, read once for a file of many small frames) overrides it."""
-        return lambda restart: self.restartable_decompressor(params, config, restart)
+        handler's call, read once for a file of many small frames) overrides it.
+        ``reopen_input``, which ``FramedDecoder`` passes a codec with plugin restart
+        states, is for a handler's call only (``CodecCall.reopen_input``)."""
+        return lambda restart, reopen_input=None: self.restartable_decompressor(
+            params, config, restart
+        )
 
     def restartable_decompressor(
         self, params: CodecParams, config: StreamConfig, restart: BlockStart | None

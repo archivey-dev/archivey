@@ -22,6 +22,7 @@ import importlib
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from archivey.detection import DetectionConfidence
 from archivey.exceptions import ArchiveyError
 from archivey.internal.config import StreamConfig
 from archivey.internal.overrides import override
@@ -62,6 +63,12 @@ LZ4_REQUIREMENT = MissingComponent(
 )
 
 
+# What a Brotli stream needs.
+BROTLI_REQUIREMENT = MissingComponent(
+    OptionalLibrary.BROTLI, "pip install archivey[recommended]", ("brotli",)
+)
+
+
 # What a bzip3 file needs.
 BZIP3_REQUIREMENT = MissingComponent(
     OptionalLibrary.BZIP3, "pip install archivey[bzip3]", ("bzip3",)
@@ -75,6 +82,9 @@ class CoreHandlerCodec(StreamCodec):
 
     handler_path: ClassVar[str]
     plugin_block_states = True
+    # The handler's probe as ``content_probe`` runs it, made on the first probe of an
+    # entry that has one (``_handler_probe``).
+    _probe: ClassVar[Callable[..., DetectionConfidence] | None] = None
     _handler: CodecHandler | None = None
 
     @property
@@ -132,6 +142,24 @@ class CoreHandlerCodec(StreamCodec):
         apply_stored_metadata(self.handler, ctx, member)
 
 
+def _handler_probe(
+    self: CoreHandlerCodec, prefix: bytes, **kwargs: Any
+) -> DetectionConfidence:
+    """:meth:`StreamCodec.content_probe` for an entry whose handler has a ``probe``:
+    the handler's, loaded on the first probe, run as a registered codec's is
+    (``codec_adapter.handler_content_probe``)."""
+    cls = type(self)
+    probe = cls._probe
+    if probe is None:
+        from archivey.internal.codec_adapter import handler_content_probe
+
+        handler_probe = type(self.handler).probe
+        assert handler_probe is not None, f"{cls.handler_path} has no probe"
+        probe = handler_content_probe(handler_probe)
+        cls._probe = probe
+    return probe(self, prefix, **kwargs)
+
+
 def core_handler_codec(
     handler: str,
     *,
@@ -152,6 +180,7 @@ def core_handler_codec(
     ]
     | None = None,
     script_payload_check: Callable[..., Any] | None = None,
+    probe: bool = False,
 ) -> CoreHandlerCodec:
     """The registry's entry for ``handler``, with what detection and the stream rules
     read: each ``magic`` at offset 0, and the handler's flags. A codec that needs an
@@ -160,8 +189,10 @@ def core_handler_codec(
     handler's ``frame_check`` (set or not) and ``checks_content``, for listing without
     loading it; ``missing_speedups`` gives the speed-ups ``faster_with`` lists, with
     core's own install hints; ``script_payload_check`` is the
-    codec's test for a payload inside a shell script (LZ4). A member method that is
-    no file format (raw LZO1X) has no ``stream_format`` and no ``magic``."""
+    codec's test for a payload inside a shell script (LZ4). ``probe`` says the handler
+    has a content probe, for a stream with no magic (Brotli): detection then runs it,
+    loading the handler. A member method that is no file format (raw LZO1X) has no
+    ``stream_format`` and no ``magic``."""
     signatures: tuple[MagicSignature, ...] = ()
     if stream_format is not None:
         fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
@@ -190,6 +221,8 @@ def core_handler_codec(
         attrs["script_payload_check"] = staticmethod(script_payload_check)
     if backend_present is not None:
         attrs["_backend_present"] = lambda self: backend_present()
+    if probe:
+        attrs["content_probe"] = _handler_probe
     name = handler.rpartition(":")[2]
     return type(f"{name}Codec", (CoreHandlerCodec,), attrs)()
 
@@ -238,6 +271,23 @@ def lz4() -> CoreHandlerCodec:
         ),
         checks_frames=True,
         script_payload_check=check_lz4,
+    )
+
+
+def brotli() -> CoreHandlerCodec:
+    """Raw Brotli streams, which need brotli and have no magic: a probe finds them."""
+    return core_handler_codec(
+        "archivey.internal.streams.codecs.brotli_codec:BrotliHandler",
+        codec=Codec.BROTLI,
+        stream_format=StreamFormat.BROTLI,
+        magic=(),
+        concatenated=False,
+        restart_points=False,
+        holds_back_errors=False,
+        extension_aliases=(".brotli",),
+        requirement=BROTLI_REQUIREMENT,
+        backend_present=lambda: deps.brotli.available(),
+        probe=True,
     )
 
 

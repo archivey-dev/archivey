@@ -65,6 +65,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import BinaryIO, Literal, assert_never, cast
 
 from archivey.config import ArchiveyConfig
@@ -163,7 +164,7 @@ from archivey.internal.streams.streamtools import (
     SparseStream,
     ensure_bufferedio,
 )
-from archivey.internal.streams.streamtools.binaryio import read_blocking
+from archivey.internal.streams.streamtools.binaryio import read_blocking, source_name
 from archivey.internal.streams.verification import (
     ask_verification_proofs,
     drop_spanning_ceiling,
@@ -954,6 +955,22 @@ class TarReader(BaseArchiveReader):
         # PAX values that are not.
         self._codec = encoding if encoding is not None else "utf-8"
         self._source = source
+        # More than one only for a file cut into byte slices (``x.tar.gz.part01`` …),
+        # joined before this reader sees it.
+        self._volume_count = source.volume_count
+        # The last part of a file cut into byte slices, named when the walk ends with
+        # no end-of-archive marker: the parts after it are probably missing. Names
+        # alone do not show a missing tail, since a set numbered 1..N looks whole at
+        # any N.
+        joined = source.joined
+        self._last_slice: str | None = None
+        if joined is not None and source.is_byte_slices:
+            last = joined.volume_items[-1]
+            self._last_slice = (
+                last.name
+                if isinstance(last, Path)
+                else source_name(last) or f"part {source.volume_count}"
+            )
         self._compressed = format.stream != StreamFormat.UNCOMPRESSED
         # Streaming only: the buffer in front of the codec stream or the source, built
         # by this reader, so closed by it. Random access keeps each walk's view
@@ -3054,6 +3071,22 @@ class TarReader(BaseArchiveReader):
                 "open as an empty one."
             )
             escalate_as = CorruptionError
+        elif self._last_slice is not None:
+            # A lone first part has no parts to join: the way to read a whole TAR
+            # written without the marker is to open it as the one file it is.
+            remedy = (
+                "to read it as one file, open it with "
+                "ArchiveyConfig(discover_volumes=False)"
+                if self._volume_count == 1
+                else "to read one, join the parts into one file"
+            )
+            message = (
+                f"Incomplete split archive: {self._last_slice} ends without the TAR "
+                "end-of-archive marker, so the parts after it are probably missing. A "
+                f"TAR written without the marker looks the same; {remedy}."
+            )
+            observed_kind = end
+            escalate_as = TruncatedError
         else:
             message = (
                 "TAR archive may be truncated: missing or short end-of-archive marker "
@@ -3787,7 +3820,7 @@ class TarReader(BaseArchiveReader):
             member_count=None,  # no central directory: a count requires a full scan
             comment=None,
             is_encrypted=False,
-            is_multivolume=False,
+            is_multivolume=self._volume_count > 1,
             cost=cost,
         )
 

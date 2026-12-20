@@ -50,10 +50,10 @@ dependencies = [
     # bzip3 0.1.10 has CPython 3.11 to 3.14 wheels for Linux x86-64, aarch64 and
     # riscv64 (glibc and musl) and for Windows, and no sdist. Its libbzip3 is LGPL-3.
     "bzip3>=0.1.10; platform_python_implementation == 'CPython' and python_version < '3.15' and (sys_platform == 'win32' or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'riscv64')))",
-    # rapidgzip 0.16.0 has CPython 3.11 to 3.14 wheels for Linux x86-64, aarch64 and
+    # rapidgzip 0.17.0 has CPython 3.11 to 3.14 wheels for Linux x86-64, aarch64 and
     # i686, macOS 13+ (arm64 and x86-64) and Windows x86-64 (not 3.14t there, which
     # builds from its sdist). Under PyPy archivey does not use it.
-    "rapidgzip>=0.16.0; platform_python_implementation == 'CPython' and python_version < '3.15' and (sys_platform == 'darwin' or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'i686')))",
+    "rapidgzip>=0.17.0; platform_python_implementation == 'CPython' and python_version < '3.15' and (sys_platform == 'darwin' or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64' or platform_machine == 'i686')))",
 ]
 
 [project.urls]

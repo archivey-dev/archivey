@@ -46,8 +46,9 @@ Whatever the caller passed becomes one `ArchiveSource`:
 - **A list of paths or streams** is a multi-volume set. `internal/volumes.py` checks the
   numbering and joins the parts into one `ConcatenatedFile`, which opens each part only
   when a read reaches it.
-- **A single path to `x.7z.001`** finds its siblings (`discover_volumes=True` by
-  default).
+- **A single path to `x.7z.001`** (or `x.tar.gz.part01`) finds its siblings
+  (`discover_volumes=True` by default). A split set is read under the name of the file
+  that was cut (`x.tar.gz`), so detection sees its real extension.
 - **A binary stream** is wrapped, never handed on. The wrapper guarantees full-count
   reads (`read(n)` returns `n` bytes unless the source has ended), refuses non-blocking
   `None` reads loudly, bounds every read to what the source can still supply, and

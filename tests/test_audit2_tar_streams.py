@@ -375,17 +375,19 @@ def _two_gzip_members(first_isize_delta: int, second_crc_delta: int = 0) -> byte
 
 
 @requires("rapidgzip")
-def test_gzip_accelerator_reads_a_wrong_isize_on_a_member_before_the_last() -> None:
-    """compressed-streams: an accelerator MAY differ on a wrong ISIZE on a member other
-    than the last, when every member's CRC-32 is checked. zlib raises ("incorrect
-    length check"); rapidgzip reads both members, each under its CRC."""
+@pytest.mark.parametrize("accelerated", [False, True])
+def test_gzip_wrong_isize_on_a_member_before_the_last_raises(accelerated: bool) -> None:
+    """A wrong ISIZE on a member other than the last raises on both paths: zlib says
+    "incorrect length check", and so does rapidgzip from 0.17 (0.16 read both members,
+    each under its CRC)."""
     data = _two_gzip_members(first_isize_delta=7)
     with pytest.raises(CorruptionError):
-        _read_single(data, ArchiveFormat.GZ)
-    out, _diagnostics = _read_single(
-        data, ArchiveFormat.GZ, config=_ACCEL_ON, seekable_members=True
-    )
-    assert out == random.Random(4).randbytes(200_000) * 2
+        _read_single(
+            data,
+            ArchiveFormat.GZ,
+            config=_ACCEL_ON if accelerated else None,
+            seekable_members=accelerated,
+        )
 
 
 @requires("rapidgzip")

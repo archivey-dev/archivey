@@ -479,7 +479,7 @@ _LIBRARY_ERRORS: list[tuple[str, str, Callable[[], Exception]]] = [
     (
         "brotli",
         "Error reading brotli stream: ",
-        lambda: _library_error("brotli", "error", "BrotliDecompress failed"),
+        lambda: NativeError("error", "brotli: decoder failed"),
     ),
     (
         "zstd",

@@ -42,8 +42,7 @@ from archivey.detection import DetectionConfidence
 from archivey.formats import ReaderContext, ReaderSource
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
 from archivey.internal.format_adapter import registration_scope
-from archivey.internal.streams.codecs import deps
-from archivey.internal.streams.codecs.brotli_codec import BrotliCodec
+from archivey.internal.streams.codecs import deps, stream_codec_for_format
 from archivey.types import FormatSupport, OptionalLibrary, OptionalLibraryStr
 from tests.conftest import requires, requires_binary, requires_zstd, run_7z
 from tests.test_format_api import _ENTRIES, _MAGIC, _plugin_with, build_toya
@@ -78,17 +77,14 @@ def _both_forms(test: Callable[..., None]) -> Callable[..., None]:
     return pytest.mark.usefixtures("_policy_form")(test)
 
 
-# The members that name a package archivey uses. ``PYCDLIB`` is deprecated (0.6.0)
-# and warns when named, so a policy built from every member leaves it out.
-_IN_USE = frozenset(L) - {L.PYCDLIB}
-
-
 def _excluding(
     *libraries: OptionalLibrary | OptionalLibraryStr, **config: Any
 ) -> ArchiveyConfig:
     """A config whose policy turns ``libraries`` off, with ``config``'s other fields."""
     if _FORM == "only":
-        policy = FormatPolicy(only_libraries=_IN_USE - {L(lib) for lib in libraries})
+        policy = FormatPolicy(
+            only_libraries=frozenset(L) - {L(lib) for lib in libraries}
+        )
     else:
         policy = FormatPolicy(exclude_libraries=libraries)
     return dataclasses.replace(ArchiveyConfig(formats=policy), **config)
@@ -397,7 +393,8 @@ def test_detection_does_not_probe_with_an_excluded_package(
     def refuse(*args: object, **kwargs: object) -> bool:
         raise AssertionError("the Brotli probe ran although the policy excludes it")
 
-    monkeypatch.setattr(BrotliCodec, "content_probe", refuse)
+    brotli_entry = type(stream_codec_for_format(StreamFormat.BROTLI))
+    monkeypatch.setattr(brotli_entry, "content_probe", refuse)
     with pytest.raises(FormatDetectionError):
         detect_format(
             io.BytesIO(data), config=_excluding(L.BROTLI, always_probe_content=True)
@@ -430,22 +427,18 @@ def test_iso_needs_no_package_to_exclude(tmp_path: Path) -> None:
 
     path = tmp_path / "a.iso"
     path.write_bytes(minimal_iso())
-    with open_archive(path, config=_excluding(*_IN_USE)) as reader:
+    with open_archive(path, config=_excluding(*L)) as reader:
         assert [m.name for m in reader.members()] == ["HELLO.TXT"]
         assert reader.read("HELLO.TXT") == b"hello\n"
 
 
 @pytest.mark.parametrize("param", ["exclude_libraries", "only_libraries"])
-@pytest.mark.parametrize("spelling", [L.PYCDLIB, "pycdlib"])
-def test_naming_pycdlib_warns_at_the_callers_line_and_changes_nothing(
-    param: str, spelling: object
-) -> None:
-    """``OptionalLibrary.PYCDLIB`` stays one minor release after ISO stopped needing
-    it (DR-12a): naming it warns, attributed to the caller, and turns nothing off."""
-    with pytest.warns(DeprecationWarning, match="ISO images need no") as caught:
-        policy = FormatPolicy(**{param: {spelling, L.BROTLI}})
-    assert [w.filename for w in caught] == [__file__]
-    assert policy.allows_library(L.BROTLI) is (param == "only_libraries")
+def test_naming_pycdlib_is_a_usage_error(param: str) -> None:
+    """``OptionalLibrary.PYCDLIB`` was deprecated in 0.6.0 and removed in 0.7.0
+    (DR-12a): ``"pycdlib"`` is now an unknown library name."""
+    assert not hasattr(L, "PYCDLIB")
+    with pytest.raises(ArchiveyUsageError, match="'pycdlib'"):
+        FormatPolicy(**{param: {"pycdlib"}})
 
 
 def test_supported_formats_do_not_filter_by_allows() -> None:

@@ -15,6 +15,17 @@ line. How to write the entry: see
 
 ### Added
 
+- An archive cut into byte slices named `.part1`, `.part2` … (`split`, or a download
+  site publishing `lean.tar.gz.part01` through `.part14`) opens from any one part, or
+  from a list of them, as the file it was cut from, in any format. A missing part raises
+  `TruncatedError` naming it; missing last parts, which the names cannot show, raise it
+  when the archive is read, wherever the format shows the cut (always for a TAR). A
+  first part found alone (`x.tar.gz.part01`, and now `x.zip.001` or `x.7z.001` too,
+  which were refused) is read as the start of the file that was cut: the files it holds
+  are listed, then the error comes where it ends (a 7z one fails at open, its index
+  being at the end). Numbered 7-Zip slices of a
+  self-extractor (`x.exe.001`, `x.exe.002`) now open whatever the archive inside, a RAR
+  one included.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
@@ -41,9 +52,18 @@ line. How to write the entry: see
   members. `archivey.formats.is_callback_error()` tells the caller's own stop from
   archivey's errors, and `archivey.formats.TimeField` names the `set_unix_time()` field
   type.
+- A compression format registered with `register_codec()` and no signature can read past
+  the bytes its probe is handed, and try its decoder, under the detection budget: a
+  `CodecHandler.probe` with a keyword-only `context` parameter gets an
+  `archivey.formats.ProbeContext`. `CodecCall.reopen_input()` lets a decoder read its
+  input a second time, from its first byte, when the data can be read twice.
 
 ### Changed
 
+- The `[seekable]` extra needs rapidgzip 0.17.0 or later. PyPI withdrew 0.16.0 and
+  0.16.1. With 0.17.0, a gzip member before the last with a wrong size field raises,
+  as it does without rapidgzip, and several zlib streams under a forged trailer read
+  back as the first stream only.
 - A RAR5 member name in bytes no RAR writer produces now reports
   `MEMBER_NAME_ENCODING_MISMATCH`, so `DiagnosticPolicy.STRICT` refuses it. RAR5
   declares every name UTF-8; the two forms RAR itself writes outside strict UTF-8 (a
@@ -68,6 +88,12 @@ line. How to write the entry: see
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
+
+### Removed
+
+- **Breaking:** `OptionalLibrary.PYCDLIB` is gone, as 0.6.0 announced. ISO images have
+  needed no optional package since 0.6.0; a policy that names `"pycdlib"` now raises a
+  usage error instead of a `DeprecationWarning`.
 
 ### Fixed
 
