@@ -491,3 +491,21 @@ def test_a_call_after_the_outer_reader_closes_raises_for_a_buffered_member() -> 
             nested.read("c.txt")
     finally:
         nested.close()
+
+
+def test_closing_the_first_reader_of_a_chain_refuses_the_third() -> None:
+    """Every reader below a closed one in an ``open_nested`` chain has lost its
+    source: a call on the third raises, though its bytes sit in a buffer."""
+    inner = _zip({"a.txt": b"a", "c.txt": b"c"}, zipfile.ZIP_STORED)
+    middle = _zip({"inner.zip": inner}, zipfile.ZIP_STORED)
+    first = archivey.open_archive(io.BytesIO(_zip({"middle.zip": middle})))
+    second = first.open_nested("middle.zip")
+    third = second.open_nested("inner.zip")
+    assert third.read("a.txt") == b"a"
+    first.close()
+    try:
+        with pytest.raises(ArchiveyUsageError, match="open_nested"):
+            third.read("c.txt")
+    finally:
+        third.close()
+        second.close()

@@ -1378,11 +1378,14 @@ class ReaderState:
         self._upstream = upstream
 
     def _require_admissible_locked(self, op: str) -> None:
-        """Reject new public admissions after close, this reader's or its upstream's."""
+        """Reject new public admissions after close: this reader's, or any reader's
+        above it in an ``open_nested`` chain."""
         self._require_lifecycle_open_locked(op)
         upstream = self._upstream
-        if upstream is not None and upstream.lifecycle is not LifecycleState.OPEN:
-            raise ArchiveyUsageError(
-                f"{op} is not available: the archive reader this one was opened from "
-                "with open_nested() has been closed."
-            )
+        while upstream is not None:
+            if upstream.lifecycle is not LifecycleState.OPEN:
+                raise ArchiveyUsageError(
+                    f"{op} is not available: an archive reader this one was opened "
+                    "from with open_nested() has been closed."
+                )
+            upstream = upstream._upstream
