@@ -33,15 +33,15 @@ from archivey.internal.detection_workspace import (
     DETECTION_LIMIT,
     PROBE_READ_AT_MAX_OFFSET_NONSEEKABLE,
 )
-from archivey.internal.probe_verdict import PROBE_MATCH
-from archivey.internal.streams.codecs import BrotliCodec
-from archivey.internal.streams.codecs.brotli_codec import _ForwardProbeSample
+from archivey.internal.streams.codecs import stream_codec_for_format
+from archivey.internal.streams.codecs.base import ForwardProbeSample
 from archivey.internal.streams.codecs.brotli_framing import (
     CHAIN_DECODE_MARGIN,
     BrotliBlock,
     parse_metablock,
     walk_chain,
 )
+from archivey.types import StreamFormat
 from tests.conftest import requires
 from tests.detection_cost_util import within_budget
 from tests.streams_util import (
@@ -61,6 +61,13 @@ _PYC_311_MAGIC = bytes.fromhex("a70d0d0a")
 _PYC_SIZE = 295_412  # pyparsing/core.cpython-311.pyc, one of the claimed files
 
 
+# The probe's match on a stream that opens with a stored or metadata block, as most
+# blobs here do: a weak one, which a name that says Brotli raises (``graded``).
+_WEAK_MATCH = DetectionConfidence.GUESS
+# Core's table entry for Brotli, whose probe is the handler's.
+_BROTLI = stream_codec_for_format(StreamFormat.BROTLI)
+
+
 def _read_at(blob: bytes):
     def read_at(offset: int, length: int) -> bytes | None:
         return blob[offset : offset + length]
@@ -69,7 +76,7 @@ def _read_at(blob: bytes):
 
 
 def _probe(blob: bytes, **kwargs) -> DetectionConfidence:
-    return BrotliCodec().content_probe(
+    return _BROTLI.content_probe(
         blob[:DETECTION_LIMIT],
         source_length=len(blob),
         read_at=_read_at(blob),
@@ -87,9 +94,7 @@ def _passes_the_earlier_checks(blob: bytes) -> int:
     assert not walk.proves_invalid
     assert walk.compressed_at is not None
     assert walk.compressed_at > DETECTION_LIMIT
-    assert BrotliCodec()._decodes_sample(
-        blob[:DETECTION_LIMIT], source_length=len(blob)
-    )
+    assert _BROTLI._decodes_sample(blob[:DETECTION_LIMIT], source_length=len(blob))
     return walk.compressed_at
 
 
@@ -212,7 +217,7 @@ def test_real_stream_with_a_long_uncompressed_first_block_is_kept(
         charged.append(n)
         return True
 
-    assert _probe(data, charge_decode=charge) is PROBE_MATCH
+    assert _probe(data, charge_decode=charge) is _WEAK_MATCH
     # The decode ran, and reached past the compressed block's header.
     assert charged == [min(compressed_at + CHAIN_DECODE_MARGIN, len(data))]
     info = _detect_named(tmp_path, data)
@@ -225,7 +230,7 @@ def test_real_stream_with_a_long_metadata_first_block_is_kept(tmp_path: Path) ->
     data = _metadata_first_stream(200)
     assert parse_metablock(data).outcome is BrotliBlock.METADATA
     _passes_the_earlier_checks(data)
-    assert _probe(data) is PROBE_MATCH
+    assert _probe(data) is _WEAK_MATCH
     info = _detect_named(tmp_path, data)
     assert info.format == ArchiveFormat.BROTLI
     assert info.detected_by == "content_probe"
@@ -241,7 +246,7 @@ def test_compressed_first_stream_decodes_nothing_more() -> None:
     def charge(n: int) -> bool:
         raise AssertionError("a compressed first block needs no chain decode")
 
-    assert _probe(data, charge_decode=charge) is PROBE_MATCH
+    assert _probe(data, charge_decode=charge) is DetectionConfidence.PROBABLE
 
 
 # --- where the check cannot run: the walk's verdict stands ------------------------------
@@ -269,10 +274,10 @@ def test_compressed_block_past_the_reach_is_not_decoded(
 
     # Unmetered, the probe applies the reach itself.
     assert (
-        BrotliCodec().content_probe(
+        _BROTLI.content_probe(
             blob[:DETECTION_LIMIT], source_length=len(blob), read_at=read_at
         )
-        is PROBE_MATCH
+        is _WEAK_MATCH
     )
     # Cheap header seeks still run, but the larger decode has its own input cap.
     info = _detect_named(tmp_path, blob)
@@ -285,17 +290,17 @@ def test_compressed_block_past_the_reach_is_not_decoded(
 @requires("brotli")
 def test_declined_charge_or_read_keeps_the_claim() -> None:
     blob = _claimed_random_blob()
-    assert _probe(blob, charge_decode=lambda n: False) is PROBE_MATCH
+    assert _probe(blob, charge_decode=lambda n: False) is _WEAK_MATCH
 
     def read_at(offset: int, length: int) -> bytes | None:
         # Header reads only: the decode's long read is declined.
         return blob[offset : offset + length] if length <= 24 else None
 
     assert (
-        BrotliCodec().content_probe(
+        _BROTLI.content_probe(
             blob[:DETECTION_LIMIT], source_length=len(blob), read_at=read_at
         )
-        is PROBE_MATCH
+        is _WEAK_MATCH
     )
 
 
@@ -328,7 +333,7 @@ def test_link_cap_residual_is_still_claimed() -> None:
     blob = brotli_link_cap_residual()
     walk = walk_chain(blob[:DETECTION_LIMIT], len(blob), read_at=_read_at(blob))
     assert not walk.proves_invalid and walk.compressed_at is None
-    assert _probe(blob) is PROBE_MATCH
+    assert _probe(blob) is _WEAK_MATCH
 
 
 @requires("brotli")
@@ -373,7 +378,7 @@ def test_forward_sample_caps_reads_and_replays_buffered_bytes() -> None:
         reads.append((offset, length))
         return data[offset : offset + length], False
 
-    with _ForwardProbeSample(available, 5000) as sample:
+    with ForwardProbeSample(available, 5000) as sample:
         assert len(sample.read(6000)) == 4096
         assert len(sample.read()) == 904
         assert sample.read(1) == b""
@@ -387,6 +392,6 @@ def test_a_finished_probe_does_not_fetch_optional_bytes() -> None:
     def available(offset: int, length: int) -> tuple[bytes, bool]:
         raise AssertionError("the finished decoder fetched optional bytes")
 
-    with _ForwardProbeSample(available, 5000) as sample:
+    with ForwardProbeSample(available, 5000) as sample:
         sample.finished = lambda: True
         assert sample.read(1) == b""

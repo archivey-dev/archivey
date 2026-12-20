@@ -792,15 +792,18 @@ def test_old_scheme_set_with_a_gap_is_a_truncated_set(tmp_path: Path) -> None:
     ids=["exe", "sevenz", "zip"],
 )
 def test_lone_numbered_volume_names_missing_parts(tmp_path: Path, name: str) -> None:
+    """A lone first part is read as the file it starts (maintainer ruling,
+    2026-12-20); a lone later one is refused, naming the parts before it."""
+    name = name[: -len("001")] + "002"
     path = tmp_path / "alone" / name
     path.parent.mkdir()
     path.write_bytes(b"\x00" * 64)
     with pytest.raises(TruncatedError, match="Incomplete multi-volume set") as excinfo:
         open_archive(path)
     message = str(excinfo.value)
-    assert "found part 1 only" in message
+    assert "found part 2 only" in message
     base = name.rsplit(".", 1)[0]
-    assert f"{base}.002" in message
+    assert f"{base}.001" in message
 
 
 def test_lone_later_numbered_volume_names_earlier_parts(tmp_path: Path) -> None:
@@ -1171,18 +1174,15 @@ def test_detect_format_on_a_gapped_numbered_set_raises_truncated(
 
 
 def test_detect_format_on_a_lone_first_part_reports_its_bytes(tmp_path: Path) -> None:
-    """A lone first part is detected as what its bytes show.
-
-    ``open_archive`` refuses it as an incomplete set; detection names the format, as
-    it does for any truncated archive whose header is intact.
-    """
+    """A lone first part is detected as what its bytes show, and ``open_archive``
+    reads it as the start of the ZIP that was cut: listing raises where it ends."""
     data = _zip_bytes({"payload.bin": os.urandom(3000)})
     lone = tmp_path / "set.zip.001"
     lone.write_bytes(data[: len(data) // 3])
     info = detect_format(lone)
     assert (info.format, info.detected_by) == (ArchiveFormat.ZIP, "magic")
-    with pytest.raises(TruncatedError, match="found part 1 only"):
-        open_archive(lone)
+    with pytest.raises(TruncatedError, match="ZIP stream ends"):
+        open_archive(lone).members()
 
 
 @pytest.mark.parametrize(
@@ -1873,7 +1873,7 @@ def test_numbered_volume_message_is_sized_by_file_count_not_part_number() -> Non
     be missing.
     """
     start = time.monotonic()
-    message = volumes_mod._numbered_volume_sequence_error("x.7z", [1, 10**9])
+    message = volumes_mod._byte_slice_sequence_error("x.7z", [1, 10**9])
     elapsed = time.monotonic() - start
 
     assert message == (
@@ -1887,7 +1887,7 @@ def test_numbered_volume_repeat_detection_does_not_rescan_per_part() -> None:
     """The repeat branch counts once; it used to call ``list.count`` per distinct part."""
     parts = list(range(1, 20_001)) + [1]
     start = time.monotonic()
-    message = volumes_mod._numbered_volume_sequence_error("x.7z", parts)
+    message = volumes_mod._byte_slice_sequence_error("x.7z", parts)
     elapsed = time.monotonic() - start
 
     assert "part 1 given more than once" in message
@@ -1933,7 +1933,7 @@ def test_lone_numbered_volume_message_is_not_sized_by_its_part_number(
 def test_lone_numbered_volume_message_names_up_to_the_cap(
     name: str, counted: bool
 ) -> None:
-    error = volumes_mod.incomplete_lone_numbered_volume_error(name)
+    error = volumes_mod.incomplete_lone_byte_slice_error(name)
     assert error is not None
     message = str(error)
     assert "vol.7z.008" in message
@@ -1965,18 +1965,23 @@ def test_numbered_part_number_too_long_to_parse_is_not_a_volume_name(
     with pytest.raises(TruncatedError, match="spanned"):
         open_archive(stream)
 
-    assert volumes_mod.incomplete_lone_numbered_volume_error(f"x.zip.{digits}") is None
-    assert volumes_mod.incomplete_lone_numbered_volume_error("x.zip.999999")
-    assert volumes_mod.incomplete_lone_numbered_volume_error("x.zip.1000000") is None
+    assert volumes_mod.incomplete_lone_byte_slice_error(f"x.zip.{digits}") is None
+    assert volumes_mod.incomplete_lone_byte_slice_error("x.zip.999999")
+    assert volumes_mod.incomplete_lone_byte_slice_error("x.zip.1000000") is None
 
     # The cap is on the value, not the width: zero padding does not count.
-    assert volumes_mod.incomplete_lone_numbered_volume_error("x.zip.0999999")
-    assert volumes_mod.incomplete_lone_numbered_volume_error("x.zip.0001000000") is None
-    assert volumes_mod.incomplete_lone_numbered_volume_error("x.zip." + "0" * 5000)
+    assert volumes_mod.incomplete_lone_byte_slice_error("x.zip.0999999")
+    assert volumes_mod.incomplete_lone_byte_slice_error("x.zip.0001000000") is None
+    assert volumes_mod.incomplete_lone_byte_slice_error("x.zip." + "0" * 5000)
     # The same value cap on the `.partN` scheme.
-    assert volumes_mod._rar_part_number("x.part0999999.rar") == 999999
-    assert volumes_mod._rar_part_number("x.part1000000.rar") == 0
-    assert volumes_mod._rar_part_number("x.part0001000000.rar") == 0
+    assert (
+        volumes_mod._part_number(volumes_mod._RAR_PART_RE, "x.part0999999.rar")
+        == 999999
+    )
+    assert volumes_mod._part_number(volumes_mod._RAR_PART_RE, "x.part1000000.rar") == 0
+    assert (
+        volumes_mod._part_number(volumes_mod._RAR_PART_RE, "x.part0001000000.rar") == 0
+    )
 
     # The explicit sequence: name validation used to raise before the open did.
     # The stat's own error, as for a first path (here the name is too long).
@@ -2003,7 +2008,7 @@ def test_numbered_volume_message_names_every_missing_part(
     answering, which is the opposite of the honest error the project promises for
     damaged input.
     """
-    assert volumes_mod._numbered_volume_sequence_error("x.7z", parts).endswith(expected)
+    assert volumes_mod._byte_slice_sequence_error("x.7z", parts).endswith(expected)
 
 
 @pytest.mark.parametrize("parts", [[0, 1], [0, 2], [0, 1, 2], [0, 1, 3]])
@@ -2017,7 +2022,7 @@ def test_zero_numbered_part_is_named_not_called_out_of_order(parts: list[int]) -
     out. ``split -b … -d`` numbers from ``000`` and leaves a base name the pattern
     matches, so this is a shape a caller can land on by accident.
     """
-    message = volumes_mod._numbered_volume_sequence_error("x.7z", parts)
+    message = volumes_mod._byte_slice_sequence_error("x.7z", parts)
     assert "is not numbered from 1" in message
     assert "part 0" in message
     assert "ascending order" not in message
@@ -2469,7 +2474,7 @@ def _strips_7z_suffix(name: str) -> bool:
         (_has_volume_scheme, "a.part1.rar"),
         (_has_volume_scheme, "a.r00"),
         (is_zip_split_segment_name, "a.z01"),
-        (is_zip_split_segment_name, "a.zip.001"),
+        (is_zip_split_segment_name, "a.zip.002"),
         (_strips_7z_suffix, "a.7z"),
     ],
     ids=["numbered", "rar-part", "old-rar", "zip-zNN", "zip-NNN", "7z-stem"],
@@ -2491,8 +2496,8 @@ def test_name_patterns_do_not_accept_trailing_newline(
         (_has_volume_scheme, "a.part1.rar", "a.part\u0661.rar"),
         (_has_volume_scheme, "a.part1.sfx", "a.part1.\u017ffx"),
         (is_zip_split_segment_name, "a.z01", "a.z\u0660\u0661"),
-        (is_zip_split_segment_name, "a.zip.001", "a.zip.\u0660\u0660\u0661"),
-        (is_zip_split_segment_name, "a.zip.001", "a.z\u0130p.001"),
+        (is_zip_split_segment_name, "a.zip.002", "a.zip.\u0660\u0660\u0662"),
+        (is_zip_split_segment_name, "a.zip.002", "a.z\u0130p.002"),
         (_strips_7z_suffix, "a.7z.001", "a.7z.\u0660\u0660\u0661"),
         (_strips_7z_suffix, "a.7z.0000001", "a.7z.000000\u0661"),
     ],
@@ -2578,16 +2583,20 @@ def test_discovery_off_reads_only_the_named_file(tmp_path: Path) -> None:
     ) as reader:
         assert reader.read("payload.bin") == b"ABCDEFGH" * 200
     # Nothing looks for a numbered part's set, so it is not refused as one with parts
-    # missing. A ``.zip.NNN`` part is refused by its name, before anything is opened:
-    # bytes that are no ZIP at all get the same refusal.
+    # missing. A first ``.zip.001`` part is read as the start of the ZIP, and a later
+    # ``.zip.NNN`` part is refused by its name, before anything is opened: bytes that
+    # are no ZIP at all get the same refusal.
     first, payload = _split_zip(tmp_path / "zip")
     with open_archive(first) as reader:
         assert reader.read("payload.bin") == payload
-    with pytest.raises(TruncatedError, match="one part of a split or spanned ZIP set"):
-        open_archive(first, config=off)
-    junk = tmp_path / "junk.zip.001"
+    with (
+        pytest.raises(TruncatedError, match="ZIP stream ends"),
+        open_archive(first, config=off) as reader,
+    ):
+        reader.members()
+    junk = tmp_path / "junk.zip.002"
     junk.write_bytes(b"not an archive" * 10)
-    (tmp_path / "junk.zip.002").write_bytes(b"x")
+    (tmp_path / "junk.zip.001").write_bytes(b"x")
     with pytest.raises(TruncatedError, match="one part of a split or spanned ZIP set"):
         open_archive(junk, config=off)
     # A ``.7z.NNN`` part is opened alone, and the 7z reader refuses what it finds.

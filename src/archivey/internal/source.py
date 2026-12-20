@@ -123,6 +123,7 @@ from archivey.internal.streams.streamtools.binaryio import (
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
 
+    from archivey.internal.backends.tar.multivolume import StitchedTar
     from archivey.internal.remote import FsspecDecompressed, RangeSource
     from archivey.types import OnSourceRead
 
@@ -147,6 +148,8 @@ class JoinedVolumes(Protocol):
 
     @property
     def volume_items(self) -> list[Path | BinaryIO]: ...
+    @property
+    def stitched_tar(self) -> StitchedTar | None: ...
     @property
     def seek_is_expensive(self) -> bool: ...
     def read(self, n: int = -1, /) -> bytes: ...
@@ -453,6 +456,7 @@ class ArchiveSource(ReadOnlyIOStream):
         volume_paths: Sequence[Path] = (),
         volume_count: int = 1,
         joined: JoinedVolumes | None = None,
+        byte_slices: bool = False,
         is_directory: bool = False,
         position: int = 0,
         open_path: Path | None = None,
@@ -479,6 +483,8 @@ class ArchiveSource(ReadOnlyIOStream):
         self._volume_paths = list(volume_paths)
         self._volume_count = volume_count
         self._joined = joined
+        # A joined set that is one file cut into byte slices (:meth:`for_volumes`).
+        self._byte_slices = byte_slices
         self._is_directory = is_directory
         # Logical position, kept here rather than asked of the reader on every read: the
         # clamp needs it, and it is only ever moved through this object. A caller's
@@ -702,7 +708,11 @@ class ArchiveSource(ReadOnlyIOStream):
 
     @classmethod
     def for_volumes(
-        cls, joined: JoinedVolumes, *, name: str | None = None
+        cls,
+        joined: JoinedVolumes,
+        *,
+        name: str | None = None,
+        byte_slices: bool = False,
     ) -> ArchiveSource:
         """Own a joined volume set.
 
@@ -711,6 +721,13 @@ class ArchiveSource(ReadOnlyIOStream):
         need no full-count strategy of their own; it never closes them either. Its size is
         a fact: the sum of ``stat`` sizes for file volumes, and for stream volumes the
         lengths it measured to place its offsets.
+
+        ``byte_slices``: the parts are one file cut into pieces (``x.7z.001``,
+        ``x.tar.gz.part01``), or a GNU ``tar -M`` set whose headers between volumes
+        ``joined`` drops, so once joined they are that file. Such a source has no
+        :attr:`volume_paths`, which name a format's own volumes (a RAR set unrar
+        walks), and :attr:`is_byte_slices` tells a backend not to read the parts as
+        those.
         """
         return cls(
             path=None,
@@ -722,9 +739,10 @@ class ArchiveSource(ReadOnlyIOStream):
             length=joined.size,
             name=name,
             owned=joined,
-            volume_paths=joined.volume_paths,
+            volume_paths=() if byte_slices else joined.volume_paths,
             volume_count=joined.volume_count,
             joined=joined,
+            byte_slices=byte_slices,
             seek_is_expensive=joined.seek_is_expensive,
         )
 
@@ -906,6 +924,12 @@ class ArchiveSource(ReadOnlyIOStream):
     def volume_count(self) -> int:
         """How many volumes this source spans (``1`` for a single file or stream)."""
         return self._volume_count
+
+    @property
+    def is_byte_slices(self) -> bool:
+        """Whether the joined set is one file cut into byte slices, not a format's own
+        volumes (:meth:`for_volumes`)."""
+        return self._byte_slices
 
     @property
     def joined(self) -> JoinedVolumes | None:

@@ -6,14 +6,31 @@
 files inside it. For a 7z or RAR archive split into several volumes, the path of any one of them is
 enough, and archivey finds the others. If it can't find them by name, such as volumes you hold as
 open file objects, you can pass a list of them, in order. A ZIP split by 7-Zip into `.zip.001`,
-`.zip.002` and so on opens the same way. If a part of a numbered set like that (`.7z.001`,
-`.zip.001`) is missing, opening raises `TruncatedError` naming it, rather than reading a shorter
-archive. A RAR set with a volume missing still opens, as `unrar` would, but `members()` raises
-`TruncatedError` naming the missing volume, and so does reading a member with data in it. A part
-archivey finds on its own that is a symbolic link is refused with `OpenError`; pass the parts as a
-list to read it. If listing the folder fails with an `OSError`, such as no permission to list it,
-archivey finds no other volumes: the path opens alone, and a missing part is reported as above.
-Any other error from the listing is raised as is.
+`.zip.002` and so on opens the same way. So does any archive cut into pieces named `.part1`,
+`.part2` and so on, as `split` or a download site leaves it: `lean.tar.gz.part01` through
+`lean.tar.gz.part14` (or from `.part00`, as `split -d` numbers them) open as the one `lean.tar.gz`
+they were cut from, whatever its format. If a part of a numbered set like these (`.7z.001`,
+`.zip.001`, `.tar.gz.part01`) is missing, opening raises `TruncatedError` naming it, rather than
+reading a shorter archive. The names cannot show two cases. The first part of a set numbered from
+`.part00` may be missing: such a set cannot be told from one numbered from `.part01`, so it fails
+when it is read (`CorruptionError`). The last parts may be missing: parts 1 to 5 look like a whole
+set. The archive then ends early, and reading it raises `TruncatedError` where the format shows the
+cut, as a TAR always does (for a TAR, naming the last part when the files are listed; a TAR written
+without its end marker looks the same, and reads if you join the parts into one file). A gzip file
+cut between two of its concatenated members cannot show it, and reads short. A first part found
+alone (`x.tar.gz.part01`, `x.zip.001`) is read as the start of the file that was cut: you see the
+files it holds, then the error comes where it ends, and a whole archive that is merely named like a
+first part reads with no error, except a TAR written without its end marker, which raises as a cut
+one does; open it with `ArchiveyConfig(discover_volumes=False)` to read it as the one file it is. A
+7z archive keeps its index at the end, so its first part alone fails at open. A later part found
+alone (`x.tar.gz.part03`) is refused the same way as a gap; pass `format=` to read it as that one
+file. The volumes of a GNU `tar -M` set open the same ways, as a list or by `.partN` names
+([TAR](formats.md#tar-and-compressed-tar)). A RAR set with a volume missing still opens, as `unrar`
+would, but `members()` raises `TruncatedError` naming the missing volume, and so does reading a
+member with data in it. A part archivey finds on its own that is a symbolic link is refused with
+`OpenError`; pass the parts as a list to read it. If listing the folder fails with an `OSError`,
+such as no permission to list it, archivey finds no other volumes: the path opens alone, and a
+missing part is reported as above. Any other error from the listing is raised as is.
 `ArchiveyConfig(discover_volumes=False)` turns the search off, so a path opens only the file it
 names ([Security](security.md#hardening) says when that is worth it). A remote archive is never
 searched: pass its volumes as a list ([Remote archives](remote.md#archives-in-several-volumes)).

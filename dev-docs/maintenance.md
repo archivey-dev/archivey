@@ -116,7 +116,7 @@ The serious case is at **install time**: if one package in `[recommended]` has n
 for a new Python and its source build fails, then `pip install archivey[recommended]`
 fails for everyone on that Python. The fast fix for that case is an environment marker
 that leaves the package out on the Python that has no wheel, for example
-`"pyppmd>=1.3.1; python_version < '3.16'"`, in a patch release. The members it decodes
+`"pyppmd>=1.3.3,<2; python_version < '3.16'"`, in a patch release. The members it decodes
 then raise `PackageNotInstalledError` on that Python until the package catches up. The
 same PR updates the other places that list `[recommended]`: the table in
 `openspec/specs/packaging-and-extras/spec.md`, and `docs/formats.md` and

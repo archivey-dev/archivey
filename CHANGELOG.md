@@ -15,11 +15,33 @@ line. How to write the entry: see
 
 ### Added
 
+- An archive cut into byte slices named `.part1`, `.part2` … (`split`, or a download
+  site publishing `lean.tar.gz.part01` through `.part14`) opens from any one part, or
+  from a list of them, as the file it was cut from, in any format. A missing part raises
+  `TruncatedError` naming it; missing last parts, which the names cannot show, raise it
+  when the archive is read, wherever the format shows the cut (always for a TAR). A
+  first part found alone (`x.tar.gz.part01`, and now `x.zip.001` or `x.7z.001` too,
+  which were refused) is read as the start of the file that was cut: the files it holds
+  are listed, then the error comes where it ends (a 7z one fails at open, its index
+  being at the end). Numbered 7-Zip slices of a
+  self-extractor (`x.exe.001`, `x.exe.002`) now open whatever the archive inside, a RAR
+  one included.
+- Multi-volume TAR sets written by GNU `tar -M` open from a list of their volumes, or
+  from any one volume named `x.tar.part1`, `x.tar.part2` …, as the one archive GNU tar
+  wrote. A missing volume raises `TruncatedError` naming it, except in three cases GNU tar
+  does not see either, in a set without `-V` labels: it both started and ended exactly on
+  a file boundary, it started inside the long name of a link or a folder, or only empty
+  files, links or folders follow it.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
   which `verify_all()` reports as `ok`. Unlike `ARCHIVE_INTEGRITY_CODES`, the group
   leaves out names that only display oddly.
+- A compression format registered with `register_codec()` and no signature can read past
+  the bytes its probe is handed, and try its decoder, under the detection budget: a
+  `CodecHandler.probe` with a keyword-only `context` parameter gets an
+  `archivey.formats.ProbeContext`. `CodecCall.reopen_input()` lets a decoder read its
+  input a second time, from its first byte, when the data can be read twice.
 
 ### Changed
 
@@ -31,6 +53,9 @@ line. How to write the entry: see
   flag bit now reads like a normal member; without rapidgzip it raises
   `UnsupportedFeatureError`. archivey no longer re-reads the end of each gzip file to
   check its size field, since rapidgzip 0.17.0 checks every member itself.
+- The `[recommended]` extra needs pyppmd 1.3.3 or later. pyppmd 1.3.2 fixes crashes on
+  damaged or crafted PPMd data, and 1.3.3 an abort while decoding. With an older pyppmd
+  installed, every 7z PPMd member now fails with `TruncatedError`; upgrade pyppmd.
 - A RAR5 member name in bytes no RAR writer produces now reports
   `MEMBER_NAME_ENCODING_MISMATCH`, so `DiagnosticPolicy.STRICT` refuses it. RAR5
   declares every name UTF-8; the two forms RAR itself writes outside strict UTF-8 (a

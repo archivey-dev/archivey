@@ -99,7 +99,7 @@ class _PpmdNativeDecoder(Protocol):
     """The ``pyppmd.Ppmd7Decoder`` / ``Ppmd8Decoder`` methods this adapter calls.
 
     ``length`` is the library's keyword. ``needs_input`` is read via ``getattr``
-    as defensive coverage; the pinned floor (``pyppmd>=1.3.1``) exposes it on
+    as defensive coverage; the pinned floor (``pyppmd>=1.3.3``) exposes it on
     both decoders, and no known build lacks it.
     """
 
@@ -260,6 +260,15 @@ class PpmdDecoder(BaseDecoder):
         self._probe_parked = False
         # Set by ``spoil_child``: a check above this decoder failed.
         self._spoiled = False
+        # PPMd7: the pack's last byte, held back from pyppmd until it asks for more
+        # input. A 7z PPMd7 stream uses every byte of its input (see ``_check_end``), so
+        # a decode that reaches the declared output without it leaves input unused.
+        # pyppmd sets a PPMd7 ``eof`` only at an end mark (from 1.3.2,
+        # GHSA-rhhf-rggw-xcx8), which a 7z stream does not have, so this is the only
+        # sign of that. ``_withholding`` says this decoder does it, and ``_withheld``
+        # is the byte while it is held.
+        self._withholding = variant == 7
+        self._withheld = b""
 
     def _open_native(self, *, in_child: bool) -> None:
         """Create the decoder ``_decomp``, in this process or in a child one.
@@ -503,6 +512,18 @@ class PpmdDecoder(BaseDecoder):
             and getattr(self._native, "needs_input", False)
             and not self._native.eof
         ):
+            if self._withheld:
+                # pyppmd needs the pack's last byte: hand it over.
+                data, self._withheld = self._withheld, b""
+                max_length = _request_size(max_length)
+                return self._note_decoded(
+                    self._native_decode(data, max_length), max_length
+                )
+            if self._withholding and self._pack_complete() is True:
+                # Every byte of the pack is in and pyppmd wants more: the member is
+                # shorter than its declared size. No NUL: pyppmd decodes a whole 7z
+                # stream from its own bytes.
+                return b""
             if not self._compressed_eof:
                 return b""
             return self._inject_nul_once(max_length)
@@ -581,6 +602,17 @@ class PpmdDecoder(BaseDecoder):
                 chunk = self._release_now()
             else:
                 return DecodeOut(b"")
+        if (
+            self._withholding
+            and chunk
+            and self._pack_size is not None
+            and self._fed_compressed - len(chunk)
+            < self._pack_size
+            <= self._fed_compressed
+        ):
+            # The chunk that completes the pack: keep its last byte back.
+            self._withheld = chunk[-1:]
+            chunk = chunk[:-1]
         if self._at_declared_size():
             return self._feed_after_size(chunk)
         # Honour both the container unpack_size cap and the stream-layer read budget.
@@ -677,26 +709,30 @@ class PpmdDecoder(BaseDecoder):
     def _check_end(self) -> bool:
         """Whether the input ends where the declared output does, as 7-Zip checks.
 
-        The input given to pyppmd past the last symbol is ``unused_data``, and the
-        input fed after the output was complete is :attr:`_tail`. pyppmd 1.3.1 builds
-        ``unused_data`` on its first read after ``eof`` and keeps it, and ``eof`` can
-        rise early and stay up (``ppmd_child``), so it is read here only, once the
-        output is complete. The extra NUL fed at compressed EOF (:meth:`_inject_nul_once`)
-        is not the member's input, and may be left over. A PPMd7 stream (7z) has no
-        end mark: it ends where its range
-        coder's code is zero, which is what pyppmd's ``eof`` reports, and every byte
-        of its input is used by then (7-Zip's range decoder, which pyppmd runs, reads
-        ahead eagerly). Measured on 7-Zip 23.01 and py7zr output: ``eof``, and no
-        ``unused_data``. A PPMd8 stream (ZIP) ends with an end mark, which one more
-        one-symbol decode reaches without output; 7-Zip refuses a member without
-        one. A member that declares no output has the empty stream's bytes, or
-        nothing, as its whole input.
+        The input given to pyppmd past the last symbol is ``unused_data``, and the input
+        fed after the output was complete is :attr:`_tail`. The extra NUL fed at
+        compressed EOF (:meth:`_inject_nul_once`) is not the member's input, and may be
+        left over. A PPMd7 stream (7z) has no end mark: it ends where its range coder's
+        code is zero, and every byte of its input is used by then (7-Zip's range
+        decoder, which pyppmd runs, reads ahead eagerly). pyppmd exposes neither the
+        code nor, without an end mark, ``eof`` or ``unused_data``, so the check is that
+        the held-back last byte (``_withheld``) was needed; that is weaker than 7-Zip's
+        (see the comment below). A PPMd8 stream (ZIP) ends with an end mark, which one
+        more one-symbol decode reaches without output; 7-Zip refuses a member without
+        one. A member that declares no output has the empty stream's bytes, or nothing,
+        as its whole input.
         """
         native = self._native
         if self._variant != 8:
             if self._produced == 0:
-                return self._tail in (b"", _PPMD7_EMPTY_STREAM)
-            return native.eof and self._unused_ok(native) and not self._tail
+                return self._tail + self._withheld in (b"", _PPMD7_EMPTY_STREAM)
+            # pyppmd never sets ``eof`` here (no end mark), and does not expose the
+            # range code. Output complete with the last byte still held back is input
+            # left over. The converse does not hold: the range decoder reads its last
+            # byte while it decodes some symbol k, and the symbols after k need no
+            # input, so a declared size cut after k reads clean here (the 7z CRC still
+            # catches it; dev-docs/known-issues.md).
+            return not self._withheld and not self._tail
         if not native.eof:
             out = native.decode(self._tail, 1)
             self._tail = b""
@@ -760,7 +796,8 @@ class PpmdDecoder(BaseDecoder):
             return DecodeOut(b"")
         out = b""
         if not self._native.eof and getattr(self._native, "needs_input", False):
-            more = self._inject_nul_once(max_length)
+            # The withheld last byte (``_decode``), else one NUL.
+            more = self._decode(b"", max_length)
             out += more
             self._produced += len(more)
             max_length = self._max_length()

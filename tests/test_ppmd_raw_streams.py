@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 
-from archivey.exceptions import CorruptionError
+from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.streams.codecs import Codec, CodecParams, open_codec_stream
 from archivey.internal.streams.codecs.ppmd_decoder import (
     PpmdDecoder,
@@ -1269,3 +1269,118 @@ def test_ppmd8_end_probe_that_parks_the_worker_quiesces_it_on_close() -> None:
     assert fake.calls == [(b"", 1)]
     dec.close()
     assert fake.calls == [(b"", 1), (b"\0", 1)]
+
+
+class _FakePpmd7NoEndMark:
+    """A PPMd7 decoder as pyppmd runs a 7z stream: ``eof`` never rises
+    (no end mark), and the last symbol needs the stream's last byte, so without it
+    the output stops one byte short with ``needs_input`` up."""
+
+    def __init__(self, payload: bytes, stream_len: int) -> None:
+        self._payload = payload
+        self._stream_len = stream_len
+        self._received = 0
+        self._out = 0
+        self.eof = False
+        self.needs_input = True
+        self.calls: list[tuple[bytes, int]] = []
+
+    def decode(self, data: bytes, length: int) -> bytes:
+        self.calls.append((bytes(data), length))
+        self._received += len(data)
+        ready = len(self._payload) - (self._received < self._stream_len)
+        give = max(0, ready - self._out)
+        if length >= 0:
+            give = min(give, length)
+        out = self._payload[self._out : self._out + give]
+        self._out += give
+        self.needs_input = length < 0 or give < length
+        return out
+
+
+_STREAM = b"s" * 20
+
+
+def _withholding_decoder(
+    fake: _FakePpmd7NoEndMark,
+    *,
+    unpack_size: int,
+    pack_size: int,
+) -> PpmdDecoder:
+    from archivey.config import ProcessIsolation
+
+    dec = PpmdDecoder(
+        order=_ORDER,
+        mem_size=_MEM,
+        variant=7,
+        unpack_size=unpack_size,
+        pack_size=pack_size,
+        refuse_input_after_end=True,
+        isolation=ProcessIsolation.NONE,
+    )
+    dec._decomp = fake  # type: ignore[assignment]  # test double for the native decoder
+    return dec
+
+
+@pytest.mark.parametrize("pieces", [False, True])
+@pytest.mark.parametrize("end", ["flush", "feed"])
+def test_ppmd7_hands_the_last_pack_byte_over_when_asked(pieces: bool, end: str) -> None:
+    """The pack's last byte is held back from the chunk that completes
+    the pack, and handed over on the next empty decode, from ``feed(b"")`` or from
+    ``flush``. A valid member then ends clean, with no NUL fed."""
+    payload = bytes(range(10))
+    fake = _FakePpmd7NoEndMark(payload, stream_len=len(_STREAM))
+    dec = _withholding_decoder(fake, unpack_size=len(payload), pack_size=len(_STREAM))
+    if pieces:
+        dec._held = None  # fed in pieces, as a member past the hold limit is
+        out = dec.feed(_STREAM[:8], max_length=100).data
+        out += dec.feed(_STREAM[8:], max_length=100).data
+        fed = [_STREAM[:8], _STREAM[8:-1]]
+    else:
+        out = dec.feed(_STREAM, max_length=100).data
+        fed = [_STREAM[:-1]]
+    assert [data for data, _ in fake.calls] == fed
+    assert out == payload[:-1]
+    assert dec._withheld == _STREAM[-1:]
+    if end == "feed":
+        out += dec.feed(b"", max_length=100).data
+    out += dec.flush().data
+    assert out == payload
+    assert [data for data, _ in fake.calls] == [*fed, _STREAM[-1:]]
+    assert dec.finished
+    assert not dec.input_after_end
+    assert dec.pending_error is None
+
+
+def test_ppmd7_output_complete_with_the_byte_held_is_input_after_end() -> None:
+    """A pack with a byte after the stream: the output completes without the held
+    last byte, which is input the member does not use."""
+    payload = bytes(range(10))
+    pack = _STREAM + b"\x07"
+    fake = _FakePpmd7NoEndMark(payload, stream_len=len(_STREAM))
+    dec = _withholding_decoder(fake, unpack_size=len(payload), pack_size=len(pack))
+    assert dec.feed(pack, max_length=100).data == payload
+    assert dec.flush().data == b""
+    assert [data for data, _ in fake.calls] == [_STREAM]
+    assert dec.input_after_end
+
+
+@pytest.mark.parametrize("end", ["flush", "feed"])
+def test_ppmd7_short_member_gets_no_nul(end: str) -> None:
+    """A declared size past the stream's output: once the held byte is in and the
+    output is still short, the member is truncated, and no NUL is fed, also when
+    the byte went over from ``feed(b"")`` before ``flush``."""
+    payload = bytes(range(10))
+    fake = _FakePpmd7NoEndMark(payload, stream_len=len(_STREAM))
+    dec = _withholding_decoder(
+        fake, unpack_size=len(payload) + 1, pack_size=len(_STREAM)
+    )
+    out = dec.feed(_STREAM, max_length=100).data
+    if end == "feed":
+        out += dec.feed(b"", max_length=100).data
+    out += dec.flush().data
+    assert out == payload
+    # The held byte goes over as ``_native_decode`` splits a call with new input: one
+    # byte, then the rest from input pyppmd holds. No NUL follows.
+    assert [data for data, _ in fake.calls] == [_STREAM[:-1], _STREAM[-1:], b""]
+    assert isinstance(dec.pending_error, TruncatedError)
