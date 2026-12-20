@@ -87,9 +87,10 @@ _COUNT_KEPT: ContextVar[bool] = ContextVar(
 
 @contextlib.contextmanager
 def counting_kept() -> Generator[None]:
-    """Resume queries made inside count kept bytes (:meth:`KeptRangesStream.
-    nearest_resume_offset`): whether a member stream one level up needs its own
-    keeping is asked this way, since bytes this layer keeps cost it no decoding."""
+    """Resume queries made inside count kept bytes
+    (:meth:`KeptRangesStream.nearest_resume_offset`): whether a member stream one
+    level up needs its own keeping is asked this way, since bytes this layer keeps
+    cost it no decoding."""
     token = _COUNT_KEPT.set(True)
     try:
         yield
