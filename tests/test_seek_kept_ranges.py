@@ -767,9 +767,11 @@ class _ForwardOnly(io.RawIOBase):
         return self._at
 
     def readinto(self, buffer: object) -> int:
-        view = memoryview(buffer)  # type: ignore[arg-type]
-        chunk = self._data[self._at : self._at + len(view)]
-        view[: len(chunk)] = chunk
+        # Released on return: ``RawIOBase.read`` resizes the buffer after this, which
+        # PyPy refuses while a view the collector has not freed yet still exports it.
+        with memoryview(buffer) as view:  # type: ignore[arg-type]
+            chunk = self._data[self._at : self._at + len(view)]
+            view[: len(chunk)] = chunk
         self._at += len(chunk)
         return len(chunk)
 
