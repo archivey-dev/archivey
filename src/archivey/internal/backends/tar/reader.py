@@ -958,8 +958,9 @@ class TarReader(BaseArchiveReader):
         # or a GNU ``tar -M`` set, joined before this reader sees it.
         self._volume_count = source.volume_count
         # The last part of a file cut into byte slices, named when the walk ends with
-        # no end-of-archive marker: the parts after it are missing. Names alone do not
-        # show a missing tail, since a set numbered 1..N looks whole at any N.
+        # no end-of-archive marker: the parts after it are probably missing. Names
+        # alone do not show a missing tail, since a set numbered 1..N looks whole at
+        # any N.
         joined = source.joined
         self._last_slice: str | None = None
         if joined is not None and source.is_byte_slices and source.volume_count > 1:
@@ -3097,7 +3098,9 @@ class TarReader(BaseArchiveReader):
         elif self._last_slice is not None:
             message = (
                 f"Incomplete split archive: {self._last_slice} ends without the TAR "
-                "end-of-archive marker; the parts after it are missing."
+                "end-of-archive marker, so the parts after it are probably missing. A "
+                "TAR written without the marker looks the same; to read one, join the "
+                "parts into one file."
             )
             observed_kind = end
             escalate_as = TruncatedError

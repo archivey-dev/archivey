@@ -1290,8 +1290,9 @@ def _byte_slice_sequence_error(
         )
     # A part below ``first`` has to be named before any counting, because the
     # arithmetic below assumes every part is in first..max and a 0 makes the count
-    # come out at or under zero — which would report a set with a real gap as merely out of order,
-    # while it is in ascending order and so cannot be reordered into shape.
+    # come out at or under zero — which would report a set with a real gap as
+    # merely out of order, while it is in ascending order and so cannot be
+    # reordered into shape.
     # ``split -b … -d`` numbers from 000 and leaves a base name the numbered pattern
     # matches, so this is a real shape, not a hostile one. Bounded by the file count.
     # It is reached only when ``first`` is 1, so the message's "from 1" holds.
