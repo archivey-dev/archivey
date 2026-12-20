@@ -356,7 +356,7 @@ accelerator path, and corruption inside a DEFLATE block SHALL still surface as
 | Case | Expected |
 | --- | --- |
 | Corrupt gzip/bzip2/deflate/zlib through rapidgzip | `CorruptionError`; raw accelerator exception never escapes |
-| Truncated gzip through rapidgzip from a seekable **path** | `TruncatedError` via ISIZE backstop / empty→stdlib, or `CorruptionError` from accelerator; never silent short read |
+| Truncated gzip through rapidgzip from a seekable **path** | `TruncatedError` from rapidgzip's own check or empty→stdlib (on a read or a seek), or `CorruptionError` from accelerator; never silent short read |
 | Truncated gzip through rapidgzip from a seekable **non-path** `BinaryIO` | Same as the path case — backstop active; caller source left open afterward |
 | Cut gzip or raw DEFLATE through rapidgzip: `seek(0, SEEK_END)`, or a seek past the end then a read | What the accelerator off gives (`TruncatedError`); never a short size, never bytes from offset 0 at the caller's position |
 | Truncated gzip/zlib/deflate that aborts rapidgzip, any source, any access pattern | The process survives; the bytes and the error of the standard library decoder (`TruncatedError`) |

@@ -1,9 +1,9 @@
 """The rapidgzip accelerator's end-of-data checks for gzip and zlib give the verdict the
 standard library gives with the accelerator off.
 
-rapidgzip checks neither a gzip file's length against its ISIZE trailer nor a zlib
-stream's Adler-32, and reads a cut stream as a shorter whole one. archivey's checks
-(``_GzipTruncationCheckStream``, ``_ZlibAdlerCheckStream``) and the takeover by the
+rapidgzip 0.17 checks each gzip member's CRC-32 and ISIZE and raises on a cut stream,
+but reads two zlib streams as one and ends a stream cut before any output with no
+error. archivey's zlib check (``_ZlibAdlerCheckStream``) and the takeover by the
 standard library (``_StdlibOnAcceleratorError``) make up for that. Each test forces the
 accelerator ``ON`` (``AUTO`` engages only from 16 MiB) and compares with ``OFF``:
 
@@ -35,7 +35,6 @@ from archivey.config import ArchiveyConfig, DecoderLimits
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.config import AcceleratorMode, StreamConfig
-from archivey.internal.hashing import crc32_combine
 from archivey.internal.streams import codecs
 from archivey.internal.streams.codecs import (
     Codec,
@@ -250,11 +249,9 @@ def test_gzip_bytes_after_the_data_are_reported_with_the_accelerator(tmp_path) -
 def test_appended_length_bytes_do_not_hide_a_wrong_gzip_isize() -> None:
     """Four bytes after a wrong ISIZE are not the trailer, even when they equal the length.
 
-    The backstop compares the decoded length with the last four bytes of the file.
-    Appending the real length there makes that comparison succeed, and the accelerator
-    returns the payload. The standard library still raises on the real trailer. Those
-    four bytes are not a trailer: the backstop finds it by the CRC-32 of the output.
-    The ``gzip_accel`` fuzz target found this shape.
+    A length check that compared the decoded length with the last four bytes of the file
+    would pass here; the standard library still raises on the real trailer, and so must
+    the accelerator. The ``gzip_accel`` fuzz target found this shape.
     """
     payload = b"atheris seed payload\n" * 8
     blob = bytearray(gzip.compress(payload, mtime=0))
@@ -371,14 +368,10 @@ def _require_the_accelerator_in_use() -> None:
 def test_gzip_wrong_last_isize_in_a_concatenated_file_raises(
     case: str, flip: int
 ) -> None:
-    """The further-member scan stands down at the first further member it confirms, and a
-    candidate counts once zlib has decoded 64 KiB of its input, so with three or more
-    members, or a large last one, it says nothing about the last member. Its trailer is
-    checked against the end of the output instead, so a wrong ISIZE there raises as with
-    the accelerator off. A flipped high byte makes the length larger than the output, so
-    no candidate is checked; a flipped low byte keeps a length inside the output, and the
-    CRC-32 of the output from there, from the running CRC-32 and a read-back of at most
-    one checkpoint spacing, is what turns it down."""
+    """A wrong ISIZE on the last of several members raises as with the accelerator off,
+    whether the flipped byte makes the length larger than the output (high byte) or
+    keeps it inside the output (low byte), with three or more members or a large last
+    one."""
     contents = [b"first member payload\n" * 5]
     if case == "three-members":
         contents += [b"middle member payload\n" * 7, b"last member payload\n" * 3]
@@ -457,13 +450,9 @@ def _gzip_with_a_forged_trailer_after_the_real_one(shift: int) -> bytes:
 @pytest.mark.parametrize("shift", [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 70])
 def test_gzip_forged_trailer_after_the_real_one_is_not_a_trailer(shift: int) -> None:
     """The eight bytes CRC-32 + length may be built out of the real trailer's tail, its
-    ISIZE field and appended bytes. Up to 56 bytes past the end of the real trailer (shift
-    64 for a length with no trailing zero byte), the real CRC-32 is a second occurrence in
-    the range the lookup searches, and the candidate is turned down. Past that the lookup
-    does not exclude the copy; only rapidgzip's own error does. Ten or more appended bytes
-    (shifts past 9) never reach the lookup on rapidgzip 0.16, which raises on them. Shift
-    12 is within the lookup's range; shift 70 is past it, a tripwire for that rapidgzip
-    error: a rapidgzip that stops raising would make it read clean, and this test fail."""
+    ISIZE field and appended bytes, after a wrong real trailer. The file raises as with
+    the accelerator off at every shift: rapidgzip checks the real trailer, and raises on
+    the bytes appended after it."""
     _require_the_accelerator_in_use()
     blob = _gzip_with_a_forged_trailer_after_the_real_one(shift)
     off = _outcome(Codec.GZIP, blob, _OFF, _no_seek)
@@ -521,38 +510,6 @@ def test_gzip_header_running_past_the_end_hides_no_forged_trailer(
     _assert_same(_outcome(Codec.GZIP, blob, _ON, _no_seek), off)
 
 
-def test_the_gzip_accel_oracle_excuses_a_wrong_isize_only_where_the_spec_accepts_it() -> (
-    None
-):
-    """The ``gzip_accel`` fuzz target excuses a clean accelerated read of a file the
-    standard library rejects for its length only as far as the spec accepts it: a member
-    another member follows. Never the last member, which the backstop checks against the
-    end of the output however many members come before it and however large it is, and
-    never a single member, padded or not."""
-    from tests.atheris_fuzz.targets import _gzip_ignoring_lengths
-
-    def member(content: bytes, *, wrong_isize: bool = False) -> bytes:
-        blob = bytearray(gzip.compress(content, mtime=0))
-        if wrong_isize:
-            blob[-1] ^= 0x01
-        return bytes(blob)
-
-    a, b, c = b"a" * 50, b"b" * 70, b"c" * 30
-    large = random.Random(3).randbytes(70_000)
-    one = member(a, wrong_isize=True)
-    assert _gzip_ignoring_lengths(one) is None
-    assert _gzip_ignoring_lengths(one + bytes(4)) is None
-    assert _gzip_ignoring_lengths(one + len(a).to_bytes(4, "little")) is None
-    assert _gzip_ignoring_lengths(member(a, wrong_isize=True) + member(b)) == a + b
-    middle_wrong = member(a) + member(b, wrong_isize=True) + member(c)
-    assert _gzip_ignoring_lengths(middle_wrong) == a + b + c
-    assert _gzip_ignoring_lengths(middle_wrong + bytes(7)) == a + b + c
-    assert _gzip_ignoring_lengths(member(a) + member(b, wrong_isize=True)) is None
-    three_wrong_last = member(a) + member(b) + member(c, wrong_isize=True)
-    assert _gzip_ignoring_lengths(three_wrong_last) is None
-    assert _gzip_ignoring_lengths(member(a) + member(large, wrong_isize=True)) is None
-
-
 @requires("rapidgzip")
 def test_gzip_wrong_isize_after_a_seek_that_skipped_output_is_still_caught() -> None:
     """With bytes skipped there is no CRC-32 of the output; the last four bytes of the
@@ -570,8 +527,7 @@ def test_gzip_wrong_isize_after_a_seek_that_skipped_output_is_still_caught() -> 
 
 
 def _valid_concatenation(kind: str) -> bytes:
-    """A whole file of several gzip members, whose last trailer the backstop checks
-    against the end of the output (``_last_member_ends_the_file``)."""
+    """A whole file of several gzip members."""
     from tests.streams_util import make_bgzf
 
     first = gzip.compress(b"first member payload\n" * 4000, mtime=0)
@@ -604,10 +560,7 @@ def test_a_real_further_gzip_member_needs_no_stdlib_handover(
     """A multi-member file's trailer is only its last member's: the mismatch with the
     whole output is expected, and a confirmed further member with a last member's
     trailer that matches keeps the standard library out of it. A healthy one-member file
-    matches its trailer, and its decode reaches the end of the source. The last-member
-    check takes the candidate's CRC-32 from the running CRC-32 and a read-back of at most
-    one checkpoint spacing; this pins only that the standard library does not take
-    over."""
+    matches its trailer, and its decode reaches the end of the source."""
     handovers = _handovers(monkeypatch)
     got, error = _outcome(Codec.GZIP, blob, _ON, _no_seek)
     assert error is None
@@ -743,13 +696,50 @@ def _skip_into_the_last_member(s: BinaryIO) -> None:
 
 
 @requires("rapidgzip")
+@pytest.mark.parametrize(
+    "blob",
+    [
+        pytest.param(
+            gzip.compress(b"x" * 100_000, mtime=0)[:10], id="cut-after-header"
+        ),
+        pytest.param(
+            gzip.compress(b"x" * 100_000, mtime=0)[:3]
+            + bytes([0x08])  # FNAME
+            + bytes(6)
+            + b"n" * 5000,
+            id="cut-inside-a-long-name",
+        ),
+        pytest.param(gzip.compress(b"", mtime=0), id="valid-empty"),
+    ],
+)
+def test_a_seek_to_the_end_of_an_empty_output_is_judged_as_with_the_accelerator_off(
+    blob: bytes,
+) -> None:
+    """rapidgzip ends a gzip cut before its first byte of output with no error. A read
+    there hands the stream to the standard library; ``seek(0, SEEK_END)`` meets the same
+    end without a read, and must do the same: raise on a cut file, return 0 on a valid
+    empty one."""
+    _require_the_accelerator_in_use()
+
+    def seek_to_the_end(mode: AcceleratorMode) -> int | type[Exception]:
+        try:
+            with open_codec_stream(
+                Codec.GZIP, io.BytesIO(blob), config=_config(mode)
+            ) as s:
+                return s.seek(0, io.SEEK_END)
+        except Exception as exc:  # noqa: BLE001 - compared below
+            return type(exc)
+
+    assert seek_to_the_end(_ON) == seek_to_the_end(_OFF)
+
+
+@requires("rapidgzip")
 @pytest.mark.parametrize("valid", [True, False])
 def test_a_seek_to_exactly_the_end_then_a_read_is_checked(valid: bool) -> None:
     """``seek(n)`` to exactly the length of the output is not clamped, so it does not
     count as meeting the end (``_seek_reached_end``) and reads nothing through. The read
-    after it meets the end and runs the check, with no CRC-32 of the output at all: the
-    candidate is read back from its start. A cut file raises as with the accelerator off,
-    and a valid one reads nothing more, with no error."""
+    after it meets the end: a cut file raises as with the accelerator off, and a valid
+    one reads nothing more, with no error."""
     blob = (
         _valid_concatenation("three-members")
         if valid
@@ -770,8 +760,7 @@ def test_a_seek_to_exactly_the_end_then_a_read_is_checked(valid: bool) -> None:
 def test_a_valid_concatenation_after_a_skip_needs_no_stdlib_handover(
     monkeypatch: pytest.MonkeyPatch, target: int
 ) -> None:
-    """A skip before the last member (its trailer checked against the CRC-32 kept since
-    the skip), or into it (the skipped part read back), reads a valid file with no
+    """A skip before the last member, or into it, reads a valid file with no
     handover."""
     _require_the_accelerator_in_use()
     blob = _valid_concatenation("three-members")
@@ -801,34 +790,6 @@ def _handovers(monkeypatch: pytest.MonkeyPatch) -> list[object]:
 
     monkeypatch.setattr(takeover, "switch_to_stdlib", spy)
     return handovers
-
-
-@pytest.mark.parametrize(
-    ("a", "b"),
-    [
-        (b"", b""),
-        (b"", b"tail"),
-        (b"head", b""),
-        (b"x", b"y"),
-        (random.Random(11).randbytes(1000), random.Random(12).randbytes(4097)),
-    ],
-    ids=["both-empty", "empty-a", "empty-b", "one-byte-each", "random"],
-)
-def test_the_crc_of_a_suffix_comes_from_the_running_crc(a: bytes, b: bytes) -> None:
-    """The identity the last-member check rests on: the CRC-32 of the end ``B`` of the
-    output ``A + B`` from the CRC-32 of the whole and of ``A``, with no read of ``B``."""
-    assert zlib.crc32(b) == zlib.crc32(a + b) ^ crc32_combine(zlib.crc32(a), 0, len(b))
-
-
-def _gzip_of_zeros(size: int, crc: int) -> tuple[bytes, int]:
-    """A gzip member of ``size`` zero bytes, written 1 MiB at a time so that no buffer of
-    ``size`` bytes is ever live, and ``crc`` carried on over its content."""
-    out, chunk = io.BytesIO(), bytes(1 << 20)
-    with gzip.GzipFile(fileobj=out, mode="wb", mtime=0) as f:
-        for _ in range(size // len(chunk)):
-            f.write(chunk)
-            crc = zlib.crc32(chunk, crc)
-    return out.getvalue(), crc
 
 
 @requires("rapidgzip")

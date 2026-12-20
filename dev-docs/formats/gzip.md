@@ -353,10 +353,10 @@ and BGZF-like files, 60 seek and read patterns), and a 35-minute fuzz soak of ea
 accelerator target with the backstop switched off (about 270,000 inputs, 2026-12-19)
 found no difference from the standard library. So the backstop was removed. What stays:
 
-1. If the stream ends before a single byte came out, the reader switches to the standard
-   library engine over a fresh view of the source (`_StdlibOnAcceleratorError`'s
-   `empty_to_stdlib`), which recovers the prefix and raises. That covers a stream cut
-   inside its first header.
+1. If the stream ends before a single byte came out, on a read or on a seek that meets
+   that end, the reader switches to the standard library engine over a fresh view of the
+   source (`_StdlibOnAcceleratorError`'s `empty_to_stdlib`), which raises. That covers a
+   stream cut inside or right after its first header.
 2. A data error from `rapidgzip` hands the read to the standard library engine
    (`_StdlibOnAcceleratorError`), which gives the verdict: damage, or bytes after the
    last member.
