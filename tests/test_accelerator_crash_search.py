@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import requires
-from tests.test_accelerator_truncation_abort import _rapidgzip_is_prebuilt_linux_wheel
+from tests.test_accelerator_truncation_abort import _rapidgzip_is_prebuilt_wheel
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "investigations" / "accelerator_crash_search.py"
@@ -93,11 +93,10 @@ def test_a_short_run_reports_every_codec(tmp_path: Path) -> None:
 @requires("rapidgzip")
 def test_a_cut_gzip_is_no_crash(tmp_path: Path) -> None:
     """The cut from ``test_raw_rapidgzip_raises_on_truncated_gzip``: rapidgzip 0.16's
-    prebuilt Linux wheels aborted on it, and 0.17's raise. So a replay finds no crash
-    and
-    exits 0 even under ``--fail-on any``."""
-    if not sys.platform.startswith("linux") or not _rapidgzip_is_prebuilt_linux_wheel():
-        pytest.skip("characterised on rapidgzip's prebuilt Linux wheels only")
+    prebuilt Linux wheels aborted on it, and 0.17's wheels raise on every platform. So a
+    replay finds no crash and exits 0 even under ``--fail-on any``."""
+    if not _rapidgzip_is_prebuilt_wheel():
+        pytest.skip("characterised on rapidgzip's prebuilt wheels only")
     payload = base64.encodebytes(random.Random(0).randbytes(1_600_000))
     cut = tmp_path / "cut.gz"
     cut.write_bytes(gzip.compress(payload)[:-1500])
