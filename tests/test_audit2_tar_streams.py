@@ -314,6 +314,31 @@ def _gzip_cases() -> dict[str, bytes]:
 
 
 @requires("rapidgzip")
+@pytest.mark.parametrize(
+    ("case", "error"),
+    [
+        ("header-crc-mismatch", CorruptionError),
+        ("reserved-flag-bit", UnsupportedFeatureError),
+    ],
+)
+def test_gzip_accelerator_refuses_what_the_stdlib_refuses(
+    case: str, error: type[Exception]
+) -> None:
+    """compressed-streams: 'An accelerator preserves the error contract of the path
+    it replaces'. The standard-library path refuses each (zlib: "header crc
+    mismatch", "unknown header flags set");
+    under ``use_rapidgzip=ON`` each read as good data. The first member's header is
+    now checked with zlib before rapidgzip is started. RFC 1952 §2.3.1.2 requires an
+    error for reserved flag bits; gzip calls them "not supported", so that refusal is
+    UnsupportedFeatureError, and a header CRC mismatch is corruption."""
+    data = _gzip_cases()[case]
+    with pytest.raises(error):
+        _read_single(data, ArchiveFormat.GZ)
+    with pytest.raises(error):
+        _read_single(data, ArchiveFormat.GZ, config=_ACCEL_ON, seekable_members=True)
+
+
+@requires("rapidgzip")
 def test_gzip_accelerator_refuses_a_later_member_with_a_bad_header_crc() -> None:
     """The same refusal on a member after the first: rapidgzip rejects a later header
     CRC itself, so the error class matches the standard library."""

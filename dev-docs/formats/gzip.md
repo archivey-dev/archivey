@@ -444,9 +444,9 @@ decoder must refuse. Before starting it, `_gzip_header_refused` feeds the source
 gzip window until the first byte of output; if zlib refuses, the stream opens on the
 standard library engine instead, which raises the same error on the first read as with the
 accelerator off. That probe sees only the first member, because `rapidgzip` does not say
-where later members start. A later member that zlib would refuse still raises on the read:
-`rapidgzip` 0.16 rejects a later header CRC itself, and a later reserved flag is not accepted as
-a further member by the scan, so the trailer check hands the read to zlib (§5).
+where later members start. On a later member, `rapidgzip` rejects a header CRC that does
+not match itself, so the read raises as with the accelerator off; a later reserved flag
+it accepts, which is the one difference the handbook records (§5).
 
 **A wrong ISIZE on a member before the last raises under `rapidgzip` too.** `rapidgzip`
 0.16 checked every member's CRC-32 but not the ISIZE of one that another member follows,
@@ -547,18 +547,6 @@ gzip-specific only; the shared items are [`single-file.md`](single-file.md) §4.
   `gzip_accel`, `zlib_accel` and `deflate_accel` targets fuzz it under libFuzzer's own
   timeout, and `SECURITY.md` tells callers with a latency budget to keep it off for
   untrusted input (threat-model O5).
-- **The trailer lookup folds a CRC-32 over the whole output.** The reader keeps it as the
-  output goes by, on the reader's thread while `rapidgzip` decodes on others, and compares
-  it at the end with the eight bytes that end the file but for zero padding (§2.3). That is
-  the option `gzip-padded-isize-accepted` declined as too costly ("the CRC-32 of the
-  output, or a second decode"); it is the cheaper of the two. `zlib.crc32` runs at about
-  3.3 GB/s on the machine measured, 0.056 s per 184 MB of output, which was 6% to 15% of
-  a full accelerated read of 184 MB from a 33 MB `.gz` with four cores (0.50-0.66 s
-  without it; the share is higher on a faster decoder or more cores, and the figures are
-  noisy). It is paid once per stream read to its end, and not after a seek that skipped
-  output. The end of the file is read in 96 bytes, and further back only over padding.
-  Nothing in the benchmark gates holds this number (`targz_read_all_accel_on` is a
-  structural case of 131072 bytes).
 - **`FNAME` is attacker-chosen bytes.** It is reported, never used as a path.
 - **A source of back-to-back gzip headers** gives the SFX scan a candidate at every offset.
   The candidate search is linear in the source, and per-candidate decoding is bounded by
@@ -637,7 +625,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | A cut or wrong-ISIZE last member of a concatenated gzip or BGZF file raises through `rapidgzip`, at every cut point; a valid one reads with no handover |
 | Multi-member, NUL padding, trailing junk after the payload |
 | Member starts and BGZF blocks are seek points; the walk stops at a plain member; the BGZF sizes are trusted; a size query does not walk |
-| A member after the first with a bad header CRC or a reserved flag raises the same error with `rapidgzip` as without it |
+| The first member's bad header CRC or reserved flag raises the same error with `rapidgzip` as without it; so does a later member's bad header CRC, while a later reserved flag reads clean under `rapidgzip` (§5) |
 | A member after NULs is trailing data, and strict refuses it, with `rapidgzip` off, `AUTO` and on, for a read and a seek; NULs at the end and members with nothing between them stay silent |
 | A truncated stream gives its prefix to sized reads and raises |
 | `FNAME`, Latin-1, `MTIME` |

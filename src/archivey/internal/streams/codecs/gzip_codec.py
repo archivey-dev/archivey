@@ -62,11 +62,11 @@ def _gzip_isize_and_length(source: CodecSource) -> tuple[int | None, int | None]
 def _gzip_header_refused(source: CodecSource, natives: Natives = IN_PROCESS) -> bool:
     """Whether zlib refuses the first gzip member's header, which rapidgzip accepts.
 
-    rapidgzip (0.17 included) ignores a header CRC (FHCRC) that does not match and the reserved
-    FLG bits that RFC 1952 says must make a decoder fail; zlib's gzip window, which
-    the standard-library path uses, raises "header crc mismatch" and "unknown header
-    flags set". The header is fed to zlib until the first byte of output, the end of
-    the member, or an error. Any error counts, so a first member that zlib cannot
+    rapidgzip (0.17 included) ignores a header CRC (FHCRC) that does not match and the
+    reserved FLG bits that RFC 1952 says must make a decoder fail; zlib's gzip window,
+    which the standard-library path uses, raises "header crc mismatch" and "unknown
+    header flags set". The header is fed to zlib until the first byte of output, the end
+    of the member, or an error. Any error counts, so a first member that zlib cannot
     start is left to the engine whose verdict the accelerator must keep. Restores the
     source position for a caller-owned stream. Only the first member's header is
     checked: the accelerator does not say where later members start.

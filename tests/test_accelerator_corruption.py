@@ -423,8 +423,8 @@ def test_gzip_cut_member_with_a_forged_isize_raises(
 
 
 # --- rapidgzip truncation on non-path (caller-owned) seekable sources -------------------
-# A cut gzip from a caller-owned BinaryIO (BytesIO or a real file object) raises as from a
-# path, and the caller's source is never closed.
+# A cut gzip from a caller-owned BinaryIO (BytesIO or a real file object) raises as from
+# a path, and the caller's source is never closed.
 
 
 def test_rapidgzip_stream_truncation_is_reported() -> None:
