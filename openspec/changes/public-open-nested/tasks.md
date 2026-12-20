@@ -32,12 +32,12 @@
   for a ZIP-in-ZIP, and an inner TAR in a pass is decoded once
 - [ ] 2.12 Test: two sibling inner readers (outer with `concurrent_operations=True`)
   share one nest allowance
-- [ ] 2.13 Test: an `open()` stream read forward only writes nothing; the first backward
+- [x] 2.13 Test: an `open()` stream read forward only writes nothing; the first backward
   seek that would decode again starts keeping; a second visit reads the file
 - [ ] 2.14 Test: davi's worked case (points every 1 MB; read 1.5-1.6, seek away, seek
   to 1.7): the parked decoder continues, nothing decoded twice; with the parked set
   full, restart from the 1.0 MB point and no bytes written twice
-- [ ] 2.15 Test: `max_seek_bytes=0` gives today's behaviour and still allows a RAR
+- [x] 2.15 Test: `max_seek_bytes=0` gives today's behaviour and still allows a RAR
   source copy under `max_bytes`
 
 - [ ] 2.16 Test: a member with a large declared dictionary read with reverse-order
@@ -53,8 +53,9 @@
 - [ ] 3.3 Kept-range member stream for `seekable_members=True` (D2): per-member "needs
   no decoding" flag, kept ranges in one file (first 8 MiB in memory), parked decoders
   (up to 4, LRU), seek points first; keep on demand for `open()`, from byte 0 for
-  `open_nested`
-- [ ] 3.3a `SpoolLimits.max_seek_bytes` (1 GiB, 0 = off), one allowance per nest
+  `open_nested`. Kept ranges, seek points and keep-on-demand done
+  (`internal/streams/kept_ranges.py`); parked decoders still to do
+- [x] 3.3a `SpoolLimits.max_seek_bytes` (1 GiB, 0 = off), one allowance per nest
   (reserve, stop without recording a refusal, release on close)
 - [ ] 3.4 Detection through the same source, so detected bytes are kept
 - [ ] 3.5 `scripts/api_surface.py` output updated
@@ -65,7 +66,7 @@
   the rulings
 - [ ] 4.2 `docs/recipes.md` nested recipe, `docs/security.md` and `docs/gotchas.md`
   `parent=` paragraphs, `open_archive` docstring pointer
-- [ ] 4.2a User docs (`open_archive` docstring opt-ins list, `docs/reading.md` seeking
+- [x] 4.2a User docs (`open_archive` docstring opt-ins list, `docs/reading.md` seeking
   section, `SpoolLimits` docstrings): `seekable_members=True` means the code will seek,
   and a backward seek in a member that needs decoding may keep decoded bytes in
   temporary storage (memory first, then disk, up to `max_seek_bytes`, removed on

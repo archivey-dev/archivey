@@ -232,10 +232,12 @@ pins that the caller's stream is freed. In-process, Python objects measured with
 from an `io.BytesIO`. Native memory measured by RSS over 3 000 opens: 2 to 5 kB per open, noisy,
 for every source.
 
-## `pyppmd` crashes on damaged or crafted PPMd data (open upstream)
+## `pyppmd` crashes on damaged or crafted PPMd data (fixed upstream; isolation kept)
 
-**Symptom.** pyppmd 1.3.x has a known issue that can crash the process on damaged or crafted
-PPMd data, fixed in an upcoming pyppmd release.
+**Symptom.** pyppmd 1.3.1 and earlier have a known issue that can crash the process on
+damaged or crafted PPMd data. pyppmd 1.3.2 fixes it (GHSA-rhhf-rggw-xcx8,
+GHSA-56q7-p87j-g8vc, GHSA-292h-wr4f-7p88, GHSA-8pqq-65h4-fmhg), 1.3.3 fixes an abort
+when the output buffer grows, and archivey requires 1.3.3 from 2026-12-19.
 
 **What archivey does.** Every PPMd member decodes in a child process unless
 `process_isolation` is `NONE` (`ppmd_child.py`, ADR 0022), and a crash becomes
@@ -245,15 +247,16 @@ Tests: `tests/test_ppmd_crash_isolation.py` and `tests/test_ppmd_raw_streams.py`
 non-blocking PPMd native stress workflow watches for regressions.
 
 **What remains.** Required CI keeps `--allow-exit-after-green` for
-`tests/test_ppmd_raw_streams.py`. pyppmd 1.3.2 has the fixes; the floor stays at 1.3.1
-until the maintainer moves it, so revisit the child-process rule then. 1.3.2 also sets a
-PPMd7 decoder's `eof` only at an end mark, which a 7z stream does not have:
-`PpmdDecoder` holds back the pack's last byte on 1.3.2 and later to check that a 7z
-member uses all its input (`_ppmd7_eof_needs_end_mark`), and reads `eof` on 1.3.1.
-On both versions a 7z PPMd member whose declared size stops a few symbols before the
-end of compressible data reads clean: those symbols need no more input, and 1.3.2 does
-not expose the range code 7-Zip checks. The 7z CRC catches it where the member has one
-(`dev-docs/formats/7z.md`).
+`tests/test_ppmd_raw_streams.py`. The child-process rule and the workarounds for 1.3.1
+in `PpmdDecoder` stay until they are measured against 1.3.3; dropping the rule is the
+maintainer's call. pyppmd sets a PPMd7 decoder's `eof` only at an end mark (from 1.3.2),
+which a 7z stream does not have, so `PpmdDecoder` holds back the pack's last byte to
+check that a 7z member uses all its input. A 7z PPMd member whose declared size stops a
+few symbols before the end of compressible data reads clean: those symbols need no more
+input, and pyppmd does not expose the range code 7-Zip checks. The 7z CRC catches it
+where the member has one (`dev-docs/formats/7z.md`). With pyppmd 1.3.1 still installed
+(below the `[recommended]` floor, which archivey does not check at run time), every 7z
+PPMd member fails with `TruncatedError`.
 
 ## PyPy: rapidgzip, python-lz4, pyppmd and inflate64 misbehave (open)
 

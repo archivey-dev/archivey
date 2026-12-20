@@ -15,6 +15,8 @@ line. How to write the entry: see
 
 ### Added
 
+- `SpoolLimits.max_seek_bytes` (1 GiB): the most decoded bytes the member streams of one
+  archive, and of the archives opened inside it with `parent=`, keep for seeking.
 - An archive cut into byte slices named `.part1`, `.part2` … (`split`, or a download
   site publishing `lean.tar.gz.part01` through `.part14`) opens from any one part, or
   from a list of them, as the file it was cut from, in any format. A missing part raises
@@ -26,6 +28,12 @@ line. How to write the entry: see
   being at the end). Numbered 7-Zip slices of a
   self-extractor (`x.exe.001`, `x.exe.002`) now open whatever the archive inside, a RAR
   one included.
+- Multi-volume TAR sets written by GNU `tar -M` open from a list of their volumes, or
+  from any one volume named `x.tar.part1`, `x.tar.part2` …, as the one archive GNU tar
+  wrote. A missing volume raises `TruncatedError` naming it, except in three cases GNU tar
+  does not see either, in a set without `-V` labels: it both started and ended exactly on
+  a file boundary, it started inside the long name of a link or a folder, or only empty
+  files, links or folders follow it.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
@@ -60,10 +68,20 @@ line. How to write the entry: see
 
 ### Changed
 
+- With `seekable_members=True`, a stream over a compressed or encrypted member keeps
+  what it decodes after its first backward seek that decodes again: the first 8 MiB in
+  memory, the rest in a temporary file, removed when the stream closes. Seeking back
+  into kept bytes decodes nothing; an inner ZIP read in reverse order through an LZMA
+  member went from 28 s to 0.5 s. A stream read forward only writes nothing, and a
+  member of a compressed TAR keeps nothing. `SpoolLimits(max_seek_bytes=0)` restores
+  the old behaviour.
 - The `[seekable]` extra needs rapidgzip 0.17.0 or later. PyPI withdrew 0.16.0 and
   0.16.1. With 0.17.0, a gzip member before the last with a wrong size field raises,
   as it does without rapidgzip, and several zlib streams under a forged trailer read
   back as the first stream only.
+- The `[recommended]` extra needs pyppmd 1.3.3 or later. pyppmd 1.3.2 fixes crashes on
+  damaged or crafted PPMd data, and 1.3.3 an abort while decoding. With an older pyppmd
+  installed, every 7z PPMd member now fails with `TruncatedError`; upgrade pyppmd.
 - A RAR5 member name in bytes no RAR writer produces now reports
   `MEMBER_NAME_ENCODING_MISMATCH`, so `DiagnosticPolicy.STRICT` refuses it. RAR5
   declares every name UTF-8; the two forms RAR itself writes outside strict UTF-8 (a

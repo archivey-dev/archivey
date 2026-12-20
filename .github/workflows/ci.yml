@@ -4,9 +4,10 @@ name: CI
 # `push` trigger: every commit on main arrives through the queue, whose run tested that
 # same commit, so a run after the merge only repeated it (about 23 jobs per merge on the
 # shared runners; dropped 2026-10-29). Instead a daily scheduled run tests main with
-# every job, PyPy's core-only suite included, so a dependency release or a runner image
-# change shows up within a day; the README badge shows that run. To get a verdict
-# sooner, dispatch this workflow on main.
+# every job, PyPy's core-only suite included, so a runner image change, or a
+# dependency release (the `test-newest` legs, which ignore uv.lock), shows up within a
+# day; the README badge shows that run. To get a verdict sooner, dispatch this
+# workflow on main.
 # `workflow_dispatch` is also the manual escape hatch: with only event triggers, a run
 # that never gets created cannot be retried, and there is nothing to click. That is
 # not hypothetical — during the 2026-08-06 Actions incident five consecutive events
@@ -72,12 +73,12 @@ on:
 # failure in any queued job takes the pull request out of the queue, except in the 3.16
 # prerelease leg, which is allowed to fail. Only on the daily run and a dispatch (so
 # before each release): the `test-daily` legs (Linux [all] on 3.12, 3.13 and 3.14,
-# macOS and Windows 3.11), the minimum versions whatever changed, and the link parity
-# soak (`link-parity-soak`). The Atheris fuzz runs nightly in atheris-fuzz.yml, not
-# here. The split exists because the
-# organization's runners are shared (20 jobs at once, 5 of them macOS): full runs on
-# every push kept the queue's runs waiting for a runner until they timed out
-# (2026-10-29). Dispatch this workflow on a branch to run everything before queueing.
+# macOS and Windows 3.11), the newest dependency releases (`test-newest`), the
+# minimum versions whatever changed, and the link parity soak (`link-parity-soak`).
+# The Atheris fuzz runs nightly in atheris-fuzz.yml, not here. The split exists
+# because the organization's runners are shared (20 jobs at once, 5 of them macOS):
+# full runs on every push kept the queue's runs waiting for a runner until they timed
+# out (2026-10-29). Dispatch this workflow on a branch to run everything before queueing.
 # Pull request runs read the Actions caches saved on main, which only the daily run
 # saves now, so after a `uv.lock` change they may install cold until the next daily run
 # (or a dispatch on main).
@@ -176,10 +177,15 @@ jobs:
     steps: &test-steps
       - uses: actions/checkout@v4
 
+      # The `all-newest` legs install releases nobody reviewed yet, so the workflow
+      # configures no cache restore or save for them: this one, keyed on uv.lock before
+      # the leg re-locks, would match the pinned legs' key (and review-loop.yml's). Code
+      # in such a release could still write cache entries itself, through the runner's
+      # own cache token; see `test-newest`.
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
-          enable-cache: true
+          enable-cache: ${{ matrix.install != 'all-newest' }}
           cache-dependency-glob: "uv.lock"
 
       - name: Set up Python ${{ matrix.python-version }}
@@ -252,6 +258,27 @@ jobs:
           uv sync --python ${{ matrix.python-version }}
           --group dev --extra all --resolution lowest-direct
 
+      # ---- [all-newest]: same extras, but every dependency at the newest release
+      # pyproject.toml allows, not the version uv.lock pins (`test-newest` below). The
+      # step re-locks with --upgrade, which also skips yanked releases the lock may still
+      # pin, and writes the versions that moved to the job summary, so a red leg says
+      # which release to suspect. The steps below match [all] on `startsWith(..., 'all')`,
+      # so this leg installs the same tools and runs the same tests.
+      - name: Install all extras + dev group (newest releases)
+        if: matrix.install == 'all-newest'
+        shell: bash
+        run: |
+          uv lock --upgrade
+          {
+            echo "### Releases newer than uv.lock (one universal lock: every Python and platform)"
+            echo '```'
+            # Each package's `name` line, then its old and new `version`; the lock's own
+            # `version = 1` header line comes first in the diff and is dropped.
+            git diff -U1 uv.lock | grep -E '^[-+ ](name|version) = ' | grep -v '^ version = [0-9]*$' || echo "(none)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          uv sync --python ${{ matrix.python-version }} --group dev --extra all
+
       # RAR *data* tests (and the structural gate's rar_* cases) need RARLAB unrar.
       # Listing works without it; with CI=true the gate fail-closes if data cases omit.
       #
@@ -289,7 +316,7 @@ jobs:
       # the block walk against. hfsprogs (fsck.hfsplus) checks the HFS+ volumes that
       # tests/dmg_build.py writes (tests/test_dmg_build.py).
       - name: Install unrar, unar, xorriso, bgzip, genisoimage, udftools and hfsprogs (Linux)
-        if: (matrix.install == 'all' || matrix.install == 'all-lowest') && runner.os == 'Linux'
+        if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
         uses: ./.github/actions/apt-install
         with:
           packages: unrar unar xorriso genisoimage udftools tabix hfsprogs
@@ -297,11 +324,12 @@ jobs:
       # sonames change between Ubuntu releases, so the key names the image as well as
       # the pinned sources (the script's hash).
       - name: Name the image for the unar build cache (Linux)
-        if: (matrix.install == 'all' || matrix.install == 'all-lowest') && runner.os == 'Linux'
+        if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
         id: unar-image
         run: echo "image=$(. /etc/os-release && echo "${ID}${VERSION_ID}")" >> "$GITHUB_OUTPUT"
+      # Not on the `all-newest` legs (see "Install uv"): they build from source.
       - name: Cache unar 1.10.8 built from source (Linux)
-        if: (matrix.install == 'all' || matrix.install == 'all-lowest') && runner.os == 'Linux'
+        if: startsWith(matrix.install, 'all') && matrix.install != 'all-newest' && runner.os == 'Linux'
         id: unar-cache
         uses: actions/cache@v4
         with:
@@ -310,12 +338,12 @@ jobs:
       # Installed on a cache hit too: the script rebuilds over a cached binary that does
       # not print its banner (a cache saved after a failed step), and that needs these.
       - name: Install unar build dependencies (Linux)
-        if: (matrix.install == 'all' || matrix.install == 'all-lowest') && runner.os == 'Linux'
+        if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
         uses: ./.github/actions/apt-install
         with:
           packages: gnustep-make libgnustep-base-dev gobjc libbz2-dev zlib1g-dev libicu-dev libwavpack-dev
       - name: Build unar 1.10.8 and put it first on PATH (Linux)
-        if: (matrix.install == 'all' || matrix.install == 'all-lowest') && runner.os == 'Linux'
+        if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
         run: |
           DEST="${RUNNER_TEMP}/unar-1.10.8"
           ./scripts/ci/install-unar-from-source.sh --dest "$DEST"
@@ -326,13 +354,13 @@ jobs:
       # against the image's libstdc++, so the key names the image too. The script
       # refuses a binary whose `7zz i` does not list RISCV, cached or not.
       - name: Cache 7-Zip 26.05 built from source (Linux)
-        if: (matrix.install == 'all' || matrix.install == 'all-lowest') && runner.os == 'Linux'
+        if: startsWith(matrix.install, 'all') && matrix.install != 'all-newest' && runner.os == 'Linux'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/7zip-26.05
           key: 7zip-26.05-${{ hashFiles('scripts/ci/install-7zip-from-source.sh') }}-${{ steps.unar-image.outputs.image }}-${{ runner.arch }}
       - name: Build 7-Zip 26.05 and put 7zz on PATH (Linux)
-        if: (matrix.install == 'all' || matrix.install == 'all-lowest') && runner.os == 'Linux'
+        if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
         run: |
           DEST="${RUNNER_TEMP}/7zip-26.05"
           ./scripts/ci/install-7zip-from-source.sh --dest "$DEST"
@@ -345,14 +373,14 @@ jobs:
       # not satisfy the unrar finder, which requires the RARLAB banner; it is only
       # used when a caller selects it.
       - name: Cache compiled RARLAB unrar (macOS)
-        if: (matrix.install == 'all' || matrix.install == 'all-lowest') && runner.os == 'macOS'
+        if: startsWith(matrix.install, 'all') && runner.os == 'macOS'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/rarlab-unrar
           key: rarlab-unrar-${{ hashFiles('scripts/ci/install-rarlab-unrar.sh') }}-${{ runner.os }}-${{ runner.arch }}
           save-always: true
       - name: Install unrar (macOS)
-        if: (matrix.install == 'all' || matrix.install == 'all-lowest') && runner.os == 'macOS'
+        if: startsWith(matrix.install, 'all') && runner.os == 'macOS'
         run: |
           DEST="${RUNNER_TEMP}/rarlab-unrar"
           ./scripts/ci/install-rarlab-unrar.sh --dest "$DEST"
@@ -360,7 +388,7 @@ jobs:
           test -x "$DEST/unrar"
           command -v rar && exit 1 || true
       - name: Install unar (macOS)
-        if: (matrix.install == 'all' || matrix.install == 'all-lowest') && runner.os == 'macOS'
+        if: startsWith(matrix.install, 'all') && runner.os == 'macOS'
         run: |
           brew install unar
           unar -h | head -n 1
@@ -374,7 +402,7 @@ jobs:
       # the installer's hash alone: editing the pin refreshes the cache, and
       # nothing else should.
       - name: Cache RARLAB unrar (Windows)
-        if: (matrix.install == 'all' || matrix.install == 'all-lowest') && runner.os == 'Windows'
+        if: startsWith(matrix.install, 'all') && runner.os == 'Windows'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/rarlab-unrar
@@ -385,7 +413,7 @@ jobs:
           key: rarlab-unrar-${{ hashFiles('scripts/ci/install-rarlab-unrar.ps1') }}-${{ runner.os }}-${{ runner.arch }}
           save-always: true
       - name: Install unrar (Windows)
-        if: (matrix.install == 'all' || matrix.install == 'all-lowest') && runner.os == 'Windows'
+        if: startsWith(matrix.install, 'all') && runner.os == 'Windows'
         shell: pwsh
         run: |
           # Official x64 UnRAR, unpacked from a pinned WinRAR installer (not
@@ -404,7 +432,7 @@ jobs:
           # Do not copy to unrar.exe — that overwrites the file with itself.
           echo $dest | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Verify RARLAB unrar on PATH
-        if: matrix.install == 'all' || matrix.install == 'all-lowest'
+        if: startsWith(matrix.install, 'all')
         shell: bash
         run: |
           command -v unrar
@@ -416,7 +444,7 @@ jobs:
       # The unar tests must not skip quietly: fail here if archivey would not use the
       # unar on PATH (the source build on Linux, Homebrew's on macOS).
       - name: Verify archivey uses the unar on PATH (Linux, macOS)
-        if: (matrix.install == 'all' || matrix.install == 'all-lowest') && runner.os != 'Windows'
+        if: startsWith(matrix.install, 'all') && runner.os != 'Windows'
         run: |
           command -v unar
           uv run --python ${{ matrix.python-version }} --no-sync python -c \
@@ -433,7 +461,7 @@ jobs:
       # test's failure message says the same. The unar-distro-packages job does this
       # for other distributions.
       - name: Expect Ubuntu's unar to fail archivey's RAR5 check (Linux)
-        if: (matrix.install == 'all' || matrix.install == 'all-lowest') && runner.os == 'Linux'
+        if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
         env:
           ARCHIVEY_DISTRO_UNAR: /usr/bin/unar
           ARCHIVEY_DISTRO_UNAR_EXPECT: patched
@@ -453,9 +481,9 @@ jobs:
       # pyppmd natives). Separate steps — not a multiline script with shell
       # continuations — keep this Windows/PowerShell-safe. Full write-up + soak/A/B:
       # dev-docs/known-issues.md ("Intermittent Linux full-suite heap corruption").
-      # --no-sync so the all-lowest leg keeps its minimum-version resolution.
+      # --no-sync so the all-lowest and all-newest legs keep their own resolution.
       - name: Run tests
-        if: matrix.install == 'all' || matrix.install == 'all-lowest'
+        if: startsWith(matrix.install, 'all')
         env:
           PYTHONFAULTHANDLER: "1"
         run: >
@@ -469,7 +497,7 @@ jobs:
           -q -n auto ${{ matrix.coverage && '--cov-report=term-missing' || '--no-cov' }}
 
       - name: Run accelerator stream tests
-        if: matrix.install == 'all' || matrix.install == 'all-lowest'
+        if: startsWith(matrix.install, 'all')
         env:
           PYTHONFAULTHANDLER: "1"
         # One fresh subprocess per accelerator module (coverage off, breadcrumbs).
@@ -479,7 +507,7 @@ jobs:
           python scripts/ci/ci_run_native_modules.py
 
       - name: Run PPMd raw stream tests
-        if: matrix.install == 'all' || matrix.install == 'all-lowest'
+        if: startsWith(matrix.install, 'all')
         env:
           PYTHONFAULTHANDLER: "1"
         # Soft-pass parent-process exit-after-green: the known pyppmd issue can
@@ -491,7 +519,7 @@ jobs:
           --allow-exit-after-green
 
       - name: Run property-safety tests
-        if: matrix.install == 'all' || matrix.install == 'all-lowest'
+        if: startsWith(matrix.install, 'all')
         env:
           PYTHONFAULTHANDLER: "1"
         run: >
@@ -611,6 +639,41 @@ jobs:
         include:
           # ubuntu-24.04 keeps the older LTS image covered; see `test`.
           - { os: ubuntu-24.04, python-version: "3.11", install: all-lowest }
+    steps: *test-steps
+
+  # The newest release of every dependency, on the min and max Python, on the daily run
+  # and a dispatched run only (so before each release too). Every other leg installs
+  # what uv.lock pins, and the lock moves only when a pull request changes it, but
+  # `pip install archivey[all]` gets the newest releases pyproject.toml allows: on
+  # 2026-12-19 rapidgzip yanked 0.16.0, the version the lock pinned, and users got
+  # 0.17.0, whose errors archivey let through, with every CI leg green. A red leg here
+  # means a release broke archivey (or its tests) for a fresh install; fix archivey, or
+  # cap the dependency in pyproject.toml with a comment saying why. Not in the merge
+  # queue: an upstream release would then eject pull requests that did not cause it.
+  # The scheduled failure alert (scheduled-failure-alert.yml) opens the issue for it,
+  # naming the failed leg.
+  test-newest:
+    name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ${{ matrix.os }}
+    # 30 as in `test`, plus the unar and 7-Zip builds these legs do without a cache.
+    timeout-minutes: 40
+    # The job runs code from releases nobody reviewed yet: read-only token, and no
+    # cache saves configured (see "Install uv" in the shared steps). Not closed: code
+    # in a malicious release can read the runner's ACTIONS_RUNTIME_TOKEN (passwordless
+    # sudo) and save main-scoped cache entries under keys no entry holds yet, which
+    # later jobs would restore. No YAML setting removes that token. Accepted (no
+    # cooldown on the re-lock): the same code reaches every user who installs that
+    # day, and a cooldown would delay every alert by days.
+    permissions:
+      contents: read
+    env: *test-env
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python-version: "3.11", install: all-newest }
+          - { os: ubuntu-latest, python-version: "3.15", install: all-newest }
     steps: *test-steps
 
   # Linux [all] on the Pythons between min and max, and macOS and Windows on the min, on
