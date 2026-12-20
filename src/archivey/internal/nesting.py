@@ -25,6 +25,8 @@ Either way the reader draws from the nest's :class:`NestAccount`, which the oute
 reader creates and which holds three totals for the whole nest: decoded bytes
 (``DecoderLimits.max_nest_decoded_bytes``), members (``ListingLimits.max_members``),
 and the nest ratio (``DecoderLimits.max_ratio`` times the outermost archive's size).
+It also holds the bytes the nest's member streams keep for seeking
+(``SpoolLimits.max_seek_bytes``), an allowance that is given back, not a total.
 Each reader draws through a :class:`NestDraws` of its own, whose caps are the stricter
 of the outermost reader's config and its own: a child can tighten a nest total, never
 loosen it.
@@ -150,11 +152,15 @@ class NestAccount:
         "_ratio_readers",
         "_ratio_sum",
         "_root_size",
+        "_seek_kept",
     )
 
     def __init__(self, root_size: Callable[[], int | None]) -> None:
         self._lock = threading.Lock()
         self._decoded_bytes = 0
+        # Bytes the nest's member streams hold for seeking now
+        # (``archivey.internal.streams.kept_ranges``), given back as each closes.
+        self._seek_kept = 0
         self._members = 0
         self._ratio_sum = 0
         # How many readers have added to the ratio sum. One alone is never judged:
@@ -167,6 +173,11 @@ class NestAccount:
     def decoded_bytes(self) -> int:
         """Bytes decoded so far by every reader of the nest."""
         return self._decoded_bytes
+
+    @property
+    def seek_kept(self) -> int:
+        """Bytes the nest's member streams hold for seeking now."""
+        return self._seek_kept
 
     @property
     def members(self) -> int:
@@ -214,6 +225,7 @@ class NestDraws:
         "_max_decoded_bytes",
         "_max_members",
         "_max_ratio",
+        "_max_seek_bytes",
         "_stamp",
     )
 
@@ -233,6 +245,9 @@ class NestDraws:
         )
         self._max_members = _stricter(
             root.listing_limits.max_members, own.listing_limits.max_members
+        )
+        self._max_seek_bytes = _stricter(
+            root.spool_limits.max_seek_bytes, own.spool_limits.max_seek_bytes
         )
         # ``None`` for a reader that adds nothing to the nest ratio: one
         # ``open_nested`` builds, whose bytes are in its outer reader's number.
@@ -340,6 +355,37 @@ class NestDraws:
         if room is not None and n > room:
             self._refuse_bytes(n, what)
         self._draw_bytes(n)
+
+    # --- Bytes kept for seeking ------------------------------------------------------
+
+    @property
+    def max_seek_bytes(self) -> int | None:
+        """The cap on bytes this reader's member streams may keep for seeking."""
+        return self._max_seek_bytes
+
+    def reserve_seek_bytes(self, want: int) -> int:
+        """Charge up to ``want`` bytes a member stream is about to keep, and return
+        how many were charged: fewer, down to none, when the nest's allowance has
+        less room. Never raises: a stream that gets less keeps less. The stream
+        gives the charge back with :meth:`release_seek_bytes` when it drops them."""
+        if want <= 0:
+            return 0
+        account = self._account
+        cap = self._max_seek_bytes
+        with account._lock:
+            granted = want if cap is None else min(want, cap - account._seek_kept)
+            if granted <= 0:
+                return 0
+            account._seek_kept += granted
+        return granted
+
+    def release_seek_bytes(self, n: int) -> None:
+        """Give back ``n`` bytes :meth:`reserve_seek_bytes` charged."""
+        if n <= 0:
+            return
+        account = self._account
+        with account._lock:
+            account._seek_kept -= n
 
     # --- Members --------------------------------------------------------------------
 

@@ -190,8 +190,17 @@ decoding the bytes in between, which is the usual case in compressed data. A see
 over those bytes instead, as the accelerator can, gives the check up once you read on from there,
 until you seek back to a point you had already read up to. A seek to or past the member's end keeps
 it either way. [Damaged archives](errors-and-diagnostics.md#damaged-archives) lists the other seeks
-that jump, and what is still checked after one. If you'll seek a lot, extracting the member to a
-file first is often faster.
+that jump, and what is still checked after one.
+
+After the first backward seek that has to decompress again, a stream over a compressed or encrypted
+member keeps what it decompresses from then on: the first 8 MiB in memory, the rest in a temporary
+file. Seeking back into those bytes again reads them and decompresses nothing. A stream you only
+read forward keeps nothing, and neither does a stored member. A member of a compressed TAR, such as
+a `.tar.gz`, keeps nothing either: its seeks decompress the archive itself again. Everything the
+streams of one archive, and the archives you open inside it with `parent=`, keep counts toward
+`SpoolLimits.max_seek_bytes` (1 GiB by default); a stream gives its share back and removes its file
+when it closes. Once the allowance is spent, seeks decompress again as before, and nothing raises.
+`SpoolLimits(max_seek_bytes=0)` turns the keeping off.
 
 ## Several members at once
 

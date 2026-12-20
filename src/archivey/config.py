@@ -886,13 +886,37 @@ class SpoolLimits:
     never refused.
     """
 
+    max_seek_bytes: int | None = 2**30
+    """Most decoded bytes the member streams of one nest may keep for seeking. 1 GiB.
+
+    A member stream opened with ``open_archive(seekable_members=True)`` serves a
+    backward seek by decoding again from a resume point, often the start of the
+    member. Once a stream makes a backward seek that would decode bytes it has
+    decoded before, it keeps what it decodes from then on: the first 8 MiB in memory,
+    the rest in a temporary file. A later seek into kept bytes reads them and decodes
+    nothing. A member stored as-is (no compression, no encryption) is a slice of the
+    archive and keeps nothing; a stream read forward only keeps nothing. Neither does
+    a member of a compressed TAR, whose seeks decode the archive stream itself again.
+    A temporary file that cannot be written stops the keeping too, without an error.
+
+    The allowance covers a whole nest: the readers opened with
+    ``open_archive(parent=)`` draw from the outermost reader's, and a child's config
+    can lower it, not raise it. Kept bytes are given back when their stream closes,
+    and the temporary file is removed then. With no room left a stream stops keeping
+    and its seeks decode again, as with ``0``; that never raises. Separate from
+    :attr:`max_bytes`, so ``max_seek_bytes=0`` still allows a RAR source copy.
+
+    ``0`` keeps nothing: every backward seek decodes again from the nearest resume
+    point. The file goes to the platform temporary directory, as the copies above do.
+    """
+
     UNLIMITED: ClassVar[SpoolLimits]
 
     def __post_init__(self) -> None:
         check_limit_fields(self, cls="SpoolLimits")
 
 
-SpoolLimits.UNLIMITED = SpoolLimits(max_bytes=None)
+SpoolLimits.UNLIMITED = SpoolLimits(max_bytes=None, max_seek_bytes=None)
 
 
 @dataclass(frozen=True)
