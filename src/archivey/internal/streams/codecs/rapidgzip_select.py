@@ -141,10 +141,12 @@ def _rapidgzip_wanted(config: StreamConfig, *, available: bool) -> bool:
     asking whether a child process can run it. ``AUTO`` counts a large sequential read
     whose data is not very compressible as seek demand (:func:`_sequential_read_pays`).
 
-    AUTO also requires truncation to be verifiable: a container-declared
+    AUTO also requires a size from outside the DEFLATE data: a container-declared
     ``expected_decompressed_size``, or (gzip only) a readable ISIZE trailer flagged
-    via ``gzip_isize_backstop``. Without one of those, AUTO falls back to the stdlib
-    backend that raises ``TruncatedError``. ``ON`` ignores this — the caller asked for
+    via ``gzip_isize_backstop``. Without one, AUTO keeps the standard library. With
+    rapidgzip 0.16 that size was what let archivey check a truncation; 0.17 checks
+    every gzip trailer itself, and the gate is kept as it was, so AUTO's choice of
+    engine does not change with the floor. ``ON`` ignores this — the caller asked for
     the accelerator explicitly. ``process_isolation=NONE`` never uses it: rapidgzip
     runs only in a child process.
     """

@@ -422,11 +422,9 @@ def test_gzip_cut_member_with_a_forged_isize_raises(
             action(s)
 
 
-# --- rapidgzip truncation backstop on non-path (caller-owned) seekable sources ---------
-# The backstop was path-only; these assert parity for a caller-owned BinaryIO (BytesIO or a
-# real file object), where the accelerator + multi-member scan coordinate through a
-# SharedSource view and the caller's source is never closed (see OpenSpec
-# `gzip-truncation-backstop-any-seekable`).
+# --- rapidgzip truncation on non-path (caller-owned) seekable sources -------------------
+# A cut gzip from a caller-owned BinaryIO (BytesIO or a real file object) raises as from a
+# path, and the caller's source is never closed.
 
 
 def test_rapidgzip_stream_truncation_is_reported() -> None:

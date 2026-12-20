@@ -632,8 +632,9 @@ exception. Second, rapidgzip on a container member's raw DEFLATE data MAY read a
 stream as content (below). Third, in a standalone multi-member gzip, a member after the
 first whose header sets a reserved `FLG` bit MAY read clean under rapidgzip, where the
 standard-library decoder raises `UnsupportedFeatureError`: no writer sets those bits,
-and every member's data is still checked by its CRC-32 (maintainer ruling, 2026-12-19,
-when the trailer backstop that caught it by side effect was removed).
+and every member's data is still checked by its CRC-32 (maintainer ruling, 2026-12-20,
+on a decision card in the rapidgzip 0.17 thread, when the trailer backstop that caught
+it by side effect was removed).
 
 A container member's compressed data (a ZIP member's, a 7z coder's declared input) is
 one stream of its codec and nothing else. A byte of it the codec leaves after the

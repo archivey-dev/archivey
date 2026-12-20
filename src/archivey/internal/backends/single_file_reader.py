@@ -309,9 +309,8 @@ class SingleFileReader(BaseArchiveReader):
         self._member = self._build_member(archive_name)
 
         # Concurrent/re-entrant member open (no ``_first_stream`` scratch):
-        # - Path source: each open hands the path to the codec (independent FD; keeps
-        #   path-only accelerator features such as the rapidgzip ISIZE truncation
-        #   backstop). Concurrent opens are naturally isolated — same shape as ZIP path.
+        # - Path source: each open hands the path to the codec (independent FD).
+        #   Concurrent opens are naturally isolated — same shape as ZIP path.
         # - Seekable stream: SharedSource.view(0) + a fresh codec per open, so interleaved
         #   opens never clobber the single shared handle position.
         # - Non-seekable: one forward pass; a second open fails loudly once consumed.

@@ -62,7 +62,7 @@ def _gzip_isize_and_length(source: CodecSource) -> tuple[int | None, int | None]
 def _gzip_header_refused(source: CodecSource, natives: Natives = IN_PROCESS) -> bool:
     """Whether zlib refuses the first gzip member's header, which rapidgzip accepts.
 
-    rapidgzip 0.16 ignores a header CRC (FHCRC) that does not match and the reserved
+    rapidgzip (0.17 included) ignores a header CRC (FHCRC) that does not match and the reserved
     FLG bits that RFC 1952 says must make a decoder fail; zlib's gzip window, which
     the standard-library path uses, raises "header crc mismatch" and "unknown header
     flags set". The header is fed to zlib until the first byte of output, the end of
