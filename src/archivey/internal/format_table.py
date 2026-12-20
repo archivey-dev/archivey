@@ -9,6 +9,11 @@ whether the format's magic may sit behind a self-extracting stub, and whether th
 reader searches past damage under ``ArchiveyConfig(salvage=...)``. Code an entry
 needs (a refinement check, a stub-hit validator) is named by dotted path too.
 
+An entry also repeats, as data, what its handler declares (format, extensions, magic,
+probe, password support, requirements, install hint, sequential), so the registry can
+read them without importing the reader; ``tests/test_format_table.py`` holds each
+entry to its handler.
+
 A reader written against ``BaseArchiveReader`` (ZIP, TAR, 7z, RAR, single-file and
 directory) still registers when its module is imported; its entry names the module.
 

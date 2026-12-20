@@ -2345,12 +2345,13 @@ def refuse_raw_sector_image(
 
     Mode 1 and Mode 2 Form 1 images are read by the built-in reader, through
     ``cd_sectors.cooked_source``. A Form 2 image holds no filesystem, and an unknown
-    mode or an image too short to show its sector size is not read. (A replacement
-    reader is refused every raw image, by ``open_archive`` itself.)
+    mode or an image too short to show its sector size is not read.
 
-    Called by ``open_archive`` for a source resolved as ISO, before the backend is
-    asked to open it, so the refusal names the layout rather than a structure the
-    reader cannot find.
+    Called by :func:`check_raw_sectors`, the ISO entry's ``before_open`` check, which
+    ``open_archive`` runs on a seekable source resolved as ISO before the backend opens
+    it, so the refusal names the layout rather than a structure the reader cannot
+    find. For a replacement reader, ``check_raw_sectors`` reports any raw image
+    instead and ``open_archive`` refuses it.
     """
     layout = raw_layout_of(source)
     if layout is None or layout.readable:
