@@ -88,6 +88,8 @@ if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
     from fsspec.core import OpenFile
 
+    from archivey.internal.backends.tar.multivolume import StitchedTar
+
 if TYPE_CHECKING:
     # An ``fsspec.core.OpenFile`` is a source too; fsspec is never imported at run
     # time, so the run-time alias leaves it out (it only matters to a type checker).
@@ -909,9 +911,19 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
     seeks to the end and every read seeks to an offset measured from 0, so the
     position the caller hands it in is ignored. Pass a sliced view to contribute
     a window of a larger stream.
+
+    ``stitched_tar`` joins a GNU tar multi-volume set: every later volume opens with
+    headers that are not part of the archive, and its ``skips`` drops that many bytes
+    from the start of each volume (:func:`_stitched_tar_volumes`). Offsets and
+    :attr:`volume_ranges` count only the bytes kept.
     """
 
-    def __init__(self, sources: Sequence[Path | BinaryIO]) -> None:
+    def __init__(
+        self,
+        sources: Sequence[Path | BinaryIO],
+        *,
+        stitched_tar: StitchedTar | None = None,
+    ) -> None:
         super().__init__()
         # First, before anything that can raise: ``close()`` reads it, and
         # ``IOBase.__del__`` calls ``close()`` on an instance whose ``__init__``
@@ -925,6 +937,11 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
             source for source in sources if isinstance(source, Path)
         ]
         self._volume_items: list[Path | BinaryIO] = list(sources)
+        self._stitched_tar = stitched_tar
+        self._skips: list[int] = (
+            list(stitched_tar.skips) if stitched_tar else [0] * len(sources)
+        )
+        assert len(self._skips) == len(sources)
         # Every read seeks the volume it lands in, so one member stream among the
         # parts makes a read near its end a re-decode of that member.
         self._seek_is_expensive = any(
@@ -971,7 +988,7 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
                     raise StreamNotSeekableError(
                         "all volume streams must be seekable"
                     ) from exc
-            total += size
+            total += size - self._skips[len(offsets) - 1]
             offsets.append(total)
         self._offsets = offsets
         self._size = total
@@ -987,6 +1004,12 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
         if len(self._volume_paths) != self.volume_count:
             return []
         return list(self._volume_paths)
+
+    @property
+    def stitched_tar(self) -> StitchedTar | None:
+        """The GNU tar multi-volume set this joins, the headers between its volumes
+        dropped; ``None`` for any other set."""
+        return self._stitched_tar
 
     @property
     def volume_items(self) -> list[Path | BinaryIO]:
@@ -1017,10 +1040,11 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
         source = self._volume_items[index]
         if isinstance(source, Path):
             return target
-        inner = ask_resume_offset(source, target - start)
-        if inner is None or (inner == 0 and target > start):
+        skip = self._skips[index]
+        inner = ask_resume_offset(source, skip + target - start)
+        if inner is None or inner < skip or (inner == skip and target > start):
             return None
-        return start + inner
+        return start + inner - skip
 
     @property
     def volume_ranges(self) -> list[tuple[int, int]]:
@@ -1122,13 +1146,13 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
             cached = self._path_handles[self._vol_index]
             if cached.synced:
                 return
-            stream.seek(self._vol_offset)
+            stream.seek(self._skips[self._vol_index] + self._vol_offset)
             cached.synced = True
             return
         # Borrowed: the caller may have moved it, so seek every time. ``synced`` is
         # Path-only because that invariant is not enforceable on a stream we do
         # not own.
-        stream.seek(self._vol_offset)
+        stream.seek(self._skips[self._vol_index] + self._vol_offset)
 
     @override
     def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
@@ -1705,6 +1729,46 @@ def join_volumes(paths: Sequence[Path]) -> ConcatenatedFile:
     return ConcatenatedFile(paths)
 
 
+def _stitched_tar_volumes(
+    joined: ConcatenatedFile, *, byte_slices: bool
+) -> ConcatenatedFile | None:
+    """``joined`` read as a GNU tar multi-volume set (``tar -M``), with the headers
+    between volumes dropped; ``None`` when it is not one.
+
+    Reads the first block of the first two volumes, and when they are such a set, the
+    first blocks of every volume and the end of the last
+    (:func:`~archivey.internal.backends.tar.multivolume.stitch_volumes`). Closes
+    ``joined`` when it returns a stitched set, and when the set does not hold
+    together. ``byte_slices``: the volumes are named as the parts of one cut file,
+    which a set with no ``M`` header is read as (the same bytes, since nothing is
+    dropped).
+    """
+    # Imported here: the layout is the TAR backend's, and most sets are not TAR.
+    from archivey.internal.backends.tar.multivolume import stitch_volumes
+
+    def read_at(offset: int, n: int) -> bytes:
+        joined.seek(offset)
+        return joined.read(n)
+
+    names = [
+        item.name if isinstance(item, Path) else source_name(item) or f"part {n}"
+        for n, item in enumerate(joined.volume_items, start=1)
+    ]
+    try:
+        found = stitch_volumes(
+            read_at, joined.volume_ranges, names, needs_continuation=byte_slices
+        )
+        if found is None:
+            joined.seek(0)
+            return None
+        stitched = ConcatenatedFile(joined.volume_items, stitched_tar=found)
+    except BaseException:
+        joined.close()
+        raise
+    joined.close()
+    return stitched
+
+
 OpenSourceInput = SourceItem | SourceSequence
 
 
@@ -1880,17 +1944,22 @@ def _resolve_volume_list(
                 _validate_volume_sequence_bases(named)
                 _validate_byte_slice_completeness(named)
             joined = ConcatenatedFile(items)
+        # Only a list whose every name is a part of one byte-slice set is one cut
+        # file; the checks above have then held it to 1..N (or 0..N-1).
+        byte_slices = _byte_slice_set(named) if named else None
+        # A GNU tar multi-volume set is one archive once the headers between its
+        # volumes are dropped.
+        stitched = _stitched_tar_volumes(joined, byte_slices=byte_slices is not None)
     except BaseException:
         ranges.close_all()
         raise
-    # Only a list whose every name is a part of one byte-slice set is one cut file;
-    # the checks above have then held it to 1..N (or 0..N-1).
-    byte_slices = _byte_slice_set(named) if named else None
     name = source_name(items[0])
     if byte_slices is not None:
         name = _joined_name(name, named[0].name, byte_slices.scheme)
     archive_source = ArchiveSource.for_volumes(
-        joined, name=name, byte_slices=byte_slices is not None
+        joined if stitched is None else stitched,
+        name=name,
+        byte_slices=byte_slices is not None or stitched is not None,
     )
     if ranges.opened:
         archive_source.on_close(ranges.close_all)
@@ -1959,10 +2028,11 @@ def _resolve_single(
             byte_slices = _byte_slice_set(siblings)
             if byte_slices is not None:
                 name = _joined_name(name, siblings[0].name, byte_slices.scheme)
+                # ``tar -M`` writes volumes under any names, ``x.tar.part1`` too.
+                joined = join_volumes(siblings)
+                joined = _stitched_tar_volumes(joined, byte_slices=True) or joined
                 return ResolvedSource(
-                    ArchiveSource.for_volumes(
-                        join_volumes(siblings), name=name, byte_slices=True
-                    ),
+                    ArchiveSource.for_volumes(joined, name=name, byte_slices=True),
                     name,
                     len(siblings),
                 )
