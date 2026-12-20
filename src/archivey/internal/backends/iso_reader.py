@@ -2322,6 +2322,19 @@ def raw_layout_of(source: BinaryIO) -> RawSectorLayout | None:
     return raw_sector_layout(head)
 
 
+def check_raw_sectors(
+    source: BinaryIO, archive_name: str | None, replaced: bool
+) -> str | None:
+    """The ISO entry's ``before_open`` check (``format_table.HandlerEntry``): for a
+    replacement reader (``replaced``), ``"a raw CD sector image"`` when ``source`` is
+    one, which ``open_archive`` refuses, since only this reader strips the sectors;
+    for this reader, :func:`refuse_raw_sector_image`."""
+    if replaced:
+        return None if raw_layout_of(source) is None else "a raw CD sector image"
+    refuse_raw_sector_image(source, ArchiveFormat.ISO, archive_name)
+    return None
+
+
 def refuse_raw_sector_image(
     source: BinaryIO,
     format: ArchiveFormat,
@@ -2332,12 +2345,13 @@ def refuse_raw_sector_image(
 
     Mode 1 and Mode 2 Form 1 images are read by the built-in reader, through
     ``cd_sectors.cooked_source``. A Form 2 image holds no filesystem, and an unknown
-    mode or an image too short to show its sector size is not read. (A replacement
-    reader is refused every raw image, by ``open_archive`` itself.)
+    mode or an image too short to show its sector size is not read.
 
-    Called by ``open_archive`` for a source resolved as ISO, before the backend is
-    asked to open it, so the refusal names the layout rather than a structure the
-    reader cannot find.
+    Called by :func:`check_raw_sectors`, the ISO entry's ``before_open`` check, which
+    ``open_archive`` runs on a seekable source resolved as ISO before the backend opens
+    it, so the refusal names the layout rather than a structure the reader cannot
+    find. For a replacement reader, ``check_raw_sectors`` reports any raw image
+    instead and ``open_archive`` refuses it.
     """
     layout = raw_layout_of(source)
     if layout is None or layout.readable:

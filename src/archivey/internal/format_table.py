@@ -9,6 +9,11 @@ whether the format's magic may sit behind a self-extracting stub, and whether th
 reader searches past damage under ``ArchiveyConfig(salvage=...)``. Code an entry
 needs (a refinement check, a stub-hit validator) is named by dotted path too.
 
+An entry also repeats, as data, what its handler declares (format, extensions, magic,
+probe, password support, requirements, install hint, sequential), so the registry can
+read them without importing the reader; ``tests/test_format_table.py`` holds each
+entry to its handler.
+
 A reader written against ``BaseArchiveReader`` (ZIP, TAR, 7z, RAR, single-file and
 directory) still registers when its module is imported; its entry names the module.
 
@@ -37,23 +42,47 @@ _BACKENDS = "archivey.internal.backends"
 _KOLY = b"koly" + (4).to_bytes(4, "big") + (512).to_bytes(4, "big")
 # A pre-10.5 encrypted image ends with ``cdsaencr``; the reader refuses it by name.
 _ENCRYPTED_V1 = b"cdsaencr"
+# The first line and the start of the second of every makeself script. ``core.py``
+# reads it too, to name a makeself file that another format's reader refused.
+MAKESELF_MAGIC = b"#!/bin/sh\n# This script was generated using Makeself "
 
 
 @dataclass(frozen=True)
 class HandlerEntry:
     """A format whose reader is written against ``archivey.formats``.
 
-    ``handler`` is ``"module:Class"``. ``refines`` pairs a base format with the dotted
-    path of a check ``(peek, name) -> bool``: when the base's magic matches and the
-    check says yes, the file is this format. ``behind_stub`` says the handler's magic
-    may sit behind an executable stub, which detection then scans for, calling
-    ``stub_validator`` on each hit; ``stub_parser_scans`` says the reader runs its
-    own capped scan at open. ``salvage`` says the reader searches past damage when
-    opened in salvage mode (``ReadBackend.SUPPORTS_SALVAGE``); a reader without
-    it reads as the default and records ``SALVAGE_UNAVAILABLE``.
+    ``handler`` is ``"module:Class"``. The entry repeats, as data, what the handler
+    declares as class attributes (design.md §1): ``format``, ``extensions``,
+    ``magic`` as ``(offset, bytes)`` pairs, ``probe`` as the dotted path of the
+    handler's content probe, ``supports_password``, ``requires`` and
+    ``install_hint``, and ``sequential`` for a ``SequentialFormatHandler``. Detection
+    and the registry are to read these without importing the handler's module (step
+    1.2); ``tests/test_format_table.py`` holds each to its handler. ``before_open``
+    names a check ``(source, archive_name, replaced) -> str | None`` that
+    ``open_archive`` runs on a seekable source resolved as this format before the
+    reader opens it: it raises for bytes the reader refuses by name, and returns what
+    a replacement reader (``replaced``) cannot read, which ``open_archive`` refuses.
+
+    ``refines`` pairs a base format with the dotted path of a check
+    ``(peek, name) -> bool``: when the base's magic matches and the check says yes,
+    the file is this format. ``behind_stub`` says the handler's magic may sit behind
+    an executable stub, which detection then scans for, calling ``stub_validator`` on
+    each hit; ``stub_parser_scans`` says the reader runs its own capped scan at open.
+    ``salvage`` says the reader searches past damage when opened in salvage mode
+    (``ReadBackend.SUPPORTS_SALVAGE``); a reader without it reads as the default and
+    records ``SALVAGE_UNAVAILABLE``.
     """
 
     handler: str
+    format: ArchiveFormat
+    extensions: tuple[str, ...] = ()
+    magic: tuple[tuple[int, bytes], ...] = ()
+    probe: str | None = None
+    supports_password: bool = False
+    requires: tuple[str, ...] = ()
+    install_hint: str | None = None
+    sequential: bool = False
+    before_open: str | None = None
     trailers: tuple[TrailerSignature, ...] = ()
     refines: tuple[tuple[ArchiveFormat, str], ...] = ()
     behind_stub: bool = False
@@ -70,19 +99,53 @@ class ModuleEntry:
 
 
 CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
-    HandlerEntry(f"{_BACKENDS}.deb_reader:DebHandler", salvage=True),
-    HandlerEntry(f"{_BACKENDS}.ar_reader:ArHandler", salvage=True),
+    HandlerEntry(
+        f"{_BACKENDS}.deb_reader:DebHandler",
+        ArchiveFormat.DEB,
+        extensions=(".deb", ".udeb", ".ddeb"),
+        magic=((0, b"!<arch>\ndebian-binary   "), (0, b"!<arch>\ndebian-binary/  ")),
+        sequential=True,
+        salvage=True,
+    ),
+    HandlerEntry(
+        f"{_BACKENDS}.ar_reader:ArHandler",
+        ArchiveFormat.AR,
+        extensions=(".a", ".ar", ".lib"),
+        magic=((0, b"!<arch>\n"), (0, b"!<thin>\n")),
+        sequential=True,
+        salvage=True,
+    ),
     HandlerEntry(
         f"{_BACKENDS}.arj_reader:ArjHandler",
+        ArchiveFormat.ARJ,
+        extensions=(".arj",),
+        magic=((0, b"\x60\xea"),),
+        supports_password=True,
         behind_stub=True,
         stub_validator=f"{_BACKENDS}.arj_reader:validate_stub_hit",
         stub_parser_scans=True,
     ),
-    HandlerEntry(f"{_BACKENDS}.cab_reader:CabHandler"),
-    HandlerEntry(f"{_BACKENDS}.cpio_reader:CpioHandler", salvage=True),
+    HandlerEntry(
+        f"{_BACKENDS}.cab_reader:CabHandler",
+        ArchiveFormat.CAB,
+        extensions=(".cab",),
+        magic=((0, b"MSCF\0\0\0\0"),),
+    ),
+    HandlerEntry(
+        f"{_BACKENDS}.cpio_reader:CpioHandler",
+        ArchiveFormat.CPIO,
+        extensions=(".cpio",),
+        magic=((0, b"070707"), (0, b"070701"), (0, b"070702"), (0, b"070727")),
+        probe=f"{_BACKENDS}.cpio_reader:_binary_probe",
+        sequential=True,
+        salvage=True,
+    ),
     ModuleEntry(f"{_BACKENDS}.directory_reader"),
     HandlerEntry(
         f"{_BACKENDS}.dmg_reader:DmgHandler",
+        ArchiveFormat.DMG,
+        magic=((0, _KOLY), (0, b"encrcdsa")),
+        supports_password=True,
         trailers=(
             TrailerSignature(
                 512,
@@ -93,25 +156,82 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
             TrailerSignature(len(_ENCRYPTED_V1), _ENCRYPTED_V1, ArchiveFormat.DMG),
         ),
     ),
-    HandlerEntry(f"{_BACKENDS}.iso_reader:IsoHandler"),
+    HandlerEntry(
+        f"{_BACKENDS}.iso_reader:IsoHandler",
+        ArchiveFormat.ISO,
+        extensions=(".iso", ".cue"),
+        magic=(
+            (32769, b"CD001"),
+            (32769, b"BEA01"),
+            (0, b"\0" + b"\xff" * 10 + b"\0"),
+        ),
+        before_open=f"{_BACKENDS}.iso_reader:check_raw_sectors",
+    ),
     HandlerEntry(
         f"{_BACKENDS}.lha_reader:LhaHandler",
+        ArchiveFormat.LHA,
+        extensions=(".lzh", ".lha"),
+        magic=tuple(
+            (2, f"-{method}-".encode())
+            for method in (
+                "lh0",
+                "lh1",
+                "lh2",
+                "lh3",
+                "lh4",
+                "lh5",
+                "lh6",
+                "lh7",
+                "lhx",
+                "lhd",
+                "lzs",
+                "lz4",
+                "lz5",
+                "pm0",
+                "pm1",
+                "pm2",
+            )
+        ),
         behind_stub=True,
         stub_validator=f"{_BACKENDS}.lha_reader:validate_stub_hit",
         stub_parser_scans=True,
     ),
-    HandlerEntry(f"{_BACKENDS}.makeself_reader:MakeselfHandler"),
+    HandlerEntry(
+        f"{_BACKENDS}.makeself_reader:MakeselfHandler",
+        ArchiveFormat.MAKESELF,
+        magic=((0, MAKESELF_MAGIC),),
+        supports_password=True,
+        sequential=True,
+    ),
     # pkg before xar would change nothing: a refinement is looked up by its base.
-    HandlerEntry(f"{_BACKENDS}.xar_reader:XarHandler"),
+    HandlerEntry(
+        f"{_BACKENDS}.xar_reader:XarHandler",
+        ArchiveFormat.XAR,
+        extensions=(".xar",),
+        magic=((0, b"xar!\0"),),
+    ),
     HandlerEntry(
         f"{_BACKENDS}.pkg_reader:PkgHandler",
+        ArchiveFormat.PKG,
+        extensions=(".pkg", ".mpkg", ".xip"),
         refines=((ArchiveFormat.XAR, f"{_BACKENDS}.pkg_reader:is_package"),),
     ),
     ModuleEntry(f"{_BACKENDS}.rar.reader"),
-    HandlerEntry(f"{_BACKENDS}.rpm_reader:RpmHandler"),
+    HandlerEntry(
+        f"{_BACKENDS}.rpm_reader:RpmHandler",
+        ArchiveFormat.RPM,
+        extensions=(".rpm",),
+        magic=((0, b"\xed\xab\xee\xdb"),),
+        sequential=True,
+    ),
     ModuleEntry(f"{_BACKENDS}.sevenzip.reader"),
     ModuleEntry(f"{_BACKENDS}.single_file_reader"),
-    HandlerEntry(f"{_BACKENDS}.squashfs_reader:SquashfsHandler"),
+    HandlerEntry(
+        f"{_BACKENDS}.squashfs_reader:SquashfsHandler",
+        ArchiveFormat.SQUASHFS,
+        extensions=(".squashfs", ".sqfs", ".snap"),
+        magic=((0, b"hsqs"), (0, b"sqsh")),
+    ),
     ModuleEntry(f"{_BACKENDS}.tar.reader"),
     ModuleEntry(f"{_BACKENDS}.zip.reader"),
 )
@@ -121,6 +241,15 @@ def load(path: str) -> object:
     """The object a ``"module:name"`` path names, importing the module."""
     module, _, name = path.partition(":")
     return getattr(importlib.import_module(module), name)
+
+
+def handler_entry(fmt: ArchiveFormat) -> HandlerEntry | None:
+    """The table's entry for ``fmt`` when its reader is written against
+    ``archivey.formats``, else ``None``."""
+    for entry in CORE_FORMATS:
+        if isinstance(entry, HandlerEntry) and entry.format == fmt:
+            return entry
+    return None
 
 
 def _backend_attributes(

@@ -79,11 +79,6 @@ from archivey.internal.arg_checks import (
     raise_if_text_stream,
     raise_if_write_only_stream,
 )
-from archivey.internal.backends.iso_reader import (
-    raw_layout_of,
-    refuse_raw_sector_image,
-)
-from archivey.internal.backends.makeself_reader import MAGIC as MAKESELF_MAGIC
 from archivey.internal.backends.zip.detect import (
     ZIP_LONE_PART_MSG,
     is_zip_split_segment_name,
@@ -105,6 +100,11 @@ from archivey.internal.format_args import (
     outer_stream_format,
 )
 from archivey.internal.format_provenance import FormatProvenance, stamp_error_context
+from archivey.internal.format_table import (
+    MAKESELF_MAGIC,
+    handler_entry,
+    load as load_entry_path,
+)
 from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.nesting import joining
 from archivey.internal.open_site import OpenSite, capture_open_site
@@ -1230,18 +1230,24 @@ def _refuse_unopenable_format(
             archive_name=archive_name,
         )
 
-    # A raw CD sector image the built-in reader cannot read (Mode 2 Form 2, an unknown
-    # mode) is refused by name, ahead of the backend, so the answer names the layout;
-    # a non-seekable source is left to the read-once refusal in
-    # _backend_for_source, which is also ahead of it. A replacement reader is refused
-    # every raw image: the bytes are not an ISO 9660 image, and only the built-in
-    # reader strips the sectors.
-    if resolved_format == ArchiveFormat.ISO and archive_source.seekable():
-        if replacement is not None and raw_layout_of(archive_source) is not None:
-            _refuse_for_replacement(
-                replacement, "a raw CD sector image", resolved_format, archive_name
-            )
-        refuse_raw_sector_image(archive_source, resolved_format, archive_name)
+    # The entry's ``before_open`` check, ahead of the backend, so the answer names what
+    # the bytes are (ISO: a raw CD sector image the built-in reader cannot read, Mode 2
+    # Form 2 or an unknown mode, and any raw image for a replacement reader, since only
+    # the built-in reader strips the sectors). A non-seekable source is left to the
+    # read-once refusal in _backend_for_source, which is also ahead of it.
+    entry = handler_entry(resolved_format)
+    if (
+        entry is not None
+        and entry.before_open is not None
+        and archive_source.seekable()
+    ):
+        check = cast(
+            "Callable[[BinaryIO, str | None, bool], str | None]",
+            load_entry_path(entry.before_open),
+        )
+        what = check(archive_source, archive_name, replacement is not None)
+        if what is not None and replacement is not None:
+            _refuse_for_replacement(replacement, what, resolved_format, archive_name)
 
     # A backend with ``READ_IMPLEMENTED`` false (none is built in) is registered so
     # detection can name its format and this refusal can carry ``archive_name``. It
