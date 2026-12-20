@@ -1592,15 +1592,15 @@ def incomplete_lone_byte_slice_error(
     that is not the first, or a first one read remotely.
 
     Discovery returns ``None`` for a single matching file, so a lone later
-    ``name.7z.002`` / ``name.zip.002`` / ``name.exe.002`` would otherwise fall
-    through to detection and surface as ``CorruptionError``, and a lone
-    ``name.tar.gz.part03`` likewise. The missing parts are a truncated set. A lone
-    first part is read as the start of the cut file instead, except a remote one,
-    whose set nothing looked for. ``numbered`` and ``split`` say which of the two schemes to refuse: callers
-    turn ``numbered`` off when ``format=`` names a format other than ZIP or 7z, and
-    ``split`` off whenever ``format=`` names one, because that format is honoured or
-    refused as a conflict, not reported as a missing volume. ``remote`` (a lone
-    ``OpenFile``, which is never searched) adds :data:`REMOTE_VOLUMES_AS_LIST`.
+    ``name.7z.002`` / ``name.zip.002`` / ``name.exe.002`` would otherwise fall through
+    to detection and surface as ``CorruptionError``, and a lone ``name.tar.gz.part03``
+    likewise. The missing parts are a truncated set. A lone first part is read as the
+    start of the cut file instead, except a remote one, whose set nothing looked for.
+    ``numbered`` and ``split`` say which of the two schemes to refuse: callers turn
+    ``numbered`` off when ``format=`` names a format other than ZIP or 7z, and ``split``
+    off whenever ``format=`` names one, because that format is honoured or refused as a
+    conflict, not reported as a missing volume. ``remote`` (a lone ``OpenFile``, which
+    is never searched) adds :data:`REMOTE_VOLUMES_AS_LIST`.
     """
     if not archive_name:
         return None
@@ -1936,11 +1936,11 @@ def _resolve_single(
         if discover_volumes and (first := _lone_first_split_part(path)) is not None:
             return first
         if _byte_slice_set([path]) is not None:
-            # A lone later numbered or split part is refused by name before anything is read,
-            # as an incomplete set. A part that is not there at all is a missing file,
-            # not "found part 3 only". ``stat`` raises what the OS says (ENOENT, EACCES,
-            # ELOOP) with the path as ``filename``; ``exists()`` would turn all of
-            # them into a false "does not exist".
+            # A lone later numbered or split part is refused by name before anything is
+            # read, as an incomplete set. A part that is not there at all is a missing
+            # file, not "found part 3 only". ``stat`` raises what the OS says (ENOENT,
+            # EACCES, ELOOP) with the path as ``filename``; ``exists()`` would turn all
+            # of them into a false "does not exist".
             path.stat()
         return ResolvedSource(ArchiveSource.for_path(path), source_name(path), 1)
     if not is_stream(source):
