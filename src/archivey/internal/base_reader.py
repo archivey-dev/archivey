@@ -5536,6 +5536,10 @@ class BaseArchiveReader(ArchiveReader):
         # One runtime class serves both access modes; the overloads narrow it.
         reader = cast("BaseArchiveReader", inner)
         reader._after_teardown.append(close_source)
+        # A call after this reader closes raises, though the bytes it needs may sit
+        # in a buffer above the member stream (``io.DEFAULT_BUFFER_SIZE`` is 128 KiB
+        # from Python 3.15).
+        reader._state.refuse_after(self._state)
         return reader
 
     def _hold_kept_ranges(

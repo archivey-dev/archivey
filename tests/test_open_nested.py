@@ -476,3 +476,18 @@ def test_a_stored_member_one_level_up_keeps_no_second_copy() -> None:
         for member in reversed(nested.members()):
             nested.read(member)
         assert reader._nest.account.seek_kept <= len(middle)  # type: ignore[attr-defined]
+
+
+def test_a_call_after_the_outer_reader_closes_raises_for_a_buffered_member() -> None:
+    """An inner archive small enough to sit whole in a read buffer (8 KiB before
+    Python 3.15, 128 KiB from it): the call still raises once the outer closes."""
+    outer = _zip({"inner.zip": _zip({"a.txt": b"a", "c.txt": b"c"})})
+    reader = archivey.open_archive(io.BytesIO(outer))
+    nested = reader.open_nested("inner.zip")
+    assert nested.read("a.txt") == b"a"
+    reader.close()
+    try:
+        with pytest.raises(ArchiveyUsageError, match="open_nested"):
+            nested.read("c.txt")
+    finally:
+        nested.close()
