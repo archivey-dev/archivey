@@ -16,15 +16,16 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Literal, Self, TypeVar, overload
+from typing import Any, Literal, Self, TypeVar, overload
 
-from archivey.config import ExtractionLimits
+from archivey.config import ArchiveyConfig, ExtractionLimits, PasswordInput
 from archivey.cost import CostReceipt
 from archivey.detection import FormatInfo
 from archivey.diagnostics import (
     DiagnosticSummary,
     ExtractionReport,
     MemberListReport,
+    OnDiagnostic,
     VerifyReport,
 )
 from archivey.exceptions import ArchiveyUsageError
@@ -50,15 +51,11 @@ from archivey.types import (
     OnErrorStr,
     OnProblem,
     OnProblemStr,
+    OnSourceRead,
     OverwritePolicy,
     OverwritePolicyStr,
     Verification,
 )
-
-if TYPE_CHECKING:
-    from archivey.config import ArchiveyConfig, PasswordInput
-    from archivey.diagnostics import OnDiagnostic
-    from archivey.types import OnSourceRead
 
 # ``types.MemberSelectorArg`` is the one definition; this is its public name.
 MemberSelector = MemberSelectorArg
