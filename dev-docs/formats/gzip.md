@@ -217,9 +217,10 @@ parent's read-ahead buffer reduces, and saves about 3.4 ms per MB of compressed 
 full read, so below about 13 MB the standard library is faster
 (`scripts/investigations/bench_rapidgzip_child.py`; the numbers are in the design of the archived
 `rapidgzip-deflate-child-process` OpenSpec change). The last `AUTO`
-condition keeps a bare zlib or raw DEFLATE stream on the standard library: nothing could
-catch `rapidgzip` 0.16 ending a raw DEFLATE stream early, and a zlib stream's Adler-32 is checked
-only once the stream is read to its end (below).
+condition keeps a bare zlib or raw DEFLATE stream on the standard library. It was set
+because nothing could catch `rapidgzip` 0.16 ending a raw DEFLATE stream early; 0.17
+raises there, and the condition stays as a conservative default, since a zlib stream's
+Adler-32 is still checked only once the stream is read to its end (below).
 
 **Without declared seeking, `AUTO` uses `rapidgzip` for a large read that pays.**
 `rapidgzip` is a member stream's seek machinery here, built on declared seek demand as

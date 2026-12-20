@@ -115,11 +115,12 @@ dropped it. Ubuntu picks that up with its next sync from Debian.
 Bugs 3, 4 and 5 below were measured on rapidgzip 0.16.0 and are fixed in 0.17.0, the
 floor since 2026-12-19 (PyPI yanked 0.16.0 and 0.16.1). 0.17.0's prebuilt wheels raise
 where 0.16 aborted, on Linux, macOS and Windows: the canary tests record it, and the
-crash search found no crash in about 250,000 damaged inputs on the three systems
-(2026-12-19). archivey keeps the child process anyway, for its memory cap: 0.17 holds
-decoded chunks with no limit the Python API can set, about 2 GiB for a 2 MiB gzip of
-zeros ([`formats/gzip.md`](formats/gzip.md) §2.3). Bugs 1
-and 2 (closing accelerator objects at finalization, one accelerator library per process)
+crash search found no crash in about 250,000 damaged inputs on the three systems ([run
+50546624909](https://github.com/archivey-dev/archivey/actions/runs/50546624909), 300 s
+per codec, 2026-12-19). archivey keeps the child process anyway, for its memory cap:
+0.17 holds decoded chunks with no limit the Python API can set, about 2 GiB for a 2 MiB
+gzip of zeros ([`formats/gzip.md`](formats/gzip.md) §2.3). Bugs 1 and 2 (closing
+accelerator objects at finalization, one accelerator library per process)
 are fixed on archivey's side and written up in
 [`rapidgzip-upstream-report.md`](investigations/rapidgzip-upstream-report.md) §6 and §7.
 

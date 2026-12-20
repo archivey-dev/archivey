@@ -157,8 +157,8 @@ _PREBUILT_PLATFORM_TAGS = ("manylinux", "musllinux", "macosx", "win")
 def _is_prebuilt_wheel(wheel_metadata: str) -> bool:
     """True if a ``WHEEL`` file's tags name one of rapidgzip's PyPI wheels.
 
-    Those are tagged manylinux or musllinux on Linux, macosx on macOS and win on Windows.
-    A build from source on Linux carries a plain ``linux_x86_64`` tag instead.
+    Those are tagged manylinux or musllinux on Linux, macosx on macOS and win on
+    Windows. A build from source on Linux carries a plain ``linux_x86_64`` tag instead.
     """
     return any(
         line.startswith("Tag:")
