@@ -43,7 +43,6 @@ from archivey.internal.streams.codecs.base import (
     CodecSource,
     StreamCodec,
 )
-from archivey.internal.streams.codecs.brotli_codec import BrotliCodec
 from archivey.internal.streams.codecs.bzip2_codec import Bzip2Codec
 from archivey.internal.streams.codecs.deflate64_codec import Deflate64Codec
 from archivey.internal.streams.codecs.gzip_codec import GzipCodec
@@ -106,7 +105,7 @@ _STREAM_CODECS: list[StreamCodec] = [
     ZlibCodec(),
     ZstdCodec(),
     core_handler.lz4(),
-    BrotliCodec(),
+    core_handler.brotli(),
     core_handler.unix_compress(),
     PpmdCodec(),
     Deflate64Codec(),

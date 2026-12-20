@@ -2556,3 +2556,90 @@ def test_shapes_of_one_member_are_each_reported_once() -> None:
     )
     shapes = _shapes(_pax_body(body) + _file(b"foo"))
     assert shapes == {"foo": [("repeated", "a"), ("newline_in_value", "c")]}
+
+
+class _FailsOnceAt(io.BytesIO):
+    """A forward-only stream whose first read that would pass ``at`` raises and
+    consumes nothing; later reads work."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._at = at
+        self.failed = False
+
+    def seekable(self) -> bool:
+        return False
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        end = len(self.getbuffer()) if size is None or size < 0 else self.tell() + size
+        if not self.failed and self.tell() <= self._at < end:
+            self.failed = True
+            raise OSError("transient")
+        return super().read(size)
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["read_all", "sized"])
+def test_a_forward_only_member_read_that_failed_loses_no_bytes(whole: bool) -> None:
+    """A read of a large member's data steps through the stream. When a later step
+    fails, the steps before it have left the stream; the retry returns them first,
+    so it gets every byte of the member."""
+    content = bytes(range(256)) * (12 << 10)  # 3 MiB: several read steps
+    data = _tarfile_bytes(lambda t: (_add(t, "big", content), _add(t, "b", b"world")))
+    start = data.index(content[:4096])
+    source = _FailsOnceAt(data, at=start + 2 * len(content) // 3)
+    walker = TarWalker(source, seekable=False)
+    entry = walker.next_entry()
+    assert isinstance(entry, TarEntry)
+    stream = walker.open_data(entry.span())
+    size = -1 if whole else len(content)
+    with pytest.raises(OSError, match="transient"):
+        stream.read(size)
+    assert source.failed
+    got = stream.read(size)
+    assert stream.tell() == len(got)
+    if not whole:
+        got += stream.read()
+    assert got == content
+    assert stream.tell() == len(content)
+    after = walker.next_entry()
+    assert isinstance(after, TarEntry)
+    assert walker.open_data(after.span()).read() == b"world"
+
+
+class _FailsTwiceAt(_FailsOnceAt):
+    """:class:`_FailsOnceAt` whose first two reads that would pass ``at`` raise."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data, at)
+        self.failures = 0
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        end = len(self.getbuffer()) if size is None or size < 0 else self.tell() + size
+        if self.failures < 2 and self.tell() <= self._at < end:
+            self.failures += 1
+            raise OSError("transient")
+        return io.BytesIO.read(self, size)
+
+
+def test_a_forward_only_member_read_after_kept_bytes_were_returned_raises_the_held_error() -> (
+    None
+):
+    """A sized read that returned kept bytes in place of an error holds the error
+    for the next read; that read does not read on past it."""
+    content = bytes(range(256)) * (12 << 10)
+    data = _tarfile_bytes(lambda t: _add(t, "big", content))
+    start = data.index(content[:4096])
+    walker = TarWalker(
+        _FailsTwiceAt(data, at=start + 2 * len(content) // 3), seekable=False
+    )
+    entry = walker.next_entry()
+    assert isinstance(entry, TarEntry)
+    stream = walker.open_data(entry.span())
+    with pytest.raises(OSError, match="transient"):
+        stream.read()
+    first = stream.read(len(content))
+    assert 0 < len(first) < len(content)
+    assert stream.tell() == len(first)
+    with pytest.raises(OSError, match="transient"):
+        stream.read(len(content))
+    assert first + stream.read() == content

@@ -61,6 +61,9 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.backends.cd_sessions",
     "archivey.internal.backends.cue_sheet",
     "archivey.internal.streams.codecs.lz4_block_codec",
+    "archivey.internal.streams.codecs.brotli_codec",
+    "archivey.internal.streams.codecs.brotli_framing",
+    "archivey.internal.streams.codecs.brotli_worker",
     "archivey.internal.backends.arj_reader",
 )
 
@@ -120,6 +123,11 @@ SAME_PACKAGE = (
         "archivey.internal.streams.codecs.lzop_worker",
         "archivey.internal.streams.codecs.lzo_decoder",
         "archivey.internal.streams.codecs.lzo_codec",
+    ),
+    (
+        "archivey.internal.streams.codecs.brotli_codec",
+        "archivey.internal.streams.codecs.brotli_framing",
+        "archivey.internal.streams.codecs.brotli_worker",
     ),
 )
 

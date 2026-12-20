@@ -70,17 +70,23 @@
   `call.check_decoder_memory(size)`; the block decoder is lzop's; core's table
   entry has no stream format (a member method only). Core's own compress-utils LZO
   path (`Natives.lzo_*`, the worker's `lzo` loader) is gone.
-- [ ] 0.3a The in-process registration a ported codec uses before the manifest
-  exists: the handler class declares its native target and takes the probe context
-  in Python, and core's present dispatch by method id and by block call reaches the
-  new handler, so every entry point the codec has today still works (file
-  detection, whole-file read, container method, block). Group 4 then reads the same
-  declarations from the manifest. Brotli's port passes its probe and read tests, the
-  7z member path and the isolation checks in this step. The native declaration is done:
-  `CodecHandler.native`, `native_isolation` and `native_errors`, `CodecCall.native()`
-  (the object in this process, or a stand-in in a child of core's pool), and
-  `NativeError` for every listed library error in both places (R25, R26); its
-  first users are the codec ports
+- [x] 0.3a The in-process registration a ported codec uses before the manifest exists:
+  the handler class declares its native target and takes the probe context in Python,
+  and core's present dispatch by method id and by block call reaches the new handler, so
+  every entry point the codec has today still works (file detection, whole-file read,
+  container method, block). Group 4 then reads the same declarations from the manifest.
+  Brotli's port passes its probe and read tests, the 7z member path and the isolation
+  checks in this step. The native declaration is done: `CodecHandler.native`,
+  `native_isolation` and `native_errors`, `CodecCall.native()` (the object in this
+  process, or a stand-in in a child of core's pool), and `NativeError` for every listed
+  library error in both places (R25, R26); its first users are the codec ports. Brotli
+  is done: `BrotliHandler` with the probe on the public `ProbeContext` Protocol (a probe
+  with a keyword-only `context`: `source_length`, `read_at`, `read_available`,
+  `decodes`), grading its own match (`_brotli_probe_confidence` is out of core), its
+  decoder through `call.native()` (`brotli_worker.BrotliNative`), and
+  `CodecCall.reopen_input()` for the replay that tells bytes after the stream from
+  damage (the plan had not covered that: brotli fails the same way on both); core's
+  table entry declares the probe and loads the handler on the first probe
 - [x] 0.4 The public kernel helper (revision check, panic guard, child), used by core
   and by the moved readers; `archivey-speedups` unchanged (R1). Shape: `speedup(name)`
   on `ReaderContext` and `CodecCall`, returning the kernel or `None`; the interfaces in
@@ -321,7 +327,7 @@
   `docs/security.md` and the threat model state the undeclared case
 - [ ] 4.7a The probe declared on the manifest entry. The three-valued verdict as the
   only return type of a probe has landed (pull request 1850); the probe context and
-  Brotli's probe on it are from 0.3a; `_brotli_probe_confidence` out of core
+  Brotli's probe on it are from 0.3a (done); `_brotli_probe_confidence` is out of core
 - [ ] 4.8 SFX stub scan declared on the entry (LHA, ARJ): needles, whether the
   parser scans, and a required validator by dotted path, gated like a probe; a 2 MiB
   program with chance `60 EA` bytes is not ARJ; on a core-only install an LHA stub

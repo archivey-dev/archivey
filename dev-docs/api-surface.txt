@@ -538,7 +538,6 @@ value archivey.types.OptionalLibrary.LZ4 = 'lz4'
 value archivey.types.OptionalLibrary.BACKPORTS_ZSTD = 'backports.zstd'
 value archivey.types.OptionalLibrary.COMPRESSION_ZSTD = 'compression.zstd'
 value archivey.types.OptionalLibrary.RAPIDGZIP = 'rapidgzip'
-value archivey.types.OptionalLibrary.PYCDLIB = 'pycdlib'
 value archivey.types.OptionalLibrary.CRYPTOGRAPHY = 'cryptography'
 value archivey.types.OptionalLibrary.COMPRESS_UTILS = 'compress_utils'
 value archivey.types.OptionalLibrary.BZIP3 = 'bz3'
@@ -1335,6 +1334,7 @@ field archivey.formats.CodecCall.size: int | None = None
 method archivey.formats.CodecCall.check_decoder_memory(self, declared: int, *, what: str, counted_from: str | None = None) -> None
 method archivey.formats.CodecCall.core_decompressor(self, stream_format: StreamFormat) -> Decompressor
 method archivey.formats.CodecCall.native(self, *args: Any, optional: bool = False, **kwargs: Any) -> Any
+method archivey.formats.CodecCall.reopen_input(self) -> BinaryIO | None
 method archivey.formats.CodecCall.speedup(self, name: SpeedupName) -> object | None
 class archivey.formats.CodecHandler(ABC)
 attribute archivey.formats.CodecHandler.checks_content = False
@@ -1456,6 +1456,12 @@ class archivey.formats.PluginContainer(StrEnum)
 enum archivey.formats.PluginContainer
 class archivey.formats.PluginStream(StrEnum)
 enum archivey.formats.PluginStream
+class archivey.formats.ProbeContext(Protocol)
+init archivey.formats.ProbeContext(*args, **kwargs)
+method archivey.formats.ProbeContext.decodes(self, end: int | None = None) -> bool | None
+method archivey.formats.ProbeContext.read_at(self, offset: int, length: int) -> bytes | None
+method archivey.formats.ProbeContext.read_available(self, offset: int, length: int) -> tuple[bytes, bool] | None
+property archivey.formats.ProbeContext.source_length: int | None
 class archivey.formats.ReadProgress(Protocol)
 init archivey.formats.ReadProgress(*args, **kwargs)
 method archivey.formats.ReadProgress.report(self, position: int, n: int, *, at_end: bool = False) -> None
