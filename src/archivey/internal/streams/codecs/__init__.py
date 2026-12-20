@@ -53,8 +53,8 @@ The package, one module per codec plus the shared pieces:
   standard library, or rapidgzip.
 - ``rapidgzip_select`` / ``stdlib_takeover`` — the rapidgzip accelerator: choosing it,
   opening it in a child process, and handing a failed decode to the standard library.
-  Checks that parse one format (the gzip ISIZE backstop, the zlib Adler-32 check, the
-  bzip2 empty-stream check) live in that codec's module.
+  Checks that parse one format (the gzip first-member header probe, the zlib Adler-32
+  check, the bzip2 empty-stream check) live in that codec's module.
 - Process isolation: ``isolated`` builds each native decoder in this process or as a
   proxy to a child; ``decoder_child`` / ``decoder_worker`` are the parent and child
   sides of that child, and ``ppmd_child`` is PPMd's use of it. ``rapidgzip_child`` /
