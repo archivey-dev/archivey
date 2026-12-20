@@ -20,7 +20,7 @@ behaviour and links the row.
 | Size | `None`, for both. gzip's ISIZE is the last member's size mod 2³²; zlib has no size field |
 | Digests | None listed. Every gzip member's CRC-32 is checked on read, and a zlib stream's Adler-32 too; under `rapidgzip`, archivey checks the Adler-32 when the stream is read to its end (§2.3) |
 | Metadata | gzip only: `MTIME` → `modified`, `FNAME` → `raw_name` and `extra["gzip.original_filename"]` |
-| Truncation | Always raised by the standard library engine. Through `rapidgzip`, raised by a backstop that runs on the read or seek that meets the end of its output. In a file of several members it stands down only when zlib confirms a further member and the last member's trailer holds the CRC-32 and length of the end of the output (§2.3) |
+| Truncation | Always raised by the standard library engine. Through `rapidgzip`, raised by `rapidgzip` itself from 0.17, which checks every member's CRC-32 and ISIZE (§2.3) |
 | Refuses | A member whose method is not 8 (deflate) or whose header sets a reserved FLG bit, as `UnsupportedFeatureError` (gzip: "-- not supported"; `gzip_error`). A zlib stream whose CM is not 8 is `CorruptionError`, not unsupported (`zlib_error`): zlib reports it as damage ("unknown compression method"), RFC 1950 defines no other method, and DR-4 covers only valid features. This changes only if a zlib method other than 8 is ever defined. A zlib stream with a preset dictionary fails to decode, since archivey holds no dictionary |
 
 **Four things a reader might expect and will not find.** The gzip trailer's CRC-32 is not
@@ -343,136 +343,34 @@ from a zip so the worker is not a file, or a spawn or temporary file the system 
 `AUTO` uses the standard library and logs one warning per process on the `archivey.streams`
 logger; `ON` raises `ResourceUnavailableError`.
 
-**Truncation through `rapidgzip`.** Besides aborting, `rapidgzip` often ends a truncated
-stream softly, by design: `read()` returns `b""` or a prefix with no error. For a gzip
-source that is seekable, two layers back it up. Item 1 is done by
-`_StdlibOnAcceleratorError` on a read (its `empty_to_stdlib` switch), and by
-`_GzipTruncationCheckStream` above it on a seek that meets the end of an empty output,
-which issues no read (`_settle_end`). `_GzipTruncationCheckStream` does the rest:
+**Truncation through `rapidgzip`.** `rapidgzip` 0.16 often ended a truncated gzip
+softly: `read()` returned `b""` or a prefix with no error, and archivey kept a trailer
+backstop (about 750 lines: a running CRC-32 with checkpoints, a search for the trailer,
+a scan for further members, read-backs after a seek) to catch it. From 0.17, the floor
+since 2026-12-19, `rapidgzip` checks every member's CRC-32 and ISIZE and raises on a cut
+stream itself: every cut tried raised (240 random cuts over one member, several members
+and BGZF-like files, 60 seek and read patterns), and a 35-minute fuzz soak of each
+accelerator target with the backstop switched off (about 270,000 inputs, 2026-12-19)
+found no difference from the standard library. So the backstop was removed. What stays:
 
 1. If the stream ends before a single byte came out, the reader switches to the standard
-   library engine over a fresh view of the source, which recovers the prefix and raises.
-2. If it ends after some bytes, the reader first asks `rapidgzip` how far into the source
-   it decoded. A decode that stopped short of the end hands the rest of the read to the
-   standard library engine. This is what tells a member cut short and followed by a
-   complete one from a multi-member file: there the trailer and the further member are
-   both real, but `rapidgzip` stopped at the cut and never decoded the rest. Otherwise the
-   trailer is looked for in the file: the CRC-32 of the output, which the reader keeps as
-   the output goes by, and its length mod 2³², ending the file but for zero padding. The
-   trailer is the one place near the end where that CRC-32 occurs: the reader looks from
-   72 bytes before the end of the non-zero data to 12 bytes after it, and finds the
-   trailer only when the CRC-32 occurs there once, followed by the length. A forged copy
-   of the eight bytes, appended after a wrong trailer (even bytes equal to the length),
-   overlapping it, or reaching back into the compressed data (a stored block ends with the
-   payload's own bytes), leaves the real CRC-32 as a second occurrence, and is turned
-   down. The CRC-32 is no obstacle to a forger, who can set it with four chosen bytes of
-   payload, so the rule does not lean on it being unlikely. Not excluded: a copy more than
-   56 bytes after the end of the real trailer. `rapidgzip` would have to read past that
-   many bytes that are not a further member without an error, and `rapidgzip` 0.16 raises
-   on ten or more, which hands the read to the standard library engine. The one shape it
-   reads past without an error, a gzip header whose extra field runs past the end of the
-   file, is caught before the trailer search: a gzip header in the last 64 KiB that runs
-   past the end hands the read to the standard library engine. A real trailer
-   turned down, when its CRC-32 occurs a second time by chance (about one file in 2²⁵) or
-   is zero with padding after it, goes to the standard library engine too, which finds
-   nothing wrong. Only when a seek short of the end skipped output and a read then met the
-   end, so that there is no CRC-32 of that output, is the ISIZE trailer read at open (the
-   file's last four bytes) compared with the length instead, and a match counts only when
-   no further member is found; with one, the last member's trailer is checked as below,
-   since four bytes equal to the length do not show that the last member is whole. A
-   mismatch hands the rest of the read to the standard library engine, which raises the
-   truncation, raises the checksum error for a wrong ISIZE, or reports bytes appended to
-   the file. The exception is a file with a further member: its trailer is only the last
-   member's, so a mismatch is expected, and nothing is raised when that trailer checks out
-   against the end of the output (below). `gzip_has_additional_member` decides whether
-   there is a further member.
-   It looks for `1f 8b 08` after offset 0, and since those three bytes turn up by chance in
-   a compressed body about once per 16 MiB, it hands each match to zlib's gzip decoder. The
-   match counts only if zlib accepts the header (method, reserved `FLG` bits, `FHCRC`) and
-   then reaches the member's end with its CRC-32 and ISIZE right, or decodes 64 KiB of
-   input or 1 MiB of output with no error. Random bytes fail within a few hundred DEFLATE
-   symbols. A match the file ends inside does not count: a real member cut there is a
-   truncation. This scan was chosen over handing every mismatch to the standard library,
-   because a multi-member file (bgzip writes one member per 64 KiB) always mismatches, and
-   the handover would decode it a second time from the start.
+   library engine over a fresh view of the source (`_StdlibOnAcceleratorError`'s
+   `empty_to_stdlib`), which recovers the prefix and raises. That covers a stream cut
+   inside its first header.
+2. A data error from `rapidgzip` hands the read to the standard library engine
+   (`_StdlibOnAcceleratorError`), which gives the verdict: damage, or bytes after the
+   last member.
 
-   A further member says nothing about the last one, so the last member's trailer is
-   checked too (`_last_member_ends_the_file`). `rapidgzip` ends a last member cut right
-   after its header with no error, and its compressed position is then the end of the
-   file; with a confirmed member before it, such a file used to read short with no error
-   (found by the `gzip_accel` fuzz target, a third member cut after its 10-byte header).
-   The trailer's length `n` says where the last member's output starts, `n` bytes before
-   the end, and the CRC-32 of the output from there is compared with the trailer's. The
-   trailer ends at the end of the non-zero data or up to 3 bytes into the zeros after it:
-   its last bytes are the high bytes of ISIZE, which is not zero for a member this checks.
-   Each of those four places is a candidate. Candidates are tried shortest first, and the
-   first match ends the search. An empty last member, bgzip's end-of-file member, has
-   eight zeros for a trailer, which any zeros would match, so it counts only when zlib
-   decodes an empty member from a header in the 1 KiB before the end of the non-zero data
-   with only zeros after it; one whose header starts further back (a long `FNAME`) goes to
-   the standard library engine, which reads it with no error. This needs no member
-   boundaries, which `rapidgzip` does not report (§7).
+The one shape the backstop caught that `rapidgzip` does not: a member after the first
+with a reserved `FLG` bit reads clean under `rapidgzip`, where the standard library
+raises `UnsupportedFeatureError` (§5). The backstop caught it only by side effect.
 
-   The candidate's CRC-32 comes from the running CRC-32 of the output, not from a second
-   decode of the member. The reader saves that CRC-32 every 4 MiB of output
-   (`_CRC_CHECKPOINT_SPACING`, in `_CheckpointedCrc`). With `C(x)` the CRC-32 of `x` and
-   the output `A + B`, `B` the candidate's last `n` bytes, `C(B)` is
-   `C(A + B) ^ crc32_combine(C(A), 0, len(B))`; `C(A)` is the checkpoint at or before the
-   candidate's start carried on to it by reading back less than 4 MiB from `rapidgzip`, or,
-   when `B` is shorter than that, `B` itself is read back. So each candidate costs a
-   read-back of at most 4 MiB, and at most four candidates are checked, whatever the size
-   of the last member or the length a forged trailer states. A valid file of any size is
-   decided without the standard library engine, and a file that fails the check costs at
-   most four such read-backs before the standard library's decode. A BGZF file pays
-   nothing, as its last member is empty. The spacing is our own, not `rapidgzip`'s seek
-   points: those are sparse (only the start and the end at `parallelization=0`, §7), built
-   ahead of the reader in the child process, a round trip to read, and a point the reader
-   has already passed has no CRC-32 saved for it. The read-back itself is a backward seek
-   in `rapidgzip`, which decodes from its own index point before the target, so its cost
-   still depends on `rapidgzip`'s chunk spacing. A last member of 4 GiB or more does not
-   match, as its length wraps, and goes to the standard library engine, which reads it
-   right at the cost of a second decode. Not excluded: a crafted cut whose last eight bytes
-   are made the CRC-32 and length of the end of the output, which takes choosing four
-   bytes of the content.
-
-   After a seek short of the end skipped output, the check still runs, at the cost of
-   reading back the skipped part of the last member. The reader starts a second CRC-32,
-   with its own checkpoints, where reading resumed (restarted by each later skip), so a
-   candidate that starts after that point is checked as above. For one that starts before
-   it, the output from the candidate's start to the resume point is read back from
-   `rapidgzip`, and its CRC-32 is combined with the one kept since. That read-back has a
-   ceiling of 64 MiB in all (`_SKIPPED_READ_BACK`): a candidate past what is left of it
-   hands the read to the standard library engine, which gives the right result at the
-   cost of a second decode. Nothing is accepted unchecked, so the accelerator gives the
-   standard library's verdict after a seek too. A seek to the end (`SEEK_END`), or one
-   that `rapidgzip` clamped, reads the output through from the CRC-32 frontier first; a
-   `SEEK_SET` to exactly the length of the output is neither, and the read after it runs
-   the check with no CRC-32 kept since, reading each candidate back from its start under
-   the same ceiling.
-3. A source shorter than 18 bytes that still yielded bytes is handed to the standard
-   library engine as well, which raises the truncation. A source whose length cannot be
-   read is never called truncated.
-
-The check runs once, on the first read or seek that meets the end of `rapidgzip`'s output,
-and is spent after it: no later read or seek runs it again. A seek back to the start, or a
-forward seek short of the end, leaves it armed. It compares the position at the end, not a
-count of the bytes delivered: a read that meets the end is at the output's length whatever
-seeks came before (`rapidgzip` clamps a seek past the end to the end, and
-`_StdlibSeekContract` keeps the caller's position). A seek that stops at the end of
-`rapidgzip`'s output (a seek to the end, or one `rapidgzip` clamped) runs the check there,
-so `seek(0, SEEK_END)` on a cut file raises as it does with the accelerator off rather than
-return `rapidgzip`'s short length. That seek first reads the output from the CRC-32
-frontier to the end, so the check finds the trailer by its CRC-32, as a read does, not by
-the four-byte ISIZE comparison that a forged trailer passes. A size query on a gzip not yet
-read so moves the whole decompressed output out of the child once. When the standard
-library engine takes over, at the check or during that read, it seeks to the caller's
-target, so a read after a seek past the end never returns bytes from another offset. The
-raw DEFLATE end check (§2.3, *Other `rapidgzip` workarounds*) and bzip2 do the same at the
-end, without the read-through: neither checks a checksum of the output, so output a seek
-skipped leaves their checks whole. Once the standard library engine has raised, it raises
-again at every later end of data. A container member does not need the check: the container
-declared the size, and `VerifyingStream` checks length and CRC. A bare zlib or raw DEFLATE
-stream has neither, which is why `AUTO` never gives one to `rapidgzip`.
+The raw DEFLATE end check (§2.3, *Other `rapidgzip` workarounds*) and bzip2 still run
+once, on the first read or seek that meets the end of `rapidgzip`'s output. Once the
+standard library engine has raised, it raises again at every later end of data. A
+container member does not need a check: the container declared the size, and
+`VerifyingStream` checks length and CRC. A bare zlib or raw DEFLATE stream has neither,
+which is why `AUTO` never gives one to `rapidgzip`.
 
 **The zlib Adler-32 check.** `rapidgzip` 0.16 did not check a zlib stream's Adler-32: a
 damaged body or trailer decoded with no error, sometimes short. 0.17 checks each
@@ -636,9 +534,8 @@ Measured with the tools listed on [`single-file.md`](single-file.md) §3.
 | `zlib.compress` | Detected by the probe, `PROBABLE`; reads |
 
 **Large `.gz` files contain the member magic by chance.** A body of hundreds of MiB almost
-always contains `1f 8b 08` somewhere. That is why the rapidgzip backstop's scan has zlib
-confirm each match before it takes the file for multi-member (§2.3), and why archivey does
-not try to prove a single member at open (§6).
+always contains `1f 8b 08` somewhere. That is why archivey does not try to prove a
+single member at open (§6).
 
 ## 4. Threat surface
 
@@ -650,15 +547,6 @@ gzip-specific only; the shared items are [`single-file.md`](single-file.md) §4.
   `gzip_accel`, `zlib_accel` and `deflate_accel` targets fuzz it under libFuzzer's own
   timeout, and `SECURITY.md` tells callers with a latency budget to keep it off for
   untrusted input (threat-model O5).
-- **The ISIZE backstop trusts the trailer, but only after a decode to the end.** A crafted
-  file whose ISIZE matches the bytes `rapidgzip` delivered before a soft end used to pass;
-  the compressed-position check now hands it to the standard library engine. Within a
-  decode that did reach the end, a wrong ISIZE on a member before the last raises, as
-  `rapidgzip` 0.17 compares it. A wrong ISIZE or a cut on the last member does
-  not, in a file of one member or of several: there the last member's trailer is checked
-  against the CRC-32 of the end of the output, from saved CRC-32 checkpoints (§2.3). A
-  crafted cut can still pass, by making the last eight bytes of the cut file the CRC-32
-  and length of the end of the output.
 - **The trailer lookup folds a CRC-32 over the whole output.** The reader keeps it as the
   output goes by, on the reader's thread while `rapidgzip` decodes on others, and compares
   it at the end with the eight bytes that end the file but for zero padding (§2.3). That is
@@ -671,12 +559,6 @@ gzip-specific only; the shared items are [`single-file.md`](single-file.md) §4.
   output. The end of the file is read in 96 bytes, and further back only over padding.
   Nothing in the benchmark gates holds this number (`targz_read_all_accel_on` is a
   structural case of 131072 bytes).
-- **The multi-member scan reads the whole file.** When ISIZE disagrees, the backstop scans
-  forward for a member magic in 1 MiB blocks, on an independent view, and has zlib decode
-  from each match, at most 64 KiB of input and 1 MiB of output. It runs once per stream,
-  at the end. The matches share a decode budget of 1 MiB plus one sixteenth of the bytes
-  scanned, so a file built with a header zlib accepts every few bytes costs a bounded share
-  of the scan; one that spends it is handed to the standard library engine, which decides.
 - **`FNAME` is attacker-chosen bytes.** It is reported, never used as a path.
 - **A source of back-to-back gzip headers** gives the SFX scan a candidate at every offset.
   The candidate search is linear in the source, and per-candidate decoding is bounded by
@@ -693,9 +575,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | `extra["gzip.original_filename"]` is mojibake for a non-ASCII name | **format** | RFC 1952 says Latin-1; GNU gzip writes the bytes it was given. `raw_name` has them |
 | A backward seek on a single-member `.gz` re-decodes from the start | **format** | The file records no restart points (§1). Pass `seekable_members=True` (`open_stream(seekable=True)`): the standard library engine then keeps a zlib snapshot about every MiB a read passes (§2.3), and `[seekable]` adds `rapidgzip`'s index, under `AUTO` only from 16 MiB |
 | The same truncated `.gz` raises `TruncatedError` on Linux and `CorruptionError` on Windows under `rapidgzip` | **library** | Windows loses the message detail (§2.3). Catch `ReadError` for both |
-| A multi-member `.gz` read through `rapidgzip` reads back up to 4 MiB of output at the end | **archivey** | The backstop checks the last member's trailer (§2.3), as `rapidgzip` ends a cut last member softly. The member's CRC-32 comes from CRC-32 checkpoints saved every 4 MiB, so each of at most four candidates costs a read-back of under 4 MiB, whatever the member's size. A BGZF file pays nothing. After a seek that skipped output, the skipped part of the last member is read back too, up to 64 MiB in all; past that the standard library engine decodes the whole file a second time |
-| A member after the first with a header CRC that does not match, or with reserved `FLG` bits, raises the same error with `rapidgzip` as without it | **archivey** | Measured on rapidgzip 0.16.0 (2026-10-18). A later header CRC makes rapidgzip raise, and the read falls back to zlib (`CorruptionError`). A later reserved flag is accepted by rapidgzip, but the further-member scan skips that header, the single-member trailer check fails, and the read falls back to zlib (`UnsupportedFeatureError`). The pre-start probe still sees only the first member (§2.3) |
-| A wrong ISIZE on the last member, after a seek that skipped output, hidden by four appended bytes equal to the length, reads clean under `rapidgzip` | **archivey** | A wrong ISIZE on any other member raises, as with the standard library (`rapidgzip` 0.16 read it; 0.17 compares it). The last member's ISIZE is checked by the backstop, which finds the trailer by the CRC-32 of the output, or in a file of several members by the CRC-32 of the end of the output. After a seek that skipped output there is no CRC-32 and the file's last four bytes stand in for the ISIZE in a file of one member; in that case only, four bytes appended after a wrong ISIZE, equal to the length, pass for the trailer. In a file with a further member the last member's trailer is checked whatever the last four bytes say. Found by the `gzip_accel` fuzz target |
+| A member after the first with reserved `FLG` bits reads clean under `rapidgzip`; the standard library raises `UnsupportedFeatureError` | **library** | No writer sets those bits, and every member's data is still checked by its CRC-32. The trailer backstop caught it by side effect until it was removed with the 0.17 floor (maintainer ruling, 2026-12-19, §2.3). A later header CRC that does not match makes `rapidgzip` raise (`CorruptionError`), as without it. The pre-start probe sees only the first member, whose reserved bits and header CRC are refused as without `rapidgzip` (§2.3) |
 | A truncated bare raw DEFLATE stream under `use_rapidgzip=ON` can end short with no error | **library** | No size or checksum to check it against (§2.3). `AUTO` never does this. A stream cut before its first byte of output raises, as with the accelerator off |
 | `rapidgzip` 0.16 did not check a zlib stream's Adler-32 | **library** | 0.17 checks each stream's own ("Mismatching Adler32"). archivey still checks it after `rapidgzip`, once the stream is read to its end (§2.3) |
 | Several zlib streams after empty ones, whose last trailer then matches the Adler-32 of all of them, read as one under `use_rapidgzip=ON` when read to the end (completing `read()` and bounded reads included) or after a seek to the end, which lands past every stream | **library** / **archivey** | No known writer makes the shape. A forged last trailer no longer passes: `rapidgzip` 0.17 checks each stream's own Adler-32, and the read goes to the standard library. Telling it apart from one stream costs a second decode, or a scan for further zlib headers with a probe at each: one was built, cost about 45% of a standard-library decode on every accelerated read to the end, and was removed after 0.3.0, since bounded reads of honest streams (next row) already differ (maintainer ruling, 2026-11-04). The ZIP two-stream member is the same trade ([`zip.md`](zip.md) §5); a caller who needs the standard library's result sets `use_rapidgzip=OFF` |
@@ -735,9 +615,9 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
   `parallelization=0`, archivey's setting, they hold only the start and the end of the
   stream; other settings add mid-member chunk points unrelated to member starts. There is no member or stream count accessor either:
   `add_deflate_stream_crc32` and `set_deflate_stream_crc32s` feed an imported index, they
-  do not enumerate streams at decode time. So the backstop's byte scan for a further
-  `1f 8b 08` stays, and the per-member sum cannot use the index. A change proposal to
-  detect multi-member files through the index was closed on this finding.
+  do not enumerate streams at decode time, so the per-member sum cannot use the index. A
+  change proposal to detect multi-member files through the index was closed on this
+  finding.
 - **`pigz -i` restart points.** `pigz -i` resets the window inside one member, which
   only a decode finds.
 - **Replaying the standard library engine after a `rapidgzip` abort**, to deliver the rest
@@ -772,10 +652,10 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | A cut stream under `rapidgzip` delivers the standard library's bytes; the takeover resumes at a checkpoint, and starts over at a member's end |
 | How the child's death is reported; no child → fallback and one warning |
 | The caller's source exception reaches the caller |
-| The ISIZE backstop and the empty-end fallback |
+| The empty-end fallback; every cut of a one-member or concatenated gzip raises under `ON` |
 | A cut zlib stream delivers the bytes and error of `OFF` under `ON` and `AUTO`, cut in the first block, a later block or the trailer; the declared-size exception |
 | A seek to or past the end of a cut gzip or raw DEFLATE stream gives what `OFF` gives under `ON`, whether `rapidgzip` delivered nothing or part of the data |
-| Under `rapidgzip`: the gzip check survives seeks; a chance `1f 8b 08` does not silence it; a seek that fails on data is handed over; a second zlib stream is trailing data |
+| Under `rapidgzip`: a cut or wrong-ISIZE gzip raises after any seek; a chance `1f 8b 08` hides nothing; a seek that fails on data is handed over; a second zlib stream is trailing data |
 | A raw DEFLATE source that looks like gzip, zlib or bzip2, a zlib source whose header `rapidgzip` does not take for zlib (none at all, or one with a preset dictionary), a raw DEFLATE stream cut before any output, and a declared-empty stream that does not decode give the bytes and error of `OFF` under `ON` |
 | A cut bare zlib stream under `ON` without a size raises |
 | Under `ON`, a zlib stream cut before any output whose last four bytes read `00 00 00 01` raises; after empty streams, or with a last trailer forged to cover every stream, a seek to the end lands past every stream and a read to the end returns them all (§5) |
@@ -803,10 +683,9 @@ checks the walk against the reference writer there; the macOS CI legs skip that 
 - Decisions: [ADR 0008](../decisions/0008-single-accelerator-rapidgzip.md) ·
   [ADR 0014](../decisions/0014-integrity-verdicts-from-reads-not-close.md) ·
   [`library-analysis.md`](../library-analysis.md) §gzip, §raw Deflate / zlib
-- Code: `internal/streams/codecs/` (`gzip_codec.py`: `GzipCodec`,
-  `_GzipTruncationCheckStream`; `zlib_codec.py`: `ZlibCodec`, `DeflateCodec`;
-  `rapidgzip_select.py`: the accelerator selection; `stdlib_takeover.py`;
-  `deflate_decoder.py`: `GzipDecoder`, `ZlibDecoder`; `rapidgzip_child.py`,
-  `rapidgzip_worker.py`)
+- Code: `internal/streams/codecs/` (`gzip_codec.py`: `GzipCodec`; `zlib_codec.py`:
+  `ZlibCodec`, `DeflateCodec`; `rapidgzip_select.py`: the accelerator selection;
+  `stdlib_takeover.py`; `deflate_decoder.py`: `GzipDecoder`, `ZlibDecoder`;
+  `rapidgzip_child.py`, `rapidgzip_worker.py`)
 - Handbook: [`single-file.md`](single-file.md) · [`zip.md`](zip.md) (DEFLATE members) ·
   [`tar.md`](tar.md) (`.tar.gz`)

@@ -106,7 +106,7 @@ class StreamConfig:
 
     gzip_isize_backstop: bool = False
     """Set when a seekable gzip source has a readable ISIZE trailer — enough for AUTO
-    to select rapidgzip with the ISIZE truncation check, but *not* a hard
+    to select rapidgzip (whose 0.17 floor checks every trailer itself), but *not* a hard
     ``VerifyingStream`` bound (ISIZE is mod 2**32 and multi-member trailers only cover
     the last member)."""
 

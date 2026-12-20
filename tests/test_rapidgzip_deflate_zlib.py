@@ -60,8 +60,7 @@ def _accelerator_engaged(stream: object) -> bool:
     """Whether rapidgzip decodes under ``stream``; ask before the first read, since a
     takeover replaces it."""
     inner = getattr(stream, "_inner", None)
-    # Length-verifying / ISIZE wraps sit outside the accelerator.
-    from archivey.internal.streams.codecs.gzip_codec import _GzipTruncationCheckStream
+    # Length-verifying / end-check wraps sit outside the accelerator.
     from archivey.internal.streams.codecs.rapidgzip_select import _StdlibSeekContract
     from archivey.internal.streams.codecs.stdlib_takeover import (
         _StdlibOnAcceleratorError,
@@ -76,7 +75,6 @@ def _accelerator_engaged(stream: object) -> bool:
         (
             VerifyingStream,
             _DeflateEndCheckStream,
-            _GzipTruncationCheckStream,
             _StdlibOnAcceleratorError,
             _StdlibSeekContract,
             _ZlibAdlerCheckStream,

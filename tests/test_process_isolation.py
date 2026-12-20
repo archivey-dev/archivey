@@ -34,7 +34,6 @@ from archivey.internal.streams.codecs.decoder_child import POOL
 from archivey.internal.streams.codecs.deflate_resume import stream_end
 from archivey.internal.streams.codecs.gzip_codec import (
     _gzip_header_refused,
-    _gzip_member_at,
 )
 from archivey.internal.streams.codecs.isolated import ISOLATED
 from archivey.internal.streams.codecs.rapidgzip_select import _rapidgzip_wanted
@@ -295,21 +294,19 @@ def test_a_finished_stream_gives_its_child_back_before_the_next_starts(
 def test_probe_decoders_give_their_children_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The gzip header and member probes and the raw DEFLATE end check each build a
+    """The gzip header probe and the raw DEFLATE end check each build a
     decoder for one decision; each gives its child back when it returns."""
     made = _keep_every_child(monkeypatch)
     member = gzip.compress(_PAYLOAD)
     data = member + member
     assert not _gzip_header_refused(io.BytesIO(data), ISOLATED)
-    assert _gzip_member_at(io.BytesIO(data), len(member), 1 << 20, ISOLATED)[0]
-    assert _gzip_member_at(io.BytesIO(data), 1, 1 << 20, ISOLATED)[0] is None
     raw = zlib.compressobj(wbits=-15)
     deflated = raw.compress(_PAYLOAD) + raw.flush()
     assert stream_end(io.BytesIO(deflated), None, 1 << 30, natives=ISOLATED) == (
         len(_PAYLOAD),
         False,
     )
-    assert len(made) == 4
+    assert len(made) == 2
     assert not _leased(made)
 
 

@@ -11,8 +11,10 @@ Deep dive (code citations, issue table, repros):
 `openspec/changes/rapidgzip-truncation-investigation/UPSTREAM_TRUNCATION_REPORT.md`.
 
 Archivey product mitigation (empty→stdlib fallback + single-member ISIZE backstop):
-**implemented** in `_GzipTruncationCheckStream` (OpenSpec change
-`rapidgzip-truncation-investigation`). The two defects archivey fixed on its side
+implemented in `_GzipTruncationCheckStream` (OpenSpec change
+`rapidgzip-truncation-investigation`). rapidgzip 0.17 checks every trailer and raises on
+a cut stream itself, so that backstop was removed on 2026-12-19; the empty→stdlib
+fallback stays. The two defects archivey fixed on its side
 (closing accelerators at finalization, one accelerator library per process) are §6 and
 §7 below. The three live upstream defects (a raising Python source, a truncated DEFLATE
 stream, a file object never released) are Bugs 3 to 5 in `dev-docs/known-issues.md`; §9

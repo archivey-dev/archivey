@@ -256,7 +256,7 @@ valid empty stream.
 This requirement scopes to the streams this layer owns: `DecompressorStream`
 (and every codec `Decoder` behind it) and `VerifyingStream` / the fused
 `MemberVerifier`. Other backends (the rapidgzip accelerator and its
-`_GzipTruncationCheckStream`, and any third-party wrapper) are **out of scope**
+its end checks, and any third-party wrapper) are **out of scope**
 here; they already surface content faults from `read` rather than `close`, and
 retargeting them is deferred (see the rapidgzip follow-up). The wording below is
 a standing rule for the in-scope streams, not a claim that every stream type in
@@ -622,14 +622,18 @@ output SHALL be re-decoded by the non-accelerated decoder over a fresh view of t
 source, which raises or confirms the empty stream. A seek before that first read does not
 bypass the check: on such a stream the accelerator clamps the seek to 0. Accelerator mode
 is a performance choice and SHALL NOT be observable as a difference in whether a corrupt
-source raises, with two exceptions. First, where every byte of output is covered by
+source raises, with three exceptions. First, where every byte of output is covered by
 checks the data itself declares, those checks give the verdict, and an accelerator MAY
 differ from the standard-library decoder on a stream-boundary malformation they cannot
 see: for a standalone multi-member gzip, a wrong ISIZE on a member other than the last,
 when every member's CRC-32 is still checked. rapidgzip from 0.17, the floor, compares
 that ISIZE and raises as the standard library does, so archivey no longer uses this
 exception. Second, rapidgzip on a container member's raw DEFLATE data MAY read a second
-stream as content (below).
+stream as content (below). Third, in a standalone multi-member gzip, a member after the
+first whose header sets a reserved `FLG` bit MAY read clean under rapidgzip, where the
+standard-library decoder raises `UnsupportedFeatureError`: no writer sets those bits,
+and every member's data is still checked by its CRC-32 (maintainer ruling, 2026-12-19,
+when the trailer backstop that caught it by side effect was removed).
 
 A container member's compressed data (a ZIP member's, a 7z coder's declared input) is
 one stream of its codec and nothing else. A byte of it the codec leaves after the
@@ -667,49 +671,11 @@ does not hold it, junk, zero bytes and a cut stream keep the standard library's
 verdict. zlib parses only the tail: the output before the point is rapidgzip's, checked
 by the member's CRC where the container declares one.
 
-A wrong ISIZE on the last member of a one-member gzip is not among the stream-boundary
-malformations of the first exception, whatever follows
-the member. The accelerator reads the output through a CRC-32 and finds the trailer as the
-one place near the end of the file where that CRC-32 occurs: it looks from 72 bytes before
-the end of the non-zero data to 12 bytes after it, and takes the file as ending with the
-trailer only when the CRC-32 occurs there once, followed by the length and then by nothing
-but zero padding. A forged copy of those eight bytes, whether appended after a wrong
-trailer, overlapping it or reaching back into the compressed data, leaves the real CRC-32
-as a second occurrence, so it does not stand in for the trailer. Not excluded: a copy more
-than 56 bytes after the end of the real trailer, which needs rapidgzip to read past that
-many bytes that are not a further member without an error; rapidgzip 0.16 raises on ten or
-more, except where they start a gzip header whose extra field runs past the end of the file,
-so a gzip header in the file's last 64 KiB that runs past its end SHALL hand the read to the
-stdlib engine before the trailer is looked for. In a file of several members the CRC-32 of the whole output is not the last
-member's, so it finds no trailer there. A further member that zlib confirms says only that
-the file has several members, not that the last one is whole: rapidgzip ends a last member
-cut right after its header with no error, at the end of the file. So the accelerator SHALL
-also find the last member's trailer, the eight bytes that end the file but for zero
-padding, and SHALL accept the file only when they hold the CRC-32 and the length mod 2**32
-of the last that-many bytes of the output. A wrong ISIZE or a cut on the last member,
-after any number of members before it and whatever its size, then gives the standard
-library's error. An empty last member (bgzip's end-of-file member) counts when zlib
-decodes it from a header in the 1 KiB before the end of the non-zero data, with only
-zeros after it. That CRC-32 SHALL come from the running CRC-32 of the output, saved every
-4 MiB of output, as `C(A + B) ^ crc32_combine(C(A), 0, len(B))` for the last `len(B)`
-bytes `B`, with `C(A)` carried on from the checkpoint before it by a read-back from the
-accelerator: at most four candidates, tried shortest first, each a read-back of at most
-4 MiB, whatever the size of the last member or the length a forged trailer states. A
-valid file of any size is so decided with no handover to the standard-library decoder.
-Not excluded: a crafted cut whose last eight bytes are made the CRC-32 and length of the
-end of the output, which takes choosing four bytes of the content. A last member of 4 GiB
-or more of output does not match, as its length is wrapped, and is read by the
-standard-library decoder, at the cost of a second decode.
-
-When a seek short of the end has skipped output, there is no CRC-32 of the whole output,
-and the last four bytes of the file stand in as the ISIZE of a file with no further
-member. In a file with a further member, the last member's trailer SHALL still be checked
-as above whatever the last four bytes say, and no candidate SHALL be accepted unchecked: a
-CRC-32 kept from where reading resumed covers a candidate that starts after that point,
-and for one that starts before it the skipped part is read back from the accelerator.
-That read-back SHALL be bounded, at most 64 MiB of output in all; a candidate past it
-hands the read to the standard-library decoder, which gives the right result at the cost
-of a second decode.
+A wrong ISIZE or a cut on the last member of a gzip, of one member or of several,
+whatever follows it and after any seek, SHALL give the standard library's error.
+rapidgzip 0.17, the floor, checks every member's CRC-32 and ISIZE and raises on a cut
+stream, so the system adds no trailer check of its own; a fuzz soak with archivey's
+former trailer backstop switched off found no difference (2026-12-19).
 
 #### Scenario: accelerator error parity
 

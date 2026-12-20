@@ -98,7 +98,6 @@ from archivey.internal.streams.codecs.bzip2_codec import Bzip2Codec
 from archivey.internal.streams.codecs.deflate64_codec import Deflate64Codec
 from archivey.internal.streams.codecs.gzip_codec import (
     GzipCodec,
-    gzip_has_additional_member,
 )
 from archivey.internal.streams.codecs.lzma_codec import (
     LZMA_DICTIONARY_FILTERS,
@@ -178,7 +177,6 @@ __all__ = [
     "codec_missing_speedups",
     "codec_requirement",
     "decode_lzma_filter_properties",
-    "gzip_has_additional_member",
     "is_codec_available",
     "open_codec_raw",
     "open_codec_stream",

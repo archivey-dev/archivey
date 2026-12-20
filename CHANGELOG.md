@@ -27,6 +27,10 @@ line. How to write the entry: see
   0.16.1. With 0.17.0, a gzip member before the last with a wrong size field raises,
   as it does without rapidgzip, and several zlib streams under a forged trailer read
   back as the first stream only.
+- With rapidgzip installed, a gzip member after the first whose header sets a reserved
+  flag bit now reads like a normal member; without rapidgzip it raises
+  `UnsupportedFeatureError`. archivey no longer re-reads the end of each gzip file to
+  check its size field, since rapidgzip 0.17.0 checks every member itself.
 - A RAR5 member name in bytes no RAR writer produces now reports
   `MEMBER_NAME_ENCODING_MISMATCH`, so `DiagnosticPolicy.STRICT` refuses it. RAR5
   declares every name UTF-8; the two forms RAR itself writes outside strict UTF-8 (a

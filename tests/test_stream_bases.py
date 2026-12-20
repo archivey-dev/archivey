@@ -480,10 +480,9 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         bcj2.Bcj2DecoderStream,  # owns its one resume point: the folder start
         rapidgzip_child.RapidgzipChildStream,  # asks the child's rapidgzip index
         codecs.zlib_codec._DeflateEndCheckStream,
-        codecs.gzip_codec._GzipTruncationCheckStream,
         codecs.zlib_codec._ZlibAdlerCheckStream,
         codecs.bzip2_codec._Bzip2EmptyStreamCheck,
-        codecs.stdlib_takeover._EndCheckStream,  # abstract base of the four above
+        codecs.stdlib_takeover._EndCheckStream,  # abstract base of the three above
         codecs.stdlib_takeover._StdlibOnAcceleratorError,
         codecs.rapidgzip_select._StdlibSeekContract,
         counting.OutputCountingStream,
@@ -759,10 +758,9 @@ def test_delegating_stream_close_inventory() -> None:
         counting.SeekCountingStream,
         bomb_tracker.DecodeRatioGuard,
         codecs.zlib_codec._DeflateEndCheckStream,
-        codecs.gzip_codec._GzipTruncationCheckStream,
         codecs.zlib_codec._ZlibAdlerCheckStream,
         codecs.bzip2_codec._Bzip2EmptyStreamCheck,
-        codecs.stdlib_takeover._EndCheckStream,  # abstract base of the four above
+        codecs.stdlib_takeover._EndCheckStream,  # abstract base of the three above
         codecs.stdlib_takeover._StdlibOnAcceleratorError,
         codecs.rapidgzip_select._StdlibSeekContract,
         sevenzip_pipeline._DecodedPastSizeCheck,
@@ -824,7 +822,7 @@ def test_delegating_stream_readinto_passthrough_inventory() -> None:
 
     ``DelegatingStream.readinto`` zero-copies to ``inner.readinto`` by default,
     which bypasses this class's ``read``. The production cases that override
-    ``read`` only (``_GzipTruncationCheckStream``, ``_Bzip2EmptyStreamCheck``,
+    ``read`` only (``_Bzip2EmptyStreamCheck``,
     and ``ProcessOutputStream`` with its two subclasses) set
     ``readinto_passthrough = False`` on the class and omit the constructor
     kwarg so the side effect still runs. Deleting those class flags leaves the

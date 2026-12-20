@@ -312,9 +312,6 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.streams.codecs.zlib_codec._DeflateEndCheckStream": (
         "plain assignments only"
     ),
-    "archivey.internal.streams.codecs.gzip_codec._GzipTruncationCheckStream": (
-        "plain assignments only"
-    ),
     "archivey.internal.streams.codecs.bzip2_codec._Bzip2EmptyStreamCheck": (
         "plain assignments only"
     ),

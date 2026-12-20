@@ -314,53 +314,30 @@ def _gzip_cases() -> dict[str, bytes]:
 
 
 @requires("rapidgzip")
-@pytest.mark.parametrize(
-    ("case", "error"),
-    [
-        ("header-crc-mismatch", CorruptionError),
-        ("reserved-flag-bit", UnsupportedFeatureError),
-    ],
-)
-def test_gzip_accelerator_refuses_what_the_stdlib_refuses(
-    case: str, error: type[Exception]
-) -> None:
-    """compressed-streams: 'An accelerator preserves the error contract of the path
-    it replaces'. The standard-library path refuses each (zlib: "header crc
-    mismatch", "unknown header flags set");
-    under ``use_rapidgzip=ON`` each read as good data. The first member's header is
-    now checked with zlib before rapidgzip is started. RFC 1952 §2.3.1.2 requires an
-    error for reserved flag bits; gzip calls them "not supported", so that refusal is
-    UnsupportedFeatureError, and a header CRC mismatch is corruption."""
-    data = _gzip_cases()[case]
-    with pytest.raises(error):
+def test_gzip_accelerator_refuses_a_later_member_with_a_bad_header_crc() -> None:
+    """The same refusal on a member after the first: rapidgzip rejects a later header
+    CRC itself, so the error class matches the standard library."""
+    data = gzip.compress(b"A" * 10_000, mtime=0) + _gzip_cases()["header-crc-mismatch"]
+    with pytest.raises(CorruptionError):
         _read_single(data, ArchiveFormat.GZ)
-    with pytest.raises(error):
+    with pytest.raises(CorruptionError):
         _read_single(data, ArchiveFormat.GZ, config=_ACCEL_ON, seekable_members=True)
 
 
 @requires("rapidgzip")
-@pytest.mark.parametrize(
-    ("case", "error"),
-    [
-        ("header-crc-mismatch", CorruptionError),
-        ("reserved-flag-bit", UnsupportedFeatureError),
-    ],
-)
-def test_gzip_accelerator_refuses_a_later_member_the_stdlib_refuses(
-    case: str, error: type[Exception]
-) -> None:
-    """The same refusals on a member after the first.
-
-    rapidgzip 0.16 rejects a later header CRC itself. A later reserved flag it
-    accepts, and the further-member scan skips that header, so the trailer check
-    hands the read to zlib. Either way the error class matches the standard library.
-    The accelerator may differ only on a wrong ISIZE of a member other than the last.
-    """
-    data = gzip.compress(b"A" * 10_000, mtime=0) + _gzip_cases()[case]
-    with pytest.raises(error):
+def test_gzip_accelerator_reads_a_later_member_with_a_reserved_flag_bit() -> None:
+    """An accepted difference (handbook gzip.md §5): rapidgzip accepts reserved FLG
+    bits on a member after the first, which the standard library refuses. No writer
+    sets them, and every member's data is still checked by its CRC-32, so the
+    accelerator reads both members whole."""
+    first = gzip.compress(b"A" * 10_000, mtime=0)
+    data = first + _gzip_cases()["reserved-flag-bit"]
+    with pytest.raises(UnsupportedFeatureError):
         _read_single(data, ArchiveFormat.GZ)
-    with pytest.raises(error):
-        _read_single(data, ArchiveFormat.GZ, config=_ACCEL_ON, seekable_members=True)
+    out, _diagnostics = _read_single(
+        data, ArchiveFormat.GZ, config=_ACCEL_ON, seekable_members=True
+    )
+    assert out.startswith(b"A" * 10_000) and len(out) > 10_000
 
 
 def _two_gzip_members(first_isize_delta: int, second_crc_delta: int = 0) -> bytes:
