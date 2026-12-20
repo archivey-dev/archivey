@@ -337,7 +337,6 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 
 | What you see | Where it lives | More |
 | --- | --- | --- |
-| Each accelerated bzip2 open of a caller's own stream (a file object or `io.BytesIO`) leaks about 1.7 kB of Python objects; every accelerated open, from a path too, leaks a few kB of native memory | **library** | rapidgzip keeps the file object it reads from; archivey frees the caller's stream behind it, so its size does not matter (`known-issues.md` Bug 5) |
 | `member.size` is `None` for a `.bz2` | **format** | No size field (§1) |
 | Opening a small `.bz2` decodes up to 900 kB | **format** | Open-time validation needs the first block (§1, §2.2) |
 | A backward seek re-decodes from the start | **format** | Pass `seekable_members=True`: every block read is then a seek point. A random-access read of a `.tar.bz2` keeps the points too |

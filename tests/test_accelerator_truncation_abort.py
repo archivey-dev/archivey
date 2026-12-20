@@ -1,11 +1,12 @@
-"""rapidgzip aborts the process on a truncated DEFLATE stream; archivey must not.
+"""rapidgzip could abort the process on a truncated DEFLATE stream; archivey must not.
 
-rapidgzip 0.16 calls ``std::terminate`` (SIGABRT, "The bit buffer should not contain more
-data than have been read from the file!") when it decodes a gzip, zlib or raw DEFLATE stream
-that ends early. The throw comes from a destructor in its chunk decoder, so it happens for a
-path, a real file object and an in-memory buffer alike, and no ``try/except`` in Python can
-catch it. So archivey runs rapidgzip in a child process (``rapidgzip_child.py``), and the
-abort becomes an archivey error.
+rapidgzip 0.16 called ``std::terminate`` (SIGABRT, "The bit buffer should not contain
+more data than have been read from the file!") when it decoded a gzip, zlib or raw
+DEFLATE stream that ends early. The throw came from a destructor in its chunk decoder,
+so it happened for a path, a real file object and an in-memory buffer alike, and no
+``try/except`` in Python could catch it. So archivey runs rapidgzip in a child process
+(``rapidgzip_child.py``), and the abort becomes an archivey error. rapidgzip 0.17 raises
+an exception instead; the child process stays until that is settled.
 
 Every case that could abort runs in a child interpreter as well, so a regression fails the
 test and does not kill pytest.
@@ -59,8 +60,8 @@ from tests.corruption_util import is_corruption_not_truncation
 
 pytestmark = requires("rapidgzip")
 
-# Cut sizes from the original report. The canary test below checks that each one aborts
-# raw rapidgzip on this payload.
+# Cut sizes from the original report. Each one aborted raw rapidgzip 0.16 on this
+# payload; the canary test below checks how the installed build handles them.
 _CUTS = [500, 1500, 3000]
 
 _ON = StreamConfig(
@@ -150,26 +151,31 @@ print(outcome)
 """
 
 
-def _is_prebuilt_linux_wheel(wheel_metadata: str) -> bool:
-    """True if a ``WHEEL`` file's tags name a PyPI Linux wheel (manylinux or musllinux).
+_PREBUILT_PLATFORM_TAGS = ("manylinux", "musllinux", "macosx", "win")
 
-    A build from source carries a plain ``linux_x86_64`` tag instead.
+
+def _is_prebuilt_wheel(wheel_metadata: str) -> bool:
+    """True if a ``WHEEL`` file's tags name one of rapidgzip's PyPI wheels.
+
+    Those are tagged manylinux or musllinux on Linux, macosx on macOS and win on
+    Windows. A build from source on Linux carries a plain ``linux_x86_64`` tag instead.
     """
     return any(
-        line.startswith("Tag:") and ("manylinux" in line or "musllinux" in line)
+        line.startswith("Tag:")
+        and any(f"-{tag}" in line for tag in _PREBUILT_PLATFORM_TAGS)
         for line in wheel_metadata.splitlines()
     )
 
 
-def _rapidgzip_is_prebuilt_linux_wheel() -> bool:
-    """True if the installed rapidgzip came from one of its prebuilt Linux wheels."""
+def _rapidgzip_is_prebuilt_wheel() -> bool:
+    """True if the installed rapidgzip came from one of its prebuilt wheels."""
     wheel = importlib.metadata.distribution("rapidgzip").read_text("WHEEL")
     if wheel is None:
         raise AssertionError(
             "rapidgzip has no WHEEL metadata, so the canary cannot tell which build "
             "it is testing"
         )
-    return _is_prebuilt_linux_wheel(wheel)
+    return _is_prebuilt_wheel(wheel)
 
 
 @pytest.mark.parametrize(
@@ -181,36 +187,35 @@ def _rapidgzip_is_prebuilt_linux_wheel() -> bool:
         ),
         ("Tag: cp312-cp312-musllinux_1_2_x86_64", True),
         ("Tag: cp315-cp315-linux_x86_64", False),
-        ("Tag: cp314-cp314-macosx_11_0_arm64", False),
+        ("Tag: cp314-cp314-macosx_11_0_arm64", True),
+        ("Tag: cp313-cp313-win_amd64", True),
     ],
 )
-def test_prebuilt_linux_wheel_tags(tags: str, prebuilt: bool) -> None:
+def test_prebuilt_wheel_tags(tags: str, prebuilt: bool) -> None:
     wheel = f"Wheel-Version: 1.0\nGenerator: setuptools (71.1.0)\nRoot-Is-Purelib: false\n{tags}\n"
-    assert _is_prebuilt_linux_wheel(wheel) is prebuilt
+    assert _is_prebuilt_wheel(wheel) is prebuilt
 
 
 @pytest.mark.parametrize("cut", _CUTS)
-def test_raw_rapidgzip_aborts_on_truncated_gzip(tmp_path: Path, cut: int) -> None:
-    """Canary: the upstream hazard the child process guards against still exists.
+def test_raw_rapidgzip_raises_on_truncated_gzip(tmp_path: Path, cut: int) -> None:
+    """Canary: the upstream abort the child process guards against.
 
-    rapidgzip 0.16's prebuilt Linux wheels (manylinux and musllinux) abort on each of
-    these inputs. The macOS build raises an exception on them instead ("Unexpected end
-    of file when getting block ..."), and so can a build from source: on CPython 3.15,
-    which has no wheel yet, the build on the GitHub runner raised and a local one
-    aborted. So only a prebuilt Linux wheel must abort; any other build may abort or
-    raise. Every build must not decode the truncated input without an error. If a later
-    Linux wheel stops aborting, this test fails: the signal that rapidgzip may be safe
-    to run in-process again.
+    rapidgzip 0.16's prebuilt Linux wheels aborted on each of these inputs. From 0.17
+    every prebuilt wheel (Linux, macOS, Windows) raises an exception instead, so this
+    test asserts that. A build from source may still abort or raise. No build may decode
+    the truncated input without an error. archivey keeps the child process for its
+    memory cap; if a prebuilt wheel aborts here again, this test fails, and the child is
+    needed for aborts too.
     """
     path = _write(tmp_path, "cut.gz", gzip.compress(_payload())[:-cut])
     proc = _run(_RAW_RAPIDGZIP, str(path))
     if proc.returncode != 0:
-        return  # aborted: the hazard is present
-    assert not _rapidgzip_is_prebuilt_linux_wheel(), (
-        "no abort",
-        proc.stdout,
-        proc.stderr,
-    )
+        assert not _rapidgzip_is_prebuilt_wheel(), (
+            "a prebuilt wheel aborted",
+            proc.returncode,
+            proc.stderr[-2000:],
+        )
+        return
     assert proc.stdout.strip().startswith("RAISED "), (proc.stdout, proc.stderr)
 
 

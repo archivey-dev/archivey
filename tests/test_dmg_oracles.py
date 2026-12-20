@@ -14,8 +14,8 @@ comparison grows with the reader.
   file.
 - dpp reads every path of an HFS+ file hard link as an empty file (its README: hard
   links are not supported), refuses ADC runs, reads decmpfs type 12 as an error, gives
-  APFS plain-key (case-sensitive) volumes no entries, and reads the builder's sparse
-  APFS file wrongly.
+  APFS plain-key (case-sensitive) volumes no entries, and before 0.6.0 reads the
+  builder's sparse APFS file wrongly.
 - libyal has no xz runs, fails on some bzip2 runs (``invalid run length`` / ``invalid
   origin pointer``), reads no file or symlink of the bzip2 HFS+ fixture (only its
   directories), and refuses the builder's sparse APFS file and decmpfs type 12.
@@ -29,6 +29,7 @@ import json
 import subprocess
 import sys
 import unicodedata
+from importlib import metadata
 from pathlib import Path
 
 import pytest
@@ -71,10 +72,23 @@ _REFUSED = {
 # Members the other reader gets wrong or cannot read: (reader, image id prefix) ->
 # names.
 _HFS_BUILDER_LINKS = {"sub dir/first.txt", "other/second.txt"}
+
+
+def _dpp_before(version: tuple[int, int]) -> bool:
+    """Whether the installed dpp-py is older than ``version`` (major, minor)."""
+    try:
+        parts = metadata.version("dpp-py").split(".")[:2]
+        return tuple(int(p) for p in parts) < version
+    except (metadata.PackageNotFoundError, ValueError):
+        return False
+
+
+# dpp-py 0.6.0 reads the builder's sparse APFS file.
+_DPP_SPARSE = {"sparse.bin"} if _dpp_before((0, 6)) else set()
 _WRONG = {
     ("dpp", "hfs-U"): {"hello.txt", "sub dir/hardlink.txt"},
     ("dpp", "hfs-builder"): _HFS_BUILDER_LINKS | {"comp/t12.txt", "comp/big12.bin"},
-    ("dpp", "apfs-builder"): {"sparse.bin", "comp/t12.txt"},
+    ("dpp", "apfs-builder"): _DPP_SPARSE | {"comp/t12.txt"},
     ("libyal", "apfs-builder"): {"sparse.bin", "comp/t12.txt"},
 }
 # Images where the other reader lists the directories but reads no file or symlink.

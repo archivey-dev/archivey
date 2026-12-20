@@ -254,6 +254,9 @@ class SingleFileReader(BaseArchiveReader):
             open_site=open_site,
         )
         self._source = source
+        # More than one only for a file cut into byte slices (``x.gz.part01`` …),
+        # joined before this reader sees it.
+        self._volume_count = source.volume_count
         self._stream_codec = stream_codec_for_format(format.stream)
         self._codec = self._stream_codec.codec
         self._seekable = source.seekable()
@@ -798,7 +801,7 @@ class SingleFileReader(BaseArchiveReader):
             member_count=1,
             comment=None,
             is_encrypted=False,
-            is_multivolume=False,
+            is_multivolume=self._volume_count > 1,
             cost=cost,
         )
 
@@ -808,9 +811,10 @@ class SingleFileReader(BaseArchiveReader):
         # NOT closed: it owns nothing (only stream sources are wrapped, and the caller
         # owns those), and marking it closed would poison still-open member streams —
         # which are the caller's to close and, over the rapidgzip accelerator, ABORT the
-        # process if their source dies underneath them (rapidgzip 0.16 raises C++
-        # std::invalid_argument through terminate() when a Python-file callback raises —
-        # on read, close, and the GC-time guard alike; see dev-docs/known-issues.md). Reads
+        # process if their source dies underneath them (rapidgzip 0.16 raised C++
+        # std::invalid_argument through terminate() when a Python-file callback raised —
+        # on read, close, and the GC-time guard alike; 0.17 raises on Linux instead; see
+        # dev-docs/known-issues.md and rapidgzip_child's docstring). Reads
         # after the *caller* closes their source surface as a typed error via the
         # ArchiveStream closed-handle mapping (stdlib codec paths).
         if self._pending_parts is not None:

@@ -9,10 +9,11 @@ package, because loading both into one process corrupts the heap and aborts on m
 ``test_archivey_uses_single_accelerator_library`` below and
 ``dev-docs/investigations/rapidgzip-upstream-report.md`` §7).
 
-The accelerator spawns C++ worker threads. A thread still running when the interpreter finalizes
-trips the library's guard ("Detected Python finalization from running … thread") and aborts the
-process with SIGABRT. Critically, ``join_threads()`` does **not** stop the thread — only
-``close()`` does — so a stream must be *closed*, not merely joined, before it is freed.
+The accelerator spawns C++ worker threads. In rapidgzip 0.16 a thread still running when
+the interpreter finalized tripped the library's guard ("Detected Python finalization
+from running … thread") and aborted the process with SIGABRT. Critically,
+``join_threads()`` does **not** stop the thread — only ``close()`` does — so a stream
+must be *closed*, not merely joined, before it is freed.
 
 The matrix below crosses both codecs (each via rapidgzip) × intact / corrupt / truncated input ×
 cleanup strategy, each in its own subprocess (so any abort is contained), and is emitted as a
@@ -20,17 +21,19 @@ warning for the record:
 
 - ``closed`` — ``read()`` then ``join_threads()`` + ``close()`` during the run.
 - ``cycle_gc`` / ``unclosed`` — the **raw** object finalized by the cyclic GC mid-run, or left to
-  interpreter shutdown, with **no** close. These abort on every platform measured — the
-  underlying-library behaviour archivey works around.
+  interpreter shutdown, with **no** close. With 0.16 these aborted on every platform
+  measured, the underlying-library behaviour archivey works around. 0.17 exits cleanly
+  on Linux.
 - ``guard_cycle_gc`` / ``guard_unclosed`` — the same two finalization paths but wrapped in a
   ``weakref.finalize`` guard, which **closes** the raw object when the wrapper is reclaimed.
   These exit cleanly. archivey's in-process wrapper had this guard; it is kept here as the
   record that closing is what stops the thread.
 
 Asserted invariants: ``closed`` and the two ``guard_*`` paths exit cleanly on every platform (the
-cleanup contract archivey depends on), while the raw ``cycle_gc`` / ``unclosed`` paths abort (the
-upstream behaviour; if a future release stops aborting there, the assertion flips, signalling the
-worker's close before it exits is no longer load-bearing).
+cleanup contract archivey depends on). On Linux the raw ``cycle_gc`` / ``unclosed``
+paths exit cleanly too (the 0.17 behaviour; if a release aborts there again, the
+assertion fails, signalling that the worker's close before it exits is load-bearing
+again).
 """
 
 from __future__ import annotations
@@ -165,21 +168,20 @@ def test_accelerator_shutdown_canary(fmt: str, opener: str) -> None:
                 f"— the accelerator cleanup contract is broken (close() should stop the thread)."
             )
 
-    # 2. The underlying-library behaviour, and the canary for it: a raw accelerator object
-    #    finalized *without* being closed — reclaimed by the cyclic GC ('cycle_gc') or left to
-    #    interpreter shutdown ('unclosed') — aborts with SIGABRT, because join_threads() alone
-    #    does not stop the C++ worker thread; only close() does. This is why the decoder
-    #    process closes (not merely joins) the stream before it exits. When a future release
-    #    stops aborting here, these assertions fail — the signal that the close is no longer
-    #    load-bearing. Asserted on the characterised platforms (Linux, macOS).
-    if sys.platform in ("linux", "darwin"):
-        for ungraceful in ("cycle_gc", "unclosed"):
-            rc = matrix[f"intact/{ungraceful}"]
-            assert rc != 0, (
-                f"rapidgzip {fmt}: a raw (unguarded) {ungraceful} object now exits cleanly on "
-                f"{sys.platform} (rc={rc}). The upstream interpreter-finalization abort may be "
-                f"fixed — the decoder process's close before exit may no longer be needed."
-            )
+    # 2. The underlying-library behaviour, and the canary for it: rapidgzip 0.16 aborted
+    #    (SIGABRT) when a raw accelerator object was finalized *without* being closed,
+    #    reclaimed by the cyclic GC ('cycle_gc') or left to interpreter shutdown
+    #    ('unclosed'), because join_threads() alone did not stop the C++ worker thread.
+    #    That is why the decoder process closes (not merely joins) the stream before it
+    #    exits. 0.17 exits cleanly there on Linux, macOS and Windows. If these
+    #    assertions fail again, the close before exit is load-bearing once more.
+    for ungraceful in ("cycle_gc", "unclosed"):
+        rc = matrix[f"intact/{ungraceful}"]
+        assert rc == 0, (
+            f"rapidgzip {fmt}: a raw (unguarded) {ungraceful} object aborted on "
+            f"{sys.platform} (rc={rc}). The decoder process's close before exit is "
+            f"still needed."
+        )
 
 
 _SINGLE_LIBRARY_SCRIPT = """

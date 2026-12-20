@@ -13,6 +13,7 @@ import os
 import random
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -65,10 +66,25 @@ def test_each_in_process_decoder_reports_its_memory(
         IN_PROCESS.zstd_decompressor({log_max: 20})
         IN_PROCESS.zstd_decompressor({log_max: 31})
         expected += [_TYPICAL, 1 << 20, _TYPICAL]
-    if IN_PROCESS.package_available(deps.brotli):
-        IN_PROCESS.brotli_decompressor()
-        expected.append(4 << 20)
     assert noted == expected
+
+
+@pytest.mark.skipif(
+    not IN_PROCESS.package_available(deps.brotli), reason="needs brotli"
+)
+def test_the_brotli_decoder_reports_its_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Brotli's native object (a package codec's, which imports no archivey module)
+    tells PyPy itself: the ring buffer of the default 22-bit window."""
+    from archivey.internal.streams.codecs import brotli_worker
+
+    noted: list[int] = []
+    fake = types.ModuleType("__pypy__")
+    fake.add_memory_pressure = noted.append  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "__pypy__", fake)
+    brotli_worker.BrotliNative()
+    assert noted == [4 << 20]
 
 
 class _Holder:

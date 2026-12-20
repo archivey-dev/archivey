@@ -40,13 +40,13 @@ from archivey.internal.streams.codecs.script_payload import check_gzip
 from archivey.internal.streams.codecs.stdlib_takeover import (
     _DRAIN_CHUNK,
     _drain_into,
+    _EndCheckStream,
     _seek_reached_end,
     _SourceViews,
     _StdlibOnAcceleratorError,
 )
 from archivey.internal.streams.decompressor_stream import gzip_error, release_decoder
 from archivey.internal.streams.resume import ask_resume_offset
-from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.timestamps import unix32_to_datetime
 from archivey.types import (
     ArchiveFormat,
@@ -233,7 +233,7 @@ class _CheckpointedCrc:
                 self.checkpoints.append(self.value)
 
 
-class _GzipTruncationCheckStream(DelegatingStream):
+class _GzipTruncationCheckStream(_EndCheckStream):
     """Backstop truncation detection for the rapidgzip accelerator (any seekable source).
 
     Upstream rapidgzip treats many incomplete streams as soft EOF (by design): ``read()``
@@ -359,7 +359,7 @@ class _GzipTruncationCheckStream(DelegatingStream):
         self._pos += len(data)
 
     @override
-    def read(self, size: int = -1, /) -> bytes:
+    def _read(self, size: int, /) -> bytes:
         self._checkClosed()
         if size == 0:
             return b""  # an explicit read(0) is not EOF; it must not trip the check
@@ -428,6 +428,7 @@ class _GzipTruncationCheckStream(DelegatingStream):
         while data := self._inner.read(_DRAIN_CHUNK):
             self._count(data)
 
+    @override
     def nearest_resume_offset(self, target: int) -> int | None:
         # Sits on the decompressed chain (accelerator, then maybe stdlib fallback).
         return ask_resume_offset(self._inner, target)
@@ -444,10 +445,19 @@ class _GzipTruncationCheckStream(DelegatingStream):
         if self._checked:
             return False
         self._checked = True
-        if self._pos == 0 and not self._takeover.switched:
-            self._takeover.switch_to_stdlib()
-            return True
-        return self._trailer_hands_over()
+        try:
+            if self._pos == 0 and not self._takeover.switched:
+                self._takeover.switch_to_stdlib()
+                return True
+            return self._trailer_hands_over()
+        except ArchiveyError:
+            raise  # a verdict, or the standard library's own after a handover
+        except BaseException:
+            # No verdict (the source, memory, Ctrl-C): the read that met the end seeks
+            # back to where it started, so the check stays armed for the retry.
+            if not self._takeover.switched:
+                self._checked = False
+            raise
 
     def _trailer_hands_over(self) -> bool:
         """Check the trailer at the end of the data; return whether the

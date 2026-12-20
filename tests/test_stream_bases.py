@@ -483,6 +483,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         codecs.gzip_codec._GzipTruncationCheckStream,
         codecs.zlib_codec._ZlibAdlerCheckStream,
         codecs.bzip2_codec._Bzip2EmptyStreamCheck,
+        codecs.stdlib_takeover._EndCheckStream,  # abstract base of the four above
         codecs.stdlib_takeover._StdlibOnAcceleratorError,
         codecs.rapidgzip_select._StdlibSeekContract,
         counting.OutputCountingStream,
@@ -761,6 +762,7 @@ def test_delegating_stream_close_inventory() -> None:
         codecs.gzip_codec._GzipTruncationCheckStream,
         codecs.zlib_codec._ZlibAdlerCheckStream,
         codecs.bzip2_codec._Bzip2EmptyStreamCheck,
+        codecs.stdlib_takeover._EndCheckStream,  # abstract base of the four above
         codecs.stdlib_takeover._StdlibOnAcceleratorError,
         codecs.rapidgzip_select._StdlibSeekContract,
         sevenzip_pipeline._DecodedPastSizeCheck,

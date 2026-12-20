@@ -541,15 +541,18 @@ it up from there (`dev-docs/review-loop.md`, "The ready label"). After that mode
 review, fix its findings and run the loop until Opus approves the fixes. The PR
 dashboard then puts the same model's label on again for its recheck by itself, on its
 next run, when the model asked for changes and has rounds left; you need not. After a
-conditional approval it waits until the head moves past the commit Opus read, so when
-the conditional's fixes needed no commit (a PR-body edit, a reply), put the label on
-yourself. If you
-put it on yourself, do it only after the loop's last round has approved (conditional
-included) since the model's review: the dashboard takes off a label put on before that
-approval, and so does a new commit, and so does the model's review. That model's own
-conversation is watching for the label and rechecks as soon as it sees it. After three
-rounds of that model the dashboard puts nothing on: it shows `rounds`, and the
-maintainer decides. A recheck label you take off after Opus approved stays off.
+conditional approval it waits until the head moves past the commit Opus read, or until
+the PR description is edited after the round with every review thread resolved. So push
+every code fix before you edit the description: a finding posted in the review body has
+no thread, and a description edit made while its fix is still to come lets the recheck
+start too early. When the conditional's fixes needed neither a commit nor a description
+edit (only a reply), put the label on yourself. If you put it on yourself, do it only
+after the loop's last round has approved (conditional included) since the model's
+review: the dashboard takes off a label put on before that approval, and so does a new
+commit, and so does the model's review. That model's own conversation is watching for
+the label and rechecks as soon as it sees it. After three rounds of that model the
+dashboard puts nothing on: it shows `rounds`, and the maintainer decides. A recheck
+label you take off after Opus approved stays off.
 
 **After an approving verdict with CI green**, turn on squash auto-merge
 (`enable_pr_auto_merge`, the connector tool, not `gh pr merge` or raw `gh api`) for a
