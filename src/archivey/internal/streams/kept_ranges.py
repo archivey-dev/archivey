@@ -394,17 +394,22 @@ class KeptRangesStream(DelegatingStream):
                 if here is None or whence != io.SEEK_CUR
                 else max(here + offset, 0)
             )
-            if (
-                target is not None
-                and target < max(self._high, self._reached)
-                and not _QUIET.get()
-            ):
+            furthest = max(self._high, self._reached)
+            quiet = _QUIET.get()
+            if target is not None and target < furthest and not quiet:
                 # A seek back to bytes decoded before: from here on, keep.
                 self._keeping = True
                 self._pos = here if here is not None else 0
                 return self._seek_keeping(target, io.SEEK_SET)
             self._inner_seek_any(offset, whence)
-            return self._tell_inner()
+            landed = self._tell_inner()
+            if target is None and landed < furthest and not quiet:
+                # A seek from the end (or from an unknown position) that came back
+                # over decoded bytes: the decoder went back as it would have, and
+                # from here on the stream keeps.
+                self._keeping = True
+                self._pos = landed
+            return landed
         return self._seek_keeping(offset, whence)
 
     def _inner_seek_any(self, offset: int, whence: int) -> None:
@@ -524,11 +529,17 @@ class KeptRangesStream(DelegatingStream):
                 rest = data[max(room, 0) :]
                 file = self._file
                 if file is None:
+                    # Unbuffered: a full disk fails this write here, not a later
+                    # flush or the close, after the range was published.
                     file = self._file = tempfile.TemporaryFile(  # noqa: SIM115 - closed in close()
-                        prefix="archivey-seek-"
+                        buffering=0, prefix="archivey-seek-"
                     )
                 file.seek(where + len(data) - len(rest) - _MEMORY_FIRST)
-                file.write(rest)
+                written = file.write(rest)
+                if written != len(rest):
+                    raise OSError(
+                        f"short write to the seek store: {written} of {len(rest)}"
+                    )
         except BaseException as exc:
             # Undo this write and its charge, and keep nothing more: the read goes
             # on, and a seek into what was not kept decodes again. An interrupt or a

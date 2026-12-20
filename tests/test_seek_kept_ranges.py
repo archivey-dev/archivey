@@ -574,3 +574,70 @@ def test_verify_does_not_start_the_keeping(tmp_path: Path) -> None:
         assert kept is not None
         assert not kept.keeping
         assert kept.kept_bytes == 0
+
+
+def test_a_short_write_to_the_temporary_file_stops_keeping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A full disk shows as a short write on an unbuffered file: it must fail the
+    # cache write there, not a later flush or the stream's close.
+    import tempfile
+
+    from archivey.internal.streams import kept_ranges
+
+    real = tempfile.TemporaryFile
+
+    class _Full(io.RawIOBase):
+        def __init__(self) -> None:
+            self._file = real(buffering=0)
+
+        def writable(self) -> bool:
+            return True
+
+        def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+            return self._file.seek(offset, whence)
+
+        def write(self, data: object) -> int:
+            return self._file.write(bytes(data)[:1])  # type: ignore[call-overload]
+
+        def read(self, size: int = -1) -> bytes:
+            return self._file.read(size)
+
+        def close(self) -> None:
+            self._file.close()
+            super().close()
+
+    def full(*args: object, **kwargs: object) -> io.RawIOBase:
+        return _Full()
+
+    monkeypatch.setattr(kept_ranges, "_MEMORY_FIRST", 100)
+    monkeypatch.setattr(tempfile, "TemporaryFile", full)
+    with open_archive(_zip(tmp_path), seekable_members=True) as reader:
+        with reader.open("m.bin") as stream:
+            stream.read(1000)
+            stream.seek(0)
+            assert stream.read(5000) == _PAYLOAD[:5000]
+            stream.seek(10)
+            assert stream.read(5000) == _PAYLOAD[10:5010]
+            kept = _kept(stream)
+            assert kept is not None
+            assert kept.kept_bytes == reader._nest.account.seek_kept  # type: ignore[attr-defined]
+        assert reader._nest.account.seek_kept == 0  # type: ignore[attr-defined]
+
+
+def test_a_seek_back_from_the_end_starts_keeping(tmp_path: Path) -> None:
+    with (
+        enable_measurement(),
+        open_archive(_zip(tmp_path), seekable_members=True) as reader,
+        reader.open("m.bin") as stream,
+    ):
+        assert stream.read() == _PAYLOAD
+        stream.seek(-10, io.SEEK_END)
+        assert stream.read() == _PAYLOAD[-10:]
+        kept = _kept(stream)
+        assert kept is not None
+        assert kept.keeping
+        before = _decoded(reader)
+        stream.seek(-10, io.SEEK_END)
+        assert stream.read() == _PAYLOAD[-10:]
+        assert _decoded(reader) == before
