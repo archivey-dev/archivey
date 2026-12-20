@@ -57,6 +57,7 @@ from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
+    ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
     _UsageTypeError,
@@ -4315,7 +4316,11 @@ def prefix_probe(probe: object) -> ContentProbe:
     """Adapt a plugin's ``probe(prefix)`` to the registry's probe shape.
 
     The plugin gets the peeked prefix only: no ``read_at`` and no decode allowance, so
-    it cannot make detection read more of an untrusted source. Its answer must be a
+    it cannot make detection read more of an untrusted source. A codec's probe with a
+    parameter named ``context`` is called with ``context=``, a
+    :class:`~archivey.formats.ProbeContext` held to the detection budget
+    (``codec_adapter``), and a ``ResourceLimitError`` from it propagates: "can't
+    tell", which detection records. Its answer must be a
     verdict (``REJECTED``, ``GUESS`` or ``PROBABLE``). Any other answer, ``None``, a
     bool or ``CERTAIN`` among them, is a plugin bug and taken as no match, logged as a
     probe that raises is.
@@ -4333,16 +4338,21 @@ def prefix_probe(probe: object) -> ContentProbe:
         charge_decode: Callable[[int], bool] | None = None,
         isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
         decoder_limits: DecoderLimits = DecoderLimits(),
+        context: object = None,
     ) -> ProbeVerdict:
         nonlocal warned
         # A probe that raises (a struct.unpack past a short prefix, say) is no match:
         # one plugin must not change how unrelated input fails to be detected. Out of
         # memory and OS errors are not the probe's parsing, and propagate as everywhere.
         try:
-            verdict = probe(prefix)
+            verdict = (
+                probe(prefix) if context is None else probe(prefix, context=context)
+            )
         except (MemoryError, OSError):
             raise
-        except Exception:  # noqa: BLE001 — any parsing error is a plugin bug, logged
+        except Exception as exc:
+            if context is not None and isinstance(exc, ResourceLimitError):
+                raise  # the context's decoder is over the caller's limit: "can't tell"
             # WARNING the first time, so its author sees the bug; DEBUG after that, so
             # a bad plugin does not flood every detection.
             detection_logger.log(

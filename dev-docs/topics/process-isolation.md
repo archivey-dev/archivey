@@ -235,8 +235,9 @@ the same allocation in-process would abort the caller.
   reply (`eof`, `needs_input`, the sizes of `unused_data` and `unconsumed_tail`). The
   parent rebuilds `unused_data` and `unconsumed_tail` from the input it sent, so those
   bytes do not travel back. An error comes back as module, type name and message, and is
-  rebuilt as the library's type or a stand-in (`BrotliChildError`, `PpmdChildError`), so
-  each codec's `translate` maps it as before.
+  rebuilt as the library's type or a stand-in (`PpmdChildError`), so each codec's
+  `translate` maps it as before. A package codec's listed errors (Brotli's among them)
+  come back as `NativeError` (`CodecCall.native`).
 - **rapidgzip:** gzip.md §2.3, "What crosses the boundary".
 - **How the child ended:** `child_process.is_crash` sorts the exit. A native fault signal
   (SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE), its Windows status, or the C runtime's
