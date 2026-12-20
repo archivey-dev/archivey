@@ -487,7 +487,7 @@ def test_a_call_after_the_outer_reader_closes_raises_for_a_buffered_member() -> 
     assert nested.read("a.txt") == b"a"
     reader.close()
     try:
-        with pytest.raises(ArchiveyUsageError, match="open_nested"):
+        with pytest.raises(ArchiveyUsageError, match="has been closed"):
             nested.read("c.txt")
     finally:
         nested.close()
@@ -504,8 +504,26 @@ def test_closing_the_first_reader_of_a_chain_refuses_the_third() -> None:
     assert third.read("a.txt") == b"a"
     first.close()
     try:
-        with pytest.raises(ArchiveyUsageError, match="open_nested"):
+        with pytest.raises(ArchiveyUsageError, match="has been closed"):
             third.read("c.txt")
     finally:
         third.close()
         second.close()
+
+
+def test_closing_the_outer_reader_closes_the_inner_one() -> None:
+    """Design D1: closing the outer reader closes every reader ``open_nested``
+    returned from it, so its member stream and kept bytes go at once; closing the
+    inner reader again is harmless."""
+    outer = _zip({"inner.zip": _INNER}, zipfile.ZIP_BZIP2)
+    reader = archivey.open_archive(io.BytesIO(outer))
+    nested = reader.open_nested("inner.zip")
+    assert nested.read("c.bin") == _PAYLOAD[::-1]
+    assert reader._nest.account.seek_kept > 0  # type: ignore[attr-defined]
+    (source,) = [s for s in _sources() if not s.closed]
+    reader.close()
+    assert source.closed
+    assert reader._nest.account.seek_kept == 0  # type: ignore[attr-defined]
+    with pytest.raises(ArchiveyUsageError, match="has been closed"):
+        nested.members()
+    nested.close()

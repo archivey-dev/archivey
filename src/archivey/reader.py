@@ -1172,8 +1172,8 @@ class ArchiveReader(ForwardArchiveReader):
         temporary file. Until then it counts as an open member stream of this reader,
         so without ``concurrent_operations=True`` here a second :meth:`open` or
         ``open_nested`` raises ``ArchiveyUsageError``. Closing this reader closes the
-        member stream, and a later call on the inner reader raises
-        ``ArchiveyUsageError``.
+        inner one too, with its member stream and kept bytes; a later call on it
+        raises ``ArchiveyUsageError``.
 
         Raises:
             KeyError: No member has that name.

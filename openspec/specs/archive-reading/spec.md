@@ -2243,23 +2243,23 @@ provider or an `on_diagnostic` callback) SHALL NOT join the nest.
 ### Requirement: A member opens as an archive in its reader's nest
 
 `ArchiveReader.open_nested(member, ...)` SHALL open the member as an archive with the
-reader as its parent: the same outcome, limits, totals and detection (the member's
-bytes and its name) as `open_archive(stream, parent=reader, ...)` over that member's
-data, taking the same keyword arguments except `parent`. It SHALL NOT need
-`seekable_members=True` on the reader or on any reader of the chain: its source SHALL
-seek, keeping what it decodes for seeking from the member's first byte under the
+reader as its parent: the same outcome, limits, totals and detection (the member's bytes
+and its name) as `open_archive(stream, parent=reader, ...)` over that member's data,
+taking the same keyword arguments except `parent`, `pipe` and `encoding`. It SHALL NOT
+need `seekable_members=True` on the reader or on any reader of the chain: its source
+SHALL seek, keeping what it decodes for seeking from the member's first byte under the
 nest's `SpoolLimits.max_seek_bytes` allowance, and SHALL keep nothing for a member
 stored as-is in the archive file (a member of a compressed TAR is kept). With the
-allowance spent, a backward seek SHALL decode the member again and nothing SHALL
-raise. The password SHALL NOT pass from the outer reader to the
-inner one. The returned reader SHALL own its source: closing it SHALL close the member
-stream and give back its kept bytes, and an error during the open SHALL do the same.
-While it is open it SHALL count as an open member stream of the outer reader (the busy
-rule of `concurrent_operations`), and after the outer reader closes, a call that reads
-the inner archive SHALL raise `ArchiveyUsageError`. A streaming reader SHALL refuse it
-with `ArchiveyUsageError`. Basis: change `public-open-nested` (maintainer rulings
-2026-12-14 Q1/Q1b, 2026-12-15 Q3 password not inherited and Q5 name, 2026-12-16 Q2 no
-pass support and Q4).
+allowance spent, a backward seek SHALL decode the member again and nothing SHALL raise.
+The password SHALL NOT pass from the outer reader to the inner one. The returned reader
+SHALL own its source: closing it SHALL close the member stream and give back its kept
+bytes, and an error during the open SHALL do the same. While it is open it SHALL count
+as an open member stream of the outer reader (the busy rule of `concurrent_operations`).
+Closing the outer reader SHALL close every reader `open_nested` returned from it, giving
+back their kept bytes, and a later call on one SHALL raise `ArchiveyUsageError`. A
+streaming reader SHALL refuse it with `ArchiveyUsageError`. Basis: change
+`public-open-nested` (maintainer rulings 2026-12-14 Q1/Q1b, 2026-12-15 Q3 password not
+inherited and Q5 name, 2026-12-16 Q2 no pass support and Q4).
 
 #### Scenario: opening a member as an archive
 

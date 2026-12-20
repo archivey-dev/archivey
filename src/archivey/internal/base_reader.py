@@ -65,6 +65,7 @@ import sys
 import threading
 import uuid
 import warnings
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import (
     Callable,
@@ -1240,6 +1241,10 @@ class BaseArchiveReader(ArchiveReader):
         # Its scope stack tells whether a thread is inside a member-stream call.
         self._state.scopes = self._diagnostics_collector.thread_state()
         self._closed = False
+        # The readers ``open_nested`` returned that are still open: ``close()`` closes
+        # them first (design D1, one lifetime for every source). Weak: an inner reader
+        # the caller dropped unclosed is not kept alive by its outer one.
+        self._nested_readers: weakref.WeakSet[BaseArchiveReader] = weakref.WeakSet()
         # Run once, right after teardown completes, on whichever path ran it: close(),
         # the last call out, or a pass's own end. Internal; each must not raise. The
         # fsspec file system drops its collection finalizer here.
@@ -5536,10 +5541,12 @@ class BaseArchiveReader(ArchiveReader):
         # One runtime class serves both access modes; the overloads narrow it.
         reader = cast("BaseArchiveReader", inner)
         reader._after_teardown.append(close_source)
-        # A call after this reader closes raises, though the bytes it needs may sit
-        # in a buffer above the member stream (``io.DEFAULT_BUFFER_SIZE`` is 128 KiB
-        # from Python 3.15).
-        reader._state.refuse_after(self._state)
+        # Closing this reader closes the inner one first (``_close_nested_readers``),
+        # so a later call there raises even when the bytes it needs sit in a buffer
+        # above the member stream (``io.DEFAULT_BUFFER_SIZE`` is 128 KiB from
+        # Python 3.15).
+        self._nested_readers.add(reader)
+        reader._after_teardown.append(lambda: self._nested_readers.discard(reader))
         return reader
 
     def _hold_kept_ranges(
@@ -6431,6 +6438,7 @@ class BaseArchiveReader(ArchiveReader):
         # the check above. The next close() reaches it, and so does the suspended
         # pass's own finally (see _finish_stream_shutdown_step()).
         self._state.mark_reader_closed()
+        self._close_nested_readers()
         pending = self._finish_stream_shutdown_step()
         # Unconditional: claim_teardown() refuses while a lease or a running call
         # remains, or once claimed. A running call's own release runs it then
@@ -6439,6 +6447,15 @@ class BaseArchiveReader(ArchiveReader):
         self._maybe_teardown(pending)
         if self._state.stream_shutdown_done():
             self._closed = True
+
+    def _close_nested_readers(self) -> None:
+        """Close every reader ``open_nested`` returned that is still open, and so its
+        member stream and kept bytes; a later call on one raises the closed error. An
+        inner reader's own teardown failure stays with it: this close goes on."""
+        while self._nested_readers:
+            child = self._nested_readers.pop()
+            with contextlib.suppress(Exception):
+                child.close()
 
     def _finish_stream_shutdown_step(self) -> BaseException | None:
         """Wind a suspended pass down and close member streams, if this call may.

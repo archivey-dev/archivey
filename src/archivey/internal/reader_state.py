@@ -289,10 +289,6 @@ class ReaderState:
         open_site: OpenSite | None,
     ) -> None:
         self.member_streams = member_streams
-        # The state of the reader whose member this reader reads, for a reader
-        # ``open_nested`` returned: a new call here is refused once that one closes,
-        # even when the bytes it needs sit in a buffer (:meth:`refuse_after`).
-        self._upstream: ReaderState | None = None
         # The two flags as plain attributes: a ``Flag`` membership test costs about
         # half a microsecond, and every member stream asks several times.
         self.concurrent = MemberStreams.CONCURRENT in member_streams
@@ -1372,20 +1368,6 @@ class ReaderState:
         if self.lifecycle is not LifecycleState.OPEN:
             raise closed_reader_error(op)
 
-    def refuse_after(self, upstream: ReaderState) -> None:
-        """Refuse new calls once ``upstream`` closes: this reader reads a member of
-        that one (``open_nested``)."""
-        self._upstream = upstream
-
     def _require_admissible_locked(self, op: str) -> None:
-        """Reject new public admissions after close: this reader's, or any reader's
-        above it in an ``open_nested`` chain."""
+        """Reject new public admissions after close."""
         self._require_lifecycle_open_locked(op)
-        upstream = self._upstream
-        while upstream is not None:
-            if upstream.lifecycle is not LifecycleState.OPEN:
-                raise ArchiveyUsageError(
-                    f"{op} is not available: an archive reader this one was opened "
-                    "from with open_nested() has been closed."
-                )
-            upstream = upstream._upstream
