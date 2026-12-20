@@ -30,9 +30,9 @@ version to 0.16.0`). Soft-EOF paths unchanged on inspected HEAD.
 | Topic | Class |
 | --- | --- |
 | Soft EOF on truncated gzip / empty-short success | **by design** (not a bug) — Archivey limitation; mitigate with empty→stdlib + ISIZE. macOS raises more often than Linux/Windows but still silent at cut=10. |
-| `std::terminate` on a truncated DEFLATE stream | **bug-class** — contained by a child process; known-issues Bug 4 + §2 below |
+| `std::terminate` on a truncated DEFLATE stream | **bug-class** — fixed in 0.17.0 (known-issues Bug 4); §2 below |
 | Worker threads outlive an unclosed object; two libraries in one process | fixed in archivey; §6 and §7 below |
-| `IndexedBzip2File` never releases its Python file object | **bug-class** — contained by archivey; known-issues Bug 5 + §9 below |
+| `IndexedBzip2File` never releases its Python file object | **bug-class** — fixed in 0.17.0 (known-issues Bug 5); §9 below |
 
 ## 1. Soft EOF on truncated input (by design — Archivey limitation)
 
@@ -273,4 +273,4 @@ so a service that opens many `.bz2` streams from memory grows without bound; arc
 fuzz run over this decoder ran out of memory after about 36 000 inputs before the
 workaround. Archivey now runs this decoder only in its decoder process, which reads the
 caller's stream over a pipe, so nothing leaks in the caller's process (known-issues Bug 5,
-"What remains").
+"What remains"). Fixed in rapidgzip 0.17.0.

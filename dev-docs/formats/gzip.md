@@ -26,9 +26,8 @@ behaviour and links the row.
 **Four things a reader might expect and will not find.** The gzip trailer's CRC-32 is not
 in `member.hashes`, even for a one-member file: proving there is one member means reading
 the whole file (§6). `member.size` is `None` although the trailer holds a size, for the
-same reason. With `rapidgzip`, a truncated stream is reported with the same certainty as
-without it only for a one-member gzip; a truncated raw DEFLATE stream read alone through
-`rapidgzip` under `ON` can come back short with no error (§5). And under `AUTO`, a
+same reason. With `rapidgzip`, which raises on a cut stream from 0.17, a truncated
+stream is reported as it is without it. And under `AUTO`, a
 stream opened without declared seeking gets `rapidgzip` only on Linux and macOS, when
 its compressed size is known to be at least 16 MiB and it compresses 3:1 or less (§2.3).
 Any other plain open read front to back gets the standard library.
@@ -218,9 +217,10 @@ parent's read-ahead buffer reduces, and saves about 3.4 ms per MB of compressed 
 full read, so below about 13 MB the standard library is faster
 (`scripts/investigations/bench_rapidgzip_child.py`; the numbers are in the design of the archived
 `rapidgzip-deflate-child-process` OpenSpec change). The last `AUTO`
-condition keeps a bare zlib or raw DEFLATE stream on the standard library: nothing could
-catch `rapidgzip` ending a raw DEFLATE stream early, and a zlib stream's Adler-32 is checked
-only once the stream is read to its end (below).
+condition keeps a bare zlib or raw DEFLATE stream on the standard library. It was set
+because nothing could catch `rapidgzip` 0.16 ending a raw DEFLATE stream early; 0.17
+raises there, and the condition stays as a conservative default, since a zlib stream's
+Adler-32 is still checked only once the stream is read to its end (below).
 
 **Without declared seeking, `AUTO` uses `rapidgzip` for a large read that pays.**
 `rapidgzip` is a member stream's seek machinery here, built on declared seek demand as
@@ -283,10 +283,10 @@ interpreter, and no `try` can catch it. So gzip, zlib and raw DEFLATE go through
 `RapidgzipChildStream` (`internal/streams/codecs/rapidgzip_child.py`), which runs
 `rapidgzip_worker.py` in a separate Python (`python -P`, importing nothing from archivey).
 The abort then costs the member, not the caller. `rapidgzip` 0.17, the floor since
-2026-12-19, raises an exception on the same cuts in its prebuilt Linux wheels (the
-canaries in `tests/test_accelerator_truncation_abort.py`,
+2026-12-19, raises an exception on the same cuts in its prebuilt wheels on Linux, macOS
+and Windows (the canaries in `tests/test_accelerator_truncation_abort.py`,
 `test_accelerator_bug3_trap.py` and `test_accelerator_shutdown.py` record it). The child
-stays until that holds on every platform, and because it caps the decoder's memory: 0.17
+stays because it caps the decoder's memory: 0.17
 still holds decoded chunks, about 2 GiB for a 2 MiB gzip of zeros read front to back
 (measured 2026-12-19, Linux, `parallelization=0`). bzip2 has not been seen to abort, and
 runs in the same kind of child anyway ([`bzip2.md`](bzip2.md) §2.3). The child turns off
@@ -576,7 +576,6 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | A backward seek on a single-member `.gz` re-decodes from the start | **format** | The file records no restart points (§1). Pass `seekable_members=True` (`open_stream(seekable=True)`): the standard library engine then keeps a zlib snapshot about every MiB a read passes (§2.3), and `[seekable]` adds `rapidgzip`'s index, under `AUTO` only from 16 MiB |
 | The same truncated `.gz` raises `TruncatedError` on Linux and `CorruptionError` on Windows under `rapidgzip` | **library** | Windows loses the message detail (§2.3). Catch `ReadError` for both |
 | A member after the first with reserved `FLG` bits reads clean under `rapidgzip`; the standard library raises `UnsupportedFeatureError` | **library** | No writer sets those bits, and every member's data is still checked by its CRC-32. The trailer backstop caught it by side effect until it was removed with the 0.17 floor (maintainer ruling, 2026-12-20, decision card in the rapidgzip 0.17 thread, §2.3). A later header CRC that does not match makes `rapidgzip` raise (`CorruptionError`), as without it. The pre-start probe sees only the first member, whose reserved bits and header CRC are refused as without `rapidgzip` (§2.3) |
-| A truncated bare raw DEFLATE stream under `use_rapidgzip=ON` can end short with no error | **library** | No size or checksum to check it against (§2.3). `AUTO` never does this. A stream cut before its first byte of output raises, as with the accelerator off |
 | `rapidgzip` 0.16 did not check a zlib stream's Adler-32 | **library** | 0.17 checks each stream's own ("Mismatching Adler32"). archivey still checks it after `rapidgzip`, once the stream is read to its end (§2.3) |
 | Several zlib streams after empty ones, whose last trailer then matches the Adler-32 of all of them, read as one under `use_rapidgzip=ON` when read to the end (completing `read()` and bounded reads included) or after a seek to the end, which lands past every stream | **library** / **archivey** | No known writer makes the shape. A forged last trailer no longer passes: `rapidgzip` 0.17 checks each stream's own Adler-32, and the read goes to the standard library. Telling it apart from one stream costs a second decode, or a scan for further zlib headers with a probe at each: one was built, cost about 45% of a standard-library decode on every accelerated read to the end, and was removed after 0.3.0, since bounded reads of honest streams (next row) already differ (maintainer ruling, 2026-11-04). The ZIP two-stream member is the same trade ([`zip.md`](zip.md) §5); a caller who needs the standard library's result sets `use_rapidgzip=OFF` |
 | Several zlib streams one after another, read in bounded reads to the end under `use_rapidgzip=ON`, read as one; the standard library reads the first alone and reports the rest as bytes after the stream | **library** | RFC 1950 defines one stream per file. A completing `read()` and a seek to the end stop at the first stream as with the accelerator off; bounded reads have the second stream's bytes before the end shows up, and the Adler-32 check accepts them when the standard library reproduces them stream by stream (§2.3), so they get those bytes as content and no `ARCHIVE_TRAILING_DATA`. In a container coder's data (a XAR member) the second stream raises `CorruptionError` with or without the accelerator ([`xar.md`](xar.md) §2) |

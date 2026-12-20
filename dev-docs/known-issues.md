@@ -112,15 +112,19 @@ dropped it. Ubuntu picks that up with its next sync from Debian.
 
 ## rapidgzip accelerator: upstream defects
 
-Bugs 3, 4 and 5 below were measured on rapidgzip 0.16.0. The floor is 0.17.0 since
-2026-12-19 (PyPI yanked 0.16.0 and 0.16.1). On Linux, 0.17.0's prebuilt wheels raise
-where 0.16 aborted for Bugs 3 and 4 (the canary tests record it); archivey keeps the
-child process until that is settled on every platform. Bug 5 was not re-measured. Bugs 1
-and 2 (closing accelerator objects at finalization, one accelerator library per process)
+Bugs 3, 4 and 5 below were measured on rapidgzip 0.16.0 and are fixed in 0.17.0, the
+floor since 2026-12-19 (PyPI yanked 0.16.0 and 0.16.1). 0.17.0's prebuilt wheels raise
+where 0.16 aborted, on Linux, macOS and Windows: the canary tests record it, and the
+crash search found no crash in about 250,000 damaged inputs on the three systems ([run
+50546624909](https://github.com/archivey-dev/archivey/actions/runs/50546624909), 300 s
+per codec, 2026-12-19). archivey keeps the child process anyway, for its memory cap:
+0.17 holds decoded chunks with no limit the Python API can set, about 2 GiB for a 2 MiB
+gzip of zeros ([`formats/gzip.md`](formats/gzip.md) §2.3). Bugs 1 and 2 (closing
+accelerator objects at finalization, one accelerator library per process)
 are fixed on archivey's side and written up in
 [`rapidgzip-upstream-report.md`](investigations/rapidgzip-upstream-report.md) §6 and §7.
 
-### Bug 3: rapidgzip terminates the process when its Python source raises (open)
+### Bug 3: rapidgzip terminates the process when its Python source raises (fixed in 0.17)
 
 **Symptom.** When a rapidgzip object decodes from a Python file object and a callback into
 that object raises (for example, the stream was closed underneath it), the C++ layer throws
@@ -146,14 +150,16 @@ caller's own stream that fails or is closed mid-read:
 Pinned by `tests/test_accelerator_bug3_trap.py`. The stdlib codec fallbacks raise an
 ordinary `ValueError`.
 
-**What remains.** The child process is needed until rapidgzip stops terminating.
+**What remains.** Nothing: 0.17 raises here
+(`test_bug3_untrapped_raw_rapidgzip_does_not_abort`, on every platform). The child
+process stays for its memory cap.
 
-**Upstream.** Not filed.
+**Upstream.** Fixed in 0.17.0.
 
 **Evidence.** `tests/test_accelerator_bug3_trap.py`; [`formats/bzip2.md`](formats/bzip2.md)
 §2.3.
 
-### Bug 4: rapidgzip aborts on a truncated DEFLATE stream (open, contained)
+### Bug 4: rapidgzip aborts on a truncated DEFLATE stream (fixed in 0.17)
 
 **Symptom.** rapidgzip calls `std::terminate` (SIGABRT) when it decodes a gzip, zlib or raw
 DEFLATE stream that ends early:
@@ -176,8 +182,7 @@ The abort ends the child, and
 the parent reports it by how the child ended: an abort naming this truncation is
 `TruncatedError`, another crash `CorruptionError`, SIGKILL `ResourceLimitError`, anything
 else `ReadError`. `tests/test_accelerator_truncation_abort.py` pins the reporting and
-keeps a canary that raw rapidgzip still aborts on Linux; when the canary fails, rapidgzip
-may be safe in-process again.
+keeps a canary that raw rapidgzip raises, and does not abort, on every prebuilt wheel.
 
 A crash hands the read to the standard library, which starts at the last index point the
 reader passed, so a cut stream delivers the same bytes as without rapidgzip
@@ -185,23 +190,22 @@ reader passed, so a cut stream delivers the same bytes as without rapidgzip
 everything it had decoded past the reader: up to the whole stream for a cut file of tens
 of MB with every core decoding.
 
-**What remains.** Nothing runs rapidgzip in the caller's process. To know whether the
-isolation is still needed, `scripts/investigations/accelerator_crash_search.py` runs both decoders
-in-process on damaged input, in a process it watches, and reports each crash by its
-signature; `.github/workflows/accelerator-crash-search.yml` runs it monthly and after a
-merge that changes the lockfile, on Linux, macOS and Windows. A new signature (any bzip2 crash) turns the
-run red; a run with cut inputs that no longer finds this abort suggests it is fixed.
+**What remains.** Nothing runs rapidgzip in the caller's process.
+`scripts/investigations/accelerator_crash_search.py` runs both decoders in-process on
+damaged input, in a process it watches, and reports each crash by its signature;
+`.github/workflows/accelerator-crash-search.yml` runs it monthly and after a merge that
+changes the lockfile, on Linux, macOS and Windows. A new signature (any bzip2 crash)
+turns the run red.
 
-**Upstream.** Not filed. It is the one worth filing: a destructor must not throw, and the
-input is only short, not hostile. The throw is the `Finally` guard's `bitReader.seekTo()`
-in `GzipChunk::determineUsedWindowSymbolsForLastSubchunk`; wrapping that call in
-`try`/`catch` and building 0.16.0 from source ended the aborts, and a cut stream then
-raised a catchable `RuntimeError` after every chunk before the cut.
+**Upstream.** Fixed in 0.17.0: a cut stream raises a catchable exception. Before that,
+wrapping the `Finally` guard's `bitReader.seekTo()` in
+`GzipChunk::determineUsedWindowSymbolsForLastSubchunk` in `try`/`catch` and building
+0.16.0 from source had the same effect.
 
 **Evidence.** [`rapidgzip-upstream-report.md`](investigations/rapidgzip-upstream-report.md)
 §2; the design and costs are in [`formats/gzip.md`](formats/gzip.md) §2.3.
 
-### Bug 5: rapidgzip keeps the Python file object it reads from (open, contained)
+### Bug 5: rapidgzip keeps the Python file object it reads from (fixed in 0.17)
 
 **Symptom.** `IndexedBzip2File(f)` never releases `f`: after `close()` and a garbage
 collection, a weak reference to `f` is still alive, and so is every bound method of `f` it
@@ -215,9 +219,10 @@ in-process shim between rapidgzip and the caller's stream did that, and before t
 every accelerated bzip2 open of a `BytesIO` leaked a full copy of its buffer: a fuzz run
 over the accelerated bzip2 path ran out of memory after about 36 000 inputs.
 
-**What remains.** Nothing in the caller's process.
+**What remains.** Nothing. On 0.17.0 (Linux, 2026-12-19) the file object is freed after
+`close()`, and 3,000 opens showed no RSS growth, for gzip and bzip2 alike.
 
-**Upstream.** Not filed. The report, with a ten-line reproduction, is ready in
+**Upstream.** Fixed in 0.17.0. The reproduction is in
 [`investigations/rapidgzip-upstream-report.md`](investigations/rapidgzip-upstream-report.md) §9.
 
 **Evidence.**
