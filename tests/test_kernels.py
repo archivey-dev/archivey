@@ -20,7 +20,7 @@ import weakref
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import ClassVar, NoReturn
+from typing import ClassVar, Literal, NoReturn
 
 import pytest
 
@@ -45,7 +45,6 @@ from archivey.internal.kernels import (
     CallSpeedups,
     _select,
     child as kernel_child,
-    one_shot_decoder as decoder,
     rust,
 )
 from archivey.internal.kernels.python import (
@@ -928,6 +927,38 @@ def _fake_apple(
 def _read_all(path: Path, config: ArchiveyConfig | None = None) -> dict[str, bytes]:
     with open_archive(path, config=config) as reader:
         return {m.name: reader.read(m) for m in reader.members() if m.is_file}
+
+
+def decoder(
+    name: Literal["adc", "lzfse", "lzvn"],
+    excluded: frozenset[OptionalLibrary],
+    *,
+    isolated: bool,
+) -> Callable[[bytes, int], bytes]:
+    """DMG's ADC, LZFSE or LZVN decoder (``udif.apple_decoder``) for a reader whose
+    policy turns ``excluded`` off, under ``NATIVE_DECODERS`` when ``isolated``."""
+    from archivey.formats import ReaderContext
+    from archivey.internal.backends import udif
+
+    config = ArchiveyConfig(
+        formats=FormatPolicy(exclude_libraries=excluded),
+        **({"process_isolation": ProcessIsolation.NATIVE_DECODERS} if isolated else {}),
+    )
+
+    def unused(*args: object) -> object:
+        raise AssertionError("not used")
+
+    context = ReaderContext(
+        encoding=None,
+        archive_name=None,
+        config=config,
+        decompress=unused,
+        report=unused,
+        link_target_unavailable=unused,
+        hold=unused,
+        charge_metadata=unused,
+    )
+    return udif.apple_decoder(context, name)
 
 
 def test_lzfse_uses_the_kernel_unless_switched_off_or_isolated(
