@@ -146,7 +146,7 @@ names any format, which is then honoured and the one file read as that format.
 | `open_archive([BytesIO(...), BytesIO(...)])` holding a cut `.tar.gz` | `UnsupportedFeatureError`: unnamed sources are not known to be one file |
 | `open_archive([v1.tar, v2.tar, v3.tar])` written by `tar -c -M -f v1.tar -f v2.tar -f v3.tar` (or `x.tar.part1` … by name) | One `TAR` reader over the archive GNU tar wrote, `is_multivolume = True` |
 | The same set missing `v2.tar`, or with `v1.tar` or `v3.tar` missing | `TruncatedError` naming the volume where the gap shows: at open for the first or last, when the members are listed for one in the middle |
-| `open_archive([a.tar, b.tar])`, two whole archives | `UnsupportedFeatureError`: `b.tar` continues nothing |
+| `open_archive([a.tar, b.tar])`, two whole archives | `UnsupportedFeatureError`: `b.tar` continues nothing; at open when `a.tar` has fewer than 16 members, otherwise when the members are listed (`extract_all` writes `a.tar`'s files first) |
 | `open_archive("q.part1.rar")` (or `x.7z.001`) beside its set and a stray `q.part02.rar` (`x.7z.0002`) | The set `q.part1`, `q.part2`, `q.part3`; the stray is not read |
 | `open_archive("archive.exe")` with `archive.r00` siblings | One logical RAR archive; `.exe` / `.sfx` is volume 1 |
 | `open_archive("vol.exe")` with a stub-only exe and `vol.exe.001` / `vol.7z.001` / `vol.zip.001` | One reader for that set |
