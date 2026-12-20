@@ -216,14 +216,6 @@ def test_s81_NEST_2_closed_open_nested_reader_is_freed_without_gc() -> None:
         gc.enable()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "S81-NEST-3: open_nested() opens the outer member before validating "
-        "keyword arguments, invoking callbacks and decoding on a refused call"
-    ),
-)
 def test_s81_NEST_3_refused_open_nested_validates_args_before_opening_member() -> None:
     """🟢 minor (CONFIRMED).
 

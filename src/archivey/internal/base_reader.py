@@ -5487,11 +5487,26 @@ class BaseArchiveReader(ArchiveReader):
         back.
         """
         # Imported here: ``core`` imports the backends, which import this module.
-        from archivey.core import open_archive
+        from archivey.core import _check_open_arguments, open_archive
         from archivey.internal.streams.kept_ranges import KeptRangesStream
 
         call = "open_nested()"
         self._require_random_access(call)
+        # Before the member opens: a refused call opens nothing (INV-14).
+        _check_open_arguments(
+            format=format,
+            streaming=streaming,
+            pipe=False,
+            seekable_members=seekable_members,
+            concurrent_operations=concurrent_operations,
+            config=config,
+            on_diagnostic=on_diagnostic,
+            on_source_read=on_source_read,
+            source_read_step=source_read_step,
+            parent=self,
+            encoding=None,
+            password=password,
+        )
 
         def open_member() -> ArchiveStreamImpl:
             # Opened as under ``seekable_members=True``, whatever this reader was

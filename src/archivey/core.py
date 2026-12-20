@@ -642,29 +642,20 @@ def open_archive(
     """
     open_site = capture_open_site()
 
-    format = coerce_archive_format(format, call="open_archive(format=…)")
-    if format is not None and format.container is ContainerFormat.UNKNOWN:
-        # Detection's answer for "none of the above", not a format a caller can assert;
-        # tested on the container so an unnamed pair such as (UNKNOWN, GZIP) is refused
-        # too. Refused here rather than in coerce_archive_format:
-        # format_availability(UNKNOWN) is a legitimate query that answers NONE.
-        raise _UsageValueError(
-            f"open_archive(format=…) cannot open {format!r}, which names no format; "
-            f"pass the archive's format, or None to auto-detect."
-        )
-    for flag_name, flag in (
-        ("streaming", streaming),
-        ("pipe", pipe),
-        ("seekable_members", seekable_members),
-        ("concurrent_operations", concurrent_operations),
-    ):
-        check_bool(flag, call=f"open_archive({flag_name}=…)")
-    check_config(config, call="open_archive(config=…)")
-    check_callable(on_diagnostic, call="open_archive(on_diagnostic=…)")
-    check_callable(on_source_read, call="open_archive(on_source_read=…)")
-    check_count(source_read_step, call="open_archive(source_read_step=…)")
-    _check_parent(parent)
-    check_encoding(encoding, call="open_archive(encoding=…)")
+    format = _check_open_arguments(
+        format=format,
+        streaming=streaming,
+        pipe=pipe,
+        seekable_members=seekable_members,
+        concurrent_operations=concurrent_operations,
+        config=config,
+        on_diagnostic=on_diagnostic,
+        on_source_read=on_source_read,
+        source_read_step=source_read_step,
+        parent=parent,
+        encoding=encoding,
+        password=password,
+    )
     if encoding is not None:
         warnings.warn(
             "open_archive(encoding=) is deprecated: pass "
@@ -674,41 +665,12 @@ def open_archive(
             stacklevel=caller_stacklevel(),
         )
 
-    if (streaming or pipe) and concurrent_operations:
-        mode = "pipe=True" if pipe else "streaming=True"
-        raise _UsageValueError(
-            f"open_archive({mode}) cannot be combined with "
-            "concurrent_operations=True: a forward-only pass has one progressive decoder "
-            "and cannot fan out concurrent member streams."
-        )
-    # Salvage needs a seekable source (salvage design Q9): a forward-only open is
-    # refused when its config turns salvage on, its own or, with no ``config=``, the
-    # one it inherits from ``parent=``. Archivey's own nested readers
-    # (``ReaderContext.open_nested``) are not caller opens and are not refused.
     if config is not None:
         effective_config = config
     elif parent is not None:
         effective_config = cast("BaseArchiveReader", parent)._config
     else:
         effective_config = _DEFAULT_CONFIG
-    if (streaming or pipe) and effective_config.salvage is not None:
-        mode = "pipe=True" if pipe else "streaming=True"
-        source_of_it = (
-            "a config that turns salvage on"
-            if config is not None
-            else "a parent= reader whose config turns salvage on"
-        )
-        raise _UsageValueError(
-            f"open_archive({mode}) cannot be combined with {source_of_it} "
-            "(ArchiveyConfig(salvage=...)): salvage needs random access to a "
-            "seekable file. Save the stream to a file first, then open that file"
-            + (
-                "; or pass your config with salvage off, "
-                "dataclasses.replace(config, salvage=None), to read it without salvage."
-                if config is None
-                else "."
-            )
-        )
     # Pipe mode is a single forward pass: the streaming access mode over a source
     # read as a pipe.
     streaming = streaming or pipe
@@ -884,6 +846,89 @@ def _read_as_pipe(resolved: ResolvedSource) -> ResolvedSource:
     if not source.seekable():
         return resolved
     return replace(resolved, source=ArchiveSource.read_as_pipe(source))
+
+
+def _check_open_arguments(
+    *,
+    format: ArchiveFormat | str | None,
+    streaming: bool,
+    pipe: bool,
+    seekable_members: bool,
+    concurrent_operations: bool,
+    config: ArchiveyConfig | None,
+    on_diagnostic: OnDiagnostic | None,
+    on_source_read: OnSourceRead | None,
+    source_read_step: int | None,
+    parent: ForwardArchiveReader | None,
+    encoding: str | None,
+    password: PasswordInput,
+) -> ArchiveFormat | None:
+    """Refuse the ``open_archive()`` arguments that are wrong on their own or together,
+    before anything is read; return ``format`` as an :class:`ArchiveFormat`.
+
+    Also run by ``open_nested()`` before it opens the member, so a refused call opens
+    nothing (no password callback, no solid block decoded).
+    """
+    format = coerce_archive_format(format, call="open_archive(format=…)")
+    if format is not None and format.container is ContainerFormat.UNKNOWN:
+        # Detection's answer for "none of the above", not a format a caller can assert;
+        # tested on the container so an unnamed pair such as (UNKNOWN, GZIP) is refused
+        # too. Refused here rather than in coerce_archive_format:
+        # format_availability(UNKNOWN) is a legitimate query that answers NONE.
+        raise _UsageValueError(
+            f"open_archive(format=…) cannot open {format!r}, which names no format; "
+            f"pass the archive's format, or None to auto-detect."
+        )
+    for flag_name, flag in (
+        ("streaming", streaming),
+        ("pipe", pipe),
+        ("seekable_members", seekable_members),
+        ("concurrent_operations", concurrent_operations),
+    ):
+        check_bool(flag, call=f"open_archive({flag_name}=…)")
+    check_config(config, call="open_archive(config=…)")
+    check_callable(on_diagnostic, call="open_archive(on_diagnostic=…)")
+    check_callable(on_source_read, call="open_archive(on_source_read=…)")
+    check_count(source_read_step, call="open_archive(source_read_step=…)")
+    _check_parent(parent)
+    check_encoding(encoding, call="open_archive(encoding=…)")
+    _PasswordCandidates.from_input(password)
+    if (streaming or pipe) and concurrent_operations:
+        mode = "pipe=True" if pipe else "streaming=True"
+        raise _UsageValueError(
+            f"open_archive({mode}) cannot be combined with "
+            "concurrent_operations=True: a forward-only pass has one progressive decoder "
+            "and cannot fan out concurrent member streams."
+        )
+    # Salvage needs a seekable source (salvage design Q9): a forward-only open is
+    # refused when its config turns salvage on, its own or, with no ``config=``, the
+    # one it inherits from ``parent=``. Archivey's own nested readers
+    # (``ReaderContext.open_nested``) are not caller opens and are not refused.
+    if config is not None:
+        effective_config = config
+    elif parent is not None:
+        effective_config = cast("BaseArchiveReader", parent)._config
+    else:
+        effective_config = _DEFAULT_CONFIG
+    if (streaming or pipe) and effective_config.salvage is not None:
+        mode = "pipe=True" if pipe else "streaming=True"
+        source_of_it = (
+            "a config that turns salvage on"
+            if config is not None
+            else "a parent= reader whose config turns salvage on"
+        )
+        raise _UsageValueError(
+            f"open_archive({mode}) cannot be combined with {source_of_it} "
+            "(ArchiveyConfig(salvage=...)): salvage needs random access to a "
+            "seekable file. Save the stream to a file first, then open that file"
+            + (
+                "; or pass your config with salvage off, "
+                "dataclasses.replace(config, salvage=None), to read it without salvage."
+                if config is None
+                else "."
+            )
+        )
+    return format
 
 
 def _check_parent(parent: object) -> None:
