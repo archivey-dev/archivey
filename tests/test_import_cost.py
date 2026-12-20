@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import threading
+from typing import Any, cast
 
 import pytest
 
@@ -247,7 +248,9 @@ def test_a_ctrl_c_while_a_fork_waits_for_registration_does_not_hang_the_child() 
     assert (status, child) == ("0", parent)
 
 
-def test_the_fork_hook_takes_the_lock_once_when_an_interrupt_follows_acquire() -> None:
+def test_the_fork_hook_takes_the_lock_once_when_an_interrupt_follows_acquire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """An interrupt that lands just after ``acquire()`` took the lock must not make the
     hook take it again: ``after_in_parent`` releases once, and a lock still held
     would hang every later fork."""
@@ -271,14 +274,10 @@ def test_the_fork_hook_takes_the_lock_once_when_an_interrupt_follows_acquire() -
             self.lock.release()
 
         def _recursion_count(self) -> int:
-            return self.lock._recursion_count()  # type: ignore[attr-defined]
+            return cast("Any", self.lock)._recursion_count()
 
     fake = _Interrupted()
-    real = registry._core_lock
-    registry._core_lock = fake  # type: ignore[assignment]
-    try:
-        registry._hold_core_lock_for_fork()
-        fake.release()
-        assert fake.lock._is_owned() is False  # type: ignore[attr-defined]
-    finally:
-        registry._core_lock = real
+    monkeypatch.setattr(registry, "_core_lock", fake)
+    registry._hold_core_lock_for_fork()
+    fake.release()
+    assert cast("Any", fake.lock)._is_owned() is False

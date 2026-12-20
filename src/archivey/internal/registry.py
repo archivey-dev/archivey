@@ -36,7 +36,7 @@ import os
 import threading
 from collections.abc import Callable
 from types import ModuleType
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from archivey.config import (
     DEFAULT_ARCHIVEY_CONFIG,
@@ -909,6 +909,12 @@ _core_lock = threading.RLock()
 _before_core: tuple[Callable[[], None], dict[str, ArchiveFormat]] | None = None
 
 
+def _core_lock_holds() -> int:
+    """How many times this thread holds ``_core_lock`` (0 when another thread does).
+    ``RLock._recursion_count`` is in CPython and PyPy from 3.11, but not typed."""
+    return cast("Any", _core_lock)._recursion_count()
+
+
 def _hold_core_lock_for_fork() -> None:
     """``os.fork``'s ``before`` hook: take ``_core_lock``, whatever interrupts it.
 
@@ -919,12 +925,12 @@ def _hold_core_lock_for_fork() -> None:
     ``acquire()`` has taken the lock; the hold count tells that case apart, so the
     lock is taken exactly once (``after_in_parent`` releases it once).
     """
-    count = _core_lock._recursion_count()  # type: ignore[attr-defined]
+    count = _core_lock_holds()
     while True:
         try:
             _core_lock.acquire()
         except BaseException:  # noqa: BLE001 - see the docstring
-            if _core_lock._recursion_count() > count:  # type: ignore[attr-defined]
+            if _core_lock_holds() > count:
                 return
             continue
         return
