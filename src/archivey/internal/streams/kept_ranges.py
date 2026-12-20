@@ -80,6 +80,23 @@ def quiet_seeks() -> Generator[None]:
         _QUIET.reset(token)
 
 
+_COUNT_KEPT: ContextVar[bool] = ContextVar(
+    "archivey_kept_ranges_count_kept", default=False
+)
+
+
+@contextlib.contextmanager
+def counting_kept() -> Generator[None]:
+    """Resume queries made inside count kept bytes (:meth:`KeptRangesStream.
+    nearest_resume_offset`): whether a member stream one level up needs its own
+    keeping is asked this way, since bytes this layer keeps cost it no decoding."""
+    token = _COUNT_KEPT.set(True)
+    try:
+        yield
+    finally:
+        _COUNT_KEPT.reset(token)
+
+
 # Kept bytes held in memory per stream before the rest goes to the temporary file:
 # the value RAR file-copy sources use (``backends/rar/copy_sources.py``). A tuning
 # value that never changes what a read returns; memory bytes count toward the
@@ -151,6 +168,8 @@ class KeptRangesStream(DelegatingStream):
         # Set by a seek that let the decoder go back itself and then started keeping:
         # (where it landed, where the decoder restarted). Cleared by the next call.
         self._flipped_resume: tuple[int, int] | None = None
+        # Keeping turned off for a member read in place (``_keeping_off``).
+        self._in_place = False
         # A charge came back short: seeks into what was not kept decode again.
         self._room_short = False
         # The store failed (no temporary file, a full disk): nothing more is kept.
@@ -250,8 +269,23 @@ class KeptRangesStream(DelegatingStream):
         What is kept depends on what was read before (detection's reads included), so
         a probe that asks whether a seek is cheap (``seeks_to_end_are_cheap``) would
         fill metadata, such as ``gzip.isize``, on one open and not on another. The
-        backward-seek report asks :meth:`redecode_resume`, which does count them."""
+        backward-seek report asks :meth:`redecode_resume`, which does count them.
+
+        Inside :func:`counting_kept`, a ``target`` this layer serves without decoding
+        answers ``target``: kept, or not read yet while keeping, so kept when read.
+        A member stream of an archive read from this stream (a stored member one
+        level up a chain of nested archives) then keeps nothing of its own."""
+        if _COUNT_KEPT.get() and self._serves_without_decoding(target):
+            return target
         return ask_resume_offset(self._inner, target)
+
+    def _serves_without_decoding(self, target: int) -> bool:
+        if not self._keeping or self._in_place or self._store_failed:
+            return False
+        if self._kept_index(target) is not None:
+            return True
+        furthest = max(self._high, self._ends[-1] if self._ends else 0)
+        return target >= furthest and not self._room_short
 
     def try_get_size(self) -> int | None:
         return source_byte_size(self._inner)
@@ -427,6 +461,7 @@ class KeptRangesStream(DelegatingStream):
     def _keeping_off(self) -> None:
         """Keep nothing from now on: a member stored as-is is read in place."""
         self._needs_keeping = lambda: False
+        self._in_place = True
 
     def _inner_seeks(self) -> bool:
         """Whether the decoder seeks; one that does not is opened again instead."""

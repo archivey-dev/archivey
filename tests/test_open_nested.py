@@ -448,3 +448,31 @@ def test_the_outer_password_is_not_passed_on() -> None:
             nested.read(member.name)
         with reader.open_nested("inner.zip", password="secret") as nested:
             assert nested.read(member.name) == expected
+
+
+def test_a_stored_member_one_level_up_keeps_no_second_copy() -> None:
+    """``middle.zip`` (deflated) holds ``inner.zip`` stored: the middle source keeps
+    what it decodes, so a seek back in the stored member decodes nothing and its own
+    stream keeps nothing, under ``open_nested`` and ``seekable_members=True`` alike."""
+    inner = _zip({f"m{i}.bin": random.Random(i).randbytes(10_000) for i in range(30)})
+    middle = _zip({"inner.zip": inner}, zipfile.ZIP_STORED)
+    outer = _zip({"middle.zip": middle})
+    with (
+        archivey.open_archive(io.BytesIO(outer)) as reader,
+        reader.open_nested("middle.zip") as mid,
+        mid.open_nested("inner.zip") as nested,
+    ):
+        for member in reversed(nested.members()):
+            nested.read(member)
+        # One copy of the middle member, none of the stored one inside it.
+        assert reader._nest.account.seek_kept == len(middle)  # type: ignore[attr-defined]
+    with (
+        archivey.open_archive(io.BytesIO(outer), seekable_members=True) as reader,
+        reader.open("middle.zip") as stream,
+        archivey.open_archive(stream, parent=reader, seekable_members=True) as mid,
+        mid.open("inner.zip") as stream2,
+        archivey.open_archive(stream2, parent=mid) as nested,
+    ):
+        for member in reversed(nested.members()):
+            nested.read(member)
+        assert reader._nest.account.seek_kept <= len(middle)  # type: ignore[attr-defined]

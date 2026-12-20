@@ -988,8 +988,13 @@ def _seek_back_decodes(stream: object) -> bool:
     """Whether a seek to byte 1 of the member ``stream`` reads restarts before it: a
     decoder under it, the member's own or the archive stream a member of a
     compressed TAR is a slice of, decodes the way there again. A slice of a seekable
-    source answers 1; a stream that cannot answer counts as one."""
-    resume = ask_resume_offset(stream, 1)
+    source answers 1; a stream that cannot answer counts as one. Bytes a layer below
+    keeps count as served without decoding (``counting_kept``): a stored member of
+    an archive read through ``open_nested`` keeps nothing of its own."""
+    from archivey.internal.streams.kept_ranges import counting_kept
+
+    with counting_kept():
+        resume = ask_resume_offset(stream, 1)
     return resume is not None and resume < 1
 
 
