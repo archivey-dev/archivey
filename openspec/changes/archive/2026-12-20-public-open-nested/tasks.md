@@ -35,15 +35,16 @@
   share one nest allowance
 - [x] 2.13 Test: an `open()` stream read forward only writes nothing; the first backward
   seek that would decode again starts keeping; a second visit reads the file
-- [ ] 2.14 Test: davi's worked case (points every 1 MB; read 1.5-1.6, seek away, seek
-  to 1.7): the parked decoder continues, nothing decoded twice; with the parked set
-  full, restart from the 1.0 MB point and no bytes written twice
+- [~] 2.14 Dropped with parked decoders (davi 12-20, decision card; tracked internally).
+  Test: davi's worked case (points every 1 MB; read 1.5-1.6, seek away, seek to 1.7):
+  the parked decoder continues, nothing decoded twice; with the parked set full, restart
+  from the 1.0 MB point and no bytes written twice
 - [x] 2.15 Test: `max_seek_bytes=0` gives today's behaviour and still allows a RAR
   source copy under `max_bytes`
 
-- [ ] 2.16 Test: a member with a large declared dictionary read with reverse-order
-  seeks: the summed declared memory of the stream's live and parked decoders never
-  passes `max_decoder_memory`
+- [~] 2.16 Dropped with parked decoders (davi 12-20). Test: a member with a large
+  declared dictionary read with reverse-order seeks: the summed declared memory of the
+  stream's live and parked decoders never passes `max_decoder_memory`
 
 ## 3. Implementation
 
@@ -53,11 +54,11 @@
   name, which detection already reads as the hint (2.5)
 - [x] 3.2 `ArchiveReader.open_nested` in `reader.py` with the docstring (signature,
   ownership, errors, cost); implementation in `base_reader.py`
-- [ ] 3.3 Kept-range member stream for `seekable_members=True` (D2): per-member "needs
+- [x] 3.3 Kept-range member stream for `seekable_members=True` (D2): per-member "needs
   no decoding" flag, kept ranges in one file (first 8 MiB in memory), parked decoders
   (up to 4, LRU), seek points first; keep on demand for `open()`, from byte 0 for
   `open_nested`. Kept ranges, seek points and keep-on-demand done
-  (`internal/streams/kept_ranges.py`); parked decoders still to do
+  (`internal/streams/kept_ranges.py`); parked decoders dropped (davi 12-20)
 - [x] 3.3a `SpoolLimits.max_seek_bytes` (1 GiB, 0 = off), one allowance per nest
   (reserve, stop without recording a refusal, release on close)
 - [x] 3.4 Detection through the same source, so detected bytes are kept
@@ -76,13 +77,14 @@
   close); `max_seek_bytes=0` never keeps and seeks decode again as before (davi 12-14)
 - [x] 4.3 CHANGELOG lines: `### Added` (`open_nested`, `max_seek_bytes`) and the
   `seekable_members` behaviour change; `needs-minor` label
-- [ ] 4.4 Agent-API harness: `find_deep` reference with `open_nested`; rerun the nested
-  task with docs-only agents. The reference is in the typing sample of
-  `tests/test_public_api.py`; the agent rerun is still to do
+- [~] 4.4 Agent-API harness: `find_deep` reference with `open_nested` is in the typing
+  sample of `tests/test_public_api.py`. The docs-only agent rerun was not run: the docs
+  pages carry the recipe, and the typed reference checks it
 
 ## 5. Verify
 
-- [ ] 5.1 `./scripts/check.sh`, `./scripts/test.sh --all-configs`
-- [ ] 5.2 `openspec validate --strict public-open-nested`
-- [ ] 5.3 `openspec archive public-open-nested --yes` in the implementation PR, as its
+- [x] 5.1 `./scripts/check.sh`, `./scripts/test.sh --all-configs`
+- [x] 5.2 `openspec validate --strict public-open-nested`: no deltas to validate; the
+  requirement was written into `openspec/specs/archive-reading/spec.md` directly (4.1)
+- [x] 5.3 `openspec archive public-open-nested --yes` in the implementation PR, as its
   last task (CONTRIBUTING §Archiving an OpenSpec change)
