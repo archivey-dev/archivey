@@ -26,7 +26,7 @@ from archivey.format_policy import FormatPolicy
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams import codecs as codecs_module
 from archivey.internal.streams.streamtools import source_name
-from archivey.types import MagicSignature
+from archivey.types import MagicSignature, StreamFormat
 from tests.conftest import requires, requires_binary, requires_zstd, zstd_backend
 from tests.detection_cost_util import within_budget
 from tests.streams_util import NonSeekableBytesIO
@@ -1090,9 +1090,9 @@ def _system_area_the_brotli_probe_accepts(source_length: int) -> bytes:
     because nothing claimed the image.
     """
     from archivey.internal.detection_workspace import DETECTION_LIMIT
-    from archivey.internal.streams.codecs import BrotliCodec
+    from archivey.internal.streams.codecs import stream_codec_for_format
 
-    probe = BrotliCodec()
+    probe = stream_codec_for_format(StreamFormat.BROTLI)
     for seed in range(256):
         candidate = random.Random(seed).randbytes(_ISO_SYSTEM_AREA)
         if probe.content_probe(

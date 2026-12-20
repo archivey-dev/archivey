@@ -5,7 +5,7 @@ algorithm. Codecs plug in through the :class:`Decoder` protocol (feed / flush /
 recreate / index discovery) — not by subclassing the stream.
 
 The decoders live next to their codec in :mod:`archivey.internal.streams.codecs`, as
-``<name>_decoder.py`` (``deflate_decoder``, ``brotli_decoder``, ``ppmd_decoder``,
+``<name>_decoder.py`` (``deflate_decoder``, ``ppmd_decoder``,
 ``xz_decoder``, ``lzip_decoder``, ``unix_compress_decoder``, …), with
 ``framed_decoder`` for the one-shot decompressors (bzip2, zstd, LZ4).
 

@@ -913,6 +913,36 @@ def test_the_dashboard_s_own_removal_does_not_block_the_recheck_label() -> None:
     assert dash.label_changes(own) == [("add", CODEX_READY)]
 
 
+def test_a_description_only_condition_counts_as_done_once_edited() -> None:
+    """#2147: Opus's only condition was a PR-description edit, which moves no commit,
+    so the head stayed the commit Opus read and the PR sat at `next: fixes`. A
+    description edited after the round, with no review thread open, is the fix."""
+    cond = opus_round(3, SHAS[3], "conditional", "2026-11-27T00:00:00Z")
+    proof = proof_marker(SHAS[1], "2026-11-21T12:00:00Z")
+
+    def pending(**kw) -> dict:
+        return _owed(comments=[proof, cond], commits=SHAS[:4], **kw)
+
+    edited = pending()
+    edited["lastEditedAt"] = "2026-11-27T01:00:00Z"
+    assert dash.summarize_all([edited])[0].next == "codex"
+    assert dash.label_changes(edited) == [("add", CODEX_READY)]
+    # Edited before the round: not the conditional's fix.
+    early = pending()
+    early["lastEditedAt"] = "2026-11-26T12:00:00Z"
+    assert dash.summarize_all([early])[0].next == "fixes"
+    assert dash.label_changes(early) == []
+    # Edited, but a review thread is still open: some fix is still to come.
+    open_thread = pending(threads=(True, False))
+    open_thread["lastEditedAt"] = "2026-11-27T01:00:00Z"
+    assert dash.label_changes(open_thread) == []
+    assert dash.summarize_all([open_thread])[0].next == "fixes"
+
+
+def test_the_query_reads_when_the_description_was_edited() -> None:
+    assert "lastEditedAt" in dash.QUERY
+
+
 def test_many_label_events_do_not_stop_the_recheck_label() -> None:
     """Every label event is read (`test_label_events_come_from_rest_every_page`), so
     many of them hide no person's removal: the owed label goes on."""

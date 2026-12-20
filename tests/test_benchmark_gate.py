@@ -109,7 +109,7 @@ def test_benchmark_structural_gate(tmp_path: Path) -> None:
     if unmeasured_accel and accel_used and (_running_in_ci() or _rapidgzip_available()):
         pytest.fail(
             "accelerator ON cases did not run: "
-            f"{unmeasured_accel}. Install the '[seekable]' extra (rapidgzip>=0.16.0); "
+            f"{unmeasured_accel}. Install the '[seekable]' extra (rapidgzip>=0.17.0); "
             "the CI matrix gets it via --extra all."
         )
 

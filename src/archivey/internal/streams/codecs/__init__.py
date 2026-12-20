@@ -61,7 +61,7 @@ The package, one module per codec plus the shared pieces:
   ``rapidgzip_worker`` are rapidgzip's own child: it starts from the same worker script
   and frame format, with messages of its own. ``callers_source`` marks an exception that
   the caller's own source raised, so no layer translates it.
-- The engines: ``<name>_decoder`` (``deflate``, ``brotli``, ``ppmd``, ``deflate64``,
+- The engines: ``<name>_decoder`` (``deflate``, ``ppmd``, ``deflate64``,
   ``xz``, ``lzip``, ``lzo``, ``unix_compress``, ``lzma_filter``, ``zip_legacy``, and
   ``lzx``, which only the CAB reader uses) and ``framed_decoder`` for the libraries
   that decode one stream at a time.
@@ -93,7 +93,6 @@ from archivey.internal.streams.codecs.base import (
     ProbeReadAt,
     StreamCodec,
 )
-from archivey.internal.streams.codecs.brotli_codec import BrotliCodec
 from archivey.internal.streams.codecs.bzip2_codec import Bzip2Codec
 from archivey.internal.streams.codecs.deflate64_codec import Deflate64Codec
 from archivey.internal.streams.codecs.gzip_codec import (
@@ -146,7 +145,6 @@ __all__ = [
     "LZMA_DICTIONARY_FILTERS",
     "LZMA_FILTER_IDS",
     "AnyStreamFormat",
-    "BrotliCodec",
     "Bzip2Codec",
     "Codec",
     "CodecBackend",

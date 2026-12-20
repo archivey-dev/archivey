@@ -479,8 +479,9 @@ to no data phase, and its rule is today's, kept:
   decodes a trial piece, and core's internal probe shape gives it a bounded
   `read_at`, a `charge_decode` allowance, the caller's `process_isolation` and the
   decoder limits. Step 0 makes that a public argument (a probe context), optional so
-  that a one-line probe stays one line. A trial decode by a native library runs in
-  the child, as any other decode of that codec does (R4).
+  that a one-line probe stays one line: `ProbeContext` (a Protocol), given to a probe
+  with a keyword-only `context` parameter (done). A trial decode by a native library
+  runs in the child, as any other decode of that codec does (R4).
 - A probe grades its answer. Today the grade for Brotli is worked out in core's
   own detection code (`_brotli_probe_confidence`, which imports Brotli's framing
   parser): `PROBABLE` when the extension agrees or the first block is compressed,
@@ -706,6 +707,9 @@ bzip3, Snappy and `.Z` each subclass the internal `StreamCodec`
 - The kernel switch (`kernels`, `LzwDecompressor`), used by lzop and `.Z`: the public
   kernel helper, as for CAB, LHA and DMG.
 - `detection_workspace`, used by Brotli's probe: the probe context (§4).
+- The source itself, used by Brotli's decoder to replay up to a failure (brotli fails
+  the same way on damage and on bytes after the stream): `CodecCall.reopen_input()`, a
+  reader of the decoder's input again from its first byte, `None` on a pipe.
 - `script_payload.check_lz4`, shared by lz4 and makeself: public, or one copy in each
   package.
 - The diagnostics collector and the timestamp helper: public, as for the readers.

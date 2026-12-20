@@ -108,6 +108,7 @@ from archivey.internal.streams.decompressor_stream import (
     DataAfterEndError,
     retire_decoder_children,
 )
+from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import SlicingStream, read_exact
 from archivey.internal.streams.streamtools.base import DelegatingStream
@@ -117,7 +118,7 @@ from archivey.internal.streams.streamtools.binaryio import (
 )
 
 if TYPE_CHECKING:
-    from _typeshed import WriteableBuffer
+    from _typeshed import ReadableBuffer, WriteableBuffer
 
     from archivey.types import OptionalLibrary
 
@@ -852,39 +853,85 @@ class _DecodedPastSizeCheck(DelegatingStream):
         self._label = label
         self._position = 0
         self._checked = False
+        # The output a read took before its probe raised an error that is not a
+        # verdict: the next read probes again, then returns it.
+        self._held = b""
+        # The probe's verdict (surplus output, input after the end), raised again
+        # by every later read: a retry must not take the end for a clean one.
+        self._verdict: KeptError | None = None
 
     @override
-    def read(self, n: int = -1, /) -> bytes:
+    def read(self, n: int | None = -1, /) -> bytes:
         self._checkClosed()
+        if n is None:
+            n = -1
         if n == 0:
             return b""
+        if self._held or self._verdict is not None:
+            return self._take_held(n)
         data = read_blocking(self._inner, n)
-        self._count(len(data))
+        self._count(data, len(data))
         return data
 
     @override
     def readinto(self, b: WriteableBuffer, /) -> int:
         self._checkClosed()
+        if self._held or self._verdict is not None:
+            with memoryview(b) as view, view.cast("B") as flat:
+                data = self._take_held(len(flat))
+                flat[: len(data)] = data
+            return len(data)
         n = readinto_or_read(self._inner, b)
-        self._count(n)
+        self._count(b, n)
         return n
 
-    def _count(self, n: int) -> None:
+    def _take_held(self, n: int) -> bytes:
+        self._probe()
+        held = self._held
+        if 0 <= n < len(held):
+            self._held = held[n:]
+            return held[:n]
+        self._held = b""
+        return held
+
+    def _count(self, data: ReadableBuffer, n: int) -> None:
         self._position += n
         if self._position > self._size:
             self._raise_surplus()
         if self._position == self._size and not self._checked:
-            self._checked = True
             try:
-                surplus = self._inner.read(1)
-            except DataAfterEndError:
-                # Input after the stream's end inside the coder's span: 7-Zip's
-                # data error. The span excludes AES padding (``pack_size``).
+                self._probe()
+            except BaseException:
+                if self._verdict is None and n:
+                    # The bytes left the decoder: keep them for the retry.
+                    with memoryview(data) as view:
+                        self._held = view.cast("B")[:n].tobytes()
                 raise
-            except (ArchiveyError, lzma.LZMAError, EOFError):
-                surplus = b""
-            if surplus:
+
+    def _probe(self) -> None:
+        """Read one byte past the declared size (once), and raise if it decodes."""
+        verdict = self._verdict
+        if verdict is not None:
+            verdict.raise_again()
+        if self._checked:
+            return
+        try:
+            surplus = self._inner.read(1)
+        except DataAfterEndError as exc:
+            # Input after the stream's end inside the coder's span: 7-Zip's
+            # data error. The span excludes AES padding (``pack_size``).
+            self._verdict = KeptError.of(exc)
+            self._checked = True
+            raise
+        except (ArchiveyError, lzma.LZMAError, EOFError):
+            surplus = b""
+        self._checked = True
+        if surplus:
+            try:
                 self._raise_surplus()
+            except CorruptionError as exc:
+                self._verdict = KeptError.of(exc)
+                raise
 
     def _raise_surplus(self) -> None:
         raise CorruptionError(
@@ -893,10 +940,20 @@ class _DecodedPastSizeCheck(DelegatingStream):
         )
 
     @override
+    def tell(self) -> int:
+        self._checkClosed()
+        # The held bytes have left the decoder but not reached the caller.
+        return self._inner.tell() - len(self._held)
+
+    @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
+        if whence == io.SEEK_CUR and self._held:
+            offset, whence = self.tell() + offset, io.SEEK_SET
         self._position = self._inner.seek(offset, whence)
         self._checked = False
+        self._held = b""
+        self._verdict = None
         return self._position
 
     def nearest_resume_offset(self, target: int) -> int | None:
