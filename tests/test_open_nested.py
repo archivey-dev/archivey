@@ -527,3 +527,29 @@ def test_closing_the_outer_reader_closes_the_inner_one() -> None:
     with pytest.raises(ArchiveyUsageError, match="has been closed"):
         nested.members()
     nested.close()
+
+
+def test_a_close_during_open_nested_closes_the_new_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``close()`` on another thread may land after ``open_nested``'s admission and
+    before the new reader is recorded: the call raises and the reader it built is
+    closed, its kept bytes given back."""
+    import archivey.core
+
+    real = archivey.core.open_archive
+    outer_box: list[archivey.ArchiveReader] = []
+
+    def open_then_close(*args: object, **kwargs: object) -> object:
+        inner = real(*args, **kwargs)  # type: ignore[arg-type]
+        outer_box[0].close()
+        return inner
+
+    outer = _zip({"inner.zip": _INNER}, zipfile.ZIP_BZIP2)
+    reader = archivey.open_archive(io.BytesIO(outer))
+    outer_box.append(reader)
+    monkeypatch.setattr(archivey.core, "open_archive", open_then_close)
+    with pytest.raises(ArchiveyUsageError, match="has been closed"):
+        reader.open_nested("inner.zip")
+    assert reader._nest.account.seek_kept == 0  # type: ignore[attr-defined]
+    assert not _sources()

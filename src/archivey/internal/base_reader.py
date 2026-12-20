@@ -219,10 +219,12 @@ from archivey.internal.open_site import OpenSite
 from archivey.internal.password import is_unverified_data_error
 from archivey.internal.password_confirm import UnverifiedPasswordReadWatch
 from archivey.internal.reader_state import (
+    LifecycleState,
     LiveStreamReservation,
     OperationToken,
     PassKind,
     ReaderState,
+    closed_reader_error,
     is_closed_reader_error,
 )
 from archivey.internal.remote import source_change
@@ -5547,6 +5549,14 @@ class BaseArchiveReader(ArchiveReader):
         # Python 3.15).
         self._nested_readers.add(reader)
         reader._after_teardown.append(lambda: self._nested_readers.discard(reader))
+        if self._state.lifecycle is not LifecycleState.OPEN:
+            # ``close()`` on another thread marked this reader closed after this
+            # call's admission; its drain may have run before the ``add``. Checked
+            # after the ``add``: one of the two sees the other, so no inner reader
+            # outlives this one.
+            with contextlib.suppress(Exception):
+                reader.close()
+            raise closed_reader_error(call)
         return reader
 
     def _hold_kept_ranges(
@@ -6451,9 +6461,14 @@ class BaseArchiveReader(ArchiveReader):
     def _close_nested_readers(self) -> None:
         """Close every reader ``open_nested`` returned that is still open, and so its
         member stream and kept bytes; a later call on one raises the closed error. An
-        inner reader's own teardown failure stays with it: this close goes on."""
-        while self._nested_readers:
-            child = self._nested_readers.pop()
+        inner reader's own teardown failure is dropped, as ``close_source`` drops the
+        source's: this close goes on. An inner reader's teardown on another thread
+        may discard it from the set at any moment, so the drain never tests first."""
+        while True:
+            try:
+                child = self._nested_readers.pop()
+            except KeyError:
+                return
             with contextlib.suppress(Exception):
                 child.close()
 
