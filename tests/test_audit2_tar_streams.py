@@ -13,6 +13,7 @@ import lzma
 import os
 import random
 import struct
+import sys
 import tarfile
 import zlib
 from pathlib import Path
@@ -339,12 +340,21 @@ def test_gzip_accelerator_refuses_what_the_stdlib_refuses(
 
 
 @requires("rapidgzip")
-def test_gzip_accelerator_refuses_a_later_member_with_a_bad_header_crc() -> None:
-    """The same refusal on a member after the first: rapidgzip rejects a later header
-    CRC itself, so the error class matches the standard library."""
-    data = gzip.compress(b"A" * 10_000, mtime=0) + _gzip_cases()["header-crc-mismatch"]
+def test_gzip_accelerator_on_a_later_member_with_a_bad_header_crc() -> None:
+    """A member after the first with a bad header CRC. rapidgzip's ISA-L build (Linux,
+    Windows) rejects it itself, so the error class matches the standard library. Its
+    macOS build has no ISA-L and reads it clean: an accepted difference (handbook
+    gzip.md §5), since the member's data is still checked by its CRC-32."""
+    first = gzip.compress(b"A" * 10_000, mtime=0)
+    data = first + _gzip_cases()["header-crc-mismatch"]
     with pytest.raises(CorruptionError):
         _read_single(data, ArchiveFormat.GZ)
+    if sys.platform == "darwin":
+        out, _diagnostics = _read_single(
+            data, ArchiveFormat.GZ, config=_ACCEL_ON, seekable_members=True
+        )
+        assert out.startswith(b"A" * 10_000) and len(out) > 10_000
+        return
     with pytest.raises(CorruptionError):
         _read_single(data, ArchiveFormat.GZ, config=_ACCEL_ON, seekable_members=True)
 

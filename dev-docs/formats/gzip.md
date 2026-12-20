@@ -361,9 +361,11 @@ found no difference from the standard library. So the backstop was removed. What
    (`_StdlibOnAcceleratorError`), which gives the verdict: damage, or bytes after the
    last member.
 
-The one shape the backstop caught that `rapidgzip` does not: a member after the first
+The shapes the backstop caught that `rapidgzip` does not: a member after the first
 with a reserved `FLG` bit reads clean under `rapidgzip`, where the standard library
-raises `UnsupportedFeatureError` (§5). The backstop caught it only by side effect.
+raises `UnsupportedFeatureError`; and on `rapidgzip`'s macOS build, which has no ISA-L,
+a later member whose header CRC does not match reads clean too, where the standard
+library raises `CorruptionError` (§5). The backstop caught both only by side effect.
 
 The raw DEFLATE end check (§2.3, *Other `rapidgzip` workarounds*) and bzip2 still run
 once, on the first read or seek that meets the end of `rapidgzip`'s output. Once the
@@ -444,9 +446,10 @@ decoder must refuse. Before starting it, `_gzip_header_refused` feeds the source
 gzip window until the first byte of output; if zlib refuses, the stream opens on the
 standard library engine instead, which raises the same error on the first read as with the
 accelerator off. That probe sees only the first member, because `rapidgzip` does not say
-where later members start. On a later member, `rapidgzip` rejects a header CRC that does
-not match itself, so the read raises as with the accelerator off; a later reserved flag
-it accepts, which is the one difference the handbook records (§5).
+where later members start. On a later member, `rapidgzip`'s ISA-L build (Linux,
+Windows) rejects a header CRC that does not match itself, so the read raises as with the
+accelerator off; its macOS build accepts it, and every build accepts a later reserved
+flag. The handbook records both differences (§5).
 
 **A wrong ISIZE on a member before the last raises under `rapidgzip` too.** `rapidgzip`
 0.16 checked every member's CRC-32 but not the ISIZE of one that another member follows,
@@ -563,7 +566,8 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | `extra["gzip.original_filename"]` is mojibake for a non-ASCII name | **format** | RFC 1952 says Latin-1; GNU gzip writes the bytes it was given. `raw_name` has them |
 | A backward seek on a single-member `.gz` re-decodes from the start | **format** | The file records no restart points (§1). Pass `seekable_members=True` (`open_stream(seekable=True)`): the standard library engine then keeps a zlib snapshot about every MiB a read passes (§2.3), and `[seekable]` adds `rapidgzip`'s index, under `AUTO` only from 16 MiB |
 | The same truncated `.gz` raises `TruncatedError` on Linux and `CorruptionError` on Windows under `rapidgzip` | **library** | Windows loses the message detail (§2.3). Catch `ReadError` for both |
-| A member after the first with reserved `FLG` bits reads clean under `rapidgzip`; the standard library raises `UnsupportedFeatureError` | **library** | No writer sets those bits, and every member's data is still checked by its CRC-32. The trailer backstop caught it by side effect until it was removed with the 0.17 floor (maintainer ruling, 2026-12-20, decision card in the rapidgzip 0.17 thread, §2.3). A later header CRC that does not match makes `rapidgzip` raise (`CorruptionError`), as without it. The pre-start probe sees only the first member, whose reserved bits and header CRC are refused as without `rapidgzip` (§2.3) |
+| A member after the first with reserved `FLG` bits reads clean under `rapidgzip`; the standard library raises `UnsupportedFeatureError` | **library** | No writer sets those bits, and every member's data is still checked by its CRC-32. The trailer backstop caught it by side effect until it was removed with the 0.17 floor (maintainer ruling, 2026-12-20, decision card in the rapidgzip 0.17 thread, §2.3). A later header CRC that does not match makes `rapidgzip` raise (`CorruptionError`), as without it, except on macOS (next row). The pre-start probe sees only the first member, whose reserved bits and header CRC are refused as without `rapidgzip` (§2.3) |
+| On macOS, a member after the first whose header CRC does not match reads clean under `rapidgzip`; the standard library raises `CorruptionError` | **library** | `rapidgzip`'s macOS build has no ISA-L, and its zlib path does not check a later header CRC; the ISA-L build (Linux, Windows) refuses it. Same kind of difference as the reserved flag above: the header is not data, and the member's data is still checked by its CRC-32 (maintainer ruling, 2026-12-20, decision card in the rapidgzip 0.17 thread) |
 | `rapidgzip` 0.16 did not check a zlib stream's Adler-32 | **library** | 0.17 checks each stream's own ("Mismatching Adler32"). archivey still checks it after `rapidgzip`, once the stream is read to its end (§2.3) |
 | Several zlib streams after empty ones, whose last trailer then matches the Adler-32 of all of them, read as one under `use_rapidgzip=ON` when read to the end (completing `read()` and bounded reads included) or after a seek to the end, which lands past every stream | **library** / **archivey** | No known writer makes the shape. A forged last trailer no longer passes: `rapidgzip` 0.17 checks each stream's own Adler-32, and the read goes to the standard library. Telling it apart from one stream costs a second decode, or a scan for further zlib headers with a probe at each: one was built, cost about 45% of a standard-library decode on every accelerated read to the end, and was removed after 0.3.0, since bounded reads of honest streams (next row) already differ (maintainer ruling, 2026-11-04). The ZIP two-stream member is the same trade ([`zip.md`](zip.md) §5); a caller who needs the standard library's result sets `use_rapidgzip=OFF` |
 | Several zlib streams one after another, read in bounded reads to the end under `use_rapidgzip=ON`, read as one; the standard library reads the first alone and reports the rest as bytes after the stream | **library** | RFC 1950 defines one stream per file. A completing `read()` and a seek to the end stop at the first stream as with the accelerator off; bounded reads have the second stream's bytes before the end shows up, and the Adler-32 check accepts them when the standard library reproduces them stream by stream (§2.3), so they get those bytes as content and no `ARCHIVE_TRAILING_DATA`. In a container coder's data (a XAR member) the second stream raises `CorruptionError` with or without the accelerator ([`xar.md`](xar.md) §2) |
@@ -625,7 +629,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | A cut or wrong-ISIZE last member of a concatenated gzip or BGZF file raises through `rapidgzip`, at every cut point; a valid one reads with no handover |
 | Multi-member, NUL padding, trailing junk after the payload |
 | Member starts and BGZF blocks are seek points; the walk stops at a plain member; the BGZF sizes are trusted; a size query does not walk |
-| The first member's bad header CRC or reserved flag raises the same error with `rapidgzip` as without it; so does a later member's bad header CRC, while a later reserved flag reads clean under `rapidgzip` (§5) |
+| The first member's bad header CRC or reserved flag raises the same error with `rapidgzip` as without it; so does a later member's bad header CRC except on macOS, while a later reserved flag reads clean under `rapidgzip` (§5) |
 | A member after NULs is trailing data, and strict refuses it, with `rapidgzip` off, `AUTO` and on, for a read and a seek; NULs at the end and members with nothing between them stay silent |
 | A truncated stream gives its prefix to sized reads and raises |
 | `FNAME`, Latin-1, `MTIME` |

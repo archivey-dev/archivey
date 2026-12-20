@@ -155,8 +155,10 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
     `use_rapidgzip=ON`: reading it to the end, or seeking there, returns every stream, where the
     standard library returns the first and reports the rest as trailing data. The third is a `.gz`
     file whose second or later member sets a header flag bit the format reserves: it reads with no
-    error, where the standard library raises `UnsupportedFeatureError`. Each member's data is still
-    checked against its CRC-32. Turn rapidgzip off if your code must refuse the first or third
+    error, where the standard library raises `UnsupportedFeatureError`. On macOS, where rapidgzip is
+    built without ISA-L, the same goes for a later member whose header checksum does not match (the
+    standard library raises `CorruptionError`). Each member's data is still checked against its
+    CRC-32. Turn rapidgzip off if your code must refuse the first or third
     shape, or read only the first stream of the second (add `DiagnosticPolicy.STRICT` to refuse the
     second).
 
