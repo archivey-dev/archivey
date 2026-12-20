@@ -44,7 +44,7 @@ from archivey import (
     format_availability,
     open_archive,
 )
-from archivey.config import DecoderLimits
+from archivey.config import DecoderLimits, SpoolLimits
 from archivey.cost import AccessCost, ListingCost, StreamCapability
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode, MemberTimestampContext
@@ -2395,12 +2395,32 @@ def test_decoded_concurrent_reads(decoded: _DecodedFixture, tmp_path: Path) -> N
     assert results == {n: _DECODED_DATA[n] for n in ("c.bin", "docs/a.txt", "b.bin")}
 
 
-def test_decoded_seekable_members(decoded: _DecodedFixture, tmp_path: Path) -> None:
-    """With seekable_members=True, decoded data seeks: back by walking again."""
+@pytest.mark.parametrize(
+    ("max_seek_bytes", "walks"),
+    [
+        # The listing, the open, and one walk from the start for the first seek back
+        # (seek(5) after reading to 1010); the forward seek reads on. From that seek
+        # the stream keeps what it decodes (SpoolLimits.max_seek_bytes), so seek(0)
+        # reads [0, 15) from the kept bytes and the decoder goes on from 15.
+        (None, 3),
+        # Nothing kept: seek(0) walks again from the start too.
+        (0, 4),
+    ],
+)
+def test_decoded_seekable_members(
+    decoded: _DecodedFixture, tmp_path: Path, max_seek_bytes: int | None, walks: int
+) -> None:
+    """With seekable_members=True, decoded data seeks: back by walking again, until
+    the kept bytes serve it."""
     fmt, reader_type = decoded
     path = _write(tmp_path, build_decoded(_DECODED_ENTRIES))
+    config = (
+        None
+        if max_seek_bytes is None
+        else ArchiveyConfig(spool_limits=SpoolLimits(max_seek_bytes=max_seek_bytes))
+    )
     with (
-        open_archive(path, format=fmt, seekable_members=True) as reader,
+        open_archive(path, format=fmt, seekable_members=True, config=config) as reader,
         reader.open("c.bin") as stream,
     ):
         assert stream.seekable()
@@ -2411,9 +2431,7 @@ def test_decoded_seekable_members(decoded: _DecodedFixture, tmp_path: Path) -> N
         assert stream.read(10) == expected[5:15]
         stream.seek(0)
         assert stream.read() == expected
-    # The listing, the open, and one walk from the start for each of the two seeks
-    # back (seek(5) after reading to 1010, then seek(0)); the forward seek reads on.
-    assert reader_type.walks == 4
+    assert reader_type.walks == walks
 
 
 def test_decoded_rewalk_must_repeat_itself(

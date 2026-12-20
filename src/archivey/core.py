@@ -542,7 +542,11 @@ def open_archive(
 
     - ``seekable_members=True``: ``seek()`` works on a stream from ``open()``;
       without it ``seek()`` raises ``io.UnsupportedOperation``. A backward seek may
-      decompress again from the start. A ``stream_members()`` stream never seeks.
+      decompress again from the start. After the first such seek, a stream over a
+      compressed or encrypted member keeps what it decodes, in memory and then in a
+      temporary file, so seeking back again reads the kept bytes
+      (``SpoolLimits.max_seek_bytes``). A member of a compressed TAR keeps nothing. A
+      ``stream_members()`` stream never seeks.
     - ``concurrent_operations=True``: any number of member streams may be open, and
       ``open()``, ``read()``, ``get()``, ``members()``, ``members_report()`` and
       iteration may run from several threads at once. Each member stream belongs to
@@ -1208,7 +1212,8 @@ def _refuse_unopenable_format(
     # and for Info-ZIP's ``zip -s`` spanned sets, whose parts are joined the same way
     # and whose (disk, offset) pairs the ZIP parser moves into the join. A set named
     # as byte slices of one file (``x.tar.gz.part01`` …) is that file once joined,
-    # so it is read whatever its format.
+    # so it is read whatever its format; so is a GNU ``tar -M`` set once the headers
+    # between its volumes are dropped (``volumes._stitched_tar_volumes``).
     if (
         decision.resolved.volume_count > 1
         and not archive_source.is_byte_slices
