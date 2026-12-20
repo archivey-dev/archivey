@@ -1271,8 +1271,8 @@ def test_ppmd8_end_probe_that_parks_the_worker_quiesces_it_on_close() -> None:
     assert fake.calls == [(b"", 1), (b"\0", 1)]
 
 
-class _FakePpmd7After132:
-    """A PPMd7 decoder as pyppmd (1.3.2 and later) runs a 7z stream: ``eof`` never rises
+class _FakePpmd7NoEndMark:
+    """A PPMd7 decoder as pyppmd runs a 7z stream: ``eof`` never rises
     (no end mark), and the last symbol needs the stream's last byte, so without it
     the output stops one byte short with ``needs_input`` up."""
 
@@ -1302,7 +1302,7 @@ _STREAM = b"s" * 20
 
 
 def _withholding_decoder(
-    fake: _FakePpmd7After132,
+    fake: _FakePpmd7NoEndMark,
     *,
     unpack_size: int,
     pack_size: int,
@@ -1329,7 +1329,7 @@ def test_ppmd7_hands_the_last_pack_byte_over_when_asked(pieces: bool, end: str) 
     the pack, and handed over on the next empty decode, from ``feed(b"")`` or from
     ``flush``. A valid member then ends clean, with no NUL fed."""
     payload = bytes(range(10))
-    fake = _FakePpmd7After132(payload, stream_len=len(_STREAM))
+    fake = _FakePpmd7NoEndMark(payload, stream_len=len(_STREAM))
     dec = _withholding_decoder(fake, unpack_size=len(payload), pack_size=len(_STREAM))
     if pieces:
         dec._held = None  # fed in pieces, as a member past the hold limit is
@@ -1357,7 +1357,7 @@ def test_ppmd7_output_complete_with_the_byte_held_is_input_after_end() -> None:
     last byte, which is input the member does not use."""
     payload = bytes(range(10))
     pack = _STREAM + b"\x07"
-    fake = _FakePpmd7After132(payload, stream_len=len(_STREAM))
+    fake = _FakePpmd7NoEndMark(payload, stream_len=len(_STREAM))
     dec = _withholding_decoder(fake, unpack_size=len(payload), pack_size=len(pack))
     assert dec.feed(pack, max_length=100).data == payload
     assert dec.flush().data == b""
@@ -1371,7 +1371,7 @@ def test_ppmd7_short_member_gets_no_nul(end: str) -> None:
     output is still short, the member is truncated, and no NUL is fed, also when
     the byte went over from ``feed(b"")`` before ``flush``."""
     payload = bytes(range(10))
-    fake = _FakePpmd7After132(payload, stream_len=len(_STREAM))
+    fake = _FakePpmd7NoEndMark(payload, stream_len=len(_STREAM))
     dec = _withholding_decoder(
         fake, unpack_size=len(payload) + 1, pack_size=len(_STREAM)
     )

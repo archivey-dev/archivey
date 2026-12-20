@@ -254,7 +254,9 @@ which a 7z stream does not have, so `PpmdDecoder` holds back the pack's last byt
 check that a 7z member uses all its input. A 7z PPMd member whose declared size stops a
 few symbols before the end of compressible data reads clean: those symbols need no more
 input, and pyppmd does not expose the range code 7-Zip checks. The 7z CRC catches it
-where the member has one (`dev-docs/formats/7z.md`).
+where the member has one (`dev-docs/formats/7z.md`). With pyppmd 1.3.1 still installed
+(below the `[recommended]` floor, which archivey does not check at run time), every 7z
+PPMd member fails with `TruncatedError`.
 
 ## PyPy: rapidgzip, python-lz4, pyppmd and inflate64 misbehave (open)
 

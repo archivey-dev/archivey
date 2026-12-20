@@ -521,8 +521,8 @@ class PpmdDecoder(BaseDecoder):
                 )
             if self._withholding and self._pack_complete() is True:
                 # Every byte of the pack is in and pyppmd wants more: the member is
-                # shorter than its declared size. No NUL: pyppmd
-                # decode a whole 7z stream from its own bytes.
+                # shorter than its declared size. No NUL: pyppmd decodes a whole 7z
+                # stream from its own bytes.
                 return b""
             if not self._compressed_eof:
                 return b""

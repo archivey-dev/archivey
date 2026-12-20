@@ -28,7 +28,8 @@ line. How to write the entry: see
   as it does without rapidgzip, and several zlib streams under a forged trailer read
   back as the first stream only.
 - The `[recommended]` extra needs pyppmd 1.3.3 or later. pyppmd 1.3.2 fixes crashes on
-  damaged or crafted PPMd data, and 1.3.3 an abort while decoding.
+  damaged or crafted PPMd data, and 1.3.3 an abort while decoding. With an older pyppmd
+  installed, every 7z PPMd member now fails with `TruncatedError`; upgrade pyppmd.
 - A RAR5 member name in bytes no RAR writer produces now reports
   `MEMBER_NAME_ENCODING_MISMATCH`, so `DiagnosticPolicy.STRICT` refuses it. RAR5
   declares every name UTF-8; the two forms RAR itself writes outside strict UTF-8 (a
