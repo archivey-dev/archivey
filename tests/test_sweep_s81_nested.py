@@ -262,14 +262,6 @@ def test_s81_NEST_3_refused_open_nested_validates_args_before_opening_member() -
         assert provider_calls == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "S81-NEST-4: STREAM_REWIND_REDECOMPRESSES on open_nested does not name "
-        "max_seek_bytes when room ran out"
-    ),
-)
 def test_s81_NEST_4_open_nested_rewind_diagnostic_names_max_seek_bytes() -> None:
     """CONFIRMED. Severity: minor (🟢).
 

@@ -5493,15 +5493,22 @@ class BaseArchiveReader(ArchiveReader):
         call = "open_nested()"
         self._require_random_access(call)
 
+        kept_ref: weakref.ref[KeptRangesStream] | None = None
+
         def open_member() -> ArchiveStreamImpl:
             # Opened as under ``seekable_members=True``, whatever this reader was
             # opened with: a member stored as-is then seeks in place. A decoder built
             # for forward reads still cannot seek; the layer opens it again instead.
             token = _SEEK_FOR_NESTED.set(self)
             try:
-                return self._open_public(member, hold_kept=False, op=call)
+                handle = self._open_public(member, hold_kept=False, op=call)
             finally:
                 _SEEK_FOR_NESTED.reset(token)
+            # The keeping layer sits above the member stream here, not below it as
+            # under ``_hold_kept_ranges``: the stream's rewind report asks it whether
+            # the allowance ran out.
+            handle._kept_above = kept_ref
+            return handle
 
         def needs_keeping() -> bool:
             # The member needs decoding (``_hold_kept_ranges``'s rule): the stream
@@ -5518,6 +5525,8 @@ class BaseArchiveReader(ArchiveReader):
         source = KeptRangesStream.for_nested(
             open_member(), self._nest, open_member, needs_keeping
         )
+        kept_ref = weakref.ref(source)
+        cast("ArchiveStreamImpl", source._inner)._kept_above = kept_ref
         try:
             inner = open_archive(
                 source,
