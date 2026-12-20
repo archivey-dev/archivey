@@ -83,8 +83,10 @@
 
 ## 5. Verify
 
-- [x] 5.1 `./scripts/check.sh`, `./scripts/test.sh --all-configs`
-- [x] 5.2 `openspec validate --strict public-open-nested`: no deltas to validate; the
-  requirement was written into `openspec/specs/archive-reading/spec.md` directly (4.1)
+- [x] 5.1 `./scripts/check.sh`, `./scripts/test.sh --all-configs`: the gates and the
+  full test matrix passed in CI on the code PRs, #2148 and #2167, before they merged
+- [~] 5.2 `openspec validate --strict public-open-nested`: not run; the change has no
+  deltas to validate, since the requirement was written into
+  `openspec/specs/archive-reading/spec.md` directly (4.1)
 - [x] 5.3 `openspec archive public-open-nested --yes` in the implementation PR, as its
   last task (CONTRIBUTING §Archiving an OpenSpec change)
