@@ -169,3 +169,78 @@ def test_an_interrupt_before_the_tables_change_leaves_nothing_half_loaded() -> N
         [sys.executable, "-c", script], check=True, capture_output=True, text=True
     ).stdout
     assert out.split() == ["interrupted", "True"]
+
+
+def test_a_second_interrupt_during_the_undo_still_lets_a_retry_start_clean() -> None:
+    """A Ctrl-C during registration, then another while it is undone: the next use
+    starts from the state before the first attempt, so it registers every format."""
+    script = (
+        "from archivey.internal import format_table, registry\n"
+        "from archivey.core import list_supported_formats\n"
+        "real_load = format_table.load\n"
+        "calls = []\n"
+        "def load(path):\n"
+        "    calls.append(path)\n"
+        "    if len(calls) == 6:\n"
+        "        raise KeyboardInterrupt\n"
+        "    return real_load(path)\n"
+        "real_save = registry.BackendRegistry.save_builtin_state\n"
+        "def save(self):\n"
+        "    restore = real_save(self)\n"
+        "    cut = []\n"
+        "    def cut_short():\n"
+        "        if not cut:\n"
+        "            cut.append(1)\n"
+        "            raise KeyboardInterrupt\n"
+        "        restore()\n"
+        "    return cut_short\n"
+        "format_table.load = load\n"
+        "registry.BackendRegistry.save_builtin_state = save\n"
+        "try:\n"
+        "    list_supported_formats()\n"
+        "except KeyboardInterrupt:\n"
+        "    print('interrupted')\n"
+        "formats = list_supported_formats()\n"
+        "print(len(formats) == len(set(formats)), len(formats) > 0)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script], check=True, capture_output=True, text=True
+    ).stdout
+    assert out.split() == ["interrupted", "True", "True"]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_ctrl_c_while_a_fork_waits_for_registration_does_not_hang_the_child() -> None:
+    """``os.fork()`` ignores an interrupt raised in its ``before`` hook and forks
+    anyway, so the hook must still take the lock."""
+    script = (
+        "import os, signal, threading, time\n"
+        "from archivey.internal import format_table\n"
+        "from archivey.core import list_supported_formats\n"
+        "real = format_table.load\n"
+        "def load(path):\n"
+        "    time.sleep(0.02)\n"
+        "    return real(path)\n"
+        "format_table.load = load\n"
+        "t = threading.Thread(target=list_supported_formats)\n"
+        "t.start()\n"
+        "time.sleep(0.05)\n"
+        "threading.Timer(0.05, os.kill, (os.getpid(), signal.SIGINT)).start()\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    signal.alarm(20)\n"
+        "    os.write(1, str(len(list_supported_formats())).encode() + b'\\n')\n"
+        "    os._exit(0)\n"
+        "_, status = os.waitpid(pid, 0)\n"
+        "t.join()\n"
+        "print(status, len(list_supported_formats()))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout.split()
+    child, status, parent = out
+    assert (status, child) == ("0", parent)

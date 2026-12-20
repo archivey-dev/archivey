@@ -300,7 +300,8 @@ class BackendRegistry:
         return list(known)
 
     def save_builtin_state(self) -> Callable[[], None]:
-        """Snapshot the built-in backends; the returned callable restores it.
+        """Snapshot the built-in backends; the returned callable restores it, as many
+        times as it is called.
 
         For :func:`_register_core_formats`, which undoes a failed first registration.
         """
@@ -309,8 +310,9 @@ class BackendRegistry:
         raw_stream = self._raw_stream_backend
 
         def restore() -> None:
-            self._readers = readers
-            self._reader_classes = classes
+            # Copies, so the snapshot can be restored again after more registrations.
+            self._readers = dict(readers)
+            self._reader_classes = list(classes)
             self._raw_stream_backend = raw_stream
             self._extension_map_cache = None
 
@@ -901,15 +903,49 @@ _CORE_NOT_LOADED, _CORE_LOADING, _CORE_LOADED = range(3)
 _core_state = _CORE_NOT_LOADED
 _core_lock = threading.RLock()
 
+# What the registry and the spellings held before the first attempt to register core,
+# taken once. Every attempt starts from it, so a retry starts clean even when the undo
+# of an earlier attempt was itself cut short (a second Ctrl-C).
+_before_core: tuple[Callable[[], None], dict[str, ArchiveFormat]] | None = None
+
+
+def _hold_core_lock_for_fork() -> None:
+    """``os.fork``'s ``before`` hook: take ``_core_lock``, whatever interrupts it.
+
+    ``os.fork()`` ignores an exception from this hook and forks anyway, so an interrupt
+    that left the lock untaken would give the child a copy held by a thread it does
+    not have, and its first open would wait forever. The interrupt is lost either
+    way, since ``os.fork()`` discards it.
+    """
+    while True:
+        try:
+            _core_lock.acquire()
+        except BaseException:  # noqa: BLE001, S112 - see the docstring
+            continue
+        return
+
+
 # A fork while another thread registers would copy the lock held by a thread the child
 # does not have, and the child's first open would wait on it forever. So a fork waits
 # until registration has finished or been undone, and the child gets the lock free.
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(
-        before=_core_lock.acquire,
+        before=_hold_core_lock_for_fork,
         after_in_parent=_core_lock.release,
         after_in_child=_core_lock.release,
     )
+
+
+def _restore_before_core() -> None:
+    """Put the registry's built-in backends and the spellings back to
+    :data:`_before_core`."""
+    from archivey.internal import format_args
+
+    assert _before_core is not None
+    restore_builtins, spellings = _before_core
+    restore_builtins()
+    format_args._plugin_spellings.clear()
+    format_args._plugin_spellings.update(spellings)
 
 
 def _register_core_formats() -> None:
@@ -919,10 +955,11 @@ def _register_core_formats() -> None:
     with part of core in it. An attempt that fails part way (an import error, or
     ``KeyboardInterrupt`` during the first open) is undone: the registry's built-in
     backends and the registered spellings go back to what they were, and the state to
-    not loaded, so the next call starts over. The state is set in a ``finally``, so no
-    interrupt can leave it at loading once this frame is gone.
+    not loaded, so the next call starts over. Each attempt also starts by putting them
+    back, so a retry starts clean even if an undo was cut short. The state is set in
+    a ``finally``, so no interrupt can leave it at loading once this frame is gone.
     """
-    global _core_state
+    global _core_state, _before_core
     with _core_lock:
         if _core_state != _CORE_NOT_LOADED:
             return
@@ -932,16 +969,19 @@ def _register_core_formats() -> None:
         loaded = False
         try:
             _core_state = _CORE_LOADING
-            restore_builtins = _registry.save_builtin_state()
-            spellings = dict(format_args._plugin_spellings)
+            if _before_core is None:
+                _before_core = (
+                    _registry.save_builtin_state(),
+                    dict(format_args._plugin_spellings),
+                )
+            else:
+                _restore_before_core()
             try:
                 register_core_backends(_registry)
                 loaded = True
             finally:
                 if not loaded:
-                    restore_builtins()
-                    format_args._plugin_spellings.clear()
-                    format_args._plugin_spellings.update(spellings)
+                    _restore_before_core()
         finally:
             _core_state = _CORE_LOADED if loaded else _CORE_NOT_LOADED
 
