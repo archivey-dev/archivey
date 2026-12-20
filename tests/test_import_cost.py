@@ -116,7 +116,11 @@ def test_threads_that_use_the_registry_first_see_all_of_core() -> None:
         "print(len(set(counts)), len(counts))"
     )
     out = subprocess.run(
-        [sys.executable, "-c", script], check=True, capture_output=True, text=True
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
     ).stdout
     assert out.split() == ["1", "8"]
 
@@ -315,3 +319,27 @@ def test_the_fork_hook_takes_the_lock_once_when_an_interrupt_follows_acquire(
     registry._hold_core_lock_for_fork()
     fake.release()
     assert cast("Any", fake.lock)._is_owned() is False
+
+
+def test_core_registers_only_in_the_shared_registry() -> None:
+    """The compressed-pair spellings are process-wide, so core's table goes only to the
+    shared registry: another registry is refused before anything registers."""
+    script = (
+        "from archivey.internal import registry\n"
+        "from archivey.internal.format_table import register_core_backends\n"
+        "fresh = registry.BackendRegistry()\n"
+        "try:\n"
+        "    register_core_backends(fresh)\n"
+        "except AssertionError:\n"
+        "    print('refused')\n"
+        "print(registry._core_state == registry._CORE_NOT_LOADED)\n"
+        "print(len(fresh.list_known_formats()))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout
+    assert out.split() == ["refused", "True", "0"]

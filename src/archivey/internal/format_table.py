@@ -318,8 +318,15 @@ def register_core_backends(registry: BackendRegistry) -> None:
     directory), which core keeps. A format written against ``archivey.formats`` is
     registered from its entry alone: its module is imported on the first open of the
     format, or when detection first calls its probe, refinement check or stub
-    validator.
+    validator. Every backend goes to ``registry``, which must be the process-wide one:
+    the compressed-pair spellings (``"ar.gz"``) it adds are process-wide too, so a
+    second registry would disagree with them.
     """
+    from archivey.internal import registry as registry_module
+
+    assert registry is registry_module._registry, (
+        "core registers in the shared registry"
+    )
     from archivey.internal.base_reader import ReadBackend
     from archivey.internal.format_adapter import register_builtin_format
 
@@ -329,4 +336,4 @@ def register_core_backends(registry: BackendRegistry) -> None:
             assert isinstance(backend, type) and issubclass(backend, ReadBackend)
             registry.register_reader(backend)
             continue
-        register_builtin_format(entry, **_backend_attributes(entry))
+        register_builtin_format(registry, entry, **_backend_attributes(entry))

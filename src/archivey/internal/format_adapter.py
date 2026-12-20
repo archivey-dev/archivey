@@ -120,7 +120,7 @@ from archivey.internal.plugin_passwords import (
     resolve_request,
 )
 from archivey.internal.probe_verdict import PROBE_REJECTED, PROBE_VERDICTS, ProbeVerdict
-from archivey.internal.registry import ContentProbe, get_registry
+from archivey.internal.registry import BackendRegistry, ContentProbe, get_registry
 from archivey.internal.remote import MAX_PENDING_HINTS
 from archivey.internal.resource_usage import handler_name
 from archivey.internal.salvage import (
@@ -4802,10 +4802,11 @@ def entry_backend_class(
 
 
 def register_builtin_format(
-    entry: HandlerEntry, **overrides: object
+    registry: BackendRegistry, entry: HandlerEntry, **overrides: object
 ) -> type[ReadBackend]:
-    """Register a built-in format written against ``archivey.formats`` from its entry
-    in core's table, without importing its module (:func:`entry_backend_class`).
+    """Register in ``registry`` a built-in format written against ``archivey.formats``
+    from its entry in core's table, without importing its module
+    (:func:`entry_backend_class`).
 
     The format keeps its built-in container, extensions, magic and place among the
     built-in backends, so detection does not change and ``FormatInfo.from_plugin`` is
@@ -4814,7 +4815,7 @@ def register_builtin_format(
     (``format_table._backend_attributes``).
     """
     backend = entry_backend_class(entry, overrides)
-    get_registry().register_reader(backend)
+    registry.register_reader(backend)
     if entry.sequential:
         assert entry.format.container in format_args.PAIR_SPELLED_CONTAINERS
         for each in compressed_formats(entry.format):
