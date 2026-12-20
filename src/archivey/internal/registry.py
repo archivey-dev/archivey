@@ -2,19 +2,21 @@
 :class:`ReadBackend` class that reads it.
 
 Registration is **unconditional**: every known backend — core and optional alike —
-is registered when ``archivey.internal.backends`` is imported, from core's format
-table (``internal/format_table.py``). Availability is then derived centrally from the
-optional dependency's module-or-``None`` sentinel, so the registry can report a tri-state,
-compositional :class:`~archivey.types.FormatSupport` (FULL / PARTIAL / NONE) and produce
-install-hint errors, rather than silently dropping a format whose dependency is absent (see
+is registered on the registry's first use (:func:`get_registry`), from core's format
+table (``internal/format_table.py``); ``import archivey`` imports no reader.
+Availability is then derived centrally from the optional dependency's module-or-``None``
+sentinel, so the registry can report a tri-state, compositional
+:class:`~archivey.types.FormatSupport` (FULL / PARTIAL / NONE) and produce install-hint
+errors, rather than silently dropping a format whose dependency is absent (see
 ``backend-registry``).
 
 Who writes it:
 
-* ``format_table.register_core_formats`` walks core's table: a module written against
-  ``BaseArchiveReader`` registers its backend with :func:`register_reader` when the
-  table imports it, and for a format written against ``archivey.formats`` the table
-  calls ``format_adapter.register_builtin_format``, which calls :func:`register_reader`;
+* ``format_table.register_core_backends`` walks core's table: for a module written
+  against ``BaseArchiveReader`` it registers the backend class its entry names with
+  :meth:`BackendRegistry.register_reader`, and for a format written against
+  ``archivey.formats`` it calls ``format_adapter.register_builtin_format``, which
+  builds the backend class and registers it the same way;
 * ``format_adapter.register_plugin`` (``archivey.formats.register_format``) registers
   a plugin's backend with :meth:`BackendRegistry.register_plugin_backend`, after them.
 
@@ -30,9 +32,11 @@ from __future__ import annotations
 
 import functools
 import importlib
+import os
+import threading
 from collections.abc import Callable
 from types import ModuleType
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from archivey.config import (
     DEFAULT_ARCHIVEY_CONFIG,
@@ -124,7 +128,6 @@ __all__ = [
     "get_registry",
     "list_known_formats",
     "list_supported_formats",
-    "register_reader",
 ]
 
 
@@ -295,6 +298,25 @@ class BackendRegistry:
                         )
                     )
         return list(known)
+
+    def save_builtin_state(self) -> Callable[[], None]:
+        """Snapshot the built-in backends; the returned callable restores it, as many
+        times as it is called.
+
+        For :func:`_register_core_formats`, which undoes a failed first registration.
+        """
+        readers = dict(self._readers)
+        classes = list(self._reader_classes)
+        raw_stream = self._raw_stream_backend
+
+        def restore() -> None:
+            # Copies, so the snapshot can be restored again after more registrations.
+            self._readers = dict(readers)
+            self._reader_classes = list(classes)
+            self._raw_stream_backend = raw_stream
+            self._extension_map_cache = None
+
+        return restore
 
     def register_plugin_backend(self, backend_cls: type[ReadBackend]) -> None:
         """Register a plugin's backend after every built-in one (see ``_plugin_classes``)."""
@@ -866,20 +888,123 @@ class BackendRegistry:
         ]
 
 
-# The process-wide registry. Built-in backends register on import; a plugin registers
-# when ``register_format`` or ``register_codec`` is called, which may be mid-process.
-# Nothing unregisters, except ``format_adapter.registration_scope``, which tests use to
-# undo plugin and codec registrations.
+# The process-wide registry. Core's own formats register on first use, from core's
+# format table (:func:`get_registry`); a plugin registers when ``register_format`` or
+# ``register_codec`` is called, which may be mid-process. Nothing unregisters, except
+# ``format_adapter.registration_scope``, which tests use to undo plugin and codec
+# registrations.
 _registry = BackendRegistry()
 
+# Core's formats are registered once: not yet, under way (on the thread that holds
+# ``_core_lock``), or done. ``_core_lock`` is reentrant because registering imports
+# reader and codec modules, and a codec module calls :func:`get_registry` when it
+# registers; that call gets the registry as it stands.
+_CORE_NOT_LOADED, _CORE_LOADING, _CORE_LOADED = range(3)
+_core_state = _CORE_NOT_LOADED
+_core_lock = threading.RLock()
 
-def register_reader(backend_cls: type[ReadBackend]) -> None:
-    """Register a built-in backend (:meth:`BackendRegistry.register_reader`)."""
-    _registry.register_reader(backend_cls)
+# What the registry and the spellings held before the first attempt to register core,
+# taken once. Every attempt starts from it, so a retry starts clean even when the undo
+# of an earlier attempt was itself cut short (a second Ctrl-C).
+_before_core: tuple[Callable[[], None], dict[str, ArchiveFormat]] | None = None
+
+
+def _core_lock_holds() -> int:
+    """How many times this thread holds ``_core_lock`` (0 when another thread does).
+    ``RLock._recursion_count`` is in CPython and PyPy from 3.11, but not typed."""
+    return cast("Any", _core_lock)._recursion_count()
+
+
+def _hold_core_lock_for_fork() -> None:
+    """``os.fork``'s ``before`` hook: take ``_core_lock``, whatever interrupts it.
+
+    ``os.fork()`` ignores an exception from this hook and forks anyway, so an interrupt
+    that left the lock untaken would give the child a copy held by a thread it does
+    not have, and its first open would wait forever. The interrupt is lost either
+    way, since ``os.fork()`` discards it. An interrupt can also arrive just after
+    ``acquire()`` has taken the lock; the hold count tells that case apart, so the
+    lock is taken exactly once (``after_in_parent`` releases it once).
+    """
+    count = _core_lock_holds()
+    while True:
+        try:
+            _core_lock.acquire()
+        except BaseException:  # noqa: BLE001 - see the docstring
+            if _core_lock_holds() > count:
+                return
+            continue
+        return
+
+
+# A fork while another thread registers would copy the lock held by a thread the child
+# does not have, and the child's first open would wait on it forever. So a fork waits
+# until registration has finished or been undone, and the child gets the lock free.
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before=_hold_core_lock_for_fork,
+        after_in_parent=_core_lock.release,
+        after_in_child=_core_lock.release,
+    )
+
+
+def _restore_before_core() -> None:
+    """Put the registry's built-in backends and the spellings back to
+    :data:`_before_core`."""
+    from archivey.internal import format_args
+
+    assert _before_core is not None
+    restore_builtins, spellings = _before_core
+    restore_builtins()
+    format_args._plugin_spellings.clear()
+    format_args._plugin_spellings.update(spellings)
+
+
+def _register_core_formats() -> None:
+    """Register core's own formats, once (``format_table.register_core_backends``).
+
+    Another thread that asks meanwhile waits for the lock, so it never sees a registry
+    with part of core in it. An attempt that fails part way (an import error, or
+    ``KeyboardInterrupt`` during the first open) is undone: the registry's built-in
+    backends and the registered spellings go back to what they were, and the state to
+    not loaded, so the next call starts over. Each attempt also starts by putting them
+    back, so a retry starts clean even if an undo was cut short. The state is set in
+    a ``finally``, so no interrupt can leave it at loading once this frame is gone.
+    """
+    global _core_state, _before_core
+    with _core_lock:
+        if _core_state != _CORE_NOT_LOADED:
+            return
+        from archivey.internal import format_args
+        from archivey.internal.format_table import register_core_backends
+
+        loaded = False
+        try:
+            _core_state = _CORE_LOADING
+            if _before_core is None:
+                _before_core = (
+                    _registry.save_builtin_state(),
+                    dict(format_args._plugin_spellings),
+                )
+            else:
+                _restore_before_core()
+            try:
+                register_core_backends(_registry)
+                loaded = True
+            finally:
+                if not loaded:
+                    _restore_before_core()
+        finally:
+            _core_state = _CORE_LOADED if loaded else _CORE_NOT_LOADED
 
 
 def get_registry() -> BackendRegistry:
-    """The process-wide :class:`BackendRegistry`."""
+    """The process-wide :class:`BackendRegistry`, with core's own formats registered.
+
+    The first call imports every reader module of core's table; ``import archivey``
+    imports none (``tests/test_import_cost.py``).
+    """
+    if _core_state != _CORE_LOADED:
+        _register_core_formats()
     return _registry
 
 
@@ -927,9 +1052,11 @@ def format_availability(
     check_config(config, call="format_availability(config=…)")
     check_bool(check_programs, call="format_availability(check_programs=…)")
     if config is None:
-        return _registry.format_availability(resolved, check_programs=check_programs)
+        return get_registry().format_availability(
+            resolved, check_programs=check_programs
+        )
     policy = config.formats
-    return _registry.format_availability(
+    return get_registry().format_availability(
         resolved,
         check_programs=check_programs,
         excluded=policy._libraries_off,
@@ -949,9 +1076,11 @@ def list_supported_formats(
     cfg.formats.allows(f)]``.
     """
     check_config(config, call="list_supported_formats(config=…)")
-    return _registry.list_supported_formats(None if config is None else config.formats)
+    return get_registry().list_supported_formats(
+        None if config is None else config.formats
+    )
 
 
 def list_known_formats() -> list[ArchiveFormat]:
     """Public query: every format the registry knows, including support NONE."""
-    return _registry.list_known_formats()
+    return get_registry().list_known_formats()

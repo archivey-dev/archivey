@@ -125,6 +125,9 @@ line. How to write the entry: see
 
 ### Performance
 
+- `import archivey` no longer imports any format's reader: they load on the first call
+  that needs the format list (an open, `detect_format`, `format_availability`). The
+  import loads about 90 fewer modules and takes about a third less time.
 - With archivey-speedups installed, LHA and ARJ members of every compressed method
   archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
   old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,

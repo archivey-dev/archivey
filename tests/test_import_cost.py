@@ -1,0 +1,311 @@
+"""``import archivey`` imports no reader module (plugin plan step 1, task 1.6).
+
+The registry registers core's format table on its first use, so a program that only
+imports archivey, or reads its types, pays for no reader. Each check runs in a fresh
+interpreter, since this test process has imported every reader long before.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+from typing import Any, cast
+
+import pytest
+
+from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
+
+
+def _reader_modules() -> set[str]:
+    """The module each entry of core's table names."""
+    return {
+        (entry.handler if isinstance(entry, HandlerEntry) else entry.backend).partition(
+            ":"
+        )[0]
+        for entry in CORE_FORMATS
+    }
+
+
+def _modules_after(code: str) -> set[str]:
+    """The ``archivey`` modules a fresh interpreter has loaded after running ``code``."""
+    script = (
+        f"{code}\nimport json, sys\n"
+        "print(json.dumps(sorted(m for m in sys.modules if m.startswith('archivey'))))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script], check=True, capture_output=True, text=True
+    ).stdout
+    return set(json.loads(out.splitlines()[-1]))
+
+
+def test_import_archivey_loads_no_reader_module() -> None:
+    loaded = _modules_after("import archivey, archivey.formats")
+    assert loaded & _reader_modules() == set()
+
+
+def test_the_registry_loads_every_reader_on_first_use() -> None:
+    loaded = _modules_after(
+        "from archivey.core import list_supported_formats\nlist_supported_formats()"
+    )
+    assert _reader_modules() <= loaded
+
+
+def test_a_pair_spelling_loads_the_registry() -> None:
+    """``ar.gz`` is spelled only once ar registers; asking for it loads the registry."""
+    script = (
+        "from archivey.internal.format_args import coerce_archive_format\n"
+        "print(coerce_archive_format('ar.gz', call='t').display_name)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script], check=True, capture_output=True, text=True
+    ).stdout
+    assert out.strip()
+
+
+def test_threads_that_use_the_registry_first_see_all_of_core() -> None:
+    """A thread that asks while another registers waits, so no caller lists part of
+    core's formats."""
+    script = (
+        "import threading\n"
+        "from archivey.core import list_supported_formats\n"
+        "barrier = threading.Barrier(8)\n"
+        "counts = []\n"
+        "def run():\n"
+        "    barrier.wait()\n"
+        "    counts.append(len(list_supported_formats()))\n"
+        "threads = [threading.Thread(target=run) for _ in range(8)]\n"
+        "for t in threads: t.start()\n"
+        "for t in threads: t.join()\n"
+        "print(len(set(counts)), len(counts))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout
+    assert out.split() == ["1", "8"]
+
+
+def test_an_interrupted_first_registration_starts_over() -> None:
+    """Ctrl-C during the first open must not break every later one: the next use
+    registers again from the start, after ar, cpio and deb added their pair spellings
+    (``ar.gz``) the first time."""
+    script = (
+        "from archivey.internal import format_table\n"
+        "from archivey.core import list_supported_formats\n"
+        "real = format_table.load\n"
+        "def load(path):\n"
+        "    if path.endswith(':ZipReadBackend') and not hits:\n"
+        "        hits.append(path)\n"
+        "        raise KeyboardInterrupt\n"
+        "    return real(path)\n"
+        "hits = []\n"
+        "format_table.load = load\n"
+        "try:\n"
+        "    list_supported_formats()\n"
+        "except KeyboardInterrupt:\n"
+        "    print('interrupted')\n"
+        "formats = list_supported_formats()\n"
+        "print(len(formats) == len(set(formats)), len(formats) > 0)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script], check=True, capture_output=True, text=True
+    ).stdout
+    assert out.split() == ["interrupted", "True", "True"]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_fork_during_registration_gives_the_child_every_format() -> None:
+    """A fork while another thread registers waits for it, so the child's first open
+    neither hangs on the copied lock nor sees part of the table."""
+    script = (
+        "import os, threading, time\n"
+        "from archivey.internal import format_table\n"
+        "from archivey.core import list_supported_formats\n"
+        "real = format_table.load\n"
+        "def load(path):\n"
+        "    time.sleep(0.01)\n"
+        "    return real(path)\n"
+        "format_table.load = load\n"
+        "t = threading.Thread(target=list_supported_formats)\n"
+        "t.start()\n"
+        "time.sleep(0.05)\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    os.write(1, str(len(list_supported_formats())).encode() + b'\\n')\n"
+        "    os._exit(0)\n"
+        "os.waitpid(pid, 0)\n"
+        "t.join()\n"
+        "print(len(list_supported_formats()))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout
+    child, parent = out.split()
+    assert child == parent
+
+
+def test_an_interrupt_before_the_tables_change_leaves_nothing_half_loaded() -> None:
+    """An interrupt between marking registration under way and starting it must not
+    leave the mark behind: the next use registers every format."""
+    script = (
+        "from archivey.internal import registry\n"
+        "from archivey.core import list_supported_formats\n"
+        "real = registry.BackendRegistry.save_builtin_state\n"
+        "def save(self):\n"
+        "    registry.BackendRegistry.save_builtin_state = real\n"
+        "    raise KeyboardInterrupt\n"
+        "registry.BackendRegistry.save_builtin_state = save\n"
+        "try:\n"
+        "    list_supported_formats()\n"
+        "except KeyboardInterrupt:\n"
+        "    print('interrupted')\n"
+        "print(len(list_supported_formats()) > 0)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script], check=True, capture_output=True, text=True
+    ).stdout
+    assert out.split() == ["interrupted", "True"]
+
+
+def test_a_second_interrupt_during_the_undo_still_lets_a_retry_start_clean() -> None:
+    """A Ctrl-C during registration, then another while it is undone: the next use
+    starts from the state before the first attempt, so it registers every format."""
+    script = (
+        "from archivey.internal import format_table, registry\n"
+        "from archivey.core import list_supported_formats\n"
+        "real_load = format_table.load\n"
+        "calls = []\n"
+        "def load(path):\n"
+        "    calls.append(path)\n"
+        "    if len(calls) == 6:\n"
+        "        raise KeyboardInterrupt\n"
+        "    return real_load(path)\n"
+        "real_save = registry.BackendRegistry.save_builtin_state\n"
+        "def save(self):\n"
+        "    restore = real_save(self)\n"
+        "    cut = []\n"
+        "    def cut_short():\n"
+        "        if not cut:\n"
+        "            cut.append(1)\n"
+        "            raise KeyboardInterrupt\n"
+        "        restore()\n"
+        "    return cut_short\n"
+        "format_table.load = load\n"
+        "registry.BackendRegistry.save_builtin_state = save\n"
+        "try:\n"
+        "    list_supported_formats()\n"
+        "except KeyboardInterrupt:\n"
+        "    print('interrupted')\n"
+        "formats = list_supported_formats()\n"
+        "print(len(formats) == len(set(formats)), len(formats) > 0)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script], check=True, capture_output=True, text=True
+    ).stdout
+    assert out.split() == ["interrupted", "True", "True"]
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_ctrl_c_while_a_fork_waits_for_registration_does_not_hang_the_child() -> None:
+    """``os.fork()`` ignores an interrupt raised in its ``before`` hook and forks
+    anyway, so the hook must still take the lock."""
+    script = (
+        "import os, signal, threading, time\n"
+        "from archivey.internal import format_table\n"
+        "from archivey.core import list_supported_formats\n"
+        "real = format_table.load\n"
+        "def load(path):\n"
+        "    time.sleep(0.02)\n"
+        "    return real(path)\n"
+        "format_table.load = load\n"
+        "t = threading.Thread(target=list_supported_formats)\n"
+        "t.start()\n"
+        "time.sleep(0.05)\n"
+        "threading.Timer(0.05, os.kill, (os.getpid(), signal.SIGINT)).start()\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    signal.alarm(20)\n"
+        "    os.write(1, str(len(list_supported_formats())).encode() + b'\\n')\n"
+        "    os._exit(0)\n"
+        "_, status = os.waitpid(pid, 0)\n"
+        "t.join()\n"
+        "print(status, len(list_supported_formats()))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout.split()
+    child, status, parent = out
+    assert (status, child) == ("0", parent)
+
+
+def test_the_fork_hook_takes_the_lock_once_when_an_interrupt_follows_acquire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An interrupt that lands just after ``acquire()`` took the lock must not make the
+    hook take it again: ``after_in_parent`` releases once, and a lock still held
+    would hang every later fork."""
+    from archivey.internal import registry
+
+    class _Interrupted:
+        """``acquire()`` that takes the lock, then raises as a pending signal would."""
+
+        def __init__(self) -> None:
+            self.lock = threading.RLock()
+            self.raised = False
+
+        def acquire(self) -> bool:
+            self.lock.acquire()
+            if not self.raised:
+                self.raised = True
+                raise KeyboardInterrupt
+            return True
+
+        def release(self) -> None:
+            self.lock.release()
+
+        def _recursion_count(self) -> int:
+            return cast("Any", self.lock)._recursion_count()
+
+    fake = _Interrupted()
+    monkeypatch.setattr(registry, "_core_lock", fake)
+    registry._hold_core_lock_for_fork()
+    fake.release()
+    assert cast("Any", fake.lock)._is_owned() is False
+
+
+def test_core_registers_only_in_the_shared_registry() -> None:
+    """The compressed-pair spellings are process-wide, so core's table goes only to the
+    shared registry: another registry is refused before anything registers."""
+    script = (
+        "from archivey.internal import registry\n"
+        "from archivey.internal.format_table import register_core_backends\n"
+        "fresh = registry.BackendRegistry()\n"
+        "try:\n"
+        "    register_core_backends(fresh)\n"
+        "except AssertionError:\n"
+        "    print('refused')\n"
+        "print(registry._core_state == registry._CORE_NOT_LOADED)\n"
+        "print(len(fresh.list_known_formats()))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout
+    assert out.split() == ["refused", "True", "0"]

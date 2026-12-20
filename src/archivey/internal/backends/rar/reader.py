@@ -238,7 +238,6 @@ from archivey.internal.password_confirm import (
     run_password_confirm_plan,
 )
 from archivey.internal.pe_resources import ProgramResources
-from archivey.internal.registry import register_reader
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
@@ -6183,6 +6182,3 @@ class RarReadBackend(ReadBackend):
             end_offset=end_offset,
             program_resources=program_resources,
         )
-
-
-register_reader(RarReadBackend)

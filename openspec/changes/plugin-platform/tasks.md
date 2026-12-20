@@ -149,13 +149,17 @@
   raw-sector refusal becomes a check the entry names, run before open and for a
   replacement too; the makeself hint reads the magic from the entry
 - [ ] 1.2 Registry built from entries; handler modules imported on first open
+  (first cut: the registry registers the whole table on its first use, and the
+  sequential containers come from the entries; one module per open comes with 1.3,
+  when detection reads the entries)
 - [ ] 1.3 Detection in three phases (design.md §4): family from data, bounded
   refinement after a signature match, availability; the probe step between them
 - [ ] 1.4 `refines` and `preempts` replace the deb-before-ar import order and the
   trailer preempt list; deb's refinement as a longer signature
-- [ ] 1.5 Remove the side-effect imports in `backends/__init__.py`
-- [ ] 1.6 A test that `import archivey` loads no reader module, with the module count
-  and the import time recorded before and after
+- [x] 1.5 Remove the side-effect imports in `backends/__init__.py`
+- [x] 1.6 A test that `import archivey` loads no reader module, with the module count
+  and the import time recorded before and after (`tests/test_import_cost.py`; 419 to
+  332 modules, 223 to 145 of them archivey's, about 0.30 s to 0.19 s)
 - [ ] 1.7 Detection parity: pkg and plain xar, deb and plain ar, with correct, missing
   and misleading suffixes; `detect_format()` and `open_archive()` agree; read budgets
   measured on seekable and forward-only sources
@@ -165,6 +169,9 @@
 - [ ] 1.7b Core's binary CPIO check (R13): a binary `.cpio` is CPIO with no stream
   format, and a binary `initrd.cpio.gz` is `(CPIO, GZIP)`, named and unnamed
 - [ ] 1.8 Spec deltas: `format-manifest` (new), `backend-registry`, `format-detection`
+  (`backend-registry`'s "Backends self-register at import time" and its example's
+  `register_reader(...)` call: registration now happens on the registry's first use,
+  from the table)
 
 ## 2. Open names (breaking)
 

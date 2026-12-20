@@ -100,12 +100,6 @@ __all__ = [
     "open_stream",
 ]
 
-# Eager backend registration so list_supported_formats / format_availability work
-# immediately after `import archivey` (open_archive also imports as a safety net).
-# Aliased so the statement does not bind `archivey` on itself: a plain
-# `import archivey.internal.backends` puts `archivey.archivey` on the package root.
-import archivey.internal.backends as _backends  # noqa: F401
-
 #: The names that left the root in 0.6.0, and the submodule each is imported from now.
 #: ``__getattr__`` below still serves them, with a ``DeprecationWarning``, for the 0.6
 #: series (DR-12a); 0.7.0 deletes this table. ``PluginContainer`` and ``PluginStream``

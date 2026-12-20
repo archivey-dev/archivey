@@ -162,7 +162,6 @@ from archivey.internal.password_confirm import (
     run_password_confirm_plan,
 )
 from archivey.internal.pe_resources import ProgramResources
-from archivey.internal.registry import register_reader
 from archivey.internal.salvage import HeaderSearch, search_forward
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
@@ -2941,8 +2940,6 @@ class SevenZipReadBackend(ReadBackend):
             program_resources=program_resources,
         )
 
-
-register_reader(SevenZipReadBackend)
 
 __all__ = [
     "SevenZipReadBackend",

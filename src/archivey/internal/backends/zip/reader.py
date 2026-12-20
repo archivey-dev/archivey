@@ -265,7 +265,6 @@ from archivey.internal.password_confirm import (
     first_crc_match,
 )
 from archivey.internal.pe_resources import ProgramResources
-from archivey.internal.registry import register_reader
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
@@ -4472,6 +4471,3 @@ class ZipReadBackend(ReadBackend):
             end_offset=end_offset,
             program_resources=program_resources,
         )
-
-
-register_reader(ZipReadBackend)

@@ -60,7 +60,6 @@ from archivey.internal.open_site import OpenSite
 from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
-from archivey.internal.registry import register_reader
 from archivey.internal.source import ArchiveSource, seeks_to_end_are_cheap
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.internal.streams.callers_source import from_source_callback
@@ -873,6 +872,3 @@ class SingleFileBackend(ReadBackend):
             member_streams=member_streams,
             open_site=open_site,
         )
-
-
-register_reader(SingleFileBackend)

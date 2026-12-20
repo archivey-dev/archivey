@@ -104,7 +104,6 @@ from archivey.internal.detection import INNER_CONTAINER_PROBE_BYTES
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.format_args import (
     add_plugin_spellings,
-    add_sequential_container,
     plugin_spelling_clash,
 )
 from archivey.internal.logs import detection as detection_logger
@@ -120,7 +119,7 @@ from archivey.internal.plugin_passwords import (
     resolve_request,
 )
 from archivey.internal.probe_verdict import PROBE_REJECTED, PROBE_VERDICTS, ProbeVerdict
-from archivey.internal.registry import ContentProbe, get_registry
+from archivey.internal.registry import BackendRegistry, ContentProbe, get_registry
 from archivey.internal.remote import MAX_PENDING_HINTS
 from archivey.internal.resource_usage import handler_name
 from archivey.internal.salvage import (
@@ -4733,9 +4732,10 @@ def registered_plugins() -> tuple[type[FormatHandler], ...]:
 
 
 def register_builtin_format(
-    plugin: type[FormatHandler], **overrides: object
+    registry: BackendRegistry, plugin: type[FormatHandler], **overrides: object
 ) -> type[ReadBackend]:
-    """Register a built-in format whose reader is written against ``archivey.formats``.
+    """Register in ``registry`` a built-in format whose reader is written against
+    ``archivey.formats``.
 
     The format keeps its built-in container, extensions, magic and place among the
     built-in backends, so detection does not change and ``FormatInfo.from_plugin`` is
@@ -4746,15 +4746,14 @@ def register_builtin_format(
     """
     assert "SUPPORTS_PASSWORD" not in overrides, "set supports_password on the handler"
     backend = _backend_class(plugin, plugin.format, overrides)
-    get_registry().register_reader(backend)
+    registry.register_reader(backend)
     if issubclass(plugin, SequentialFormatHandler):
-        container = plugin.format.container
-        assert isinstance(container, ContainerFormat), (
-            "a built-in has a named container"
+        # Its container is sequential and pair-spelled already, from its entry in
+        # core's table (``format_args``); its compressed pairs (``ar.gz``) have no
+        # named constant.
+        assert plugin.format.container in format_args.PAIR_SPELLED_CONTAINERS, (
+            "the table entry says sequential"
         )
-        add_sequential_container(container)
-        # Its compressed pairs (``ar.gz``) have no named constant.
-        format_args.PAIR_SPELLED_CONTAINERS.add(container)
         for each in compressed_formats(plugin.format):
             add_plugin_spellings(each)
     return backend
