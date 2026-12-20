@@ -85,7 +85,17 @@ def test_a_split_tar_gz_opens_as_a_list(tmp_path: Path) -> None:
     assert _contents([str(part) for part in parts]) == MEMBERS
 
 
-@requires_binary("split")
+def _gnu_split() -> bool:
+    """Whether ``split`` is GNU's: BSD ``split`` (macOS) has no ``--numeric-suffixes``."""
+    if shutil.which("split") is None:
+        return False
+    done = subprocess.run(
+        ["split", "--version"], capture_output=True, text=True, check=False
+    )
+    return done.returncode == 0 and "GNU" in done.stdout
+
+
+@pytest.mark.skipif(not _gnu_split(), reason="needs GNU split")
 def test_a_set_cut_by_gnu_split_opens(tmp_path: Path) -> None:
     """The shape of a real published set: GNU ``split`` with numeric suffixes from 1."""
     whole = tmp_path / "lean.tar.gz"
