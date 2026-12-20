@@ -173,16 +173,15 @@ def test_accelerator_shutdown_canary(fmt: str, opener: str) -> None:
     #    reclaimed by the cyclic GC ('cycle_gc') or left to interpreter shutdown
     #    ('unclosed'), because join_threads() alone did not stop the C++ worker thread.
     #    That is why the decoder process closes (not merely joins) the stream before it
-    #    exits. 0.17 exits cleanly there on Linux. If these assertions fail again, the
-    #    close before exit is load-bearing once more.
-    if sys.platform.startswith("linux"):
-        for ungraceful in ("cycle_gc", "unclosed"):
-            rc = matrix[f"intact/{ungraceful}"]
-            assert rc == 0, (
-                f"rapidgzip {fmt}: a raw (unguarded) {ungraceful} object aborted on "
-                f"{sys.platform} (rc={rc}). The decoder process's close before exit is "
-                f"still needed."
-            )
+    #    exits. 0.17 exits cleanly there on Linux, macOS and Windows. If these assertions
+    #    fail again, the close before exit is load-bearing once more.
+    for ungraceful in ("cycle_gc", "unclosed"):
+        rc = matrix[f"intact/{ungraceful}"]
+        assert rc == 0, (
+            f"rapidgzip {fmt}: a raw (unguarded) {ungraceful} object aborted on "
+            f"{sys.platform} (rc={rc}). The decoder process's close before exit is "
+            f"still needed."
+        )
 
 
 _SINGLE_LIBRARY_SCRIPT = """
