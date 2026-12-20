@@ -188,9 +188,8 @@ def test_s81_NEST_2_closed_open_nested_reader_is_freed_without_gc() -> None:
     ``close()`` until a cyclic GC runs (and an unclosed one dropped by a caller
     keeps its member stream, kept bytes, and temporary file until cyclic GC).
 
-    Breaks: ``BaseArchiveReader._nested_readers`` in
-    ``src/archivey/internal/base_reader.py`` ( is a ``WeakSet`` so dropped/closed inner
-    readers are collected) and the no-cycle lifetime invariant in
+    Breaks: ``BaseArchiveReader._nested_readers`` (a ``WeakSet`` so dropped or
+    closed inner readers are collected) and the no-cycle lifetime invariant in
     ``tests/test_kept_errors.py``.
 
     Bug location: ``BaseArchiveReader.open_nested`` in
