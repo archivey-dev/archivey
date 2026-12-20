@@ -621,14 +621,14 @@ with archivey.open_archive("upload.zip", config=CONFIG) as upload:
 ```
 
 Going over a total raises `ResourceLimitError`. `open_nested` reads the member where it is, with no
-copy, and an inner 7z, RAR or ISO archive opens too. With no `config`, the inner reader takes the
-upload's, `always_probe_content` included. Detection goes by the member's bytes and its name, as
-`open_archive` does for a file, so a member named `data.br` opens as Brotli. When the inner archive
-seeks back in a member that has to be decoded, the decoded bytes are kept so they aren't decoded
-again: in memory first, then in a temporary file, up to `SpoolLimits.max_seek_bytes` for the whole
-upload, and removed when the inner reader closes. Past that allowance, a seek back decodes the
-member again. The upload itself is opened without `streaming=True`: a streaming reader has no
-`open_nested`.
+copy up front, and an inner 7z, RAR or ISO archive opens too. With no `config`, the inner reader
+takes the upload's, `always_probe_content` included. Detection goes by the member's bytes and its
+name, as `open_archive` does for a file, so a member named `data.br` opens as Brotli. When the inner
+archive seeks back in a member that has to be decoded, a member of a `.tar.gz` included, the decoded
+bytes are kept so they aren't decoded again: in memory first, then in a temporary file, up to
+`SpoolLimits.max_seek_bytes` for the whole upload, and removed when the inner reader closes. Past
+that allowance, a seek back decodes the member again. The upload itself is opened without
+`streaming=True`: a streaming reader has no `open_nested`.
 
 ### Pin the code that reads uploads
 

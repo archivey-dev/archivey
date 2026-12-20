@@ -1160,9 +1160,11 @@ class ArchiveReader(ForwardArchiveReader):
         This reader needs no ``seekable_members=True``: the member is read in place,
         and what its decoder produces is kept (the first 8 MiB in memory, the rest in a
         temporary file) so the inner reader can seek back without decoding it again.
-        That counts toward ``SpoolLimits.max_seek_bytes``. A member stored as-is keeps
-        nothing. When the allowance runs out, a seek back decodes the member again
-        from a resume point, often its start; nothing raises. ``streaming=True`` reads
+        That counts toward ``SpoolLimits.max_seek_bytes``. A member stored as-is in
+        the archive file keeps nothing; a member of a compressed TAR is kept, since a
+        seek back in it decodes the archive stream again. When the allowance runs
+        out, a seek back decodes the member again from a resume point, often its
+        start; nothing raises. ``streaming=True`` reads
         from the same kind of stream, at the same cost: an inner ZIP still reads its
         index at the end first, so its member is kept whole.
 

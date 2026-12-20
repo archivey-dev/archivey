@@ -325,6 +325,30 @@ def test_reverse_order_reads_decode_the_outer_member_once() -> None:
         assert stats.bytes_decompressed == len(inner)
 
 
+@pytest.mark.parametrize("mode", ["w:gz", "w:xz"])
+def test_reverse_order_reads_decode_a_compressed_tar_once(mode: str) -> None:
+    """A member of a compressed TAR is listed STORED, but a seek back in it decodes
+    the TAR's stream again: it is kept, so reverse-order reads decode it once."""
+    inner = _zip({f"m{i}.bin": random.Random(i).randbytes(20_000) for i in range(30)})
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode=mode) as tf:
+        info = tarfile.TarInfo("inner.zip")
+        info.size = len(inner)
+        tf.addfile(info, io.BytesIO(inner))
+    with (
+        enable_measurement(),
+        archivey.open_archive(io.BytesIO(buf.getvalue())) as reader,
+        reader.open_nested("inner.zip") as nested,
+    ):
+        names = [m.name for m in nested.members()]
+        for name in reversed(names):
+            nested.read(name)
+        stats = io_stats(reader)
+        assert stats is not None
+        # The TAR holds one header block, the member and its end blocks.
+        assert stats.bytes_decompressed <= len(inner) + 20 * 512
+
+
 def test_a_stored_member_keeps_nothing() -> None:
     outer = _zip({"inner.zip": _INNER}, zipfile.ZIP_STORED)
     with (
@@ -337,8 +361,9 @@ def test_a_stored_member_keeps_nothing() -> None:
 
 
 def test_no_room_decodes_again_and_still_reads() -> None:
-    """2.10's fallback: with nothing kept the inner reader still reads, by opening
-    the member again for each seek back."""
+    """2.10's fallback: with nothing kept the inner reader still reads, by the
+    member decoder's own seek back. (Opening the member again, for a decoder that
+    cannot seek, is tested on the layer in ``test_seek_kept_ranges.py``.)"""
     outer = _zip({"inner.zip": _INNER}, zipfile.ZIP_BZIP2)
     with (
         archivey.open_archive(io.BytesIO(outer), config=_mode_config(0)) as reader,

@@ -166,8 +166,9 @@ report `seekable() is True` and `seek()` SHALL work, including a backward seek
 that returns the same bytes. The cost MAY be a full re-decode from the member
 start (loud-slow-rewind).
 
-Such a stream over a member that needs decoding (encrypted, or listed with a compression
-method other than `STORED`, 7z folder members included) SHALL keep nothing until its
+Such a stream over a member that needs decoding (encrypted, listed with a compression
+method other than `STORED`, 7z folder members included, or a slice of a decoded archive
+stream, as a member of a compressed TAR is) SHALL keep nothing until its
 first seek to before the furthest offset it has decoded, and SHALL keep every range it
 decodes from then on, the first 8 MiB in memory and the rest in one temporary file, so a
 later seek into kept bytes decodes nothing and `STREAM_REWIND_REDECOMPRESSES` reports
@@ -176,8 +177,8 @@ one allowance per nest, `SpoolLimits.max_seek_bytes` of the outermost reader (a 
 config may lower it), and given back when the stream closes, which removes the file. A
 charge the allowance cannot cover, or a temporary file that cannot be written, SHALL
 stop the keeping without raising; `max_seek_bytes=0` keeps nothing. A member of a
-compressed TAR is listed `STORED` and SHALL NOT be kept: its seeks decode the archive
-stream the reader shares across opens, which `STREAM_REWIND_REDECOMPRESSES` reports.
+compressed TAR is listed `STORED`, but a seek back in it decodes the archive stream
+again, so it SHALL be kept like a compressed member.
 Basis: change `public-open-nested`, design D2 (maintainer rulings 2026-12-14, Q1 "copy
 as you go" and Q1b "fold into `seekable_members=True`").
 
@@ -217,7 +218,7 @@ re-decode from block start) stays under `AccessCost` / `solid_block_count` /
 | Stream without `seekable_members` (incl. real directory file) | `seekable()` false; `seek()` → `io.UnsupportedOperation`; `tell()` + forward reads OK |
 | Same member via random `open()` with `seekable_members=True` | `seekable()` true; backward seek rereads; loud-slow-rewind when there is no index/accelerator |
 | That stream, compressed member, read forward only | Keeps nothing, writes no temporary file |
-| That stream, seek back, per format | ZIP deflate, 7z LZMA/LZMA2 keep; ZIP stored, 7z copy, a `.tar.gz` member keep nothing |
+| That stream, seek back, per format | ZIP deflate, 7z LZMA/LZMA2, a `.tar.gz` member keep; ZIP stored, 7z copy keep nothing |
 | That stream, second visit to a range after a seek back | Read from the kept bytes; decodes nothing; no rewind report |
 | That stream, `SpoolLimits(max_seek_bytes=0)` or the nest's allowance spent | Every backward seek decodes again, as before; nothing raises; the rewind report names `max_seek_bytes` when room was the reason |
 | `stream_members()` handle with `seekable_members=True`, `streaming=False` or `True`, file source, every format | `seekable()` false; `seek()` → `io.UnsupportedOperation`; `tell()` + forward reads OK |
@@ -2248,8 +2249,9 @@ data, taking the same keyword arguments except `parent`. It SHALL NOT need
 `seekable_members=True` on the reader or on any reader of the chain: its source SHALL
 seek, keeping what it decodes for seeking from the member's first byte under the
 nest's `SpoolLimits.max_seek_bytes` allowance, and SHALL keep nothing for a member
-stored as-is. With the allowance spent, a backward seek SHALL decode the member again
-and nothing SHALL raise. The password SHALL NOT pass from the outer reader to the
+stored as-is in the archive file (a member of a compressed TAR is kept). With the
+allowance spent, a backward seek SHALL decode the member again and nothing SHALL
+raise. The password SHALL NOT pass from the outer reader to the
 inner one. The returned reader SHALL own its source: closing it SHALL close the member
 stream and give back its kept bytes, and an error during the open SHALL do the same.
 While it is open it SHALL count as an open member stream of the outer reader (the busy

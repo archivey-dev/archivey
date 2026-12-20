@@ -382,8 +382,9 @@ def _tar_gz(tmp_path: Path) -> Path:
         pytest.param(lambda p: _seven_zip(p, "FILTER_LZMA"), True, id="7z-lzma"),
         pytest.param(lambda p: _seven_zip(p, "FILTER_LZMA2"), True, id="7z-lzma2"),
         pytest.param(lambda p: _seven_zip(p, "FILTER_COPY"), False, id="7z-copy"),
-        # Its members are slices of the archive stream the reader shares.
-        pytest.param(_tar_gz, False, id="tar.gz"),
+        # Listed STORED, but a slice of the decoded archive stream: a seek back
+        # decodes that stream again.
+        pytest.param(_tar_gz, True, id="tar.gz"),
     ],
 )
 def test_which_members_keep(tmp_path: Path, build: object, keeps: bool) -> None:
@@ -723,3 +724,98 @@ def test_a_seek_back_from_the_end_reports_the_decoders_restart(
             assert stream.read() == _PAYLOAD[-10:]
             counts = reader.diagnostics.counts
             assert counts.get(DiagnosticCode.STREAM_REWIND_REDECOMPRESSES, 0) == 1
+
+
+class _Allowance:
+    """A nest's seek allowance, alone: ``max`` bytes, counted out and back."""
+
+    def __init__(self, max_bytes: int) -> None:
+        self.max = max_bytes
+        self.kept = 0
+
+    def reserve_seek_bytes(self, want: int) -> int:
+        granted = min(want, self.max - self.kept)
+        self.kept += granted
+        return granted
+
+    def release_seek_bytes(self, n: int) -> None:
+        self.kept -= n
+
+
+class _ForwardOnly(io.RawIOBase):
+    """A member decoder built for forward reads: no seek. With ``claims_seek`` it
+    says it seeks, and its seek raises, as a decoder that turns out not to."""
+
+    def __init__(self, data: bytes, log: list[str], *, claims_seek: bool) -> None:
+        self._data = data
+        self._at = 0
+        self._log = log
+        self._claims_seek = claims_seek
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return self._claims_seek
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if whence == io.SEEK_CUR and offset == 0:
+            return self._at
+        raise io.UnsupportedOperation("seek")
+
+    def tell(self) -> int:
+        return self._at
+
+    def readinto(self, buffer: object) -> int:
+        view = memoryview(buffer)  # type: ignore[arg-type]
+        chunk = self._data[self._at : self._at + len(view)]
+        view[: len(chunk)] = chunk
+        self._at += len(chunk)
+        return len(chunk)
+
+    def close(self) -> None:
+        if not self.closed:
+            self._log.append("close")
+        super().close()
+
+
+@pytest.mark.parametrize("claims_seek", [False, True], ids=["no-seek", "seek-raises"])
+@pytest.mark.parametrize("allowance", [0, 50_000, 1 << 30])
+def test_a_member_stream_that_cannot_seek_is_opened_again(
+    claims_seek: bool, allowance: int
+) -> None:
+    """``open_nested``'s layer over a decoder that cannot seek back: a range not
+    kept is reached by opening the member again, after the old stream closes (the
+    reader may allow one member stream at a time). Fails with the
+    ``except io.UnsupportedOperation`` in ``_position_inner`` removed (seek-raises),
+    or with the ``self._inner.close()`` in ``_start_again`` removed (the order)."""
+    log: list[str] = []
+
+    def reopen() -> io.RawIOBase:
+        log.append("open")
+        return _ForwardOnly(_PAYLOAD, log, claims_seek=claims_seek)
+
+    nest = _Allowance(allowance)
+    stream = KeptRangesStream.for_nested(
+        reopen(),
+        nest,  # type: ignore[arg-type]
+        reopen,
+        lambda: True,
+    )
+    rng = random.Random(5)
+    for _ in range(30):
+        at = rng.randrange(len(_PAYLOAD))
+        size = rng.randrange(1, 20_000)
+        stream.seek(at)
+        assert stream.read(size) == _PAYLOAD[at : at + size]
+    stream.seek(-10, io.SEEK_END)
+    assert stream.read() == _PAYLOAD[-10:]
+    opens = log.count("open")
+    if allowance >= len(_PAYLOAD):
+        assert opens == 1  # everything is kept after one pass
+    else:
+        assert opens > 1
+    # Every reopen comes after the stream it replaces has closed.
+    assert log[: 2 * (opens - 1)] == ["open", "close"] * (opens - 1)
+    stream.close()
+    assert nest.kept == 0

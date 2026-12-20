@@ -185,8 +185,11 @@ class KeptRangesStream(DelegatingStream):
         """The stream an archive inside a member is read from (``open_nested``):
         keeps from the first byte, seeks whether or not ``inner`` can, and goes back
         to a range not kept with ``inner``'s own seek or, when it has none, with a
-        fresh stream from ``reopen()``. With ``max_seek_bytes=0`` it keeps nothing and
-        every seek back decodes again."""
+        fresh stream from ``reopen()``. The member is opened as under
+        ``seekable_members=True``, so the built-in formats give a decoder that seeks;
+        the reopen covers one that does not (a backend's decoder built for forward
+        reads only). With ``max_seek_bytes=0`` it keeps nothing and every seek back
+        decodes again."""
         return cls(
             inner,
             reserve=nest.reserve_seek_bytes,

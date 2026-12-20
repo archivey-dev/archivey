@@ -264,6 +264,7 @@ from archivey.internal.streams.streamtools import (
     read_exact,
     source_byte_size,
 )
+from archivey.internal.streams.streamtools.binaryio import ask_resume_offset
 from archivey.internal.streams.verification import (
     SpanningCheckError,
     raise_member_level,
@@ -976,10 +977,20 @@ class ProviderAwareRLock:
 def _member_decodes(member: ArchiveMember) -> bool:
     """Whether reading ``member`` decodes: it is encrypted, or its listed compression
     has a method other than ``STORED``. A member of a compressed TAR is listed
-    ``STORED``: the archive stream it is a slice of is decoded, not the member."""
+    ``STORED``: the archive stream it is a slice of is decoded, which
+    :func:`_seek_back_decodes` tells."""
     return member.is_encrypted or any(
         method.algo is not CompressionAlgorithm.STORED for method in member.compression
     )
+
+
+def _seek_back_decodes(stream: object) -> bool:
+    """Whether a seek to byte 1 of the member ``stream`` reads restarts before it: a
+    decoder under it, the member's own or the archive stream a member of a
+    compressed TAR is a slice of, decodes the way there again. A slice of a seekable
+    source answers 1; a stream that cannot answer counts as one."""
+    resume = ask_resume_offset(stream, 1)
+    return resume is not None and resume < 1
 
 
 class BaseArchiveReader(ArchiveReader):
@@ -5478,12 +5489,14 @@ class BaseArchiveReader(ArchiveReader):
 
         def needs_keeping() -> bool:
             # The member needs decoding (``_hold_kept_ranges``'s rule): the stream
-            # reports a seek back as decoding again, or the member is encrypted or
-            # compressed.
+            # reports a seek back as decoding again, the member is encrypted or
+            # compressed, or a seek back in it decodes the archive stream again.
             handle = cast("ArchiveStreamImpl", source._inner)
             data_member = handle._level.member
-            return handle._rewind_warning is not None or (
-                data_member is not None and _member_decodes(data_member)
+            return (
+                handle._rewind_warning is not None
+                or (data_member is not None and _member_decodes(data_member))
+                or _seek_back_decodes(handle)
             )
 
         source = KeptRangesStream.for_nested(
@@ -5528,13 +5541,12 @@ class BaseArchiveReader(ArchiveReader):
 
         Only under ``seekable_members=True``, and only for a member that needs
         decoding: an encrypted one, one whose listed compression has a method other
-        than ``STORED`` (a 7z folder's coders included), or one whose backward seek
-        the stream reports as decoding again (it carries a ``RewindWarning``).
-        Settled when the stream opens its inner, for a lazy one. A member stored
-        as-is is a slice of the archive and seeks for free. So is a member of a
-        compressed TAR as far as this layer sees: it is listed ``STORED``, and its
-        seeks decode the archive stream the reader shares across opens, which keeps
-        its own position and reports its own rewinds.
+        than ``STORED`` (a 7z folder's coders included), one whose backward seek
+        the stream reports as decoding again (it carries a ``RewindWarning``), or one
+        whose stream restarts a seek before its target (:func:`_seek_back_decodes`):
+        a member of a compressed TAR, listed ``STORED``, is a slice of the decoded
+        archive stream. Settled when the stream opens its inner, for a lazy one. A
+        member stored as-is in an archive file is a slice of it and seeks for free.
         """
         nest = self._nest
         if not self._seek_declared() or nest.max_seek_bytes == 0:
@@ -5544,7 +5556,11 @@ class BaseArchiveReader(ArchiveReader):
         decodes = _member_decodes(member)
 
         def keep(inner: BinaryIO) -> BinaryIO:
-            if stream._rewind_warning is None and not decodes:
+            if (
+                stream._rewind_warning is None
+                and not decodes
+                and not _seek_back_decodes(inner)
+            ):
                 return inner
             return KeptRangesStream.for_nest(inner, nest, keep_from_start=False)
 

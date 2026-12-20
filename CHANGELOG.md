@@ -16,9 +16,10 @@ line. How to write the entry: see
 ### Added
 
 - `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
-  (the totals of `parent=`), with no `seekable_members` at any level and no copy. When
-  the inner archive seeks back in a compressed member, the decoded bytes are kept, up to
-  `max_seek_bytes`, so the member is decoded once.
+  (the totals of `parent=`), with no `seekable_members` at any level and no copy up
+  front. When the inner archive seeks back in a member that has to be decoded (a
+  compressed or encrypted member, or a member of a compressed TAR), the decoded bytes
+  are kept, up to `max_seek_bytes`, so the member is decoded once.
 - `SpoolLimits.max_seek_bytes` (1 GiB): the most decoded bytes the member streams of one
   archive, and of the archives opened inside it with `parent=`, keep for seeking.
 - An archive cut into byte slices named `.part1`, `.part2` … (`split`, or a download
@@ -55,9 +56,9 @@ line. How to write the entry: see
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
   memory, the rest in a temporary file, removed when the stream closes. Seeking back
   into kept bytes decodes nothing; an inner ZIP read in reverse order through an LZMA
-  member went from 28 s to 0.5 s. A stream read forward only writes nothing, and a
-  member of a compressed TAR keeps nothing. `SpoolLimits(max_seek_bytes=0)` restores
-  the old behaviour.
+  member went from 28 s to 0.5 s. A member of a compressed TAR keeps too: a seek back
+  in it decodes the TAR's stream again. A stream read forward only writes nothing.
+  `SpoolLimits(max_seek_bytes=0)` restores the old behaviour.
 - The `[seekable]` extra needs rapidgzip 0.17.0 or later. PyPI withdrew 0.16.0 and
   0.16.1. With 0.17.0, a gzip member before the last with a wrong size field raises,
   as it does without rapidgzip, and several zlib streams under a forged trailer read
