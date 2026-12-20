@@ -18,7 +18,8 @@ line. How to write the entry: see
 - An archive cut into byte slices named `.part1`, `.part2` … (`split`, or a download
   site publishing `lean.tar.gz.part01` through `.part14`) opens from any one part, or
   from a list of them, as the file it was cut from, in any format. A missing part
-  raises `TruncatedError` naming it. Numbered 7-Zip slices of a self-extractor
+  raises `TruncatedError` naming it; missing last parts, which the names cannot show,
+  raise it when the archive is read. Numbered 7-Zip slices of a self-extractor
   (`x.exe.001`, `x.exe.002`) now open whatever the archive inside, a RAR one included.
 - Multi-volume TAR sets written by GNU `tar -M` open from a list of their volumes, or
   from any one volume named `x.tar.part1`, `x.tar.part2` …, as the one archive GNU tar

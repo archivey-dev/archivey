@@ -337,7 +337,12 @@ stream is not checked, a stream having no name to compare. Completeness (numbere
 numbers it) applies to the numbered and split schemes only, RAR volumes being
 self-describing. A split set numbered from 0 with its part 0 missing cannot be told by
 name from a set numbered from 1, so it is joined and fails when read
-(`CorruptionError`), not as truncated.
+(`CorruptionError`), not as truncated. Missing last parts cannot be told by name
+either, since `1..k` is complete numbering for any `k`: the joined file ends early,
+and reading it SHALL raise `TruncatedError`, never return a complete-looking result.
+For a TAR, whose walk would otherwise warn of a missing end-of-archive marker, the
+walk of a joined byte-slice set that ends with no marker SHALL raise `TruncatedError`
+naming the last part; members listed before it stay readable.
 
 A lone numbered or split part, with discovery on and no sibling found, SHALL raise
 `TruncatedError` naming the missing parts before anything is read: a numbered part

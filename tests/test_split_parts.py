@@ -331,3 +331,24 @@ def test_a_numbered_set_holding_a_rar_sfx_is_one_file(tmp_path: Path) -> None:
             assert reader.format == ArchiveFormat.RAR
             got = {m.name: reader.read(m) for m in reader.members() if m.is_file}
         assert got == expected
+
+
+def test_a_split_tar_missing_its_last_parts_is_truncated(tmp_path: Path) -> None:
+    """Names cannot show a missing tail: parts 1 and 2 of a set numbered 1..N look
+    whole. A TAR walk that ends with no end-of-archive marker shows it, and in a
+    split set that is the parts after the last one being missing."""
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for name in ("first.txt", "second.txt"):
+            info = tarfile.TarInfo(name)
+            info.size = 100
+            tar.addfile(info, io.BytesIO(b"x" * 100))
+    raw = data.getvalue()
+    # Parts 1 and 2 hold the first member whole; the rest is missing.
+    for number, at in enumerate((0, 512), start=1):
+        (tmp_path / f"x.tar.part{number}").write_bytes(raw[at : at + 512])
+    with (
+        open_archive(tmp_path / "x.tar.part1") as archive,
+        pytest.raises(TruncatedError, match="x.tar.part2 ends without the TAR"),
+    ):
+        archive.members()

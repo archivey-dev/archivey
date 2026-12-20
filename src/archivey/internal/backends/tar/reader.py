@@ -65,6 +65,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import BinaryIO, Literal, assert_never, cast
 
 from archivey.config import ArchiveyConfig
@@ -163,7 +164,7 @@ from archivey.internal.streams.streamtools import (
     SparseStream,
     ensure_bufferedio,
 )
-from archivey.internal.streams.streamtools.binaryio import read_blocking
+from archivey.internal.streams.streamtools.binaryio import read_blocking, source_name
 from archivey.internal.streams.verification import (
     ask_verification_proofs,
     drop_spanning_ceiling,
@@ -956,12 +957,23 @@ class TarReader(BaseArchiveReader):
         # More than one only for a file cut into byte slices (``x.tar.gz.part01`` …),
         # or a GNU ``tar -M`` set, joined before this reader sees it.
         self._volume_count = source.volume_count
+        # The last part of a file cut into byte slices, named when the walk ends with
+        # no end-of-archive marker: the parts after it are missing. Names alone do not
+        # show a missing tail, since a set numbered 1..N looks whole at any N.
+        joined = source.joined
+        self._last_slice: str | None = None
+        if joined is not None and source.is_byte_slices and source.volume_count > 1:
+            last = joined.volume_items[-1]
+            self._last_slice = (
+                last.name
+                if isinstance(last, Path)
+                else source_name(last) or f"part {source.volume_count}"
+            )
         self._compressed = format.stream != StreamFormat.UNCOMPRESSED
         # A GNU ``tar -M`` set (``tar/multivolume.py``): each member walked is checked
         # against the volume joins inside it, and a walk that ends with no
         # end-of-archive marker names the last volume, as GNU tar asks for the next
         # volume there.
-        joined = source.joined
         self._stitched_tar = (
             joined.stitched_tar if joined is not None and not self._compressed else None
         )
@@ -3079,6 +3091,13 @@ class TarReader(BaseArchiveReader):
                 "Incomplete GNU tar multi-volume set: "
                 f"{self._stitched_tar.names[-1]} ends "
                 "without the end-of-archive marker; the volumes after it are missing."
+            )
+            observed_kind = end
+            escalate_as = TruncatedError
+        elif self._last_slice is not None:
+            message = (
+                f"Incomplete split archive: {self._last_slice} ends without the TAR "
+                "end-of-archive marker; the parts after it are missing."
             )
             observed_kind = end
             escalate_as = TruncatedError
