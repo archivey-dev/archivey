@@ -14,19 +14,20 @@ they were cut from, whatever its format. If a part of a numbered set like these 
 reading a shorter archive. The names cannot show two cases. The first part of a set numbered from
 `.part00` may be missing: such a set cannot be told from one numbered from `.part01`, so it fails
 when it is read (`CorruptionError`). The last parts may be missing: parts 1 to 5 look like a whole
-set. The archive then ends early, and reading it raises `TruncatedError` (for a TAR, naming the last
-part when the files are listed; a TAR written without its end marker looks the same, and reads if
-you join the parts into one file). A single file named like a part (`x.tar.gz.part1`) with no other
-parts beside it is refused the same way; pass `format=` to read it as that one file. A RAR set with
-a volume missing still opens, as `unrar` would, but `members()` raises `TruncatedError` naming the
-missing volume, and so does reading a member with data in it. A part archivey finds on its own that
-is a symbolic link is refused with `OpenError`; pass the parts as a list to read it. If listing the
-folder fails with an `OSError`, such as no permission to list it, archivey finds no other volumes:
-the path opens alone, and a missing part is reported as above. Any other error from the listing is
-raised as is. `ArchiveyConfig(discover_volumes=False)` turns the search off, so a path opens only
-the file it names ([Security](security.md#hardening) says when that is worth it). A remote archive
-is never searched: pass its volumes as a list ([Remote
-archives](remote.md#archives-in-several-volumes)).
+set. The archive then ends early, and reading it raises `TruncatedError` where the format shows the
+cut, as a TAR always does (for a TAR, naming the last part when the files are listed; a TAR written
+without its end marker looks the same, and reads if you join the parts into one file). A gzip file
+cut between two of its concatenated members cannot show it, and reads short. A single file named
+like a part (`x.tar.gz.part1`) with no other parts beside it is refused the same way; pass `format=`
+to read it as that one file. A RAR set with a volume missing still opens, as `unrar` would, but
+`members()` raises `TruncatedError` naming the missing volume, and so does reading a member with
+data in it. A part archivey finds on its own that is a symbolic link is refused with `OpenError`;
+pass the parts as a list to read it. If listing the folder fails with an `OSError`, such as no
+permission to list it, archivey finds no other volumes: the path opens alone, and a missing part is
+reported as above. Any other error from the listing is raised as is.
+`ArchiveyConfig(discover_volumes=False)` turns the search off, so a path opens only the file it
+names ([Security](security.md#hardening) says when that is worth it). A remote archive is never
+searched: pass its volumes as a list ([Remote archives](remote.md#archives-in-several-volumes)).
 
 A file object is read from its current position to its end, so an archive that starts partway
 through a larger file opens as is. Bytes after the archive don't stop it opening. Any that aren't

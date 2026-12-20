@@ -19,8 +19,9 @@ line. How to write the entry: see
   site publishing `lean.tar.gz.part01` through `.part14`) opens from any one part, or
   from a list of them, as the file it was cut from, in any format. A missing part
   raises `TruncatedError` naming it; missing last parts, which the names cannot show,
-  raise it when the archive is read. Numbered 7-Zip slices of a self-extractor
-  (`x.exe.001`, `x.exe.002`) now open whatever the archive inside, a RAR one included.
+  raise it when the archive is read, wherever the format shows the cut (always for a
+  TAR). Numbered 7-Zip slices of a self-extractor (`x.exe.001`, `x.exe.002`) now open
+  whatever the archive inside, a RAR one included.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,

@@ -104,8 +104,10 @@ numbers it) applies to the numbered and split schemes only, RAR volumes being
 self-describing. A split set numbered from 0 with its part 0 missing cannot be told by
 name from a set numbered from 1, so it is joined and fails when read
 (`CorruptionError`), not as truncated. Missing last parts cannot be told by name
-either, since `1..k` is complete numbering for any `k`: the joined file ends early,
-and reading it SHALL raise `TruncatedError`, never return a complete-looking result.
+either, since `1..k` is complete numbering for any `k`: the joined file ends early.
+Where its format shows the cut (a stream or member cut short, a missing directory),
+reading it SHALL raise `TruncatedError`. A format whose valid prefix is a whole file,
+such as gzip cut between concatenated members, cannot show it, and reads short.
 For a TAR, whose walk would otherwise warn of a missing end-of-archive marker, the
 walk of a joined byte-slice set that ends with no marker SHALL raise `TruncatedError`
 naming the last part; members listed before it stay readable.
