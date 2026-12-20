@@ -15,6 +15,8 @@ line. How to write the entry: see
 
 ### Added
 
+- `SpoolLimits.max_seek_bytes` (1 GiB): the most decoded bytes the member streams of one
+  archive, and of the archives opened inside it with `parent=`, keep for seeking.
 - An archive cut into byte slices named `.part1`, `.part2` … (`split`, or a download
   site publishing `lean.tar.gz.part01` through `.part14`) opens from any one part, or
   from a list of them, as the file it was cut from, in any format. A missing part raises
@@ -45,6 +47,13 @@ line. How to write the entry: see
 
 ### Changed
 
+- With `seekable_members=True`, a stream over a compressed or encrypted member keeps
+  what it decodes after its first backward seek that decodes again: the first 8 MiB in
+  memory, the rest in a temporary file, removed when the stream closes. Seeking back
+  into kept bytes decodes nothing; an inner ZIP read in reverse order through an LZMA
+  member went from 28 s to 0.5 s. A stream read forward only writes nothing, and a
+  member of a compressed TAR keeps nothing. `SpoolLimits(max_seek_bytes=0)` restores
+  the old behaviour.
 - The `[seekable]` extra needs rapidgzip 0.17.0 or later. PyPI withdrew 0.16.0 and
   0.16.1. With 0.17.0, a gzip member before the last with a wrong size field raises,
   as it does without rapidgzip, and several zlib streams under a forged trailer read

@@ -460,6 +460,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         counting,
         crypto,
         decompressor_stream,
+        kept_ranges,
         readahead,
         respawn,
         verify,
@@ -490,6 +491,8 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         counting.BudgetDrawStream,  # the decoded stream's offsets
         bomb_tracker.DecodeRatioGuard,  # the codec's offsets
         readahead.ReadAheadStream,  # the inner's offsets
+        # The decoder's resume points, forwarded; kept bytes do not count.
+        kept_ranges.KeptRangesStream,
         decompressor_stream.DecompressorStream,
         crypto.AesDecryptStream,  # dense CBC restart; compose with inner
         sevenzip_pipeline._DecodedPastSizeCheck,  # same offsets as the codec it wraps
@@ -743,7 +746,7 @@ def test_delegating_stream_close_inventory() -> None:
         reader as zip_reader,
     )
     from archivey.internal.external import cli, unar
-    from archivey.internal.streams import codecs, counting, readahead
+    from archivey.internal.streams import codecs, counting, kept_ranges, readahead
     from archivey.internal.streams.streamtools import (
         fullcount,
         locked,
@@ -778,6 +781,8 @@ def test_delegating_stream_close_inventory() -> None:
         sparse.SparseStream,
         readahead.ReadAheadStream,
         walk_handoff.MemberDataView,
+        # Closes its decoder through the base, then drops its store.
+        kept_ranges.KeptRangesStream,
     }
     subclass_closes_inner = {
         cli.ProcessOutputStream,

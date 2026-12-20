@@ -164,7 +164,8 @@ A few things you can see aren't part of the API either, and can change in any re
   [Damaged archives](errors-and-diagnostics.md#damaged-archives).
 - Where a compressed stream can resume after a backward seek, which
   `ArchiveStream.nearest_resume_offset()` reports, and so which seeks report
-  `STREAM_REWIND_REDECOMPRESSES`. It depends on the decoder.
+  `STREAM_REWIND_REDECOMPRESSES`. It depends on the decoder. A seek back into bytes the stream
+  kept (`SpoolLimits.max_seek_bytes`) decodes nothing and reports nothing.
 
 The same promise covers the `archivey` command's verbs, options and exit codes, as listed on
 the [command-line page](cli.md): a removed or renamed one keeps working for one more minor

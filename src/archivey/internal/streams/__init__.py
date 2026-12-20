@@ -59,6 +59,8 @@ Package map:
   verified it, and the sync that raises its member's level.
 - :mod:`.checked_spans` — the decoded ranges whose block or frame checks passed
   (``CheckedSpans``), so a compressed TAR reader raises the members they cover.
+- :mod:`.kept_ranges` — ``KeptRangesStream``: keeps what a seekable member stream
+  decodes, so a seek back reads it (``SpoolLimits.max_seek_bytes``).
 - :mod:`.respawn` — ``RespawnStream``: seeks over a stream that only reads forward,
   reading through on a forward seek and reopening it on a backward one.
 - :mod:`.readahead` — ``ReadAheadStream``: a read buffer over a full-count stream
