@@ -98,6 +98,7 @@ def _expected() -> dict[str, dict[str, bytes]]:
             "z.bin": rnd.randbytes(4608) + bytes(512),
         },
         "link-chain": {"a.bin": rnd.randbytes(9216)},
+        "zero-data": {"z.bin": bytes(9728)},
     }
 
 
@@ -266,6 +267,31 @@ def test_a_plain_tar_cut_by_split_is_still_byte_slices(tmp_path: Path) -> None:
     with open_archive(tmp_path / "x.tar.part1") as archive:
         files = {m.name: archive.read(m) for m in archive.members() if m.is_file}
     assert files == EXPECTED["basic"]
+
+
+def test_zero_data_at_the_start_of_a_split_part_is_not_an_end_marker(
+    tmp_path: Path,
+) -> None:
+    """A plain TAR cut by ``split`` into 1 KiB parts: the second and third parts start
+    inside a member's zero bytes. With no ``M`` header or label anywhere, the parts
+    are the bytes of one file, whatever their cuts start with."""
+    content = b"\x01" * 512 + bytes(3584)
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        info = tarfile.TarInfo("z.bin")
+        info.size = len(content)
+        tar.addfile(info, io.BytesIO(content))
+    raw = data.getvalue()
+    parts = []
+    for number, at in enumerate(range(0, len(raw), 1024), start=1):
+        part = tmp_path / f"x.tar.part{number}"
+        part.write_bytes(raw[at : at + 1024])
+        parts.append(part)
+    assert len(parts) > 3
+    for source in (parts[0], parts):
+        with open_archive(source) as archive:
+            files = {m.name: archive.read(m) for m in archive.members() if m.is_file}
+        assert files == {"z.bin": content}
 
 
 def test_a_volume_that_starts_with_a_member_after_a_boundary_is_read() -> None:
