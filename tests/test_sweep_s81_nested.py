@@ -71,7 +71,7 @@ def test_s81_NEST_1_outer_close_during_open_nested_raises_usage_error() -> None:
     members at once", and ``dev-docs/invariants.md`` INV-9.
 
     Bug location: ``BaseArchiveReader.open_nested`` in
-    ``src/archivey/internal/base_reader.py:5521-5540`` (base ``8a7e7a9``).
+    ``src/archivey/internal/base_reader.py``.
 
     Suggested fix: in ``open_nested()``'s ``except BaseException`` block, after
     closing ``source``, translate a closed-file ``ValueError`` to
@@ -119,9 +119,8 @@ def test_s81_NEST_1_outer_close_from_thread_during_open_nested_raises_usage_erro
     Breaks: ``src/archivey/reader.py`` (``ForwardArchiveReader.close`` docstring),
     ``docs/reading.md`` ("Several members at once"), and ``dev-docs/invariants.md``
     (INV-9). Lives at: ``BaseArchiveReader.open_nested`` in
-    ``src/archivey/internal/base_reader.py:5535-5540`` and
-    ``KeptRangesStream._checkClosed`` in
-    ``src/archivey/internal/streams/kept_ranges.py:229-232``. Suggested fix: in
+    ``src/archivey/internal/base_reader.py`` and ``KeptRangesStream._checkClosed`` in
+    ``src/archivey/internal/streams/kept_ranges.py``. Suggested fix: in
     ``open_nested``'s ``except BaseException:`` block, if
     ``not self._state.lifecycle_is_open()`` and ``is_closed_file_error(exc)``, raise
     ``closed_reader_error(call)`` after closing ``source``.
@@ -189,13 +188,14 @@ def test_s81_NEST_2_closed_open_nested_reader_is_freed_without_gc() -> None:
     ``close()`` until a cyclic GC runs (and an unclosed one dropped by a caller
     keeps its member stream, kept bytes, and temporary file until cyclic GC).
 
-    Breaks: ``src/archivey/internal/base_reader.py:1252`` (``_nested_readers``
-    is a ``WeakSet`` so dropped/closed inner readers are collected) and the
-    no-cycle lifetime invariant in ``tests/test_kept_errors.py``.
+    Breaks: ``BaseArchiveReader._nested_readers`` in
+    ``src/archivey/internal/base_reader.py`` ( is a ``WeakSet`` so dropped/closed inner
+    readers are collected) and the no-cycle lifetime invariant in
+    ``tests/test_kept_errors.py``.
 
     Bug location: ``BaseArchiveReader.open_nested`` in
-    ``src/archivey/internal/base_reader.py:5556`` and ``BaseArchiveReader._teardown`` in
-    ``src/archivey/internal/base_reader.py:1738-1739`` (base ``8a7e7a9``).
+    ``src/archivey/internal/base_reader.py`` and ``BaseArchiveReader._teardown`` in
+    ``src/archivey/internal/base_reader.py``.
 
     Suggested fix: capture a ``weakref.ref(reader)`` in the teardown hook and
     clear ``self._after_teardown`` after running the hooks in ``_teardown()``.
@@ -241,7 +241,7 @@ def test_s81_NEST_3_refused_open_nested_validates_args_before_opening_member() -
     ("Fail at open, but do no expensive work there").
 
     Bug location: ``BaseArchiveReader.open_nested`` in
-    ``src/archivey/internal/base_reader.py:5518-5534`` (base ``8a7e7a9``).
+    ``src/archivey/internal/base_reader.py``.
 
     Suggested fix: run ``open_archive``'s cheap keyword validation before
     calling ``open_member()``.
@@ -283,13 +283,12 @@ def test_s81_NEST_4_open_nested_rewind_diagnostic_names_max_seek_bytes() -> None
     ``ArchiveStreamImpl._maybe_warn_rewind`` checks ``room_short`` on the raw
     decoder instead of on ``KeptRangesStream``.
 
-    Breaks: ``openspec/changes/archive/2026-12-20-public-open-nested/design.md``
-    (§D2 Reporting) and ``openspec/specs/archive-reading/spec.md`` (Capability gate
-    matrix; "A member opens as an archive in its reader's nest").
-    Lives at: ``BaseArchiveReader.open_nested`` in
-    ``src/archivey/internal/base_reader.py:5502-5520``.
-    Suggested fix: propagate ``room_short`` from ``KeptRangesStream.for_nested`` to
-    the member stream's rewind reporter (or wrap ``KeptRangesStream`` inside
+    Breaks: ``openspec/changes/archive/2026-12-20-public-open-nested/design.md`` (§D2
+    Reporting) and ``openspec/specs/archive-reading/spec.md`` (Capability gate matrix;
+    "A member opens as an archive in its reader's nest"). Lives at:
+    ``BaseArchiveReader.open_nested`` in ``src/archivey/internal/base_reader.py``.
+    Suggested fix: propagate ``room_short`` from ``KeptRangesStream.for_nested`` to the
+    member stream's rewind reporter (or wrap ``KeptRangesStream`` inside
     ``ArchiveStreamImpl`` when the member stream is seekable).
     """
     inner_zip = _make_zip(
