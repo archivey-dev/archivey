@@ -115,6 +115,7 @@ _STREAM_CODECS: list[StreamCodec] = [
     DclImplodeCodec(),
     core_handler.lzop(),
     core_handler.mozlz4(),
+    core_handler.lz4_block(),
     core_handler.bzip3(),
     core_handler.snappy(),
     core_handler.pbzx(),

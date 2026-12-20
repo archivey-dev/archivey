@@ -319,11 +319,27 @@ and decodes the rest. Its first branch returns the file's tail, which SquashFS k
 fragment block shared with other files: `read_block` only has to return the right bytes
 for each index, wherever the format stores them.
 
+**A block held whole.** When the format gives each block's compressed length and only
+the most it decodes to (a SquashFS block decodes to the block size, a file's last block
+to less), read the block's bytes and call `context.decompress_block(data, method,
+max_size=most)`. It returns the decoded bytes, at most `max_size` of them, under the
+same limits and settings as `decompress()`; `max_size` is a cap, and a block that must
+decode to an exact length is yours to check. A block that decodes to more, or whose
+stream stops before its end, raises `CorruptionError`: you handed it over whole, so it
+is damaged, not cut off. The decoded block is held in memory, so a `max_size` above
+`max_decoder_memory` raises `ResourceLimitError` before anything decodes. It takes what
+`decompress()` takes except raw `LZMA` and `LZMA2`, which need properties
+(`ArchiveyUsageError`), and `one_stream=True` as `decompress()` does (bytes after the
+stream are damage); `LZ4` here is one raw LZ4 block with no frame, as SquashFS stores
+it, and `LZO` is raw LZO1X. The block call refuses a method the caller turned off only
+when it decodes a block; when the archive names one method for all its data (a
+SquashFS superblock's compressor), call `context.check_compression_allowed(method)` at
+open, so that the archive is refused when it opens.
+
 **Your own decoder.** For a method archivey does not decode, wrap the view in your
 library's decoder, or one of your own. Such a decoder is outside archivey's decoder
 limits, so it must stop at the size the format allows: pass the expected output size and
-refuse anything longer. The SquashFS reader does this for its LZ4 blocks, which can
-never be larger than one block.
+refuse anything longer.
 
 ### Seeking and short reads
 

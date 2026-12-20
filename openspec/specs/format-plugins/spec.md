@@ -259,6 +259,39 @@ SHALL make the member's listed `verifiable` `CHECKSUM`.
 | A file member marked, no `hashes` | `verifiable` is `CHECKSUM` |
 | `declared` or `n` negative, a `bool` or not an `int` | `ArchiveyUsageError`; nothing noted or read |
 
+### Requirement: A block format decodes a block it holds whole
+
+`ReaderContext.decompress_block(data, method, max_size=, one_stream=False)` SHALL decode
+`data`, one block's compressed bytes, with archivey's decoder for `method` (a method or
+a stream format `decompress` takes, other than raw `LZMA` and `LZMA2`), under the
+caller's limits, isolation and `FormatPolicy`, and SHALL return at most `max_size`
+decoded bytes; `one_stream` SHALL mean what it means for `decompress`. `LZ4` SHALL mean
+one raw LZ4 block with no frame. A `max_size` above `max_decoder_memory` SHALL raise
+`ResourceLimitError` before the decode, for every method. A block that decodes to more
+than `max_size` bytes, or whose stream stops before its end, SHALL raise
+`CorruptionError`. Raw `LZMA` or `LZMA2`, a `max_size` that is not an `int` of 0 or
+more, and a context archivey did not build, SHALL raise `ArchiveyUsageError`.
+`ReaderContext.check_compression_allowed(method)` SHALL raise `UnsupportedFeatureError`
+for a method `config.formats` turns off and `PackageNotInstalledError` for one whose
+library is missing or turned off, before any data is read; on a context archivey did not
+build it SHALL ask the policy only. For `LZ4` it SHALL check the raw-block library only.
+
+#### Scenario: a block call
+
+| Case | Expected |
+| --- | --- |
+| A zlib block, `max_size` past its length | Its bytes |
+| A zlib block that decodes past `max_size` | `CorruptionError` |
+| A zlib block cut short | `CorruptionError`, not `TruncatedError` |
+| A zlib block with bytes after it, `one_stream=True` | `CorruptionError` |
+| `LZ4`, a raw block | Its bytes; past `max_size`, `CorruptionError` |
+| `LZ4` with lz4 excluded by `exclude_libraries` | `PackageNotInstalledError` |
+| A zlib bomb, `max_size` above `max_decoder_memory` | `ResourceLimitError`, nothing decoded |
+| Raw `LZMA` or `LZMA2` | `ArchiveyUsageError` |
+| `check_compression_allowed(LZ4)`, `exclude={LZ4}` | `UnsupportedFeatureError` |
+| `check_compression_allowed(LZ4)`, `exclude_libraries={LZ4}` | `PackageNotInstalledError` |
+| The same on a context archivey did not build | returns: the policy only is asked |
+
 ### Requirement: Plugin key derivation is charged to the reader's budget
 
 `ReaderContext.charge_key_derivation(rounds)` SHALL add `rounds` to the reader's one
