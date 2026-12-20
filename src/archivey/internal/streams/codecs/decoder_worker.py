@@ -28,8 +28,8 @@ Parent to child:
 - ``OPEN``: payload ``marshal.dumps((codec, args, kwargs))``. The child replies once
   after importing the codec's library and once after building the decoder with
   ``args`` and ``kwargs``. pyppmd's constructor allocates the model the archive
-  declares and aborts the process rather than raise when it cannot, so a child that
-  dies between the two replies died allocating.
+  declares, and a child that dies or raises between the two replies failed
+  allocating (pyppmd before 1.3.2 aborted there rather than raise).
 - ``CALL``: argument the size of a ``marshal.dumps((method, args, kwargs, has_data))``
   header at the start of the payload; the rest of the payload is the input, passed as
   the first argument when ``has_data``.

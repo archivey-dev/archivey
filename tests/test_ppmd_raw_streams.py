@@ -29,6 +29,7 @@ import pytest
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.streams.codecs import Codec, CodecParams, open_codec_stream
 from archivey.internal.streams.codecs.ppmd_decoder import (
+    _PPMD_FLUSH_DRAIN_CHUNK,
     PpmdDecoder,
     PpmdDecompressorStream,
 )
@@ -122,12 +123,10 @@ def test_archivey_ppmd7_via_open_codec_stream_properties() -> None:
 
 
 def test_archivey_ppmd7_trailing_null_payload() -> None:
-    """Trailing NUL plaintext: sized decode must not overshoot (pyppmd extra-byte note).
+    """Trailing NUL plaintext: a sized decode reads it exactly, without overshoot.
 
-    pyppmd documents that the encoder may omit a final null and the decoder may need
-    an extra NUL input when output is short. With ``unpack_size``, archivey passes
-    remaining length as ``max_length`` (py7zr-style) so ``decode(..., -1)`` cannot
-    invent bytes past the member.
+    With ``unpack_size``, archivey passes the remaining length as ``max_length``
+    (py7zr-style), so a decode cannot invent bytes past the member.
     """
     payload = b"hello world" + b"\0"
     packed = _encode_ppmd7(payload)
@@ -535,10 +534,8 @@ def _run_ppmd_child(script: str, *, timeout: float = 60.0) -> None:
 def test_archivey_ppmd7_truncated_input_raises_truncated_error() -> None:
     """Truncated member: flush must not fabricate the missing output.
 
-    ``PpmdDecoder.flush`` injects at most one documented extra NUL with a *capped*
-    output budget; a stream cut mid-payload must surface as ``TruncatedError``,
-    not silently complete (and must not native-abort on pyppmd 1.3.x).
-    Pass the true ``pack_size`` so post-eof empty drains stay gated off.
+    A stream cut mid-payload must surface as ``TruncatedError``, not silently
+    complete, and no input is made up at compressed EOF.
     """
     _run_ppmd_child(
         textwrap.dedent(
@@ -814,13 +811,11 @@ def _calls_after_payload_spent(
 _K6_PAYLOAD = b"hello ppmd world, compress me a little bit more please\n"
 
 # A member of several stream chunks that pyppmd 1.3.1, fed one chunk at a time with
-# whole-remainder requests, returned short at ``eof`` on its last chunk: a parked
-# worker, resumed, counted its earlier output against the new request (see
-# ``PpmdDecoder._native_decode``). A random block repeated decodes fast enough after
-# its first copy for that to happen; measured: the unsplit decoder raised
-# ``TruncatedError`` on ``read()``. The model needs the larger memory to remember a
-# whole block. The ``_K6_PAYLOAD`` tail makes an overstated size end short at once, as
-# it does for ``_K6_PAYLOAD`` alone.
+# whole-remainder requests, returned short at ``eof`` on its last chunk: a resumed
+# decode counted its earlier output against the new request. A random block repeated
+# decodes fast enough after its first copy for that to happen. The model needs the
+# larger memory to remember a whole block. The ``_K6_PAYLOAD`` tail makes an overstated
+# size end short at once, as it does for ``_K6_PAYLOAD`` alone.
 _PIECES_PAYLOAD = random.Random(0).randbytes(1 << 16) * 4 + _K6_PAYLOAD
 _PIECES_MEM = 1 << 24
 
@@ -846,13 +841,9 @@ def test_archivey_ppmd7_overstated_unpack_size_raises_truncated_error(
 ) -> None:
     """A complete pack under an overstated ``unpack_size`` ends in ``TruncatedError``.
 
-    The payload itself comes back intact, and once pyppmd has returned short at
-    ``eof`` no further ``decode`` is issued while reading — that later call is the
-    one that raised ``MemoryError``. A single read larger than a C ``int`` reaches
-    pyppmd capped, where it used to raise ``OverflowError``. ``pieces`` feeds a
-    member of several stream chunks to pyppmd one chunk at a time, the path that
-    splits each call (``PpmdDecoder._native_decode``): its ``b""`` second call must
-    never reach a worker parked on empty input.
+    The payload itself comes back intact. A single read larger than a C ``int``
+    reaches pyppmd capped, where it used to raise ``OverflowError``. ``pieces``
+    feeds a member of several stream chunks to pyppmd one chunk at a time.
     """
     if feed == "whole":
         payload, mem, max_input = "_K6_PAYLOAD", "_MEM", "None"
@@ -1255,3 +1246,51 @@ def test_ppmd7_short_member_gets_no_nul(end: str) -> None:
     # The held byte goes over, and no NUL follows.
     assert [data for data, _ in fake.calls] == [_STREAM[:-1], _STREAM[-1:]]
     assert isinstance(dec.pending_error, TruncatedError)
+
+
+class _ScriptedPpmd7:
+    """A PPMd7 stand-in that returns scripted output and sets ``needs_input`` when a
+    call returns short of its request."""
+
+    def __init__(self, returns: list[bytes]) -> None:
+        self._returns = list(returns)
+        self.eof = False
+        self.needs_input = True
+        self.calls: list[tuple[bytes, int]] = []
+
+    def decode(self, data: bytes, length: int) -> bytes:
+        self.calls.append((bytes(data), length))
+        out = self._returns.pop(0) if self._returns else b""
+        self.needs_input = len(out) < length
+        return out
+
+
+def test_ppmd7_output_after_the_withheld_byte_drains_in_bounded_chunks() -> None:
+    """The withheld last byte can unlock more output than one flush should return:
+    flush asks for one bounded chunk, the stream drains the rest through
+    ``feed(b"")``, and the next flush ends the member clean."""
+    from archivey.config import ProcessIsolation
+
+    chunk = _PPMD_FLUSH_DRAIN_CHUNK
+    payload_size = chunk + 5
+    fake = _ScriptedPpmd7([b"", b"a" * chunk, b"b" * 5])
+    dec = PpmdDecoder(
+        order=_ORDER,
+        mem_size=_MEM,
+        variant=7,
+        unpack_size=payload_size,
+        pack_size=len(_STREAM),
+        isolation=ProcessIsolation.NONE,
+    )
+    dec._decomp = fake  # type: ignore[assignment]  # test double for the native decoder
+    assert dec.feed(_STREAM, max_length=-1).data == b""
+    out = dec.flush().data
+    assert out == b"a" * chunk
+    assert fake.calls[1] == (_STREAM[-1:], chunk)
+    assert dec.drains_after_flush
+    out += dec.feed(b"", max_length=-1).data
+    assert not dec.drains_after_flush
+    out += dec.flush().data
+    assert len(out) == payload_size
+    assert dec.finished
+    assert dec.pending_error is None

@@ -1808,11 +1808,10 @@ class DecompressorStream(ReadOnlyIOStream):
         self._inner.seek(point.compressed_offset)
         self._compressed_read = point.compressed_offset
         self._feed_origin = point.compressed_offset
-        # Dispose the outgoing decoder deterministically before dropping it:
-        # mid-member a PPMd decode can leave its native worker parked, and relying
-        # on __del__/GC timing to quiesce it is exactly what close() exists to avoid
-        # (no-op for every other codec). recreate() builds a fresh decoder from the
-        # config, not from the old native state, so closing first is safe.
+        # Dispose the outgoing decoder deterministically before dropping it: a PPMd
+        # decoder retires its child process on close(), which __del__/GC timing would
+        # delay (no-op for most other codecs). recreate() builds a fresh decoder from
+        # the config, not from the old native state, so closing first is safe.
         old_decoder = self._decoder
         old_decoder.close()
         self._frame_checks.merge(getattr(old_decoder, "frame_checks", None))
@@ -2590,8 +2589,8 @@ class DecompressorStream(ReadOnlyIOStream):
 
     @override
     def close(self) -> None:
-        # Quiesce any decoder-owned native worker before dropping references, so a
-        # blocked PPMd worker cannot be resumed into freed memory at GC.
+        # Close the decoder before dropping references, so a decoder-owned child
+        # process (PPMd) is released now rather than at GC.
         if self.closed:
             return
         try:

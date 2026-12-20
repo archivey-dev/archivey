@@ -47,11 +47,11 @@ _PPMD_UNSIZED_DECODE_CHUNK = 65536
 _PPMD_MAX_REQUEST = (1 << 31) - 1
 
 # ``PpmdDecoder`` holds compressed input until it has the whole member, or compressed
-# EOF, or ``DecoderLimits.max_ppmd_held_input``; past that it is fed in pieces. On
-# pyppmd 1.3.1 a member handed over whole was the shape least exposed to its crashes
-# (``dev-docs/known-issues.md``); 1.3.3 decodes a member fed in pieces the same. That
-# holds under every ``process_isolation``, which decides only where the decode runs:
-# in a child process, where a crash costs the member only, unless it is ``NONE``.
+# EOF, or ``DecoderLimits.max_ppmd_held_input``; past that it is fed in pieces. Held,
+# a member under the limit reaches pyppmd in one call, the path measured most; whether
+# to keep the hold is open. That holds under every ``process_isolation``, which decides
+# only where the decode runs: in a child process, where a crash costs the member only,
+# unless it is ``NONE``.
 
 _DEFAULT_MAX_HELD_INPUT = DecoderLimits().max_ppmd_held_input
 
@@ -240,13 +240,14 @@ class PpmdDecoder(BaseDecoder):
         """Create the decoder ``_decomp``, in this process or in a child one.
 
         ``mem_size`` is bounded one layer up, by ``check_decoder_memory`` in
-        ``codecs/ppmd_codec.py``, against ``DecoderLimits.max_decoder_memory`` — not here,
-        because these constructor calls are the allocation and there is no catching
-        it once it has been made (pyppmd aborts the process rather than raising when
-        it is refused). Two paths reach this class without passing that guard: a
-        direct ``PpmdDecompressorStream`` in the tests, and ``recreate()`` rebuilding
-        from a ``mem_size`` the guard already passed. Anything new that constructs a
-        decoder from an archive-declared number calls the guard first.
+        ``codecs/ppmd_codec.py``, against ``DecoderLimits.max_decoder_memory`` — not
+        here, because these constructor calls are the allocation and there is no
+        catching it once it has been made (pyppmd 1.3.3 raises ``MemoryError`` when it
+        is refused, but a ``mem_size`` admitted here is memory this process pays). Two
+        paths reach this class without passing that guard: a direct
+        ``PpmdDecompressorStream`` in the tests, and ``recreate()`` rebuilding from a
+        ``mem_size`` the guard already passed. Anything new that constructs a decoder
+        from an archive-declared number calls the guard first.
         """
         if self._decomp is not None:  # a test double installed before first use
             return
@@ -364,7 +365,7 @@ class PpmdDecoder(BaseDecoder):
             self._refuse(refusal(exc), exc)
         except PpmdChildAllocationError as exc:
             # The child started, so the advice above does not apply: in-process, the
-            # same allocation would abort this process.
+            # same allocation would fail too.
             self._refuse(str(exc), exc)
 
     def _release_now(self) -> bytes:
