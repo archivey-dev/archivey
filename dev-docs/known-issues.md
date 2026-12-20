@@ -112,9 +112,12 @@ dropped it. Ubuntu picks that up with its next sync from Debian.
 
 ## rapidgzip accelerator: upstream defects
 
-Bugs 3, 4 and 5 below are live in rapidgzip 0.16.0, the current and floor version. Bugs 1 and
-2 (closing accelerator objects at finalization, one accelerator library per process) are
-fixed on archivey's side and written up in
+Bugs 3, 4 and 5 below were measured on rapidgzip 0.16.0. The floor is 0.17.0 since
+2026-12-19 (PyPI yanked 0.16.0 and 0.16.1). On Linux, 0.17.0's prebuilt wheels raise
+where 0.16 aborted for Bugs 3 and 4 (the canary tests record it); archivey keeps the
+child process until that is settled on every platform. Bug 5 was not re-measured. Bugs 1
+and 2 (closing accelerator objects at finalization, one accelerator library per process)
+are fixed on archivey's side and written up in
 [`rapidgzip-upstream-report.md`](investigations/rapidgzip-upstream-report.md) §6 and §7.
 
 ### Bug 3: rapidgzip terminates the process when its Python source raises (open)

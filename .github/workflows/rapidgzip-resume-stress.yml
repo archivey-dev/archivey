@@ -39,7 +39,7 @@ jobs:
       matrix:
         include:
           # The oldest Python the main CI runs, and 3.14, the newest one the locked
-          # rapidgzip (0.16.0) ships a wheel for.
+          # rapidgzip (0.17.0) ships a wheel for.
           - { os: ubuntu-latest, python-version: "3.11" }
           - { os: ubuntu-latest, python-version: "3.14" }
     env:
