@@ -266,7 +266,10 @@ def _emit_unconfirmed_failure(
         # The nearest public class: an internal subclass (``SpanningCheckError``)
         # takes other constructor arguments, and callers see the public one anyway.
         escalate_as = next(
-            cls for cls in type(exc).__mro__ if cls.__module__ == "archivey.exceptions"
+            cls
+            for cls in type(exc).__mro__
+            if issubclass(cls, BaseException)
+            and cls.__module__ == "archivey.exceptions"
         )
         escalate_message = exc.raw_message
         escalate_kwargs = {
