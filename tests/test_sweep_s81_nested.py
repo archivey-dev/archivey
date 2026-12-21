@@ -368,3 +368,56 @@ def test_s81_NEST_4_a_reader_a_rewind_callback_uses_reports_its_own_allowance() 
     assert any("max_seek_bytes" in message for message in outer_rewinds)
     assert other_rewinds, "the other reader reported no rewind"
     assert not any("max_seek_bytes" in message for message in other_rewinds)
+
+
+def test_s81_NEST_4_a_reader_a_source_read_uses_reports_its_own_allowance() -> None:
+    """S81-NEST-4: a reader that the outer archive's own file object uses in its
+    ``read()``, after the outer reader's allowance ran out, reports its own rewind:
+    without the ``max_seek_bytes`` sentence when its own allowance did not run out."""
+    inner_zip = _make_zip(
+        {"a.bin": b"A" * 1_100_000, "b.bin": b"B" * 1_100_000},
+        compression=zipfile.ZIP_STORED,
+    )
+    outer_zip = _make_zip({"inner.zip": inner_zip}, compression=zipfile.ZIP_BZIP2)
+    other_zip = _make_zip({"c.bin": b"C" * 1_100_000}, compression=zipfile.ZIP_BZIP2)
+    other_rewinds: list[str] = []
+    outer_rewinds: list[str] = []
+
+    def keep(other: archivey.Diagnostic) -> None:
+        if other.code is DiagnosticCode.STREAM_REWIND_REDECOMPRESSES:
+            other_rewinds.append(other.message)
+
+    class _Source(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            if outer_rewinds and not other_rewinds:
+                other_cfg = ArchiveyConfig(spool_limits=SpoolLimits(max_seek_bytes=0))
+                with (
+                    archivey.open_archive(
+                        io.BytesIO(other_zip),
+                        config=other_cfg,
+                        on_diagnostic=keep,
+                        seekable_members=True,
+                    ) as other,
+                    other.open("c.bin") as stream,
+                ):
+                    stream.read()
+                    stream.seek(0)
+            return super().read(size)
+
+    def note(diagnostic: archivey.Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.STREAM_REWIND_REDECOMPRESSES:
+            outer_rewinds.append(diagnostic.message)
+
+    cfg = ArchiveyConfig(spool_limits=SpoolLimits(max_seek_bytes=100))
+    with (
+        archivey.open_archive(
+            _Source(outer_zip), config=cfg, on_diagnostic=note
+        ) as outer,
+        outer.open_nested("inner.zip") as inner,
+    ):
+        assert inner.read("b.bin") == b"B" * 1_100_000
+        assert inner.read("a.bin") == b"A" * 1_100_000
+
+    assert any("max_seek_bytes" in message for message in outer_rewinds)
+    assert other_rewinds, "the other reader reported no rewind"
+    assert not any("max_seek_bytes" in message for message in other_rewinds)

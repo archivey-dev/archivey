@@ -1650,7 +1650,9 @@ class ArchiveStreamImpl(ArchiveStream):
             accelerator=warning.accelerator,
         )
         message = self._rewind_message(warning, distance, resume, after)
-        if getattr(self._inner, "room_short", False) is True or seek_room_ran_out():
+        if getattr(self._inner, "room_short", False) is True or seek_room_ran_out(
+            self._diagnostics_collector
+        ):
             message += (
                 " Some decoded bytes were not kept for seeking: the nest's "
                 "SpoolLimits.max_seek_bytes allowance ran out."

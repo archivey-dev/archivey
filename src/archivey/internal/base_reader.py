@@ -5553,7 +5553,11 @@ class BaseArchiveReader(ArchiveReader):
             )
 
         source = KeptRangesStream.for_nested(
-            open_member(), self._nest, open_member, needs_keeping
+            open_member(),
+            self._nest,
+            open_member,
+            needs_keeping,
+            owner=self._diagnostics_collector,
         )
         try:
             inner = open_archive(
@@ -5630,7 +5634,12 @@ class BaseArchiveReader(ArchiveReader):
                 and not _seek_back_decodes(inner)
             ):
                 return inner
-            return KeptRangesStream.for_nest(inner, nest, keep_from_start=False)
+            return KeptRangesStream.for_nest(
+                inner,
+                nest,
+                keep_from_start=False,
+                owner=self._diagnostics_collector,
+            )
 
         stream._hold_inner(keep)
 

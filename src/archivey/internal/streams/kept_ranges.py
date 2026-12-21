@@ -51,7 +51,6 @@ from collections.abc import Callable, Generator
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, BinaryIO, cast
 
-from archivey.internal.callback_scope import callback_depth
 from archivey.internal.overrides import override
 from archivey.internal.streams.resume import ask_seek_resume_offset
 from archivey.internal.streams.streamtools import DelegatingStream
@@ -81,31 +80,29 @@ def quiet_seeks() -> Generator[None]:
         _QUIET.reset(token)
 
 
-# The caller's-callback depth (``callback_depth()``) at which the nearest keeping
-# layer up this thread's call chain marked its allowance as run out, or ``None`` when
-# that layer was not short.
-_ROOM_SHORT: ContextVar[int | None] = ContextVar(
+# The owner (``owner=``) of the nearest keeping layer up this thread's call chain when
+# that layer's allowance ran out; ``None`` when it did not.
+_ROOM_SHORT: ContextVar[object | None] = ContextVar(
     "archivey_kept_ranges_room_short", default=None
 )
 
 
-def seek_room_ran_out() -> bool:
+def seek_room_ran_out(owner: object | None) -> bool:
     """Whether the read or seek running now on this thread comes from a keeping layer
-    whose allowance granted less than it asked: a stream under it (the member stream,
-    or a 7z folder stream under that) that must decode again names the allowance in
-    its rewind report. A layer under the stream that reports is asked directly
-    (``room_short``).
+    of ``owner`` whose allowance granted less than it asked: a stream under it (the
+    member stream, or a 7z folder stream under that) that must decode again names the
+    allowance in its rewind report. A layer under the stream that reports is asked
+    directly (``room_short``).
 
-    Only the nearest keeping layer counts, and only outside any caller's callback it
-    runs: a reader that a callback uses, or a layer that is not short under a short
-    one, reports its own allowance."""
-    depth = _ROOM_SHORT.get()
-    return depth is not None and depth == callback_depth()
+    Only the nearest keeping layer counts, and only for its own reader: a reader that
+    caller code runs from there (a callback, a source's ``read()``) reports its own
+    allowance."""
+    return owner is not None and _ROOM_SHORT.get() is owner
 
 
 @contextlib.contextmanager
-def _marked_room_short(short: bool) -> Generator[None]:
-    token = _ROOM_SHORT.set(callback_depth() if short else None)
+def _marked_room_short(owner: object | None) -> Generator[None]:
+    token = _ROOM_SHORT.set(owner)
     try:
         yield
     finally:
@@ -165,12 +162,16 @@ class KeptRangesStream(DelegatingStream):
         keep_from_start: bool,
         reopen: Callable[[], BinaryIO] | None = None,
         needs_keeping: Callable[[], bool] | None = None,
+        owner: object | None = None,
     ) -> None:
         # Every field ``close()`` reads is set before ``DelegatingStream.__init__``,
         # whose ``is_seekable(inner)`` can raise.
         # A fresh stream of the same member, at its start: how a decoder that cannot
         # seek gets back to a range not kept. ``None``: the inner seeks.
         self._reopen = reopen
+        # Whose layer this is: the reader's diagnostics collector, which the streams
+        # under it report through (``seek_room_ran_out``).
+        self._owner = owner
         # Asked once, at the first byte to keep: whether the member needs decoding.
         # One stored as-is seeks for free and keeps nothing.
         self._needs_keeping = needs_keeping
@@ -213,7 +214,12 @@ class KeptRangesStream(DelegatingStream):
 
     @classmethod
     def for_nest(
-        cls, inner: BinaryIO, nest: NestDraws, *, keep_from_start: bool
+        cls,
+        inner: BinaryIO,
+        nest: NestDraws,
+        *,
+        keep_from_start: bool,
+        owner: object | None = None,
     ) -> BinaryIO:
         """``inner``, keeping its decoded ranges within ``nest``'s allowance; ``inner``
         itself when the allowance is ``0``."""
@@ -224,6 +230,7 @@ class KeptRangesStream(DelegatingStream):
             reserve=nest.reserve_seek_bytes,
             release=nest.release_seek_bytes,
             keep_from_start=keep_from_start,
+            owner=owner,
         )
 
     @classmethod
@@ -233,6 +240,8 @@ class KeptRangesStream(DelegatingStream):
         nest: NestDraws,
         reopen: Callable[[], BinaryIO],
         needs_keeping: Callable[[], bool],
+        *,
+        owner: object | None = None,
     ) -> KeptRangesStream:
         """The stream an archive inside a member is read from (``open_nested``):
         keeps from the first byte, seeks whether or not ``inner`` can, and goes back
@@ -249,6 +258,7 @@ class KeptRangesStream(DelegatingStream):
             keep_from_start=True,
             reopen=reopen,
             needs_keeping=needs_keeping,
+            owner=owner,
         )
 
     @override
@@ -438,7 +448,7 @@ class KeptRangesStream(DelegatingStream):
 
     def _inner_read(self, n: int) -> bytes:
         try:
-            with _marked_room_short(self._room_short):
+            with _marked_room_short(self._owner if self._room_short else None):
                 data = read_blocking(self._inner, n)
         except BaseException:
             self._inner_pos = None
@@ -535,7 +545,7 @@ class KeptRangesStream(DelegatingStream):
 
     def _inner_seek(self, target: int) -> None:
         try:
-            with _marked_room_short(self._room_short):
+            with _marked_room_short(self._owner if self._room_short else None):
                 self._inner_pos = self._inner.seek(target)
         except BaseException:
             self._inner_pos = None
@@ -583,7 +593,7 @@ class KeptRangesStream(DelegatingStream):
 
     def _inner_seek_any(self, offset: int, whence: int) -> None:
         try:
-            with _marked_room_short(self._room_short):
+            with _marked_room_short(self._owner if self._room_short else None):
                 result = self._inner.seek(offset, whence)
         except BaseException:
             self._inner_pos = None
