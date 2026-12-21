@@ -902,8 +902,10 @@ def _check_open_arguments(
         )
     # Salvage needs a seekable source (salvage design Q9): a forward-only open is
     # refused when its config turns salvage on, its own or, with no ``config=``, the
-    # one it inherits from ``parent=``. Archivey's own nested readers
-    # (``ReaderContext.open_nested``) are not caller opens and are not refused.
+    # one it inherits from ``parent=``. The format layer's internal
+    # ``ReaderContext.open_nested`` (a TAR inside a gzip, say) does not come through
+    # here and is not refused; the public ``ArchiveReader.open_nested`` is a caller
+    # open and is.
     if config is not None:
         effective_config = config
     elif parent is not None:

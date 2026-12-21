@@ -291,6 +291,7 @@ from archivey.types import (
     ArchiveMember,
     BackendUse,
     CompressionAlgorithm,
+    ContainerFormat,
     ExtractionPolicy,
     ExtractionPolicyStr,
     ExtractionProgress,
@@ -5493,7 +5494,7 @@ class BaseArchiveReader(ArchiveReader):
         call = "open_nested()"
         self._require_random_access(call)
         # Before the member opens: a refused call opens nothing (INV-14).
-        _check_open_arguments(
+        nested_format = _check_open_arguments(
             format=format,
             streaming=streaming,
             pipe=False,
@@ -5507,6 +5508,16 @@ class BaseArchiveReader(ArchiveReader):
             encoding=None,
             password=password,
         )
+        if (
+            nested_format is not None
+            and nested_format.container is ContainerFormat.DIRECTORY
+        ):
+            # Wrong whatever the member holds: a member stream is never a directory.
+            raise _UsageValueError(
+                f"{call} cannot open a member as format={nested_format!r}: a member "
+                "is never a directory. Pass the member's archive format, or None to "
+                "auto-detect."
+            )
 
         def open_member() -> ArchiveStreamImpl:
             # Opened as under ``seekable_members=True``, whatever this reader was

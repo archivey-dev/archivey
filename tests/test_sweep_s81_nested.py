@@ -19,9 +19,10 @@ import zipfile
 import pytest
 
 import archivey
-from archivey.config import ArchiveyConfig, SpoolLimits
+from archivey.config import ArchiveyConfig, SalvageLimits, SpoolLimits
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import ArchiveyUsageError
+from archivey.types import ArchiveFormat
 from tests.conftest import CPYTHON
 from tests.zipcrypto import build_zipcrypto_zip
 
@@ -216,7 +217,23 @@ def test_s81_NEST_2_closed_open_nested_reader_is_freed_without_gc() -> None:
         gc.enable()
 
 
-def test_s81_NEST_3_refused_open_nested_validates_args_before_opening_member() -> None:
+@pytest.mark.parametrize(
+    ("salvage", "kwargs"),
+    [
+        pytest.param(
+            False,
+            {"streaming": True, "concurrent_operations": True},
+            id="streaming-concurrent",
+        ),
+        pytest.param(False, {"format": ArchiveFormat.UNKNOWN}, id="format-unknown"),
+        pytest.param(False, {"format": ArchiveFormat.DIRECTORY}, id="format-directory"),
+        pytest.param(False, {"password": 0}, id="password-wrong-type"),
+        pytest.param(True, {"streaming": True}, id="streaming-under-salvage"),
+    ],
+)
+def test_s81_NEST_3_refused_open_nested_validates_args_before_opening_member(
+    salvage: bool, kwargs: dict[str, object]
+) -> None:
     """🟢 minor (CONFIRMED).
 
     ``BaseArchiveReader.open_nested()`` calls ``open_member()`` before calling
@@ -244,13 +261,12 @@ def test_s81_NEST_3_refused_open_nested_validates_args_before_opening_member() -
         provider_calls.append(request)
         return "pw"
 
-    with archivey.open_archive(io.BytesIO(outer_bytes), password=provider) as outer:
+    config = ArchiveyConfig(salvage=SalvageLimits()) if salvage else None
+    with archivey.open_archive(
+        io.BytesIO(outer_bytes), password=provider, config=config
+    ) as outer:
         with pytest.raises(ArchiveyUsageError):
-            outer.open_nested(
-                "inner.zip",
-                streaming=True,
-                concurrent_operations=True,
-            )
+            outer.open_nested("inner.zip", **kwargs)  # type: ignore[call-overload]
         assert provider_calls == []
 
 
