@@ -234,25 +234,8 @@ def test_s81_NEST_2_closed_open_nested_reader_is_freed_without_gc() -> None:
 def test_s81_NEST_3_refused_open_nested_validates_args_before_opening_member(
     salvage: bool, kwargs: dict[str, object]
 ) -> None:
-    """🟢 minor (CONFIRMED).
-
-    ``BaseArchiveReader.open_nested()`` calls ``open_member()`` before calling
-    ``open_archive()``, which is where keyword arguments such as
-    ``streaming=True, concurrent_operations=True`` or an invalid ``format=`` are
-    validated. A refused call therefore opens the outer member first — invoking
-    the outer reader's password provider (and on a solid 7z archive, decoding
-    the solid folder and emitting ``SOLID_OPEN_REDECOMPRESSES``) before raising
-    ``ArchiveyUsageError``.
-
-    Breaks: ``dev-docs/invariants.md`` INV-14 ("A refused call (overlap, misuse)
-    fails before it changes state") and ``dev-docs/design-rules.md`` DR-15b
-    ("Fail at open, but do no expensive work there").
-
-    Bug location: ``BaseArchiveReader.open_nested`` in
-    ``src/archivey/internal/base_reader.py``.
-
-    Suggested fix: run ``open_archive``'s cheap keyword validation before
-    calling ``open_member()``.
+    """S81-NEST-3: ``open_nested()`` refuses its bad arguments before it opens the
+    member: the outer password callback is not called (INV-14, DR-15b).
     """
     outer_bytes = build_zipcrypto_zip(b"pw", b"inner.zip", b"not a zip")
     provider_calls: list[object] = []
