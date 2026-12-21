@@ -128,9 +128,9 @@ class StitchedTar:
         inside the first volume, with two whole blocks of it there: the first
         volume is a whole archive, and the list is not one archive's volumes. A
         marker that starts in the volume's last block is cut across the volumes,
-        as GNU tar writes it. Raise :class:`TruncatedError` when a whole marker
-        ends the walk before a later volume: that volume belongs to no archive the
-        walk read."""
+        as GNU tar writes it. Refuse a whole marker that ends the walk before a
+        later volume (``_refuse``): that volume belongs to no archive the walk
+        read."""
         if end.kind is not TarEndKind.ZERO_BLOCK:
             return
         if (
