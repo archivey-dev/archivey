@@ -1262,6 +1262,10 @@ class ReaderState:
             self.lifecycle = LifecycleState.TEARDOWN_RUNNING
             return True
 
+    def teardown_complete(self) -> bool:
+        """Whether ``close()`` has torn the reader down: what it held is given back."""
+        return self.lifecycle is LifecycleState.TEARDOWN_COMPLETE
+
     def complete_teardown(self) -> None:
         """Mark teardown finished. A teardown failure is the caller's to propagate
         (``_maybe_teardown`` raises it, alone or in an ``ExceptionGroup``); the state

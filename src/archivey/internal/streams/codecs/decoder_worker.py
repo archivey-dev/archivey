@@ -48,6 +48,11 @@ Child to parent, one per request (two per ``OPEN``):
   empty) and message, UTF-8. See :func:`error_payload`.
 
 The parent closes stdin to end the child.
+
+The frames travel on the descriptors the child started with as stdin and stdout, which
+``main`` moves to new numbers before it serves: descriptors 0 and 1 then read and write
+the null device, so a native decoder that reads stdin or writes to stdout touches no
+frame.
 """
 
 from __future__ import annotations
@@ -81,12 +86,26 @@ ERROR_SEPARATOR = "\n"
 RAPIDGZIP_ARG = "rapidgzip"
 
 
-def read_exact_or_none(stream: IO[bytes], size: int) -> bytes | None:
+_READ_STEP = 1 << 20
+
+
+def read_exact_or_none(
+    stream: IO[bytes], size: int, *, step: int | None = _READ_STEP
+) -> bytes | None:
     """``size`` bytes from ``stream``, or ``None`` if it ends first. Both ends of every
-    child's pipes read frames with it."""
+    child's pipes read frames with it.
+
+    The parent reads a reply in ``step``-sized pieces: a buffered read allocates what it
+    is asked for up front, and a reply's size is only as true as the child that wrote
+    it. The pieces cost the parent one extra copy of each reply. A worker reads what
+    the trusted parent sent with ``step=None``, in one read, so its peak memory stays
+    one payload."""
+    if step is None:
+        data = stream.read(size) if size else b""
+        return data if len(data) == size else None
     parts: list[bytes] = []
     while size:
-        chunk = stream.read(size)
+        chunk = stream.read(min(size, step))
         if not chunk:
             return None
         parts.append(chunk)
@@ -485,7 +504,7 @@ def _serve(stdin: IO[bytes], stdout: IO[bytes]) -> None:
         if header is None:
             return
         tag, arg, size = FRAME.unpack(header)
-        payload = read_exact_or_none(stdin, size) if size else b""
+        payload = read_exact_or_none(stdin, size, step=None) if size else b""
         if payload is None:
             return
         try:
@@ -563,7 +582,27 @@ def main() -> None:
         spec.loader.exec_module(module)
         module.run(sys.argv[2:], refs)
         return
-    _serve(sys.stdin.buffer, sys.stdout.buffer)
+    stdin, stdout = _protocol_files()
+    _serve(stdin, stdout)
+
+
+def _protocol_files() -> tuple[IO[bytes], IO[bytes]]:
+    """The protocol's two pipes, on new descriptors, with 0 and 1 (and ``sys.stdin``
+    and ``sys.stdout``) on the null device: a package's native decoder runs in this
+    process and may print, and a byte it wrote to descriptor 1 would land in a reply
+    frame."""
+    import os
+
+    sys.stdout.flush()
+    stdin = os.fdopen(os.dup(0), "rb")
+    stdout = os.fdopen(os.dup(1), "wb")
+    null = os.open(os.devnull, os.O_RDWR)
+    os.dup2(null, 0)
+    os.dup2(null, 1)
+    os.close(null)
+    sys.stdin = open(os.devnull, encoding="utf-8")  # noqa: SIM115 - lives as long as the process
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    return stdin, stdout
 
 
 if __name__ == "__main__":

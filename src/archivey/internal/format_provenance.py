@@ -263,7 +263,16 @@ def _emit_unconfirmed_failure(
     escalate_message: str | None = None
     escalate_kwargs: dict[str, object] | None = None
     if code in collector.policy.raise_on:
-        escalate_as = type(exc)
+        # The nearest class outside archivey's internals: an internal subclass
+        # (``SpanningCheckError``) takes other constructor arguments, and callers see
+        # the public one anyway. A plugin's own subclass is kept, so a caller that
+        # catches it still does.
+        escalate_as = next(
+            cls
+            for cls in type(exc).__mro__
+            if issubclass(cls, BaseException)
+            and not f"{cls.__module__}.".startswith("archivey.internal.")
+        )
         escalate_message = exc.raw_message
         escalate_kwargs = {
             "source_format": exc.source_format,

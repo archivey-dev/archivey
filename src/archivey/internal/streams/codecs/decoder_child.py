@@ -46,6 +46,7 @@ from archivey.internal.streams.child_process import (
 from archivey.internal.streams.codecs.decoder_worker import (
     CALL,
     CLOSE,
+    ERR,
     FRAME,
     GET,
     OK,
@@ -67,6 +68,8 @@ MAX_DECODERS_PER_CHILD = 64
 # Input a decoder in a reused child records so that it can re-run in a fresh child (see
 # ``DecoderChild``). Past it, the decoder moves to a fresh child at once.
 REPLAY_LIMIT = 1 << 20
+# More than any reply a request asks for: a frame claiming more is not one.
+MAX_REPLY_BYTES = 1 << 40
 
 
 class DecoderChildStartError(RuntimeError):
@@ -145,6 +148,8 @@ class _Process:
         if header is None:
             raise EOFError
         tag, arg, size = FRAME.unpack(header)
+        if tag not in (OK, ERR) or not 0 <= arg <= size or size > MAX_REPLY_BYTES:
+            raise _NotAReply
         if tag == OK:
             state = read_exact_or_none(stdout, arg) if arg else b""
             output = read_exact_or_none(stdout, size - arg) if size > arg else b""
@@ -266,13 +271,21 @@ def _unraised(exc: Exception) -> Exception:
     return unraised(exc)
 
 
+class _NotAReply(Exception):
+    """The child's pipe held bytes that are not a reply frame."""
+
+
 class _Died(Exception):
     """The child went away during a request (internal to :class:`DecoderChild`)."""
 
-    def __init__(self, process: _Process) -> None:
+    def __init__(self, process: _Process, *, garbled: bool = False) -> None:
         super().__init__()
         self.answered = process.answered
-        process.end()
+        # A reply that is not a frame or carries a state ``marshal`` cannot read: the
+        # pipe is out of step, and the child is ended (killed: it may be blocked on a
+        # write) as if it had gone away.
+        self.garbled = garbled
+        process.end(kill=garbled)
         self.returncode = process.proc.returncode
 
 
@@ -447,7 +460,7 @@ class DecoderChild:
         if tag != OK:
             raise rebuild_error(output, self._known, native=self._native_errors)
         self._building = False
-        self._state = marshal.loads(state) if state else {}
+        self._state = state
 
     # -- requests -------------------------------------------------------------------
 
@@ -482,9 +495,9 @@ class DecoderChild:
 
     def _exchange(
         self, tag: int, arg: int, parts: tuple[bytes, ...]
-    ) -> tuple[int, bytes, bytes]:
-        """Send one request and take its reply. A child that goes away raises
-        ``_Died``."""
+    ) -> tuple[int, dict[str, object], bytes]:
+        """Send one request and take its reply. A child that goes away, or whose reply
+        cannot be read, raises ``_Died``."""
         process = self._check_usable()
         try:
             process.send(tag, arg, *parts)
@@ -497,11 +510,14 @@ class DecoderChild:
             raise
         return self._receive_raw()
 
-    def _receive_raw(self) -> tuple[int, bytes, bytes]:
+    def _receive_raw(self) -> tuple[int, dict[str, object], bytes]:
+        """One reply: its tag, its state (decoded) and its output."""
         process = self._lease.process
         assert process is not None
         try:
-            tag, _arg, state, output = process.receive()
+            tag, _arg, raw, output = process.receive()
+        except _NotAReply:
+            raise _Died(process, garbled=True) from None
         except (EOFError, OSError, ValueError):
             raise _Died(process) from None
         except BaseException:
@@ -509,6 +525,12 @@ class DecoderChild:
             # pipe, and the next read would take its bytes for a reply header.
             self._abandon()
             raise
+        try:
+            state = marshal.loads(raw) if raw else {}
+        except (EOFError, ValueError, TypeError):
+            raise _Died(process, garbled=True) from None
+        if not isinstance(state, dict):
+            raise _Died(process, garbled=True)
         return tag, state, output
 
     def _abandon(self) -> None:
@@ -543,7 +565,7 @@ class DecoderChild:
                 return self._rerun_fresh(tag, arg, parts)
             self._lease.reusable = False
             raise rebuild_error(output, self._known, native=self._native_errors)
-        self._state = marshal.loads(state) if state else {}
+        self._state = state
         if self._log is not None:
             self._log.append((tag, arg, parts, zlib.crc32(output)))
             self._log_size += sum(len(part) for part in parts)
@@ -596,7 +618,12 @@ class DecoderChild:
         a copy where the type can be copied (:func:`_unraised`)."""
         self._lease.reusable = False
         self._lease.release()
-        if not died.answered:
+        if died.garbled:
+            self._death = ReadError(
+                f"the {self.describe} sent a reply this process cannot read; "
+                "the decoder may have written to the process's stdout"
+            )
+        elif not died.answered:
             # Never replied at all: it did not start, which says nothing about data.
             self._death = start_error(
                 f"the {self.describe} exited before replying "
