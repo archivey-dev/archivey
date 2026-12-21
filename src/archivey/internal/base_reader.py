@@ -291,6 +291,7 @@ from archivey.types import (
     ArchiveMember,
     BackendUse,
     CompressionAlgorithm,
+    ContainerFormat,
     ExtractionPolicy,
     ExtractionPolicyStr,
     ExtractionProgress,
@@ -5490,11 +5491,47 @@ class BaseArchiveReader(ArchiveReader):
         back.
         """
         # Imported here: ``core`` imports the backends, which import this module.
-        from archivey.core import open_archive
+        from archivey.core import (
+            _check_open_arguments,
+            _refuse_format_off_by_policy,
+            open_archive,
+        )
         from archivey.internal.streams.kept_ranges import KeptRangesStream
 
         call = "open_nested()"
         self._require_random_access(call)
+        # Before the member opens: a refused call opens nothing (INV-14).
+        nested_format = _check_open_arguments(
+            format=format,
+            streaming=streaming,
+            pipe=False,
+            seekable_members=seekable_members,
+            concurrent_operations=concurrent_operations,
+            config=config,
+            on_diagnostic=on_diagnostic,
+            on_source_read=on_source_read,
+            source_read_step=source_read_step,
+            parent=self,
+            encoding=None,
+            password=password,
+        )
+        if (
+            nested_format is not None
+            and nested_format.container is ContainerFormat.DIRECTORY
+        ):
+            # Wrong whatever the member holds: a member stream is never a directory.
+            raise _UsageValueError(
+                f"{call} cannot open a member as format={nested_format!r}: a member "
+                "is never a directory. Pass the member's archive format, or None to "
+                "auto-detect."
+            )
+        if nested_format is not None:
+            # A format the policy turns off can never open, whatever the member holds.
+            _refuse_format_off_by_policy(
+                config if config is not None else self._config,
+                nested_format,
+                member if isinstance(member, str) else member.name,
+            )
 
         def open_member() -> ArchiveStreamImpl:
             # Opened as under ``seekable_members=True``, whatever this reader was
