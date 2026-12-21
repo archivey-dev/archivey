@@ -263,24 +263,9 @@ def test_s81_NEST_3_refused_open_nested_validates_args_before_opening_member() -
 
 
 def test_s81_NEST_4_open_nested_rewind_diagnostic_names_max_seek_bytes() -> None:
-    """CONFIRMED. Severity: minor (🟢).
-
-    When ``open_nested()`` reads a compressed outer member (bzip2, over 1 MiB) with
-    ``SpoolLimits(max_seek_bytes=100)`` and a backward seek re-decompresses the
-    member because the allowance ran out, the outer reader's
-    ``STREAM_REWIND_REDECOMPRESSES`` diagnostic omits ``max_seek_bytes`` from its
-    message. ``open_nested()`` places ``KeptRangesStream.for_nested`` above
-    ``ArchiveStreamImpl`` (with ``hold_kept=False``), so
-    ``ArchiveStreamImpl._maybe_warn_rewind`` checks ``room_short`` on the raw
-    decoder instead of on ``KeptRangesStream``.
-
-    Breaks: ``openspec/changes/archive/2026-12-20-public-open-nested/design.md`` (§D2
-    Reporting) and ``openspec/specs/archive-reading/spec.md`` (Capability gate matrix;
-    "A member opens as an archive in its reader's nest"). Lives at:
-    ``BaseArchiveReader.open_nested`` in ``src/archivey/internal/base_reader.py``.
-    Suggested fix: propagate ``room_short`` from ``KeptRangesStream.for_nested`` to the
-    member stream's rewind reporter (or wrap ``KeptRangesStream`` inside
-    ``ArchiveStreamImpl`` when the member stream is seekable).
+    """S81-NEST-4: when the ``max_seek_bytes`` allowance ran out, the rewind
+    report from a reader ``open_nested()`` made names ``max_seek_bytes``, as a direct
+    ``seekable_members=True`` open does (public-open-nested design D2).
     """
     inner_zip = _make_zip(
         {"a.bin": b"A" * 1_100_000, "b.bin": b"B" * 1_100_000},
