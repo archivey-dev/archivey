@@ -249,7 +249,7 @@ def test_s81_NEST_3_refused_open_nested_validates_args_before_opening_member(
         io.BytesIO(outer_bytes), password=provider, config=config
     ) as outer:
         with pytest.raises(ArchiveyUsageError):
-            outer.open_nested("inner.zip", **kwargs)  # type: ignore[call-overload]
+            outer.open_nested("inner.zip", **kwargs)  # type: ignore[call-overload]  # bad kwargs on purpose
         assert provider_calls == []
 
 
