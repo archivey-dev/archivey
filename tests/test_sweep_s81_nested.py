@@ -86,10 +86,12 @@ def test_s81_NEST_1_a_callback_that_closes_then_raises_keeps_its_error(
             outer.close()
             raise raised("stop")
 
-        with pytest.raises(raised):
+        with pytest.raises(raised) as info:
             outer.open_nested(
                 "inner.zip", on_source_read=close_and_raise, source_read_step=0
             )
+    notes = getattr(info.value, "__notes__", [])
+    assert any("also failed" in note for note in notes), notes
 
 
 def test_s81_NEST_1_outer_close_from_thread_during_open_nested_raises_usage_error() -> (

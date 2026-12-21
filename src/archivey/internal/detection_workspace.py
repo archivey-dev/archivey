@@ -30,6 +30,7 @@ from archivey.detection_cost import (
     DetectionCostReceipt,
     TierSkipReason,
 )
+from archivey.internal.caller_stop import as_raised_to_caller
 from archivey.internal.detection_cost_receipt import MutableDetectionCostReceipt
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.source import (
@@ -672,7 +673,7 @@ class PrefixWorkspace:
         except Exception as close_exc:  # noqa: BLE001 - the error in flight wins
             # A callback that closed the reader and then raised: the source is
             # closed too, and its seek back must not replace the callback's error.
-            exc.add_note(
+            as_raised_to_caller(exc).add_note(
                 f"restoring the source after detection also failed: {close_exc}"
             )
 

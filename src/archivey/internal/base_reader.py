@@ -5539,7 +5539,9 @@ class BaseArchiveReader(ArchiveReader):
             try:
                 source.close()
             except Exception as close_exc:  # noqa: BLE001 - the open's error wins
-                exc.add_note(f"closing the member stream also failed: {close_exc}")
+                as_raised_to_caller(exc).add_note(
+                    f"closing the member stream also failed: {close_exc}"
+                )
             if isinstance(exc, Exception) and not self._state.lifecycle_is_open():
                 # ``close()`` (another thread, or a callback of this call) closed
                 # the member stream under the inner open: whatever that read raised,
