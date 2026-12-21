@@ -20,9 +20,9 @@ import archivey
 from archivey.config import ArchiveyConfig, ProcessIsolation
 from archivey.diagnostics import DiagnosticPolicy
 from archivey.exceptions import (
-    ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
+    ReadError,
 )
 from archivey.formats import (
     CodecCall,
@@ -76,58 +76,52 @@ def _make_tar_bytes(files: dict[str, bytes]) -> bytes:
     return buf.getvalue()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "S81-PLUGIN-1: corrupted native child frame raises raw ValueError and "
-        "leaves child in POOL"
-    ),
-)
-def test_s81_PLUGIN_1_native_child_garbage_frame_raises_archivey_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """🟡 important — CONFIRMED.
+_PROTOCOL_WRITER = """
+import gc, io, os, stat, struct
 
-    What goes wrong: When a native codec object running in a decoder child writes
-    corrupted bytes to fd 1 (stdout, which ``decoder_worker.py`` shares with its
-    binary framing protocol) or emits invalid marshal state, ``DecoderChild._request``
-    crashes with a raw ``ValueError`` (``bad marshal data``) instead of an
-    ``ArchiveyError``, and fails to spoil the child so ``POOL`` retains the
-    desynchronized child for reuse.
 
-    Breaks: ``dev-docs/invariants.md`` §Wrong answers (INV-3: every error from damaged
-    input is an ``ArchiveyError``; nothing else escapes) and
-    ``dev-docs/threat-model.md`` §2 Trust boundaries (crash-prone native decoders in a
-    child process; errors are typed and honest).
+def protocol_pipe():
+    # The pipe the worker writes its replies to: the open writer on a pipe
+    # descriptor other than 1 and 2.
+    for obj in gc.get_objects():
+        if isinstance(obj, io.BufferedWriter) and not obj.closed:
+            fd = obj.fileno()
+            if fd > 2 and stat.S_ISFIFO(os.fstat(fd).st_mode):
+                return obj
+    raise AssertionError("no protocol pipe")
 
-    Where: ``src/archivey/internal/streams/codecs/decoder_child.py:139-156``
-    (``_Process.receive``), ``:450`` (``DecoderChild._open``), ``:546``
-    (``DecoderChild._request``), and
-    ``src/archivey/internal/streams/codecs/decoder_worker.py:566`` (protocol on fd 1).
 
-    Suggested fix: Move the worker protocol off fd 1 (redirect fd 1 to devnull),
-    validate frame tags/lengths in ``_Process.receive``, and catch ``marshal.loads``
-    errors as ``_Died`` / ``ReadError`` while marking the child non-reusable.
-    """
-    mod_name = "_s81_plugin_1_bad_marshal"
-    mod_file = tmp_path / f"{mod_name}.py"
-    mod_file.write_text(
-        "import os, struct\n"
-        "class BadMarshalDecoder:\n"
-        "    def __init__(self):\n"
-        "        self.eof = False\n"
-        "        self.needs_input = True\n"
-        "        self.unused_data = b''\n"
-        "    def decompress(self, data, max_length=-1):\n"
-        "        os.write(1, struct.pack('<BqQ', 1, 4, 4) + b'\\xff\\xff\\xff\\xff')\n"
-        "        self.eof = True\n"
-        "        return b'ok'\n",
-        encoding="utf-8",
+# An OK reply header whose 4-byte state is not marshal data.
+BAD_REPLY = struct.pack("<BqQ", 1, 4, 4) + b"\\xff\\xff\\xff\\xff"
+
+
+class Decoder:
+    def __init__(self):
+        self.eof = False
+        self.needs_input = True
+        self.unused_data = b""
+
+    def decompress(self, data, max_length=-1):
+        HOOK()
+        self.eof = True
+        return b"ok"
+"""
+
+
+def _read_through_native_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hook: str
+) -> bytes:
+    """Read a stream through a package codec whose native decoder runs ``hook`` (the
+    body of a function, in the decoder child) before it returns ``b"ok"``."""
+    mod_name = f"_s81_plugin_1_{abs(hash(hook)):x}"
+    body = "\n".join("    " + line for line in hook.splitlines())
+    (tmp_path / f"{mod_name}.py").write_text(
+        _PROTOCOL_WRITER + f"\n\ndef HOOK():\n{body}\n", encoding="utf-8"
     )
     old_pp = os.environ.get("PYTHONPATH")
-    new_pp = str(tmp_path) + (os.pathsep + old_pp if old_pp else "")
-    monkeypatch.setenv("PYTHONPATH", new_pp)
+    monkeypatch.setenv(
+        "PYTHONPATH", str(tmp_path) + (os.pathsep + old_pp if old_pp else "")
+    )
     monkeypatch.syspath_prepend(str(tmp_path))
 
     class _Stream(PluginStream):
@@ -136,28 +130,54 @@ def test_s81_PLUGIN_1_native_child_garbage_frame_raises_archivey_error(
     class _Handler(CodecHandler):
         stream_format = _Stream.BADFRAME
         magic = (Magic(0, b"BADF"),)
-        native = f"{mod_name}:BadMarshalDecoder"
+        native = f"{mod_name}:Decoder"
         native_isolation = "known_crashes"
 
         def decompressor(self, call: CodecCall) -> Decompressor:
             return call.native()
 
-    POOL.close_idle()
     try:
         with registration_scope():
             register_codec(_Handler)
             cfg = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
-            with (
-                pytest.raises(ArchiveyError),
-                archivey.open_stream(
-                    io.BytesIO(b"BADF1234"), format=_Stream.BADFRAME, config=cfg
-                ) as stream,
-            ):
-                stream.read()
-            assert POOL.idle_count() == 0
+            with archivey.open_stream(
+                io.BytesIO(b"BADF1234"), format=_Stream.BADFRAME, config=cfg
+            ) as stream:
+                return stream.read()
+    finally:
+        sys.modules.pop(mod_name, None)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the hook finds the pipe by fstat")
+def test_s81_PLUGIN_1_native_decoder_writing_to_stdout_leaves_replies_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A package's native decoder runs in the decoder child, where the parent reads
+    replies off a pipe. What the decoder prints, or writes to descriptor 1, must not
+    land in a reply: the worker keeps its replies off descriptor 1."""
+    POOL.close_idle()
+    try:
+        hook = "print('hello')\nos.write(1, BAD_REPLY)"
+        assert _read_through_native_child(tmp_path, monkeypatch, hook) == b"ok"
     finally:
         POOL.close_idle()
-        sys.modules.pop(mod_name, None)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the hook finds the pipe by fstat")
+def test_s81_PLUGIN_1_a_reply_the_parent_cannot_read_is_an_archivey_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reply whose state is not ``marshal`` data (INV-3: nothing but an
+    ``ArchiveyError`` escapes) raises ``ReadError``, and the child, whose pipe is
+    out of step, is not given back to the pool."""
+    POOL.close_idle()
+    try:
+        hook = "pipe = protocol_pipe()\npipe.write(BAD_REPLY)\npipe.flush()"
+        with pytest.raises(ReadError, match="cannot read"):
+            _read_through_native_child(tmp_path, monkeypatch, hook)
+        assert POOL.idle_count() == 0
+    finally:
+        POOL.close_idle()
 
 
 def test_s81_PLUGIN_2_spanning_check_error_under_pedantic_extension_only(

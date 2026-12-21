@@ -48,6 +48,11 @@ Child to parent, one per request (two per ``OPEN``):
   empty) and message, UTF-8. See :func:`error_payload`.
 
 The parent closes stdin to end the child.
+
+The frames travel on the descriptors the child started with as stdin and stdout, which
+``main`` moves to new numbers before it serves: descriptors 0 and 1 then read and write
+the null device, so a native decoder that reads stdin or writes to stdout touches no
+frame.
 """
 
 from __future__ import annotations
@@ -563,7 +568,27 @@ def main() -> None:
         spec.loader.exec_module(module)
         module.run(sys.argv[2:], refs)
         return
-    _serve(sys.stdin.buffer, sys.stdout.buffer)
+    stdin, stdout = _protocol_files()
+    _serve(stdin, stdout)
+
+
+def _protocol_files() -> tuple[IO[bytes], IO[bytes]]:
+    """The protocol's two pipes, on new descriptors, with 0 and 1 (and ``sys.stdin``
+    and ``sys.stdout``) on the null device: a package's native decoder runs in this
+    process and may print, and a byte it wrote to descriptor 1 would land in a reply
+    frame."""
+    import os
+
+    sys.stdout.flush()
+    stdin = os.fdopen(os.dup(0), "rb")
+    stdout = os.fdopen(os.dup(1), "wb")
+    null = os.open(os.devnull, os.O_RDWR)
+    os.dup2(null, 0)
+    os.dup2(null, 1)
+    os.close(null)
+    sys.stdin = open(os.devnull, encoding="utf-8")  # noqa: SIM115 - lives as long as the process
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    return stdin, stdout
 
 
 if __name__ == "__main__":
