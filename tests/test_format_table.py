@@ -32,6 +32,9 @@ def test_an_entry_says_what_its_handler_declares(entry: HandlerEntry) -> None:
     assert entry.requires == tuple(handler.requires)
     assert entry.install_hint == handler.install_hint
     assert entry.sequential is issubclass(handler, SequentialFormatHandler)
+    assert entry.uses_encoding is bool(handler.uses_encoding)
+    reason = getattr(handler, "non_seekable_reason", None)
+    assert entry.non_seekable_reason == (None if entry.sequential else reason)
 
 
 def test_each_format_has_one_entry() -> None:
@@ -44,6 +47,20 @@ def test_each_format_has_one_entry() -> None:
 
 def test_a_named_check_is_importable() -> None:
     for entry in _ENTRIES:
-        for path in (entry.before_open, entry.stub_validator, entry.probe):
+        refinement_checks = tuple(check for _, check in entry.refines)
+        for path in (
+            entry.before_open,
+            entry.stub_validator,
+            entry.probe,
+            *refinement_checks,
+        ):
             if path is not None:
                 assert callable(load(path))
+
+
+def test_a_lazy_check_names_the_function_it_stands_for() -> None:
+    from archivey.internal.format_adapter import _lazy
+
+    path = "archivey.internal.backends.cpio_reader:_binary_probe"
+    wrapper = _lazy(path)
+    assert path in repr(wrapper)

@@ -1000,8 +1000,10 @@ def _register_core_formats() -> None:
 def get_registry() -> BackendRegistry:
     """The process-wide :class:`BackendRegistry`, with core's own formats registered.
 
-    The first call imports every reader module of core's table; ``import archivey``
-    imports none (``tests/test_import_cost.py``).
+    The first call registers core's table and imports only the reader modules written
+    against ``BaseArchiveReader``; a handler module loads on the first open, probe or
+    check of its format. ``import archivey`` imports no reader module
+    (``tests/test_import_cost.py``).
     """
     if _core_state != _CORE_LOADED:
         _register_core_formats()

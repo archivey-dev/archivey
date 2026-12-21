@@ -22,8 +22,10 @@ The functions named here are the real ones, so you can follow along in the code.
 ## Step 1. Check the arguments (`core.py`, `open_archive`)
 
 `open_archive` first checks every argument. The registry registers core's formats on
-its first use (`registry.get_registry`), which imports every reader module; `import
-archivey` imports none. A wrong
+its first use (`registry.get_registry`). That imports the few reader modules written
+against `BaseArchiveReader`; a handler module loads on the first open of its format, or
+earlier when detection first calls its probe, refinement check or stub validator, and
+`import archivey` imports no reader module. A wrong
 type or value raises an `ArchiveyUsageError` that is also a `TypeError` or `ValueError`
 ([DR-15](../design-rules.md#dr-15-usage-errors-are-for-what-the-types-cannot-rule-out)).
 `streaming=True` together with `concurrent_operations=True` is refused here: a single

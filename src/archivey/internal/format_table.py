@@ -26,16 +26,13 @@ whose magic a ``.deb`` starts with.
 from __future__ import annotations
 
 import importlib
-from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from archivey.types import ArchiveFormat, MagicSignature, TrailerSignature
 
 if TYPE_CHECKING:
-    from archivey.formats import FormatHandler
     from archivey.internal.registry import BackendRegistry
-    from archivey.internal.sfx import HitValidator
 
 _BACKENDS = "archivey.internal.backends"
 
@@ -58,9 +55,11 @@ class HandlerEntry:
     declares as class attributes (design.md §1): ``format``, ``extensions``,
     ``magic`` as ``(offset, bytes)`` pairs, ``probe`` as the dotted path of the
     handler's content probe, ``supports_password``, ``requires`` and
-    ``install_hint``, and ``sequential`` for a ``SequentialFormatHandler``. Detection
-    and the registry are to read these without importing the handler's module (step
-    1.2); ``tests/test_format_table.py`` holds each to its handler. ``before_open``
+    ``install_hint``, ``sequential`` for a ``SequentialFormatHandler``,
+    ``uses_encoding`` and, for an indexed handler, ``non_seekable_reason``. The
+    registry and detection read these without importing the handler's module; a
+    probe, refinement check or stub validator imports it on its first call.
+    ``tests/test_format_table.py`` holds each to its handler. ``before_open``
     names a check ``(source, archive_name, replaced) -> str | None`` that
     ``open_archive`` runs on a seekable source resolved as this format before the
     reader opens it: it raises for bytes the reader refuses by name, and returns what
@@ -85,6 +84,8 @@ class HandlerEntry:
     requires: tuple[str, ...] = ()
     install_hint: str | None = None
     sequential: bool = False
+    uses_encoding: bool = False
+    non_seekable_reason: str | None = None
     before_open: str | None = None
     trailers: tuple[TrailerSignature, ...] = ()
     refines: tuple[tuple[ArchiveFormat, str], ...] = ()
@@ -106,6 +107,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     HandlerEntry(
         f"{_BACKENDS}.deb_reader:DebHandler",
         ArchiveFormat.DEB,
+        uses_encoding=True,
         extensions=(".deb", ".udeb", ".ddeb"),
         magic=((0, b"!<arch>\ndebian-binary   "), (0, b"!<arch>\ndebian-binary/  ")),
         sequential=True,
@@ -114,6 +116,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     HandlerEntry(
         f"{_BACKENDS}.ar_reader:ArHandler",
         ArchiveFormat.AR,
+        uses_encoding=True,
         extensions=(".a", ".ar", ".lib"),
         magic=((0, b"!<arch>\n"), (0, b"!<thin>\n")),
         sequential=True,
@@ -122,6 +125,8 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     HandlerEntry(
         f"{_BACKENDS}.arj_reader:ArjHandler",
         ArchiveFormat.ARJ,
+        uses_encoding=True,
+        non_seekable_reason="archivey finds each member by seeking past the one before",
         extensions=(".arj",),
         magic=((0, b"\x60\xea"),),
         supports_password=True,
@@ -132,12 +137,15 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     HandlerEntry(
         f"{_BACKENDS}.cab_reader:CabHandler",
         ArchiveFormat.CAB,
+        uses_encoding=True,
+        non_seekable_reason="its file table points at folders anywhere in the file",
         extensions=(".cab",),
         magic=((0, b"MSCF\0\0\0\0"),),
     ),
     HandlerEntry(
         f"{_BACKENDS}.cpio_reader:CpioHandler",
         ArchiveFormat.CPIO,
+        uses_encoding=True,
         extensions=(".cpio",),
         magic=((0, b"070707"), (0, b"070701"), (0, b"070702"), (0, b"070727")),
         probe=f"{_BACKENDS}.cpio_reader:_binary_probe",
@@ -148,6 +156,10 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     HandlerEntry(
         f"{_BACKENDS}.dmg_reader:DmgHandler",
         ArchiveFormat.DMG,
+        non_seekable_reason=(
+            "its run tables are at the end of the image and the filesystem metadata "
+            "can be anywhere in it"
+        ),
         magic=((0, _KOLY), (0, b"encrcdsa")),
         supports_password=True,
         trailers=(
@@ -163,6 +175,11 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     HandlerEntry(
         f"{_BACKENDS}.iso_reader:IsoHandler",
         ArchiveFormat.ISO,
+        uses_encoding=True,
+        non_seekable_reason=(
+            "its volume descriptors and directory records are at absolute offsets "
+            "in the image"
+        ),
         extensions=(".iso", ".cue"),
         magic=(
             (32769, b"CD001"),
@@ -174,6 +191,8 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     HandlerEntry(
         f"{_BACKENDS}.lha_reader:LhaHandler",
         ArchiveFormat.LHA,
+        uses_encoding=True,
+        non_seekable_reason="archivey finds each member by seeking past the one before",
         extensions=(".lzh", ".lha"),
         magic=tuple(
             (2, f"-{method}-".encode())
@@ -203,6 +222,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     HandlerEntry(
         f"{_BACKENDS}.makeself_reader:MakeselfHandler",
         ArchiveFormat.MAKESELF,
+        uses_encoding=True,
         magic=((0, MAKESELF_MAGIC),),
         supports_password=True,
         sequential=True,
@@ -211,12 +231,16 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     HandlerEntry(
         f"{_BACKENDS}.xar_reader:XarHandler",
         ArchiveFormat.XAR,
+        uses_encoding=True,
+        non_seekable_reason="its files' data sit anywhere in the heap after the index",
         extensions=(".xar",),
         magic=((0, b"xar!\0"),),
     ),
     HandlerEntry(
         f"{_BACKENDS}.pkg_reader:PkgHandler",
         ArchiveFormat.PKG,
+        uses_encoding=True,
+        non_seekable_reason="its files' data sit anywhere in the heap after the index",
         extensions=(".pkg", ".mpkg", ".xip"),
         refines=((ArchiveFormat.XAR, f"{_BACKENDS}.pkg_reader:is_package"),),
     ),
@@ -224,6 +248,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     HandlerEntry(
         f"{_BACKENDS}.rpm_reader:RpmHandler",
         ArchiveFormat.RPM,
+        uses_encoding=True,
         extensions=(".rpm",),
         magic=((0, b"\xed\xab\xee\xdb"),),
         sequential=True,
@@ -233,6 +258,8 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     HandlerEntry(
         f"{_BACKENDS}.squashfs_reader:SquashfsHandler",
         ArchiveFormat.SQUASHFS,
+        uses_encoding=True,
+        non_seekable_reason="its directory and inode tables come after the file data",
         extensions=(".squashfs", ".sqfs", ".snap"),
         magic=((0, b"hsqs"), (0, b"sqsh")),
     ),
@@ -256,10 +283,14 @@ def handler_entry(fmt: ArchiveFormat) -> HandlerEntry | None:
     return None
 
 
-def _backend_attributes(
-    entry: HandlerEntry, handler: type[FormatHandler]
-) -> dict[str, object]:
-    """The backend attributes the entry sets beyond what the handler declares."""
+def _backend_attributes(entry: HandlerEntry) -> dict[str, object]:
+    """The backend attributes the entry sets beyond what the handler declares.
+
+    A refinement check and a stub validator are imported on their first call
+    (``format_adapter._lazy``), so registering imports no reader module.
+    """
+    from archivey.internal.format_adapter import _lazy
+
     attrs: dict[str, object] = {}
     if entry.salvage:
         attrs["SUPPORTS_SALVAGE"] = True
@@ -267,21 +298,14 @@ def _backend_attributes(
         attrs["TRAILER"] = entry.trailers
     if entry.refines:
         attrs["MAGIC_REFINEMENTS"] = tuple(
-            (
-                base,
-                cast(
-                    "Callable[[Callable[[int], bytes], str | None], bool]", load(check)
-                ),
-            )
-            for base, check in entry.refines
+            (base, _lazy(check)) for base, check in entry.refines
         )
     if entry.behind_stub:
         attrs["SFX_MAGIC"] = tuple(
-            MagicSignature(m.offset, m.data, handler.format) for m in handler.magic
+            MagicSignature(offset, data, entry.format) for offset, data in entry.magic
         )
         if entry.stub_validator is not None:
-            validator = cast("HitValidator", load(entry.stub_validator))
-            attrs["SFX_HIT_VALIDATOR"] = staticmethod(validator)
+            attrs["SFX_HIT_VALIDATOR"] = staticmethod(_lazy(entry.stub_validator))
         attrs["SFX_PARSER_SCANS"] = entry.stub_parser_scans
     return attrs
 
@@ -289,18 +313,20 @@ def _backend_attributes(
 def register_core_backends(registry: BackendRegistry) -> None:
     """Register every format of :data:`CORE_FORMATS` in ``registry``, in table order.
 
-    This imports every reader module of the table. The registry calls it on its first
-    use (``registry.get_registry``), so ``import archivey`` imports none. Every backend
-    goes to ``registry``, which must be the process-wide one: the compressed-pair
-    spellings (``"ar.gz"``) it adds are process-wide too, so a second registry would
-    disagree with them.
+    The registry calls it on its first use (``registry.get_registry``). It imports the
+    modules of the ``BaseArchiveReader`` formats (ZIP, TAR, 7z, RAR, single-file,
+    directory), which core keeps. A format written against ``archivey.formats`` is
+    registered from its entry alone: its module is imported on the first open of the
+    format, or when detection first calls its probe, refinement check or stub
+    validator. Every backend goes to ``registry``, which must be the process-wide one:
+    the compressed-pair spellings (``"ar.gz"``) it adds are process-wide too, so a
+    second registry would disagree with them.
     """
     from archivey.internal import registry as registry_module
 
     assert registry is registry_module._registry, (
         "core registers in the shared registry"
     )
-    from archivey.formats import FormatHandler
     from archivey.internal.base_reader import ReadBackend
     from archivey.internal.format_adapter import register_builtin_format
 
@@ -310,8 +336,4 @@ def register_core_backends(registry: BackendRegistry) -> None:
             assert isinstance(backend, type) and issubclass(backend, ReadBackend)
             registry.register_reader(backend)
             continue
-        handler = load(entry.handler)
-        assert isinstance(handler, type) and issubclass(handler, FormatHandler)
-        register_builtin_format(
-            registry, handler, **_backend_attributes(entry, handler)
-        )
+        register_builtin_format(registry, entry, **_backend_attributes(entry))

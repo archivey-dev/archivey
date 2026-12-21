@@ -46,11 +46,45 @@ def test_import_archivey_loads_no_reader_module() -> None:
     assert loaded & _reader_modules() == set()
 
 
-def test_the_registry_loads_every_reader_on_first_use() -> None:
+def _handler_modules() -> set[str]:
+    """The modules of the formats written against ``archivey.formats``."""
+    return {
+        entry.handler.partition(":")[0]
+        for entry in CORE_FORMATS
+        if isinstance(entry, HandlerEntry)
+    }
+
+
+def test_the_registry_loads_only_core_s_own_readers_on_first_use() -> None:
+    """The first use imports the ``BaseArchiveReader`` modules (ZIP, TAR, 7z, RAR,
+    single-file, directory) and no module of a format written against
+    ``archivey.formats``."""
     loaded = _modules_after(
         "from archivey.core import list_supported_formats\nlist_supported_formats()"
     )
-    assert _reader_modules() <= loaded
+    assert _reader_modules() - _handler_modules() <= loaded
+    assert loaded & _handler_modules() == set()
+
+
+def test_opening_an_ar_archive_imports_the_ar_reader_only() -> None:
+    member = b"hello\n"
+    header = (
+        b"a.txt/".ljust(16)
+        + b"0".ljust(12)
+        + b"0".ljust(6)
+        + b"0".ljust(6)
+        + b"100644".ljust(8)
+        + str(len(member)).encode().ljust(10)
+        + b"`\n"
+    )
+    archive = b"!<arch>\n" + header + member
+    loaded = _modules_after(
+        "import io\n"
+        "from archivey import open_archive\n"
+        f"with open_archive(io.BytesIO({archive!r})) as reader:\n"
+        "    assert [m.name for m in reader] == ['a.txt']\n"
+    )
+    assert loaded & _handler_modules() == {"archivey.internal.backends.ar_reader"}
 
 
 def test_a_pair_spelling_loads_the_registry() -> None:

@@ -2,9 +2,10 @@
 
 No module here registers itself, and importing this package imports none of them. The
 registry registers every format of core's table (``internal/format_table.py``) on its
-first use (``registry.get_registry``), importing each reader module then: a
-``*ReadBackend`` class for a module written against ``BaseArchiveReader``, a handler
-for one written against ``archivey.formats``.
+first use (``registry.get_registry``). It imports a module written against
+``BaseArchiveReader`` then, for its ``*ReadBackend`` class. A module written against
+``archivey.formats`` loads later, on the first open, probe or check of its format: the
+table entry carries what the registry needs before that.
 
 Module map. These are written against ``BaseArchiveReader``. A reading backend usually
 has a ``*ReadBackend`` (registry / ``open_read``) and a ``*Reader``. The extra modules
