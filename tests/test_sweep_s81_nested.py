@@ -69,6 +69,29 @@ def test_s81_NEST_1_outer_close_during_open_nested_raises_usage_error() -> None:
             )
 
 
+class _CallerStopped(Exception):
+    """A caller's own error, raised from its callback."""
+
+
+@pytest.mark.parametrize("raised", [_CallerStopped, KeyboardInterrupt])
+def test_s81_NEST_1_a_callback_that_closes_then_raises_keeps_its_error(
+    raised: type[BaseException],
+) -> None:
+    """S81-NEST-1: a callback that closes the outer reader and then raises gets its
+    own error (or interrupt) back from ``open_nested()``, as from a plain reader's
+    call: the closed-reader error is for a read that the close broke."""
+    with archivey.open_archive(io.BytesIO(_nested_zip_bytes())) as outer:
+
+        def close_and_raise(_progress: object) -> None:
+            outer.close()
+            raise raised("stop")
+
+        with pytest.raises(raised):
+            outer.open_nested(
+                "inner.zip", on_source_read=close_and_raise, source_read_step=0
+            )
+
+
 def test_s81_NEST_1_outer_close_from_thread_during_open_nested_raises_usage_error() -> (
     None
 ):
