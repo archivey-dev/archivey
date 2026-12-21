@@ -55,7 +55,7 @@ from archivey.internal.streams.decompressor_stream import (
     retire_decoder_children,
 )
 from archivey.internal.streams.kept_errors import KeptError
-from archivey.internal.streams.kept_ranges import quiet_seeks
+from archivey.internal.streams.kept_ranges import quiet_seeks, seek_room_ran_out
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.stream_level import StreamLevel, ceiling_of, level_of
 from archivey.internal.streams.streamtools import (
@@ -546,10 +546,6 @@ class ArchiveStreamImpl(ArchiveStream):
         # a handle built by ``_Opened(..., settle_seekable=True)``.
         self._seekable_hint = None if settle_seekable else seekable
         self._rewind_warning = rewind_warning
-        # The layer that keeps this stream's decoded bytes when it sits above it
-        # (``open_nested``'s ``KeptRangesStream``), held weakly: that layer holds this
-        # stream. Asked whether its allowance ran out, for the rewind report.
-        self._kept_above: Callable[[], object | None] | None = None
         self._size = size
         self._diagnostics_collector = collector
         self._on_close = on_close
@@ -1654,11 +1650,7 @@ class ArchiveStreamImpl(ArchiveStream):
             accelerator=warning.accelerator,
         )
         message = self._rewind_message(warning, distance, resume, after)
-        kept_above = None if self._kept_above is None else self._kept_above()
-        if (
-            getattr(self._inner, "room_short", False) is True
-            or getattr(kept_above, "room_short", False) is True
-        ):
+        if getattr(self._inner, "room_short", False) is True or seek_room_ran_out():
             message += (
                 " Some decoded bytes were not kept for seeking: the nest's "
                 "SpoolLimits.max_seek_bytes allowance ran out."

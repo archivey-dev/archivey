@@ -63,7 +63,7 @@ from archivey.internal.streams.streamtools.binaryio import (
 if TYPE_CHECKING:
     from archivey.internal.nesting import NestDraws
 
-__all__ = ["KeptRangesStream", "quiet_seeks"]
+__all__ = ["KeptRangesStream", "quiet_seeks", "seek_room_ran_out"]
 
 _QUIET: ContextVar[bool] = ContextVar("archivey_kept_ranges_quiet", default=False)
 
@@ -78,6 +78,32 @@ def quiet_seeks() -> Generator[None]:
         yield
     finally:
         _QUIET.reset(token)
+
+
+_ROOM_SHORT: ContextVar[bool] = ContextVar(
+    "archivey_kept_ranges_room_short", default=False
+)
+
+
+def seek_room_ran_out() -> bool:
+    """Whether the read or seek running now on this thread comes from a keeping layer
+    whose allowance granted less than it asked: a stream under it (the member stream,
+    or a 7z folder stream under that) that must decode again names the allowance in
+    its rewind report. A layer under the stream that reports is asked directly
+    (``room_short``)."""
+    return _ROOM_SHORT.get()
+
+
+@contextlib.contextmanager
+def _marked_room_short(short: bool) -> Generator[None]:
+    if not short:
+        yield
+        return
+    token = _ROOM_SHORT.set(True)
+    try:
+        yield
+    finally:
+        _ROOM_SHORT.reset(token)
 
 
 _COUNT_KEPT: ContextVar[bool] = ContextVar(
@@ -406,7 +432,8 @@ class KeptRangesStream(DelegatingStream):
 
     def _inner_read(self, n: int) -> bytes:
         try:
-            data = read_blocking(self._inner, n)
+            with _marked_room_short(self._room_short):
+                data = read_blocking(self._inner, n)
         except BaseException:
             self._inner_pos = None
             raise
@@ -502,7 +529,8 @@ class KeptRangesStream(DelegatingStream):
 
     def _inner_seek(self, target: int) -> None:
         try:
-            self._inner_pos = self._inner.seek(target)
+            with _marked_room_short(self._room_short):
+                self._inner_pos = self._inner.seek(target)
         except BaseException:
             self._inner_pos = None
             raise
@@ -549,7 +577,8 @@ class KeptRangesStream(DelegatingStream):
 
     def _inner_seek_any(self, offset: int, whence: int) -> None:
         try:
-            result = self._inner.seek(offset, whence)
+            with _marked_room_short(self._room_short):
+                result = self._inner.seek(offset, whence)
         except BaseException:
             self._inner_pos = None
             raise

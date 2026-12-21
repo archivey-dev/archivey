@@ -262,16 +262,33 @@ def test_s81_NEST_3_refused_open_nested_validates_args_before_opening_member() -
         assert provider_calls == []
 
 
-def test_s81_NEST_4_open_nested_rewind_diagnostic_names_max_seek_bytes() -> None:
+def _seven_zip(name: str, data: bytes) -> bytes:
+    py7zr = pytest.importorskip("py7zr")
+    buf = io.BytesIO()
+    with py7zr.SevenZipFile(buf, "w") as archive:
+        archive.writestr(data, name)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("outer_kind", ["zip-bzip2", "7z"])
+def test_s81_NEST_4_open_nested_rewind_diagnostic_names_max_seek_bytes(
+    outer_kind: str,
+) -> None:
     """S81-NEST-4: when the ``max_seek_bytes`` allowance ran out, the rewind
     report from a reader ``open_nested()`` made names ``max_seek_bytes``, as a direct
-    ``seekable_members=True`` open does (public-open-nested design D2).
+    ``seekable_members=True`` open does (public-open-nested design D2). In a ZIP the
+    member stream decodes and reports; in a 7z the solid folder's stream under it
+    does.
     """
     inner_zip = _make_zip(
         {"a.bin": b"A" * 1_100_000, "b.bin": b"B" * 1_100_000},
         compression=zipfile.ZIP_STORED,
     )
-    outer_zip = _make_zip({"inner.zip": inner_zip}, compression=zipfile.ZIP_BZIP2)
+    outer_zip = (
+        _make_zip({"inner.zip": inner_zip}, compression=zipfile.ZIP_BZIP2)
+        if outer_kind == "zip-bzip2"
+        else _seven_zip("inner.zip", inner_zip)
+    )
     cfg = ArchiveyConfig(spool_limits=SpoolLimits(max_seek_bytes=100))
 
     with archivey.open_archive(io.BytesIO(outer_zip), config=cfg) as outer:
