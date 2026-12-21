@@ -5488,7 +5488,11 @@ class BaseArchiveReader(ArchiveReader):
         back.
         """
         # Imported here: ``core`` imports the backends, which import this module.
-        from archivey.core import _check_open_arguments, open_archive
+        from archivey.core import (
+            _check_open_arguments,
+            _refuse_format_off_by_policy,
+            open_archive,
+        )
         from archivey.internal.streams.kept_ranges import KeptRangesStream
 
         call = "open_nested()"
@@ -5517,6 +5521,13 @@ class BaseArchiveReader(ArchiveReader):
                 f"{call} cannot open a member as format={nested_format!r}: a member "
                 "is never a directory. Pass the member's archive format, or None to "
                 "auto-detect."
+            )
+        if nested_format is not None:
+            # A format the policy turns off can never open, whatever the member holds.
+            _refuse_format_off_by_policy(
+                config if config is not None else self._config,
+                nested_format,
+                member if isinstance(member, str) else member.name,
             )
 
         def open_member() -> ArchiveStreamImpl:

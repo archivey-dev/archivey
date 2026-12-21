@@ -19,10 +19,10 @@ import zipfile
 import pytest
 
 import archivey
-from archivey.config import ArchiveyConfig, SalvageLimits, SpoolLimits
+from archivey.config import ArchiveyConfig, FormatPolicy, SalvageLimits, SpoolLimits
 from archivey.diagnostics import DiagnosticCode
-from archivey.exceptions import ArchiveyUsageError
-from archivey.types import ArchiveFormat
+from archivey.exceptions import ArchiveyUsageError, UnsupportedFeatureError
+from archivey.types import ArchiveFormat, ContainerFormat
 from tests.conftest import CPYTHON
 from tests.zipcrypto import build_zipcrypto_zip
 
@@ -251,6 +251,25 @@ def test_s81_NEST_3_refused_open_nested_validates_args_before_opening_member(
         with pytest.raises(ArchiveyUsageError):
             outer.open_nested("inner.zip", **kwargs)  # type: ignore[call-overload]
         assert provider_calls == []
+
+
+def test_s81_NEST_3_a_format_the_policy_turns_off_is_refused_before_opening() -> None:
+    """S81-NEST-3: ``format=`` naming a format the call's ``config.formats`` turns
+    off can never open, so ``open_nested()`` refuses it before it opens the member,
+    with the same error ``open_archive()`` gives."""
+    outer_bytes = build_zipcrypto_zip(b"pw", b"inner.zip", b"not a zip")
+    provider_calls: list[object] = []
+
+    def provider(request: object) -> str:
+        provider_calls.append(request)
+        return "pw"
+
+    no_zip = ArchiveyConfig(formats=FormatPolicy(exclude={ContainerFormat.ZIP}))
+    with archivey.open_archive(io.BytesIO(outer_bytes), password=provider) as outer:
+        with pytest.raises(UnsupportedFeatureError, match="does not allow ZIP") as info:
+            outer.open_nested("inner.zip", format=ArchiveFormat.ZIP, config=no_zip)
+        assert provider_calls == []
+    assert info.value.archive_name == "inner.zip"
 
 
 @pytest.mark.xfail(
