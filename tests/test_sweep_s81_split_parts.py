@@ -30,14 +30,6 @@ def _continuation_header(name: bytes, *, offset: int, size: int) -> bytes:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=ValueError,
-    reason=(
-        "S81-PARTS-1: V label with skip > volume size makes ConcatenatedFile "
-        "read negative length"
-    ),
-)
 def test_s81_PARTS_1_v_label_skip_past_volume_end_raises_value_error(
     tmp_path: Path,
 ) -> None:
@@ -76,11 +68,6 @@ def test_s81_PARTS_1_v_label_skip_past_volume_end_raises_value_error(
         reader.members()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.fail.Exception,
-    reason="S81-PARTS-2: whole TAR + foreign GNU tar -M volume silently succeeds",
-)
 def test_s81_PARTS_2_whole_tar_with_foreign_continuation_volume_silently_succeeds(
     tmp_path: Path,
 ) -> None:
@@ -124,11 +111,6 @@ def test_s81_PARTS_2_whole_tar_with_foreign_continuation_volume_silently_succeed
         reader.members()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.fail.Exception,
-    reason="S81-PARTS-3: volume join inside member trailing block padding is never checked",
-)
 def test_s81_PARTS_3_join_inside_member_block_padding_skips_continuation_check(
     tmp_path: Path,
 ) -> None:
@@ -171,11 +153,6 @@ def test_s81_PARTS_3_join_inside_member_block_padding_skips_continuation_check(
         reader.members()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=TruncatedError,
-    reason="S81-PARTS-4: _is_posix_continuation reads second_start instead of second_start + _skip",
-)
 def test_s81_PARTS_4_posix_continuation_after_v_label_raises_truncated_not_unsupported(
     tmp_path: Path,
 ) -> None:
