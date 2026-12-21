@@ -8,7 +8,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        copy: [1, 2, 3]
+        include:
+          - {copy: base, workers: auto, gc: ""}
+          - {copy: gc14, workers: auto, gc: "1.4"}
+          - {copy: n3, workers: "3", gc: ""}
     env:
       UV_PYTHON: pypy3.11
     steps:
@@ -21,18 +24,21 @@ jobs:
       - run: uv sync --python pypy3.11 --no-dev
       - name: Sampler (system memory every 20 s, in the log)
         run: |
-          nohup bash -c 'while true; do echo "SAMPLE $(date +%T) $(grep MemAvailable /proc/meminfo) procs=$(ls /proc | grep -c "^[0-9]") top: $(ps -eo rss,comm --sort=-rss | sed -n 2,4p | tr "\n" " ")"; sleep 20; done' > sampler.log 2>&1 &
+          nohup bash -c 'while true; do echo "SAMPLE $(date +%T) $(grep MemAvailable /proc/meminfo) procs=$(ls /proc | grep -c "^[0-9]") top: $(ps -eo rss,comm --sort=-rss | sed -n 2,4p | tr "\n" " ")"; sleep 10; done' > sampler.log 2>&1 &
       - name: Core-only suite with per-test memory
         env:
           PYTHONFAULTHANDLER: "1"
           PYTHONPATH: .github/probe
+          PYPY_GC_MAJOR_COLLECT: ${{ matrix.gc || '1.82' }}
         run: >
           uv run --python pypy3.11 --no-sync
           --with pytest --with pytest-timeout --with pytest-xdist
-          pytest tests/ -q -n auto --timeout=300 -o addopts= --tb=no -p no:warnings
+          pytest tests/ -q -n ${{ matrix.workers }} --timeout=300 -o addopts= --tb=no -p no:warnings
           -p rss_probe -m 'not ppmd_native_stress'
       - if: always()
-        run: tail -n 400 sampler.log
+        run: |
+          tail -n 400 sampler.log
+          awk '{for(i=1;i<=NF;i++) if($i=="MemAvailable:") print $(i+1)}' sampler.log | sort -n | head -1
       - if: always()
         uses: actions/upload-artifact@v4
         with:
