@@ -1144,7 +1144,7 @@ _R = TypeVar("_R")
 def _while_open(
     method: Callable[Concatenate[ReaderContext, _P], _R],
 ) -> Callable[Concatenate[ReaderContext, _P], _R]:
-    """Refuse a :class:`ReaderContext` call once its reader is closed: the call would
+    """Refuse a :class:`ReaderContext` call once its reader is torn down: the call would
     use what the reader gave back (its decoders, its limits, its diagnostics)."""
     name = f"ReaderContext.{getattr(method, '__name__', 'call')}()"
 
@@ -1161,9 +1161,10 @@ def _while_open(
 class ReaderContext:
     """What an open archive needs from archivey. archivey builds it.
 
-    Once the reader is closed, a call that does work raises ``ArchiveyUsageError``;
-    the helpers that only compute (``normalize_name``, ``decode_name``, ``options``...)
-    still answer."""
+    Once the reader and every member stream it opened are closed, a call that does
+    work raises ``ArchiveyUsageError``; an open member stream keeps it usable, and the
+    helpers that only compute (``normalize_name``, ``decode_name``, ``options``...)
+    always answer."""
 
     # What :meth:`check_compression_allowed` asks after the policy: raises when the
     # library the method decodes with cannot be used. Internal, set by the adapter.
@@ -1206,8 +1207,9 @@ class ReaderContext:
     # What :meth:`charge_retained_metadata` has counted in a context archivey did not
     # build.
     _kept_alone: int = 0
-    # Whether the reader is closed: its calls then raise (``_while_open``). Internal,
-    # set by the adapter; ``None`` in a context archivey did not build.
+    # Whether the reader is torn down (closed, and no member stream left open): its
+    # calls then raise (``_while_open``). Internal, set by the adapter; ``None`` in a
+    # context archivey did not build.
     _closed: Callable[[], bool] | None = None
 
     def __init__(
