@@ -907,6 +907,12 @@ plugin's `translate_exception()` is also asked about anything the reader's retur
 `None` for, so a translation that needs nothing from the open archive is written once,
 on the plugin.
 
+Once the reader is closed, a `ReaderContext` call that does work (`decompress`,
+`open_nested`, `report`, the `charge_` and `check_` calls and the like) raises
+`ArchiveyUsageError`, as a call on the closed reader does. A reader that keeps the
+context for later, such as in a member stream, gets that error and needs no check of
+its own.
+
 ## Reporting problems that do not stop the read
 
 Some damage is worth telling the caller about without refusing the archive: a date that
@@ -1419,8 +1425,12 @@ A codec whose decoder is a native library names its decoder object in `native`, 
 process, or in a decoder child process when the caller's `process_isolation` asks for
 one; `native_isolation = "known_crashes"` asks for a child under the default setting
 too, for a library with a history of memory-safety bugs. The exception types listed in
-`native_errors` reach `translate_exception` as one `NativeError(type_name, message)`,
-wherever the object ran. For a library that is not one decoder object, name a small
+`native_errors` (a tuple of class names) reach `translate_exception` as one
+`NativeError(type_name, message)`, wherever the object ran. `register_codec` refuses a
+handler whose `native_errors` is not such a tuple, whose `native_isolation` is not one
+of its two values, or whose `metadata_head` is not a whole number of bytes. In a child,
+what the decoder prints is dropped: the child's standard output is not the pipe archivey
+reads its answers from. For a library that is not one decoder object, name a small
 class in a module of your package that imports only that library.
 
 A library that only speeds up a decoder you also have in Python goes in `speedups`, not

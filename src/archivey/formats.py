@@ -1159,7 +1159,11 @@ def _while_open(
 
 
 class ReaderContext:
-    """What an open archive needs from archivey. archivey builds it."""
+    """What an open archive needs from archivey. archivey builds it.
+
+    Once the reader is closed, a call that does work raises ``ArchiveyUsageError``;
+    the helpers that only compute (``normalize_name``, ``decode_name``, ``options``...)
+    still answer."""
 
     # What :meth:`check_compression_allowed` asks after the policy: raises when the
     # library the method decodes with cannot be used. Internal, set by the adapter.
