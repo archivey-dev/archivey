@@ -970,6 +970,21 @@ class _PluginAdapter(BaseArchiveReader):
         """Give a listed member the name callers see, and send what was reported on
         it before. A hard link's target is normalized at registration, as for every
         reader (``BaseReader._register_member``)."""
+        if (
+            member._archive_id == self._archive_id
+            and member._member_id is not None
+            and member._member_id != index
+        ):
+            # Listed already at another place: registering it again would move that
+            # entry's identity and data to this one (DR-1). A walk started over
+            # pulls the same object onto the same place, which is fine.
+            raise _plugin_bug(
+                ValueError(
+                    f"{type(self._reader).__name__} listed the same ArchiveMember "
+                    f"object twice ({member.name!r}, at {member._member_id} and "
+                    f"{index}); each member needs an object of its own"
+                )
+            )
         presented = member.name
         member.name = normalize_member_name(
             presented, member.type, backslash_is_separator=False
@@ -1230,8 +1245,13 @@ class _PluginAdapter(BaseArchiveReader):
             walk.close()
             walk = None
         if walk is None:
-            spans = self._nested_spans(
-                backend_cls, data, fmt, first=nest.first, muted=True, repeat=True
+            # The walk owns ``data`` now, as the branch below does by closing it:
+            # ``open_member`` cannot close what the walk still reads.
+            spans = _closing_data(
+                self._nested_spans(
+                    backend_cls, data, fmt, first=nest.first, muted=True, repeat=True
+                ),
+                data,
             )
             self._nested_iterators.add(spans)
             walk = _NestWalk(nest, spans)
@@ -2208,6 +2228,19 @@ class _Nest:
     def __init__(self, first: int) -> None:
         # The member id the outer listing gave its first member.
         self.first = first
+
+
+def _closing_data(
+    spans: Iterator[MemberSpan], data: BinaryIO | io.RawIOBase
+) -> Iterator[MemberSpan]:
+    """``spans``, closing ``data`` once they end or are closed."""
+    try:
+        yield from spans
+    finally:
+        try:
+            cast(Generator[MemberSpan, None, None], spans).close()
+        finally:
+            data.close()
 
 
 class _NestWalk:
@@ -4232,12 +4265,20 @@ class SequentialReaderAdapter(_PluginAdapter):
         # dropped too: the caller is closing the reader, so nothing is left to stop.
         try:
             if self._open_walk is not None:
-                close = getattr(self._open_walk[0], "close", None)
+                walk, first = self._open_walk
+                close = getattr(walk, "close", None)
                 self._open_walk = None
                 try:
-                    if close is not None:
-                        with self._translated_errors(), self._handle_guard():
-                            close()
+                    try:
+                        # The first span's data is archivey's once yielded
+                        # (``MemberSpan.data``): closed before the walk moves on.
+                        if isinstance(first, MemberSpan) and first.data is not None:
+                            with self._translated_errors(), self._handle_guard():
+                                first.data.close()
+                    finally:
+                        if close is not None:
+                            with self._translated_errors(), self._handle_guard():
+                                close()
                 finally:
                     self._send_unyielded_reports(may_raise=False)
         finally:

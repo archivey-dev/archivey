@@ -160,14 +160,6 @@ def test_s81_PLUGIN_1_native_child_garbage_frame_raises_archivey_error(
         sys.modules.pop(mod_name, None)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=TypeError,
-    reason=(
-        "S81-PLUGIN-2: SpanningCheckError under PEDANTIC + extension-only "
-        "crashes with TypeError"
-    ),
-)
 def test_s81_PLUGIN_2_spanning_check_error_under_pedantic_extension_only(
     tmp_path: Path,
 ) -> None:
@@ -227,11 +219,6 @@ def test_s81_PLUGIN_2_spanning_check_error_under_pedantic_extension_only(
             reader.members()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="S81-PLUGIN-3: IndexedReader open_member open_nested leaks stream on fresh walk",
-)
 def test_s81_PLUGIN_3_indexed_open_nested_reopen_closes_passed_stream() -> None:
     """🟡 important — CONFIRMED.
 
@@ -297,14 +284,6 @@ def test_s81_PLUGIN_3_indexed_open_nested_reopen_closes_passed_stream() -> None:
         assert all(s.was_closed for s in reopen_streams)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "S81-PLUGIN-4: SequentialReaderAdapter._close_archive leaks first "
-        "MemberSpan.data when closed without listing"
-    ),
-)
 def test_s81_PLUGIN_4_sequential_close_without_listing_closes_first_span_data() -> None:
     """🟡 important — CONFIRMED.
 
@@ -355,14 +334,6 @@ def test_s81_PLUGIN_4_sequential_close_without_listing_closes_first_span_data() 
         assert yielded_streams[0].was_closed
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "S81-PLUGIN-5: yielding the same ArchiveMember object twice silently "
-        "corrupts is_current and returns wrong bytes"
-    ),
-)
 def test_s81_PLUGIN_5_yielding_same_member_object_twice_is_refused() -> None:
     """🟡 important — CONFIRMED.
 

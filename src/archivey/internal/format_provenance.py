@@ -263,7 +263,11 @@ def _emit_unconfirmed_failure(
     escalate_message: str | None = None
     escalate_kwargs: dict[str, object] | None = None
     if code in collector.policy.raise_on:
-        escalate_as = type(exc)
+        # The nearest public class: an internal subclass (``SpanningCheckError``)
+        # takes other constructor arguments, and callers see the public one anyway.
+        escalate_as = next(
+            cls for cls in type(exc).__mro__ if cls.__module__ == "archivey.exceptions"
+        )
         escalate_message = exc.raw_message
         escalate_kwargs = {
             "source_format": exc.source_format,
