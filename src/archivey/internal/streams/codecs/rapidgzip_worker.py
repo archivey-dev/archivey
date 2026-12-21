@@ -176,7 +176,9 @@ class _Channel:
                 if header is None:
                     break
                 tag, arg, size = FRAME.unpack(header)
-                payload = read_exact_or_none(self._stdin, size) if size else b""
+                payload = (
+                    read_exact_or_none(self._stdin, size, step=None) if size else b""
+                )
                 if payload is None:
                     break
                 target = self.answers if tag >= SRC_DATA else self.requests

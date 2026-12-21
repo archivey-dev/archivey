@@ -89,14 +89,23 @@ RAPIDGZIP_ARG = "rapidgzip"
 _READ_STEP = 1 << 20
 
 
-def read_exact_or_none(stream: IO[bytes], size: int) -> bytes | None:
+def read_exact_or_none(
+    stream: IO[bytes], size: int, *, step: int | None = _READ_STEP
+) -> bytes | None:
     """``size`` bytes from ``stream``, or ``None`` if it ends first. Both ends of every
-    child's pipes read frames with it."""
+    child's pipes read frames with it.
+
+    The parent reads a reply in ``step``-sized pieces: a buffered read allocates what it
+    is asked for up front, and a reply's size is only as true as the child that wrote
+    it. The pieces cost the parent one extra copy of each reply. A worker reads what
+    the trusted parent sent with ``step=None``, in one read, so its peak memory stays
+    one payload."""
+    if step is None:
+        data = stream.read(size) if size else b""
+        return data if len(data) == size else None
     parts: list[bytes] = []
     while size:
-        # In steps: a buffered read allocates what it is asked for up front, and a
-        # frame's size is only as true as the process that wrote it.
-        chunk = stream.read(min(size, _READ_STEP))
+        chunk = stream.read(min(size, step))
         if not chunk:
             return None
         parts.append(chunk)
@@ -495,7 +504,7 @@ def _serve(stdin: IO[bytes], stdout: IO[bytes]) -> None:
         if header is None:
             return
         tag, arg, size = FRAME.unpack(header)
-        payload = read_exact_or_none(stdin, size) if size else b""
+        payload = read_exact_or_none(stdin, size, step=None) if size else b""
         if payload is None:
             return
         try:

@@ -910,8 +910,8 @@ on the plugin.
 Once the reader and every member stream it opened are closed, a `ReaderContext` call
 that does work (`decompress`, `open_nested`, `report`, the `charge_` and `check_` calls
 and the like) raises `ArchiveyUsageError`, as a call on the closed reader does. A member
-stream that is still open keeps the context usable after `close()`, so a reader needs no
-check of its own.
+stream that is still open keeps the context usable after `close()`. archivey refuses the
+calls itself, so a reader needs no check of its own.
 
 ## Reporting problems that do not stop the read
 
