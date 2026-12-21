@@ -316,3 +316,55 @@ def test_s81_NEST_4_open_nested_rewind_diagnostic_names_max_seek_bytes(
         f"expected 'max_seek_bytes' in rewind diagnostic, got: "
         f"{[d.message for d in rewinds]!r}"
     )
+
+
+def test_s81_NEST_4_a_reader_a_rewind_callback_uses_reports_its_own_allowance() -> None:
+    """S81-NEST-4: a reader that an ``on_diagnostic`` callback uses while a nested
+    reader's allowance has run out reports its own rewind: without the
+    ``max_seek_bytes`` sentence when its own allowance did not run out."""
+    inner_zip = _make_zip(
+        {"a.bin": b"A" * 1_100_000, "b.bin": b"B" * 1_100_000},
+        compression=zipfile.ZIP_STORED,
+    )
+    outer_zip = _make_zip({"inner.zip": inner_zip}, compression=zipfile.ZIP_BZIP2)
+    other_zip = _make_zip({"c.bin": b"C" * 1_100_000}, compression=zipfile.ZIP_BZIP2)
+    other_rewinds: list[str] = []
+    outer_rewinds: list[str] = []
+
+    def use_another_reader(diagnostic: archivey.Diagnostic) -> None:
+        if diagnostic.code is not DiagnosticCode.STREAM_REWIND_REDECOMPRESSES:
+            return
+        outer_rewinds.append(diagnostic.message)
+        if other_rewinds:
+            return
+
+        def keep(other: archivey.Diagnostic) -> None:
+            if other.code is DiagnosticCode.STREAM_REWIND_REDECOMPRESSES:
+                other_rewinds.append(other.message)
+
+        other_cfg = ArchiveyConfig(spool_limits=SpoolLimits(max_seek_bytes=0))
+        with (
+            archivey.open_archive(
+                io.BytesIO(other_zip),
+                config=other_cfg,
+                on_diagnostic=keep,
+                seekable_members=True,
+            ) as other,
+            other.open("c.bin") as stream,
+        ):
+            stream.read()
+            stream.seek(0)
+
+    cfg = ArchiveyConfig(spool_limits=SpoolLimits(max_seek_bytes=100))
+    with (
+        archivey.open_archive(
+            io.BytesIO(outer_zip), config=cfg, on_diagnostic=use_another_reader
+        ) as outer,
+        outer.open_nested("inner.zip") as inner,
+    ):
+        assert inner.read("b.bin") == b"B" * 1_100_000
+        assert inner.read("a.bin") == b"A" * 1_100_000
+
+    assert any("max_seek_bytes" in message for message in outer_rewinds)
+    assert other_rewinds, "the other reader reported no rewind"
+    assert not any("max_seek_bytes" in message for message in other_rewinds)

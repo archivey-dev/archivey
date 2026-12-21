@@ -51,6 +51,7 @@ from collections.abc import Callable, Generator
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, BinaryIO, cast
 
+from archivey.internal.callback_scope import callback_depth
 from archivey.internal.overrides import override
 from archivey.internal.streams.resume import ask_seek_resume_offset
 from archivey.internal.streams.streamtools import DelegatingStream
@@ -80,8 +81,11 @@ def quiet_seeks() -> Generator[None]:
         _QUIET.reset(token)
 
 
-_ROOM_SHORT: ContextVar[bool] = ContextVar(
-    "archivey_kept_ranges_room_short", default=False
+# The caller's-callback depth (``callback_depth()``) at which the nearest keeping
+# layer up this thread's call chain marked its allowance as run out, or ``None`` when
+# that layer was not short.
+_ROOM_SHORT: ContextVar[int | None] = ContextVar(
+    "archivey_kept_ranges_room_short", default=None
 )
 
 
@@ -90,16 +94,18 @@ def seek_room_ran_out() -> bool:
     whose allowance granted less than it asked: a stream under it (the member stream,
     or a 7z folder stream under that) that must decode again names the allowance in
     its rewind report. A layer under the stream that reports is asked directly
-    (``room_short``)."""
-    return _ROOM_SHORT.get()
+    (``room_short``).
+
+    Only the nearest keeping layer counts, and only outside any caller's callback it
+    runs: a reader that a callback uses, or a layer that is not short under a short
+    one, reports its own allowance."""
+    depth = _ROOM_SHORT.get()
+    return depth is not None and depth == callback_depth()
 
 
 @contextlib.contextmanager
 def _marked_room_short(short: bool) -> Generator[None]:
-    if not short:
-        yield
-        return
-    token = _ROOM_SHORT.set(True)
+    token = _ROOM_SHORT.set(callback_depth() if short else None)
     try:
         yield
     finally:
