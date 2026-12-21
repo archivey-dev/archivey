@@ -128,9 +128,9 @@ class StitchedTar:
         inside the first volume, with two whole blocks of it there: the first
         volume is a whole archive, and the list is not one archive's volumes. A
         marker that starts in the volume's last block is cut across the volumes,
-        as GNU tar writes it. Refuse a whole marker that ends the walk before a
-        later volume (``_refuse``): that volume belongs to no archive the walk
-        read."""
+        as GNU tar writes it. Refuse a zero block that ends the walk before a
+        later volume holding more than the rest of the marker (``_refuse``): that
+        volume belongs to no archive the walk read."""
         if end.kind is not TarEndKind.ZERO_BLOCK:
             return
         if (
@@ -138,14 +138,14 @@ class StitchedTar:
             and end.offset + 2 * BLOCKSIZE <= self.unsure_end
         ):
             raise _not_volumes(self.names)
-        index = bisect_left(
-            self.joins, end.offset + 2 * BLOCKSIZE, key=lambda join: join.at
-        )
-        if index < len(self.joins):
-            self._refuse(
-                self.joins[index],
-                "but the archive ends before it, in an earlier volume",
-            )
+        # Every volume after the end must hold only the rest of the marker: an
+        # end-only volume inside its second block is the marker cut across volumes.
+        index = bisect_left(self.joins, end.offset + 1, key=lambda join: join.at)
+        for join in self.joins[index:]:
+            if join.offset is not None or join.at >= end.offset + 2 * BLOCKSIZE:
+                self._refuse(
+                    join, "but the archive ends before it, in an earlier volume"
+                )
 
     def check_rejected(self, start: int, stop: int) -> None:
         """Raise :class:`TruncatedError` when headers from ``start`` to ``stop`` do

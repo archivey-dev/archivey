@@ -111,6 +111,29 @@ def test_s81_PARTS_2_whole_tar_with_foreign_continuation_volume_silently_succeed
         reader.members()
 
 
+@pytest.mark.parametrize("continued", [True, False], ids=["m-header", "plain-header"])
+def test_s81_PARTS_2_a_volume_after_a_lone_zero_block_is_refused(
+    tmp_path: Path, continued: bool
+) -> None:
+    """S81-PARTS-2: a first volume that ends with one zero block (not a whole
+    marker) and a second volume that starts with a member is refused, not read as
+    the first volume alone: only the rest of a marker may follow the walk's end."""
+    first = tmp_path / "v1.tar"
+    first.write_bytes(block(b"a.txt", size=512) + b"A" * 512 + bytes(512))
+    second = tmp_path / "v2.tar"
+    head = (
+        _continuation_header(b"b.bin", offset=1000, size=1024)
+        if continued
+        else block(b"b.bin", size=1024)
+    )
+    second.write_bytes(head + b"B" * 1024 + bytes(1024))
+    with (
+        pytest.raises((TruncatedError, UnsupportedFeatureError)),
+        archivey.open_archive([first, second]) as reader,
+    ):
+        reader.members()
+
+
 def test_s81_PARTS_3_join_inside_member_block_padding_skips_continuation_check(
     tmp_path: Path,
 ) -> None:
