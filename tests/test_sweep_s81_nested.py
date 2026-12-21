@@ -272,39 +272,33 @@ def test_s81_NEST_3_a_format_the_policy_turns_off_is_refused_before_opening() ->
     assert info.value.archive_name == "inner.zip"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "S81-NEST-4: STREAM_REWIND_REDECOMPRESSES on open_nested does not name "
-        "max_seek_bytes when room ran out"
-    ),
-)
-def test_s81_NEST_4_open_nested_rewind_diagnostic_names_max_seek_bytes() -> None:
-    """CONFIRMED. Severity: minor (🟢).
+def _seven_zip(name: str, data: bytes) -> bytes:
+    py7zr = pytest.importorskip("py7zr")
+    buf = io.BytesIO()
+    with py7zr.SevenZipFile(buf, "w") as archive:
+        archive.writestr(data, name)
+    return buf.getvalue()
 
-    When ``open_nested()`` reads a compressed outer member (bzip2, over 1 MiB) with
-    ``SpoolLimits(max_seek_bytes=100)`` and a backward seek re-decompresses the
-    member because the allowance ran out, the outer reader's
-    ``STREAM_REWIND_REDECOMPRESSES`` diagnostic omits ``max_seek_bytes`` from its
-    message. ``open_nested()`` places ``KeptRangesStream.for_nested`` above
-    ``ArchiveStreamImpl`` (with ``hold_kept=False``), so
-    ``ArchiveStreamImpl._maybe_warn_rewind`` checks ``room_short`` on the raw
-    decoder instead of on ``KeptRangesStream``.
 
-    Breaks: ``openspec/changes/archive/2026-12-20-public-open-nested/design.md`` (§D2
-    Reporting) and ``openspec/specs/archive-reading/spec.md`` (Capability gate matrix;
-    "A member opens as an archive in its reader's nest"). Lives at:
-    ``BaseArchiveReader.open_nested`` in ``src/archivey/internal/base_reader.py``.
-    Suggested fix: propagate ``room_short`` from ``KeptRangesStream.for_nested`` to the
-    member stream's rewind reporter (or wrap ``KeptRangesStream`` inside
-    ``ArchiveStreamImpl`` when the member stream is seekable).
+@pytest.mark.parametrize("outer_kind", ["zip-bzip2", "7z"])
+def test_s81_NEST_4_open_nested_rewind_diagnostic_names_max_seek_bytes(
+    outer_kind: str,
+) -> None:
+    """S81-NEST-4: when the ``max_seek_bytes`` allowance ran out, the rewind
+    report from a reader ``open_nested()`` made names ``max_seek_bytes``
+    (public-open-nested design D2). In a ZIP the
+    member stream decodes and reports; in a 7z the solid folder's stream under it
+    does.
     """
     inner_zip = _make_zip(
         {"a.bin": b"A" * 1_100_000, "b.bin": b"B" * 1_100_000},
         compression=zipfile.ZIP_STORED,
     )
-    outer_zip = _make_zip({"inner.zip": inner_zip}, compression=zipfile.ZIP_BZIP2)
+    outer_zip = (
+        _make_zip({"inner.zip": inner_zip}, compression=zipfile.ZIP_BZIP2)
+        if outer_kind == "zip-bzip2"
+        else _seven_zip("inner.zip", inner_zip)
+    )
     cfg = ArchiveyConfig(spool_limits=SpoolLimits(max_seek_bytes=100))
 
     with archivey.open_archive(io.BytesIO(outer_zip), config=cfg) as outer:
@@ -322,3 +316,108 @@ def test_s81_NEST_4_open_nested_rewind_diagnostic_names_max_seek_bytes() -> None
         f"expected 'max_seek_bytes' in rewind diagnostic, got: "
         f"{[d.message for d in rewinds]!r}"
     )
+
+
+def test_s81_NEST_4_a_reader_a_rewind_callback_uses_reports_its_own_allowance() -> None:
+    """S81-NEST-4: a reader that an ``on_diagnostic`` callback uses while a nested
+    reader's allowance has run out reports its own rewind: without the
+    ``max_seek_bytes`` sentence when its own allowance did not run out."""
+    inner_zip = _make_zip(
+        {"a.bin": b"A" * 1_100_000, "b.bin": b"B" * 1_100_000},
+        compression=zipfile.ZIP_STORED,
+    )
+    outer_zip = _make_zip({"inner.zip": inner_zip}, compression=zipfile.ZIP_BZIP2)
+    other_zip = _make_zip({"c.bin": b"C" * 1_100_000}, compression=zipfile.ZIP_BZIP2)
+    other_rewinds: list[str] = []
+    outer_rewinds: list[str] = []
+
+    def use_another_reader(diagnostic: archivey.Diagnostic) -> None:
+        if diagnostic.code is not DiagnosticCode.STREAM_REWIND_REDECOMPRESSES:
+            return
+        outer_rewinds.append(diagnostic.message)
+        if other_rewinds:
+            return
+
+        def keep(other: archivey.Diagnostic) -> None:
+            if other.code is DiagnosticCode.STREAM_REWIND_REDECOMPRESSES:
+                other_rewinds.append(other.message)
+
+        other_cfg = ArchiveyConfig(spool_limits=SpoolLimits(max_seek_bytes=0))
+        with (
+            archivey.open_archive(
+                io.BytesIO(other_zip),
+                config=other_cfg,
+                on_diagnostic=keep,
+                seekable_members=True,
+            ) as other,
+            other.open("c.bin") as stream,
+        ):
+            stream.read()
+            stream.seek(0)
+
+    cfg = ArchiveyConfig(spool_limits=SpoolLimits(max_seek_bytes=100))
+    with (
+        archivey.open_archive(
+            io.BytesIO(outer_zip), config=cfg, on_diagnostic=use_another_reader
+        ) as outer,
+        outer.open_nested("inner.zip") as inner,
+    ):
+        assert inner.read("b.bin") == b"B" * 1_100_000
+        assert inner.read("a.bin") == b"A" * 1_100_000
+
+    assert any("max_seek_bytes" in message for message in outer_rewinds)
+    assert other_rewinds, "the other reader reported no rewind"
+    assert not any("max_seek_bytes" in message for message in other_rewinds)
+
+
+def test_s81_NEST_4_a_reader_a_source_read_uses_reports_its_own_allowance() -> None:
+    """S81-NEST-4: a reader that the outer archive's own file object uses in its
+    ``read()``, after the outer reader's allowance ran out, reports its own rewind:
+    without the ``max_seek_bytes`` sentence when its own allowance did not run out."""
+    inner_zip = _make_zip(
+        {"a.bin": b"A" * 1_100_000, "b.bin": b"B" * 1_100_000},
+        compression=zipfile.ZIP_STORED,
+    )
+    outer_zip = _make_zip({"inner.zip": inner_zip}, compression=zipfile.ZIP_BZIP2)
+    other_zip = _make_zip({"c.bin": b"C" * 1_100_000}, compression=zipfile.ZIP_BZIP2)
+    other_rewinds: list[str] = []
+    outer_rewinds: list[str] = []
+
+    def keep(other: archivey.Diagnostic) -> None:
+        if other.code is DiagnosticCode.STREAM_REWIND_REDECOMPRESSES:
+            other_rewinds.append(other.message)
+
+    class _Source(io.BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            if outer_rewinds and not other_rewinds:
+                other_cfg = ArchiveyConfig(spool_limits=SpoolLimits(max_seek_bytes=0))
+                with (
+                    archivey.open_archive(
+                        io.BytesIO(other_zip),
+                        config=other_cfg,
+                        on_diagnostic=keep,
+                        seekable_members=True,
+                    ) as other,
+                    other.open("c.bin") as stream,
+                ):
+                    stream.read()
+                    stream.seek(0)
+            return super().read(size)
+
+    def note(diagnostic: archivey.Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.STREAM_REWIND_REDECOMPRESSES:
+            outer_rewinds.append(diagnostic.message)
+
+    cfg = ArchiveyConfig(spool_limits=SpoolLimits(max_seek_bytes=100))
+    with (
+        archivey.open_archive(
+            _Source(outer_zip), config=cfg, on_diagnostic=note
+        ) as outer,
+        outer.open_nested("inner.zip") as inner,
+    ):
+        assert inner.read("b.bin") == b"B" * 1_100_000
+        assert inner.read("a.bin") == b"A" * 1_100_000
+
+    assert any("max_seek_bytes" in message for message in outer_rewinds)
+    assert other_rewinds, "the other reader reported no rewind"
+    assert not any("max_seek_bytes" in message for message in other_rewinds)
