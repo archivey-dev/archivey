@@ -275,8 +275,8 @@ def test_s81_NEST_4_open_nested_rewind_diagnostic_names_max_seek_bytes(
     outer_kind: str,
 ) -> None:
     """S81-NEST-4: when the ``max_seek_bytes`` allowance ran out, the rewind
-    report from a reader ``open_nested()`` made names ``max_seek_bytes``, as a direct
-    ``seekable_members=True`` open does (public-open-nested design D2). In a ZIP the
+    report from a reader ``open_nested()`` made names ``max_seek_bytes``
+    (public-open-nested design D2). In a ZIP the
     member stream decodes and reports; in a 7z the solid folder's stream under it
     does.
     """
