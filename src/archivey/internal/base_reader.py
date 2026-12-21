@@ -5594,12 +5594,6 @@ class BaseArchiveReader(ArchiveReader):
         # One runtime class serves both access modes; the overloads narrow it.
         reader = cast("BaseArchiveReader", inner)
         reader._after_teardown.append(close_source)
-        # Closing this reader closes the inner one first (``_close_nested_readers``),
-        # so a later call there raises even when the bytes it needs sit in a buffer
-        # above the member stream (``io.DEFAULT_BUFFER_SIZE`` is 128 KiB from
-        # Python 3.15).
-        with self._nested_lock:
-            self._nested_readers.add(reader)
         # By weak reference: a hook on ``reader`` that held ``reader`` would keep a
         # dropped, unclosed inner reader alive until the cyclic collector runs.
         reader_ref = weakref.ref(reader)
@@ -5609,7 +5603,15 @@ class BaseArchiveReader(ArchiveReader):
             if dropped is not None:
                 self._forget_nested_reader(dropped)
 
+        # Before the ``add``: once registered, ``close()`` on another thread can
+        # tear the inner reader down, and teardown runs its hooks only once.
         reader._after_teardown.append(forget)
+        # Closing this reader closes the inner one first (``_close_nested_readers``),
+        # so a later call there raises even when the bytes it needs sit in a buffer
+        # above the member stream (``io.DEFAULT_BUFFER_SIZE`` is 128 KiB from
+        # Python 3.15).
+        with self._nested_lock:
+            self._nested_readers.add(reader)
         if not self._state.lifecycle_is_open():
             # ``close()`` on another thread marked this reader closed after this
             # call's admission; its drain may have run before the ``add``. Checked

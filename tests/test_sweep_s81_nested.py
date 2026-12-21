@@ -10,11 +10,13 @@ with ``--runxfail`` and fails for the reason its docstring gives.
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import io
 import threading
 import weakref
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +24,7 @@ import archivey
 from archivey.config import ArchiveyConfig, FormatPolicy, SalvageLimits, SpoolLimits
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import ArchiveyUsageError, UnsupportedFeatureError
+from archivey.internal import base_reader
 from archivey.types import ArchiveFormat, ContainerFormat
 from tests.conftest import CPYTHON
 from tests.zipcrypto import build_zipcrypto_zip
@@ -143,6 +146,49 @@ def test_s81_NEST_1_outer_close_from_thread_during_open_nested_raises_usage_erro
     assert len(caught) == 1, f"expected one exception, got {caught!r}"
     if not isinstance(caught[0], ArchiveyUsageError):
         raise caught[0]
+
+
+def test_s81_NEST_1_a_close_right_after_registration_forgets_the_inner_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S81-NEST-1: ``close()`` on another thread that tears the inner reader down as
+    soon as ``open_nested()`` registers it still drops it from the outer reader's
+    registry: the hook that forgets it is in place before the registration."""
+    outer = archivey.open_archive(io.BytesIO(_nested_zip_bytes()))
+    registered: list[object] = []
+    closers: list[threading.Thread] = []
+
+    class _ClosingSet(weakref.WeakSet):  # type: ignore[type-arg]
+        def add(self, item: object) -> None:
+            super().add(item)
+            registered.append(item)
+            closer = threading.Thread(target=outer.close)
+            closers.append(closer)
+            closer.start()
+
+    real_ref = weakref.ref
+
+    def ref_after_close(obj: object, *args: object) -> object:
+        # Lets the close finish first wherever the hooks are set after the add.
+        if registered and obj is registered[0] and closers:
+            closers[0].join(timeout=10.0)
+        return real_ref(obj, *args)
+
+    monkeypatch.setattr(outer, "_nested_readers", _ClosingSet())
+    monkeypatch.setattr(
+        base_reader,
+        "weakref",
+        SimpleNamespace(ref=ref_after_close, WeakSet=weakref.WeakSet),
+    )
+    try:
+        with contextlib.suppress(ArchiveyUsageError):
+            outer.open_nested("inner.zip").close()
+    finally:
+        for closer in closers:
+            closer.join(timeout=10.0)
+        outer.close()
+    assert registered, "open_nested did not register the inner reader"
+    assert registered[0] not in set(outer._nested_readers)
 
 
 def test_s81_NEST_2_closed_open_nested_reader_is_freed_without_gc() -> None:
