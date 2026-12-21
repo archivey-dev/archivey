@@ -907,11 +907,12 @@ plugin's `translate_exception()` is also asked about anything the reader's retur
 `None` for, so a translation that needs nothing from the open archive is written once,
 on the plugin.
 
-Once the reader and every member stream it opened are closed, a `ReaderContext` call
-that does work (`decompress`, `open_nested`, `report`, the `charge_` and `check_` calls
-and the like) raises `ArchiveyUsageError`, as a call on the closed reader does. A member
-stream that is still open keeps the context usable after `close()`. archivey refuses the
-calls itself, so a reader needs no check of its own.
+Once the reader is torn down, a `ReaderContext` call that does work (`decompress`,
+`open_nested`, `report`, the `charge_` and `check_` calls, the timestamp setters and
+the like) raises `ArchiveyUsageError`, as a call on the closed reader does. `close()`
+closes the reader's member streams, and teardown waits for work already running on
+them; the context stays usable until teardown ends, the plugin's own `close()`
+included. archivey refuses the calls itself, so a reader needs no check of its own.
 
 ## Reporting problems that do not stop the read
 

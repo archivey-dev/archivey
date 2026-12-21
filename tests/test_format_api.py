@@ -3176,4 +3176,10 @@ def test_reader_context_calls_raise_after_close() -> None:
             context.decompress(io.BytesIO(b""), CompressionAlgorithm.DEFLATE)
         with pytest.raises(ArchiveyUsageError, match="ReaderContext.require_library"):
             context.require_library("zlib", purpose="a late check")
+        member = ArchiveMember(type=MemberType.FILE, name="a.txt")
+        with pytest.raises(ArchiveyUsageError, match="ReaderContext.set_unix_time"):
+            context.set_unix_time(member, "modified", 0, source="a late stamp")
+        with pytest.raises(ArchiveyUsageError, match="ReaderContext.set_dos_time"):
+            context.set_dos_time(member, "modified", 0, source="a late stamp")
+        assert member.modified is None
         assert context.normalize_name("a/b", MemberType.FILE) == "a/b"

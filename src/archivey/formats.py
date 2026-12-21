@@ -1161,10 +1161,12 @@ def _while_open(
 class ReaderContext:
     """What an open archive needs from archivey. archivey builds it.
 
-    Once the reader and every member stream it opened are closed, a call that does
-    work raises ``ArchiveyUsageError``; an open member stream keeps it usable, and the
-    helpers that only compute (``normalize_name``, ``decode_name``, ``options``...)
-    always answer."""
+    Once the reader is torn down, a call that does work raises
+    ``ArchiveyUsageError``. ``close()`` closes the reader's member streams, and
+    teardown waits for work already running on them; until teardown ends (the
+    plugin's own ``close()`` included) the context stays usable. The helpers that
+    only compute (``normalize_name``, ``decode_name``, ``options``...) always
+    answer."""
 
     # What :meth:`check_compression_allowed` asks after the policy: raises when the
     # library the method decodes with cannot be used. Internal, set by the adapter.
@@ -1207,7 +1209,7 @@ class ReaderContext:
     # What :meth:`charge_retained_metadata` has counted in a context archivey did not
     # build.
     _kept_alone: int = 0
-    # Whether the reader is torn down (closed, and no member stream left open): its
+    # Whether the reader is torn down (closed, and no work left running): its
     # calls then raise (``_while_open``). Internal, set by the adapter; ``None`` in a
     # context archivey did not build.
     _closed: Callable[[], bool] | None = None
@@ -1863,6 +1865,7 @@ class ReaderContext:
         """
         return normalize_member_name(name, member_type, backslash_is_separator=False)
 
+    @_while_open
     def set_unix_time(
         self,
         member: ArchiveMember,
@@ -1893,6 +1896,7 @@ class ReaderContext:
         # Whole seconds, so the microseconds are 0 and adding them cannot overflow.
         setattr(member, field, stamp.replace(microsecond=nanoseconds // 1000))
 
+    @_while_open
     def set_dos_time(
         self, member: ArchiveMember, field: TimeField, stamp: int, *, source: str
     ) -> None:

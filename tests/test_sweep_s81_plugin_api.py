@@ -244,6 +244,53 @@ def test_s81_PLUGIN_2_spanning_check_error_under_pedantic_extension_only(
             reader.members()
 
 
+class _PluginCorruption(CorruptionError):
+    """A plugin's own error type, with the inherited constructor."""
+
+
+def test_s81_PLUGIN_2_a_plugins_own_error_keeps_its_type_under_pedantic(
+    tmp_path: Path,
+) -> None:
+    """A plugin's own ``CorruptionError`` subclass, raised from a listing identified
+    only by its extension, reaches the caller as itself under
+    ``DiagnosticPolicy.PEDANTIC``, as it does by default."""
+
+    class _Container(PluginContainer):
+        OWN = "s81_own_pedantic"
+
+    class _Reader(SequentialReader):
+        def __init__(self, context: ReaderContext) -> None:
+            self._context = context
+
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            yield MemberSpan(
+                ArchiveMember(type=MemberType.FILE, name="a.txt", size=3),
+                data_length=3,
+            )
+            raise _PluginCorruption("the plugin's own check failed")
+
+    class _Handler(SequentialFormatHandler):
+        format = ArchiveFormat(_Container.OWN, StreamFormat.UNCOMPRESSED)
+        extensions = (".s81own",)
+        magic = (Magic(0, b"NEVERMATCH"),)
+
+        def open_sequential(self, context: ReaderContext) -> SequentialReader:
+            return _Reader(context)
+
+    archive_path = tmp_path / "sample.s81own"
+    archive_path.write_bytes(b"abc")
+
+    with registration_scope():
+        register_format(_Handler)
+        for policy in (DiagnosticPolicy(), DiagnosticPolicy.PEDANTIC):
+            cfg = ArchiveyConfig(diagnostic_policy=policy)
+            with (
+                pytest.raises(_PluginCorruption),
+                archivey.open_archive(archive_path, config=cfg) as reader,
+            ):
+                reader.members()
+
+
 def test_s81_PLUGIN_3_indexed_open_nested_reopen_closes_passed_stream() -> None:
     """🟡 important — CONFIRMED.
 
