@@ -30,6 +30,7 @@ from archivey.detection_cost import (
     DetectionCostReceipt,
     TierSkipReason,
 )
+from archivey.internal.caller_stop import as_raised_to_caller
 from archivey.internal.detection_cost_receipt import MutableDetectionCostReceipt
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.source import (
@@ -658,8 +659,23 @@ class PrefixWorkspace:
     def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, *exc: object) -> None:
-        self.close()
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: object,
+    ) -> None:
+        if exc is None:
+            self.close()
+            return
+        try:
+            self.close()
+        except Exception as close_exc:  # noqa: BLE001 - the error in flight wins
+            # A callback that closed the reader and then raised: the source is
+            # closed too, and its seek back must not replace the callback's error.
+            as_raised_to_caller(exc).add_note(
+                f"restoring the source after detection also failed: {close_exc}"
+            )
 
     def _fetch_forward(self, nbytes: int, *, arrived: bool) -> tuple[bytes, bool]:
         """The next bytes after the buffer, and whether the source has ended.

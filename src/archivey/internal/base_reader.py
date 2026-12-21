@@ -1736,7 +1736,10 @@ class BaseArchiveReader(ArchiveReader):
             self._listing_tracker.leave_nest()
             # Also on an interrupt: teardown is never retried, so it is complete either way.
             self._state.complete_teardown()
-            for hook in self._after_teardown:
+            # Taken, not just run: teardown runs once, and a hook that names this
+            # reader would otherwise keep it in a cycle after it closed.
+            hooks, self._after_teardown = self._after_teardown, []
+            for hook in hooks:
                 hook()
         if pending is not None and teardown_exc is not None:
             raise combined(
@@ -5573,7 +5576,14 @@ class BaseArchiveReader(ArchiveReader):
             try:
                 source.close()
             except Exception as close_exc:  # noqa: BLE001 - the open's error wins
-                exc.add_note(f"closing the member stream also failed: {close_exc}")
+                as_raised_to_caller(exc).add_note(
+                    f"closing the member stream also failed: {close_exc}"
+                )
+            if isinstance(exc, Exception) and not self._state.lifecycle_is_open():
+                # ``close()`` (another thread, or a callback of this call) closed
+                # the member stream under the inner open: whatever that read raised,
+                # the call stops as every call on a closed reader does.
+                raise closed_reader_error(call) from exc
             raise
 
         def close_source() -> None:
@@ -5584,13 +5594,24 @@ class BaseArchiveReader(ArchiveReader):
         # One runtime class serves both access modes; the overloads narrow it.
         reader = cast("BaseArchiveReader", inner)
         reader._after_teardown.append(close_source)
+        # By weak reference: a hook on ``reader`` that held ``reader`` would keep a
+        # dropped, unclosed inner reader alive until the cyclic collector runs.
+        reader_ref = weakref.ref(reader)
+
+        def forget() -> None:
+            dropped = reader_ref()
+            if dropped is not None:
+                self._forget_nested_reader(dropped)
+
+        # Before the ``add``: once registered, ``close()`` on another thread can
+        # tear the inner reader down, and teardown runs its hooks only once.
+        reader._after_teardown.append(forget)
         # Closing this reader closes the inner one first (``_close_nested_readers``),
         # so a later call there raises even when the bytes it needs sit in a buffer
         # above the member stream (``io.DEFAULT_BUFFER_SIZE`` is 128 KiB from
         # Python 3.15).
         with self._nested_lock:
             self._nested_readers.add(reader)
-        reader._after_teardown.append(lambda: self._forget_nested_reader(reader))
         if not self._state.lifecycle_is_open():
             # ``close()`` on another thread marked this reader closed after this
             # call's admission; its drain may have run before the ``add``. Checked
