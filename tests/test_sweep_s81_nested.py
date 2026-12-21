@@ -47,27 +47,9 @@ def _make_zip(
 
 
 def test_s81_NEST_1_outer_close_during_open_nested_raises_usage_error() -> None:
-    """🟡 important (CONFIRMED).
-
-    When ``outer.close()`` runs while ``outer.open_nested()`` is in progress
-    (from another thread or from an ``on_source_read`` callback), ``outer.close()``
-    closes the outer member stream underneath ``open_archive(source, parent=self)``.
-    ``KeptRangesStream._checkClosed()`` raises a plain
-    ``ValueError("I/O operation on closed file.")`` and ``open_nested()`` lets
-    that ``ValueError`` escape instead of raising ``ArchiveyUsageError``.
-
-    Breaks: ``src/archivey/reader.py`` (``ArchiveReader.close``: "From then on
-    every call on the reader raises ``ArchiveyUsageError``. A call already
-    running, on another thread or the one whose callback ... called ``close()``,
-    stops at its next check and raises it too"), ``docs/reading.md`` §"Several
-    members at once", and ``dev-docs/invariants.md`` INV-9.
-
-    Bug location: ``BaseArchiveReader.open_nested`` in
-    ``src/archivey/internal/base_reader.py``.
-
-    Suggested fix: in ``open_nested()``'s ``except BaseException`` block, after
-    closing ``source``, translate a closed-file ``ValueError`` to
-    ``closed_reader_error(call)`` when ``not self._state.lifecycle_is_open()``.
+    """S81-NEST-1: ``close()`` from an ``on_source_read`` callback during
+    ``open_nested()`` makes the call raise ``ArchiveyUsageError`` (INV-9), whatever
+    the interrupted read raised.
     """
     outer_bytes = _nested_zip_bytes()
     with archivey.open_archive(io.BytesIO(outer_bytes)) as outer:
@@ -90,24 +72,9 @@ def test_s81_NEST_1_outer_close_during_open_nested_raises_usage_error() -> None:
 def test_s81_NEST_1_outer_close_from_thread_during_open_nested_raises_usage_error() -> (
     None
 ):
-    """CONFIRMED. Severity: important (🟡).
-
-    When ``outer.close()`` runs on another thread while ``outer.open_nested()`` is
-    still reading the inner archive (in format detection or backend open),
-    ``outer.close()`` closes the underlying member stream and
-    ``KeptRangesStream._checkClosed`` raises a bare ``ValueError("I/O operation on
-    closed file.")``. ``BaseArchiveReader.open_nested`` re-raises that ``ValueError``
-    instead of translating it to ``ArchiveyUsageError`` as it does when
-    ``open_archive()`` completes after ``outer.close()``.
-
-    Breaks: ``src/archivey/reader.py`` (``ForwardArchiveReader.close`` docstring),
-    ``docs/reading.md`` ("Several members at once"), and ``dev-docs/invariants.md``
-    (INV-9). Lives at: ``BaseArchiveReader.open_nested`` in
-    ``src/archivey/internal/base_reader.py`` and ``KeptRangesStream._checkClosed`` in
-    ``src/archivey/internal/streams/kept_ranges.py``. Suggested fix: in
-    ``open_nested``'s ``except BaseException:`` block, if
-    ``not self._state.lifecycle_is_open()`` and ``is_closed_file_error(exc)``, raise
-    ``closed_reader_error(call)`` after closing ``source``.
+    """S81-NEST-1: ``close()`` on another thread while ``open_nested()`` reads the
+    inner archive makes the call raise ``ArchiveyUsageError`` (INV-9), not the
+    member stream's closed-file ``ValueError``.
     """
     inner_zip = _make_zip(
         {f"f{i}.txt": bytes(range(256)) * 500 for i in range(5)},
@@ -153,27 +120,8 @@ def test_s81_NEST_1_outer_close_from_thread_during_open_nested_raises_usage_erro
 
 
 def test_s81_NEST_2_closed_open_nested_reader_is_freed_without_gc() -> None:
-    """🟡 important (CONFIRMED).
-
-    ``BaseArchiveReader.open_nested()`` appends
-    ``lambda: self._forget_nested_reader(reader)`` to ``reader._after_teardown``,
-    and ``_teardown()`` never clears ``_after_teardown``. The closure captures a
-    strong reference to ``reader``, creating a permanent reference cycle
-    ``reader -> _after_teardown -> lambda -> reader``. Unlike a regular
-    ``open_archive()`` reader, every ``open_nested()`` reader stays alive after
-    ``close()`` until a cyclic GC runs (and an unclosed one dropped by a caller
-    keeps its member stream, kept bytes, and temporary file until cyclic GC).
-
-    Breaks: ``BaseArchiveReader._nested_readers`` (a ``WeakSet`` so dropped or
-    closed inner readers are collected) and the no-cycle lifetime invariant in
-    ``tests/test_kept_errors.py``.
-
-    Bug location: ``BaseArchiveReader.open_nested`` in
-    ``src/archivey/internal/base_reader.py`` and ``BaseArchiveReader._teardown`` in
-    ``src/archivey/internal/base_reader.py``.
-
-    Suggested fix: capture a ``weakref.ref(reader)`` in the teardown hook and
-    clear ``self._after_teardown`` after running the hooks in ``_teardown()``.
+    """S81-NEST-2: a nested reader is freed by reference counting, closed or
+    dropped without ``close()``: no teardown hook keeps it in a cycle.
     """
     if not CPYTHON:
         pytest.skip("only reference counting frees an object without the collector")
