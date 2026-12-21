@@ -128,13 +128,24 @@ class StitchedTar:
         inside the first volume, with two whole blocks of it there: the first
         volume is a whole archive, and the list is not one archive's volumes. A
         marker that starts in the volume's last block is cut across the volumes,
-        as GNU tar writes it."""
+        as GNU tar writes it. Refuse a zero block that ends the walk before a
+        later volume holding more than the rest of the marker (``_refuse``): that
+        volume belongs to no archive the walk read."""
+        if end.kind is not TarEndKind.ZERO_BLOCK:
+            return
         if (
             self.unsure_end is not None
-            and end.kind is TarEndKind.ZERO_BLOCK
             and end.offset + 2 * BLOCKSIZE <= self.unsure_end
         ):
             raise _not_volumes(self.names)
+        # Every volume after the end must hold only the rest of the marker: an
+        # end-only volume inside its second block is the marker cut across volumes.
+        index = bisect_left(self.joins, end.offset + 1, key=lambda join: join.at)
+        for join in self.joins[index:]:
+            if join.offset is not None or join.at >= end.offset + 2 * BLOCKSIZE:
+                self._refuse(
+                    join, "but the archive ends before it, in an earlier volume"
+                )
 
     def check_rejected(self, start: int, stop: int) -> None:
         """Raise :class:`TruncatedError` when headers from ``start`` to ``stop`` do
@@ -377,9 +388,9 @@ def stitch_volumes(
             archive_name=names[0],
         )
     second_start = ranges[1][0]
-    _skip, _number, _block, second = _after_label(read_at, second_start)
+    second_skip, _number, _block, second = _after_label(read_at, second_start)
     if isinstance(second, HeaderBlock) and _is_posix_continuation(
-        read_at, second_start, second
+        read_at, second_start + second_skip, second
     ):
         raise UnsupportedFeatureError(
             "GNU tar multi-volume sets in the POSIX format are not supported "
@@ -420,6 +431,14 @@ def stitch_volumes(
     for index in range(1, len(ranges)):
         start, size = ranges[index]
         skip, number, block, header = _after_label(read_at, start)
+        if skip and skip + BLOCKSIZE > size:
+            # The label claims more bytes than the volume holds: what was read past
+            # it came from the next volume.
+            raise TruncatedError(
+                f"{names[index]} ends inside its volume label",
+                source_format=ArchiveFormat.TAR,
+                archive_name=names[index],
+            )
         _check_label_number(number, index, names)
         marked = marked or number is not None or skip > 0
         if isinstance(header, ZeroBlock):
@@ -473,6 +492,22 @@ def stitch_volumes(
         end += size - skip
     if needs_continuation and not marked:
         return None
+    odd = next(
+        (index for index, (_start, size) in enumerate(ranges) if size % BLOCKSIZE),
+        None,
+    )
+    if odd is not None:
+        # GNU tar writes whole records, so every volume is whole 512-byte blocks; a
+        # volume that is not was cut or is not one, and a join inside a member's
+        # padding could not be checked.
+        if not marked:
+            raise _not_volumes(names)
+        raise TruncatedError(
+            f"Incomplete GNU tar multi-volume set {names[0]}: {names[odd]} is not a "
+            "whole number of 512-byte blocks, as every volume GNU tar writes is",
+            source_format=ArchiveFormat.TAR,
+            archive_name=names[odd],
+        )
     if deferred is not None:
         raise deferred if marked else _not_volumes(names)
 

@@ -542,12 +542,15 @@ def test_a_member_with_data_after_a_volume_with_no_continuation_is_refused(
         _list(_split_list_without_second_part(tmp_path, 512))
 
 
-def test_a_gap_followed_only_by_empty_files_is_not_seen(tmp_path: Path) -> None:
-    """Pinned limit: when only members with no data follow the gap, the bytes are
-    those of a GNU set ending with such members."""
-    names = _list(_split_list_without_second_part(tmp_path, 0))
-    assert names[0] == "a.bin"
-    assert "t.tar" not in names
+def test_a_gap_followed_only_by_empty_files_is_refused_when_parts_are_left(
+    tmp_path: Path,
+) -> None:
+    """When only members with no data follow the gap, the walk reads the bytes as a
+    GNU set ending with such members; here it meets the inner TAR's end marker with
+    parts still after it, and a part the walk never reaches belongs to no archive
+    it read (S81-PARTS-2)."""
+    with pytest.raises(UnsupportedFeatureError):
+        _list(_split_list_without_second_part(tmp_path, 0))
 
 
 def test_a_foreign_tar_after_a_gnu_volume_is_refused() -> None:
