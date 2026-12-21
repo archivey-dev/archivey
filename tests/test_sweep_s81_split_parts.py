@@ -41,7 +41,7 @@ def _continuation_header(name: bytes, *, offset: int, size: int) -> bytes:
 def test_s81_PARTS_1_v_label_skip_past_volume_end_raises_value_error(
     tmp_path: Path,
 ) -> None:
-    """🔴 blocking (CONFIRMED): crafted V label with size > volume size crashes with ValueError.
+    """🟡 important (CONFIRMED): crafted V label with size > volume size crashes with ValueError.
 
     When a later volume in a GNU tar multi-volume set opens with a ``V`` volume label
     whose declared size makes ``skip`` exceed the volume's own byte length,
@@ -84,7 +84,7 @@ def test_s81_PARTS_1_v_label_skip_past_volume_end_raises_value_error(
 def test_s81_PARTS_2_whole_tar_with_foreign_continuation_volume_silently_succeeds(
     tmp_path: Path,
 ) -> None:
-    """🔴 blocking (CONFIRMED): whole TAR plus a foreign ``M`` volume silently succeeds.
+    """🟡 important (CONFIRMED): whole TAR plus a foreign ``M`` volume silently succeeds.
 
     Passing a complete TAR archive (ending with two zero blocks) followed by a GNU
     ``tar -M`` continuation volume from another set (opening with an ``M`` header at a

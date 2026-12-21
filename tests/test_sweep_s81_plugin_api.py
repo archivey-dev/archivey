@@ -87,7 +87,7 @@ def _make_tar_bytes(files: dict[str, bytes]) -> bytes:
 def test_s81_PLUGIN_1_native_child_garbage_frame_raises_archivey_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """🔴 blocking — CONFIRMED.
+    """🟡 important — CONFIRMED.
 
     What goes wrong: When a native codec object running in a decoder child writes
     corrupted bytes to fd 1 (stdout, which ``decoder_worker.py`` shares with its
