@@ -1,0 +1,42 @@
+# PROBE ONLY (branch claude/project-thread-8zed0f-pypyrss), never merge.
+name: Probe PyPy core-only memory
+on: push
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3]
+    env:
+      UV_PYTHON: pypy3.11
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv python install pypy3.11
+      - uses: ./.github/actions/apt-install
+        with:
+          packages: p7zip-full unrar xorriso
+      - run: uv sync --python pypy3.11 --no-dev
+      - name: Sampler (system memory every 20 s, in the log)
+        run: |
+          nohup bash -c 'while true; do echo "SAMPLE $(date +%T) $(grep MemAvailable /proc/meminfo) procs=$(ls /proc | grep -c "^[0-9]") top: $(ps -eo rss,comm --sort=-rss | sed -n 2,4p | tr "\n" " ")"; sleep 20; done' > sampler.log 2>&1 &
+      - name: Core-only suite with per-test memory
+        env:
+          PYTHONFAULTHANDLER: "1"
+          PYTHONPATH: .github/probe
+        run: >
+          uv run --python pypy3.11 --no-sync
+          --with pytest --with pytest-timeout --with pytest-xdist
+          pytest tests/ -q -n auto --timeout=300 -o addopts= --tb=no -p no:warnings
+          -p rss_probe -m 'not ppmd_native_stress'
+      - if: always()
+        run: tail -n 400 sampler.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rss-${{ matrix.copy }}
+          path: |
+            rss/
+            sampler.log
