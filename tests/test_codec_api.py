@@ -1040,6 +1040,18 @@ class _RequiresString(ToyHandler):
     requires = "toylib"  # type: ignore[assignment]
 
 
+class _NativeErrorsString(ToyHandler):
+    native_errors = "error"  # type: ignore[assignment]
+
+
+class _NativeIsolationTypo(ToyHandler):
+    native_isolation = "known_crash"  # type: ignore[assignment]
+
+
+class _MetadataHeadNotInt(ToyHandler):
+    metadata_head = 16.0  # type: ignore[assignment]
+
+
 class _NameClash(PluginStream):
     # The member name is a format= spelling already: ``Z``, unix compress.
     Z = "toyclash"
@@ -1053,6 +1065,9 @@ class _NameClash(PluginStream):
         (_NegativeMagic, "needs a non-negative offset"),
         (_ProbeNotCallable, "probe must be callable or None"),
         (_RequiresString, "requires must be a tuple of module names"),
+        (_NativeErrorsString, "native_errors must be a tuple"),
+        (_NativeIsolationTypo, "native_isolation must be"),
+        (_MetadataHeadNotInt, "metadata_head must be a non-negative int"),
         (_with_value(_NameClash.Z), "spelling 'Z' already names"),
         (_with_value(_BadValues.EMPTY), "extension '.' must be"),
         (_with_value(_BadValues.DOTTED), "extension '.a.b' must be"),

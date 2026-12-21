@@ -3140,3 +3140,40 @@ def test_a_truthy_checked_that_is_not_a_bool_reads_as_true(
     path = _write(tmp_path, build_toya(entries))
     with open_archive(path) as reader, reader.open("a.txt") as stream:
         assert stream.read() == b"alpha\n"
+
+
+def test_reader_context_calls_raise_after_close() -> None:
+    """Once the reader is closed, a context call that would use what it gave back
+    (its decoders, limits, diagnostics, speedups) raises ``ArchiveyUsageError``; a
+    helper that only converts a value does not."""
+    kept: list[ReaderContext] = []
+
+    class _Container(PluginContainer):
+        KEEP = "ctx_after_close"
+
+    class _Reader(IndexedReader[None]):
+        def iter_members(self) -> Iterator[MemberRecord[None]]:
+            return iter(())
+
+        def open_member(self, member: ArchiveMember, locator: None) -> MemberData:
+            raise AssertionError("no members")
+
+    class _Handler(IndexedFormatHandler):
+        format = ArchiveFormat(_Container.KEEP, StreamFormat.UNCOMPRESSED)
+        magic = (Magic(0, b"KEEP"),)
+
+        def open(self, source: ReaderSource, context: ReaderContext) -> _Reader:
+            kept.append(context)
+            return _Reader()
+
+    with registration_scope():
+        register_format(_Handler)
+        with open_archive(io.BytesIO(b"KEEP"), format=_Handler.format):
+            context = kept[0]
+        with pytest.raises(ArchiveyUsageError, match="ReaderContext.speedup"):
+            context.speedup("lzw")
+        with pytest.raises(ArchiveyUsageError, match="ReaderContext.decompress"):
+            context.decompress(io.BytesIO(b""), CompressionAlgorithm.DEFLATE)
+        with pytest.raises(ArchiveyUsageError, match="ReaderContext.require_library"):
+            context.require_library("zlib", purpose="a late check")
+        assert context.normalize_name("a/b", MemberType.FILE) == "a/b"

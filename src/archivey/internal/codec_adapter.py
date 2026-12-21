@@ -1121,6 +1121,21 @@ def _check_handler(handler: type[CodecHandler]) -> PluginStream:
         )
     if handler.probe is not None and not callable(handler.probe):
         raise ArchiveyUsageError(f"{name}.probe must be callable or None")
+    errors = handler.native_errors
+    if not (
+        isinstance(errors, tuple) and all(isinstance(e, str) and e for e in errors)
+    ):
+        # A bare string would be matched one character at a time.
+        raise ArchiveyUsageError(
+            f"{name}.native_errors must be a tuple of exception class names"
+        )
+    if handler.native_isolation not in ("known_crashes", "native_decoders"):
+        raise ArchiveyUsageError(
+            f"{name}.native_isolation must be 'known_crashes' or 'native_decoders'"
+        )
+    head = handler.metadata_head
+    if type(head) is not int or head < 0:
+        raise ArchiveyUsageError(f"{name}.metadata_head must be a non-negative int")
     check_requires(name, handler.requires)
     return stream
 

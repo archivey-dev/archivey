@@ -395,6 +395,9 @@ class _PluginAdapter(BaseArchiveReader):
         context._spanning_pass = self._spanning_passes.append
         # Only verify_all() runs the passes (``_run_spanning_passes``).
         context._checkpoint = functools.partial(self._state.check_open, "verify_all()")
+        # Once close() has torn the reader down, what the context would use is given
+        # back; during the teardown the plugin's own close() may still use it.
+        context._closed = self._state.teardown_complete
         context._keep_metadata = self._listing_tracker.keep
         if self._listing_decode is not None:
             context._listing_draw = self._listing_decode.draw

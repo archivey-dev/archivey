@@ -71,9 +71,11 @@ from typing import (
     Any,
     BinaryIO,
     ClassVar,
+    Concatenate,
     Generic,
     Literal,
     NamedTuple,
+    ParamSpec,
     Protocol,
     TypeVar,
     cast,
@@ -102,6 +104,7 @@ from archivey.internal.listing_limits import str_retained_bytes
 from archivey.internal.naming import normalize_member_name
 from archivey.internal.nesting import NestDraws
 from archivey.internal.overrides import override
+from archivey.internal.reader_state import closed_reader_error
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.salvage import WalkSalvage
 from archivey.internal.streams.blocks import BlockStream
@@ -1134,6 +1137,27 @@ class SpanningCheck(Protocol):
         ...
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _while_open(
+    method: Callable[Concatenate[ReaderContext, _P], _R],
+) -> Callable[Concatenate[ReaderContext, _P], _R]:
+    """Refuse a :class:`ReaderContext` call once its reader is closed: the call would
+    use what the reader gave back (its decoders, its limits, its diagnostics)."""
+    name = f"ReaderContext.{getattr(method, '__name__', 'call')}()"
+
+    @functools.wraps(method)
+    def checked(self: ReaderContext, /, *args: _P.args, **kwargs: _P.kwargs) -> _R:
+        closed = self._closed
+        if closed is not None and closed():
+            raise closed_reader_error(name)
+        return method(self, *args, **kwargs)
+
+    return checked
+
+
 class ReaderContext:
     """What an open archive needs from archivey. archivey builds it."""
 
@@ -1178,6 +1202,9 @@ class ReaderContext:
     # What :meth:`charge_retained_metadata` has counted in a context archivey did not
     # build.
     _kept_alone: int = 0
+    # Whether the reader is closed: its calls then raise (``_while_open``). Internal,
+    # set by the adapter; ``None`` in a context archivey did not build.
+    _closed: Callable[[], bool] | None = None
 
     def __init__(
         self,
@@ -1256,6 +1283,7 @@ class ReaderContext:
 
         return format_options_of(self._config, cls)
 
+    @_while_open
     def report(
         self,
         code: DiagnosticCode,
@@ -1291,6 +1319,7 @@ class ReaderContext:
         """
         self._report(code, message, details, member)
 
+    @_while_open
     def link_target_unavailable(
         self,
         member: ArchiveMember,
@@ -1308,6 +1337,7 @@ class ReaderContext:
         """
         self._link_target_unavailable(member, reason, message, target_in_archive)
 
+    @_while_open
     def hold(
         self,
         member: ArchiveMember,
@@ -1335,6 +1365,7 @@ class ReaderContext:
         """
         self._hold(member, reason)
 
+    @_while_open
     def charge_metadata(self, nbytes: int, *, what: str) -> None:
         """Count ``nbytes`` the walk keeps in memory beyond its members, a long-name
         table or a package header say, against ``max_metadata_bytes``.
@@ -1355,6 +1386,7 @@ class ReaderContext:
         """
         self._charge_metadata(nbytes, what)
 
+    @_while_open
     def charge_key_derivation(self, rounds: int) -> None:
         """Count ``rounds`` of key derivation the archive asks for (PBKDF2 iterations,
         the rounds of an SHA-256 chain) against
@@ -1377,6 +1409,7 @@ class ReaderContext:
             )
         self._charge_key_derivation(rounds)
 
+    @_while_open
     def open_nested(
         self,
         data: BinaryIO | io.RawIOBase,
@@ -1481,6 +1514,7 @@ class ReaderContext:
             raise
         return bordered(spans, borders) if borders.active else spans
 
+    @_while_open
     def read_nested(self, span: MemberSpan) -> tuple[bytes, MemberSpan]:
         """Read the data of ``span``, a span :meth:`open_nested` yielded, whole, as a
         ``.deb`` reader reads its ``control`` file to fill the archive info.
@@ -1529,6 +1563,11 @@ class ReaderContext:
         names and their interfaces are in :mod:`archivey.speedups`. archivey gives
         back the decoder child of every object made from the result when the
         reader closes. Another name raises ``ArchiveyUsageError``."""
+        # Checked here, not by ``_while_open``: the decorator would hide the
+        # overloads' signatures.
+        closed = self._closed
+        if closed is not None and closed():
+            raise closed_reader_error("ReaderContext.speedup()")
         from archivey.internal import kernels
         from archivey.internal.config import ProcessIsolation
 
@@ -1545,6 +1584,7 @@ class ReaderContext:
         out. The adapter calls it when the reader closes."""
         self._kernel_lease.release()
 
+    @_while_open
     def require_library(self, name: str, *, purpose: str) -> None:
         """Check that the package imported as ``name`` can be used, before the reader
         imports it for a feature some archives need (``"cryptography"`` for an
@@ -1582,6 +1622,7 @@ class ReaderContext:
             # A sub-module (the one the reader imports) is recorded as its package.
             self._usage.note_backend("library", name.partition(".")[0], purpose)
 
+    @_while_open
     def spanning_check(self, key: Hashable) -> SpanningCheck:
         """A check over the data of several members that the reader runs itself (a
         payload's digest that covers every file in the payload). ``key`` names the
@@ -1599,6 +1640,7 @@ class ReaderContext:
             )
         return new_check(key)
 
+    @_while_open
     def register_spanning_pass(self, run: Callable[[Callable[[], None]], None]) -> bool:
         """Register ``run``, a check over several members whose bytes no member read
         reaches (a disk image's per-partition checksums, which cover filesystem
@@ -1624,6 +1666,7 @@ class ReaderContext:
         register(functools.partial(run, check_open))
         return True
 
+    @_while_open
     def charge_retained_metadata(self, nbytes: int, *, what: str) -> None:
         """Count ``nbytes`` the reader keeps for as long as it is open (a block map or
         a filesystem tree its member reads need) against ``max_metadata_bytes``.
@@ -1653,6 +1696,7 @@ class ReaderContext:
             )
         self._kept_alone = kept
 
+    @_while_open
     def charge_listing_decoded(self, nbytes: int) -> None:
         """Count ``nbytes`` the reader decodes to list the archive (a compressed
         catalog block) toward ``ListingLimits.max_decoded_bytes``, raising
@@ -1672,6 +1716,7 @@ class ReaderContext:
         if draw is not None:
             draw(nbytes)
 
+    @_while_open
     def check_archive_ratio(
         self, total: int, *, archive_size: int | None, what: str
     ) -> None:
@@ -1703,6 +1748,7 @@ class ReaderContext:
             owner=None if nest is None else nest.refusal_stamp,
         )
 
+    @_while_open
     def check_decoder_memory(
         self, declared: int, *, what: str, counted_from: str | None = None
     ) -> None:
@@ -1755,6 +1801,7 @@ class ReaderContext:
             max_meta, detail, owner=None if nest is None else nest.refusal_stamp
         )
 
+    @_while_open
     def skip_decoded(self, read: Callable[[int], bytes], n: int) -> int:
         """Decode and drop ``n`` bytes through ``read``, drawing them from the decoded
         bytes the nested archives may produce (``max_nest_decoded_bytes``). Returns
@@ -1787,6 +1834,7 @@ class ReaderContext:
             skipped += got
         return skipped
 
+    @_while_open
     def mark_checked(self, member: ArchiveMember) -> None:
         """Say, while listing, that a read of ``member`` to its end checks every byte,
         though ``member.hashes`` holds no checksum: the reader checks a checksum per
@@ -1902,6 +1950,7 @@ class ReaderContext:
                 pass
         return raw.decode("utf-8", errors="surrogateescape"), "surrogateescape"
 
+    @_while_open
     def decompress(
         self,
         data: BinaryIO,
@@ -1970,6 +2019,7 @@ class ReaderContext:
         """
         return self._decompress(data, method, size, properties, one_stream)
 
+    @_while_open
     def check_compression_allowed(self, method: CompressionAlgorithm) -> None:
         """Refuse a compression method archivey would not decode here, before any
         of its data is read: one ``config.formats`` turns off (``exclude=`` lists it,
@@ -1995,6 +2045,7 @@ class ReaderContext:
         if check is not None:
             check(method)
 
+    @_while_open
     def decompress_block(
         self,
         data: bytes,
