@@ -5506,7 +5506,8 @@ class BaseArchiveReader(ArchiveReader):
                 _SEEK_FOR_NESTED.reset(token)
             # The keeping layer sits above the member stream here, not below it as
             # under ``_hold_kept_ranges``: the stream's rewind report asks it whether
-            # the allowance ran out.
+            # the allowance ran out. For the streams a reopen builds; the first one
+            # is opened before the layer exists and is set below.
             handle._kept_above = kept_ref
             return handle
 
@@ -5522,11 +5523,12 @@ class BaseArchiveReader(ArchiveReader):
                 or _seek_back_decodes(handle)
             )
 
+        first = open_member()
         source = KeptRangesStream.for_nested(
-            open_member(), self._nest, open_member, needs_keeping
+            first, self._nest, open_member, needs_keeping
         )
         kept_ref = weakref.ref(source)
-        cast("ArchiveStreamImpl", source._inner)._kept_above = kept_ref
+        first._kept_above = kept_ref
         try:
             inner = open_archive(
                 source,
