@@ -164,15 +164,20 @@ def test_s81_PLUGIN_1_native_decoder_writing_to_stdout_leaves_replies_intact(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the hook finds the pipe by fstat")
+@pytest.mark.parametrize(
+    "reply",
+    ["BAD_REPLY", "struct.pack('<BqQ', 1, 0, 2**62)"],
+    ids=["state-not-marshal", "size-past-any-reply"],
+)
 def test_s81_PLUGIN_1_a_reply_the_parent_cannot_read_is_an_archivey_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: str
 ) -> None:
     """A reply whose state is not ``marshal`` data (INV-3: nothing but an
     ``ArchiveyError`` escapes) raises ``ReadError``, and the child, whose pipe is
     out of step, is not given back to the pool."""
     POOL.close_idle()
     try:
-        hook = "pipe = protocol_pipe()\npipe.write(BAD_REPLY)\npipe.flush()"
+        hook = f"pipe = protocol_pipe()\npipe.write({reply})\npipe.flush()"
         with pytest.raises(ReadError, match="cannot read"):
             _read_through_native_child(tmp_path, monkeypatch, hook)
         assert POOL.idle_count() == 0

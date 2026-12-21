@@ -68,6 +68,8 @@ MAX_DECODERS_PER_CHILD = 64
 # Input a decoder in a reused child records so that it can re-run in a fresh child (see
 # ``DecoderChild``). Past it, the decoder moves to a fresh child at once.
 REPLAY_LIMIT = 1 << 20
+# More than any reply a request asks for: a frame claiming more is not one.
+MAX_REPLY_BYTES = 1 << 40
 
 
 class DecoderChildStartError(RuntimeError):
@@ -146,7 +148,7 @@ class _Process:
         if header is None:
             raise EOFError
         tag, arg, size = FRAME.unpack(header)
-        if tag not in (OK, ERR) or not 0 <= arg <= size:
+        if tag not in (OK, ERR) or not 0 <= arg <= size or size > MAX_REPLY_BYTES:
             raise _NotAReply
         if tag == OK:
             state = read_exact_or_none(stdout, arg) if arg else b""

@@ -86,12 +86,17 @@ ERROR_SEPARATOR = "\n"
 RAPIDGZIP_ARG = "rapidgzip"
 
 
+_READ_STEP = 1 << 20
+
+
 def read_exact_or_none(stream: IO[bytes], size: int) -> bytes | None:
     """``size`` bytes from ``stream``, or ``None`` if it ends first. Both ends of every
     child's pipes read frames with it."""
     parts: list[bytes] = []
     while size:
-        chunk = stream.read(size)
+        # In steps: a buffered read allocates what it is asked for up front, and a
+        # frame's size is only as true as the process that wrote it.
+        chunk = stream.read(min(size, _READ_STEP))
         if not chunk:
             return None
         parts.append(chunk)
