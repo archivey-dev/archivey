@@ -398,8 +398,19 @@ class BackendRegistry:
         for role in (ContainerFormat, StreamFormat):
             for taken in self.plugin_names(role):
                 if taken == new and role is type(new):
+                    from archivey.internal import autoload
+
+                    provider = self.provider_of(taken)
+                    by_manifest = provider in autoload.registered_packages()
                     raise ArchiveyUsageError(
                         f"{handler}: {new!r} is already registered"
+                        + (
+                            f" by the manifest of the installed package {provider}. "
+                            "A package with a manifest does not register its format in "
+                            "code too."
+                            if by_manifest
+                            else ""
+                        )
                     )
                 if normalize_spelling(taken) == key:
                     raise ArchiveyUsageError(

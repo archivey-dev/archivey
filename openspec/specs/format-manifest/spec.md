@@ -129,6 +129,9 @@ in `missing` and the reason in its `reason`. A `FormatPolicy` MAY list the name.
 | Another distribution has the same top-level package | The open is refused, naming it; `list_providers()` says `REFUSED` |
 | The handler's module fails to import something, or is not what the manifest says | `PackageNotInstalledError` with the reason |
 | The package is in use, and archivey did not take this one of its formats | `PackageNotInstalledError` that says so, with the reason for this format alone and no install command |
+| The handler sets something its manifest leaves out (`uses_encoding` without `encoding`, one more extension) | The open is refused, naming the attribute and the key; the manifest MAY say more than the handler |
+| The package's module calls `register_format()` for the format too | `ArchiveyUsageError` that names the manifest |
+| A file nothing detects, while a package has a format archivey did not take | The detection error names the package and `list_providers()` |
 | A name in no manifest | `ArchiveyUsageError` |
 
 ### Requirement: A package's manifest is a data file, read without running the package
