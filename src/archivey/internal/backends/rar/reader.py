@@ -98,7 +98,6 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends.rar.copy_sources import FileCopySources
 from archivey.internal.backends.rar.crypto import (
-    RarKdfCache,
     convert_blake2sp_to_mac,
     convert_crc_to_mac,
     rar5_data_key,
@@ -143,7 +142,6 @@ from archivey.internal.backends.rar.passwords import (
 from archivey.internal.backends.rar.rar3 import decode_rar3_cmt_text
 from archivey.internal.backends.rar.rar5 import (
     _RAR5_XENC_AES256,
-    _check_rar5_password,
 )
 from archivey.internal.backends.rar.rolling import (
     RollingVolumes,
@@ -213,6 +211,7 @@ from archivey.internal.external.unar import (
 )
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.hashing import crc32_digest
+from archivey.internal.hashing.blake2sp import Blake2sp
 from archivey.internal.listing_limits import check_metadata_budget
 from archivey.internal.logs import integrity as integrity_logger
 from archivey.internal.naming import (
@@ -1086,30 +1085,6 @@ def _timestamp_field_name(info: RarMemberInfo, slot: str) -> str:
     if slot == "ctime":
         return "created" if info.host_os in _RAR_BIRTH_TIME_HOSTS else "ctime"
     return {"mtime": "modified", "atime": "accessed"}[slot]
-
-
-def _tweaked_hash_key(
-    enc: RarEncryptionInfo, password: str, kdf_cache: RarKdfCache
-) -> bytes | None:
-    """Return HashKey for ``password``, or ``None`` when the password is provably wrong.
-
-    A present PswCheck that rejects ``password`` returns ``None`` so callers skip
-    forward-transform verification (a wrong HashKey would false-``CorruptionError``
-    good plaintext). When the check is absent or unusable, the HashKey is still
-    derived — matching the password ``unrar`` will receive.
-    """
-    if enc.check_value is not None:
-        try:
-            _check_rar5_password(
-                enc.check_value,
-                enc.kdf_count,
-                enc.salt,
-                password,
-                kdf_cache=kdf_cache,
-            )
-        except EncryptionError:
-            return None
-    return rar5_hash_key(password, enc.salt, enc.kdf_count, kdf_cache=kdf_cache)
 
 
 def _psw_check_usable(enc: RarEncryptionInfo) -> bool:
@@ -2533,7 +2508,7 @@ class RarReader(BaseArchiveReader):
         decoder fails for about two wrong keys in three (one in two when solid), and
         when several candidates survive it, a full decode checked against the
         member's CRC. A stored member has no decoder to object, so its check is the
-        CRC over a native decryption (:meth:`_stored_check`).
+        digest over a native decryption (:meth:`_stored_check`).
 
         Only a list is judged this way. One password goes to ``unrar`` unjudged, as
         before: the CRC at the member's end is its check. So does the header
@@ -2581,15 +2556,16 @@ class RarReader(BaseArchiveReader):
         size = member.size
         crc = raw.crc32 if not _crc_is_tweaked(raw) else None
         # Unlike the read path, a tweaked digest does not count here: it can only be
-        # verified once a password is chosen, so for such a member unrar's exit code is
-        # the only CRC signal the probe gets, and suppressing it would leave none.
+        # verified once a password is chosen, so for such a member the program's exit
+        # code is the only CRC signal the probe gets, and suppressing it would leave
+        # none.
         has_hash = bool(member.hashes)
         cleanup = _no_cleanup
         if self._unar_policy is not None:
             unar_spawn = self._unar_spawner(member, raw, self._unar_policy)
 
             def spawn(password: str | None) -> BinaryIO:
-                return unar_spawn(password)
+                return unar_spawn(password, has_hash)
 
         else:
             unrar_spawn, cleanup = self._unrar_spawner(member, raw)
@@ -2738,38 +2714,43 @@ class RarReader(BaseArchiveReader):
     def _stored_natively_checkable(self, raw: RarMemberInfo) -> bool:
         """Whether a candidate password for ``raw`` can be judged by decrypting it here.
 
-        The judge is the member's CRC32 over the decrypted bytes
-        (:meth:`_stored_check`); a member that records none goes to the decoder probe,
-        as does every member when ``cryptography`` is not installed.
+        The judge is the member's digest over the decrypted bytes
+        (:meth:`_stored_check`). Every member goes to the decoder probe when
+        ``cryptography`` is not installed.
         """
-        return (
-            self._natively_decryptable(raw)
-            and self._crypto_usable()
-            and raw.crc32 is not None
-        )
+        return self._natively_decryptable(raw) and self._crypto_usable()
 
     def _stored_check(
         self, raw: RarMemberInfo, password: bytes
     ) -> tuple[bytes, PasswordConfirmVerdict]:
-        """Judge ``password`` by the CRC of a stored member it decrypts.
+        """Judge ``password`` by the digest of a stored member it decrypts.
 
         Every wrong key decrypts a stored member to bytes of the right length, so only
-        the CRC can tell them apart; this pass is the full check, with no ``unrar``.
-        A RAR5 CRC the writer tweaked (``ConvertHashToMAC``) is compared after the same
-        transform under this password's HashKey. Memory is one chunk.
+        a digest can tell them apart; this pass is the full check, with no ``unrar``.
+        With no digest, nothing can: the password is taken unconfirmed.
         """
-        if not self._stored_crc_matches(raw, password):
+        matches = self._stored_digest_matches(raw, password)
+        if matches is False:
             raise _undecodable_with_candidate()
         verdict = (
             PasswordConfirmVerdict.CONFIRMED
-            if raw.file_size >= PASSWORD_CONFIRM_MIN_VERIFIED_BYTES
+            if matches and raw.file_size >= PASSWORD_CONFIRM_MIN_VERIFIED_BYTES
             else PasswordConfirmVerdict.INCONCLUSIVE
         )
         return password, verdict
 
-    def _stored_crc_matches(self, raw: RarMemberInfo, password: str | bytes) -> bool:
-        """Whether ``password`` decrypts a stored member to bytes its CRC32 matches."""
-        assert raw.crc32 is not None
+    def _stored_digest_matches(
+        self, raw: RarMemberInfo, password: str | bytes
+    ) -> bool | None:
+        """Whether ``password`` decrypts a stored member to bytes its CRC32 matches, or
+        its BLAKE2sp when it records no CRC32; ``None`` when it records neither.
+
+        A RAR5 digest the writer tweaked (``ConvertHashToMAC``) is compared after the
+        same transform under this password's HashKey. Memory is one chunk.
+        """
+        if raw.crc32 is None and raw.blake2sp_hash is None:
+            return None
+        blake2sp = Blake2sp() if raw.crc32 is None else None
         stage = open_aes_decrypt_stage(
             self._stored_data_cipher(raw, password), excluded=self._excluded
         )
@@ -2785,22 +2766,28 @@ class RarReader(BaseArchiveReader):
                         "The stored RAR member's data ended before its declared size"
                     )
                 plain = stage.update(chunk)[:remaining]
-                crc = zlib.crc32(plain, crc)
+                if blake2sp is None:
+                    crc = zlib.crc32(plain, crc)
+                else:
+                    blake2sp.update(plain)
                 remaining -= len(plain)
         finally:
             view.close()
+        hash_key: bytes | None = None
         if _crc_is_tweaked(raw):
             enc = raw.file_encryption
             assert enc is not None
-            crc = convert_crc_to_mac(
-                crc,
-                rar5_hash_key(
-                    password,
-                    enc.salt,
-                    enc.kdf_count,
-                    kdf_cache=self._passwords.kdf_cache,
-                ),
+            hash_key = rar5_hash_key(
+                password, enc.salt, enc.kdf_count, kdf_cache=self._passwords.kdf_cache
             )
+        if blake2sp is not None:
+            digest = blake2sp.digest()
+            if hash_key is not None:
+                digest = convert_blake2sp_to_mac(digest, hash_key)
+            return digest == raw.blake2sp_hash
+        assert raw.crc32 is not None
+        if hash_key is not None:
+            crc = convert_crc_to_mac(crc, hash_key)
         return crc == raw.crc32 & 0xFFFFFFFF
 
     def _unar_path_refusal(self) -> str | None:
@@ -4370,8 +4357,23 @@ class RarReader(BaseArchiveReader):
             and self._passwords.candidates.has_passwords()
         )
 
+    def _digest_password(self, member: ArchiveMember, raw: RarMemberInfo) -> str | None:
+        """The password that keys ``member``'s tweaked digest: the one its data is
+        decoded with, since the HashKey of any other fails good data.
+
+        Ask it once the read has settled that password: the answer is then the one
+        remembered, with no new prompt or probe. ``None`` when the caller gave no
+        password. A member whose PswCheck accepts no candidate raises
+        ``EncryptionError``, as ``open()`` does.
+        """
+        if not self._passwords.candidates.has_passwords():
+            return None
+        if self._decrypts_natively(raw):
+            return self._stored_data_password(member, raw)
+        return self._member_data_password(member)
+
     def _tweaked_verify_spec(
-        self, info: RarMemberInfo
+        self, member: ArchiveMember, info: RarMemberInfo
     ) -> (
         tuple[
             dict[HashAlgorithm, bytes],
@@ -4381,36 +4383,20 @@ class RarReader(BaseArchiveReader):
     ):
         """Build ``(expected, digest_transforms)`` for tweaked RAR5 checksums.
 
-        Returns ``None`` when checksums are not tweaked, no password is available, or
-        the password is provably wrong (PswCheck). Expected values are the *stored*
-        (already tweaked) digests; transforms apply ``ConvertHashToMAC`` to the
-        plaintext digest before compare.
+        Returns ``None`` when checksums are not tweaked or no password is available
+        (:meth:`_digest_password`). Expected values are the *stored* (already tweaked)
+        digests; transforms apply ``ConvertHashToMAC`` to the plaintext digest before
+        compare.
         """
-        if not _crc_is_tweaked(info):
-            return None
         enc = info.file_encryption
-        if enc is None:
+        if enc is None or not _crc_is_tweaked(info):
             return None
-        if _psw_check_usable(enc):
-            # The candidate the check accepts, not the first one: the first may be
-            # another member's password, and its HashKey would fail good data.
-            # Never prompts; a provider's answer is here once a read asked for it.
-            checked = self._passwords.checked(enc, None, ask_provider=False)
-            if checked is None:
-                return None
-            hash_key = rar5_hash_key(
-                _password_as_str(checked) or "",
-                enc.salt,
-                enc.kdf_count,
-                kdf_cache=self._passwords.kdf_cache,
-            )
-        else:
-            password = self._unrar_password
-            if password is None:
-                return None
-            hash_key = _tweaked_hash_key(enc, password, self._passwords.kdf_cache)
-            if hash_key is None:
-                return None
+        password = self._digest_password(member, info)
+        if password is None:
+            return None
+        hash_key = rar5_hash_key(
+            password, enc.salt, enc.kdf_count, kdf_cache=self._passwords.kdf_cache
+        )
         expected: dict[HashAlgorithm, bytes] = {}
         transforms: dict[HashAlgorithm, Callable[[bytes], bytes]] = {}
         if info.crc32 is not None:
@@ -4502,7 +4488,7 @@ class RarReader(BaseArchiveReader):
         transforms: Mapping[HashAlgorithm, Callable[[bytes], bytes]] | None = None
         raw = member._raw
         if isinstance(raw, RarMemberInfo):
-            tweaked = self._tweaked_verify_spec(raw)
+            tweaked = self._tweaked_verify_spec(member, raw)
             if tweaked is not None:
                 expected, transforms = tweaked
         if member.size is None and not expected and not member._size_unread:
@@ -5171,11 +5157,12 @@ class RarReader(BaseArchiveReader):
         """Serve a :meth:`_natively_decryptable` member by decrypting its stored bytes.
 
         The password is picked as for an ``unrar`` read: a RAR5 PswCheck rejects a
-        wrong one here, and a RAR3/4 candidate list is judged by the CRC over a
-        decryption (:meth:`_stored_check`). A single RAR3/4 password goes unjudged,
-        as it does to ``unrar``; the digest check at the end of the read is its test,
-        and :meth:`_watch_unverified` reports a read abandoned before it. The stream
-        seeks: CBC restarts from any block, given the block before it.
+        wrong one here, and a candidate list for a member with no usable check is
+        judged by the digest over a decryption (:meth:`_stored_check`). A single
+        password for such a member goes unjudged, as it does to ``unrar``; the digest
+        check at the end of the read is its test, and :meth:`_watch_unverified`
+        reports a read abandoned before it. The stream seeks: CBC restarts from any
+        block, given the block before it.
         """
         if not self._crypto_usable():
             raise crypto_missing(
@@ -5209,10 +5196,8 @@ class RarReader(BaseArchiveReader):
         password: str | None
         if enc is not None and _psw_check_usable(enc):
             password = self._passwords.checked_data_password(enc, member)
-        elif self._stored_natively_checkable(raw):
-            password = self._unchecked_data_password(member)
         else:
-            password = self._unrar_data_password()
+            password = self._unchecked_data_password(member)
         if password is None:
             raise EncryptionError(
                 "Password required to read this encrypted member",
@@ -5236,7 +5221,7 @@ class RarReader(BaseArchiveReader):
         """
         # A candidate list whose every entry fails the same CRC arrives marked.
         password = self._stored_data_password(member, raw)
-        if raw.crc32 is not None and not self._stored_crc_matches(raw, password):
+        if self._stored_digest_matches(raw, password) is False:
             error = EncryptionError(
                 "The decrypted symlink target does not match its CRC32 checksum",
                 archive_name=self._archive_name,
@@ -5274,9 +5259,7 @@ class RarReader(BaseArchiveReader):
             assert picked, "the probe reads through a synthetic archive too"
             try:
                 data_password = early_password
-                has_hash = (
-                    bool(member.hashes) or self._tweaked_verify_spec(raw) is not None
-                )
+                has_hash = self._read_checks_digest(member, raw)
                 spawn = self._synthetic_spawner(raw, synthetic)
                 return self._open_spawned_member(
                     member,
@@ -5298,9 +5281,8 @@ class RarReader(BaseArchiveReader):
         # list is judged by running ``unrar``, so that one does copy.
         data_password = early_password if picked else self._member_data_password(member)
         # Prefer our fused digest check (including tweaked ConvertHashToMAC) over
-        # unrar's exit code for corruption; wrong-password (11) still maps. After the
-        # password: the tweaked check needs the one the member's PswCheck accepted.
-        has_hash = bool(member.hashes) or self._tweaked_verify_spec(raw) is not None
+        # unrar's exit code for corruption; wrong-password (11) still maps.
+        has_hash = self._read_checks_digest(member, raw)
         return self._open_spawned_member(
             member, lambda: spawner(data_password, has_hash)
         )
@@ -5927,15 +5909,16 @@ class RarReader(BaseArchiveReader):
         # Picked the way the ``unrar`` path picks it, before anything is copied: a
         # RAR5 PswCheck rejects a wrong candidate here, without spawning ``unar``.
         data_password = self._unar_password(member, self._member_data_password(member))
-        return lambda: spawn(data_password)
+        return lambda: spawn(data_password, self._read_checks_digest(member, raw))
 
     def _unar_spawner(
         self,
         member: ArchiveMember,
         raw: RarMemberInfo,
         policy: UnarRarPolicy,
-    ) -> Callable[[str | None], BinaryIO]:
-        """The refusals and dictionary check for ``unar -i <index>``; a spawner by password."""
+    ) -> Callable[[str | None, bool], BinaryIO]:
+        """The refusals and dictionary check for ``unar -i <index>``; a spawner by
+        password and whether archivey checks a digest of the output."""
         refusal = policy.member_refusal(raw)
         if refusal is not None:
             raise self._unar_refused(member, refusal)
@@ -5950,13 +5933,8 @@ class RarReader(BaseArchiveReader):
         )
         index = policy.entry_index(raw)
 
-        def _spawn(data_password: str | None) -> BinaryIO:
+        def _spawn(data_password: str | None, has_digest: bool) -> BinaryIO:
             data_password = self._unar_password(member, data_password)
-            # The stored CRC32 or BLAKE2sp, when present, is checked; an encrypted
-            # RAR5 member's tweaked digest needs the password picked by the caller.
-            has_digest = (
-                bool(member.hashes) or self._tweaked_verify_spec(raw) is not None
-            )
             path = self._unar_archive_path(member)
             proc, stdout = open_unar_stdout(
                 path,

@@ -752,14 +752,18 @@ three when archivey decrypts a stored member itself), not two per member. The
 cost of each derivation is the archive's `kdf_count`, and an archive that salts every
 member defeats the cache; `DecoderLimits.max_key_derivation_rounds` bounds the total
 (threat-model O18). The tweaked-digest HashKey comes from the
-same winner. A pass (`stream_members`, one `unrar p` for the whole archive) and a plain
-member of a solid archive use the first RAR5 member's winner. **RAR3/4 data has no check value**, so a candidate list is judged by
-decoding, under the shared rule in `password_confirm.attempt_with_confirm`: each candidate
-runs a bounded probe (`unrar p` of the member, read to at most 64 KiB, then stopped), a
-candidate the probe confirms (a member that fits the prefix, CRC matched) wins at once,
-and when several survive, each in order is decoded to the member's CRC. A stored member's
-probe is native instead, and so is its read: AES-CBC with the member's key, CRC over the
-plaintext (a RAR5 tweaked CRC after `ConvertHashToMAC`), no `unrar` (`_stored_check`). In a non-solid archive each encrypted member is judged on
+password the member is decoded with (`_digest_password`), so a pass makes a member's
+digest checks only once its process has started, when a provider has answered. A pass
+(`stream_members`, one `unrar p` for the whole archive) and a plain member of a solid
+archive use the first RAR5 member's winner. **RAR3/4 data has no check value**, so a
+candidate list is judged by decoding, under the shared rule in
+`password_confirm.attempt_with_confirm`: each candidate runs a bounded probe (`unrar p`
+of the member, read to at most 64 KiB, then stopped), a candidate the probe confirms (a
+member that fits the prefix, CRC matched) wins at once, and when several survive, each
+in order is decoded to the member's CRC. A stored member's probe is native instead, and
+so is its read: AES-CBC with the member's key, CRC over the plaintext (BLAKE2sp for a
+member with no CRC32; a RAR5 tweaked digest after `ConvertHashToMAC`), no `unrar`
+(`_stored_check`). In a non-solid archive each encrypted member is judged on
 its own data; a solid archive, and the pass over a whole archive, judge once on the first
 encrypted member (solid) or the smallest (non-solid). One distinct password still goes to
 `unrar` unjudged, and so does an `-hp` archive's header password. A RAR5 member whose
@@ -1013,8 +1017,8 @@ Two digest rules are worth stating because they look like missing data and are n
   plaintext — the format transforms them precisely so a stored digest is not an oracle for
   guessing encrypted content. Comparing one to a plaintext digest would report corruption on
   a good archive. They are exposed under `extra` and verified by applying the same forward
-  transform once a password is available; without one, each emits
-  `DIGEST_UNVERIFIABLE(reason="tweaked_checksum")`.
+  transform once a password is available; without one, and with no provider to ask, each
+  emits `DIGEST_UNVERIFIABLE(reason="tweaked_checksum")`.
 
 **File-version history is listed, not hidden.** A `-ver` archive's prior revisions appear as
 `path;n` with `is_current=False`, the live revision keeps the plain path, and `read("path;1")`

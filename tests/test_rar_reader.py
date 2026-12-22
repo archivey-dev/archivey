@@ -1038,15 +1038,22 @@ def test_rar5_solid_pass_checks_tweaked_digests_from_the_first_member(
 
 @pytest.mark.parametrize("password", ["password", lambda _: "password"])
 @requires("cryptography")
-@requires_binary("unrar")
+@requires_binary("unrar", "rar")
 def test_rar5_solid_pass_refuses_a_member_whose_check_rejects_the_password(
-    password: PasswordInput,
+    password: PasswordInput, tmp_path: Path
 ) -> None:
-    """No key for its digest: ``EncryptionError``, as ``open()`` raises, not bytes
-    that nothing checked. The member before it reads."""
+    """``unrar`` writes nothing for such a member, so the bytes at its place are the
+    next member's: ``EncryptionError``, as ``open()`` raises, not those bytes."""
+    for name in "abc":
+        (tmp_path / name).write_bytes(name.encode() * 300)
+    subprocess.run(
+        ["rar", "a", "-idq", "-ma5", "-s", "-ppassword", "t.rar", "a", "b", "c"],
+        cwd=tmp_path,
+        check=True,
+    )
     other = b"8 bytes!"
     data = replace_password_checks(
-        _fixture("encryption_solid__.rar").read_bytes(),
+        (tmp_path / "t.rar").read_bytes(),
         "password",
         other + hashlib.sha256(other).digest()[:4],
         only=1,
@@ -1055,16 +1062,15 @@ def test_rar5_solid_pass_refuses_a_member_whose_check_rejects_the_password(
         open_archive(io.BytesIO(data), password=password) as reader,
         pytest.raises(EncryptionError),
     ):
-        reader.read("secret.txt")
+        reader.read("b")
     with open_archive(io.BytesIO(data), password=password) as reader:
-        pass_ = iter(reader.stream_members())
-        _, stream = next(pass_)
-        assert stream is not None
-        assert stream.read() == b"This is also secret"
-        _, stream = next(pass_)
-        assert stream is not None
-        with pytest.raises(EncryptionError):
-            stream.read()
+        for member, stream in reader.stream_members():
+            assert stream is not None
+            if member.name == "a":
+                assert stream.read() == b"a" * 300
+            else:
+                with pytest.raises(EncryptionError):
+                    stream.read()
 
 
 @pytest.mark.parametrize(
@@ -1082,6 +1088,56 @@ def test_rar5_tweaked_digest_is_not_unverifiable_with_a_provider(name: str) -> N
     with open_archive(path, password=lambda _: "password", config=config) as reader:
         assert [reader.read(m) for m in reader.members()] == expected
         assert not reader.diagnostics.counts.get(DiagnosticCode.DIGEST_UNVERIFIABLE)
+
+
+@pytest.mark.parametrize(
+    "password", [["wrong", "password"], ["password", "wrong"], lambda _: "password"]
+)
+@pytest.mark.parametrize("name", ["encryption__.rar", "encryption_solid__.rar"])
+@requires("cryptography")
+@requires_binary("unrar")
+def test_rar5_digest_without_a_password_check_uses_the_password_that_decoded(
+    name: str, password: PasswordInput
+) -> None:
+    """With no usable PswCheck the list is judged by decoding: the digest is keyed with
+    the password that won, so good data reads."""
+    data = replace_password_checks(_fixture(name).read_bytes(), "password")
+    with open_archive(io.BytesIO(data), password="password") as reader:
+        expected = [reader.read(m) for m in reader.members()]
+    with open_archive(io.BytesIO(data), password=password) as reader:
+        assert [reader.read(m) for m in reader.members()] == expected
+    with open_archive(io.BytesIO(data), password=password) as reader:
+        got = [s.read() for _, s in reader.stream_members() if s is not None]
+        assert got == expected
+
+
+@pytest.mark.parametrize("password", [["wrong", "password"], lambda _: "password"])
+@requires("cryptography")
+@requires_binary("unrar")
+def test_rar5_solid_pass_without_a_password_check_still_checks_digests(
+    password: PasswordInput,
+) -> None:
+    """The first member settles the password; a later member whose stored CRC32 does
+    not match its data fails."""
+    data = bytearray(
+        replace_password_checks(
+            _fixture("encryption_solid__.rar").read_bytes(), "password"
+        )
+    )
+    info = member_infos(bytes(data), "password")[1]
+    assert info.crc32 is not None
+    start, end = info.header_offset, info.header_offset + info.header_size
+    data[data.index(info.crc32.to_bytes(4, "little"), start, end)] ^= 1
+    data[start : start + 4] = zlib.crc32(data[start + 4 : end]).to_bytes(4, "little")
+    with open_archive(io.BytesIO(data), password=password) as reader:
+        pass_ = iter(reader.stream_members())
+        _, stream = next(pass_)
+        assert stream is not None
+        assert stream.read() == b"This is also secret"
+        _, stream = next(pass_)
+        assert stream is not None
+        with raises_corruption_not_truncation(match="crc32"):
+            stream.read()
 
 
 @requires_binary("unrar")
