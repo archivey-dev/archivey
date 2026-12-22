@@ -454,16 +454,31 @@ def _starts_from_end(
     return found
 
 
+class RefusedHeaders:
+    """What a salvage search keeps of the header candidates it passed over because they
+    name more than ``max_members`` files or folders: the first one's error, for the
+    caller to raise when no header loads. A crafted tail can hold a hundred thousand
+    such candidates, so the later errors are dropped, and the kept one's traceback too:
+    its frames hold the parser and the candidate's bytes."""
+
+    def __init__(self) -> None:
+        self.first: ResourceLimitError | None = None
+
+    def add(self, error: ResourceLimitError) -> None:
+        if self.first is None:
+            self.first = error.with_traceback(None)
+
+
 def header_parses_to_end(
     data: bytes | memoryview,
     *,
     max_members: int | None,
-    refused: list[ResourceLimitError],
+    refused: RefusedHeaders,
     work: ParseWork | None = None,
 ) -> int | None:
     """The length of the header block that starts ``data`` when it parses to its
     final ``kEnd``, or ``None``. One that names more than ``max_members`` files or
-    folders is ``None`` too, before its records are built, and its error is added to
+    folders is ``None`` too, before its records are built, and its error goes to
     ``refused``: it may be no header (a member's name can hold the bytes that start
     one), so the caller tries the rest and raises the error only when no header loads.
     ``work`` is charged for the parse."""
@@ -472,7 +487,7 @@ def header_parses_to_end(
     except (CorruptionError, TruncatedError, UnsupportedFeatureError):
         return None
     except ResourceLimitError as exc:
-        refused.append(exc)
+        refused.add(exc)
         return None
     return consumed
 
@@ -483,7 +498,7 @@ def zeroed_start_candidates(
     budget: TailBudget,
     *,
     max_members: int | None,
-    refused: list[ResourceLimitError],
+    refused: RefusedHeaders,
 ) -> Iterator[tuple[int, bytes]]:
     """R4's candidates, nearest the end first: each header in the last
     :data:`TAIL_SEARCH` bytes that starts with ``17 06`` or ``01 04`` and parses to

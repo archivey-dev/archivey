@@ -98,6 +98,7 @@ from archivey.internal.backends.sevenzip.pipeline import (
 )
 from archivey.internal.backends.sevenzip.salvage import (
     EndHeaderFind,
+    RefusedHeaders,
     TailBudget,
     header_parses_to_end,
     repair_one_byte,
@@ -1239,7 +1240,7 @@ class SevenZipReader(BaseArchiveReader):
             return read_exact(view, size)
 
         outcome = _SalvageOutcome()
-        refused: list[ResourceLimitError] = []
+        refused = RefusedHeaders()
         signature = read_at(0, SIGNATURE_HEADER_SIZE)
         if len(signature) < SIGNATURE_HEADER_SIZE:
             return outcome
@@ -1282,10 +1283,10 @@ class SevenZipReader(BaseArchiveReader):
             self._walk_packed_area(
                 view, signature, read_at, file_size, budget, outcome, refused
             )
-        if refused and (outcome.archive is None or outcome.content):
+        if refused.first is not None and (outcome.archive is None or outcome.content):
             # No header loaded, and one that may be real names more than
             # ``max_members`` members.
-            raise refused[0]
+            raise refused.first
         return outcome
 
     def _walk_packed_area(
@@ -1296,7 +1297,7 @@ class SevenZipReader(BaseArchiveReader):
         file_size: int,
         budget: TailBudget,
         outcome: _SalvageOutcome,
-        refused: list[ResourceLimitError],
+        refused: RefusedHeaders,
     ) -> None:
         """With no usable end header, walk the packed area. A header
         copy the walk finds is read as the end header; otherwise each stream found is
@@ -1382,7 +1383,7 @@ class SevenZipReader(BaseArchiveReader):
         fields: SignatureHeaderFields,
         read_at: Callable[[int, int], bytes],
         file_size: int,
-        refused: list[ResourceLimitError],
+        refused: RefusedHeaders,
     ) -> EndHeaderFind | None:
         """A next header that fails its CRC, or is cut, parsed as it stands: an
         encoded one is then checked by its folder CRC. ``None`` when it passes its CRC

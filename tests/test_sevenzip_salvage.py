@@ -17,6 +17,7 @@ import re
 import struct
 import sys
 import time
+import tracemalloc
 import zlib
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -51,6 +52,7 @@ from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.backends.sevenzip.salvage import (
     R3_WORK_FACTOR,
     R4_MAX_CANDIDATES,
+    RefusedHeaders,
     one_byte_candidates,
 )
 from archivey.internal.backends.sevenzip.salvage_walk import (
@@ -1261,7 +1263,6 @@ def test_a_long_chain_of_tiny_chunks_keeps_little_per_chunk() -> None:
     finds the stream and scans its chain to the area's end. What it keeps of the
     chain for later candidates is a record every few chunks, not one per chunk
     (review K12: 102 MB for this 1 MB file, about 95 bytes per input byte)."""
-    import tracemalloc
 
     lead = lzma2_stream(b"hello world " * 20)[:-1]
     body = lead + b"\x02\x00\x00\x41" * 250_000 + b"\x00"
@@ -1647,7 +1648,7 @@ def _walk(area: bytes, max_members: int | None = None) -> tuple[WalkResult, int]
         claim=lambda lo, end: lo,
         cap=DecoderCap(),
         max_members=max_members,
-        refused=[],
+        refused=RefusedHeaders(),
     )
     return result, read
 
@@ -1759,6 +1760,25 @@ def test_data_that_starts_like_a_header_does_not_hide_the_header_copy() -> None:
     # With no copy to find, the limit stands: the count may be a real header's.
     with pytest.raises(ResourceLimitError, match="max_members=5000"):
         open_archive(io.BytesIO(damaged[:-200]), config=_limited(5_000))
+
+
+def test_many_false_headers_past_max_members_do_not_fill_memory() -> None:
+    """About 2,700 of these starts have the bytes that their folder count needs, so
+    each is an error. Only the first may be kept, without the parser's frames."""
+
+    def peak(starts: bytes) -> int:
+        archive = _ZERO_START[:32] + starts + b"\x05"
+        tracemalloc.start()
+        try:
+            with pytest.raises(ResourceLimitError, match="max_members=5000"):
+                open_archive(io.BytesIO(archive), config=_limited(5_000))
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    one = _FALSE_HEADER + bytes(8 * 3_999)
+    peak(one)  # the first open also loads modules
+    assert peak(_FALSE_HEADER * 4_000) < peak(one) + (2 << 20)
 
 
 def test_a_header_copy_past_max_members_raises() -> None:

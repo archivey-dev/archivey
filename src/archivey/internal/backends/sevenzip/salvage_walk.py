@@ -57,6 +57,7 @@ from archivey.internal.backends.sevenzip.parser import (
     SevenZipFolder,
     parse_header_prefix,
 )
+from archivey.internal.backends.sevenzip.salvage import RefusedHeaders
 from archivey.internal.config import check_decoder_memory
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.salvage import HeaderSearch
@@ -667,19 +668,19 @@ def _check_copy(
     streams: list[ContentStream],
     *,
     max_members: int | None,
-    refused: list[ResourceLimitError],
+    refused: RefusedHeaders,
     work: ParseWork | None = None,
 ) -> HeaderCopy | None:
     """``data`` as a header copy at ``start``: a plain header with at least one file
     that parses to its ``kEnd`` and whose layout agrees with ``streams``. One that
-    names more than ``max_members`` files or folders is none, and its error is added to
-    ``refused`` (``salvage.header_parses_to_end``)."""
+    names more than ``max_members`` files or folders is none, and its error goes to
+    ``refused`` (:class:`RefusedHeaders`)."""
     try:
         header, consumed = parse_header_prefix(data, max_members=max_members, work=work)
     except (CorruptionError, TruncatedError, UnsupportedFeatureError):
         return None
     except ResourceLimitError as exc:
-        refused.append(exc)
+        refused.add(exc)
         return None
     if not isinstance(header, PlainHeader) or not header.files:
         return None
@@ -780,12 +781,12 @@ class HeaderBudget:
     of many candidates that each decode far costs one cap, not one each. The plain
     ones share one read of the area's end and one bound on their parses
     (:data:`PLAIN_WORK_FACTOR`). A copy names at most ``max_members`` members; the
-    errors of those that name more go to ``refused``."""
+    first error of one that names more is kept in ``refused``."""
 
     cap: int
     left: int = -1
     max_members: int | None = field(kw_only=True)
-    refused: list[ResourceLimitError] = field(default_factory=list, kw_only=True)
+    refused: RefusedHeaders = field(default_factory=RefusedHeaders, kw_only=True)
     _tail: bytes | None = field(default=None, init=False, repr=False)
     _tail_start: int = field(default=0, init=False, repr=False)
     plain_work: ParseWork = field(
@@ -1160,7 +1161,7 @@ def walk_packed_area(
     claim: ClaimFn,
     cap: DecoderCap,
     max_members: int | None,
-    refused: list[ResourceLimitError],
+    refused: RefusedHeaders,
     max_header: int = MAX_NEXT_HEADER_SIZE,
 ) -> WalkResult:
     """Walk the packed area from offset 32 to ``end``: the streams at walk positions
@@ -1169,9 +1170,9 @@ def walk_packed_area(
     ``max_header`` bytes, decoded or plain, and so is the sum of the bytes decoded
     across all the walk's LZMA1 candidates (:class:`HeaderBudget`). Its trial
     decodes are held to ``cap``. A copy that names more than ``max_members`` members
-    is passed over, with its error added to ``refused`` for the caller to raise when
-    no header loads. More than :data:`STREAMS_PER_MEMBER` streams for each of them
-    raise ``ResourceLimitError``; the caller holds the streams it lists to
+    is passed over, and the first such error is kept in ``refused`` for the caller to
+    raise when no header loads. More than :data:`STREAMS_PER_MEMBER` streams for each
+    of them raise ``ResourceLimitError``; the caller holds the streams it lists to
     ``max_members`` (:func:`check_stream_count`)."""
     reader = CachedReader(read_at, end)
     result = WalkResult()
