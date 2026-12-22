@@ -11,7 +11,7 @@ own TAR reader, in the one forward pass.
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/deb_reader.py`, a `DebHandler` (`SequentialFormatHandler`) and a `DebReader` (`SequentialReader`), registered from core's format table before ar |
+| Read | Yes. `internal/backends/deb_reader.py`, a `DebHandler` (`SequentialFormatHandler`) and a `DebReader` (`SequentialReader`), registered from core's format table |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
 | Source | A file, a stream that can seek, or a pipe (`pipe=True`) |
 | Listing cost | `REQUIRES_DECOMPRESSION`: listing reads both tars (`is_solid=True`) |
@@ -98,10 +98,12 @@ row's cases.
 ### 2.1 Identify
 
 The ar magic followed by the first member's name field, `debian-binary` padded with
-spaces (or `debian-binary/`), is exact magic at offset 0, 24 bytes long. The deb module is
-imported before ar's in `internal/backends/__init__.py`, because the first magic that
-matches wins and ar's `!<arch>\n` matches a package too. The extensions are `.deb`,
-`.udeb` and `.ddeb`. An explicit `format=ArchiveFormat.AR` still reads the ar layer.
+spaces (or `debian-binary/`), is exact magic at offset 0, 24 bytes long. ar's
+`!<arch>\n` matches a package too, and the first magic that matches wins, so detection
+tries a built-in signature before a shorter one at the same offset that it starts with
+(`BackendRegistry.magic_entries`): deb's wins whatever order core's table lists them in.
+The extensions are `.deb`, `.udeb` and `.ddeb`. An explicit `format=ArchiveFormat.AR`
+still reads the ar layer.
 
 ### 2.2 Open and list
 
