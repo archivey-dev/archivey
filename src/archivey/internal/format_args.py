@@ -42,7 +42,7 @@ The module also holds the tables that registration extends. A plugin format or c
 (``format_adapter.register_plugin``, ``codec_adapter.register_plugin_codec``) adds its
 spellings with :func:`add_plugin_spellings`, after checking them with
 :func:`plugin_spelling_clash`. A built-in sequential format
-(``format_adapter.register_builtin_format``) adds its compressed pairs' spellings the
+(``format_adapter.register_entry``) adds its compressed pairs' spellings the
 same way (``ar.gz``). Its container is in ``SEQUENTIAL_CONTAINERS``, which
 :func:`outer_stream_format` reads, and ``PAIR_SPELLED_CONTAINERS``, which
 ``codec_adapter`` reads so that a codec registered later spells its pair too; both

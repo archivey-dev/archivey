@@ -4,13 +4,13 @@ A :class:`~archivey.formats.FormatHandler` (a plugin's, or a built-in format wri
 against the public API, such as ar or CPIO) becomes a reader in three steps:
 
 1. **Registration.** :func:`register_plugin` (``archivey.formats.register_format``)
-   checks the handler (:func:`_check_plugin`) and builds one :class:`ReadBackend`
-   subclass for it (:func:`_backend_class`), whose class attributes carry the
-   handler's format, extensions, magic and probe. It registers that class after the
-   built-in backends, so a built-in signal always wins detection.
-   :func:`register_builtin_format` builds the same class for a built-in format and
-   registers it among the built-in backends. A ``FormatPolicy(replace=…)`` entry gets
-   its class from :func:`replacement_backend`, which is never registered.
+   checks the handler (:func:`_check_plugin`) and turns what it declares into an entry
+   (:func:`entry_of`) like those of core's format table. :func:`register_entry` takes
+   either one. It builds one :class:`ReadBackend` subclass (:func:`_backend_class`),
+   whose class attributes carry the format, extensions, magic and probe, and registers
+   it among the built-in backends for a format of archivey's own, and after them for
+   any other, so a built-in signal always wins detection. A ``FormatPolicy(replace=…)``
+   entry gets its class from :func:`replacement_backend`, which is never registered.
 2. **Selection.** Detection names the format from the registered classes' magic,
    extensions and probes. ``open_archive`` (and ``ReaderContext.open_nested``) then
    get the class from ``registry.BackendRegistry.reader_for_format``, which returns
@@ -121,7 +121,7 @@ from archivey.internal.plugin_passwords import (
     resolve_request,
 )
 from archivey.internal.probe_verdict import PROBE_REJECTED, PROBE_VERDICTS, ProbeVerdict
-from archivey.internal.providers import check_new_provider
+from archivey.internal.providers import CORE_PROVIDER, check_new_provider
 from archivey.internal.registry import BackendRegistry, ContentProbe, get_registry
 from archivey.internal.remote import MAX_PENDING_HINTS
 from archivey.internal.resource_usage import handler_name
@@ -4379,14 +4379,19 @@ _PLUGIN_CODECS: dict[CompressionAlgorithm, Codec] = {
 
 
 class _PluginBackend(ReadBackend):
-    """Base of the backend class :func:`register_plugin` builds for each plugin."""
+    """Base of the backend class :func:`_backend_class` builds for each entry."""
 
-    PLUGIN: ClassVar[type[FormatHandler]]
+    HANDLER: ClassVar[str | type[FormatHandler]]
+    """The handler, or its dotted path until the first open of the format."""
 
     @classmethod
     def handler(cls) -> type[FormatHandler]:
-        """The handler this backend reads with."""
-        return cls.PLUGIN
+        """The handler this backend reads with, imported now if it was not yet."""
+        if isinstance(cls.HANDLER, str):
+            handler = load(cls.HANDLER)
+            assert isinstance(handler, type) and issubclass(handler, FormatHandler)
+            cls.HANDLER = handler
+        return cls.HANDLER
 
     @override
     def open_read(
@@ -4671,106 +4676,25 @@ def check_replacement(container: object, plugin: object) -> None:
 def replacement_backend(plugin: type[FormatHandler]) -> type[ReadBackend]:
     """The backend that reads a built-in container with ``plugin``, built once per
     plugin class. It is not registered, so detection never sees it."""
-    return _backend_class(plugin, plugin.format, {})
+    return _backend_class(entry_of(plugin))
 
 
-def _backend_class(
-    plugin: type[FormatHandler], fmt: ArchiveFormat, overrides: Mapping[str, object]
-) -> type[_PluginBackend]:
-    """The :class:`ReadBackend` subclass that reads ``fmt`` with ``plugin``.
+def _backend_class(entry: HandlerEntry) -> type[_PluginBackend]:
+    """The :class:`ReadBackend` subclass that reads ``entry``'s format.
 
-    It translates the handler's public declarations into the class attributes the
-    registry and detection read (``FORMATS``, ``EXTENSIONS``, ``MAGIC``,
-    ``CONTENT_PROBES``, ...), and its ``open_read`` builds the adapter. ``overrides``
-    sets attributes a plugin cannot declare (:func:`register_builtin_format`).
-    """
-    probe = plugin.probe
-    sequential = issubclass(plugin, SequentialFormatHandler)
-    magic = tuple(MagicSignature(m.offset, m.data, fmt) for m in plugin.magic)
-    attrs: dict[str, object] = {
-        "PLUGIN": plugin,
-        "FORMATS": (fmt,),
-        # A sequential format reads through every single-file compression stream;
-        # the registry makes those pairs, so a codec registered later has one too.
-        "STREAM_PAIRS": sequential,
-        "PAIR_EXTENSIONS": tuple(plugin.extensions) if sequential else (),
-        "EXTENSIONS": dict.fromkeys(plugin.extensions, fmt),
-        "MAGIC": magic,
-        "INNER_MAGIC": magic if sequential else (),
-        "CONTENT_PROBES": (((fmt, prefix_probe(probe)),) if probe is not None else ()),
-        "USES_ENCODING": bool(plugin.uses_encoding),
-        "SUPPORTS_PASSWORD": bool(plugin.supports_password),
-        # A sequential format reads a pipe in a streaming pass, so it has no reason
-        # to refuse one.
-        "SUPPORTS_STREAMING_NON_SEEKABLE": sequential,
-        **(
-            {}
-            if sequential
-            else {
-                # Not sequential, so indexed: ``_check_plugin`` and
-                # ``check_replacement`` admit no other shape.
-                "NON_SEEKABLE_REASON": cast(
-                    "type[IndexedFormatHandler]", plugin
-                ).non_seekable_reason
-                or "its reader needs random access to the archive"
-            }
-        ),
-        "INSTALL_HINT": plugin.install_hint,
-        "REQUIRED_MODULES": tuple(plugin.requires),
-        **overrides,
-    }
-    return type(f"{plugin.__name__}Backend", (_PluginBackend,), attrs)
-
-
-class _EntryBackend(_PluginBackend):
-    """A built-in backend built from its entry in core's format table: its handler
-    module is imported on the first open of its format, not when it registers."""
-
-    HANDLER_PATH: ClassVar[str]
-    _loaded: ClassVar[type[FormatHandler] | None] = None
-
-    @classmethod
-    @override
-    def handler(cls) -> type[FormatHandler]:
-        if cls._loaded is None:
-            handler = load(cls.HANDLER_PATH)
-            assert isinstance(handler, type) and issubclass(handler, FormatHandler)
-            cls._loaded = handler
-        return cls._loaded
-
-
-def _lazy(path: str) -> Callable[..., Any]:
-    """A function that imports the one ``path`` names on its first call, and calls it.
-
-    Its name is ``lazy <path>``, so a log line about it (a probe that raised) names the
-    function it stands for.
-    """
-    loaded: list[Callable[..., Any]] = []
-
-    def call(*args: Any, **kwargs: Any) -> Any:
-        if not loaded:
-            loaded.append(cast("Callable[..., Any]", load(path)))
-        return loaded[0](*args, **kwargs)
-
-    call.__name__ = call.__qualname__ = f"lazy {path}"
-    return call
-
-
-def entry_backend_class(
-    entry: HandlerEntry, overrides: Mapping[str, object]
-) -> type[_EntryBackend]:
-    """The backend class for a built-in format, from its entry alone.
-
-    The same attributes :func:`_backend_class` reads from a handler, read from the
-    entry, which ``tests/test_format_table.py`` holds to the handler; the probe is
-    imported on its first call and the handler on the first open.
+    It translates the entry into the class attributes the registry and detection read
+    (``FORMATS``, ``EXTENSIONS``, ``MAGIC``, ``CONTENT_PROBES``, ...), and its
+    ``open_read`` builds the adapter. Code the entry names by path (the handler, a
+    probe, a refinement check, a stub validator) is imported on its first use, not here.
     """
     fmt = entry.format
     sequential = entry.sequential
     magic = tuple(MagicSignature(offset, data, fmt) for offset, data in entry.magic)
     attrs: dict[str, object] = {
-        "HANDLER_PATH": entry.handler,
+        "HANDLER": entry.handler,
         "FORMATS": (fmt,),
+        # A sequential format reads through every single-file compression stream;
+        # the registry makes those pairs, so a codec registered later has one too.
         "STREAM_PAIRS": sequential,
         "PAIR_EXTENSIONS": entry.extensions if sequential else (),
         "EXTENSIONS": dict.fromkeys(entry.extensions, fmt),
@@ -4783,57 +4707,111 @@ def entry_backend_class(
         ),
         "USES_ENCODING": entry.uses_encoding,
         "SUPPORTS_PASSWORD": entry.supports_password,
+        # A sequential format reads a pipe in a streaming pass, so it has no reason
+        # to refuse one.
         "SUPPORTS_STREAMING_NON_SEEKABLE": sequential,
-        **(
-            {}
-            if sequential
-            else {
-                "NON_SEEKABLE_REASON": entry.non_seekable_reason
-                or "its reader needs random access to the archive"
-            }
-        ),
         "INSTALL_HINT": entry.install_hint,
         "REQUIRED_MODULES": entry.requires,
-        **overrides,
+        "TRAILER": entry.trailers,
+        "MAGIC_REFINEMENTS": tuple(
+            (base, _lazy(check)) for base, check in entry.refines
+        ),
+        "SUPPORTS_SALVAGE": entry.salvage,
     }
-    name = entry.handler.rpartition(":")[2]
-    return type(f"{name}Backend", (_EntryBackend,), attrs)
+    if not sequential:
+        attrs["NON_SEEKABLE_REASON"] = (
+            entry.non_seekable_reason or "its reader needs random access to the archive"
+        )
+    if entry.behind_stub:
+        attrs["SFX_MAGIC"] = magic
+        if entry.stub_validator is not None:
+            attrs["SFX_HIT_VALIDATOR"] = staticmethod(_lazy(entry.stub_validator))
+        attrs["SFX_PARSER_SCANS"] = entry.stub_parser_scans
+    handler = entry.handler
+    name = handler.rpartition(":")[2] if isinstance(handler, str) else handler.__name__
+    return type(f"{name}Backend", (_PluginBackend,), attrs)
 
 
-def register_builtin_format(
-    registry: BackendRegistry, entry: HandlerEntry, **overrides: object
-) -> type[ReadBackend]:
-    """Register in ``registry`` a built-in format written against ``archivey.formats``
-    from its entry in core's table, without importing its module
-    (:func:`entry_backend_class`).
+def _lazy(target: str | Callable[..., Any]) -> Callable[..., Any]:
+    """``target``, or for a dotted path a function that imports the one it names on its
+    first call, and calls it.
 
-    The format keeps its built-in container, extensions, magic and place among the
-    built-in backends, so detection does not change and ``FormatInfo.provider`` is
-    ``"archivey"``. A sequential format's compressed pairs are spelled as a plugin's are
-    (``"ar.gz"``). ``overrides`` sets backend attributes a handler cannot declare
-    (``format_table._backend_attributes``).
+    That function's name is ``lazy <path>``, so a log line about it (a probe that
+    raised) names the function it stands for.
     """
-    backend = entry_backend_class(entry, overrides)
-    registry.register_reader(backend)
-    if entry.sequential:
-        assert entry.format.container in format_args.PAIR_SPELLED_CONTAINERS
-        for each in compressed_formats(entry.format):
-            add_plugin_spellings(each)
-    return backend
+    if not isinstance(target, str):
+        return target
+    path = target
+    loaded: list[Callable[..., Any]] = []
+
+    def call(*args: Any, **kwargs: Any) -> Any:
+        if not loaded:
+            loaded.append(cast("Callable[..., Any]", load(path)))
+        return loaded[0](*args, **kwargs)
+
+    call.__name__ = call.__qualname__ = f"lazy {path}"
+    return call
+
+
+def entry_of(handler: type[FormatHandler]) -> HandlerEntry:
+    """The entry for a handler registered as a class: what it declares, as data, and
+    the class and its probe themselves where core's table has their paths."""
+    sequential = issubclass(handler, SequentialFormatHandler)
+    return HandlerEntry(
+        handler,
+        handler.format,
+        extensions=tuple(handler.extensions),
+        magic=tuple((m.offset, m.data) for m in handler.magic),
+        probe=handler.probe,
+        supports_password=bool(handler.supports_password),
+        requires=tuple(handler.requires),
+        install_hint=handler.install_hint,
+        sequential=sequential,
+        uses_encoding=bool(handler.uses_encoding),
+        # Not sequential, so indexed: ``_check_plugin`` and ``check_replacement`` admit
+        # no other shape.
+        non_seekable_reason=(
+            None
+            if sequential
+            else cast("type[IndexedFormatHandler]", handler).non_seekable_reason
+        ),
+    )
+
+
+def register_entry(
+    registry: BackendRegistry, entry: HandlerEntry, *, provider: str | None
+) -> None:
+    """Register in ``registry`` the format ``entry`` describes, built in or a plugin's.
+
+    ``provider`` is who ships it, and the one difference: archivey's own
+    (:data:`~archivey.internal.providers.CORE_PROVIDER`) goes among the built-in
+    backends, and any other after them all, so a built-in signal always wins detection.
+    A sequential format's compressed pairs get their spellings (``"ar.gz"``) either way;
+    a plugin's format gets its own too, which a built-in one has from its constant.
+    """
+    backend = _backend_class(entry)
+    pairs = compressed_formats(entry.format) if entry.sequential else ()
+    if provider == CORE_PROVIDER:
+        registry.register_reader(backend)
+        assert (
+            not pairs or entry.format.container in format_args.PAIR_SPELLED_CONTAINERS
+        )
+        spelled = pairs
+    else:
+        registry.register_plugin_backend(backend)
+        registry.set_provider(entry.format.container, provider)
+        spelled = (entry.format, *pairs)
+    for each in spelled:
+        add_plugin_spellings(each)
 
 
 def register_plugin(
     plugin: type[FormatHandler], *, provider: str | None = None
 ) -> None:
-    """Build the backend class for ``plugin`` and register it (``register_format``)."""
+    """Check ``plugin`` and register its entry (``register_format``)."""
     provider = check_new_provider(provider, call="register_format()")
-    fmt = _check_plugin(plugin)
-    backend = _backend_class(plugin, fmt, {})
-    registry = get_registry()
-    registry.register_plugin_backend(backend)
-    registry.set_provider(fmt.container, provider)
-    for each in (fmt, *(compressed_formats(fmt) if backend.STREAM_PAIRS else ())):
-        add_plugin_spellings(each)
+    _check_plugin(plugin)
+    register_entry(get_registry(), entry_of(plugin), provider=provider)
 
 
 def registered_plugins() -> tuple[type[FormatHandler], ...]:

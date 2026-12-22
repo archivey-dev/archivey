@@ -1,0 +1,105 @@
+"""Format options by short name (plugin plan R24, task 2.3d): what an entry's ``options``
+promises a later reader of config files."""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import pathlib
+from collections.abc import Callable
+from typing import Literal
+
+import pytest
+
+from archivey import ArchiveyUsageError
+from archivey.config import _OPTIONS_CLASSES, RarDecompressor, RarOptions
+from archivey.internal.format_table import CORE_FORMATS, load
+from archivey.internal.named_options import (
+    check_options_class,
+    options_from_plain,
+    options_to_plain,
+)
+
+_ABS = os.path.abspath("unar-here")
+
+
+def test_a_name_and_plain_values_build_the_same_object() -> None:
+    built = options_from_plain("rar", {"decompressor": "unar", "unar_path": _ABS})
+    assert built == RarOptions(decompressor=RarDecompressor.UNAR, unar_path=_ABS)
+    name, values = options_to_plain(built)
+    assert (name, values) == (
+        "rar",
+        {"decompressor": "unar", "unrar_path": None, "unar_path": _ABS},
+    )
+    assert options_from_plain(name, values) == built
+
+
+def test_an_unknown_name_or_field_is_refused() -> None:
+    with pytest.raises(ArchiveyUsageError, match="options named 'zpi'"):
+        options_from_plain("zpi", {})
+    with pytest.raises(ArchiveyUsageError, match="no field 'unarpath'"):
+        options_from_plain("rar", {"unarpath": _ABS})
+    with pytest.raises(ArchiveyUsageError):
+        options_from_plain("rar", {"decompressor": "winrar"})
+    with pytest.raises(ArchiveyUsageError, match="No format names"):
+        options_to_plain(_Plain())
+
+
+def test_every_options_class_of_core_s_has_a_name() -> None:
+    paths = [e.options for e in CORE_FORMATS if e.options is not None]
+    names = [name for name, _ in paths]
+    assert len(names) == len(set(names))
+    classes = [load(path) for _, path in paths]
+    assert classes == list(_OPTIONS_CLASSES)
+    for cls in classes:
+        assert check_options_class(cls) is cls
+
+
+@dataclasses.dataclass(frozen=True)
+class _Plain:
+    text: str | None = None
+    count: int = 1
+    choice: Literal["a", "b"] = "a"
+    named: RarDecompressor = RarDecompressor.AUTO
+    path: str | pathlib.Path | os.PathLike[str] = ""
+
+
+@dataclasses.dataclass(frozen=True)
+class _Callback:
+    on_start: Callable[[], None] | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class _Group:
+    names: list[str] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass(frozen=True)
+class _NoDefault:
+    count: int
+
+
+@dataclasses.dataclass
+class _Mutable:
+    count: int = 1
+
+
+def test_an_options_class_declares_plain_fields() -> None:
+    assert check_options_class(_Plain) is _Plain
+
+
+@pytest.mark.parametrize(
+    ("cls", "match"),
+    [
+        (_Callback, "_Callback.on_start"),
+        (_Group, "_Group.names"),
+        (_NoDefault, "no default"),
+        (_Mutable, "frozen dataclass"),
+        (object, "frozen dataclass"),
+    ],
+)
+def test_an_options_class_that_text_cannot_hold_is_refused(
+    cls: type, match: str
+) -> None:
+    with pytest.raises(ArchiveyUsageError, match=match):
+        check_options_class(cls)

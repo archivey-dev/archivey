@@ -15,10 +15,11 @@ Who writes it:
 * ``format_table.register_core_backends`` walks core's table: for a module written
   against ``BaseArchiveReader`` it registers the backend class its entry names with
   :meth:`BackendRegistry.register_reader`, and for a format written against
-  ``archivey.formats`` it calls ``format_adapter.register_builtin_format``, which
-  builds the backend class and registers it the same way;
-* ``format_adapter.register_plugin`` (``archivey.formats.register_format``) registers
-  a plugin's backend with :meth:`BackendRegistry.register_plugin_backend`, after them.
+  ``archivey.formats`` it calls ``format_adapter.register_entry``, which builds
+  the backend class and registers it the same way;
+* ``format_adapter.register_plugin`` (``archivey.formats.register_format``) makes
+  an entry of the handler and passes it to the same function, which registers a
+  plugin's backend with :meth:`BackendRegistry.register_plugin_backend`, after them.
 
 Who reads it: ``detection`` builds its tables from the detection methods (magic,
 extensions, content probes), and ``open_archive`` asks

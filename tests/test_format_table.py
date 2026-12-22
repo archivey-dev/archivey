@@ -5,10 +5,13 @@ match. This test holds every entry to its handler."""
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
-from archivey.formats import FormatHandler, SequentialFormatHandler
+from archivey.formats import FormatHandler
 from archivey.internal.base_reader import ReadBackend
+from archivey.internal.format_adapter import entry_of
 from archivey.internal.format_table import (
     CORE_CODECS,
     CORE_FORMATS,
@@ -37,18 +40,28 @@ _ENTRIES = [e for e in CORE_FORMATS if isinstance(e, HandlerEntry)]
 def test_an_entry_says_what_its_handler_declares(entry: HandlerEntry) -> None:
     handler = load(entry.handler)
     assert isinstance(handler, type) and issubclass(handler, FormatHandler)
-    assert entry.format == handler.format
-    assert entry.extensions == tuple(handler.extensions)
-    assert entry.magic == tuple((m.offset, m.data) for m in handler.magic)
-    probe = None if entry.probe is None else load(entry.probe)
+    declared = entry_of(handler)
+    probe = None if entry.probe is None else load(str(entry.probe))
     assert probe is handler.probe
-    assert entry.supports_password is handler.supports_password
-    assert entry.requires == tuple(handler.requires)
-    assert entry.install_hint == handler.install_hint
-    assert entry.sequential is issubclass(handler, SequentialFormatHandler)
-    assert entry.uses_encoding is bool(handler.uses_encoding)
-    reason = getattr(handler, "non_seekable_reason", None)
-    assert entry.non_seekable_reason == (None if entry.sequential else reason)
+    # What a handler cannot declare is the table's own.
+    for field in dataclasses.fields(declared):
+        if field.name not in {"handler", "probe"} | _TABLE_ONLY:
+            assert getattr(entry, field.name) == getattr(declared, field.name), field
+
+
+_TABLE_ONLY = {
+    "before_open",
+    "trailers",
+    "refines",
+    "behind_stub",
+    "stub_validator",
+    "stub_parser_scans",
+    "salvage",
+    "replaceable",
+    "speedup_codecs",
+    "also_decodes",
+    "options",
+}
 
 
 def test_each_format_has_one_entry() -> None:

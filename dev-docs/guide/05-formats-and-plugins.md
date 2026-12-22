@@ -138,14 +138,14 @@ The adapter also translates exceptions (the reader's `translate_exception`, then
 handler's), wraps a member stream that cannot seek in a `RespawnStream`, and declares
 the backend flags (`SUPPORTS_STREAMING_NON_SEEKABLE` is true for a sequential format).
 
-`register_builtin_format(entry)` builds a `ReadBackend` subclass for a built-in format,
-in the built-in group, from an entry of core's format table (`internal/format_table.py`).
-The entry carries everything the registry and detection need (magic, extensions,
-sequential, encoding, why it cannot stream, a trailer, a refinement check, a stub scan),
-so the handler module is imported only on the first open, probe or check of its format.
-A reader module never registers itself.
-`register_format(Handler)`, the public function, calls `register_plugin`, which builds
-the same kind of class and registers it **after** all built-in backends.
+`register_entry(registry, entry, provider=)` builds a `ReadBackend` subclass for a
+format from an entry like those of core's format table (`internal/format_table.py`). The
+entry carries everything the registry and detection need (magic, extensions, sequential,
+encoding, why it cannot stream, a trailer, a refinement check, a stub scan), so the
+handler module is imported only on the first open, probe or check of its format. A
+reader module never registers itself. `register_format(Handler)`, the public function,
+makes such an entry from what the handler declares and registers it with the same
+function, which puts any provider but archivey **after** all built-in backends.
 
 ### Why some built-in formats use the public interface
 

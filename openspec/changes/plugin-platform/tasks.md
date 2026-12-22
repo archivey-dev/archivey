@@ -242,16 +242,18 @@
   an outside probe (review F9); the recorder test uses a file that would run an outside
   probe and one that would run an outside refinement check under another policy (a
   refinement check from outside needs a manifest: its half of the test is step 3's)
-- [ ] 2.3d Format options (R24), the manifest's side: the options class named on an
+- [x] 2.3d Format options (R24), the manifest's side: the options class named on an
   entry under a short name, core's `rar` included; tests that a field
   holding a callable is refused when the class is declared, and that a name with a
   mapping of plain values builds the same object. `ArchiveyConfig.format_options`,
   the context call and `RarOptions` land earlier, with the config trim
   (R21), which also tests that two objects of one class are refused
-- [ ] 2.4 `register_format` and `register_builtin_format` become one function that
-  takes an entry
-- [ ] 2.5 `CHANGELOG.md` **Breaking:** lines; `dev-docs/api-surface.txt` updated
-- [ ] 2.6 Spec deltas: `archive-data-model`, `format-plugins`
+- [x] 2.4 `register_format` and `register_builtin_format` become one function that
+  takes an entry (`format_adapter.register_entry`; the public functions still take a
+  handler and make the entry from it)
+- [x] 2.5 `CHANGELOG.md` **Breaking:** lines; `dev-docs/api-surface.txt` updated
+- [x] 2.6 Spec deltas: `archive-data-model`, `format-plugins` (as edits to the live
+  specs, each in the pull request that changes the behaviour)
 
 ## 3. Pilot wheel (after 0.6.0 is cut)
 
