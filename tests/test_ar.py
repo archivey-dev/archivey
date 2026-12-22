@@ -828,3 +828,18 @@ def test_a_pass_read_that_raised_keeps_the_bytes_buffered_before_it(mode: str) -
         _, stream = next(members)
         assert stream is not None
         assert stream.read() == b"next"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_source_error_inside_a_header_is_not_a_truncation(streaming: bool) -> None:
+    """The walk's buffer ends inside the second header, and the source raises on the
+    rest: the listing raises that error, not a cut found in the header's first part."""
+    buffer = 64 * 1024
+    first = buffer - 8 - 60 - 20  # the magic, this header, 20 bytes of the next one
+    source = FailsOnce(_ar((b"a", bytes(first)), (b"b", b"next")))
+    with open_archive(source, streaming=streaming) as reader:
+        source.arm(at=buffer)
+        with pytest.raises(OSError, match="failed once"):
+            for _member, stream in reader.stream_members():
+                assert stream is not None
+                stream.read(1000)
