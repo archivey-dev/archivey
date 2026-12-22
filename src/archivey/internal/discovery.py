@@ -490,7 +490,9 @@ def _exposes(dist: metadata.Distribution, package: str) -> bool:
         names: Iterable[str] = (_text(dist, "top_level.txt") or "").split()
         return package in names
     # In the text of ``RECORD``, which is a fraction of the time ``files`` takes.
-    line = rf'^"?{re.escape(package)}(?:/|\.py[cdw]?\b|\.so\b|\.[^/,]*\.(?:so|pyd)\b)'
+    # A module's suffix ends the path, so that a backup of one (``x.py.bak``) is none.
+    module = r'(?:\.py[cdw]?|\.so|\.[^/,]*\.(?:so|pyd))(?=[",\r]|$)'
+    line = rf'^"?{re.escape(package)}(?:/|{module})'
     if re.search(line, record, re.MULTILINE | re.ASCII):
         return True
     return ".pth," in record and _exposes_by_pth(dist, package)

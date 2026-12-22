@@ -80,7 +80,8 @@ def read_manifest(data: bytes, *, package: str) -> Manifest:
         raise ManifestError(f"it is larger than {MAX_MANIFEST_BYTES} bytes")
     try:
         document = tomllib.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+    except ValueError as exc:
+        # Not only TOMLDecodeError: a decimal number past Python's digit limit too.
         raise ManifestError(f"it is not a TOML file: {exc}") from exc
     except RecursionError as exc:
         raise ManifestError("its tables are nested too deep") from exc
@@ -104,10 +105,18 @@ def read_manifest(data: bytes, *, package: str) -> Manifest:
     )
 
 
+def _shown(value: object) -> str:
+    try:
+        return repr(value)
+    except ValueError:
+        # A hexadecimal number has no digit limit when read, but one when written.
+        return "a value with too many digits to show"
+
+
 def _api(value: object) -> tuple[int, int]:
     match = _API.fullmatch(value) if isinstance(value, str) else None
     if match is None:
-        raise ManifestError(f'its api is {value!r}, not a version such as "1.0"')
+        raise ManifestError(f'its api is {_shown(value)}, not a version such as "1.0"')
     return int(match[1]), int(match[2])
 
 
@@ -122,7 +131,7 @@ def _name(table: Mapping[str, Any]) -> str:
     name = table.get("name")
     if not isinstance(name, str) or _NAME.fullmatch(name) is None:
         raise ManifestError(
-            f"a format's name is {name!r}: use lower-case ASCII letters, digits, "
+            f"a format's name is {_shown(name)}: use lower-case ASCII letters, digits, "
             "'.', '_' and '-'"
         )
     return name
@@ -146,7 +155,7 @@ class _Fields:
         raw = self._left.pop(key)
         value = read(raw)
         if value is None:
-            raise self.error(key, f"is {raw!r}, which it cannot be")
+            raise self.error(key, f"is {_shown(raw)}, which it cannot be")
         return value
 
     def rest(self) -> set[str]:
