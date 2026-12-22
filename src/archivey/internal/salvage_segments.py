@@ -13,10 +13,16 @@ and its charge to ``max_metadata_bytes``, and the reset before a walk started ov
 
 Each container walk decides for itself where to go on in a segment once it is
 mounted (design §5).
+
+:class:`SegmentSearch` is the part that does not need the one offset space: the search
+for the next segment of the reader's codec input, and the totals its decodes count
+toward. The single-file reader, whose later segments are members of their own (design
+§6), uses it alone.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, BinaryIO
 
 from archivey.internal.salvage import ARCHIVE_LAYER
@@ -37,6 +43,7 @@ from archivey.internal.streams.streamtools.binaryio import read_blocking
 if TYPE_CHECKING:
     from archivey.internal.base_reader import BaseArchiveReader
     from archivey.internal.bomb_tracker import ReadRatioTally
+    from archivey.internal.config import StreamConfig
     from archivey.internal.source import ArchiveSource
     from archivey.internal.streams.codecs.segments import StreamSegment
     from archivey.types import MemberStreams
@@ -47,6 +54,80 @@ if TYPE_CHECKING:
 # about twice that on free-threaded 3.13. Charged to ``max_metadata_bytes``, so a file
 # of many tiny segments cannot grow memory the listing limits do not see.
 SEGMENT_BYTES = 32 << 10
+
+
+class SegmentSearch:
+    """The segment search of one reader's compressed input, and the totals its trial
+    decodes and the listing's own decodes count toward (design §7): one running total
+    over the listing for the archive-wide ratio, and
+    ``ListingLimits.max_decoded_bytes``. ``read_at`` reads the codec's input as
+    :func:`~.streams.codecs.segments.find_next_segment` asks."""
+
+    def __init__(
+        self,
+        reader: BaseArchiveReader,
+        codec: SegmentCodec,
+        read_at: Callable[[int, int], bytes],
+    ) -> None:
+        self._reader = reader
+        self._codec = codec
+        self._read_at = read_at
+        self._tally: ReadRatioTally | None = None
+        self._trials = 0
+
+    @property
+    def tally(self) -> ReadRatioTally:
+        """The decoded bytes of every segment and trial decode, for the archive-wide
+        ratio."""
+        from archivey.internal.bomb_tracker import ReadRatioTally
+
+        if self._tally is None:
+            self._tally = ReadRatioTally()
+        return self._tally
+
+    def restart(self) -> None:
+        """Count from zero again, for a walk started over."""
+        self._tally = None
+        self._trials = 0
+
+    def find(
+        self,
+        *,
+        after_bit: int,
+        number: int,
+        config: StreamConfig,
+        failed_decoded: int | None,
+    ) -> StreamSegment | None:
+        """Segment ``number``, after the unit that failed at ``after_bit``
+        (:func:`~.streams.codecs.segments.find_next_segment`)."""
+        return find_next_segment(
+            self._reader._salvage_mode,
+            self._codec,
+            self._read_at,
+            after_bit=after_bit,
+            number=number,
+            layer=ARCHIVE_LAYER,
+            draw=self._draw_trial,
+            config=config,
+            failed_decoded=failed_decoded,
+        )
+
+    def _draw_trial(self, count: int) -> None:
+        """Count a trial decode's output toward the listing's decoded bytes and the
+        archive-wide ratio, as a segment's read counts (design §7)."""
+        self._trials += 1
+        self._reader._draw_stage_bytes(count, self.tally, -self._trials)
+
+
+def read_view_at(view: BinaryIO, size: int) -> bytes:
+    """``size`` bytes from where ``view`` stands, fewer only where it ends."""
+    out = bytearray()
+    while len(out) < size:
+        chunk = read_blocking(view, size - len(out))
+        if not chunk:
+            break
+        out += chunk
+    return bytes(out)
 
 
 class SalvageSegments:
@@ -67,10 +148,7 @@ class SalvageSegments:
         self._codec = codec
         self._member_streams = member_streams
         self.stream = SegmentedStream(stream)
-        # The decoded bytes of every segment and trial decode, for the archive-wide
-        # ratio (one running total over the listing, design §7).
-        self._tally: ReadRatioTally | None = None
-        self._trials = 0
+        self._search = SegmentSearch(reader, codec, self._read_codec_input)
         # How many later segments' open streams are charged to max_metadata_bytes
         # (:meth:`next_origin`); :meth:`forget` closes them and takes the charge off.
         self._kept = 0
@@ -140,6 +218,10 @@ class SalvageSegments:
             return segments.origin(number + 1)
         bit = segments.failed_bit(number)
         state = reader._salvage_mode
+        if bit is None and number == 1 and state.lost_start and not segments.reached(1):
+            # The stream does not start as the codec's do, so its decoder names no
+            # unit: its start is lost (design §10), and the search runs from offset 0.
+            bit = -1
         if bit is None or state.limit_reached:
             return None
         if number >= max_segments():
@@ -147,9 +229,9 @@ class SalvageSegments:
             state.limit_reached = True
             state.record_search_limit(
                 layer=ARCHIVE_LAYER,
-                started_at=bit // 8,
-                examined_from=bit // 8,
-                stopped_at=bit // 8,
+                started_at=max(bit, 0) // 8,
+                examined_from=max(bit, 0) // 8,
+                stopped_at=max(bit, 0) // 8,
                 cause=(
                     f"the walk has {number} stream segments, as many as their "
                     "offsets allow"
@@ -157,17 +239,12 @@ class SalvageSegments:
             )
             self.codec_limit = True
             return None
-        tally = self._ratio_tally()
+        tally = self._search.tally
         tally.advance(1, segments.reached(1))
         config = reader._outer_codec_config(self._source, False, self._member_streams)
-        segment = find_next_segment(
-            state,
-            self._codec,
-            self._read_codec_input,
+        segment = self._search.find(
             after_bit=bit,
             number=number + 1,
-            layer=ARCHIVE_LAYER,
-            draw=self._draw_trial,
             config=config,
             failed_decoded=segments.failed_decoded(number),
         )
@@ -201,8 +278,7 @@ class SalvageSegments:
         self.stream.unmount_later()
         self._reader._listing_tracker.release_kept(SEGMENT_BYTES * self._kept)
         self._kept = 0
-        self._tally = None
-        self._trials = 0
+        self._search.restart()
 
     def _read_codec_input(self, offset: int, size: int) -> bytes:
         """``size`` bytes of the codec's input from ``offset``, fewer only where it
@@ -213,23 +289,4 @@ class SalvageSegments:
             lock=self._reader._handle_guard(),
             probe_source_size=False,
         )
-        out = bytearray()
-        while len(out) < size:
-            chunk = read_blocking(view, size - len(out))
-            if not chunk:
-                break
-            out += chunk
-        return bytes(out)
-
-    def _ratio_tally(self) -> ReadRatioTally:
-        from archivey.internal.bomb_tracker import ReadRatioTally
-
-        if self._tally is None:
-            self._tally = ReadRatioTally()
-        return self._tally
-
-    def _draw_trial(self, count: int) -> None:
-        """Count a trial decode's output toward the listing's decoded bytes and the
-        archive-wide ratio, as a segment's read counts (design §7)."""
-        self._trials += 1
-        self._reader._draw_stage_bytes(count, self._ratio_tally(), -self._trials)
+        return read_view_at(view, size)

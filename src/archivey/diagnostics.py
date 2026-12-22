@@ -1622,7 +1622,8 @@ class SalvageScanContext(_JsonSafeContext):
       when its parse and decode check it);
     - ``"content"`` (``MEMBER_NAME_UNKNOWN``): content found where no header names it,
       listed under a name archivey made (for 7z, a packed stream with no usable
-      header). ``unchecked`` then always holds ``"name"``; 7z adds ``"filters"`` (a
+      header; for a single-file stream, a later segment, named by ``segment``).
+      ``unchecked`` then always holds ``"name"``; 7z adds ``"filters"`` (a
       filter that followed the codec is not known) and ``"size"`` when the size is not
       known;
     - ``"next_volume"``: the normal walk of a later volume of a multi-volume set,

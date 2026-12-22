@@ -15,6 +15,9 @@ line. How to write the entry: see
 
 ### Added
 
+- Salvage mode reads a damaged `.bz2` or multi-block `.xz` file past the damage: each
+  part that decodes again is listed as its own member (`data.txt.segment-0002`), flagged
+  `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too.
 - `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
   (the totals of `parent=`), with no `seekable_members` at any level and no copy up
   front. When the inner archive seeks back in a member that has to be decoded (a
