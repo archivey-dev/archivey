@@ -4525,9 +4525,11 @@ class BaseArchiveReader(ArchiveReader):
         terminal. Recording it for all of them makes finalizing N chained links O(N)
         instead of O(N²).
 
-        A cycle or dead end does not set ``link_target_member``; it does not clear it
-        either, so a value a streaming pass already stamped (resolved against the members
-        before this one only) survives. That is bookkeeping, not an error:
+        A cycle or dead end leaves ``link_target_member`` unset. A pass may have stamped
+        a member before this one (:meth:`_link_progressive_member`). In random access
+        that value is cleared here, since a later member of the same name replaced what
+        it was resolved through. A streaming reader keeps it: its links resolve to the
+        latest member seen so far. None of this is an error:
         :meth:`_open_with_link_follow` is where a read of an unresolved link raises.
         """
         path: list[int] = []
@@ -4691,6 +4693,8 @@ class BaseArchiveReader(ArchiveReader):
         A ``streaming=True`` reader is forward-only: only a single pass of
         ``__iter__``/``stream_members`` (or one ``extract_all``) is allowed. This is
         uniform and format-independent — it does **not** depend on whether a backend
+        elif terminal is None and not self._streaming:
+            member.link_target_member = None
         happens to have an index loaded. The message names the route that fits
         ``op``: for member data (``get()``, ``open()``/``read()``), iterate
         :meth:`stream_members` and read each stream as the pass reaches it; for the
