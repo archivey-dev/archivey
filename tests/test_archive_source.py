@@ -1760,8 +1760,8 @@ def test_a_relative_path_is_the_file_opened_after_a_chdir(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The readers open a path again for a read (a set keeps few handles open); in another
-    # working directory the same relative path is another file.
+    # The readers open a path again for a read (a set keeps few handles open); in
+    # another working directory the same relative path is another file.
     monkeypatch.setattr(volumes_module, "_PATH_HANDLE_CACHE_SIZE", 1)
     for name in ("one", "two"):
         (tmp_path / name).mkdir()

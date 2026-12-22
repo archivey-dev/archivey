@@ -38,9 +38,9 @@ From `makeself-header.sh` at each release tag:
   are double-quoted; `licensetxt` and `helpheader` may span lines. makeself escapes the
   license since 2.4.0 (2.2.0 to 2.3.1 write it as it is), and the help header in no
   release that double-quotes it (2.5.0 to 2.7.1); `label` and `scriptargs` are never
-  escaped. A quoted word in such a text, as in MIT's `(the "Software")`, closes the value
-  and opens it again, and one with a space in it (`"AS IS"`) makes the shell run the rest
-  as a command, which fails; the script goes on and installs either way.
+  escaped. A quoted word in such a text, as in MIT's `(the "Software")`, closes the
+  value and opens it again, and one with a space in it (`"AS IS"`) makes the shell run
+  the rest as a command, which fails; the script goes on and installs either way.
 - **The header is `skip` lines.** 2.4.2+ state `skip="N"`; 2.2.0 to 2.4.0 write N into
   each ``offset=`head -n N "$0" | wc -c | tr -d " "` `` line of the script.
 - **The payload command** is the one the script pipes each payload through:

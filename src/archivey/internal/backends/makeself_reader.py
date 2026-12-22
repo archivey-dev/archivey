@@ -739,7 +739,7 @@ class _VariableParser:
             if end < eol:
                 raise CorruptionError(
                     f"makeself header: after the value of {_shown(name)} comes shell "
-                    f"syntax this reader does not read: {_shown(buffer[end : end + 2])}"
+                    f"syntax this reader does not read: {_shown(bytes(buffer[end : end + 2]))}"
                 )
             _refuse_hidden(buffer, self._rest, eol)
             if self._word is not None:
