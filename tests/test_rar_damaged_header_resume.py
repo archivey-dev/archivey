@@ -330,7 +330,9 @@ _NO_SIZE = [
 
 
 @pytest.mark.parametrize(("fixture", "at", "new"), _NO_SIZE)
-@pytest.mark.parametrize("access", ["random", "pipe"])
+@pytest.mark.parametrize(
+    "access", ["random", pytest.param("pipe", marks=requires_binary("unrar"))]
+)
 def test_a_header_size_that_cannot_be_one_keeps_the_members_before_it(
     fixture: str, at: int, new: bytes, access: str
 ) -> None:
