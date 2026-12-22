@@ -530,6 +530,81 @@ handler = "zoo_plugin.reader:ZooHandler"
     assert "cannot be used" not in str(caught.value)
 
 
+@pytest.mark.parametrize("name", ["foo_bar", "FOO-BAR"])
+def test_a_spelling_of_a_format_in_use_is_an_unknown_name(
+    site: Path, name: str
+) -> None:
+    files = _zoo_with('"zoo"', '"foo-bar"')
+    reader = files["zoo_plugin/reader.py"]
+    files["zoo_plugin/reader.py"] = reader.replace('Format("zoo")', 'Format("foo-bar")')
+    install(site, "archivey-zoo", files, points=POINT)
+    _load()
+    with open_archive(io.BytesIO(DATA), format="foo_bar") as archive:
+        assert archive.read("a") == b"hello"
+    with pytest.raises(ArchiveyUsageError):
+        open_archive(io.BytesIO(DATA), format=ArchiveFormat(name))
+    with pytest.raises(ArchiveyUsageError):
+        format_availability(ArchiveFormat(name))
+
+
+_INTERRUPTED = """
+import sys
+from archivey.formats import disable_autoload, list_providers
+from archivey.internal import autoload
+
+find = autoload.find_plugins
+
+def interrupted(only=None):
+    raise KeyboardInterrupt
+
+autoload.find_plugins = interrupted
+try:
+    list_providers()
+except KeyboardInterrupt:
+    autoload.find_plugins = find
+disable_autoload()
+print([p.status.value for p in list_providers() if p.name == "archivey-zoo"])
+"""
+
+
+def test_an_interrupted_first_use_does_not_undo_the_switch(site: Path) -> None:
+    install(site, "archivey-zoo", zoo_package(), points=POINT)
+    assert _run(site, _INTERRUPTED, "") == "['not loaded']\n"
+
+
+_CHANGED = """
+import os
+import sys
+from archivey.formats import disable_autoload, list_providers
+
+
+def zoo():
+    return [p.status.value for p in list_providers() if p.name == "archivey-zoo"]
+
+seen = zoo()
+os.environ["ARCHIVEY_PLUGIN_AUTOLOAD"] = sys.argv[1]
+seen += zoo()
+try:
+    disable_autoload()
+    seen.append("off")
+except Exception:
+    seen.append("too late")
+print(seen)
+"""
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "status", "said"),
+    [("0", "1", "not loaded", "off"), ("1", "0", "loaded", "too late")],
+)
+def test_the_first_use_decides_for_the_process(
+    site: Path, before: str, after: str, status: str, said: str
+) -> None:
+    install(site, "archivey-zoo", zoo_package(), points=POINT)
+    out = _run(site, _CHANGED, after, {autoload.SWITCH: before})
+    assert out == f"{[status, status, said]}\n"
+
+
 def test_an_unknown_name_stays_a_usage_error(site: Path) -> None:
     install(site, "archivey-zoo", _zoo_with('"1.0"', '"7.2"'), points=POINT)
     _load()
@@ -699,6 +774,7 @@ def test_the_environment_variable(
     monkeypatch: pytest.MonkeyPatch, value: str, off: bool
 ) -> None:
     monkeypatch.setenv(autoload.SWITCH, value)
+    monkeypatch.setattr(autoload._state, "listed", False)
     assert autoload.is_off() is off
 
 
