@@ -586,7 +586,8 @@ class _RatioCheck:
         # A seek drops the held error, as ReadAheadStream's does: it describes the
         # position the caller is leaving, and a rewind re-decodes from a resume point.
         # Unlike there, a refused seek drops it too; a decoder that has raised
-        # raises again on the next read.
+        # raises again on the next read, and a limit the seek went over is kept here
+        # (``_refused``).
         self._held = None
         self._refused = None
         before, unread = self._pos, self._unread
@@ -599,7 +600,8 @@ class _RatioCheck:
             if isinstance(e, ResourceLimitError):
                 self._refused = KeptError.of(e)
             # A seek that moved the decoder before it raised leaves the kept bytes
-            # behind it; one refused before moving leaves them for the next read.
+            # behind it; one refused before moving leaves them for the next read,
+            # except at a limit: reads raise ``_refused`` until the next seek.
             if self._pos != before:
                 self._unread = b""
             raise
