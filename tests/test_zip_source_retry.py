@@ -236,7 +236,8 @@ def test_a_read_retried_after_a_source_error_gives_every_byte(
                 w if g == "raised again" else g for g, w in zip(got, whole, strict=True)
             ]
         assert got == whole, fail_at
-    assert inside > 5
+    # A file is read through a buffer that Python 3.15 makes larger: 5 reads there.
+    assert inside > (3 if how == "file" else 5)
 
 
 @pytest.mark.parametrize(
