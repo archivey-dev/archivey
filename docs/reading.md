@@ -22,7 +22,9 @@ An archive whose members are compressed together like this is called *solid*. Ev
 compressed TAR is solid, and so are most 7z archives, since 7-Zip creates solid archives by
 default. RAR archives are solid only when created with that option. On a solid archive,
 reading members by name can decompress the same data again and again. `stream_members`
-decompresses it once. archivey tells you when this happens: on a solid 7z or RAR archive, the
+decompresses it once. In a 7z archive, reading members in archive order is nearly as fast: archivey
+keeps the decompressor where the last read stopped, and starts again only for a member before that
+point. archivey tells you when it decompresses data again: on a solid 7z or RAR archive, the
 first open that decompresses data an earlier open already decompressed records the diagnostic
 `SOLID_OPEN_REDECOMPRESSES`, once per reader. Reading the same member twice counts only the data
 before it in the archive. The diagnostic is in `reader.diagnostics` and logged at INFO on the

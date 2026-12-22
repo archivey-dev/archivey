@@ -748,13 +748,15 @@ itself, and re-emitting would buy a duplicate record rather than a stop.
 
 ### Requirement: Report an open that decodes a solid run again
 
-On a 7z folder or a solid RAR, every `open()` decodes its member's run from the run's
-start. The system SHALL emit `SOLID_OPEN_REDECOMPRESSES` with a `SolidReopenContext`
-when an `open()` on a reader would decode again bytes an earlier `open()` on the same
-reader decoded. `bytes_again` SHALL be the part of the member's prefix that an earlier
-open decoded, plus the part of the member's own bytes that another open decoded and
-discarded; reading the same member again does not count its own bytes. A compressed
-TAR, a `DIRECT` reader and `stream_members()` SHALL NOT emit it.
+On a solid RAR, every `open()` decodes its member's run from the run's start. On a 7z
+folder, one does unless it goes on from the decoder an earlier `open()` left
+(`format-7z`, "Keep the last folder's decoder between opens"). The system SHALL emit
+`SOLID_OPEN_REDECOMPRESSES` with a `SolidReopenContext` when an `open()` on a reader
+would decode again bytes an earlier `open()` on the same reader decoded. `bytes_again`
+SHALL be the part of the member's prefix this open decodes that an earlier open decoded,
+plus the part of the member's own bytes that another open decoded and discarded; reading
+the same member again does not count its own bytes. A compressed TAR, a `DIRECT` reader
+and `stream_members()` SHALL NOT emit it.
 
 The check SHALL run before the member is opened, so an open that the policy refuses
 decodes nothing and is not counted as having decoded. The first occurrence on a reader
@@ -766,9 +768,11 @@ concern; escalation is not).
 
 | Case | Expected |
 | --- | --- |
-| `read("a")`, then `read("b")` on a solid 7z | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
+| `read("a")`, then `read("b")` on a solid RAR | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
+| `read("a")`, `read("b")`, `read("c")` on a solid 7z | None: each goes on from the last |
+| `read("b")`, then `read("a")` on a solid 7z | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
 | A third out-of-order read | Not recorded again; passed to the policy |
-| `raise_on={SOLID_OPEN_REDECOMPRESSES}`: `read("a")`, `read("b")`, `read("a")` | `read("b")` raises before decoding; the later `read("a")` succeeds |
+| `raise_on={SOLID_OPEN_REDECOMPRESSES}`, solid 7z: `read("b")`, `read("a")`, `read("c")` | `read("a")` raises before decoding; the later `read("c")` goes on from `b` |
 
 ### Requirement: Report a selector entry that matched no member
 

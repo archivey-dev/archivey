@@ -564,14 +564,48 @@ def _raise_if_blocked(report: ExtractionReport, archive_name: str | None) -> Non
 class SolidRun(NamedTuple):
     """Where an ``open()`` starts decoding: :meth:`BaseArchiveReader._solid_run`.
 
-    ``key`` names the run (a 7z folder, a solid RAR archive), and every open of a member
-    in it decodes from the run's start: ``offset`` is the member's first byte in the
-    run's decoded output, ``size`` its length.
+    ``key`` names the run (a 7z folder, a solid RAR archive). ``offset`` is the member's
+    first byte in the run's decoded output, ``size`` its length. ``start`` is where this
+    open's decode begins: 0, the run's start, unless the backend goes on from where an
+    earlier open left its decoder.
     """
 
     key: Hashable
     offset: int
     size: int
+    start: int = 0
+
+
+class _SolidDecoded(NamedTuple):
+    """What opens have decoded of one solid run: up to ``end``, and of that the span
+    they decoded only to skip, ``skipped_from`` to ``skipped_to`` (the hull, when there
+    are several)."""
+
+    end: int = 0
+    skipped_from: int = 0
+    skipped_to: int = 0
+
+    def after(self, run: SolidRun) -> _SolidDecoded:
+        """This record once an open has decoded ``run``."""
+        end = max(self.end, run.offset + run.size)
+        if run.start >= run.offset:
+            return self._replace(end=end)
+        if self.skipped_from >= self.skipped_to:
+            return _SolidDecoded(end, run.start, run.offset)
+        return _SolidDecoded(
+            end,
+            min(self.skipped_from, run.start),
+            max(self.skipped_to, run.offset),
+        )
+
+    def bytes_again(self, run: SolidRun) -> int:
+        """How many of the bytes ``run`` would decode were decoded before. The member's
+        own count only where they were skipped: a read of the same member again pays
+        for them in an archive that is not solid too."""
+        end = run.offset + run.size
+        return max(0, min(run.offset, self.end) - run.start) + max(
+            0, min(end, self.skipped_to) - max(run.offset, self.skipped_from)
+        )
 
 
 @dataclass(frozen=True)
@@ -1399,11 +1433,11 @@ class BaseArchiveReader(ArchiveReader):
         # bytes an earlier one decoded records SOLID_OPEN_REDECOMPRESSES (an INFO log
         # line); later ones only escalate it, the rule for every once-per-reader code
         # (``escalate_only``).
-        self._solid_decoded: dict[Hashable, tuple[int, int]] = {}
-        # Per run, the ``(offset, end)`` of every open judged but not yet settled:
+        self._solid_decoded: dict[Hashable, _SolidDecoded] = {}
+        # Per run, every open judged but not yet settled:
         # ``_note_solid_open`` adds it, ``_settle_solid_open`` moves it into
         # ``_solid_decoded`` once the open succeeded, or drops it when it failed.
-        self._solid_inflight: dict[Hashable, list[tuple[int, int]]] = {}
+        self._solid_inflight: dict[Hashable, list[SolidRun]] = {}
         self._solid_redecode_reported = False
         self._solid_decoded_lock = threading.Lock()
 
@@ -5674,9 +5708,9 @@ class BaseArchiveReader(ArchiveReader):
         ``None`` (the default) when the open does not decode bytes of other members:
         a member of its own, or a backend that keeps one decoder position across opens
         (compressed TAR, whose backward seeks ``STREAM_REWIND_REDECOMPRESSES``
-        reports). A backend whose every open decodes the member's solid run from its
-        start (7z folders, solid RAR) returns that run. Must not raise or decode: it
-        reads the member's listed position only.
+        reports). A backend whose open decodes the member's solid run (7z folders,
+        solid RAR) returns that run. Must not raise or decode: it reads the member's
+        listed position, and where a kept decoder stands.
         """
         del member
         return None
@@ -5694,27 +5728,23 @@ class BaseArchiveReader(ArchiveReader):
         unreported. That miss is accepted: it loses an advisory, where recording it
         could refuse an open.
         """
-        end = run.offset + run.size
         with self._solid_decoded_lock:
             entries = self._solid_inflight[run.key]
-            entries.remove((run.offset, end))
+            entries.remove(run)
             if not entries:
                 del self._solid_inflight[run.key]
             if decoded:
-                decoded_to, discarded_to = self._solid_decoded.get(run.key, (0, 0))
-                self._solid_decoded[run.key] = (
-                    max(decoded_to, end),
-                    max(discarded_to, run.offset),
-                )
+                known = self._solid_decoded.get(run.key, _SolidDecoded())
+                self._solid_decoded[run.key] = known.after(run)
 
     def _note_solid_open(self, member: ArchiveMember, run: SolidRun) -> None:
         """Report when an ``open()`` decodes again what an earlier open decoded.
 
-        ``run`` is ``member``'s :meth:`_solid_run`. The open decodes the run from its
-        start through ``run.offset + run.size``. Per run the reader keeps how far opens
-        have decoded and how far they discarded (the largest ``offset``). This open
-        decodes again the part of its discarded prefix that an earlier open decoded,
-        plus the part of its own member an earlier open decoded and discarded. A
+        ``run`` is ``member``'s :meth:`_solid_run`. The open decodes the run from
+        ``run.start`` through ``run.offset + run.size``. Per run the reader keeps how
+        far opens have decoded and what they skipped (:class:`_SolidDecoded`). This open
+        decodes again the part of its skipped prefix that an earlier open decoded, plus
+        the part of its own member an earlier open decoded and skipped. A
         member's own bytes do not count when the same member is read again, since a
         non-solid archive pays that too; the prefix it decodes again does.
 
@@ -5732,17 +5762,13 @@ class BaseArchiveReader(ArchiveReader):
         once the open succeeded, dropped when it failed, or here when the policy
         refuses it.
         """
-        end = run.offset + run.size
         with self._solid_decoded_lock:
-            decoded_to, discarded_to = self._solid_decoded.get(run.key, (0, 0))
+            known = self._solid_decoded.get(run.key, _SolidDecoded())
             inflight = self._solid_inflight.setdefault(run.key, [])
-            for other_offset, other_end in inflight:
-                decoded_to = max(decoded_to, other_end)
-                discarded_to = max(discarded_to, other_offset)
-            inflight.append((run.offset, end))
-            again = min(run.offset, decoded_to) + max(
-                0, min(end, discarded_to) - run.offset
-            )
+            for other in inflight:
+                known = known.after(other)
+            inflight.append(run)
+            again = known.bytes_again(run)
             if again <= 0:
                 return
             first = not self._solid_redecode_reported
@@ -5750,10 +5776,9 @@ class BaseArchiveReader(ArchiveReader):
         archive = self._archive_name or "(unnamed source)"
         message = (
             f"Archive {archive!r} is solid: opening {member.name!r} decoded again "
-            f"{again} bytes an earlier open() on this reader had decoded, because each "
-            "open() or read() decodes its member's solid block from the start. Reading "
-            "many members this way is quadratic in the block size; stream_members() "
-            "decodes each block once."
+            f"{again} bytes an earlier open() on this reader had decoded, because it "
+            "started its member's solid block over. Reading many members this way is "
+            "quadratic in the block size; stream_members() decodes each block once."
         )
         context = SolidReopenContext(
             archive_name=self._archive_name,

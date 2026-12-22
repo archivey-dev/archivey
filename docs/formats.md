@@ -137,8 +137,9 @@ describes each case.
 
 Archivey reads the index at the end of the file. Members are solid, so reaching one decodes the ones
 before it in its block, unless the archive was written without solid blocks (`7z -ms=off`). A
-`stream_members()` pass decodes each solid block once, and opening a member in the middle of a block
-may decode the block again from its start.
+`stream_members()` pass decodes each solid block once. So does opening its members one after another
+in archive order. Opening a member before the last one you read decodes the block again from its
+start.
 
 - **Supported:** LZMA, LZMA2, Deflate, BZip2, Delta and the executable filters, including BCJ2,
   ARM64 and RISC-V, in the core install (the filters are decoded in Python, so they're slower).
