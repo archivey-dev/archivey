@@ -1742,7 +1742,7 @@ without pytest too, and `check_sample()` runs all of `SAMPLE_CHECKS`:
 | Check | What it holds the reader to |
 | --- | --- |
 | `reads` | The files and their bytes, listed twice and read in either order and in one pass |
-| `detection` | The bytes alone say what the format is, by `magic` or by `probe` (`detected=False` for a format that only its extension gives away) |
+| `detection` | The bytes alone say what the format is, by `magic` or by `probe` (`detected=False` for a format that only its extension gives away, also when its bytes are detected as another format) |
 | `short_reads` | The same result from a source that returns 1 or 7 bytes a read |
 | `pipe` | The same result from a source that can't seek, or `StreamNotSeekableError` at the open |
 | `cut_short` | A copy that ends early raises archivey's errors only, never wrong bytes for a file |
