@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import io
 import os
+import shutil
 import stat
 import sys
 import tarfile
@@ -2957,6 +2958,81 @@ def test_password_eof_treated_as_no_password(
     assert "Traceback" not in text
     assert "EOFError" not in text
     assert "Password required" in text
+
+
+@pytest.mark.parametrize("verb", ["list", "test", "extract", "cat", "info"])
+def test_an_encrypted_archive_without_a_stdin_fails_as_without_a_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    # CPython leaves ``sys.stdin`` as None when fd 0 is closed
+    # (``archivey t a.7z <&-``). This archive's symlink target is encrypted, so its
+    # listing asks too.
+    archive = Path(__file__).parent / "fixtures" / "sevenzip" / "encrypted_link.7z"
+    monkeypatch.chdir(tmp_path)
+
+    def run() -> tuple[int, str]:
+        err = io.StringIO()
+        out = io.TextIOWrapper(io.BytesIO())
+        return main([verb, str(archive)], out=out, err=err), err.getvalue()
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO())  # not a terminal
+    expected = run()
+    for path in tmp_path.iterdir():
+        shutil.rmtree(path) if path.is_dir() else path.unlink()
+    monkeypatch.setattr(sys, "stdin", None)
+    assert run() == expected
+    if verb in ("test", "extract", "cat"):
+        assert expected[0] == EXIT_FAIL
+        assert "Password required" in expected[1]
+
+
+@pytest.mark.parametrize("verb", ["test", "extract"])
+def test_a_verb_that_prints_nothing_to_stdout_runs_without_one(
+    sample_zip: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    # CPython leaves ``sys.stdout`` as None when fd 1 is closed (``>&-``).
+    monkeypatch.chdir(tmp_path)
+    err = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", err)
+    assert main([verb, str(sample_zip)]) == EXIT_OK
+    assert "3" in err.getvalue()
+
+
+@pytest.mark.parametrize("argv", [["list"], ["list", "-v"], ["info"], ["--version"]])
+def test_a_verb_whose_output_has_no_stdout_to_go_to_fails(
+    sample_zip: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    err = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", err)
+    archive = [] if argv == ["--version"] else [str(sample_zip)]
+    assert main([*argv, *archive]) == EXIT_FAIL
+    assert err.getvalue() == "archivey: there is no standard output to write to\n"
+
+
+@pytest.mark.parametrize("verb", ["list", "info", "test", "extract", "cat"])
+def test_every_verb_runs_without_a_stderr(
+    sample_zip: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verb: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    data = io.BytesIO()
+    out = io.TextIOWrapper(data, encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", None)
+    assert main([verb, "-v", str(sample_zip)]) == EXIT_OK
+    out.flush()
+    assert bool(data.getvalue()) == (verb not in ("test", "extract"))
+
+
+def test_a_failure_without_a_stderr_keeps_its_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    assert main(["test", str(tmp_path / "missing.zip")]) == EXIT_FAIL
+    assert main(["list", "-"]) == EXIT_USAGE
+    assert main([]) == EXIT_USAGE
 
 
 def test_password_prompt_says_a_retry_follows_a_wrong_password(

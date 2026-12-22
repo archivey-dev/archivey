@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import errno
 import functools
+import io
 import os
 import sys
 from collections.abc import Callable, Sequence
@@ -853,11 +854,13 @@ def main(
     # what it cannot encode; stdout raises, so it gets the same errors handler here.
     # Both streams also go through _DeadPipeWriter, so a closed pipe is a
     # BrokenPipeError on Windows too.
-    escaping = cast(
-        TextIO, _BackslashReplacingWriter(out if out is not None else sys.stdout)
-    )
+    if out is None:
+        out = sys.stdout if sys.stdout is not None else cast(TextIO, _MissingStdout())
+    if err is None:
+        err = sys.stderr if sys.stderr is not None else cast(TextIO, _MissingStderr())
+    escaping = cast(TextIO, _BackslashReplacingWriter(out))
     out_stream = cast(TextIO, _DeadPipeWriter(escaping))
-    err_stream = cast(TextIO, _DeadPipeWriter(err if err is not None else sys.stderr))
+    err_stream = cast(TextIO, _DeadPipeWriter(err))
     # The OSError messages _parse_and_dispatch already printed: a write that failed
     # inside the verb leaves its bytes buffered, so the final flush below fails again
     # on them with the same error, which needs no second line.
@@ -986,6 +989,23 @@ def _parse_and_dispatch(
         return EXIT_FAIL
     finally:
         sources.reset()
+
+
+class _MissingStdout(io.TextIOBase):
+    """Stands in for a ``sys.stdout`` that is ``None``, as CPython leaves it when fd 1
+    is closed (``>&-``). Output cannot be delivered, so a write fails the run; a verb
+    that writes nothing there (``test``, ``extract``) does not notice."""
+
+    def write(self, text: str, /) -> int:
+        raise OSError(errno.EBADF, "there is no standard output to write to")
+
+
+class _MissingStderr(io.TextIOBase):
+    """Stands in for a ``sys.stderr`` that is ``None`` (``2>&-``), and drops what it is
+    given, as ``print`` and ``argparse`` do: the exit code still says what happened."""
+
+    def write(self, text: str, /) -> int:
+        return len(text)
 
 
 class _BackslashReplacingWriter:
