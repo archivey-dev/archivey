@@ -285,10 +285,13 @@ found under it; its name is used only when its ASCII runs equal those of the sto
 A relative `SL` target that falls through the same way SHALL be followed from the
 symlink's directory, and each component that names a record there SHALL decode as that
 record's name does. The diagnostic's `fallback_encoding` SHALL be empty, since no decode
-of the stored bytes produced the name. Failing all of that, the bytes SHALL decode as
-UTF-8 with `errors="surrogateescape"`. A member whose Rock Ridge or plain stored path is
-not valid UTF-8 SHALL carry `MEMBER_NAME_FALLBACK_ENCODING`, whose `fallback_encoding`, and
-the member's `name_encoding`, name the codec that decoded the deepest path component a
+of the stored bytes produced the name. Under `fallback_encoding="auto"` the guess
+(`archive-reading` "Guess an undeclared name encoding on request") SHALL come after the
+Joliet name, and a relative `SL` target SHALL be guessed a component at a time. Failing
+all of that, the bytes SHALL decode as UTF-8 with `errors="surrogateescape"`. A member
+whose Rock Ridge or plain stored path is not valid UTF-8 SHALL carry
+`MEMBER_NAME_FALLBACK_ENCODING`, whose `fallback_encoding`, and the member's
+`name_encoding`, name the codec that decoded the deepest path component a
 fallback codec decoded (`"surrogateescape"` for escapes), the one that component decoded
 with alone, not one the joined path's bytes would take. When every component that is not
 UTF-8 took a Joliet name, the `fallback_encoding` SHALL be empty and `name_encoding`
@@ -304,7 +307,7 @@ stored bytes in the Rock Ridge and plain namespaces. `ReadBackend.USES_ENCODING`
 `ArchiveInfo.comment` is the primary volume descriptor's volume identifier, its trailing
 spaces removed, and SHALL decode as a plain ISO 9660 identifier does: UTF-8 first, else
 `fallback_encoding`, else UTF-8 with `errors="surrogateescape"`, in every namespace. It SHALL NOT
-borrow the Joliet descriptor's volume identifier.
+borrow the Joliet descriptor's volume identifier, and it is never guessed.
 
 #### Scenario: ISO name decoding
 

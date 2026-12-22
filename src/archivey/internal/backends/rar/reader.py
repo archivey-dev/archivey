@@ -215,6 +215,7 @@ from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPas
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.listing_limits import check_metadata_budget
 from archivey.internal.logs import integrity as integrity_logger
+from archivey.internal.name_encoding import NameFallback
 from archivey.internal.naming import (
     emit_member_name_normalized,
     normalize_member_name,
@@ -1763,7 +1764,7 @@ class RarReader(BaseArchiveReader):
             open_site=open_site,
         )
         # Applied to RAR 1.5-4 names stored as 8-bit bytes; RAR5 names are UTF-8.
-        self._encoding = encoding
+        self._names = NameFallback(encoding)
         self._source = source
         # The call's ``FormatPolicy._libraries_off``: ``cryptography`` there reads
         # as not installed for this reader.
@@ -2276,7 +2277,7 @@ class RarReader(BaseArchiveReader):
                 kdf_cache=self._passwords.kdf_cache,
                 excluded=self._excluded,
                 salvage=self._salvage_mode,
-                name_encoding=self._encoding,
+                name_fallback=self._names,
                 volume_numbers=self._spool.numbers,
             )
         finally:
@@ -2304,7 +2305,7 @@ class RarReader(BaseArchiveReader):
                 kdf_cache=self._passwords.kdf_cache,
                 excluded=self._excluded,
                 salvage=self._salvage_mode,
-                name_encoding=self._encoding,
+                name_fallback=self._names,
             )
         finally:
             for view in views:
@@ -2331,7 +2332,7 @@ class RarReader(BaseArchiveReader):
                     kdf_cache=self._passwords.kdf_cache,
                     excluded=self._excluded,
                     salvage=salvage,
-                    name_encoding=self._encoding,
+                    name_fallback=self._names,
                 )
             except UnsupportedFeatureError:
                 # "Need first volume": a later volume alone. Its name says
@@ -2353,7 +2354,7 @@ class RarReader(BaseArchiveReader):
                     kdf_cache=self._passwords.kdf_cache,
                     excluded=self._excluded,
                     salvage=self._salvage_mode,
-                    name_encoding=self._encoding,
+                    name_fallback=self._names,
                     volume_numbers=self._spool.numbers,
                 )
             return archive
@@ -2371,7 +2372,7 @@ class RarReader(BaseArchiveReader):
                 kdf_cache=self._passwords.kdf_cache,
                 excluded=self._excluded,
                 salvage=self._salvage_mode,
-                name_encoding=self._encoding,
+                name_fallback=self._names,
             )
             if archive.is_volume and not archive.needs_next_volume:
                 if archive.main_lost:
@@ -3046,7 +3047,7 @@ class RarReader(BaseArchiveReader):
         elif zlib.crc32(unpacked) & 0xFFFF != comment.crc16:
             return None
         return decode_rar3_cmt_text(
-            unpacked, utf16=comment.utf16, encoding=self._encoding
+            unpacked, utf16=comment.utf16, encoding=self._names.codec
         )
 
     def _to_member(self, info: RarMemberInfo, index: int) -> ArchiveMember:

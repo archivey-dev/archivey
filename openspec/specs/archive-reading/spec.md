@@ -1512,13 +1512,14 @@ one differs.
 `fallback_encoding` SHALL name the codec for a member name that declares no encoding its
 bytes fit and whose bytes are not valid UTF-8, in every format that reads it (ZIP, TAR,
 ISO, RAR 1.5-4 and the formats whose readers decode names with
-`ReaderContext.decode_name`); `None` SHALL keep each format's own fallback. An unknown or
-text-only codec SHALL raise `ArchiveyUsageError` at construction. A reader opened with
-`open_archive(parent=)` and no `config=` uses its parent's config, so it SHALL use the
-same fallback. The deprecated `zip_unflagged_fallback_encoding` (0.6.0, removed in
-0.7.0) SHALL warn at the caller's line, move its value into `fallback_encoding` and read
-back as unset; beside a different `fallback_encoding` it SHALL raise
-`ArchiveyUsageError`. The deprecated `open_archive(encoding=)` and
+`ReaderContext.decode_name_and_encoding`); `None` SHALL keep each format's own fallback,
+and `"auto"` SHALL guess the codec ("Guess an undeclared name encoding on request"). An
+unknown or text-only codec SHALL raise `ArchiveyUsageError` at construction. A reader
+opened with `open_archive(parent=)` and no `config=` uses its parent's config, so it
+SHALL use the same fallback. The deprecated `zip_unflagged_fallback_encoding` (0.6.0,
+removed in 0.7.0) SHALL warn at the caller's line, move its value into
+`fallback_encoding` and read back as unset; beside a different `fallback_encoding` it
+SHALL raise `ArchiveyUsageError`. The deprecated `open_archive(encoding=)` and
 `ArchiveyFileSystem(encoding=)` SHALL warn at the caller's line and replace
 `fallback_encoding` for that call.
 
@@ -1632,6 +1633,44 @@ max_entries=10_000)` and `use_rapidgzip=OFF`. A caller adjusts it with
 | `ArchiveyConfig(process_isolation="none")` | Holds `ProcessIsolation.NONE` |
 | `ArchiveyConfig(process_isolation=ProcessIsolation.NONE, use_rapidgzip=AcceleratorMode.ON)` | `ArchiveyUsageError` at construction |
 | Password list `["wrong", right]`, budget covering only the right candidate's derivations | `ResourceLimitError`, not `EncryptionError`; the list does not continue |
+
+### Requirement: Guess an undeclared name encoding on request
+
+`ArchiveyConfig(fallback_encoding="auto")` SHALL guess, for each archive, the legacy
+code page of the member names that a caller-named codec would decode. It SHALL be
+opt-in: with any other setting no name is guessed. Whatever outranks a caller-named
+codec (a declared encoding, a valid UTF-8 name, a ZIP Unicode Path field) SHALL outrank
+the guess, and so SHALL the Joliet name of an ISO Rock Ridge record.
+
+The evidence SHALL be the stored bytes of the archive's member names, and of the link
+targets stored beside them, in listing order, and nothing else. The answer for a name
+SHALL depend only on that name and those before it. So a pipe and a file SHALL give the
+same names, a `max_members` limit SHALL NOT change a name, and a second walk SHALL give
+the names the first gave. Until the evidence settles a codec, a name SHALL decode as
+with `fallback_encoding=None`. The evidence kept SHALL be bounded, however many names
+the archive holds.
+
+A guessed name SHALL be reported as a name decoded by a caller-named codec is:
+`name_encoding` and `MEMBER_NAME_FALLBACK_ENCODING` name the guessed codec, and
+`raw_name` holds the stored bytes. Text that is not a member name or link target (a
+comment, a user or group name, an ISO volume identifier) SHALL decode as with
+`fallback_encoding=None`. `ReaderContext.encoding` SHALL be `None` under `"auto"`. An
+archive opened with `open_archive(parent=)` and no `config=` SHALL make its own guess,
+from its own names.
+
+#### Scenario: guessed names matrix
+
+| Case (`fallback_encoding="auto"` unless said) | Expected |
+| --- | --- |
+| ZIP, TAR, RAR 1.5-4, ISO or CAB with Japanese names stored as cp932 | The Japanese names; `name_encoding == "cp932"`; one `MEMBER_NAME_FALLBACK_ENCODING` each |
+| The same, `fallback_encoding=None` | Each format's own fallback, as before |
+| `caf\xe9.txt` alone | Too little to settle it: cp437 in ZIP, `caf\udce9.txt` in TAR |
+| A folder with a two-character name, then files that settle the codec | The folder keeps the format's fallback; the files are guessed; the same from a pipe |
+| A name whose cp949 bytes are also valid UTF-8, among cp949 names | Read as UTF-8 |
+| UTF-8 names, one of them cut inside a character | No guess |
+| A ZIP comment stored as cp932 beside cp932 names | cp437, whether read before or after the listing |
+| A TAR symlink before the member it names | Its target decodes as the member's name does |
+| An ISO with Latin-1 Rock Ridge names and a Joliet tree that lines up | The Joliet names |
 
 ### Requirement: Reader-lifetime cumulative diagnostic snapshots
 

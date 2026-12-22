@@ -428,6 +428,9 @@ ones.
 Each name that took `fallback_encoding` or cp437 emits `MEMBER_NAME_FALLBACK_ENCODING`
 naming the codec: a different `fallback_encoding` could change that name. A name read as
 UTF-8, flagged or not, does not, and neither does a pure-ASCII name.
+With `fallback_encoding="auto"` the codec for those names is guessed from the archive's
+own names, in listing order (`internal/name_encoding.py`); a name the guess leaves open
+takes cp437, and so does every comment. The guess is only ever the caller's choice.
 The sniff is validation rather than guessing: UTF-8 is self-checking, so a clean decode is
 near-conclusive evidence. No equivalent is possible for the legacy tail — see §5.
 

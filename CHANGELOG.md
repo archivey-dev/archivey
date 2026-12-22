@@ -15,6 +15,10 @@ line. How to write the entry: see
 
 ### Added
 
+- `ArchiveyConfig(fallback_encoding="auto")` guesses the encoding of member names that
+  are not valid UTF-8, for each archive, from the names in it. It works best on scripts
+  other than Latin (Japanese, Chinese, Korean, Russian). `member.name_encoding` says
+  what it guessed, and the default is unchanged.
 - `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
   (the totals of `parent=`), with no `seekable_members` at any level and no copy up
   front. When the inner archive seeks back in a member that has to be decoded (a

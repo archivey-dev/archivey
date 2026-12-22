@@ -437,9 +437,8 @@ class CabReader(IndexedReader[_Location]):
         repeated: set[int] = set()
         superseded: set[int] = set()
         for index, record in enumerate(records):
-            name = context.normalize_name(
-                context.decode_name(record.raw).replace("\\", "/"), MemberType.FILE
-            )
+            text, _ = context.decode_name_and_encoding(record.raw)
+            name = context.normalize_name(text.replace("\\", "/"), MemberType.FILE)
             earlier = last.get(name)
             if earlier is not None:
                 repeated.add(index)
