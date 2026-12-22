@@ -135,8 +135,7 @@ def _coerce_libraries(
     A string that spells the import name of one of archivey's own packages in any case,
     or with ``-`` for ``_``, gives its constant. A constant's name (``"BZIP3"``) does
     not: it may be another package's import name. Any other string is kept as written,
-    for
-    :meth:`FormatPolicy._check_names` to look up when a call starts.
+    for :meth:`FormatPolicy._check_names` to look up when a call starts.
     """
     if isinstance(values, (str, bytes)) or not isinstance(values, Iterable):
         raise _UsageTypeError(
