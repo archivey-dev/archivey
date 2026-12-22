@@ -1109,9 +1109,15 @@ def _parse_plain_header(
     streams = _StreamsInfo()
     files: list[SevenZipFileRecord] = []
     comment: str | None = None
+    seen: set[_Property] = set()
 
     while True:
         prop = _read_property(cur, "7z plain header")
+        if prop in seen:
+            # 7-Zip refuses it too. A section of a few bytes can declare as many files
+            # or streams as the header has bytes, so each may come only once.
+            raise CorruptionError(f"7z header repeats its {prop.name} section")
+        seen.add(prop)
         if prop == _Property.END:
             if exact:
                 _require_header_consumed(cur)
@@ -1123,9 +1129,7 @@ def _parse_plain_header(
         elif prop == _Property.MAIN_STREAMS_INFO:
             streams = _read_streams_info(cur, max_members=max_members)
         elif prop == _Property.FILES_INFO:
-            files, file_comment = _read_files_info(cur, max_members=max_members)
-            if file_comment is not None:
-                comment = file_comment
+            files, comment = _read_files_info(cur, max_members=max_members)
         else:
             raise UnsupportedFeatureError(
                 f"Unsupported 7z header property 0x{prop:02x}"
@@ -1443,9 +1447,11 @@ def _read_files_info(
     # computes a matching CRC.
     _require_member_scaled_count(num_files, len(cur.buf), max_members, "file")
     files = [_FileProps() for _ in range(num_files)]
-    num_empty_streams = 0
-    comment: str | None = None
-    handlers = _FILES_INFO_HANDLERS
+    # The last payload of each property we read. A vector replaces the whole one before
+    # it, as in 7-Zip, so only the last is applied, once, after the section's end: a
+    # property of a few bytes costs a pass over every file, and a header compresses
+    # millions of repeats into a few kilobytes.
+    payloads: dict[int, _Cursor] = {}
 
     while True:
         # 7-Zip reads a FILES_INFO property ID as a number and skips any property
@@ -1454,30 +1460,32 @@ def _read_files_info(
         # bounds the skipped payload by the header buffer.
         prop = cur.uint64()
         if prop == _Property.END:
-            return [_file_record_from_props(props) for props in files], comment
+            break
 
         size = cur.uint64()
         payload = cur.slice(size, "7z file property payload")
         if prop == _Property.EMPTY_STREAM:
-            empty_streams = _read_boolean(payload, num_files)
             # kEmptyFile and kAnti are indexed over the stream-less entries of the
-            # current vector, so a new vector drops the bits assigned under the old
-            # one, as 7zIn.cpp clears emptyFileVector and antiFileVector here. A bit
-            # is kept only while the vector it was supplied under is in force: a
-            # crafted header that repeats kEmptyStream drops it, whether the entry
-            # now has a stream or is still stream-less.
-            for file_props, empty in zip(files, empty_streams, strict=True):
-                file_props.emptystream = empty
-                file_props.is_anti = False
-                file_props.is_empty_file = False
-            num_empty_streams = empty_streams.count(True)
-            continue
-        if prop == _Property.COMMENT:
-            comment = _read_comment(payload)
-            continue
-        handler = handlers.get(prop)
-        if handler is not None:  # DUMMY and unknown properties are skipped
-            handler(payload, files, num_empty_streams, num_files)
+            # current vector, so a new vector drops the ones read under the old one,
+            # as 7zIn.cpp clears emptyFileVector and antiFileVector here.
+            payloads.pop(_Property.EMPTY_FILE, None)
+            payloads.pop(_Property.ANTI, None)
+        elif prop != _Property.COMMENT and prop not in _FILES_INFO_HANDLERS:
+            continue  # DUMMY and unknown properties are skipped
+        payloads[prop] = payload
+
+    num_empty_streams = 0
+    empty_stream = payloads.pop(_Property.EMPTY_STREAM, None)
+    if empty_stream is not None:
+        empty_streams = _read_boolean(empty_stream, num_files)
+        for file_props, empty in zip(files, empty_streams, strict=True):
+            file_props.emptystream = empty
+        num_empty_streams = empty_streams.count(True)
+    comment_payload = payloads.pop(_Property.COMMENT, None)
+    comment = None if comment_payload is None else _read_comment(comment_payload)
+    for prop, payload in payloads.items():
+        _FILES_INFO_HANDLERS[prop](payload, files, num_empty_streams, num_files)
+    return [_file_record_from_props(props) for props in files], comment
 
 
 def _apply_empty_stream_bool(
@@ -1627,9 +1635,8 @@ _FILES_INFO_HANDLERS: dict[
 
 
 def _file_record_from_props(props: _FileProps) -> SevenZipFileRecord:
-    # The kEmptyStream handler in _read_files_info leaves kAnti and kEmptyFile bits
-    # only on stream-less entries, so a record with a stream is never a directory or
-    # an anti item.
+    # _apply_empty_stream_bool sets kAnti and kEmptyFile bits only on stream-less
+    # entries, so a record with a stream is never a directory or an anti item.
     return SevenZipFileRecord(
         filename=props.filename,
         emptystream=props.emptystream,
