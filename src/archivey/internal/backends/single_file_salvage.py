@@ -48,7 +48,7 @@ from archivey.internal.streams.codecs.segments import (
     StreamSegment,
     open_segment,
 )
-from archivey.internal.streams.kept_errors import KeptError
+from archivey.internal.streams.kept_errors import KeptError, unraised
 from archivey.terminal import quoted
 from archivey.types import ArchiveMember, MemberType, Verification
 
@@ -69,7 +69,9 @@ class _SegmentEnd:
     """How a segment's decode ended. ``error`` is ``None`` for a clean end. ``bit`` is
     the bit of the codec's input where the unit that failed starts, when the decoder
     names it. ``size`` is the decoded size of the units the segment holds whole, when
-    known: all of it at a clean end, else where the failed unit's output starts."""
+    known: all of it at a clean end, else where the failed unit's output starts. A read
+    hands out some of the failed unit's bytes after that, so only a stream that stores
+    each unit's size makes it the member's ``size``."""
 
     error: KeptError | None = None
     bit: int | None = None
@@ -77,9 +79,11 @@ class _SegmentEnd:
 
 
 def _copy(kept: KeptError) -> ArchiveyError:
-    """The kept error, never raised, for the listing to end in."""
-    error = kept.error
+    """A copy of the kept error for one listing to end in: a kept error may end several,
+    and raising one instance each time would grow its traceback."""
+    error = unraised(kept.error)
     assert isinstance(error, ArchiveyError)
+    error.__traceback__ = None
     return error
 
 
@@ -238,7 +242,9 @@ class SegmentMembers:
             number = 1 if segment is None else segment.number
             end = self._end_of(segment, member)
             if segment is not None:
-                if member.size is None:
+                if member.size is None and (
+                    end.error is None or self._search.sizes_stored()
+                ):
                     member.size = end.size
                 # A later read cannot learn more than the walk did.
                 member._size_unread = False

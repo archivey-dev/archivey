@@ -259,6 +259,22 @@ def test_xz_segments_have_known_offsets_and_sizes(tmp_path: Path) -> None:
     ]
 
 
+def test_a_segment_that_ends_in_damage_has_no_size_without_the_index(
+    tmp_path: Path,
+) -> None:
+    """The units before the failed one have a known decoded size, but the read hands
+    out some of the failed one's bytes too: that size is not the member's."""
+    blob = bytearray(_xz_damaged(1, 4))
+    blob[-40:-12] = bytes(28)  # the end of the index, and the footer
+    path = _write(tmp_path, bytes(blob), "data.txt.xz")
+    with open_archive(path, config=SALVAGE) as reader:
+        second = reader.members_report().members[1]
+        data, error = _read(reader, second)
+        assert isinstance(error, CorruptionError)
+        assert len(data) > 200_000
+        assert second.size is None
+
+
 def test_an_xz_segment_without_checks_can_only_be_unlocked_or_length(
     tmp_path: Path,
 ) -> None:

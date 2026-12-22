@@ -33,6 +33,7 @@ from archivey.internal.streams.codecs.segmented import (
 )
 from archivey.internal.streams.codecs.segments import (
     SegmentCodec,
+    StructuredCodec,
     find_next_segment,
     open_segment,
     segment_codec,
@@ -111,6 +112,16 @@ class SegmentSearch:
             config=config,
             failed_decoded=failed_decoded,
         )
+
+    def sizes_stored(self) -> bool:
+        """Whether the stream's structure gives each unit's decoded size
+        (``StructuredCodec.stream_sizes_stored``)."""
+        codec = self._codec
+        if not isinstance(codec, StructuredCodec):
+            return False
+        structures = self._reader._salvage_mode.structures
+        memo = structures.setdefault((ARCHIVE_LAYER, None), {})
+        return codec.stream_sizes_stored(self._read_at, memo)
 
     def _draw_trial(self, count: int) -> None:
         """Count a trial decode's output toward the listing's decoded bytes and the

@@ -294,6 +294,12 @@ class StructuredCodec(SegmentCodec, Protocol):
         """``(every_unit_checked, sizes_stored)`` for the segment starting there."""
         ...
 
+    def stream_sizes_stored(
+        self, read_at: Callable[[int, int], bytes], memo: dict[str, Any]
+    ) -> bool:
+        """Whether the stream gives the decoded size of each unit that passes."""
+        ...
+
 
 def find_next_segment(
     state: SalvageState,
@@ -1041,6 +1047,12 @@ class _XzSegments:
         sizes = parsed is not None and None not in parsed[1:]
         checked = check != lzma.CHECK_NONE and lzma.is_check_supported(check)
         return checked, sizes
+
+    def stream_sizes_stored(
+        self, read_at: Callable[[int, int], bytes], memo: dict[str, Any]
+    ) -> bool:
+        """When the index parses: a block's own header may store no size."""
+        return bool(_xz_index(read_at, memo))
 
     def open(
         self,
