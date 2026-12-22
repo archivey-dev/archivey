@@ -5392,6 +5392,9 @@ class BaseArchiveReader(ArchiveReader):
             # A ``replace()`` copy opens as the member it stands for
             # (``_open_with_link_follow``): its read reports and errors name that one.
             own = self._level_member(member)
+            if member._raw is None:
+                # A copy, or one that was pickled, comes without the backend's handle.
+                member._raw = own._raw
             if self._reports_member_read(own):
                 # Before anything opens: under a policy that raises, this member's
                 # open is refused and nothing was spawned for it.

@@ -249,6 +249,9 @@ def test_bzip2_auto_falls_back_when_the_child_cannot_import_rapidgzip(
             print(archivey.format_availability("lz4").support.name)
             """,
             "NONE",
+            marks=pytest.mark.skipif(
+                sys.implementation.name == "pypy", reason="lz4 is not used there"
+            ),
             id="lz4",
         ),
         pytest.param(

@@ -13,7 +13,7 @@ used by archivey's own readers and detector, not by callers.
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import UTC, datetime, tzinfo
 from enum import Enum, Flag, IntEnum, StrEnum, auto
 from pathlib import Path
@@ -1783,6 +1783,15 @@ class ArchiveMember:
     (``StreamCodec.checks_content``) or whose frames may each carry a check
     (``StreamCodec.checks_frames``). Only the listing's estimate of ``verifiable``
     reads it. Not part of the public contract."""
+
+    @override
+    def __getstate__(self) -> tuple[None, dict[str, object]]:
+        """The state of a pickle or a copy: every field but ``_raw``, which belongs to
+        the open reader and may hold its locks and closures. The reader gives it back
+        when the copy is opened."""
+        state = {f.name: getattr(self, f.name) for f in fields(self)}
+        state["_raw"] = None
+        return None, state
 
     # Mutable members are intentionally unhashable. ``@dataclass`` (``eq=True``, not
     # frozen) sets ``__hash__ = None``, which is what makes ``isinstance(m, Hashable)``
