@@ -14,7 +14,8 @@
   whole: damage may be why nothing lists the member, so `MEMBER_HIDDEN` would claim too
   much there.
 - **Which copy is current.** Salvage adds, so a listed copy keeps its place. The one
-  exception is a listed copy whose offset points at no header: it cannot be read, and
-  extraction writes only the current copy.
+  exception is a current listed copy that cannot be read (its offset points at no header,
+  or its data overlaps the next member): extraction writes only the current copy, so a
+  found one takes its place. Which of two listed copies is current never changes.
 - **Lost start.** An archive refused at open is searched once for a first header, quietly,
   before salvage opens it, so a file with none is refused as without salvage.

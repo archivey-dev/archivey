@@ -22,9 +22,9 @@ next header found or the bytes a listed member accounts for.
 When the default's listing raises, or a directory entry's local header cannot be read,
 found members SHALL carry `MEMBER_FOUND_BY_SCAN` with `method="header_search"`; else
 `MEMBER_HIDDEN` with `method="unlisted_header"`. A found copy of a listed member's name
-SHALL NOT be current, unless the listed copy cannot be read. Found members SHALL count
-against `max_members`, and their names and extra fields against `max_metadata_bytes`.
-`ArchiveInfo.member_count` SHALL be `None`.
+SHALL be current only when the listed copy that would be current cannot be read. Found
+members SHALL count against `max_members`, and their names and extra fields against
+`max_metadata_bytes`. `ArchiveInfo.member_count` SHALL be `None`.
 
 An archive the default refuses at open for damage SHALL open when it holds a local header
 anywhere; its listing SHALL end in that error.
@@ -39,7 +39,8 @@ anywhere; its listing SHALL end in that error.
 | A ZIP appended to another | Both archives' members; a name in both is current in the appended one |
 | A stored member that is itself a ZIP | Its own members are not listed |
 | No directory, one local header zeroed | The members after it with `MEMBER_FOUND_BY_SCAN`, then the default's error |
-| An entry whose offset points at no header | Its read fails; the header found under its name is the current copy |
+| An entry whose offset points at no header, or whose data overlaps the next member | Its read fails; a header found under its name is the current copy |
+| Two listed copies of a name, the last unreadable, no copy found | The last stays current, as without salvage |
 | Bit-3 member found, its descriptor destroyed | Listed with `size=None`, `confirmed=False`; its read raises; the members after it read |
 | Local headers overlapping under long names, `max_metadata_bytes` crossed | `ResourceLimitError` |
 

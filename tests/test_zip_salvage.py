@@ -7,8 +7,9 @@ import gzip
 import io
 import random
 import struct
+import warnings
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import replace
 
 import pytest
@@ -75,14 +76,16 @@ class _NoSeek(io.RawIOBase):
 
 
 def _make(
-    members: dict[str, bytes],
+    members: dict[str, bytes] | Iterable[tuple[str, bytes]],
     *,
     method: int = zipfile.ZIP_DEFLATED,
     descriptors: bool = False,
 ) -> bytes:
     sink = _NoSeek() if descriptors else io.BytesIO()
-    with zipfile.ZipFile(sink, "w", method) as z:  # type: ignore[arg-type]
-        for name, data in members.items():
+    pairs = members.items() if isinstance(members, dict) else members
+    with warnings.catch_warnings(), zipfile.ZipFile(sink, "w", method) as z:  # type: ignore[arg-type]
+        warnings.filterwarnings("ignore", "Duplicate name")
+        for name, data in pairs:
             z.writestr(name, data)
     return bytes(sink.out if isinstance(sink, _NoSeek) else sink.getvalue())
 
@@ -376,6 +379,39 @@ def test_a_damaged_directory_entry_offset_makes_the_found_copy_current() -> None
     assert list(read.found(SCAN)) == ["c.txt"]
 
 
+_TWICE = [("a.txt", b"version one"), ("a.txt", b"version two"), ("b.txt", b"bee")]
+
+
+@pytest.mark.parametrize("found", [None, "b.txt"])
+def test_salvage_never_changes_which_listed_copy_is_current(found: str | None) -> None:
+    """The last listed ``a.txt`` cannot be read. No copy of it is found, so it stays
+    current, also when another member is found."""
+    data = _make(_TWICE)
+    if found is not None:
+        data = _without_entry(data, found)
+    damaged = bytearray(data)
+    second = data.index(b"PK\x03\x04", 1)
+    _zero(damaged, second, second + 4)
+    read = _Read(bytes(damaged))
+    assert read.names == ["a.txt", "a.txt", "b.txt"]
+    assert [m.is_current for m in read.members] == [False, True, True]
+    assert read.data[0] == b"version one"
+    assert isinstance(read.data[1], CorruptionError)
+
+
+def test_a_found_copy_is_current_when_the_listed_one_overlaps_the_next() -> None:
+    """The overlap guard refuses every read of the listed copy, as it does one with no
+    local header, so the found copy is the one extraction writes."""
+    end = bytearray(_make({"a.txt": b"new copy", "b.txt": b"bee"}, method=0))
+    entry = _directory_at(bytes(end))
+    struct.pack_into("<I", end, entry + 20, 40)
+    read = _Read(_make({"a.txt": b"old but intact"}, method=0) + bytes(end))
+    assert read.names == ["a.txt", "a.txt", "b.txt"]
+    assert [m.is_current for m in read.members] == [True, False, True]
+    assert read.data[0] == b"old but intact"
+    assert isinstance(read.data[1], CorruptionError)
+
+
 def test_a_member_whose_last_size_is_damaged_does_not_hide_the_ones_after() -> None:
     whole = _make(_FILES, method=zipfile.ZIP_STORED)
     data = bytearray(whole[: _directory_at(whole)])
@@ -452,9 +488,12 @@ def test_planted_descriptor_signatures_do_not_cost_their_product() -> None:
 @pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
 def test_damage_anywhere_only_adds_members(method: int, descriptors: bool) -> None:
     """Salvage is add-only: whatever the damage, the default's members come in the same
-    order with the same data, and every byte read is right or an error."""
+    order with the same data, and every byte read is right or an error. Which copy of a
+    name is current changes only from one that cannot be read to an added one."""
     rng = random.Random(f"{method} {descriptors}")
-    files = {f"m{i}": rng.randbytes(rng.randrange(0, 300)) for i in range(8)}
+    files = [(f"m{i % 5}", rng.randbytes(rng.randrange(0, 300))) for i in range(8)]
+    names = {name for name, _ in files}
+    contents = [content for _, content in files]
     whole = _make(files, method=method, descriptors=descriptors)
     more = 0
     for _ in range(150):
@@ -498,10 +537,16 @@ def test_damage_anywhere_only_adds_members(method: int, descriptors: bool) -> No
                 else:
                     assert type(read.data[i]) is type(expected)
             assert type(read.error) is type(default.error)
+            added_names = {read.names[i] for i in added}
+            for i, member in zip(kept, default.members, strict=True):
+                if read.members[i].is_current != member.is_current:
+                    assert member.is_current
+                    assert member.name in added_names
+                    assert isinstance(read.data[i], ArchiveyError)
         for i in added:
             got = read.data[i]
-            if isinstance(got, bytes) and read.names[i] in files:
-                assert got in files.values()
+            if isinstance(got, bytes) and read.names[i] in names:
+                assert got in contents
                 more += 1
     assert more
 

@@ -607,19 +607,24 @@ class _FoundMembers:
     headers: list[FoundHeader]
     #: The position of the first one (``_ZipLocator.index``): after every listed one.
     first_index: int
-    #: The positions of the listed members that cannot be read.
-    lost: frozenset[int]
+    #: The positions of the listed members whose read always fails: no local header
+    #: there, or one the overlap guard or the walk stops at.
+    unreadable: frozenset[int]
     #: Whether the archive is otherwise whole, so each is one its directory leaves out.
     hidden: bool
     #: The listing limit that stopped the search.
     stop: ResourceLimitError | None
 
-    def rank(self, index: int) -> tuple[int, int]:
-        """Which copy of a name is current, the highest: a listed member before a
-        found one, so salvage changes no listed member, unless it cannot be read."""
-        if index >= self.first_index:
-            return 1, index
-        return (0 if index in self.lost else 2), index
+    def replaces(self, index: int, held: int) -> bool:
+        """Whether the member at ``index`` is current rather than the one of its name
+        before it, at ``held``. The listed members come first, so ``held`` ends as the
+        one the default makes current, and a found one replaces it only when it cannot
+        be read: salvage never changes which of two listed copies is current."""
+        return (
+            index < self.first_index
+            or held >= self.first_index
+            or held in self.unreadable
+        )
 
 
 class _UnknownSize(NamedTuple):
@@ -1464,7 +1469,6 @@ class ZipReader(BaseArchiveReader):
         if self._salvage_mode.enabled:
             # A listing that starts over after a failure searches again.
             self._salvage_mode.restart()
-            self._found = None
         walked = self._salvage
         if walked is not None:
             yield from self._iter_walked(walked)
@@ -1508,8 +1512,12 @@ class ZipReader(BaseArchiveReader):
             self._set_bounds(offsets, count=walk.entries_read)
             self._drop_local_walk()
         listed = past.offsets if past is not None else offsets
+        found: _FoundMembers | None = None
         if self._salvage_mode.enabled and not isinstance(failure, ResourceLimitError):
-            self._found = self._search_past_directory(entries, listed, past, failure)
+            # Set only once searched: the members a listing before this one found are
+            # still read by it (``_found_local_header``).
+            found = self._search_past_directory(entries, listed, past, failure)
+            self._found = found
         directory_entries = len(entries)
 
         def build(member_id: int, slot: int, *, keep: bool = False) -> ArchiveMember:
@@ -1524,8 +1532,8 @@ class ZipReader(BaseArchiveReader):
             assert past is not None
             return self._member_past_damage(past, slot, listed[slot])
 
-        yield from self._in_data_order(listed, build)
-        self._raise_salvage_stop()
+        yield from self._in_data_order(listed, build, found)
+        self._raise_salvage_stop(found)
         if failure is not None:
             raise noting_search_limit(self._salvage_mode, failure)
         # The end record and the central directory disagree. Info-ZIP unzip and 7-Zip
@@ -1535,12 +1543,14 @@ class ZipReader(BaseArchiveReader):
             self._emit_walk_finding(finding)
 
     def _in_data_order(
-        self, listed: array[int], build: Callable[..., ArchiveMember]
+        self,
+        listed: array[int],
+        build: Callable[..., ArchiveMember],
+        found: _FoundMembers | None,
     ) -> Iterator[ArchiveMember]:
         """The members at the offsets ``listed``, each built by ``build(member_id,
         slot)`` from its position in ``listed``, in data order, with the members
-        salvage found (``_found``) among them."""
-        found = self._found
+        salvage ``found`` among them."""
         if found is not None and found.headers:
             offsets = array("q", listed)
             offsets.extend(header.offset for header in found.headers)
@@ -1554,7 +1564,9 @@ class ZipReader(BaseArchiveReader):
                 return self._found_member(found, member_id, slot)
 
             order = sorted(range(len(offsets)), key=offsets.__getitem__)
-            yield from self._reordered_members(order, build_any, rank=found.rank)
+            yield from self._reordered_members(
+                order, build_any, replaces=found.replaces
+            )
         # Most directories are in data order. Keep that order implicit: a
         # permutation would hold another Python integer per entry across yields.
         elif all(a <= b for a, b in pairwise(listed)):
@@ -1591,20 +1603,19 @@ class ZipReader(BaseArchiveReader):
         salvage = self._header_salvage(self._salvage_mode)
         end = self._end
         claims: list[tuple[int, int]] = []
-        lost: set[int] = set()
-        readable = True
+        unreadable: set[int] = set()
         for slot, entry in enumerate(entries):
             assert entry is not None
             claim, reads = self._entry_claim(entry, slot)
-            if claim is None:
-                lost.add(slot)
-            else:
+            if claim is not None:
                 claims.append(claim)
-            readable = readable and reads
+            if not reads:
+                unreadable.add(slot)
+        damaged = failure is not None or bool(unreadable)
         if past is not None:
             claims += self._walked_claims(salvage, past.walked)
             if past.cut is not None:
-                lost.add(past.cut)
+                unreadable.add(past.cut)
         if entries or end.cd_size == 0:
             claims.append((end.cd_start, end.eocd_offset))
         # With no entry read, what the end record calls the directory may be members.
@@ -1612,7 +1623,7 @@ class ZipReader(BaseArchiveReader):
             (end.eocd_offset, end.eocd_offset + EOCD_SIZE + end.comment_declared)
         )
         return self._search_unclaimed(
-            salvage, claims, listed, lost, damaged=failure is not None or not readable
+            salvage, claims, listed, unreadable, damaged=damaged
         )
 
     def _entry_claim(
@@ -1705,7 +1716,7 @@ class ZipReader(BaseArchiveReader):
         salvage: LocalHeaderSalvage,
         claims: list[tuple[int, int]],
         listed: array[int],
-        lost: set[int],
+        unreadable: set[int],
         *,
         damaged: bool,
     ) -> _FoundMembers:
@@ -1713,9 +1724,9 @@ class ZipReader(BaseArchiveReader):
         not list (``zip.salvage``).
 
         A member found is flagged ``MEMBER_FOUND_BY_SCAN`` when the archive is
-        ``damaged``, and ``MEMBER_HIDDEN`` in one the default reads whole. ``lost``
-        holds the positions in ``listed`` of members that cannot be read, so a copy
-        found under their name is the current one."""
+        ``damaged``, and ``MEMBER_HIDDEN`` in one the default reads whole.
+        ``unreadable`` holds the positions in ``listed`` of members that cannot be read
+        (``_FoundMembers.replaces``)."""
         origin = self._origin
         if self._read_at(0, 4) in _SEGMENT_MARKERS:
             claims.append((0, 4))
@@ -1747,12 +1758,13 @@ class ZipReader(BaseArchiveReader):
             header.offset -= origin
             if header.bound is not None:
                 header.bound -= origin
-        return _FoundMembers(headers, len(listed), frozenset(lost), not damaged, stop)
+        return _FoundMembers(
+            headers, len(listed), frozenset(unreadable), not damaged, stop
+        )
 
-    def _raise_salvage_stop(self) -> None:
+    def _raise_salvage_stop(self, found: _FoundMembers | None) -> None:
         """Raise the listing limit that stopped the salvage search, if one did, after
         the members before it."""
-        found = self._found
         if found is not None and found.stop is not None:
             self._stamp_error_context(found.stop)
             raise found.stop
@@ -1808,7 +1820,7 @@ class ZipReader(BaseArchiveReader):
         order: list[int],
         build: Callable[..., ArchiveMember],
         *,
-        rank: Callable[[int], Any] = int,
+        replaces: Callable[[int, int], bool] | None = None,
     ) -> Iterator[ArchiveMember]:
         """The members of a directory in another order than the data, in data order:
         ``order`` holds each one's directory slot, and ``build(member_id, slot)``
@@ -1828,9 +1840,9 @@ class ZipReader(BaseArchiveReader):
         The names come from a first, muted build of every member, which reports
         nothing and keeps nothing but the names; each member is then built again
         where it is listed, so its reports go to it and to its own place in the
-        walk's replay log (``BaseArchiveReader._pull_replayable``). ``rank(slot)``
-        orders the slots for which copy is current, the highest; salvage ranks the
-        members it found below the listed ones (``_FoundMembers.rank``). Building a
+        walk's replay log (``BaseArchiveReader._pull_replayable``). The copies of a
+        name are gone through by slot, and each replaces the one before as current,
+        unless ``replaces(slot, held)`` says no (``_FoundMembers.replaces``). Building a
         member twice costs only an archive whose directory is out of data order, or a
         salvage listing that found a member (``_in_data_order``). A build that fails
         stops the first one there: the members before it are listed as from a directory
@@ -1846,10 +1858,7 @@ class ZipReader(BaseArchiveReader):
                     # A strict policy's refusal or damage: the listing build raises
                     # it again at this member.
                     break
-        # The directory's last copy of each name, by member id.
-        last: dict[str, int] = {}
-        for member_id in sorted(range(len(names)), key=lambda i: rank(order[i])):
-            last[names[member_id]] = member_id
+        last = self._current_copies(names, order, replaces)
         members: list[ArchiveMember] = []
         for member_id, slot in enumerate(order):
             try:
@@ -1857,7 +1866,7 @@ class ZipReader(BaseArchiveReader):
             except BaseException:
                 # The build failed (damage, a strict refusal or a raising callback):
                 # only the members before this one are kept.
-                self._keep_current_in(members, names, last, rank)
+                self._keep_current_in(members, names, order, last, replaces)
                 raise
             if member_id < len(names) and last[names[member_id]] != member_id:
                 member.is_current = False
@@ -1868,35 +1877,46 @@ class ZipReader(BaseArchiveReader):
             except GeneratorExit:
                 # The walk stopped here, at a listing limit or a failure while this
                 # member was listed: it and the members after it are not kept.
-                self._keep_current_in(members[:member_id], names, last, rank)
+                self._keep_current_in(members[:member_id], names, order, last, replaces)
                 raise
 
     @staticmethod
+    def _current_copies(
+        names: list[str],
+        order: list[int],
+        replaces: Callable[[int, int], bool] | None,
+    ) -> dict[str, int]:
+        """The member id of each name's current copy (``_reordered_members``)."""
+        current: dict[str, int] = {}
+        for member_id in sorted(range(len(names)), key=order.__getitem__):
+            name = names[member_id]
+            if replaces is not None:
+                held = current.get(name)
+                if held is not None and not replaces(order[member_id], order[held]):
+                    continue
+            current[name] = member_id
+        return current
+
     def _keep_current_in(
+        self,
         kept: list[ArchiveMember],
         names: list[str],
+        order: list[int],
         last: dict[str, int],
-        rank: Callable[[int], Any],
+        replaces: Callable[[int, int], bool] | None,
     ) -> None:
         """Mark again the members ``kept`` before a walk that stopped early
         (``_reordered_members``): a copy the listing never kept supersedes nothing.
-        Of the kept copies of a name whose current copy was not kept, the one the
-        directory lists last is current, as when the directory is in data order."""
-        orphans: dict[str, ArchiveMember] = {}
+        Of the kept copies of a name whose current copy was not kept, the current one
+        is chosen among them alone, so it is the one the directory lists last, as when
+        the directory is in data order."""
+        current = self._current_copies(names[: len(kept)], order, replaces)
         for member_id, member in enumerate(kept):
             name = names[member_id] if member_id < len(names) else None
             if name is None or last[name] < len(kept):
                 continue
-            member.is_current = False
-            member._superseded_by_name = True
-            held = orphans.get(name)
-            if held is None or rank(_directory_position(member)) > rank(
-                _directory_position(held)
-            ):
-                orphans[name] = member
-        for member in orphans.values():
-            member.is_current = True
-            member._superseded_by_name = False
+            member.is_current = current[name] == member_id
+            member._superseded_by_name = not member.is_current
 
     def _charge_held_directory(self, held: int) -> None:
         """Stop holding directory entries: their text passed ``max_metadata_bytes``.
@@ -2008,10 +2028,11 @@ class ZipReader(BaseArchiveReader):
         """
         cut = walked.cut
         cut_name: str | None = None
+        found: _FoundMembers | None = None
         if self._salvage_mode.enabled and not isinstance(
             walked.error, ResourceLimitError
         ):
-            self._found = self._search_past_walk(walked)
+            found = self._found = self._search_past_walk(walked)
 
         def build(member_id: int, index: int, *, keep: bool = False) -> ArchiveMember:
             nonlocal cut_name
@@ -2028,8 +2049,8 @@ class ZipReader(BaseArchiveReader):
                 self._apply_descriptor(member, walked, index)
             return member
 
-        yield from self._in_data_order(walked.offsets, build)
-        self._raise_salvage_stop()
+        yield from self._in_data_order(walked.offsets, build, found)
+        self._raise_salvage_stop(found)
         raise noting_search_limit(
             self._salvage_mode, self._walked_error(walked, cut_name)
         )
@@ -4784,11 +4805,6 @@ class ZipReader(BaseArchiveReader):
             fp, self._fp = self._fp, None
         if fp is not None and fp is not self._source:
             fp.close()
-
-
-def _directory_position(member: ArchiveMember) -> int:
-    """Where ``member``'s entry is in the directory (``ZipReader._reordered_members``)."""
-    return cast("_ZipLocator", member._raw).index
 
 
 def _crc_is_digest(
