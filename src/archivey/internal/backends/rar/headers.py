@@ -287,9 +287,9 @@ class RarMemberInfo:
     comment: str | _Rar3Comment | None = None
     spanned_volumes: bool = False
     # RAR5 ``_RAR5_FILE_UNKNOWN_SIZE``, or a RAR 1.5-4 ``UNP_SIZE`` of all ones:
-    # ``file_size`` is not the member's size. A
-    # merge takes the size from a later part that knows it; a plaintext stored member
-    # that no part sizes takes its packed size, which is its size.
+    # ``file_size`` is not the member's size. A merge takes the size from a later part
+    # that knows it; a plaintext stored member that no part sizes takes its packed
+    # size, which is its size.
     size_unknown: bool = False
     # Where each part's packed bytes sit, as ``(data_offset, size)`` in the
     # concatenated volume space, for a member merged across volumes; empty for a

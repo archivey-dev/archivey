@@ -72,9 +72,9 @@ def _rar3_password_forms(password: str | bytes) -> tuple[bytes, ...]:
 
     RARLAB's programs hash one 16-bit unit for each ``wchar_t``. Where that is 32 bits
     wide (Linux, macOS), a character above U+FFFF gives its low 16 bits; a program with
-    16-bit characters (Windows) gives its two UTF-16 units. The first was
-    measured with ``rar`` 6.23 and ``unrar`` 7.00 on Linux, the second was not. Every
-    other password has the one form.
+    16-bit characters (Windows) gives its two UTF-16 units. The first was measured with
+    ``rar`` 6.23 and ``unrar`` 7.00 on Linux, the second was not. Every other password
+    has the one form.
     """
     utf16 = _normalize_password_utf16le(password)
     text = password.decode("utf8") if isinstance(password, bytes) else password
