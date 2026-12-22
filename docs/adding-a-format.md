@@ -1859,16 +1859,13 @@ The other keys of a format are optional:
 archivey goes by the manifest. The handler needs only `format`, and may leave the other attributes
 at their defaults. If it does set one, the manifest has to say it too: archivey refuses to open the
 file otherwise, and the error names the key. A key archivey doesn't know is an error, so a typo
-doesn't go unnoticed. A package can't add a codec this way yet: call `register_codec()`.
+doesn't go unnoticed. Don't call `register_format()` for the same format too: it is taken by then.
+A package can't add a codec this way yet: call `register_codec()`.
 
 **If your format isn't found,** ask `archivey.formats.list_providers()`, or run
 `archivey --version -v`. Both list the packages found, with what was refused and why: a manifest
 missing from the wheel, a key with the wrong type, a signature another format has. A package that
 isn't listed at all has no entry point, or isn't installed in this environment.
-
-The manifest may say more than the handler, but not less. A handler that sets an attribute its
-manifest leaves out, such as `uses_encoding` without `encoding`, is refused when a file is opened.
-A package with a manifest must not call `register_format()` for that format too.
 
 archivey reads the file when it first needs its list of formats, and runs none of the package's code
 then. The reader's module is imported when a file of its format is opened, and the probe's when a
