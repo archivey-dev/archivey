@@ -677,8 +677,8 @@ compressed TAR's (or cpio's, or another `decompress()` layer's)
 stream as the walk reads headers and skips member data, the start of each compressed
 member a streaming ZIP pass decodes as it passes over it (up to the link-target cap
 and a reparse prefix), a solid folder decoded up to the symlinks whose targets the
-listing reads, the first header a reader parses at open, and a 7z header stored
-compressed, decoded at open. Each
+listing reads, the first header a reader parses at open, a 7z header stored
+compressed, decoded at open, and what a format's reader charges at open. Each
 reader's listing SHALL count from zero, and so SHALL a walk started over after a
 failure. A reader that `ReaderContext.open_nested` builds SHALL also charge what its
 listing decodes to the enclosing listing while that listing runs, so one listing pass of

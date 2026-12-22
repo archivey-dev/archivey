@@ -250,8 +250,9 @@ SHALL make the member's listed `verifiable` `CHECKSUM`.
 `max_metadata_bytes` with what the listing holds, at any time, until the reader closes,
 and SHALL raise `ResourceLimitError` when they would cross it; on a context archivey did
 not build it SHALL bound the kept bytes alone. `ReaderContext.charge_listing_decoded(n)`
-SHALL count `n` toward `max_decoded_bytes` while archivey lists the archive and SHALL do
-nothing during a member read; `decompress()` and `decompress_block()` SHALL NOT draw
+SHALL count `n` toward `max_decoded_bytes` while archivey opens or lists the archive
+(what the open decodes is part of the first listing) and SHALL do nothing during a
+member read; `decompress()` and `decompress_block()` SHALL NOT draw
 that budget themselves.
 `ReaderContext.check_archive_ratio(total, archive_size=, what=)` SHALL raise
 `ResourceLimitError`, stamped as the reader's own refusal, when `total` passes
@@ -276,6 +277,7 @@ return `False` on a context archivey did not build.
 | `declared` or `n` negative, a `bool` or not an `int` | `ArchiveyUsageError`; nothing noted or read |
 | `max_metadata_bytes=100`, kept 60, 40, then 1 | The third `charge_retained_metadata` raises `ResourceLimitError` |
 | `charge_listing_decoded(n)` during a member read | Nothing counted |
+| `max_decoded_bytes=1000`, 600 charged in `open()` and 600 in the first listing | `ResourceLimitError` in the listing |
 | `exclude={LZVN}`, `check_compression_allowed(LZFSE)` | `UnsupportedFeatureError`: LZFSE decodes with LZVN |
 | `max_ratio=10`, threshold 1000, total 1001 of a 100-byte archive | `ResourceLimitError` whose message names `what` |
 | A DMG image with partition CRC-32s, `verify_all()` | The pass runs after the members; a mismatch fails every covered file |

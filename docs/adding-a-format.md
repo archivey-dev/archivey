@@ -745,14 +745,14 @@ These habits keep a crafted file from doing more than raising one of archivey's 
   `ReaderSource.size` when it is not `None`: it is `None` for a stream whose length
   archivey cannot learn cheaply. Refuse a count or length larger than the format can
   hold, and bound a count the format leaves wide open by `config.listing_limits`.
-- **Decompress an index in `iter_members()`, and charge it first.** Before you decode it, call
+- **Charge an index you decompress, before you decompress it.** Call
   `ReaderContext.charge_listing_decoded(size)` with its decoded size, which counts toward
   `ListingLimits.max_decoded_bytes`. Then decode it with `decompress_block()`, which stops at
-  `max_size`. That charge counts only while archivey lists the members: in the handler's `open()`
-  or the reader's `__init__` it does nothing. If you keep the decoded index in memory while you
-  list, also call `charge_metadata(size, what="the index")`, which counts toward
-  `max_metadata_bytes`. If you keep it until the reader closes, call
-  `charge_retained_metadata()` in its place. The compressed bytes need `charge_metadata()` of
+  `max_size`. You can do this in the handler's `open()` or in `iter_members()`. If you keep the
+  decoded index in memory, also charge that toward `max_metadata_bytes`: with
+  `charge_metadata(size, what="the index")` when `iter_members()` reads it and lets it go, or
+  with `charge_retained_metadata()` when the reader keeps it until it closes. Only the second
+  one can be called in `open()`. The compressed bytes need `charge_metadata()` of
   their own only if you keep those too.
 - **Walk trees with a loop and a set of what you have seen**, not recursion. A directory
   that lists itself is then an error, not a hang.
@@ -1035,7 +1035,7 @@ with the limit and keeps nothing.
 | `hold(member)` | `max_members`, `max_metadata_bytes` | listing (`walk()`, `iter_members()`) | until the member is yielded, or the walk ends |
 | `charge_metadata(n, what=)` | `max_metadata_bytes` | listing | until the walk ends |
 | `charge_retained_metadata(n, what=)` | `max_metadata_bytes` | any time | until the reader closes |
-| `charge_listing_decoded(n)` | `ListingLimits.max_decoded_bytes` | listing (does nothing in a member read) | for the listing |
+| `charge_listing_decoded(n)` | `ListingLimits.max_decoded_bytes` | open and listing (does nothing in a member read) | for the listing |
 | `charge_key_derivation(rounds)` | `max_key_derivation_rounds` | a `NeedsPassword` check | for the whole archive |
 | `skip_decoded(read, n)` | `max_nest_decoded_bytes` | outside a member stream | for the whole archive |
 | `check_decoder_memory(declared, what=)` | `max_decoder_memory` | before making a decoder | nothing is kept |
@@ -1056,7 +1056,8 @@ with the limit and keeps nothing.
 - `charge_listing_decoded(n)` counts bytes decoded to list the archive (a compressed
   catalog block) toward `max_decoded_bytes`. Your reader charges its listing work
   whatever decodes it: your own code, a speedup, `decompress()` or
-  `decompress_block()`, none of which draws this budget itself. During a member read it
+  `decompress_block()`, none of which draws this budget itself. What `open()` charges
+  counts with the first listing. During a member read it
   does nothing: the member's limits hold there.
 - `check_compression_allowed(method)` refuses, with `UnsupportedFeatureError`, a
   compression method `ArchiveyConfig.formats` turns off, and, with

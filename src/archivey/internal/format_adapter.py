@@ -1696,7 +1696,9 @@ class IndexedReaderAdapter(_PluginAdapter):
         plugin_source._progress_reporter = source.progress_reporter
         plugin = self._plugin
         assert isinstance(plugin, IndexedFormatHandler)
-        with self._translated_errors(), self._handle_guard():
+        # What the open decodes (an index) is part of the first listing, as the first
+        # step of a sequential walk is.
+        with self._translated_errors(), self._handle_guard(), self._listing_work():
             reader = plugin.open(plugin_source, context)
             reader = self._resolve_returned(
                 reader,

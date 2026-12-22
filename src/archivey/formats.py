@@ -1722,7 +1722,8 @@ class ReaderContext:
         :meth:`speedup`, :meth:`decompress` or :meth:`decompress_block`, none of
         which draws this budget itself. A member stream's bytes are not charged here.
 
-        Only bytes decoded while archivey lists the archive count: during a member
+        Only bytes decoded while archivey opens or lists the archive count, those of
+        the open with the first listing: during a member
         read the call does nothing, since the member's own limits hold there, and so
         it does in a context archivey did not build. ``nbytes`` is an ``int`` of 0 or
         more.
