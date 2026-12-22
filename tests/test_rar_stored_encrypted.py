@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from archivey import ArchiveyConfig, open_archive
-from archivey.config import RarDecompressor, RarOptions
+from archivey.config import PasswordInput, RarDecompressor, RarOptions
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     CorruptionError,
@@ -28,6 +28,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends.rar import reader as rar_reader, unrar as rar_unrar
 from tests.conftest import requires, requires_binary, requires_unrar_cli
+from tests.rar_util import replace_password_checks
 
 _RAR = Path(__file__).parent / "fixtures" / "rar"
 _RAR5 = _RAR / "encryption_stored_sizes__.rar"
@@ -135,6 +136,29 @@ def test_password_list_picks_the_right_one(
         path, config=_NONE, password=["wrong", "other", "password"]
     ) as archive:
         assert archive.read("size_3001.bin") == _payload(3001)
+
+
+@pytest.mark.parametrize("password", [["wrong", "password"], lambda _: "password"])
+@requires("cryptography")
+def test_blake2sp_member_without_a_password_check_judges_the_candidates(
+    monkeypatch: pytest.MonkeyPatch, password: PasswordInput
+) -> None:
+    """``rar -htb`` records a BLAKE2sp and no CRC32: it tells the right password from a
+    wrong one as a CRC32 does, with no program."""
+    data = replace_password_checks(
+        (_RAR / "encryption_blake2sp.rar").read_bytes(), "password"
+    )
+    _refuse_processes(monkeypatch)
+    with open_archive(io.BytesIO(data), password="password") as reader:
+        expected = [reader.read(m) for m in reader.members()]
+    assert any(expected)
+    with open_archive(io.BytesIO(data), password=password) as reader:
+        assert [reader.read(m) for m in reader.members()] == expected
+    with (
+        open_archive(io.BytesIO(data), password=["wrong", "no"]) as reader,
+        pytest.raises(EncryptionError, match="any of the passwords"),
+    ):
+        reader.read(reader.members()[0])
 
 
 @requires("cryptography")

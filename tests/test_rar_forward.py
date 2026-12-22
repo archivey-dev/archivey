@@ -50,7 +50,7 @@ from tests.conftest import (
     requires_unrar_cli,
     unrar_reads_from_pipes,
 )
-from tests.rar_util import _rar3_block
+from tests.rar_util import _rar3_block, member_infos
 from tests.streams_util import open_mode
 from tests.test_audit_rar_iso_dir import (
     _rar3_build,
@@ -839,6 +839,25 @@ def test_several_passwords_pick_the_one_a_rar5_check_accepts(tmp_path: Path) -> 
     ) as reader:
         got = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
     assert got == files
+
+
+@requires_unrar_cli()
+@requires("cryptography")
+@pytest.mark.usefixtures("rolling_unrar")
+def test_a_pipe_pass_with_a_password_provider_checks_the_first_member() -> None:
+    """The provider is asked only once the first member is listed: that member's
+    tweaked digest is still checked."""
+    raw = bytearray((_FIXTURES / "encryption_solid__.rar").read_bytes())
+    first = member_infos(bytes(raw), "password")[0]
+    raw[first.data_offset + first.compress_size - 16] ^= 1
+    with open_archive(
+        _pipe(bytes(raw)), pipe=True, password=lambda _: "password"
+    ) as reader:
+        pass_ = iter(reader.stream_members())
+        _, stream = next(pass_)
+        assert stream is not None
+        with pytest.raises(CorruptionError):
+            stream.read()
 
 
 @requires_unrar_cli()

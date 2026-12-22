@@ -1652,12 +1652,12 @@ member's own read starts:
   ends short SHALL reject the candidate. A member that fits the prefix is checked against
   its CRC, which confirms;
 - the **full check** reads the whole member and compares its CRC;
-- a **stored** RAR 2.9+ or RAR5 member in one part that records a CRC32 SHALL be judged
+- a **stored** RAR 2.9+ or RAR5 member in one part that records a digest SHALL be judged
   by decrypting it natively (`Use RARLAB unrar only for member data that needs it`) and
-  comparing its CRC, a RAR5 tweaked CRC after the same transform under the candidate's
-  HashKey, with no external program: every wrong key decrypts a stored member to bytes
-  of the right length, so only the CRC can tell. The member's own read is then also
-  native.
+  comparing its CRC32 (its BLAKE2sp when it records no CRC32), a RAR5 tweaked digest
+  after the same transform under the candidate's HashKey, with no external program:
+  every wrong key decrypts a stored member to bytes of the right length, so only the
+  digest can tell. The member's own read is then also native.
 
 In a non-solid archive each such member is judged on its own data. In a solid archive,
 and for the pass over a whole archive, the candidates are judged once, on the first
