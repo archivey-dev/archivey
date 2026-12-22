@@ -1317,9 +1317,10 @@ class ArchiveyConfig:
     other than Latin: a few Japanese, Chinese, Korean or Russian names usually settle
     it, while ``café.txt`` alone reads the same in too many code pages. A name is
     guessed from the names listed up to it, so a pipe and a file give the same names,
-    and until those settle the code page a name keeps the format's own fallback; the
-    first folder's name often does. A guess can be wrong. Comments and user names are
-    never guessed.
+    unless a ZIP's two headers for a member disagree on its name or UTF-8 flag. Until
+    those names settle the code page, a name keeps the format's own fallback; the first
+    folder's name often does. A guess can be wrong. Comments and user names are never
+    guessed.
     """
 
     if TYPE_CHECKING:
