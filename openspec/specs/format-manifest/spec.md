@@ -101,6 +101,8 @@ package's fault SHALL NOT change another's outcome, nor raise.
 | Two packages with an entry point expose one top-level name | `refused`, both, also when one manifest is wrong or the caller asks for one package only |
 | A package whose metadata has no name | Left out |
 | An editable install whose `.pth` file has an `import` line, or a file list without the package | `refused` |
+| A list of installed files that does not parse or is not UTF-8 | `unreadable` |
+| Another installed package, a plugin or not, whose metadata is damaged | No change |
 | No manifest, not TOML, over 1 MiB, or a value of the wrong shape | `unreadable` |
 | `api` of another major, or a higher minor | `incompatible`, with both versions and the names of its formats |
 
