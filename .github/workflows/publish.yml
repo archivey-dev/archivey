@@ -144,9 +144,8 @@ jobs:
       # One step each, not one over dist/: each project gets its own token, and a refused
       # upload leaves those before it published. The format package goes first, because
       # archivey's extras need it from the moment archivey is up. skip-existing lets a
-      # re-run finish
-      # the missing one instead of failing on the files that are already up (a PyPI
-      # filename can never be uploaded twice).
+      # re-run finish the missing one instead of failing on the files that are already up
+      # (a PyPI filename can never be uploaded twice).
       # attestations: the action signs each file and uploads a PEP 740 attestation, which
       # PyPI shows as provenance (the 0.2.0rc1 files of both projects have one). Setting it
       # pins today's default. It still needs Trusted Publishing (no password:) and a
