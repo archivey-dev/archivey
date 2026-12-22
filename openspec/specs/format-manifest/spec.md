@@ -129,6 +129,7 @@ in `missing` and the reason in its `reason`. A `FormatPolicy` MAY list the name.
 | The handler's module fails to import something, or is not what the manifest says | `PackageNotInstalledError` with the reason |
 | The package is in use, and archivey did not take this one of its formats | `PackageNotInstalledError` that says so, with the reason for this format alone and no install command |
 | The handler sets something its manifest leaves out (`uses_encoding` without `encoding`, one more extension) | The open is refused, naming the attribute and the key; the manifest MAY say more than the handler |
+| A class attribute of the handler has a wrong type, such as `requires = None` | The open is refused with `PackageNotInstalledError`, naming the package |
 | The package's module calls `register_format()` for the format too | `ArchiveyUsageError` that names the manifest |
 | A file nothing detects, while a package has a format archivey did not take | The detection error names the package and `list_providers()` |
 | A name in no manifest | `ArchiveyUsageError` |
@@ -191,6 +192,8 @@ package's fault SHALL NOT change another's outcome, nor raise.
 | Two packages with an entry point expose one top-level name | `refused`, both, also when one manifest is wrong or the caller asks for one package only |
 | A package whose metadata has no name | Left out |
 | An editable install whose `.pth` file has an `import` line, or a file list without the package | `refused` |
+| A list of installed files that does not parse or is not UTF-8 | `unreadable` |
+| Another installed package, a plugin or not, whose metadata is damaged | No change |
 | No manifest, not TOML, over 1 MiB, or a value of the wrong shape | `unreadable` |
 | `api` of another major, or a higher minor | `incompatible`, with both versions and the names of its formats |
 
