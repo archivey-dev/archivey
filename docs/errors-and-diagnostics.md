@@ -79,6 +79,15 @@ catch-all for archive problems never hides a bug. The ones you're most likely to
 object raises `TypeError`, and asking for a member name the archive doesn't have raises `KeyError`,
 as a dictionary would.
 
+### Bugs in a plugin
+
+A format or codec plugin that breaks archivey's plugin interface raises
+`archivey.exceptions.PluginError`. The archive may be fine and so may your code, so it is
+neither an `ArchiveyError` nor an `ArchiveyUsageError`. Report it to the package that ships the
+plugin: the message ends with its name, which is also in `e.provider`, and `e.plugin` is the name
+of the plugin's class. An error in the plugin's own code, such as an `AttributeError`, reaches you
+as it is.
+
 ## Damaged archives
 
 `members()` raises if the archive is damaged partway through its list of members, and gives you

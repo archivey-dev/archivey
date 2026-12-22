@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, overload
 from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode, SeekIndexContext
-from archivey.exceptions import ArchiveyError, ArchiveyUsageError
+from archivey.exceptions import ArchiveyError, ArchiveyUsageError, PluginError
 from archivey.formats import CodecCall, ProbeContext
 from archivey.internal import logs
 from archivey.internal.config import StreamConfig
@@ -43,6 +43,7 @@ from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
 from archivey.internal.native_codec import NativeTarget
 from archivey.internal.open_names import is_plugin_name
 from archivey.internal.overrides import override
+from archivey.internal.plugin_errors import codec_plugin_error, name_plugin_error
 from archivey.internal.providers import check_new_provider
 from archivey.internal.registry import _optional, get_registry
 from archivey.internal.resource_usage import handler_name
@@ -181,6 +182,10 @@ class PluginCodec(StreamCodec):
 
     @override
     def translate(self, exc: Exception) -> ArchiveyError | None:
+        if isinstance(exc, PluginError):
+            # Not the archive's fault, whatever the handler maps.
+            name_plugin_error(exc, self.handler, self.handler.stream_format, codec=True)
+            return None
         return self.handler.translate_exception(exc)
 
     @override
@@ -316,7 +321,7 @@ def handler_seek_points(
     if blocks is _INDEX_FAILED:
         return [], None
     if not isinstance(blocks, Iterator):
-        raise ArchiveyUsageError(
+        raise codec_plugin_error(
             f"{codec_name}: seek_index() must be a generator of BlockStart, not "
             + type(blocks).__name__
         )
@@ -344,7 +349,7 @@ def handler_seek_points(
             else:
                 charge = weight
         if problem is not None:
-            raise ArchiveyUsageError(
+            raise codec_plugin_error(
                 f"{codec_name}: seek_index() gave a bad block: {problem}"
             )
         last = (block.input_offset, block.output_offset)
@@ -357,11 +362,11 @@ def handler_seek_points(
     if size is not None and (
         isinstance(size, bool) or not isinstance(size, int) or size < 0
     ):
-        raise ArchiveyUsageError(
+        raise codec_plugin_error(
             f"{codec_name}: seek_index() returned a bad size: {size!r}"
         )
     if size is not None and last is not None and last[1] > size:
-        raise ArchiveyUsageError(
+        raise codec_plugin_error(
             f"{codec_name}: seek_index() gave a block past its size"
         )
     if held is not None:
@@ -420,6 +425,9 @@ def _call_index_hook(
             return next(blocks)
         except StopIteration as stop:
             return _IndexEnd(stop.value)
+    except PluginError as exc:
+        name_plugin_error(exc, handler, handler.stream_format, codec=True)
+        raise
     except Exception as exc:
         error = (
             exc if isinstance(exc, ArchiveyError) else handler.translate_exception(exc)
@@ -473,6 +481,9 @@ def apply_stored_metadata(
     head = ctx.peek_header(handler.metadata_head)
     try:
         record = handler.stored_metadata(head)
+    except PluginError as exc:
+        name_plugin_error(exc, handler, handler.stream_format, codec=True)
+        raise
     except Exception as exc:
         if isinstance(exc, ArchiveyError) or handler.translate_exception(exc):
             return
@@ -712,7 +723,7 @@ def core_decompressor(call: CodecCall, stream_format: StreamFormat) -> Decompres
     usage record, kept in the call's lease so the stream gives back a decoder child
     it holds when it releases the handler's decompressor."""
     if stream_format is not StreamFormat.XZ:
-        raise ArchiveyUsageError(
+        raise codec_plugin_error(
             f"CodecCall.core_decompressor() serves StreamFormat.XZ only, not "
             f"{stream_format!r}"
         )
@@ -793,7 +804,7 @@ def _bytes_at(
     and the prefix is not the whole source. Short or empty at EOF.
     """
     if offset < 0 or length < 0:
-        raise ArchiveyUsageError(
+        raise codec_plugin_error(
             f"ProbeContext reads need a non-negative offset and length, not "
             f"{offset} and {length}"
         )
@@ -851,7 +862,7 @@ def probe_context(
                 )
             return window
         if isinstance(end, bool) or not isinstance(end, int) or end < 0:
-            raise ArchiveyUsageError(
+            raise codec_plugin_error(
                 f"ProbeContext.decodes() takes a non-negative end, not {end!r}"
             )
         if source_length is not None and end > source_length:

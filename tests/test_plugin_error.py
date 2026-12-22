@@ -1,0 +1,268 @@
+"""``PluginError``: what a plugin that breaks the plugin interface raises, and which
+plugin and package it names."""
+
+from __future__ import annotations
+
+import io
+import pickle
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from archivey import (
+    ArchiveFormat,
+    ArchiveMember,
+    ArchiveyError,
+    ArchiveyUsageError,
+    CorruptionError,
+    MemberType,
+    StreamFormat,
+    open_archive,
+    open_stream,
+)
+from archivey.cli.main import main
+from archivey.exceptions import PluginError
+from archivey.formats import (
+    BlockStart,
+    CodecCall,
+    CodecHandler,
+    ForwardStream,
+    Magic,
+    MemberSpan,
+    ReaderContext,
+    SequentialFormatHandler,
+    SequentialReader,
+    register_codec,
+    register_format,
+)
+from archivey.internal.format_adapter import registration_scope
+
+if TYPE_CHECKING:
+    Walk = Callable[["_Reader", ForwardStream], Iterator[Any]]
+
+_FORMAT = ArchiveFormat("toybug")
+_CODEC = StreamFormat("toyplain")
+_DATA = b"TBUG" + b"payload"
+
+
+class _Reader(SequentialReader):
+    broken: Walk
+
+    def __init__(self, context: ReaderContext) -> None:
+        self.context = context
+
+    def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+        return type(self).broken(self, stream)
+
+    def translate_exception(self, exc: Exception) -> ArchiveyError | None:
+        return CorruptionError(f"claimed: {exc}")
+
+
+def _handler(walk: Walk) -> type[SequentialFormatHandler]:
+    class Reader(_Reader):
+        broken = walk
+
+    class ToyHandler(SequentialFormatHandler):
+        format = _FORMAT
+        magic = (Magic(0, b"TBUG"),)
+
+        def open_sequential(self, context: ReaderContext) -> _Reader:
+            return Reader(context)
+
+        @classmethod
+        def translate_exception(cls, exc: Exception) -> ArchiveyError | None:
+            return CorruptionError(f"claimed: {exc}")
+
+    return ToyHandler
+
+
+class _Plain:
+    """Gives its input back, and may report a block that is not a ``BlockStart``."""
+
+    eof = False
+    needs_input = True
+    unused_data = b""
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        del max_length
+        return data
+
+
+class _BadBlocks(_Plain):
+    def block_starts(self) -> list[BlockStart]:
+        return ["not a block"]  # type: ignore[list-item]
+
+
+class ToyCodec(CodecHandler):
+    stream_format = _CODEC
+
+    def decompressor(self, call: CodecCall) -> Any:
+        del call
+        return _Plain()
+
+    def translate_exception(self, exc: Exception) -> ArchiveyError | None:
+        return CorruptionError(f"claimed by the codec: {exc}")
+
+
+class BadBlockCodec(ToyCodec):
+    restart_points = True
+
+    def decompressor(self, call: CodecCall) -> Any:
+        del call
+        return _BadBlocks()
+
+
+def _yields_none(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
+    del reader, stream
+    yield None
+
+
+def _yields_no_member(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
+    del reader, stream
+    yield MemberSpan("name")  # type: ignore[arg-type]
+
+
+def _holds_twice(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
+    del stream
+    member = ArchiveMember(name="a", type=MemberType.FILE)
+    reader.context.hold(member)
+    reader.context.hold(member)
+    yield MemberSpan(member)
+
+
+def _bad_count(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
+    del stream
+    reader.context.charge_retained_metadata(-1, what="a table")
+    yield None
+
+
+def _reads_handed_off(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
+    del reader
+    stream.decompress(StreamFormat.GZIP)
+    stream.read(1)
+    yield None
+
+
+@pytest.mark.parametrize("provider", ["toy-pkg", None])
+@pytest.mark.parametrize(
+    "walk",
+    [_yields_none, _yields_no_member, _holds_twice, _bad_count, _reads_handed_off],
+)
+def test_a_format_plugins_bug_names_it_and_is_no_archive_error(
+    walk: Walk, provider: str | None
+) -> None:
+    """Every kind of check, in archivey's adapter and in the objects a plugin holds,
+    though the handler maps every exception to ``CorruptionError``."""
+    with registration_scope():
+        register_format(_handler(walk), provider=provider)
+        with (
+            pytest.raises(PluginError) as raised,
+            open_archive(io.BytesIO(_DATA)) as reader,
+        ):
+            reader.members()
+    error = raised.value
+    assert not isinstance(error, (ArchiveyError, ArchiveyUsageError))
+    assert not isinstance(error, (TypeError, ValueError))
+    assert (error.plugin, error.provider) == ("ToyHandler", provider)
+    package = f" from {provider}" if provider else ""
+    assert str(error) == f"{error.message} (a bug in the plugin ToyHandler{package})"
+    again = pickle.loads(pickle.dumps(error))
+    assert (str(again), again.provider) == (str(error), provider)
+
+
+def test_a_codecs_bug_names_the_codec() -> None:
+    with registration_scope():
+        register_codec(BadBlockCodec, provider="codec-pkg")
+        with (
+            pytest.raises(PluginError, match="BlockStart") as raised,
+            open_stream(io.BytesIO(b"abc"), format=_CODEC, seekable=True) as stream,
+        ):
+            stream.read()
+    assert (raised.value.plugin, raised.value.provider) == (
+        "BadBlockCodec",
+        "codec-pkg",
+    )
+
+
+@pytest.mark.parametrize("ask", ["speedup", "check_decoder_memory"])
+def test_a_codecs_wrong_call_names_the_codec(ask: str) -> None:
+    class Asks(ToyCodec):
+        def decompressor(self, call: CodecCall) -> Any:
+            if ask == "speedup":
+                call.speedup("nonesuch")  # type: ignore[call-overload]
+            call.check_decoder_memory(-1, what="a table")
+
+    with registration_scope():
+        register_codec(Asks)
+        with (
+            pytest.raises(PluginError) as raised,
+            open_stream(io.BytesIO(b"abc"), format=_CODEC) as stream,
+        ):
+            stream.read()
+    assert raised.value.plugin == "Asks"
+
+
+def test_a_codecs_bug_inside_a_format_plugin_names_the_codec() -> None:
+    def walk(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
+        del reader
+        stream.read_exact(4)
+        stream.decompress(_CODEC).read(3)
+        yield None
+
+    with registration_scope():
+        register_codec(BadBlockCodec, provider="codec-pkg")
+        register_format(_handler(walk), provider="toy-pkg")
+        with (
+            pytest.raises(PluginError, match="BlockStart") as raised,
+            open_archive(io.BytesIO(_DATA)) as reader,
+        ):
+            reader.members()
+    assert raised.value.provider == "codec-pkg"
+
+
+def test_a_format_plugins_bug_under_a_codec_names_the_format() -> None:
+    """The codec's translator sees an error its input raised; it is not the codec's."""
+
+    def walk(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
+        stream.read_exact(4)
+        taken = stream.take(4)
+        decoded = reader.context.decompress(taken, _CODEC)
+        stream.read(1)  # Moves the walk past what the codec is about to read.
+        decoded.read()
+        yield None
+
+    with registration_scope():
+        register_codec(ToyCodec, provider="codec-pkg")
+        register_format(_handler(walk), provider="toy-pkg")
+        with (
+            pytest.raises(PluginError, match="moved past") as raised,
+            open_archive(io.BytesIO(_DATA)) as reader,
+        ):
+            reader.members()
+    assert (raised.value.plugin, raised.value.provider) == ("ToyHandler", "toy-pkg")
+
+
+def test_the_message_is_escaped() -> None:
+    error = PluginError("bad \x1b[2K name")
+    assert error.raw_message == "bad \x1b[2K name"
+    assert "\x1b" not in str(error)
+    assert (error.plugin, error.provider) == (None, None)
+    assert str(error) == error.message
+
+
+@pytest.mark.parametrize("command", ["list", "test", "extract"])
+def test_the_cli_prints_the_error(tmp_path: Path, command: str) -> None:
+    path = tmp_path / "a.toybug"
+    path.write_bytes(_DATA)
+    args = [command, str(path)]
+    if command == "extract":
+        args += ["-d", str(tmp_path / "out")]
+    err = io.StringIO()
+    with registration_scope():
+        register_format(_handler(_yields_none), provider="toy-pkg")
+        code = main(args, out=io.StringIO(), err=err)
+    assert code == 1
+    assert "(a bug in the plugin ToyHandler from toy-pkg)" in err.getvalue()
+    assert "Traceback" not in err.getvalue()

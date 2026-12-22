@@ -17,13 +17,12 @@ import pytest
 
 from archivey import (
     ArchiveyConfig,
-    ArchiveyUsageError,
     CorruptionError,
     DiagnosticCode,
     DiagnosticPolicy,
     open_stream,
 )
-from archivey.exceptions import DiagnosticRaisedError
+from archivey.exceptions import DiagnosticRaisedError, PluginError
 from archivey.formats import BlockStart, CodecCall, register_codec
 from archivey.internal.codec_adapter import handler_seek_points
 from archivey.internal.diagnostics_collector import DiagnosticCollector
@@ -189,7 +188,7 @@ def test_an_unmapped_error_from_the_index_propagates(indexed: None) -> None:
 def test_a_bad_index_is_a_usage_error(indexed: None, index: object, match: str) -> None:
     _IndexedHandler.index = index
     with (
-        pytest.raises(ArchiveyUsageError, match=match),
+        pytest.raises(PluginError, match=match),
         open_stream(io.BytesIO(blk_compress(*_BLOCKS)), seekable=True) as stream,
     ):
         stream.seek(_OUT[5])
@@ -210,7 +209,7 @@ def test_a_none_from_the_index_is_a_usage_error(
     """``None`` is not how a hook says its index is damaged: that is an error."""
     monkeypatch.setattr(_IndexedHandler, "seek_index", hook)
     with (
-        pytest.raises(ArchiveyUsageError, match=match),
+        pytest.raises(PluginError, match=match),
         open_stream(io.BytesIO(blk_compress(*_BLOCKS)), seekable=True) as stream,
     ):
         stream.seek(_OUT[5])

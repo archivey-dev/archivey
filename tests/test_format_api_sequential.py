@@ -48,6 +48,7 @@ from archivey.config import DecoderLimits, SpoolLimits
 from archivey.cost import AccessCost, ListingCost, StreamCapability
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode, MemberTimestampContext
+from archivey.exceptions import PluginError
 from archivey.formats import (
     ForwardStream,
     Magic,
@@ -466,7 +467,7 @@ def test_a_size_other_than_the_data_length_is_a_plugin_bug(
     path = _write(tmp_path, build_toys(_ENTRIES))
     with (
         open_archive(path, format=fmt) as reader,
-        pytest.raises(ValueError, match="data_length"),
+        pytest.raises(PluginError, match="data_length"),
     ):
         reader.members()
 
@@ -491,7 +492,7 @@ def test_a_none_yielded_by_the_walk_is_a_plugin_bug(
     path = _write(tmp_path, build_toys(_ENTRIES))
     # The first step of the walk is taken at open (before=0 fails there).
     with (
-        pytest.raises(TypeError, match="yielded NoneType, not a MemberSpan"),
+        pytest.raises(PluginError, match="yielded NoneType, not a MemberSpan"),
         open_archive(path, format=fmt, streaming=access != "members") as reader,
     ):
         if access == "members":
@@ -511,7 +512,7 @@ def test_a_size_given_to_an_empty_file_is_a_plugin_bug(
     path = _write(tmp_path, build_toys([("empty", MemberType.FILE, b"")]))
     with (
         open_archive(path, format=fmt) as reader,
-        pytest.raises(ValueError, match="data_length 0"),
+        pytest.raises(PluginError, match="data_length 0"),
     ):
         reader.members()
 
@@ -753,7 +754,7 @@ def test_holding_a_member_twice_is_a_plugin_bug(
     fmt = _variant(_HoldingTwiceReader, ContainerFormat("toys-holding"))
     path = _write(tmp_path, build_toys(_ENTRIES))
     with (
-        pytest.raises(ArchiveyUsageError, match="held already"),
+        pytest.raises(PluginError, match="held already"),
         open_archive(path, format=fmt) as reader,
     ):
         reader.members()
@@ -810,10 +811,10 @@ def test_a_charge_outside_a_walk_or_of_a_bad_size_is_a_plugin_bug(
 ) -> None:
     path = _write(tmp_path, build_toys(_ENTRIES))
     fmt = _variant(_ChargingAtOpen, ContainerFormat("toys-charging-at-open"))
-    with pytest.raises(ArchiveyUsageError, match="only while walk"):
+    with pytest.raises(PluginError, match="only while walk"):
         open_archive(path, format=fmt).close()
     fmt = _variant(_ChargingBadSize, ContainerFormat("toys-charging-bad-size"))
-    with pytest.raises(ArchiveyUsageError, match="size of 0 or more"):
+    with pytest.raises(PluginError, match="size of 0 or more"):
         open_archive(path, format=fmt).close()
 
 
@@ -866,7 +867,7 @@ def test_a_wrong_argument_type_is_not_offered_to_the_plugin_translator(
     path = _write(tmp_path, build_toys(_ENTRIES))
     fmt = _variant(reader, container)
     with (
-        pytest.raises(TypeError, match=match),
+        pytest.raises(PluginError, match=match),
         open_archive(path, format=fmt) as opened,
     ):
         opened.members()
@@ -1810,10 +1811,10 @@ def test_decompress_part_way_misuse(rpmish: ArchiveFormat, tmp_path: Path) -> No
     keeps = _variant(Keeps, ContainerFormat("toys-sum16"))
     with open_archive(path, format=keeps) as reader:
         reader.members()
-    with pytest.raises(ArchiveyUsageError, match="handed to decompress"):
+    with pytest.raises(PluginError, match="handed to decompress"):
         seen[0].read(1)
     plain = _variant(Plain, ContainerFormat("toys-bad-size"))
-    with pytest.raises(ValueError, match="compression stream format"):
+    with pytest.raises(PluginError, match="compression stream format"):
         open_archive(path, format=plain)
 
 
@@ -1841,9 +1842,9 @@ def test_decompress_misuse_is_not_offered_to_the_plugin_translator(
             yield from ()
 
     path = _write(tmp_path, build_rpmish())
-    with pytest.raises(ValueError, match="compression stream format"):
+    with pytest.raises(PluginError, match="compression stream format"):
         open_archive(path, format=_variant(Plain, ContainerFormat("toys-bad-size")))
-    with pytest.raises(ArchiveyUsageError, match="handed to decompress"):
+    with pytest.raises(PluginError, match="handed to decompress"):
         open_archive(path, format=_variant(Reuses, ContainerFormat("toys-sum16")))
 
 
@@ -2186,7 +2187,7 @@ class _RewalkReader(_DecodedReader):
 @pytest.mark.parametrize(
     ("broken", "error", "message"),
     [
-        ("none", TypeError, "yielded NoneType, not a MemberSpan"),
+        ("none", PluginError, "yielded NoneType, not a MemberSpan"),
         ("ended", CorruptionError, "walking the archive again ended before"),
     ],
 )
@@ -2205,11 +2206,9 @@ def test_a_walk_run_again_that_breaks_before_its_member(
         fmt = _variant(Reader, ContainerFormat("toys-decoded"))
         with open_archive(path, format=fmt) as reader:
             reader.members()
-            with pytest.raises(error, match=message) as raised:
+            with pytest.raises(error, match=message):
                 reader.read("c.bin")
     assert Reader.walks == 2
-    if error is TypeError:
-        assert not isinstance(raised.value, CorruptionError)
 
 
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
@@ -2361,7 +2360,7 @@ def test_decoded_data_and_data_length_is_a_plugin_bug(
 
     reader_type.walk = walk  # type: ignore[method-assign]
     path = _write(tmp_path, build_decoded(_DECODED_ENTRIES))
-    with pytest.raises(ValueError, match="both data and data_length"):
+    with pytest.raises(PluginError, match="both data and data_length"):
         open_archive(path, format=fmt).members()
     assert closed
 
@@ -2444,7 +2443,7 @@ def test_decoded_rewalk_must_repeat_itself(
     path = _write(tmp_path, build_decoded(_DECODED_ENTRIES))
     with open_archive(path, format=fmt) as reader:
         reader.members()
-        with pytest.raises(ValueError, match="same members in the same order"):
+        with pytest.raises(PluginError, match="same members in the same order"):
             reader.read("b.bin")
 
 
@@ -2504,7 +2503,7 @@ def test_decoded_checked_without_data_is_a_plugin_bug(
     path = _write(tmp_path, build_toys(_ENTRIES))
     with (
         open_archive(path, format=fmt) as reader,
-        pytest.raises(ValueError, match="checked=True and no data"),
+        pytest.raises(PluginError, match="checked=True and no data"),
     ):
         reader.members()
 

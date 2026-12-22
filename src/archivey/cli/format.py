@@ -8,7 +8,7 @@ from datetime import datetime
 
 from archivey.cli.sources import http_error_text, redact, remote_error_text
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
-from archivey.exceptions import ArchiveyError, ArchiveyUsageError
+from archivey.exceptions import ArchiveyError, ArchiveyUsageError, PluginError
 from archivey.terminal import display_path, escape_control_chars
 from archivey.types import (
     ArchiveFormat,
@@ -83,7 +83,7 @@ def format_error_detail(exc: BaseException) -> str:
     ``FileNotFoundError(url)``) is reported by its cause
     (:func:`~archivey.cli.sources.remote_error_text`).
     """
-    if isinstance(exc, (ArchiveyError, ArchiveyUsageError)):
+    if isinstance(exc, (ArchiveyError, ArchiveyUsageError, PluginError)):
         return redact(str(exc))
     if isinstance(exc, OSError) and exc.filename is None:
         # fsspec's ``FileNotFoundError(url)`` for a refused connection: its cause

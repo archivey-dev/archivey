@@ -93,6 +93,33 @@ resuming may complete, and SHALL tell callers to catch `CorruptionError` to hand
 | Member data that ends early, read | `TruncatedError`; caught by `except CorruptionError` and by `except ReadError` |
 | Remote object replaced with a shorter one mid-read, read past its new end | `SourceChangedError`; caught by `except ReadError`, not by `except CorruptionError` |
 
+### Requirement: A plugin's broken interface is neither the archive's nor the caller's fault
+
+The system SHALL define `archivey.exceptions.PluginError(Exception)`, a subclass of
+neither `ArchiveyError` nor `ArchiveyUsageError`, and raise it when a format or codec
+plugin breaks the interface of `archivey.formats` while an archive is detected, opened,
+listed or read. Its `plugin` SHALL be the name of the handler class and its `provider`
+the package that ships it, as `FormatInfo.provider` reports it, and `str(exc)` SHALL end
+with them; each is `None` when archivey does not know it. A codec's fault SHALL name the
+codec's handler, also when a format plugin's member uses that codec. No
+`translate_exception` SHALL be asked about a `PluginError`.
+
+These SHALL keep their own errors: a class refused at registration
+(`ArchiveyUsageError`), a call on a context archivey did not build or after the reader
+was torn down (`ArchiveyUsageError`), a stream that returns more than it was asked for
+(`ValueError`, since it may be the caller's own source), and an exception the plugin's
+code raises itself (that exception, or what `translate_exception` makes of it).
+
+#### Scenario: plugin errors
+
+| Case | Expected |
+| --- | --- |
+| A walk of `ToyHandler`, registered with `provider="toy-pkg"`, yields `None` | `PluginError`, `plugin == "ToyHandler"`, `provider == "toy-pkg"`; not caught by `except ArchiveyError` or `except ArchiveyUsageError` |
+| The same handler maps every exception to `CorruptionError` | The same `PluginError` |
+| The same, registered without `provider=` | `provider is None`; the message names the class alone |
+| A codec plugin reports a bad block inside a member of a format plugin | `plugin` is the codec's handler class |
+| `archivey list` on such an archive | One error line naming the plugin, exit status 1, no traceback |
+
 ### Requirement: Caller misuse remains outside ArchiveyError
 
 The system SHALL define `ArchiveyUsageError(Exception)` outside `ArchiveyError`
@@ -308,10 +335,10 @@ be converted into `CorruptionError`, `TruncatedError`, or another `ArchiveyError
 ### Requirement: Exception messages are inert for terminal display
 
 Exception messages interpolate archive-derived text — a member name, or a destination
-path built from one — and that text is attacker-controlled. Both exception roots
-(`ArchiveyError` and `ArchiveyUsageError`) SHALL escape their `message` at construction,
-losslessly, so the stored message carries no control sequence that could rewrite or spoof
-a terminal line.
+path built from one — and that text is attacker-controlled. The exception roots
+(`ArchiveyError`, `ArchiveyUsageError` and `PluginError`) SHALL escape their `message`
+at construction, losslessly, so the stored message carries no control sequence that
+could rewrite or spoof a terminal line.
 
 The escaped form SHALL be what `message`, `args[0]`, `str(exc)` and `repr(exc)` all
 render, so no accessor hands a caller the raw form by accident.
@@ -367,9 +394,9 @@ is a requirement rather than a style preference:
   `archivey.exceptions.exception_detail()` gives the exception's own text (unescaped,
   as `raw_message_of()` does), or its type name when it has no text.
 
-`ArchiveyError` and `ArchiveyUsageError` SHALL expose `raw_message` — the text as the
-call site wrote it — alongside the escaped `message`, since the escaped form cannot be
-embedded in another message without doubling.
+`ArchiveyError`, `ArchiveyUsageError` and `PluginError` SHALL expose `raw_message` — the
+text as the call site wrote it — alongside the escaped `message`, since the escaped form
+cannot be embedded in another message without doubling.
 
 A filesystem path interpolated into a message SHALL be rendered `/`-separated first
 (`archivey.terminal.display_path()`). Escaping doubles a backslash, so a native Windows path

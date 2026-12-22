@@ -86,8 +86,16 @@ line. How to write the entry: see
   `CodecHandler.probe` with a keyword-only `context` parameter gets an
   `archivey.formats.ProbeContext`. `CodecCall.reopen_input()` lets a decoder read its
   input a second time, from its first byte, when the data can be read twice.
+- `archivey.exceptions.PluginError` is raised when a format or codec plugin breaks the
+  plugin interface while an archive is read. It names the plugin's class and the package
+  that ships it, and is neither an `ArchiveyError` nor an `ArchiveyUsageError`, so it is
+  not mistaken for a damaged archive or for a mistake in your code.
 
 ### Changed
+
+- **Breaking:** what a plugin does wrong while an archive is read raises `PluginError`,
+  where it raised `ArchiveyUsageError`, `TypeError` or `ValueError`. Refusals when a
+  plugin is registered are unchanged.
 
 - **Breaking:** RPM packages are read by a package of archivey's own,
   `archivey-package-formats`, which `[recommended]`, `[all]`, `[free-threaded]` and
