@@ -525,10 +525,9 @@ after any `CD001` descriptors), one descriptor every 2048 bytes, or every 4096 o
 volume with blocks that large. The anchor at block 256, trying 2048-, 512-, 1024- and
 4096-byte blocks, then at the image's last block and 256 before it for 2048. The main
 Volume Descriptor Sequence (the reserve one alone when the main one does not parse),
-following
-Volume Descriptor Pointers, keeping the descriptor with the highest sequence number:
-Primary (the volume name), Partition, and Logical Volume (block size, partition maps,
-where the File Set Descriptor is). Type 1 partition maps and the type 2 metadata
+following Volume Descriptor Pointers, keeping the descriptor with the highest sequence
+number: Primary (the volume name), Partition, and Logical Volume (block size, partition
+maps, where the File Set Descriptor is). Type 1 partition maps and the type 2 metadata
 partition, whose blocks are the data of the metadata file (an Extended File Entry in the
 physical partition). File Entries and Extended File Entries, through strategy-4096
 indirect entries; short and long allocation descriptors; continued allocation

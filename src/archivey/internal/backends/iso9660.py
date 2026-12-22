@@ -193,9 +193,10 @@ class IsoEntry:
 
     ``offset`` is the image offset of its first directory record, its identity. The
     fields after it are that record's, except ``extents``, which holds every record's
-    ``(first data block, declared length)`` in on-disc order. A directory's ``children`` are its
-    entries in on-disc order, ``.`` and ``..`` left out; ``None`` for a file, and for a
-    directory the walk did not enter (one a Rock Ridge ``CL`` entry stands in for).
+    ``(first data block, declared length)`` in on-disc order. A directory's ``children``
+    are its entries in on-disc order, ``.`` and ``..`` left out; ``None`` for a file,
+    and for a directory the walk did not enter (one a Rock Ridge ``CL`` entry stands in
+    for).
     """
 
     offset: int
