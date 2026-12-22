@@ -4809,7 +4809,7 @@ def register_builtin_format(
 
     The format keeps its built-in container, extensions, magic and place among the
     built-in backends, so detection does not change and ``FormatInfo.provider`` is
-    false. A sequential format's compressed pairs are spelled as a plugin's are
+    ``"archivey"``. A sequential format's compressed pairs are spelled as a plugin's are
     (``"ar.gz"``). ``overrides`` sets backend attributes a handler cannot declare
     (``format_table._backend_attributes``).
     """
