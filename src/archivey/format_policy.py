@@ -606,9 +606,16 @@ class FormatPolicy:
     def _allows_provider(self, fmt: ArchiveFormat) -> bool:
         """Whether :attr:`providers` lets the code that identifies, reads and decodes
         ``fmt`` run: what detection asks before it uses one of the format's signals."""
-        return self.providers is None or not any(
-            map(self._provider_refusal, (fmt.container, fmt.stream))
-        )
+        return not self._barred_names(fmt)
+
+    def _barred_names(
+        self, fmt: ArchiveFormat
+    ) -> tuple[ContainerFormat | StreamFormat, ...]:
+        """The halves of ``fmt`` whose provider :attr:`providers` bars."""
+        if self.providers is None:
+            return ()
+        halves = (fmt.container, fmt.stream)
+        return tuple(name for name in halves if self._provider_refusal(name))
 
     def _replacement_for(self, fmt: ArchiveFormat) -> type[IndexedFormatHandler] | None:
         """The plugin :attr:`replace` names to read ``fmt``, else ``None``.
