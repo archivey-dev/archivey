@@ -250,7 +250,10 @@ Rules:
   call starts, against the libraries that core, the hint table and the installed
   manifests declare, so a typo is still an error and cannot leave a library on, and
   a policy that excludes `brotli` stays valid on an install without the compressors
-  (review F7). Method names in `exclude=` are checked against the same three sets.
+  (review F7). `only_libraries` also takes an installed top-level package that nothing
+  declares, since a plugin may import one through `require_library`;
+  `exclude_libraries` refuses it, since excluding it would turn nothing off
+  (maintainer, 2026-12-22). Method names in `exclude=` are checked against the same three sets.
   No library constant leaves core: every one of the 15 `OptionalLibrary` members
   names a library that core's own extras install, so they stay, and a package's
   constant for a library is the same value. `OptionalLibrary` stays a
