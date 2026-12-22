@@ -970,7 +970,7 @@ jobs:
       UV_PYTHON: ${{ matrix.python }}
       # PyPy starts a major collection when the heap reaches this factor times what the
       # last one kept (default 1.82). With the default, each of the four xdist workers
-      # grew to 2.6-3.3 GB, free memory on the 16 GB runner fell to 3.1-3.5 GB, and three
+      # grew to 2.6-3.8 GB, free memory on the 16 GB runner fell to 3.1-3.5 GB, and three
       # scheduled core-only runs (2026-12-03, 12-15, 12-21) lost their runner, as did one
       # of three probe copies. At 1.4 the workers ended at 1.8-2.6 GB, free memory stayed
       # above 6.6 GB, and the suite took the same 25 minutes (probe runs 50801685997 and
