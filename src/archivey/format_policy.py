@@ -686,13 +686,17 @@ class FormatPolicy:
         """Whether ``fmt`` may open under this policy.
 
         Raises:
-            ArchiveyUsageError: ``fmt`` or the policy has a name that no format goes
-                by, as when an archive is opened with it.
+            ArchiveyUsageError: ``fmt`` is not an :class:`~archivey.ArchiveFormat`, or
+                it or the policy has a name that no format goes by, as when an archive
+                is opened with it.
         """
         # Imported here: the arguments' module reads the registry's tables.
         from archivey.internal.format_args import checked_names
 
         call = "FormatPolicy.allows()"
+        check_instance(
+            fmt, ArchiveFormat, call="FormatPolicy.allows(fmt=…)", allow_none=False
+        )
         self._check_names(call)
         checked_names(fmt, call=call)
         return self._refusal(fmt) is None
