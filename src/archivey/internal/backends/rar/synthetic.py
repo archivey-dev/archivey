@@ -626,7 +626,7 @@ def member_size_bound(member: RarMemberInfo, position: int) -> int:
     """At least as many bytes as ``member`` takes as the ``position``-th member of a
     synthetic archive (:attr:`SyntheticMember.size`), known without reading its header
     again: the stored header, a placeholder name in place of the stored one, and the
-    packed data. The copy is charged with it before any header is read."""
+    packed data. A copy can be charged with it before its headers are read again."""
     (_, _, header_size), _, _ = member_headers(member)
     return (
         header_size

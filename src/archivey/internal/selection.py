@@ -37,8 +37,9 @@ class CollectionSelector:
     """The predicate that the collection form of ``members=`` normalizes to.
 
     It also records which entries matched a member, so that the pass that ran it can
-    report each entry that matched nothing (``MEMBER_SELECTOR_UNMATCHED``). It is not
-    iterable, so ``normalize_member_selector`` passes it through as a predicate.
+    report each entry that matched nothing (``MEMBER_SELECTOR_UNMATCHED``).
+    ``normalize_member_selector`` returns it as it is, so a pass can still ask it ahead
+    (``would_select``); it runs no caller code.
     """
 
     __slots__ = (

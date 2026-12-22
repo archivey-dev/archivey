@@ -1542,7 +1542,7 @@ class _Forward(BytesIO):
         self.end = self.tell()
         return data
 
-    def readinto(self, buffer, /) -> int:  # type: ignore[no-untyped-def]
+    def readinto(self, buffer: bytearray | memoryview, /) -> int:
         self.back += self.tell() < self.end
         count = super().readinto(buffer)
         self.end = self.tell()
