@@ -1111,6 +1111,65 @@ class FailedUnit:
         )
 
 
+class _BlockwiseDecompressor:
+    """A liblzma decoder of one xz stream that is given its input a block at a time.
+
+    The liblzma call that writes a block's last byte goes on to the header or the index
+    behind the block when it has that input, and raises when it is damaged; the binding
+    then drops the byte. Here the input stops at each block's end until liblzma has
+    handed out all of the block, so damage behind an intact block costs none of it. For
+    the second decode up to an error (``Decoder.stop_at_units``) only: an ordinary decode
+    does not pay for a second walk and a call per block.
+
+    ``inner`` has taken the stream's header, and ``check`` is the check it names. When
+    the walk gives up on tiny chunks (``checks_only``), the input goes on uncut."""
+
+    def __init__(self, inner: Decompressor, check: int) -> None:
+        self._inner = inner
+        self._walker = _XzBlockWalker(check)
+        self._walker.checks_only = True
+        self._walker.keep_ended = False
+        self._held = bytearray()
+        # The offset of ``_held``'s first byte, as the walker counts.
+        self._pos = STREAM_HEADER_SIZE
+
+    def _next_input(self) -> bytes:
+        """What ``inner`` is given next: ``_held`` up to the end of the block it
+        starts in."""
+        ends = self._walker.block_ends
+        while ends and ends[0][1] <= self._pos:
+            ends.popleft()
+        size = len(self._held)
+        if ends:
+            size = min(size, ends[0][1] - self._pos)
+        piece = bytes(self._held[:size])
+        del self._held[:size]
+        self._pos += size
+        return piece
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        self._walker.feed(data)
+        self._held += data
+        while True:
+            piece = self._next_input() if self._inner.needs_input else b""
+            out = self._inner.decompress(piece, max_length)
+            # Output goes out before a later block's input can raise.
+            if out or self._inner.eof or self.needs_input:
+                return out
+
+    @property
+    def eof(self) -> bool:
+        return self._inner.eof
+
+    @property
+    def unused_data(self) -> bytes:
+        return self._inner.unused_data + bytes(self._held)
+
+    @property
+    def needs_input(self) -> bool:
+        return not self._held and self._inner.needs_input
+
+
 def _prune_block_ends(walker: _XzBlockWalker, out: int) -> None:
     """Drop the walked blocks :func:`_failed_block` no longer needs: every one before
     the last whose output ends before ``out``, the decoded bytes liblzma has handed
@@ -1569,6 +1628,12 @@ class _XzState:
         # The unit that failed, once a decode raised on damage, in source offsets
         # with ``start_offset`` added (``XzDecoder.damaged_unit_bit``).
         self.failed: FailedUnit | None = None
+        self._blockwise = False
+
+    def stop_at_units(self) -> None:
+        """Give liblzma each stream a block at a time (:class:`_BlockwiseDecompressor`).
+        Called before the first ``feed``."""
+        self._blockwise = True
 
     def feed(
         self, data: bytes, max_length: int = -1
@@ -1742,6 +1807,8 @@ class _XzState:
                     ) from e
                 # liblzma accepted the header, so its CRC holds and byte 6 is zero.
                 check = header[7] & 0x0F
+                if self._blockwise:
+                    self._dec = _BlockwiseDecompressor(self._dec, check)
                 self._on_check(check)
                 # Walked for block points, to tell which output each block check
                 # covers (``_note_checked``), and to name the block that fails
@@ -1926,7 +1993,7 @@ class _XzBlockResume:
         self._out = 0
         self.failed: FailedUnit | None = None
         inner.seek(start.compressed_start)
-        self._dec = new_capped_decompressor(limits, natives=natives)
+        self._dec: Decompressor = new_capped_decompressor(limits, natives=natives)
         stream_flags = bytes([0x00, start.check])
         header_crc = zlib.crc32(stream_flags) & 0xFFFFFFFF
         synthetic_header = (
@@ -1938,6 +2005,11 @@ class _XzBlockResume:
             raise CorruptionError(f"XZ synthetic header error: {e}") from e
         # The stream's real header may never be read on this path.
         on_check(start.check)
+        self._check = start.check
+
+    def stop_at_units(self) -> None:
+        """As :meth:`_XzState.stop_at_units`."""
+        self._dec = _BlockwiseDecompressor(self._dec, self._check)
 
     def feed(
         self, data: bytes, max_length: int = -1
@@ -2183,12 +2255,16 @@ class _XzSegmentResume:
         self._points: list[tuple[int, int]] = []
         self._checked: list[tuple[int, int]] = []
         inner.seek(offset)
-        self._dec = new_capped_decompressor(limits, natives=natives)
+        self._dec: Decompressor = new_capped_decompressor(limits, natives=natives)
         try:
             self._dec.decompress(synthetic_stream_header(check))
         except lzma.LZMAError as e:
             raise lzma_error_to_archivey(e, "XZ synthetic header error", limits) from e
         on_check(check)
+
+    def stop_at_units(self) -> None:
+        """As :meth:`_XzState.stop_at_units`."""
+        self._dec = _BlockwiseDecompressor(self._dec, self._check)
 
     def _source(self, pos: int) -> int:
         """The source offset of walk offset ``pos``."""
@@ -2396,6 +2472,12 @@ class XzDecoder(BaseDecoder):
         self._index_enabled = index_enabled
         self._collector = collector
         self._index_built = index_built
+        self._stops_at_units = False
+
+    @override
+    def stop_at_units(self) -> None:
+        self._stops_at_units = True
+        self._engine.stop_at_units()
 
     @classmethod
     def from_point(
@@ -2595,6 +2677,8 @@ class XzDecoder(BaseDecoder):
             usage=self._usage,
             filters_off=self._filters_off,
         )
+        if self._stops_at_units:
+            self._engine.stop_at_units()
         self._comp_cursor = point.compressed_offset
         self._decomp_cursor = point.decompressed_offset
         self._engine_origin = point.decompressed_offset

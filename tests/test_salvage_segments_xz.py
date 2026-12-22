@@ -354,13 +354,22 @@ def test_a_failed_check_names_its_own_block() -> None:
 
 def test_a_damaged_header_names_its_own_block_not_the_one_before() -> None:
     blob, starts = _xz()
-    start, _decoded = starts[4]
+    start, decoded = starts[4]
     damaged = _flipped(blob, start + 2)
     with open_codec_stream(Codec.XZ, io.BytesIO(damaged), config=_config()) as s:
         data, error = _read_to_error(s)
         assert isinstance(error, CorruptionError)
-        assert DATA.startswith(data)
+        assert data == DATA[:decoded]
         assert _engine(s).damaged_unit_bit() == 8 * start
+
+
+def test_each_segment_before_a_damaged_header_gives_its_blocks_whole() -> None:
+    """Neither the first segment nor a later one loses its last block's last byte to
+    the damaged header behind it."""
+    blob, starts = _xz()
+    damaged = _no_index(_flipped(blob, starts[2][0] + 2, starts[5][0] + 2))
+    segments = _salvage(damaged)
+    assert [data for _segment, data in segments] == _expect(starts, {2, 5})
 
 
 def test_an_intact_stream_names_no_damaged_unit() -> None:

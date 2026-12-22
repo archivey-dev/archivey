@@ -16,6 +16,7 @@ import gzip
 import io
 import lzma
 import random
+import tarfile
 import zlib
 from collections.abc import Callable
 from dataclasses import replace
@@ -23,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from archivey import open_archive
 from archivey.config import ProcessIsolation
 from archivey.exceptions import ArchiveyError
 from archivey.internal.config import AcceleratorMode, StreamConfig
@@ -39,6 +41,7 @@ from archivey.internal.streams.decompressor_stream import probe_streams
 from archivey.internal.streams.native_memory import ZLIB_COPY_LEAKS
 from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO, ShortReadNonSeekable
+from tests.test_salvage_segments_xz import _stream as _xz_blocks
 
 
 def _text(size: int, seed: int) -> bytes:
@@ -727,3 +730,69 @@ def test_a_damaged_second_stream_start_keeps_the_first_stream(
     assert expected == 200_000
     source = NonSeekableBytesIO(damaged) if pipe else io.BytesIO(damaged)
     assert _prefix(source, Codec.LZOP, size) == (expected, "CorruptionError")
+
+
+def _flip(blob: bytes, at: int) -> bytes:
+    return blob[:at] + bytes([blob[at] ^ 0x55]) + blob[at + 1 :]
+
+
+@pytest.mark.parametrize("isolated", [False, True], ids=["in-process", "child"])
+@pytest.mark.parametrize("check", [lzma.CHECK_NONE, lzma.CHECK_CRC32, lzma.CHECK_CRC64])
+@pytest.mark.parametrize("damaged", ["block header", "index", "footer", "next stream"])
+def test_an_intact_xz_block_before_the_damage_reads_whole(
+    damaged: str, check: int, isolated: bool
+) -> None:
+    """liblzma writes a block's last byte and goes on to the header or index behind it
+    in the same call, and that call's output is lost when what follows is damaged. The
+    second decode gives it a block at a time, so the last byte is out first, wherever
+    in the stream the read starts."""
+    data, block = PAYLOAD[:200_000], 50_000
+    blob, starts = _xz_blocks(data, check, block=block)
+    whole = len(data)
+    if damaged == "block header":
+        blob = _flip(blob, starts[2][0] + 1)
+        whole = 2 * block
+    elif damaged == "index":
+        index_size = (int.from_bytes(blob[-8:-4], "little") + 1) * 4
+        blob = _flip(blob, len(blob) - 12 - index_size + 1)
+    elif damaged == "footer":
+        blob = _flip(blob, len(blob) - 10)
+    else:
+        blob = blob + _flip(blob, 8)
+    config = replace(
+        _CONFIG,
+        process_isolation=(
+            ProcessIsolation.NATIVE_DECODERS if isolated else ProcessIsolation.NONE
+        ),
+    )
+    for size in (4096, whole, 1 << 20):
+        got, error = _prefix(io.BytesIO(blob), Codec.XZ, size, config)
+        assert (got, error) == (whole, "CorruptionError"), size
+    with open_codec_stream(
+        Codec.XZ, io.BytesIO(blob), config=config, seekable=True
+    ) as stream:
+        stream.seek(block + 10)
+        assert stream.read(whole) == data[block + 10 : whole]
+        with pytest.raises(ArchiveyError):
+            stream.read(1)
+        stream.seek(whole - 1)
+        assert stream.read(1) == data[whole - 1 : whole]
+        with pytest.raises(ArchiveyError):
+            stream.read(1)
+
+
+def test_a_tar_member_that_ends_with_an_intact_xz_block_reads_whole() -> None:
+    """Two members fill the first block of a ``.tar.xz`` exactly, and the second
+    block's header is damaged: ``tar xJf`` extracts both, and so does archivey."""
+    pieces = [_text(1024, seed) for seed in range(4)]
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for i, piece in enumerate(pieces):
+            info = tarfile.TarInfo(f"f{i}")
+            info.size = len(piece)
+            tar.addfile(info, io.BytesIO(piece))
+    # A header block and two data blocks per member.
+    blob, starts = _xz_blocks(out.getvalue(), block=2 * 3 * 512)
+    with open_archive(io.BytesIO(_flip(blob, starts[1][0] + 1))) as reader:
+        members = {m.name: m for m in reader.members_report().members}
+        assert [reader.read(members[f"f{i}"]) for i in range(2)] == pieces[:2]
