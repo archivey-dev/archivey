@@ -2334,9 +2334,8 @@ class BaseArchiveReader(ArchiveReader):
         return ReadAheadStream(
             SharedView(self._track_source_seeks(source), lock=nullcontext()),
             buffer_size,
-            # A large read then returns the file's own bytes, with no copy to join them
-            # to the buffer's; not where a short seek back could decode again.
-            rewind_oversize=not source.seek_is_expensive,
+            # No ``rewind_oversize``: a pass reads each byte of its source once, which on
+            # a remote one is a range request saved per large member.
             holds_errors=False,
         )
 

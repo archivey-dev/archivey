@@ -40,6 +40,11 @@ from archivey.internal.streams.streamtools.binaryio import (
     read_blocking,
 )
 
+# Over an archive's own bytes, a read larger than the buffer also fills the buffer behind
+# it, so the next header comes with the member before it: one read of the source, or one
+# range request, for both. Past this size the copy that splits the two costs more.
+_FILL_PAST = 64 << 10
+
 
 class _ReadsAhead(Protocol):
     def read_ahead(self, need: int, n: int, /) -> bytes: ...
@@ -165,7 +170,13 @@ class ReadAheadStream(DelegatingStream):
                         self._hold_behind(held, err, n)
                         return held
                     raise
-        want = -1 if n < 0 else max(n - buffered, self._buffer_size)
+        need = n - buffered
+        if n < 0:
+            want = -1
+        elif not self._holds_errors and self._buffer_size < need <= _FILL_PAST:
+            want = need + self._buffer_size
+        else:
+            want = max(need, self._buffer_size)
         try:
             if self._read_ahead is not None and n > buffered:
                 data = self._read_ahead(n - buffered, want)
