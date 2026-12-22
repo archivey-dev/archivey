@@ -211,11 +211,15 @@ lost start, §10).
 - **zstd.** Blocks inside a frame share the window, so only frames are restart points.
   A single-frame `.zst` (the `zstd` default) gains nothing. Skippable frames are walked
   past and give no output.
-- **LZ4.** A frame without block independence (`lz4 -BD`) restarts only at the next
-  frame. A broken size chain inside a frame restarts at the next frame too. Without
-  block checksums, damage inside a block may decode without an error, and only the
-  content checksum at the frame's end fails: the segment then does not split, and only
-  the container search (§5) can go on.
+- **LZ4.** The library names no failed block, so the blocks up to the last byte the
+  frame handed out are passed over by their sizes, and the ones after are decoded until
+  one fails. When the block after it fails too, the size stored for that one gives the
+  next target, and so on to the first block that decodes: a size chain that holds is
+  followed, not dropped. A frame without block independence (`lz4 -BD`) restarts only at
+  the next frame. A broken size chain inside a frame restarts at the next frame too.
+  Without block checksums, damage inside a block may decode without an error, and only
+  the content checksum at the frame's end fails: the segment then does not split, and
+  only the container search (§5) can go on.
 - **Codecs without restart points** (§Not in this change): damage in the codec ends
   the decoded stream, as in step 3. The container's search (§5) still runs on the bytes
   decoded before it. A single-file stream of such a codec records `SALVAGE_UNAVAILABLE`.

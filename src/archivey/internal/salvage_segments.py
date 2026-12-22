@@ -128,6 +128,7 @@ class SegmentSearch:
         number: int,
         config: StreamConfig,
         failed_decoded: int | None,
+        failed_output: int,
     ) -> StreamSegment | None:
         """Segment ``number``, after the unit that failed at ``after_bit``
         (:func:`~.streams.codecs.segments.find_next_segment`)."""
@@ -143,6 +144,7 @@ class SegmentSearch:
             draw=self._draw_trial,
             config=config,
             failed_decoded=failed_decoded,
+            failed_output=failed_output,
         )
         if segment is not None and segment.trial_output:
             # A read of the segment decodes its first unit again: the ratio is about
@@ -298,6 +300,7 @@ class SalvageSegments:
             number=number + 1,
             config=config,
             failed_decoded=segments.failed_decoded(number),
+            failed_output=segments.failed_output(number),
         )
         if segment is None:
             self.codec_limit = state.limit_reached

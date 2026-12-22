@@ -28,6 +28,7 @@ from archivey.internal.streams.codecs.whole_unit_segments import WholeUnitSegmen
 if TYPE_CHECKING:
     from archivey.internal.config import StreamConfig
     from archivey.internal.streams.codecs.base import StreamCodec
+    from archivey.internal.streams.codecs.segments import StreamSegment
     from archivey.internal.streams.decompressor_stream import DecompressorStream
 
 __all__ = ["LZIP_SEGMENTS"]
@@ -70,7 +71,9 @@ class _LzipSegments(WholeUnitSegments):
         return True
 
     @override
-    def engine(self, source: BinaryIO, config: StreamConfig) -> DecompressorStream:
+    def engine(
+        self, source: BinaryIO, segment: StreamSegment, config: StreamConfig
+    ) -> DecompressorStream:
         return LzipDecompressorStream(
             source,
             collector=config.collector,

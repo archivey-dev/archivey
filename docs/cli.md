@@ -192,15 +192,16 @@ archivey extract damaged.tar --salvage -d recovered
 part-way, rather than removing the file. With `--overwrite replace`, that partial file replaces a
 file already at its name, so extract into an empty folder. The damage still ends the command with
 the exit code it gives without `--salvage`. TAR (compressed or not), CPIO, ar, `.deb`, RAR, 7z,
-`.gz`, `.lz`, `.zst`, `.bz2` and `.xz` can search; other formats read as usual.
+`.gz`, `.lz`, `.zst`, `.lz4`, `.bz2` and `.xz` can search; other formats read as usual.
 
-In a damaged `.gz`, `.lz`, `.zst`, `.bz2` or `.xz` file, each stretch that decodes again after
-damage becomes a file of its own: `data.txt.bz2` gives `data.txt`, then `data.txt.segment-0002`, and
-so on. An `.xz` written as one block, as `xz` before 5.6 or with one thread does, has nowhere to
-start again. Nor does a `.gz` that `gzip` or `pigz` wrote in one go: only several `.gz` files joined
-together, or one written by `bgzip` or mgzip, can go on past damage. An `.lz` goes on when it has
-several members, as `plzip` writes for a large file, and a `.zst` when it has several frames, as
-`pzstd` writes. The `zstd` tool writes one.
+In a damaged `.gz`, `.lz`, `.zst`, `.lz4`, `.bz2` or `.xz` file, each stretch that decodes again
+after damage becomes a file of its own: `data.txt.bz2` gives `data.txt`, then
+`data.txt.segment-0002`, and so on. An `.xz` written as one block, as `xz` before 5.6 or with one
+thread does, has nowhere to start again. Nor does a `.gz` that `gzip` or `pigz` wrote in one go:
+only several `.gz` files joined together, or one written by `bgzip` or mgzip, can go on past damage.
+An `.lz` goes on when it has several members, as `plzip` writes for a large file, and a `.zst` when
+it has several frames, as `pzstd` writes. The `zstd` tool writes one. An `.lz4` from the `lz4` tool
+goes on at the next block, unless it was written with `-BD`.
 
 A found member may not belong to the archive: a header inside a member's data, or one planted
 there, passes the same checks. Use `--salvage` to recover files from an archive you trust, never

@@ -81,6 +81,7 @@ class _ZstdSegments(FrameSegments):
         draw: Callable[[int], None] | None,
         config: StreamConfig,
         memo: dict[str, Any],
+        failed_output: int = 0,
     ) -> tuple[Trial, int | None] | None:
         """The trial of the frame the seek table lists after the failed one."""
         counted = CountedReads(read_at, max_input)

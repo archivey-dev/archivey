@@ -84,8 +84,10 @@ class WholeUnitSegments(ABC):
     def stream_codec(self) -> StreamCodec: ...
 
     @abstractmethod
-    def engine(self, source: BinaryIO, config: StreamConfig) -> DecompressorStream:
-        """The codec's own decoder over ``source``, which starts at a unit and which it
+    def engine(
+        self, source: BinaryIO, segment: StreamSegment, config: StreamConfig
+    ) -> DecompressorStream:
+        """The codec's own decoder over ``source``, which starts at ``segment`` and which it
         owns. It uses no index of the file: the sizes the units after further damage
         store are not to be trusted."""
 
@@ -167,6 +169,7 @@ class WholeUnitSegments(ABC):
         draw: Callable[[int], None] | None,
         config: StreamConfig,
         memo: dict[str, Any],
+        failed_output: int = 0,
     ) -> tuple[Trial, int | None] | None:
         """No structure says where the next unit starts."""
         return None
@@ -210,7 +213,9 @@ class WholeUnitSegments(ABC):
         def engine() -> BinaryIO:
             raw = SlicingStream(source, segment.compressed_start)
             return self.engine(
-                io.BufferedReader(raw, buffer_size=READ_BUFFER), segment_config
+                io.BufferedReader(raw, buffer_size=READ_BUFFER),
+                segment,
+                segment_config,
             )
 
         return segment_stream(

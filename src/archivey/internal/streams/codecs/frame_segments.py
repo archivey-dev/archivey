@@ -22,6 +22,7 @@ from archivey.internal.streams.decompressor_stream import (
 if TYPE_CHECKING:
     from archivey.formats import Decompressor
     from archivey.internal.config import StreamConfig
+    from archivey.internal.streams.codecs.segments import StreamSegment
 
 
 class _FrameDecode:
@@ -62,7 +63,9 @@ class FrameSegments(WholeUnitSegments):
         )
 
     @override
-    def engine(self, source: BinaryIO, config: StreamConfig) -> DecompressorStream:
+    def engine(
+        self, source: BinaryIO, segment: StreamSegment, config: StreamConfig
+    ) -> DecompressorStream:
         config = replace(
             config, seekable=False, restart_points=config.records_restart_points
         )

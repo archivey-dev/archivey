@@ -20,7 +20,9 @@ whose header passes the codec's header check. Either way the first unit SHALL th
 decode to its end and pass its check (or, without a check, end where its structure
 says). When a structure target fails its header check or that decode, the search SHALL
 run from the byte after the failed unit's start, over the bytes the jump would have
-stepped over. A candidate whose unit ends but fails its check SHALL claim its bytes only
+stepped over. (An LZ4 block that fails still gives the size to the block after it: the
+search runs only once no block of the frame passes or a size is not one a writer
+stores.) A candidate whose unit ends but fails its check SHALL claim its bytes only
 when a size field lands on a header that passes (a BGZF BSIZE, an mgzip `MZ` size, an
 lzip member size, an xz block header's compressed size); otherwise it, and a candidate
 whose decode fails before its unit ends, SHALL claim nothing, and the search SHALL go on

@@ -10,7 +10,7 @@ import gzip
 import io
 import tarfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -31,10 +31,11 @@ from archivey.internal.streams.codecs.segmented import engine_of
 from archivey.internal.streams.codecs.segments import (
     SegmentCodec,
     find_next_segment,
+    open_segment,
     segment_codec,
 )
 from archivey.types import ContainerFormat, StreamFormat, Verification
-from tests.conftest import requires_zstd, zstd_backend
+from tests.conftest import requires, requires_zstd, zstd_backend
 from tests.salvage_util import SALVAGE
 from tests.streams_util import make_lzip_member, seekable_zstd_table
 from tests.test_salvage_segments_xz import _text
@@ -86,9 +87,36 @@ ZSTD = Kind(
     sizes=False,
 )
 
+
+def _lz4(part: bytes, **options: Any) -> bytes:
+    """``part`` as one frame of linked 64 KiB blocks, with a content checksum."""
+    lz4_frame = pytest.importorskip("lz4.frame")
+    options = {
+        "block_size": lz4_frame.BLOCKSIZE_MAX64KB,
+        "content_checksum": True,
+        "store_size": False,
+        **options,
+    }
+    return lz4_frame.compress(part, **options)
+
+
+LZ4 = Kind(
+    Codec.LZ4,
+    StreamFormat.LZ4,
+    "lz4",
+    _lz4,
+    # A block of two bytes that asks for more literals than it holds.
+    b"\x04\x22\x4d\x18\x60\x40\x82\x02\x00\x00\x00\xf0\x00",
+    sizes=False,
+)
+
 KINDS = pytest.mark.parametrize(
     "kind",
-    [LZIP, pytest.param(ZSTD, marks=requires_zstd())],
+    [
+        LZIP,
+        pytest.param(ZSTD, marks=requires_zstd()),
+        pytest.param(LZ4, marks=requires("lz4")),
+    ],
     ids=lambda k: k.suffix,
 )
 
@@ -176,6 +204,7 @@ def _search(
     config: StreamConfig | None = None,
     draw: Callable[[int], None] | None = None,
     failed_decoded: int | None = None,
+    failed_output: int = 0,
 ) -> tuple[Any, SalvageState]:
     from archivey.internal.diagnostics_collector import DiagnosticCollector
 
@@ -196,6 +225,7 @@ def _search(
         config=config,
         draw=draw,
         failed_decoded=failed_decoded,
+        failed_output=failed_output,
     )
     return segment, state
 
@@ -311,8 +341,10 @@ def test_a_lost_start(kind: Kind, tmp_path: Path) -> None:
 def test_a_bomb_in_a_later_unit_is_refused(kind: Kind, tmp_path: Path) -> None:
     blob = _damaged(kind, 0, parts=PARTS[:1]) + kind.make(bytes(64 << 20))
     path = _write(tmp_path, kind, blob)
+    # LZ4 packs at most 255 to 1.
+    config = replace(SALVAGE, decoder_limits=DecoderLimits(max_ratio=100))
     with (
-        open_archive(path, config=SALVAGE) as reader,
+        open_archive(path, config=config) as reader,
         pytest.raises(ResourceLimitError),
     ):
         reader.members()
@@ -409,12 +441,20 @@ def test_an_lzip_version_0_member_ends_the_listing_as_without_salvage(
 
 @pytest.mark.parametrize("container", ["file", "tar"])
 @pytest.mark.parametrize(
-    "suffix", ["gz", "lz", pytest.param("zst", marks=requires_zstd())]
+    "suffix",
+    [
+        "gz",
+        "lz",
+        pytest.param("zst", marks=requires_zstd()),
+        pytest.param("lz4", marks=requires("lz4")),
+    ],
 )
 def test_a_first_unit_the_trial_decoded_counts_once(
     suffix: str, container: str, tmp_path: Path
 ) -> None:
-    make = {"gz": gzip.compress, "lz": make_lzip_member, "zst": _zstd}[suffix]
+    make = {"gz": gzip.compress, "lz": make_lzip_member, "zst": _zstd, "lz4": _lz4}[
+        suffix
+    ]
     big = bytes(4 << 20)
     if container == "tar":
         raw = io.BytesIO()
@@ -567,3 +607,208 @@ class TestZstd:
         contexts = _codes(seen, DiagnosticCode.MEMBER_NAME_UNKNOWN)
         assert [c.offset for c in contexts] == [4 * PART, 9 * PART]
         assert all(c.unchecked == ("name",) for c in contexts)
+
+
+# -- LZ4 ---------------------------------------------------------------------------------
+
+BLOCK = 1 << 16
+BLOCKS_DATA = _text(12 * BLOCK - 999, 31)
+
+
+@dataclass(frozen=True)
+class _Lz4File:
+    """One frame of independent blocks: where each block's size field is, and where
+    the end mark is."""
+
+    blob: bytes
+    blocks: list[int]
+    end: int
+
+    def damaged(self, *blocks: int, sizes: tuple[int, ...] = ()) -> bytes:
+        """The middle of each of ``blocks`` made undecodable, and the size field of
+        each of ``sizes`` made larger than a block can be."""
+        out = bytearray(self.blob)
+        for block in blocks:
+            start = self.blocks[block] + 4
+            # The first token asks for more literals than the block holds.
+            out[start : start + 400] = b"\xff" * 400
+        for block in sizes:
+            out[self.blocks[block] + 2] = 0x55
+        return bytes(out)
+
+
+def _lz4_file(data: bytes = BLOCKS_DATA, **options: Any) -> _Lz4File:
+    blob = _lz4(data, block_linked=False, **options)
+    at = 15 if blob[4] & 0x08 else 7
+    checksum = 4 if blob[4] & 0x10 else 0
+    blocks = []
+    while size := int.from_bytes(blob[at : at + 4], "little") & 0x7FFFFFFF:
+        blocks.append(at)
+        at += 4 + size + checksum
+    return _Lz4File(blob, blocks, at)
+
+
+def _blocks(first: int, end: int | None = None) -> bytes:
+    return BLOCKS_DATA[first * BLOCK : None if end is None else end * BLOCK]
+
+
+LZ4_CHECKS = pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"content_checksum": False},
+        {"block_checksum": True},
+        {"block_checksum": True, "content_checksum": False, "store_size": True},
+    ],
+    ids=["content", "none", "both", "block"],
+)
+
+
+@requires("lz4")
+class TestLz4:
+    @pytest.mark.parametrize("size", [False, True])
+    @LZ4_CHECKS
+    def test_the_header_checksum(self, options: dict[str, Any], size: bool) -> None:
+        for code in (4, 5, 6, 7):
+            blob = _lz4(b"x" * 99, **{**options, "store_size": size}, block_size=code)
+            assert LZ4.segments.candidates(blob, 0, 8 * len(blob)) == [0]
+            for at in range(4, 15 if size else 7):
+                bad = bytearray(blob)
+                bad[at] ^= 0x20
+                assert LZ4.segments.candidates(bytes(bad), 0, 8 * len(bad)) == []
+
+    @pytest.mark.parametrize("flags", [0x62, 0xA0, 0x20])
+    def test_flags_no_frame_has(self, flags: int) -> None:
+        from archivey.internal.streams.codecs.lz4_segments import _header_checksum
+
+        for flags_now, found in ((flags, []), (0x60, [0])):
+            head = bytes([flags_now, 0x40])
+            blob = b"\x04\x22\x4d\x18" + head + bytes([_header_checksum(head)])
+            assert LZ4.segments.candidates(blob, 0, 8 * len(blob)) == found
+
+    @LZ4_CHECKS
+    @pytest.mark.parametrize("bad", [(3,), (0,), (2, 5), (2, 3), (1, 4, 6), (10,)])
+    def test_the_blocks_after_a_damaged_one(
+        self, options: dict[str, Any], bad: tuple[int, ...], tmp_path: Path
+    ) -> None:
+        file = _lz4_file(**options)
+        path = _write(tmp_path, LZ4, file.damaged(*bad))
+        starts = [b + 1 for b in bad if b + 1 not in bad]
+        seen: list[Diagnostic] = []
+        with open_archive(path, config=SALVAGE, on_diagnostic=seen.append) as reader:
+            first, *later = reader.members_report().members
+            assert first.name == "data.txt"
+            assert len(later) == len(starts)
+            for member, start in zip(later, starts, strict=True):
+                assert member.verifiable is (
+                    Verification.CHECKSUM
+                    if options.get("block_checksum")
+                    else Verification.UNLOCKED
+                )
+                end = min((b for b in bad if b > start), default=None)
+                with reader.open(member) as stream:
+                    got = bytearray()
+                    if end is None:
+                        got += stream.read()
+                    else:
+                        with pytest.raises(CorruptionError):
+                            while chunk := stream.read(5000):
+                                got += chunk
+                assert got == _blocks(start, end)
+        regions = _codes(seen, DiagnosticCode.ARCHIVE_REGION_SKIPPED)
+        runs = [b for b in bad if b - 1 not in bad]
+        assert [(r.offset, r.offset + r.length) for r in regions] == [
+            (file.blocks[a], file.blocks[b]) for a, b in zip(runs, starts, strict=True)
+        ]
+
+    @pytest.mark.parametrize("back", [0, 7, 2 * BLOCK + 5])
+    def test_a_segment_inside_a_frame_seeks_back(self, back: int) -> None:
+        file = _lz4_file()
+        blob = file.damaged(3) + _lz4(DATA)
+        segment, _ = _search(LZ4, blob, 0)
+        config = StreamConfig(seekable=True)
+        with open_segment(LZ4.segments, io.BytesIO(blob), segment, config) as stream:
+            whole = _blocks(4) + DATA
+            assert stream.read() == whole
+            stream.seek(back)
+            assert stream.read() == whole[back:]
+
+    def test_a_short_block_does_not_hide_the_failed_one(self) -> None:
+        """A writer that flushes stores blocks shorter than the most a block holds."""
+        lz4_frame = pytest.importorskip("lz4.frame")
+        out = bytearray()
+        starts = []
+        with lz4_frame.LZ4FrameCompressor(block_linked=False, auto_flush=True) as new:
+            out += new.begin()
+            for part in PARTS:
+                starts.append(len(out))
+                out += new.compress(part[:1000])
+            out += new.flush()
+        out[starts[8] + 4 : starts[8] + 100] = b"\xff" * 96
+        segment, _ = _search(LZ4, bytes(out), 0, failed_output=8000)
+        assert segment.compressed_start == starts[9]
+
+    @pytest.mark.parametrize("last", [False, True], ids=["middle", "last"])
+    def test_a_broken_size_goes_on_at_the_next_frame(
+        self, last: bool, tmp_path: Path
+    ) -> None:
+        file = _lz4_file()
+        blob = file.damaged(sizes=(len(file.blocks) - 1 if last else 4,))
+        seen: list[Diagnostic] = []
+        path = _write(tmp_path, LZ4, blob + _lz4(DATA))
+        with open_archive(path, config=SALVAGE, on_diagnostic=seen.append) as reader:
+            _, second = reader.members_report().members
+            assert reader.read(second) == DATA
+        [region] = _codes(seen, DiagnosticCode.ARCHIVE_REGION_SKIPPED)
+        assert region.offset == file.blocks[-1 if last else 4]
+        assert region.offset + region.length == len(blob)
+
+    def test_a_segment_inside_a_frame_goes_on_into_the_next(
+        self, tmp_path: Path
+    ) -> None:
+        file = _lz4_file()
+        path = _write(tmp_path, LZ4, file.damaged(3) + _lz4(DATA) + _lz4_file().blob)
+        with open_archive(path, config=SALVAGE) as reader:
+            _, second = reader.members_report().members
+            assert reader.read(second) == _blocks(4) + DATA + BLOCKS_DATA
+
+    def test_linked_blocks_go_on_at_the_next_frame(self, tmp_path: Path) -> None:
+        frame = bytearray(_lz4(BLOCKS_DATA))
+        frame[5000:5400] = b"\xff" * 400
+        path = _write(tmp_path, LZ4, bytes(frame) + _lz4(DATA))
+        with open_archive(path, config=SALVAGE) as reader:
+            _, second = reader.members_report().members
+            assert reader.read(second) == DATA
+
+    def test_damage_only_the_content_checksum_finds(self, tmp_path: Path) -> None:
+        """No block fails, so the file does not split inside the frame."""
+        data = bytes(range(256)) * 1000
+        file = _lz4_file(data)
+        blob = bytearray(file.blob)
+        blob[file.blocks[1] + 20] ^= 1
+        path = _write(tmp_path, LZ4, bytes(blob))
+        with open_archive(path, config=SALVAGE) as reader:
+            report = reader.members_report()
+        assert [m.name for m in report.members] == ["data.txt"]
+        assert isinstance(report.error, CorruptionError)
+
+    def test_a_cut_file_gives_the_blocks_before_the_cut(self, tmp_path: Path) -> None:
+        file = _lz4_file()
+        path = _write(tmp_path, LZ4, file.damaged(3)[: file.blocks[8] + 50])
+        with open_archive(path, config=SALVAGE) as reader:
+            _, second = reader.members_report().members
+            with reader.open(second) as stream:
+                assert stream.read(4 * BLOCK) == _blocks(4, 8)
+                with pytest.raises(CorruptionError):
+                    stream.read(1)
+
+    def test_the_search_limit_counts_the_blocks(self) -> None:
+        file = _lz4_file()
+        blob = file.damaged(3)
+        limit = file.blocks[4] - file.blocks[2]
+        segment, state = _search(LZ4, blob, 0, limit, failed_output=3 * BLOCK)
+        assert segment is None and state.limit_reached
+        segment, _ = _search(LZ4, blob, 0, 10 * limit, failed_output=3 * BLOCK)
+        assert segment.compressed_start == file.blocks[4]
+        # Without the count, from the frame's first block.
+        assert _search(LZ4, blob, 0)[0].compressed_start == file.blocks[4]

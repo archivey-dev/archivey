@@ -163,6 +163,19 @@ offset is known only when the table and the header of every lost frame agree on 
 frame's size. zstd hands bytes out before the checksum, so a TAR, CPIO or ar walk over a
 damaged `.zst` searches for its next header at every byte.
 
+**Salvage in an LZ4 frame** (`streams/codecs/lz4_segments.py`). The next frame is found
+by its magic, version and header checksum byte. When a frame's blocks are independent,
+as the `lz4` tool writes them, the decode also goes on at the next block of the same
+frame: each block's size is stored before it, and says where the next one starts. liblz4
+decodes only from a frame's start, so those blocks are decoded behind a made-up frame
+header with the same block size and block checksums. The frame's own content checksum
+covers bytes that were lost, so it is not checked, and a segment that starts at a block
+is `CHECKSUM` only when the frame has block checksums (`lz4 -BX`), else `UNLOCKED`.
+Three kinds of damage go on at the next frame only: a damaged block size, a frame with
+linked blocks (`lz4 -BD`, and what Python's `lz4.frame` writes unless told otherwise),
+and damage that no block fails on, which only the content checksum finds. A legacy
+stream has no segments.
+
 ### 2.4 Extract
 
 Nothing here is specific to these formats ([`single-file.md`](single-file.md) §2.4).
