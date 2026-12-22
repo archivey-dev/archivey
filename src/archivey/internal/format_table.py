@@ -19,8 +19,10 @@ directory) is named by its backend class. No reader module registers itself: the
 registry registers the whole table on its first use (:func:`register_core_backends`),
 so ``import archivey`` imports no reader.
 
-Order matters: detection takes the first magic that matches, so deb comes before ar,
-whose magic a ``.deb`` starts with.
+The order does not decide detection between two built-in formats whose signatures
+overlap: a longer signature that starts with a shorter one at the same offset is tried
+first (``registry.BackendRegistry.magic_entries``), so deb's wins over ar's, which a
+``.deb`` starts with.
 """
 
 from __future__ import annotations
