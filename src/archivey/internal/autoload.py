@@ -259,6 +259,27 @@ def why_unusable(name: str) -> tuple[str, MissingComponent] | None:
     return None
 
 
+def registered_packages() -> frozenset[str]:
+    """The packages this process registered formats of."""
+    return frozenset(
+        name
+        for name, (_, info) in _state.packages.items()
+        if info.status is ProviderStatus.LOADED
+    )
+
+
+def with_problems() -> tuple[str, ...]:
+    """The packages with a format or more that this process does not read, by name."""
+    return tuple(
+        sorted(
+            name
+            for name, (_, info) in _state.packages.items()
+            if info.status is not ProviderStatus.LOADED
+            or any(provider == name for provider, _ in _state.left_out)
+        )
+    )
+
+
 def is_installed_provider(name: str) -> bool:
     """Whether an installed plugin package goes by the (normalized) ``name``."""
     if not _state.listed:
