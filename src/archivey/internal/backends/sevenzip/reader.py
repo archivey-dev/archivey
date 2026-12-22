@@ -113,6 +113,7 @@ from archivey.internal.backends.sevenzip.salvage_walk import (
     walk_packed_area,
 )
 from archivey.internal.base_reader import (
+    MAX_LINK_TARGET_BYTES,
     UNREADABLE_LINK_TARGET_ERRORS,
     BaseArchiveReader,
     ReadBackend,
@@ -196,7 +197,7 @@ from archivey.internal.unix_mode import (
     is_special_file_mode,
     special_file_type,
 )
-from archivey.internal.windows_reparse import parse_reparse_data
+from archivey.internal.windows_reparse import parse_reparse_data, shorten_reparse_data
 from archivey.terminal import quoted
 from archivey.types import (
     EXTRA_IS_REPARSE_POINT,
@@ -1070,7 +1071,9 @@ class SevenZipReader(BaseArchiveReader):
         # the link; an abandoned pass leaves its entries for a later listing or pass.
         # Keyed by member id. A value that is an exception is the failed read,
         # raised again when the link resolves, so it gets the handling a direct read
-        # would have got.
+        # would have got. Bytes stay charged to ``max_metadata_bytes`` while they are
+        # here; a reparse point's are cut to what its parse uses. An error is kept without
+        # its traceback, whose frames would weigh three times the error itself.
         self._link_data: dict[int, bytes | ArchiveyError] = {}
         # The link member a data pass is on, and how to open it from that pass's own
         # folder decode. Valid only until the pass moves on; ``extract_all`` reads an
@@ -1884,7 +1887,7 @@ class SevenZipReader(BaseArchiveReader):
         try:
             self._check_member_method(member)
         except UnsupportedFeatureError as exc:
-            self._link_data[member_id] = exc
+            self._link_data[member_id] = exc.with_traceback(None)
             return None
         with ExitStack() as owned:
             stream = owned.enter_context(opener())
@@ -1893,9 +1896,17 @@ class SevenZipReader(BaseArchiveReader):
                     stream, is_reparse_point=is_reparse_point
                 )
             except ArchiveyError as exc:
-                self._link_data[member_id] = exc
+                self._link_data[member_id] = exc.with_traceback(None)
                 return None
-            self._link_data[member_id] = data
+            # Every link of a folder, or of the archive, is read before the first one
+            # resolves, so what is kept is charged to the listing's metadata.
+            kept = (
+                shorten_reparse_data(data, MAX_LINK_TARGET_BYTES)
+                if is_reparse_point
+                else data
+            )
+            self._listing_tracker.keep(len(kept), "link targets read ahead")
+            self._link_data[member_id] = kept
             if not (
                 in_pass
                 and is_reparse_point
@@ -1975,6 +1986,7 @@ class SevenZipReader(BaseArchiveReader):
         if isinstance(kept, ArchiveyError):
             raise kept
         if kept is not None:
+            self._listing_tracker.release_kept(len(kept))
             return io.BytesIO(kept)
         pass_link = self._pass_link
         if pass_link is not None and pass_link[0] is member:
