@@ -50,6 +50,8 @@ class _State:
     listed: bool = False
     """The registry's first use has passed: the packages are registered, or the listing
     was off and skipped."""
+    off: bool = False
+    """Which of the two it was. The environment may change after that."""
     packages: dict[str, tuple[FoundPlugin, ProviderInfo]] = field(default_factory=dict)
     left_out: dict[tuple[str, str], str] = field(default_factory=dict)
     """Why archivey did not take a format, by its provider and its name."""
@@ -59,8 +61,13 @@ _state = _State()
 
 
 def is_off() -> bool:
-    """Whether this process registers only the packages it names. Any value of the
-    variable but the ones that say yes turns the listing off."""
+    """Whether this process registers only the packages it names, which the registry's
+    first use decides."""
+    return _state.off if _state.listed else _switched_off()
+
+
+def _switched_off() -> bool:
+    """Any value of the variable but the ones that say yes turns the listing off."""
     return _state.disabled or os.environ.get(SWITCH, "").strip().lower() not in _ON
 
 
@@ -77,7 +84,8 @@ def disable() -> None:
 
 def register_installed(registry: BackendRegistry) -> None:
     """Register every installed plugin package, on the registry's first use."""
-    if not is_off():
+    _state.off = _switched_off()
+    if not _state.off:
         for found in find_plugins():
             _register(registry, found)
     _state.listed = True
@@ -236,7 +244,8 @@ def missing_package(provider: str, container: ContainerFormat) -> MissingCompone
 def why_unusable(name: str) -> tuple[str, MissingComponent] | None:
     """For a name no registered format goes by: the name as an installed package's
     manifest writes it, and what keeps that package from being used. ``None`` when no
-    installed package has the name."""
+    installed package has the name, or the one that has it reads the format: ``name`` is
+    then a spelling of its name that is not the format's."""
     key = normalize_spelling(name)
 
     def has(found: FoundPlugin) -> str | None:
@@ -245,6 +254,9 @@ def why_unusable(name: str) -> tuple[str, MissingComponent] | None:
 
     for found, info in _state.packages.values():
         written = has(found)
+        in_use = info.status is ProviderStatus.LOADED
+        if in_use and (info.name, written) not in _state.left_out:
+            continue
         if written is not None:
             return written, _component(info, written)
     if is_off():
@@ -290,16 +302,19 @@ def is_installed_provider(name: str) -> bool:
     return name in _state.packages or (is_off() and bool(find_plugins(name)))
 
 
-def save() -> Callable[[], None]:
-    """Save what the process knows of the packages; the result restores it. For tests
-    and for a first registration that fails."""
+def save(*, switch: bool = True) -> Callable[[], None]:
+    """Save what the process knows of the packages; the result restores it. For tests,
+    and with ``switch=False`` for a first registration that fails: what the program said
+    by :func:`disable` in between stays."""
     saved = replace(
         _state, packages=dict(_state.packages), left_out=dict(_state.left_out)
     )
 
     def restore() -> None:
-        _state.disabled = saved.disabled
+        if switch:
+            _state.disabled = saved.disabled
         _state.listed = saved.listed
+        _state.off = saved.off
         _state.packages = dict(saved.packages)
         _state.left_out = dict(saved.left_out)
 
