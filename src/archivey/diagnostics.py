@@ -1645,7 +1645,12 @@ class SalvageScanContext(_JsonSafeContext):
       decode (``RegionSkippedContext`` with ``reason="undecodable"``);
     - ``"unlisted_header"`` (``MEMBER_HIDDEN``): the same search as
       ``"header_search"``, over the bytes of an undamaged archive that nothing it lists
-      accounts for (for ZIP, a local header the central directory leaves out).
+      accounts for (for ZIP, a local header the central directory leaves out);
+    - ``"second_copy"``: the archive describes the member's data twice, and the copy
+      that decides the listed member disagrees with this one (for ZIP, a local header
+      whose name, sizes, CRC-32 or encryption differ from its central directory
+      entry's). Both are listed. ``MEMBER_HIDDEN`` when the archive reads whole, else
+      ``MEMBER_FOUND_BY_SCAN``.
 
     ``offset`` is where the member's header starts, counted from the start of its
     layer (``RegionSkippedContext.layer``), and in a multi-volume set from the start
@@ -1662,7 +1667,8 @@ class SalvageScanContext(_JsonSafeContext):
     then counts from the segment's first byte, not from the stream's start.
 
     ``confirmed`` is ``True`` when the header after the member's data passes the same
-    checks, or is the format's clean end. For ZIP, whose headers carry no check, it is
+    checks, or is the format's clean end, and for a ``"second_copy"``, whose data the
+    listed copy places. For ZIP, whose headers carry no check, it is
     ``True`` when a ZIP record follows the member's data, when the data ends exactly
     where the searched bytes do, or when stored data matches its CRC-32. A format whose
     headers carry a 32-bit check confirms a header by that check alone: RAR5 by its
@@ -1697,6 +1703,7 @@ class SalvageScanContext(_JsonSafeContext):
         "next_volume",
         "stream_segment",
         "unlisted_header",
+        "second_copy",
     ] = "header_search"
     offset: int = 0
     confirmed: bool = False
@@ -2110,11 +2117,15 @@ _SHARED_KIND_DISCRIMINATORS: Mapping[DiagnosticCode, tuple[str, frozenset[str]]]
                         "header_repair",
                         "next_volume",
                         "stream_segment",
+                        "second_copy",
                     }
                 ),
             ),
             DiagnosticCode.MEMBER_NAME_UNKNOWN: ("method", frozenset({"content"})),
-            DiagnosticCode.MEMBER_HIDDEN: ("method", frozenset({"unlisted_header"})),
+            DiagnosticCode.MEMBER_HIDDEN: (
+                "method",
+                frozenset({"unlisted_header", "second_copy"}),
+            ),
             DiagnosticCode.ENCODING_ARGUMENT_UNUSED: (
                 "argument",
                 frozenset({"encoding"}),

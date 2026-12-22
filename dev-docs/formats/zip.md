@@ -1117,7 +1117,17 @@ only:
 - members the directory of an intact archive leaves out: an archive with another one
   appended, an entry deleted from the directory alone, members after the end record.
 
-The first kind carries `MEMBER_FOUND_BY_SCAN`, the second `MEMBER_HIDDEN`. An archive
+It also lists the local header of a member whose directory entry disagrees with it
+(`_second_copy`, `method="second_copy"`), next to the listed one: another name, CRC-32,
+size, or encryption. The default goes by the directory, and either copy may be the
+damaged or the planted one. A damaged CRC or size in the directory then still leaves one
+copy that reads. The two are not a disagreement when the names differ only in encoding,
+separator or Unicode form, when a writer left a field zero in one of them, or when only
+the method differs (a read goes by the local one anyway). None of 476 ZIP, JAR and wheel
+files on a build machine had such a pair.
+
+The first kind carries `MEMBER_FOUND_BY_SCAN`, the second `MEMBER_HIDDEN`; a second copy
+carries the one that fits its archive. An archive
 with an entry whose local header cannot be read counts as damaged. Bytes searched with
 no header in them are reported (`ARCHIVE_REGION_SKIPPED`) in an intact archive too, so
 an APK's signing block gives one.
@@ -1514,7 +1524,7 @@ move.
 | Spanned set with a part missing names it; its last part alone, an explicit list of the wrong length or out of order (the archive starting inside the join, or the end record not in the last part), and an unjoinable segment are `TruncatedError`; the message for parts out of order says so |
 | A numbered part that is not on disk is `FileNotFoundError`, not an incomplete set |
 | Split checks do not fire on single-volume archives |
-| Salvage: intact archives read the same, hidden and past-damage members are listed and read, random damage only adds members, the limits hold (`tests/test_zip_salvage.py`) |
+| Salvage: intact archives read the same, hidden and past-damage members are listed and read, a local header that disagrees with its entry is listed too, random damage only adds members, the limits hold (`tests/test_zip_salvage.py`) |
 | `7z -v` set joined, read across a part boundary, opened from any part |
 | Numbered-part discovery, ordering and gap rejection, `.zNN` left alone |
 | Joiner caches a few Path handles, cursor on sequential read |
