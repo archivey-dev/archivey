@@ -547,10 +547,9 @@ Each member is compressed on its own and read directly.
   decodes each candidate to the member's checksum before the read. One password is decoded once,
   and a wrong one fails the read with `EncryptionError`.
 - **Volume sets:** `.arj`, `.a01`, `.a02` and so on open from any one volume when all are in one
-  folder, or as a list in order. If the first or the last volumes are missing, the files in the
-  others are listed, then `members()` raises `TruncatedError`, and so does reading a file with a
-  part in a missing volume. A volume missing in the middle raises it at open. If the first volume
-  is a self-extracting program, pass the volumes as a list.
+  folder, or as a list in order. If volumes are missing, the files in the others are listed, then
+  `members()` raises `TruncatedError`, and so does reading a file with a part in a missing volume.
+  If the first volume is a self-extracting program, pass the volumes as a list.
 - **Not supported:** members encrypted with ARJ's later GOST cipher raise `UnsupportedFeatureError`
   when read.
 - **Checksums:** each member stores a CRC-32 of its data, checked when you read it to its end.

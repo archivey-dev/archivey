@@ -237,14 +237,14 @@ _SPANNED_ZIP_PART_RE = re.compile(
 )
 
 
-# ARJ's volumes after ``name.arj``: ``name.a01`` … ``name.a99``, then ``name.100`` to
+# ARJ's volumes: ``name.arj``, ``name.a01`` … ``name.a99``, then ``name.100`` to
 # ``name.999`` (measured with arj 3.10). The names have the old RAR scheme's shape, or
-# any numbered file's; :func:`_arj_set` reads one as a volume only when a ``name.arj``
-# whose header says another volume follows sits beside it.
+# any numbered file's; :func:`_arj_set` reads one as a volume only when it starts as an
+# ARJ archive does.
 _ARJ_VOLUME_RE = re.compile(
-    r"^(?P<base>.+)\.(?P<ext>[aA][0-9]{2}|[1-9][0-9]{2})\Z", re.ASCII
+    r"^(?P<base>.+)\.(?P<ext>arj|a(?!00)[0-9]{2}|[1-9][0-9]{2})\Z",
+    re.IGNORECASE | re.ASCII,
 )
-_MAX_ARJ_VOLUME = 999
 
 
 def _volume_scheme_and_base(name: str) -> tuple[int, str] | None:
@@ -656,7 +656,7 @@ def _discover_volume_siblings(path: Path) -> list[Path] | None:
     spanned = _spanned_zip_set(path)
     if spanned is not None:
         return spanned
-    # A ``.arj`` pays one ``is_file``, for its ``.a01``; so does a ``.a01``.
+    # A ``.arj``, ``.a01`` or ``.100`` pays one ``is_file`` and a read of 9 bytes.
     arj = _arj_set(path)
     if arj is not None:
         return arj
@@ -803,100 +803,83 @@ def _spanned_zip_disk_count(path: Path) -> int:
 
 
 def _arj_set(path: Path) -> list[Path] | None:
-    """The volumes of the ARJ set ``path`` is one of, in order, the ``.arj`` first;
-    ``None`` when it is not one.
+    """The volumes of the ARJ set ``path`` is one of, in order; ``None`` when it is not
+    one.
 
-    Each volume's main header says whether another follows, so the walk goes from
-    ``name.arj`` by the names ``arj`` gives, and a stray ``name.a07`` past the last
-    volume is not in the set. A volume the headers name that is not there is
-    ``TruncatedError`` naming it when a later one is. When none is, the volumes present
-    are read, and the reader says that the set goes on, as for a RAR set.
+    Each volume's main header says whether another follows. The set is the volumes
+    beside ``path`` in the order of their numbers, up to the first that says none does,
+    so a stray ``name.a07`` past the last volume is not in it. A number with no file is
+    passed over, the ``.arj`` included, and the reader raises once it has listed the
+    volumes there, as for a RAR set. A name counts only when the file starts as an ARJ
+    archive does, since other files have names like these.
+
+    An ``.arj`` of one volume pays one ``is_file`` and one read of 9 bytes. The
+    directory is listed only for a file that is a volume, or could be the last.
     """
-    name = path.name
-    parent = path.parent
-    if name.lower().endswith(".arj"):
-        base, first = name[:-4], path
-        letters = ("a", "A") if name.endswith(".ARJ") else ("a",)
-    else:
-        match = _ARJ_VOLUME_RE.match(name)
-        if match is None:
-            return None
-        base = match.group("base")
-        found = next(
-            (
-                candidate
-                for candidate in (parent / f"{base}.arj", parent / f"{base}.ARJ")
-                if candidate.is_file()
-            ),
-            None,
-        )
-        if found is None:
-            return None
-        if found.is_symlink():
-            raise _discovered_link_error(found, path)
-        first = found
-        letters = ("A", "a") if match.group("ext").startswith("A") else ("a", "A")
-
-    def volume(number: int) -> Path | None:
-        if number > _MAX_ARJ_VOLUME:
-            return None
-        names = [str(number)] if number > 99 else [f"{x}{number:02d}" for x in letters]
-        for ext in names:
-            candidate = parent / f"{base}.{ext}"
-            if candidate.is_file():
-                return candidate
+    match = _ARJ_VOLUME_RE.match(path.name)
+    if match is None or not path.is_file():
         return None
-
-    # Most ``.arj`` files are alone: nothing is read then.
-    if first is path and not any(volume(number) for number in (1, 2)):
+    goes_on = _arj_volume_goes_on(path)
+    if goes_on is None or (not goes_on and _arj_volume_number(match) == 0):
         return None
-    if not path.is_file():
-        return None
-    volumes = [first]
-    while _arj_volume_goes_on(volumes[-1]):
-        following = volume(len(volumes))
-        if following is None:
-            later = next(
-                (
-                    found
-                    for number in range(len(volumes) + 1, len(volumes) + 9)
-                    if (found := volume(number)) is not None
-                ),
-                None,
-            )
-            if later is None:
-                break
-            number = len(volumes)
-            missing = str(number) if number > 99 else f"{letters[0]}{number:02d}"
-            raise TruncatedError(
-                f"Incomplete ARJ volume set for {display_path(first)}: missing "
-                f"{base}.{missing}, and {later.name} is there"
-            )
-        if following.is_symlink():
-            raise _discovered_link_error(following, path)
-        volumes.append(following)
-    if len(volumes) < 2 or not any(volume.name == name for volume in volumes):
+    base, ext = match.group("base", "ext")
+    by_number: dict[int, Path] = {}
+    # Of two names that differ only in case, the one spelled as ``path`` is wins.
+    for candidate in sorted(
+        _siblings_with_base(path.parent, _ARJ_VOLUME_RE, base),
+        key=lambda found: (
+            found.name != path.name,
+            not found.name.startswith(f"{base}."),
+            found.suffix.isupper() != ext.isupper(),
+            found.name,
+        ),
+    ):
+        named = _ARJ_VOLUME_RE.match(candidate.name)
+        assert named is not None, "_siblings_with_base matched it"
+        by_number.setdefault(_arj_volume_number(named), candidate)
+    volumes: list[Path] = []
+    for number in sorted(by_number):
+        volume = by_number[number]
+        if volume.name != path.name and volume.is_symlink():
+            # Before it is read.
+            raise _discovered_link_error(volume, path)
+        goes_on = _arj_volume_goes_on(volume)
+        if goes_on is None:
+            continue
+        volumes.append(volume)
+        if not goes_on:
+            break
+    if len(volumes) < 2 or not any(volume.name == path.name for volume in volumes):
         return None
     return volumes
 
 
-def _arj_volume_goes_on(path: Path) -> bool:
+def _arj_volume_number(match: re.Match[str]) -> int:
+    """The number of the volume whose name ``_ARJ_VOLUME_RE`` matched, the ``.arj``
+    being 0."""
+    ext = match.group("ext").lower()
+    return 0 if ext == "arj" else int(ext.removeprefix("a"))
+
+
+def _arj_volume_goes_on(path: Path) -> bool | None:
     """Whether the main header of the ARJ file at ``path`` says another volume
-    follows it (flag ``0x04``, the header's byte 8). ``False`` when it is not an ARJ
-    file or cannot be read: the open that follows says why."""
+    follows it (flag ``0x04``, the header's byte 8). ``None`` when it is not an ARJ
+    file or cannot be read: an open of it says why."""
     try:
         with path.open("rb") as handle:
             head = handle.read(9)
     except OSError as exc:
         _log_discovery_miss("read", path, exc)
-        return False
-    return len(head) == 9 and head[:2] == b"\x60\xea" and bool(head[8] & 0x04)
+        return None
+    if len(head) < 9 or head[:2] != b"\x60\xea":
+        return None
+    return bool(head[8] & 0x04)
 
 
 def is_arj_set(volumes: Sequence[Path]) -> bool:
-    """Whether discovered ``volumes`` are an ARJ set (:func:`_arj_set`), which starts
-    with its ``.arj``; no other set does."""
-    return len(volumes) > 1 and volumes[0].name.lower().endswith(".arj")
+    """Whether discovered ``volumes`` are an ARJ set (:func:`_arj_set`): no other set
+    starts with a name ARJ gives a volume."""
+    return len(volumes) > 1 and _ARJ_VOLUME_RE.match(volumes[0].name) is not None
 
 
 def is_spanned_zip_set(volumes: Sequence[Path]) -> bool:

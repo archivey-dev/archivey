@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import random
 import re
 import struct
 import zlib
@@ -541,7 +542,8 @@ def _volume(
     crc: int | None = None,
 ) -> bytes:
     """A volume of stored ``parts``: (name, data, flags, start in the member)."""
-    out = _header(b"v%d" % number, file_type=2, flags=0 if last else 0x04)
+    ext = "arj" if number == 0 else f"a{number:02d}" if number < 100 else str(number)
+    out = _header(f"x.{ext}".encode(), file_type=2, flags=0 if last else 0x04)
     for name, data, flags, start in parts:
         out += _header(
             name,
@@ -604,22 +606,75 @@ def test_a_missing_last_volume(tmp_path: Path) -> None:
 
 def test_a_missing_first_volume(tmp_path: Path) -> None:
     _write_set(tmp_path, a02=_LAST)
-    assert _partial(tmp_path / "x.a02") == {"cut": TruncatedError, "end": b"two"}
+    alone = {"cut": TruncatedError, "end": b"two"}
+    assert _partial(tmp_path / "x.a02") == alone
+    # Every volume there is read, from any of them.
+    _write_set(tmp_path, a01=_MIDDLE)
+    assert _partial(tmp_path / "x.a01") == alone
+    assert _partial(tmp_path / "x.a02") == alone
 
 
 def test_a_missing_middle_volume(tmp_path: Path) -> None:
     path = _write_set(tmp_path, arj=_FIRST, a02=_LAST)
-    with pytest.raises(TruncatedError, match=r"missing x\.a01"):
-        open_archive(path)
-    # A list names no gap: the headers show it.
-    with open_archive([io.BytesIO(_FIRST), io.BytesIO(_LAST)]) as reader:
-        with pytest.raises(TruncatedError):
-            reader.members()
-        listed = reader.members_report().members
-        assert [member.name for member in listed] == ["whole", "cut", "cut", "end"]
-        for member in listed[1:3]:
-            with pytest.raises(TruncatedError, match="is missing"):
-                reader.read(member)
+    streams = [io.BytesIO(_FIRST), io.BytesIO(_LAST)]
+    for source in (path, tmp_path / "x.a02", streams):
+        with open_archive(source) as reader:
+            with pytest.raises(TruncatedError):
+                reader.members()
+            listed = reader.members_report().members
+            assert [member.name for member in listed] == ["whole", "cut", "cut", "end"]
+            for member in listed[1:3]:
+                with pytest.raises(TruncatedError, match="is missing"):
+                    reader.read(member)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_any_volumes_of_a_set_read_what_they_hold(tmp_path: Path, seed: int) -> None:
+    """A random set with random volumes missing: every member with all its parts there
+    reads, every other raises, and the listing raises unless the set is whole. A gap
+    between two whole members shows in the volumes' names alone."""
+    rng = random.Random(seed)
+    volumes: list[list[tuple[bytes, bytes, int, int]]] = [[]]
+    whole: dict[str, tuple[bytes, set[int]]] = {}
+    for index in range(rng.randrange(3, 9)):
+        name, start, held = f"m{index}", 0, set()
+        cuts = rng.choice([1, 1, 2, 3])
+        parts = [rng.randbytes(rng.randrange(1, 40)) for _ in range(cuts)]
+        for number, part in enumerate(parts):
+            if number or (volumes[-1] and rng.random() < 0.3):
+                volumes.append([])
+            flags = (0x08 if number else 0) | (0x04 if number < cuts - 1 else 0)
+            volumes[-1].append((name.encode(), part, flags, start))
+            held.add(len(volumes) - 1)
+            start += len(part)
+        whole[name] = b"".join(parts), held
+    count = len(volumes)
+    kept = sorted(rng.sample(range(count), rng.randrange(1, count + 1)))
+    for number in kept:
+        data = _volume(number, *volumes[number], last=number == count - 1)
+        ext = "arj" if number == 0 else f"a{number:02d}"
+        (tmp_path / f"x.{ext}").write_bytes(data)
+    paths = sorted(tmp_path.iterdir(), key=lambda path: (path.suffix != ".arj", path))
+    # The last volume alone, when no member goes on into it, looks like a whole archive.
+    looks_whole = kept == [count - 1] and not volumes[-1][0][2] & 0x08
+    for source in (*paths, list(paths)):
+        with open_archive(source) as reader:
+            if kept == list(range(count)) or looks_whole:
+                reader.members()
+            else:
+                with pytest.raises(TruncatedError, match="volume before or after"):
+                    reader.members()
+            listed = reader.members_report().members
+            assert {member.name for member in listed} == {
+                name for name, (_, held) in whole.items() if held & set(kept)
+            }
+            for member in listed:
+                data, held = whole[member.name]
+                if held <= set(kept):
+                    assert reader.read(member) == data
+                else:
+                    with pytest.raises(TruncatedError):
+                        reader.read(member)
 
 
 def test_one_volume_alone_without_discovery(tmp_path: Path) -> None:
@@ -682,6 +737,35 @@ def test_a_damaged_part_is_corruption() -> None:
             with pytest.raises(CorruptionError, match="part 2 fails its CRC-32"):
                 stream.read(1)
         assert reader.read("end") == b"two"
+
+
+@pytest.mark.parametrize("damage", ["crc", "longer"])
+def test_a_damaged_last_part_is_corruption(damage: str) -> None:
+    """archivey reads one past the member's size, so the last part is checked too."""
+    if damage == "crc":
+        last = _volume(2, (b"cut", b"hi", 0x08, 7), last=True, crc=1)
+    else:
+        # Two bytes stored that its size does not count.
+        header = _header(
+            b"cut",
+            file_type=0,
+            flags=0x08,
+            stored=4,
+            size=2,
+            crc=zlib.crc32(b"hi"),
+            part_start=7,
+        )
+        last = _header(b"x.a02", file_type=2) + header + b"hi!!" + b"\x60\xea\0\0"
+    with open_archive([io.BytesIO(part) for part in (_FIRST, _MIDDLE, last)]) as reader:
+        with pytest.raises(CorruptionError, match="part 3"):
+            reader.read("cut")
+        with (
+            reader.open("cut") as stream,
+            pytest.raises(CorruptionError, match="part 3"),
+        ):
+            stream.read()
+        failed = [member.name for member, _error in reader.verify_all().failures]
+        assert failed == ["cut"]
 
 
 def test_an_unknown_method_is_listed_and_refused() -> None:

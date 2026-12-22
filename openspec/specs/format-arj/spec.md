@@ -112,20 +112,20 @@ SHALL raise `TruncatedError`. A set with a volume or a part missing SHALL raise
 `TruncatedError` after the members of the volumes there are listed.
 
 A path `name.arj`, `name.a01` … `name.a99` or `name.100` … `name.999` SHALL find its set
-beside it (`archive-reading`): from `name.arj`, each volume whose main header says
-another follows leads to the next name. A name missing with a later one there SHALL
-raise `TruncatedError` naming it at open.
+beside it (`archive-reading`): the files with those names that start as an ARJ archive
+does, in the order of their numbers, up to the first whose main header says no volume
+follows. A number with no file, the `.arj` included, SHALL be passed over. A gap between
+two whole members SHALL be told from the volume names in the main headers.
 
-#### Scenario: ARJ volume sets
+Basis: the maintainer's request for ARJ volume sets; DR-2 (a missing volume: list
+everything in the volumes present, then raise); the format, which stores no CRC-32 of a
+whole split member.
 
-| Case | Expected |
-| --- | --- |
-| Any volume of a whole set, or its list | Every member reads; `is_multivolume` |
-| The last volume missing | The members there, then `TruncatedError`; the split member raises it on read |
-| `x.a02` alone | Its members, then `TruncatedError` |
-| `x.arj` and `x.a02`, no `x.a01` | `TruncatedError` naming `x.a01` at open |
-| `x.arj` with no volume flag beside an `x.a01` | `x.arj` alone |
-| A part that fails its CRC-32 | `CorruptionError` naming the part |
+#### Scenario: an ARJ set that cannot say it is incomplete
+
+- **WHEN** the last volume of a set is opened alone and no member goes on into it
+- **THEN** its members are listed with no error, since nothing in it says that it is a
+  volume
 
 ### Requirement: Read garbled members with the caller's password
 

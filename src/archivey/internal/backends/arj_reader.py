@@ -41,6 +41,7 @@ the exception, until core runs the scan from the format's entry.
 from __future__ import annotations
 
 import io
+import re
 import struct
 import typing
 import zlib
@@ -120,6 +121,8 @@ _FLAG_GARBLED = 0x01
 # The member goes on in the next volume; in a main header, another volume follows.
 _FLAG_VOLUME = 0x04
 _FLAG_EXTFILE = 0x08  # the member started in the previous volume
+# The names ``arj`` gives the volumes of a set, as a main header has them.
+_VOLUME_EXT_RE = re.compile(rb"\.(arj|a(?!00)[0-9]{2}|[1-9][0-9]{2})\Z", re.IGNORECASE)
 # In the main header: the archive carries an ARJ-SECURITY envelope (a signature
 # made by a registered ARJ) right after its end header. The main header's size field
 # holds where the envelope starts and its mode field the envelope's length.
@@ -220,6 +223,17 @@ class _Split:
             and header.name == self.first.name
             and (self.cut_before or header.part_start in (None, self.size))
         )
+
+
+def _volume_number(main: _Header) -> int | None:
+    """Where a volume stands in its set, the ``.arj`` being 0, from the name its main
+    header has: ``arj`` writes there the name it gave the volume. ``None`` for a name
+    that is not a volume's."""
+    match = _VOLUME_EXT_RE.search(main.name)
+    if match is None:
+        return None
+    ext = match.group(1).lower()
+    return 0 if ext == b"arj" else int(ext.removeprefix(b"a"))
 
 
 class _Header:
@@ -471,8 +485,9 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         split: _Split | None = None
         starts_volume = True
         # A part or a volume the set needs is not here: said after the whole listing,
-        # as for a RAR set.
-        missing = False
+        # as for a RAR set. A gap between two whole members shows only in the names.
+        number = _volume_number(volume)
+        missing = bool(number) and bool(volume.flags & _FLAG_VOLUME)
         while True:
             ended = not self._source.read_at(pos, 1)
             header = None if ended else self._read_header(pos)
@@ -483,6 +498,9 @@ class ArjReader(_Headers, IndexedReader[_Location]):
                 else:
                     follows = self._next_volume(volume, pos + 4)
                 if follows is not None:
+                    before, number = number, _volume_number(follows)
+                    if before is not None and number is not None:
+                        missing = missing or number != before + 1
                     volume, pos, starts_volume = follows, follows.end, True
                     continue
                 if split is not None:
@@ -726,9 +744,9 @@ class ArjReader(_Headers, IndexedReader[_Location]):
                     lambda part: self._part_stream(part, password, unconfirmed),
                     unconfirmed=unconfirmed is not None,
                 ),
+                # Not ``bounded``: the read past the end is what checks the last part.
                 checked=True,
                 unlocked=unlocked,
-                bounded=True,
                 ranges=tuple((p.offset, p.offset + p.stored) for p in parts),
             )
         stream = self._part_stream(locator, password, unconfirmed)

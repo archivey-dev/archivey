@@ -155,18 +155,21 @@ another method, has its own garble modifier and its own CRC-32, and its header's
 30 to 33 say where in the member it starts. Nothing holds the whole member's size or
 CRC-32.
 
-`volumes._arj_set` finds the set: from `name.arj` it follows the flags by those names,
-so a stray `name.a07` past the last volume, or beside an archive with no flag, is not in
-it. It joins the files back to back, and the reader goes from one volume's end header to
+`volumes._arj_set` finds the set: the files with those names that start with `60 EA`, in
+the order of their numbers, up to the first with no flag, so a stray `name.a07` past the
+last volume, or beside an archive with no flag, is not in it. It joins the files back to
+back, and the reader goes from one volume's end header to
 the next one's main header. A split member lists the sizes of its parts added up and no
 CRC-32; each part is checked against its own as it is read (`_SplitStream`).
 
-A volume missing between two others is `TruncatedError` at open, naming it. The first or
-the last ones missing, or a gap in a list, show in the headers: the volumes there are
-listed, then `members()` raises `TruncatedError`, and so does reading a member with a
-part missing, as for a RAR set. A set whose first volume is a self-extracting program
-(ARJ for DOS had one, ARJSFXV) is not searched for from it; a list of its volumes is
-read.
+With volumes missing, the ones there are listed, then `members()` raises
+`TruncatedError`, and so does reading a member with a part missing, as for a RAR set
+(DR-2). The headers show the gap: a part that starts or goes on elsewhere, the flag on
+the last volume, and the volume's own name, which `arj` writes in its main header and
+which tells a gap that falls between two whole members. One case shows nothing: the last
+volume alone, when no member goes on into it, reads as a whole archive. A set whose
+first volume is a self-extracting program (ARJ for DOS had one, ARJSFXV) opens from any
+other volume as a set with its first one missing; a list of its volumes is read whole.
 
 ## 7. Tests and fixtures
 
