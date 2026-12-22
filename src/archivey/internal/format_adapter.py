@@ -2805,7 +2805,11 @@ class SequentialReaderAdapter(_PluginAdapter):
             self._release_streams()
             raise
         try:
-            with self._translated_errors(), self._handle_guard():
+            with (
+                self._translated_errors(),
+                self._handle_guard(),
+                self._listing_work(),
+            ):
                 reader = plugin.open_sequential(context)
             if not isinstance(reader, SequentialReader):
                 self._wrong_reader(reader, "open_sequential", "a SequentialReader")
