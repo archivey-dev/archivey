@@ -152,8 +152,9 @@ def unknown_name(name: ContainerFormat | StreamFormat) -> str | None:
                 f"{container!r}."
             )
         kind, constants = "compression", core_names(StreamFormat)
+    key = normalize_spelling(text)
     for known in (*constants, *registry.plugin_names(type(name))):
-        if known.lower() == text.lower():
+        if key in (normalize_spelling(known), normalize_spelling(known.name)):
             return f"{name!r}, which no format goes by; did you mean {known!r}?"
     return (
         f"{name!r}, which is no {kind} archivey has and none a registered plugin adds: "

@@ -540,7 +540,8 @@ class FormatPolicy:
 
         Not when the policy is built, so that one read from a config file loads
         before its plugins register. ``ContainerFormat("xz")`` is refused here too: a
-        name under the wrong type never becomes an exclusion.
+        name under the wrong type never becomes an exclusion. :meth:`allows` asks too:
+        its answer must not differ from the open's.
         """
         if not self._plugin_names:
             return
@@ -554,7 +555,13 @@ class FormatPolicy:
                 )
 
     def allows(self, fmt: ArchiveFormat) -> bool:
-        """Whether ``fmt`` may open under this policy."""
+        """Whether ``fmt`` may open under this policy.
+
+        Raises:
+            ArchiveyUsageError: The policy lists a name that no format goes by, as
+                opening an archive with it does.
+        """
+        self._check_names("FormatPolicy.allows()")
         return self._refusal(fmt) is None
 
     def allows_library(self, module: OptionalLibrary | str) -> bool:

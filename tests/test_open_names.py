@@ -149,6 +149,17 @@ def test_a_pair_takes_plain_strings() -> None:
     assert pickle.loads(pickle.dumps(fmt)) == fmt
 
 
+def test_a_string_of_a_subclass_is_its_text() -> None:
+    class Text(str):
+        def __str__(self) -> str:
+            return "other"
+
+    assert ArchiveFormat(Text("ZIP"), Text("gz")) == ArchiveFormat("zip", "gz")
+    assert ArchiveFormat(Text("zip")).container is ContainerFormat.ZIP
+    assert ArchiveFormat(Text("zoo")).container.value == "zoo"
+    assert type(ArchiveFormat(Text("zoo")).container) is ContainerFormat
+
+
 @pytest.mark.parametrize(
     "halves",
     [
@@ -250,6 +261,8 @@ def test_open_stream_refuses_a_stream_name_nothing_goes_by() -> None:
         (FormatPolicy(exclude={StreamFormat("rar")}), "use ContainerFormat.RAR"),
         (FormatPolicy(only={ContainerFormat("zpi")}), "ContainerFormat('zpi')"),
         (FormatPolicy(exclude={StreamFormat("zoo")}), "StreamFormat('zoo')"),
+        (FormatPolicy(exclude={ContainerFormat("ZIP")}), "mean ContainerFormat.ZIP?"),
+        (FormatPolicy(exclude={ContainerFormat("seven_z")}), "ContainerFormat.SEVEN_Z"),
     ],
 )
 def test_a_policy_with_such_a_name_is_refused_when_a_call_starts(
@@ -266,6 +279,8 @@ def test_a_policy_with_such_a_name_is_refused_when_a_call_starts(
     ):
         with pytest.raises(ArchiveyUsageError, match=re.escape(message)):
             call()
+    with pytest.raises(ArchiveyUsageError, match=re.escape(message)):
+        policy.allows(ArchiveFormat.ZIP)
 
 
 def test_a_name_read_before_its_plugin_registers_works_after() -> None:
