@@ -1643,12 +1643,14 @@ codec (a declared encoding, a valid UTF-8 name, a ZIP Unicode Path field) SHALL 
 the guess, and so SHALL the Joliet name of an ISO Rock Ridge record.
 
 The evidence SHALL be the stored bytes of the archive's member names, and of the link
-targets stored beside them, in listing order, and nothing else. The answer for a name
-SHALL depend only on that name and those before it. So a pipe and a file SHALL give the
-same names, a `max_members` limit SHALL NOT change a name, and a second walk SHALL give
-the names the first gave. Until the evidence settles a codec, a name SHALL decode as
-with `fallback_encoding=None`. The evidence kept SHALL be bounded, however many names
-the archive holds.
+targets stored beside them, and nothing else, taken in an order the archive's bytes fix:
+the listing order, or the order the format stores them where a reader needs every name
+before it lists one (CAB). The answer for a name SHALL depend only on that name and
+those before it in that order, never on what the caller asks for or when. So a pipe and
+a file SHALL give the same names, a `max_members` limit SHALL NOT change a name, and a
+second walk SHALL give the names the first gave. Until the evidence settles a codec, a
+name SHALL decode as with `fallback_encoding=None`. The evidence kept SHALL be bounded,
+however many names the archive holds.
 
 A guessed name SHALL be reported as a name decoded by a caller-named codec is:
 `name_encoding` and `MEMBER_NAME_FALLBACK_ENCODING` name the guessed codec, and

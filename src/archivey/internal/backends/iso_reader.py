@@ -2068,19 +2068,19 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         component that names an entry here decodes the way that entry's own name does,
         Joliet fallback included, so a link to ``caf\\xe9.txt`` reads ``café.txt`` when
         the file lists as ``café.txt``. An absolute target points outside the image and
-        a component that names nothing here has no entry to ask, so both are escaped.
+        a component that names nothing here has no entry to ask, so both are guessed
+        under ``fallback_encoding="auto"`` and escaped otherwise.
         """
         decoded = self._decode_known(target)
         if decoded is not None:
             return decoded
         volume = self._volume
-        if (
-            target.startswith(b"/")
-            or volume is None
-            or (volume.joliet is None and not self._names.guesses)
+        absolute = target.startswith(b"/")
+        if not self._names.guesses and (
+            absolute or volume is None or volume.joliet is None
         ):
             return target.decode("utf-8", errors="surrogateescape")
-        directory: IsoEntry | None = entry.parent
+        directory: IsoEntry | None = None if absolute else entry.parent
         parts: list[str] = []
         for component in target.split(b"/"):
             here = self._rock_ridge_child(directory, component)

@@ -404,12 +404,16 @@ def test_an_iso_lists_guessed_names_and_link_targets() -> None:
     def populate(iso: Any) -> None:
         iso.add_fp(io.BytesIO(b"x"), 1, "/A.TXT;1", rr_name=placeholder)
         iso.add_symlink("/L.;1", "link", placeholder)
+        iso.add_symlink("/M.;1", "absolute", "/" + placeholder)
+        iso.add_symlink("/N.;1", "outside", "../gone/" + placeholder)
 
     data = _build_rr_iso(populate).replace(placeholder.encode(), raw)
     with archivey.open_archive(io.BytesIO(data), config=_AUTO) as reader:
         members = {m.name: m for m in reader.members()}
     assert members[text].name_encoding == "cp932"
     assert members["link"].link_target == text
+    assert members["absolute"].link_target == "/" + text
+    assert members["outside"].link_target == "../gone/" + text
 
 
 def test_an_iso_takes_the_joliet_name_before_a_guess() -> None:
