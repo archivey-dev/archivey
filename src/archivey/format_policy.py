@@ -390,7 +390,7 @@ class FormatPolicy:
     has the name its registration gave (``register_format(provider=)``), and one that
     gave none is barred by every value but ``None``. Names are compared as ``pip`` does:
     ``archivey_dmg`` is ``archivey-dmg``. :attr:`FormatInfo.provider
-    <archivey.FormatInfo.provider>` says who provides a detected format.
+    <archivey.detection.FormatInfo.provider>` says who provides a detected format.
 
     A barred provider's code runs nowhere in the call: not to identify a file, not as
     the compression of the file opened, and not inside an archive, when a reader (a

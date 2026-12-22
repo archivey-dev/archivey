@@ -2366,7 +2366,7 @@ def register_format(
     remove a registration.
 
     ``provider`` is the name of the distribution that ships the handler, for
-    :attr:`FormatInfo.provider <archivey.FormatInfo.provider>` and
+    :attr:`FormatInfo.provider <archivey.detection.FormatInfo.provider>` and
     ``FormatPolicy(providers=)``. Without one, the format runs only in a call whose
     policy does not restrict providers: no value of ``providers=`` allows it.
     ``"archivey"`` is refused.
@@ -2997,7 +2997,7 @@ def register_codec(handler: type[CodecHandler], *, provider: str | None = None) 
     ``format="<extension>"`` all know it. There is no way to remove a registration.
 
     ``provider`` is the name of the distribution that ships the handler, for
-    :attr:`FormatInfo.provider <archivey.FormatInfo.provider>` and
+    :attr:`FormatInfo.provider <archivey.detection.FormatInfo.provider>` and
     ``FormatPolicy(providers=)``. Without one, the codec runs only in a call whose
     policy does not restrict providers: no value of ``providers=`` allows it.
     ``"archivey"`` is refused.
