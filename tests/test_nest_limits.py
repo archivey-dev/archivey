@@ -16,7 +16,7 @@ import tarfile
 import threading
 import zipfile
 from dataclasses import replace
-from typing import Any
+from typing import Any, BinaryIO, cast
 
 import pytest
 
@@ -28,7 +28,12 @@ from archivey import (
     UnsupportedFeatureError,
 )
 from archivey.config import DecoderLimits, ListingLimits
-from archivey.internal.nesting import MAX_NESTED_DEPTH, NestAccount, NestDraws
+from archivey.internal.nesting import (
+    CAPPED_STEP,
+    MAX_NESTED_DEPTH,
+    NestAccount,
+    NestDraws,
+)
 from tests.conftest import requires_binary
 
 _MEMBER = 100_000
@@ -274,10 +279,11 @@ def test_a_nested_crossing_read_passes_the_cap_by_its_own_bytes() -> None:
     assert cap < budget.decoded_bytes <= cap + step + 1
 
 
-def test_a_nest_three_levels_deep_decodes_at_most_twice_its_cap() -> None:
-    """Every read is sized against what is left when it starts, and the first draw past
-    the cap raises, so one ``read()`` at the bottom of three levels counts at most
-    twice the cap, plus the crossing byte: a level does not add its own overshoot."""
+@pytest.mark.parametrize("count", [-1, 8_000_000, 200_000])
+def test_a_nest_three_levels_deep_passes_its_cap_by_one_step(count: int) -> None:
+    """A read goes in steps, and the first draw past the cap raises, so however much
+    one read at the bottom of three levels asks for, the nest passes its cap by at most
+    one step: a level does not add its own overshoot."""
     middle = _stored_zip({"bottom.zip": _stored_zip({"p.bin": bytes(8_000_000)})})
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -295,8 +301,82 @@ def test_a_nest_three_levels_deep_decodes_at_most_twice_its_cap() -> None:
             with budget.open(bottom_stream, pipe=True) as bottom:
                 for _, stream in bottom.stream_members():
                     assert stream is not None
-                    stream.read()
-    assert cap < budget.decoded_bytes <= 2 * cap + 1
+                    while stream.read(count):
+                        pass
+    assert cap < budget.decoded_bytes <= cap + CAPPED_STEP + 1
+
+
+def _reads(data: bytes, cap: int | None, count: int) -> list[bytes | str]:
+    """What each ``read(count)`` of the member returns or raises, eight at most."""
+    limits = DecoderLimits(max_ratio=None, max_nest_decoded_bytes=cap)
+    seen: list[bytes | str] = []
+    with (
+        archivey.open_archive(
+            io.BytesIO(data), config=ArchiveyConfig(decoder_limits=limits)
+        ) as reader,
+        reader.open(reader.members()[0]) as stream,
+    ):
+        for _ in range(8):
+            try:
+                seen.append(stream.read(count))
+            except archivey.ArchiveyError as exc:
+                seen.append(type(exc).__name__)
+    return seen
+
+
+@pytest.mark.parametrize("count", [1_000_000, 100_000, 70_000, CAPPED_STEP])
+@pytest.mark.parametrize("keep", [0.5, 0.9])
+@pytest.mark.parametrize("damage", ["cut", "flip"])
+def test_a_cap_no_read_reaches_changes_nothing_on_damaged_data(
+    count: int, keep: float, damage: str
+) -> None:
+    """The steps a cap splits a read into are not visible: the bytes before the damage
+    come back short, and the next read raises."""
+    plain = random.Random(7).randbytes(40_000) * 8
+    whole = gzip.compress(plain, 6)
+    at = int(len(whole) * keep)
+    data = (
+        whole[:at] if damage == "cut" else whole[:at] + b"\xff" * 64 + whole[at + 64 :]
+    )
+    capped = _reads(data, _UNREACHED, count)
+    assert capped == _reads(data, None, count)
+    assert any(isinstance(item, str) for item in capped)
+
+
+class _FailsAfterOneStep(io.RawIOBase):
+    """Decodes one step, then raises once and goes on (a read of a flaky source)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1, /) -> bytes:
+        self.reads += 1
+        if self.reads == 2:
+            raise OSError("flaky")
+        return b"x" * n
+
+
+def test_a_failure_between_two_steps_is_raised_by_the_next_read() -> None:
+    """The first step's bytes come back short, and the failure is not lost, though the
+    decoder would not raise it again."""
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    nest = _Nest(max_decoded_bytes=_UNREACHED)
+    draws = NestDraws(
+        NestAccount(lambda: None),
+        root=nest.config,
+        own=nest.config,
+        judges_ratio=False,
+    )
+    stream = BudgetDrawStream(cast("BinaryIO", _FailsAfterOneStep()), draws)
+    assert len(stream.read(3 * CAPPED_STEP)) == CAPPED_STEP
+    with pytest.raises(OSError, match="flaky"):
+        stream.read(10)
+    assert stream.read(10) == b"x" * 10
 
 
 def test_threads_share_one_count() -> None:
