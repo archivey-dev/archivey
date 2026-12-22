@@ -967,10 +967,11 @@ can start then.
 ### Requirement: Published checks for a plugin's reader
 
 `archivey.testing` SHALL give a plugin's author checks that need no test framework and
-raise `AssertionError`. `check_sample()` SHALL run every check of `SAMPLE_CHECKS` on a
-`FormatSample`: an archive, the format that reads it, and its files. The checks SHALL
-use archivey's public API only, take no network access, and give the same result on
-every run. archivey's own format packages SHALL run them on their readers.
+raise `AssertionError` (R19 of the plugin plan for the checks themselves).
+`check_sample()` SHALL run every check of `SAMPLE_CHECKS` on a `FormatSample`: an
+archive, the format that reads it, and its files. The checks SHALL use archivey's public
+API only, take no network access, and give the same result on every run. archivey's own
+format packages SHALL run them on their readers.
 
 #### Scenario: what the checks refuse
 
@@ -980,5 +981,9 @@ every run. archivey's own format packages SHALL run them on their readers.
 | Gives wrong bytes for a file of an archive that ends early, without an error | `cut_short` | `AssertionError` |
 | Reads differently from a pipe or in short reads | `pipe`, `short_reads` | `AssertionError` |
 | Refuses a pipe at the open with `StreamNotSeekableError` | `pipe` | Passes |
+| Has a probe and no signature, and the probe refuses the format's own archive | `detection` | `AssertionError` |
+| Is detected, while the sample says `detected=False` | `detection` | `AssertionError` |
+| Raises when it is closed with a file open | `early_close` | `AssertionError` |
+| Any reader that works, on an archive with no members | every check | Passes |
 | Has a probe that takes a text file | `check_not_detected()` | `AssertionError` naming the kind of file |
 | Writes a file by itself outside the destination | `check_extraction_stays_inside()` | `AssertionError` with the path |

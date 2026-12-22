@@ -45,6 +45,8 @@ from archivey.terminal import quoted
 from archivey.types import ArchiveFormat
 
 if TYPE_CHECKING:
+    from _typeshed import WriteableBuffer
+
     from archivey.reader import ArchiveReader, ForwardArchiveReader
 
 __all__ = [
@@ -81,8 +83,9 @@ class FormatSample:
     """The password, for an encrypted archive."""
 
     detected: bool = True
-    """Whether the bytes alone say what the format is. ``False`` for a format that only
-    its file extension gives away."""
+    """Whether the bytes alone say what the format is: by a signature, or by a probe,
+    with every probe on. ``False`` for a format that only its file extension gives
+    away."""
 
 
 class _PlainSource(io.RawIOBase):
@@ -104,8 +107,8 @@ class _PlainSource(io.RawIOBase):
         return self._can_seek
 
     @override
-    def readinto(self, buffer: object, /) -> int:
-        with memoryview(buffer) as view, view.cast("B") as target:  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+    def readinto(self, buffer: WriteableBuffer, /) -> int:
+        with memoryview(buffer) as view, view.cast("B") as target:
             wanted = len(target) if self._most is None else min(len(target), self._most)
             got = self._data.read(wanted)
             target[: len(got)] = got
@@ -177,15 +180,24 @@ def _check_reads(sample: FormatSample) -> None:
 
 def _check_detection(sample: FormatSample) -> None:
     """The bytes alone are detected as the sample's format, or not at all when the
-    sample says so."""
+    sample says so.
+
+    A probe runs on a file with no name only when the caller asks for every probe, so a
+    sample not detected without that is tried with it."""
     with _open(sample, io.BytesIO(sample.data)) as archive:
         expected = archive.format
-    try:
-        found = detect_format(io.BytesIO(sample.data)).format
-    except FormatDetectionError:
+    found = None
+    for config in (ArchiveyConfig(), ArchiveyConfig(always_probe_content=True)):
+        try:
+            found = detect_format(io.BytesIO(sample.data), config=config).format
+            break
+        except FormatDetectionError:
+            pass
+    if found is None:
         _expect(not sample.detected, f"the sample is not detected as {expected}")
         return
     _expect(found == expected, f"the sample is detected as {found}, not {expected}")
+    _expect(sample.detected, f"the sample says detected=False, and is {expected}")
 
 
 def _check_short_reads(sample: FormatSample) -> None:
@@ -269,13 +281,13 @@ def _check_limits(sample: FormatSample) -> None:
     """The caller's listing limits stop the reader."""
     with _open(sample, io.BytesIO(sample.data)) as archive:
         count = len(archive.members())
+    if count == 0:  # nothing a limit could stop
+        return
     for limits, stops in (
         (ListingLimits(max_members=count), False),
         (ListingLimits(max_members=count - 1), True),
         (ListingLimits(max_metadata_bytes=1), True),
     ):
-        if count == 0:
-            return
         stopped = False
         try:
             with open_archive(
@@ -296,20 +308,32 @@ def _check_limits(sample: FormatSample) -> None:
 def _check_early_close(sample: FormatSample) -> None:
     """Closing the archive in the middle of a file works, and leaves the caller's
     source open."""
-    source = io.BytesIO(sample.data)
-    with _open(sample, source) as archive:
+
+    def open_one(archive: ArchiveReader) -> None:
         for member in archive.members():
             if member.is_file:
                 archive.open(member).read(1)
                 break
-    _expect(not source.closed, "closing the archive closed the caller's source")
-    source = io.BytesIO(sample.data)
-    with _open(sample, source) as archive:
+
+    def leave_a_pass(archive: ArchiveReader) -> None:
         for _, stream in archive.stream_members():
             if stream is not None:
                 stream.read(1)
                 break
-    _expect(not source.closed, "leaving a pass early closed the caller's source")
+
+    for use, how in ((open_one, "with a file open"), (leave_a_pass, "during a pass")):
+        source = io.BytesIO(sample.data)
+        archive = _open(sample, source)
+        try:
+            use(archive)
+        finally:
+            try:
+                archive.close()
+            except Exception as exc:
+                raise AssertionError(
+                    f"closing the archive {how} raised {type(exc).__name__} ({exc})"
+                ) from exc
+        _expect(not source.closed, f"closing the archive {how} closed its source")
 
 
 SAMPLE_CHECKS: Mapping[str, Callable[[FormatSample], None]] = MappingProxyType(
@@ -368,8 +392,7 @@ def check_not_detected(format: ArchiveFormat | str) -> None:
 
     For a format with a probe above all: a probe that says yes too easily takes files
     from the caller, who then sees a broken archive in place of a text file. ``format``
-    is
-    given as to ``open_archive(format=)``, or as the format's object."""
+    is given as ``open_archive(format=)`` takes it, or as the format's object."""
     wanted = format if isinstance(format, str) else format.display_name
     config = ArchiveyConfig(always_probe_content=True)
     for what, data in _not_archives():

@@ -12,12 +12,16 @@ from pathlib import Path
 
 import pytest
 
+from archivey import testing
 from archivey.detection import DetectionConfidence
+from archivey.exceptions import ResourceLimitError
 from archivey.formats import (
-    IndexedFormatHandler,
+    FormatHandler,
+    ForwardStream,
     Magic,
     MemberData,
     MemberRecord,
+    MemberSpan,
     ReaderContext,
     ReaderSource,
     register_format,
@@ -32,6 +36,7 @@ from archivey.testing import (
 )
 from archivey.types import ArchiveMember, MemberType
 from tests.test_format_api import TOYA, ToyHandler, ToyReader, build_toya
+from tests.test_format_api_sequential import ToysHandler, ToysReader, build_toys
 
 FILES = {"a.txt": b"hello", "docs/b.bin": bytes(range(256)) * 4}
 
@@ -82,6 +87,28 @@ def test_formats_that_are_not_found_in_other_files(name: str) -> None:
     check_not_detected(name)
 
 
+def test_an_empty_archive_passes() -> None:
+    check_sample(FormatSample(_zip({}), "zip", {}))
+
+
+class _Probed(ToyHandler):
+    """TOYA with a probe in place of its signature."""
+
+    magic = ()
+
+    @staticmethod
+    def probe(prefix: bytes) -> DetectionConfidence:
+        if prefix.startswith(b"TOYARC1\n"):
+            return DetectionConfidence.PROBABLE
+        return DetectionConfidence.REJECTED
+
+
+def test_a_format_only_a_probe_knows_passes() -> None:
+    register_format(_Probed)
+    check_sample(FormatSample(_toya(), "toya", FILES))
+    check_not_detected("toya")
+
+
 def test_extraction_that_stays_inside() -> None:
     register_format(ToyHandler)
     check_extraction_stays_inside(lambda name: _zip({name: b"x"}), "zip")
@@ -96,7 +123,7 @@ def _fails(
     match: str,
     reader: type[ToyReader] = ToyReader,
     *,
-    handler: type[IndexedFormatHandler] | None = None,
+    handler: type[FormatHandler] | None = None,
     sample: FormatSample | None = None,
 ) -> None:
     class Handler(ToyHandler):
@@ -130,6 +157,92 @@ def test_a_signature_that_does_not_match_is_found() -> None:
 
     _fails("detection", "not detected as", handler=Handler)
     SAMPLE_CHECKS["detection"](FormatSample(_toya(), "toya", FILES, detected=False))
+
+
+def test_a_probe_that_refuses_its_own_format_is_found() -> None:
+    class Handler(_Probed):
+        @staticmethod
+        def probe(prefix: bytes) -> DetectionConfidence:
+            return DetectionConfidence.REJECTED
+
+    _fails("detection", "not detected as", handler=Handler)
+
+
+def test_a_sample_that_is_detected_after_all_is_found() -> None:
+    sample = FormatSample(_toya(), "toya", FILES, detected=False)
+    _fails("detection", "says detected=False", sample=sample)
+
+
+class _NamesLate(ToysReader):
+    """Names a member only once the caller is done with it, so the name is right in a
+    listing and wrong in the pass that a pipe or a first read gives."""
+
+    def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+        for span in super().walk(stream):
+            name, span.member.name = span.member.name, "unnamed"
+            yield span
+            span.member.name = name
+
+
+@pytest.mark.parametrize(
+    ("check", "how"),
+    [("short_reads", "at most 1 bytes a read"), ("pipe", "from a pipe")],
+)
+def test_a_member_named_too_late_is_found(check: str, how: str) -> None:
+    class Handler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> ToysReader:
+            return _NamesLate(context)
+
+    entries = [(name, MemberType.FILE, content) for name, content in FILES.items()]
+    sample = FormatSample(build_toys(entries), "toys", FILES)
+    _fails(check, how, handler=Handler, sample=sample)
+    SAMPLE_CHECKS["reads"](sample)
+
+
+def test_the_sources_are_as_poor_as_they_say() -> None:
+    source = testing._source(b"abc" * 9, most=7, seekable=False)
+    assert source.read(20) == b"abcabca"
+    assert not source.seekable()
+    with pytest.raises(io.UnsupportedOperation):
+        source.seek(0)
+
+
+def test_a_limit_of_the_reader_s_own_is_found() -> None:
+    class Reader(ToyReader):
+        def iter_members(self) -> Iterator[MemberRecord[tuple[int, int]]]:
+            limit = self._context.config.listing_limits.max_members
+            if limit is not None and limit <= len(FILES):
+                raise ResourceLimitError("too many members")
+            return super().iter_members()
+
+    _fails("limits", "2 members are not listed", Reader)
+
+
+def test_a_limit_the_reader_hides_is_found() -> None:
+    class Reader(ToyReader):
+        def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
+            super().__init__(source, context)
+            limit = context.config.listing_limits.max_members
+            self._count = min(self._count, limit or self._count)
+
+    _fails("limits", "2 members are listed", Reader)
+
+
+def test_a_reader_that_cannot_be_closed_early_is_found() -> None:
+    class Reader(ToyReader):
+        opened = 0
+
+        def open_member(
+            self, member: ArchiveMember, locator: tuple[int, int]
+        ) -> MemberData:
+            self.opened += 1
+            return super().open_member(member, locator)
+
+        def close(self) -> None:
+            if self.opened == 1:
+                raise RuntimeError("one file read, and more to go")
+
+    _fails("early_close", "closing the archive with a file open raised", Reader)
 
 
 def test_an_error_that_is_not_archivey_s_is_found() -> None:
