@@ -231,6 +231,125 @@ def test_license_text_cannot_pass_for_a_variable() -> None:
         assert _contents(reader) == FILES
 
 
+def _with_text(variable: bytes, text: bytes, name: str) -> bytes:
+    """The fixture with ``text`` between the quotes of the empty ``variable``, and the
+    line count kept true."""
+    old = b'\n%s=""\n' % variable
+    new = b'\n%s="%s"\n' % (variable, text)
+    if name != "gzip-2.2.0.run":
+        return _edited(old, new, name)
+    data = (DATA / name).read_bytes()
+    assert data.count(old) == 1
+    return re.sub(
+        rb"head -n ([0-9]+) ",
+        lambda m: b"head -n %d " % (int(m.group(1)) + text.count(b"\n")),
+        data.replace(old, new),
+    )
+
+
+@pytest.mark.parametrize(
+    ("fixture", "variable"),
+    [
+        pytest.param("gzip-2.2.0.run", b"licensetxt", id="license-2.2.0"),
+        pytest.param("gzip-2.7.1.run", b"helpheader", id="help-2.7.1"),
+        pytest.param("gzip-2.7.1.run", b"scriptargs", id="scriptargs-2.7.1"),
+    ],
+)
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(b'the "Software" is free', id="one-word"),
+        pytest.param(b'provided "AS IS", so', id="phrase"),
+        pytest.param(b'a "word"', id="at-the-end"),
+        pytest.param(b'one "a" two "b" three', id="two-words"),
+        pytest.param(b'a "b\\"c" d', id="escaped-quote-outside"),
+        pytest.param(b'the "licensor\'s" and "licensee\'s" x', id="apostrophes"),
+        pytest.param(b'the " #1" choice', id="comment"),
+        pytest.param(b'issue "#1" of', id="number-sign-in-a-word"),
+        pytest.param(b'costs "$5" now', id="dollar"),
+        pytest.param(b'by "Me <me@x.org>" here', id="angle-brackets"),
+    ],
+)
+def test_quoted_words_in_an_unescaped_text_are_read_over(
+    fixture: str, variable: bytes, value: bytes
+) -> None:
+    """makeself 2.2.0 to 2.3.1 write the license, and 2.5.0 to 2.7.1 the help header,
+    between double quotes with the text's own quotes as they are, so a quoted word
+    closes and reopens the value. The script still runs."""
+    data = _with_text(variable, value, fixture)
+    with open_archive(io.BytesIO(data)) as reader:
+        assert _contents(reader) == FILES
+        assert reader.verify_all().failures == ()
+
+
+@pytest.mark.parametrize("chunk", [1, 2, 7, 16 * 1024])
+def test_quoted_words_in_a_text_over_several_lines(
+    chunk: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = (
+        b'Copies of this software (the "Software") are free.\n'
+        b'It is provided "AS IS", with no warranty.\n\n'
+        b'The "licensor\'s\n" and the "licensee\'s" rights "\\\nend".\n'
+        b'A phrase over a line end (the "Foundation\nProject") too.\n'
+    )
+    monkeypatch.setattr(makeself_reader, "_CHUNK", chunk)
+    with open_archive(
+        io.BytesIO(_with_text(b"licensetxt", text, "gzip-2.2.0.run"))
+    ) as reader:
+        assert _contents(reader) == FILES
+
+
+@pytest.mark.parametrize(
+    ("value", "match"),
+    [
+        # What the shell runs between the quotes could set a variable, or open a quote
+        # this parse does not follow.
+        pytest.param(b'a"; skip=3; b="', "where this reader does not", id="sets-skip"),
+        pytest.param(b'a "`x`" b', "`", id="backtick"),
+        pytest.param(b'a "$(x)" b', r"\$\(", id="command-substitution"),
+        pytest.param(b'a "${x}" b', r"\$\{", id="parameter-expansion"),
+        pytest.param(b"a \"$'x'\" b", r"\$'", id="ansi-c-quotes"),
+        pytest.param(b'a "<<E" b', "<<", id="here-document"),
+    ],
+)
+def test_shell_syntax_between_a_values_quoted_parts_is_refused(
+    value: bytes, match: str
+) -> None:
+    data = _edited(b'licensetxt=""', b'licensetxt="%s"' % value)
+    with pytest.raises(CorruptionError, match=match):
+        open_archive(io.BytesIO(data))
+
+
+@pytest.mark.parametrize("name", [b"skip", b"filesizes", b"CRCsum", b"decrypt_cmd"])
+def test_a_quote_after_a_value_the_payload_needs_is_damage(name: bytes) -> None:
+    header, payloads = _split((DATA / "gzip-2.7.1.run").read_bytes())
+    header, count = re.subn(
+        rb'^(%s="[^"]*")$' % name, rb'\1""', header, flags=re.MULTILINE
+    )
+    assert count == 1
+    with pytest.raises(
+        CorruptionError, match=f"a quote after the value of '{name.decode()}'"
+    ):
+        open_archive(io.BytesIO(header + payloads))
+
+
+@pytest.mark.parametrize(
+    ("label", "shown"),
+    [
+        pytest.param(b'My "Cool" App', "My Cool App", id="word"),
+        pytest.param(b'A "B"\\"c\\" D', 'A B"c" D', id="escapes"),
+        # The shell runs ``Tool by Acme`` as a command and leaves the label unset.
+        pytest.param(b'The "Super Tool" by Acme', None, id="phrase"),
+    ],
+)
+def test_quoted_words_in_the_label(label: bytes, shown: str | None) -> None:
+    """makeself does not escape the label in any release."""
+    data = _edited(b'label="Label 2.7.1"', b'label="%s"' % label)
+    with open_archive(io.BytesIO(data)) as reader:
+        assert _contents(reader) == FILES
+        assert reader.info.extra.get("makeself.label") == shown
+
+
 def test_a_variable_set_twice_is_damage() -> None:
     data = _edited(b'totalsize="224"', b'totalsize="224"\nfilesizes="10"')
     with pytest.raises(CorruptionError, match="assigns 'filesizes' twice"):
@@ -326,6 +445,38 @@ def test_a_damaged_header_is_refused(
         open_archive(io.BytesIO(data))
 
 
+@pytest.mark.parametrize("field", ["skip", "filesizes", "CRCsum", "offset"])
+def test_a_number_too_long_to_convert_is_damage(field: str) -> None:
+    """Python's ``int()`` refuses over 4 300 digits with a bare ``ValueError``."""
+    digits = b"9" * 5000
+    if field == "offset":
+        # makeself 2.4.0 writes the line count into the script instead of ``skip``.
+        data = (DATA / "gzip-2.4.0.run").read_bytes()
+        edited = re.sub(rb"head -n [0-9]+ ", b"head -n " + digits + b" ", data)
+    else:
+        data = (DATA / "gzip-2.7.1.run").read_bytes()
+        edited = re.sub(
+            rb'^%s="[^"]*"$' % field.encode(),
+            b'%s="%s"' % (field.encode(), digits),
+            data,
+            count=1,
+            flags=re.MULTILINE,
+        )
+    assert edited != data
+    with pytest.raises(CorruptionError, match="a number of 5000 digits"):
+        open_archive(io.BytesIO(edited))
+
+
+def test_a_later_offset_line_too_long_to_convert_is_damage() -> None:
+    data = (DATA / "gzip-2.4.0.run").read_bytes()
+    first, sep, rest = data.partition(b"head -n 588 ")
+    assert sep and b"head -n 588 " in rest
+    rest = rest.replace(b"head -n 588 ", b"head -n " + b"9" * 5000 + b" ")
+    data = first + sep + rest
+    with pytest.raises(CorruptionError, match="a number of 5000 digits"):
+        open_archive(io.BytesIO(data))
+
+
 @pytest.mark.parametrize("skip", [b"000", b"3"])
 def test_a_line_count_inside_the_variables_is_damage(skip: bytes) -> None:
     """``skip`` must cover the script it heads, the variables at least (found by the
@@ -411,6 +562,16 @@ _OLD_VARIABLES = _OLD_HEADER[: _OLD_HEADER.index(b"MS_Printf()")]
             _HEADER_START + b'v="x"' + b"y" * 2**21,
             "before its variables end",
             id="after-value-no-newline",
+        ),
+        pytest.param(
+            _HEADER_START + b'v="' + b'x"y" ' * 2**18,
+            "before its variables end",
+            id="quoted-words-no-newline",
+        ),
+        pytest.param(
+            _HEADER_START + b'v="' + b'x"y"\n ' * 2**17,
+            "before its variables end",
+            id="quoted-words-over-lines",
         ),
         pytest.param(
             _OLD_VARIABLES + b"MS_Printf()\n{\n" + b"y" * 2**21,
