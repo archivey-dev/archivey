@@ -207,19 +207,28 @@ class BombTracker:
         The caller passes the original member, not a filter copy, so
         ``compressed_size`` and any late-bound fields are accurate. The entry-count
         guard, like the cumulative byte guard, halts even under ``OnError.CONTINUE``.
-        ``entry=False`` counts the output only: the hard-link fill reads an excluded
-        source into names whose links were counted as entries when they were placed.
+        ``entry=False`` counts the output only: a member that the overwrite policy can
+        still keep out is counted as an entry once it is let in (``count_entry``), and
+        the hard-link fill reads an excluded source into names whose links were counted
+        as entries when they were placed.
         """
         self._member = member
         self._member_bytes = 0
-        if not entry:
-            return
+        if entry:
+            self.count_entry()
+
+    def count_entry(self) -> None:
+        """Count the entry the current member is about to make (``check_entry_room``)."""
+        self.check_entry_room()
         self._entry_count += 1
-        if self._max_entries is not None and self._entry_count > self._max_entries:
+
+    def check_entry_room(self) -> None:
+        """Refuse one more entry past ``max_entries`` (always-stop)."""
+        if self._max_entries is not None and self._entry_count >= self._max_entries:
             raise own_refusal(
                 AlwaysStopResourceLimitError(
                     f"Entry-count limit reached: max_entries={self._max_entries} "
-                    f"(would write entry {self._entry_count})"
+                    f"(would write entry {self._entry_count + 1})"
                 ),
                 self._owner,
             )
@@ -243,6 +252,13 @@ class BombTracker:
         if entry:
             self._entry_count -= 1
         self._refunded_bytes += member_bytes
+
+    def recount(self, member_bytes: int) -> None:
+        """Count ``member_bytes`` toward the byte cap again after a ``refund`` of them:
+        a hard link was made to the file, so they stay on disk. Raises like a write of
+        them when they no longer fit."""
+        self._check_cumulative_bytes(member_bytes)
+        self._refunded_bytes -= member_bytes
 
     def check_recorded_size(self) -> None:
         """Refuse the current member before its data is read, when its recorded size

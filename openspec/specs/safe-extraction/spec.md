@@ -167,7 +167,8 @@ escape, as `..\x` is; `TRUSTED` keeps it. A HARDLINK target rooted by a single `
 names a member, so it gets what that member gets. A Windows symlink or junction's
 target is normalized before this check in ZIP, 7z and RAR5 alike (`\` to `/`, the
 `\??\` prefix dropped, `UNC\` to `//`), so `\??\C:\Windows` is checked as
-`C:/Windows`.
+`C:/Windows`. A name that is neither a drive path nor `UNC\` after that prefix, such as
+a mounted volume's (`\??\Volume{guid}\`), keeps it as `//?/`, so it is refused too.
 
 **Bidi overrides are rejected by the *policy*, not universally.** Every other
 constraint in this requirement meets one of two criteria: the **write itself** is
@@ -1708,7 +1709,8 @@ guard. The counter protects against inode/per-directory/syscall bombs made of ma
 tiny entries and is independent of byte and ratio limits.
 
 Only members that will create disk entries SHALL count: selector exclusions, user
-filter skips, and members dropped before writing do not increment the counter. The
+filter skips, and members dropped before writing, those that `SKIP` or `ERROR` keeps out
+because the destination exists included, do not increment the counter. The
 exception is a ZIP read from a pipe, whose pass stages a file for each member the
 selection may take before the filter runs ("A ZIP extracted from a non-seekable source
 is settled at the end of the pass"): each staged file counts while it is on disk, and
@@ -1804,7 +1806,8 @@ keyed off `ExtractionPolicy`, so the same archive yields the same logical outcom
 rules compose with — and never bypass — the non-bypassable path-safety constraints.
 
 **Collision determinism (O2).** Under `STRICT` and `STANDARD`, the coordinator SHALL track
-a `casefold(NFC(path))` key per written destination, with a trailing dot or space dropped
+a key per written destination that ignores case and Unicode normalization
+(`NFC(casefold(NFD(path)))`), with a trailing dot or space dropped
 from each segment that has other characters (Win32 trims it, so `foo.` and `foo` are one
 file there), and treat a second member resolving to the same key as an existing
 destination on **all** platforms. The key is taken on where
@@ -1838,7 +1841,9 @@ SHALL NOT silently merge distinct members on case-insensitive filesystems: the e
 member's result SHALL be revised to `ExtractionStatus.OVERWRITTEN` so the merge is
 observable in `results`. Under `TRUSTED` the coordinator SHALL key on the exact `Path`
 and defer to the local OS (today's behavior), so genuinely distinct files on a
-case-sensitive filesystem both extract.
+case-sensitive filesystem both extract. `a\x` and `a/x` are distinct there on POSIX. A
+member that a later one replaces at that exact path under `REPLACE` (`/a`, re-rooted,
+then `a`) is still revised to `OVERWRITTEN`, as a directory is, with no collision event.
 
 `OverwritePolicy` SHALL add a `RENAME` member that extracts a colliding entry under a
 deterministic derived name, using the same collision key, for archives with intentional

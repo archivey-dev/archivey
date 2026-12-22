@@ -201,9 +201,8 @@ class Placements:
             # A dead claim's results were made orphans when it died.
             return self.claim(path, key, physical, index)
         tenants = replaced.tenants
-        # Its result joins the tenants under either key: under TRUSTED a landing on
-        # the same key (``/a`` re-rooted, then ``a``) revises nothing, so the result
-        # stays EXTRACTED; one a collision already revised is skipped when settled.
+        # Its result joins the tenants under either key: one already revised, as a
+        # landing on the same key revises it, is skipped when settled.
         tenants.add(replaced.result_index)
         if replaced.key != key:
             self._drop(replaced)
