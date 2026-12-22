@@ -281,10 +281,13 @@ same files (davi, 2026-10-14). `members_report()` carries both, iteration and
 overlap guard keeps one bound per listed member: a directory entry before the damage
 that points at no local header bounds nothing, and one over a real header the walk
 stepped over (inside another member's stated data) still bounds its neighbours, so two
-entries over it stay an overlap. A walk over the local headers that meets a listing
-limit raises the limit instead. One that cannot get past a member's data lists that
-member, whose read fails, never as `TruncatedError` (the end record follows it), and the
-listing still raises the damage; the pass meets that error first and raises it.
+entries over it stay an overlap. When the archive also lost or gained bytes, an entry
+whose local header is at its stored offset counts there, for the bound and for what the
+walk has already listed, so no member is listed twice. A walk over the local headers
+that meets a listing limit raises the limit instead. One that cannot get past a member's
+data lists that member, whose read fails, never as `TruncatedError` (the end record
+follows it), and the listing still raises the damage; the pass meets that error first
+and raises it.
 
 A damaged name, extra or comment length can swallow the entries after it: the entry
 then ends at a later entry, or past the directory's end. Stdlib cuts the field at the
@@ -1140,6 +1143,11 @@ The difference is self-correcting: the EOCD's own position is known once it is f
 `(eocd_pos - size_cd) - offset_cd` recovers the base under either convention and every
 entry offset is read through it. Every member sits at the base plus a stored offset that
 is not negative, so **the base is never after any member**.
+
+A ZIP64 archive written in place and cut from its stub, as detection cuts it, stores a
+ZIP64 record offset past the record by the stub's length. The record right before the
+locator is taken when its directory ends at that stored offset; otherwise the locator is
+damaged.
 
 `payload_offset` is where to start reading: **never after the archive's first member, and
 exactly that member when the detection step saw it.** It is not only a label:
