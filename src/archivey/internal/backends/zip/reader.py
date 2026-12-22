@@ -2048,6 +2048,11 @@ class ZipReader(BaseArchiveReader):
             unicode_name = unicode_path.name
             unicode_extra_fault = unicode_path.fault
             if unicode_name is not None:
+                if self._names.guesses and not raw_name.isascii():
+                    # Evidence for the other names, though the field decides this one.
+                    # The field may be in the central directory alone, where a pipe
+                    # meets it only after it has guessed from the local header's name.
+                    self._sniff_unflagged_name(raw_name, decoded)
                 name_source = unicode_name.decode("utf-8")
                 if unicode_name != raw_name:
                     alternate_raw_name, raw_name = raw_name, unicode_name

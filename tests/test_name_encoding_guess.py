@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import struct
 import tarfile
 import zipfile
+import zlib
 from typing import Any
 
 import pytest
@@ -21,6 +23,7 @@ from archivey import ArchiveyConfig
 from archivey.config import ListingLimits
 from archivey.diagnostics import DiagnosticCode
 from archivey.internal import name_encoding
+from archivey.internal.backends.rar.parser import parse_rar_archive
 from archivey.internal.name_encoding import NameEncodingGuess, NameFallback
 from tests.streams_util import NonSeekableBytesIO
 from tests.test_cab import LIBARCHIVE
@@ -290,6 +293,27 @@ def test_a_pipe_and_a_file_give_the_same_names() -> None:
         assert _streamed(data) == _listed(data)
 
 
+def test_a_name_from_a_unicode_path_field_is_still_evidence() -> None:
+    # The field is in the central directory only, so a pipe guesses from the first
+    # name before it can know that the field names it.
+    clear, short = "日本語の資料フォルダ説明書.txt", "メモ.txt"
+    raw = clear.encode("cp932")
+    data = _zip_with_raw_names([raw, short.encode("cp932")])
+    text = clear.encode()
+    field = struct.pack("<HHBI", 0x7075, 5 + len(text), 1, zlib.crc32(raw)) + text
+    entry = data.index(b"PK\x01\x02")
+    patched = bytearray(data)
+    struct.pack_into("<H", patched, entry + 30, len(field))
+    after_name = entry + 46 + len(raw)
+    patched[after_name:after_name] = field
+    end = patched.index(b"PK\x05\x06")
+    (size,) = struct.unpack_from("<I", patched, end + 12)
+    struct.pack_into("<I", patched, end + 12, size + len(field))
+
+    assert _listed(bytes(patched)) == [(clear, None), (short, "cp932")]
+    assert _streamed(bytes(patched)) == [(clear, "cp932"), (short, "cp932")]
+
+
 def test_a_listing_limit_does_not_change_a_name() -> None:
     data = _zip_with_raw_names([text.encode("cp932") for text in _JAPANESE])
     config = dataclasses.replace(_AUTO, listing_limits=ListingLimits(max_members=3))
@@ -393,6 +417,23 @@ def test_a_rar3_archive_lists_guessed_names() -> None:
     data += end_header
     expected = [(text, "cp932") for text in _JAPANESE[1:]]
     assert _listed(data) == expected
+
+
+def test_a_rar3_header_that_fails_its_crc_is_no_evidence() -> None:
+    # The damaged header holds clear Russian; the names after it are Japanese.
+    names = NameFallback("auto")
+    main_header, end_header = _rar3_main_and_end()
+    damaged = bytearray(
+        _rar3_file_block(
+            "Документы и фотографии.txt".encode("cp866"), flags=0, pack_lo=0, unp_lo=0
+        )
+    )
+    damaged[0] ^= 0xFF
+    raw = _JAPANESE[1].encode("cp932").replace(b"/", b"\\")
+    good = _rar3_file_block(raw, flags=0, pack_lo=0, unp_lo=0)
+    data = RAR_ID + main_header + bytes(damaged) + good + end_header
+    parse_rar_archive(io.BytesIO(data), name_fallback=names)
+    assert names.decode_path(raw) == (_JAPANESE[1].replace("/", "\\"), "cp932")
 
 
 def test_an_iso_lists_guessed_names_and_link_targets() -> None:

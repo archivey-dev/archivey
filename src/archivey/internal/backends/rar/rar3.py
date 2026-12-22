@@ -1582,15 +1582,21 @@ class _Rar3Walk:
         self, block: _Rar3Block
     ) -> tuple[RarMemberInfo | None, int]:
         """A ``FILE`` or ``SUB`` header's fields and where its CRC stops; ``None``
-        fields when they do not parse under a CRC that fails."""
+        fields when they do not parse under a CRC that fails.
+
+        Under ``fallback_encoding="auto"`` only a header whose CRC matches is guessed
+        from or guessed for. The bytes of any other may be a wrong password's output
+        or a search's false hit, and would mislead the guess for the real names.
+        """
         flags = block.flags
         hdata = block.hdata
         header_size = block.header_size
         # FILE header re-reads pack_size as first field when LONG_BLOCK was set.
         file_pos = block.pos - 4 if (flags & _RAR3_LONG_BLOCK) else block.pos
         member: RarMemberInfo | None = None
-        try:
-            member, crc_pos = _parse_rar3_file_header(
+
+        def parse(name_fallback: NameFallback) -> tuple[RarMemberInfo, int]:
+            return _parse_rar3_file_header(
                 hdata,
                 file_pos,
                 flags=flags,
@@ -1599,8 +1605,18 @@ class _Rar3Walk:
                 data_offset=block.data_offset,
                 volume_index=self.volume_index,
                 is_service=(block.block_type == _RAR3_SUB),
-                name_fallback=self.name_fallback,
+                name_fallback=name_fallback,
             )
+
+        guesses = self.name_fallback.guesses
+        try:
+            member, crc_pos = parse(NO_NAME_FALLBACK if guesses else self.name_fallback)
+            if (
+                guesses
+                and not member.filename.isascii()
+                and block.header_crc == _crc32(hdata[2:crc_pos]) & 0xFFFF
+            ):
+                member, crc_pos = parse(self.name_fallback)
         except CorruptionError:
             # The fields are parsed before the CRC can be checked, since they
             # say how many bytes it covers. A field that does not parse in a
