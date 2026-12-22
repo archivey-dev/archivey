@@ -4660,37 +4660,45 @@ def _check_loaded(entry: HandlerEntry, provider: str, handler: object) -> None:
     elif getattr(handler, "format", None) != fmt:
         problem = f"does not read {fmt.display_name}"
     else:
-        said = entry_of(handler)
-        differ = [
-            f"{attribute} ({key} in the manifest)"
-            for attribute, key, has, wants in (
-                ("extensions", "extensions", said.extensions, entry.extensions),
-                ("magic", "signatures", said.magic, entry.magic),
-                ("probe", "probe", said.probe is not None, entry.probe is not None),
-                (
-                    "supports_password",
-                    "password",
-                    said.supports_password,
-                    entry.supports_password,
-                ),
-                ("uses_encoding", "encoding", said.uses_encoding, entry.uses_encoding),
-                ("requires", "requires", said.requires, entry.requires),
-                ("install_hint", "install_hint", said.install_hint, entry.install_hint),
-                (
-                    "non_seekable_reason",
-                    "non_seekable_reason",
-                    said.non_seekable_reason,
-                    entry.non_seekable_reason,
-                ),
-            )
-            if has and not _covers(wants, has)
-        ]
-        if not differ:
-            return
-        problem = f"says something else for {', '.join(differ)}"
+        try:
+            differ = _unsaid(entry, entry_of(handler))
+        except Exception as exc:  # noqa: BLE001 - nothing has checked the class yet
+            problem = f"has a class attribute archivey cannot read: {exc}"
+        else:
+            if not differ:
+                return
+            problem = f"says something else for {', '.join(differ)}"
     raise PluginRefusedError(
         f"{provider} names {entry.handler} in its manifest, which {problem}"
     )
+
+
+def _unsaid(entry: HandlerEntry, said: HandlerEntry) -> list[str]:
+    """What a handler sets, by its own entry ``said``, and its manifest leaves out."""
+    return [
+        f"{attribute} ({key} in the manifest)"
+        for attribute, key, has, wants in (
+            ("extensions", "extensions", said.extensions, entry.extensions),
+            ("magic", "signatures", said.magic, entry.magic),
+            ("probe", "probe", said.probe is not None, entry.probe is not None),
+            (
+                "supports_password",
+                "password",
+                said.supports_password,
+                entry.supports_password,
+            ),
+            ("uses_encoding", "encoding", said.uses_encoding, entry.uses_encoding),
+            ("requires", "requires", said.requires, entry.requires),
+            ("install_hint", "install_hint", said.install_hint, entry.install_hint),
+            (
+                "non_seekable_reason",
+                "non_seekable_reason",
+                said.non_seekable_reason,
+                entry.non_seekable_reason,
+            ),
+        )
+        if has and not _covers(wants, has)
+    ]
 
 
 def _covers(wants: object, has: object) -> bool:

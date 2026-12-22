@@ -433,10 +433,8 @@ _DAMAGE = [
 def test_a_packages_damaged_metadata_does_not_change_the_others(
     site: Path, name: str, data: bytes, plugin: bool
 ) -> None:
-    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
-    _install(
-        site, "zoo-beta", _package("zoo_b"), points="b = zoo_b" if plugin else None
-    )
+    install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    install(site, "zoo-beta", _package("zoo_b"), points="b = zoo_b" if plugin else None)
     _append(site, "zoo-beta", name, data)
     ours = {p.provider: p for p in find_plugins() if p.provider.startswith("zoo-")}
     assert ours["zoo-alpha"].status == "found"
@@ -447,8 +445,8 @@ def test_a_packages_damaged_metadata_does_not_change_the_others(
 
 
 def test_a_damaged_list_still_names_a_second_owner(site: Path, ran: list[str]) -> None:
-    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
-    _install(site, "rival", {"zoo_a/other.py": ""})
+    install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    install(site, "rival", {"zoo_a/other.py": ""})
     _append(site, "rival", "RECORD", b"\xff\n")
     with pytest.raises(PluginRefusedError, match="rival"):
         _load("zoo-alpha", "zoo_a.reader:Handler")
@@ -457,7 +455,7 @@ def test_a_damaged_list_still_names_a_second_owner(site: Path, ran: list[str]) -
 
 @pytest.mark.parametrize("name", ["zoo-alpha", "Zoo_Alpha", "zoo.alpha"])
 def test_a_plugin_is_found_by_any_spelling_of_its_name(site: Path, name: str) -> None:
-    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
     assert _found(name).provider == "zoo-alpha"
 
 
