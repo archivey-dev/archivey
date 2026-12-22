@@ -19,6 +19,7 @@ from archivey import (
     ArchiveyConfig,
     ArchiveyUsageError,
     ContainerFormat,
+    FormatDetectionError,
     FormatPolicy,
     PackageNotInstalledError,
     StreamFormat,
@@ -39,6 +40,7 @@ from archivey.formats import (
     disable_autoload,
     list_providers,
     load_provider,
+    register_codec,
     register_format,
 )
 from archivey.internal import autoload, discovery, format_table
@@ -47,6 +49,7 @@ from archivey.internal.format_table import HandlerEntry
 from archivey.internal.registry import get_registry
 from archivey.types import FormatSupport
 from tests.plugin_packages import ZOO_MAGIC, ZOO_MANIFEST, install, zoo_package
+from tests.test_codec_api import ToyHandler
 
 ZOO = ArchiveFormat("zoo")
 ZOO_GZ = ArchiveFormat("zoo", StreamFormat.GZIP)
@@ -177,6 +180,26 @@ def test_a_barred_package_s_file_is_refused_and_runs_nothing(site: Path) -> None
     with pytest.raises(UnsupportedFeatureError, match="does not list 'archivey-zoo'"):
         open_archive(io.BytesIO(DATA), config=config)
     assert "zoo_plugin" not in sys.modules
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_barring_it_leaves_its_name_out_of_what_was_not_tried(
+    site: Path, allowed: bool
+) -> None:
+    register_hint(get_registry(), SEQUENTIAL)
+    register_codec(ToyHandler, provider="toy-dist")
+    names = {"archivey", "toy-dist"} if allowed else {"archivey"}
+    config = ArchiveyConfig(formats=FormatPolicy(providers=names))
+    with pytest.raises(FormatDetectionError) as info:
+        detect_format(io.BytesIO(bytes(600)), config=config)
+    assert "ZOO" not in str(info.value)
+    assert ("the plugin formats TOY (" in str(info.value)) is not allowed
+    if allowed:
+        path = site / "a.zoo.toy"
+        path.write_bytes(bytes(600))
+        assert detect_format(path, config=config).format == ArchiveFormat(
+            "zoo", StreamFormat("toy")
+        )
 
 
 @pytest.mark.usefixtures("hint")
