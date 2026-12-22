@@ -51,6 +51,7 @@ from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.internal.timestamps import unix_to_datetime
+from archivey.internal.unix_mode import special_file_type
 from archivey.internal.windows_reparse import (
     FILE_ATTRIBUTE_REPARSE_POINT,
     entry_is_junction,
@@ -445,7 +446,11 @@ class DirectoryReader(BaseArchiveReader):
                         rel_path, st, MemberType.FILE, None, identity=identity
                     )
             else:
-                yield self._make_member(rel_path, st, MemberType.OTHER, None)
+                member = self._make_member(rel_path, st, MemberType.OTHER, None)
+                special = special_file_type(st.st_mode)
+                if special is not None:
+                    member.extra["special_file_type"] = special
+                yield member
 
         pending.extend(reversed(subdirs))
 
