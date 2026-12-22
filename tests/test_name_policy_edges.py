@@ -101,9 +101,11 @@ def test_a_segment_ending_in_a_space_shares_a_key_without_it() -> None:
 
 @pytest.mark.skipif(sys.platform != "win32", reason="asks Windows")
 def test_names_windows_takes_for_one_file_share_a_key(tmp_path: Path) -> None:
-    """Windows compares names one UTF-16 unit at a time, by ``RtlUpcaseUnicodeChar``:
-    every pair of characters that function upcases to the same one must share a key,
-    or the second member silently replaces the first."""
+    """Windows folds names one UTF-16 unit at a time by an upcase table.
+    ``RtlUpcaseUnicodeChar`` reads the running system's, a stand-in for the copy an
+    NTFS volume keeps from when it was formatted. Every pair of characters the table
+    upcases to the same one must share a key, or the second member silently replaces
+    the first."""
     assert sys.platform == "win32"
     upcase = ctypes.WinDLL("ntdll").RtlUpcaseUnicodeChar
     upcase.argtypes = [ctypes.c_wchar]
@@ -120,7 +122,7 @@ def test_names_windows_takes_for_one_file_share_a_key(tmp_path: Path) -> None:
             split.append(f"U+{code:04X} -> U+{ord(upper):04X}")
     assert split == []
 
-    # The table says what the filesystem does: the dotless i, which str.upper() turns
+    # The table says what this volume does: the dotless i, which str.upper() turns
     # into I and str.casefold() leaves alone, names a file of its own.
     (tmp_path / "READM\u0131").write_bytes(b"dotless")
     assert (tmp_path / "READMI").exists() == (upcase("\u0131") == "I")
