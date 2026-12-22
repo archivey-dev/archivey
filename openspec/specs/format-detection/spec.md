@@ -1399,7 +1399,8 @@ continues with far magic, as after a scan miss today.
 | End record with ZIP64 placeholders | Declined |
 | End record declaring no entries (`PK\x05\x06` and 18 zero bytes, or a real empty ZIP) | Declined |
 | ELF or Mach-O stub with an appended ZIP past the window | Not found, as today |
-| Pipe running past the window, or member stream | No tail read; `sfx_tail` recorded *capability unavailable* |
+| Same, from an `OpenFile` or a stored member, with the ZIP larger than the search span | `ZIP`: the records before the span are read by a seek too |
+| Pipe running past the window, or a member stream whose seek decodes | No tail read; `sfx_tail` recorded *capability unavailable* |
 | `max_scan_bytes` 0 | No tail read; `sfx_tail` recorded *not enabled by policy* |
 
 ### Requirement: A compressed stream behind a `#!` script is found by the SFX scan

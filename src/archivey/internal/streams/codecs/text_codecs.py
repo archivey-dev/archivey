@@ -5,8 +5,7 @@ Usenet posts and pasted archives arrive in them, so archivey peels them like one
 ``.tar.gz.uu`` lists the tar.
 
 **uuencode** (``.uu``, ``.uue``). A ``begin MODE NAME`` line, then lines that each
-start with a length character, then a line holding only a length of zero and an
-``end`` line::
+start with a length character, then a line with a length of zero and an ``end`` line::
 
     begin 644 notes.tar.gz
     M'XL(`````````^W/,0J`,`Q%T;O\T@...
@@ -145,6 +144,17 @@ def _uu_line_valid(line: bytes) -> bool:
     return len(line) - 1 >= -(-n * 4 // 3) - 2
 
 
+def _uu_line_is_zero_length(line: bytes) -> bool:
+    """Whether ``line`` (no newline) is the zero-length line before ``end``, or a blank
+    one: the length character for 0, a backtick or a space, and at most one more
+    character, the checksum some old encoders add to every line. A longer line is a data
+    line whose length character is damaged."""
+    text = line.rstrip(b" ")
+    if not text:
+        return True
+    return len(text) <= 2 and text[0] in b"` " and 32 <= text[-1] <= 96
+
+
 def _uu_body_starts(data: bytes, header: _UuHeader) -> bool:
     """Whether the line after ``header`` is a valid first line of its body."""
     nl = data.find(b"\n", header.end)
@@ -166,7 +176,7 @@ def _uu_body_starts(data: bytes, header: _UuHeader) -> bool:
             return True
         nl2 = data.find(b"\n", nl + 1)
         return nl2 >= 0 and data[nl + 1 : nl2].rstrip(b"\r") == b"===="
-    if line in (b"`", b" ", b"end"):
+    if line == b"end" or (line and _uu_line_is_zero_length(line)):
         return True  # an empty file
     return _uu_line_valid(line)
 
@@ -314,8 +324,8 @@ class UuDecompressor:
         if line == b"end":
             self._done = True
             return
-        if line in (b"", b"`", b" "):
-            return  # the zero-length line before 'end'
+        if _uu_line_is_zero_length(line):
+            return
         if not _uu_line_valid(line):
             raise CorruptionError(f"bad uuencoded line {line[:64]!r}")
         # Only the groups the length character declares: some old encoders write a

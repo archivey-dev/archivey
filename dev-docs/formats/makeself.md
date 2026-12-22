@@ -88,6 +88,7 @@ and bare parts, comments and escapes, to the newline outside quotes (`_read_rest
 command substitution, `${…}`, `$'…'` and `<<` between the quotes are `CorruptionError`,
 since a quote inside them follows other rules. `label`, `script` and `targetdir` get the
 value the shell gives them, or none where it would set them for one command only.
+
 A used variable assigned twice, or given a plain `NAME=` where the parse does not read
 assignments (an indented line, after a `;` or `export`, after another value on its
 line), a quote after a value the payloads' reading depends on, numbers that are not

@@ -280,6 +280,9 @@ class _BoundedPeekReader(ReadOnlyIOStream):
         # Set when a read asked for bytes past ``limit`` and the window was full, so the
         # bound (not the end of the source) cut the read short.
         self.hit_limit = False
+        # The error the source raised for a peek. A decoder may let it out, translate it
+        # or drop it; it says nothing of the bytes, so the probe raises it.
+        self.source_error: OSError | None = None
 
     @override
     def readable(self) -> bool:
@@ -323,7 +326,7 @@ class _BoundedPeekReader(ReadOnlyIOStream):
         past_limit = n < 0 or self._offset + n > self._limit
         end = self._limit if n < 0 else min(self._offset + n, self._limit)
         if end > len(self._buf):
-            self._buf += self._peek_more(end, len(self._buf))
+            self._buf += self._peek(end)
             # Peek again while the view is short of what this read must return: a
             # drain wants all of it, and a sized read after a seek past the buffer
             # wants a byte at the offset. A peek that adds nothing is the end of the
@@ -333,7 +336,7 @@ class _BoundedPeekReader(ReadOnlyIOStream):
                 and len(self._buf) < end
                 and (n < 0 or len(self._buf) <= self._offset)
             ):
-                grown = self._peek_more(end, len(self._buf))
+                grown = self._peek(end)
                 if not grown:
                     break
                 self._buf += grown
@@ -342,6 +345,13 @@ class _BoundedPeekReader(ReadOnlyIOStream):
         chunk = bytes(self._buf[self._offset : end])
         self._offset += len(chunk)
         return chunk
+
+    def _peek(self, end: int) -> bytes:
+        try:
+            return self._peek_more(end, len(self._buf))
+        except OSError as exc:
+            self.source_error = exc
+            raise
 
 
 def _match_trailer(
@@ -517,6 +527,9 @@ def _probe_inner_container(
     records ``inner_tar`` as ``BUDGET_EXHAUSTED``: the answer is "not found within
     budget".
 
+    An ``OSError`` that the source raises for the probe's reads is raised, as the other
+    detection reads raise it.
+
     Returns ``None`` (deferring the determination to open time) when the codec backend is
     absent, the source is not decodable as this codec, or the decoded output carries no
     inner-container magic. An absent backend, or a decoder the probe cannot build within
@@ -573,6 +586,10 @@ def _probe_inner_container(
         workspace=workspace,
         excluded=excluded,
     )
+    if source.source_error is not None:
+        # The source failed (or a non-blocking one had nothing ready): "no archive
+        # inside" would open an intact ``.tar.gz`` as a bare ``.gz``.
+        raise source.source_error
     found = candidates.match(head, named=named, always_probe=always_probe)
     if workspace is not None:
         # Charged on every path: a decode that ran and then failed did the work too.
@@ -803,7 +820,8 @@ def _decode_inner_head(
     except (ArchiveyError, OSError, ValueError) as exc:
         raise_recarried(exc)  # the caller's ``on_source_read`` stopped the read
         # Not decodable as this codec, or truncated before a full block: no inner
-        # container.
+        # container. An ``OSError`` here is the codec's own (a seek it cannot make);
+        # the source's is raised by the caller (``_BoundedPeekReader.source_error``).
     except Exception as exc:
         raise_recarried(exc)  # defensive: no known input reaches it with a stop
         # A plugin decoder that raises what its translate_exception does not map is no
@@ -2386,11 +2404,12 @@ def _self_checking_header(detection: _DetectionPass) -> FormatInfo | None:
     field had to hold, so a later read failure is not stamped as probe-only. A window
     too short for the block is recorded, as the magic tiers record theirs.
     """
+    workspace = detection.workspace
     budget = detection.budget
     header_checks = detection.registry.header_checks()
     if header_checks:
         _record_tier_limit(
-            detection.workspace,
+            workspace,
             "header_check",
             enabled=budget.max_prefix_bytes > 0,
             covered=budget.max_prefix_bytes >= HEADER_CHECK_BYTES,
@@ -2408,9 +2427,10 @@ def _self_checking_header(detection: _DetectionPass) -> FormatInfo | None:
                     check_fmt,
                     DetectionConfidence.PROBABLE,
                     "content_probe",
-                    detection.peek_more,
+                    workspace.candidate_view(0, arrived=workspace.forward_only),
                     ext_match=detection.ext_match,
-                    workspace=detection.workspace,
+                    workspace=workspace,
+                    view_arrived=workspace.forward_only,
                     always_probe=detection.always_probe,
                     formats=detection.formats,
                 ),
