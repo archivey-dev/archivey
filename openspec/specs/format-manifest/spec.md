@@ -176,8 +176,8 @@ is the distribution's own, and SHALL refuse the path otherwise:
 - each part is loaded after its parent, from a spec whose origin is the listed file. That
   same spec SHALL be executed, by the import system, under its lock for the module. A
   dotted name SHALL NOT be given to `importlib.util.find_spec`, which runs the parent.
-  An import hook that another thread puts in front during that import is outside this:
-  its file is refused only after it ran.
+  An import hook that another thread, or the module being imported, puts in front during
+  that import is outside this: its file is refused only after it ran.
 
 An editable install that exposes a name through an import hook lists no directory, so
 the second check does not see it. The third one SHALL refuse its files.
@@ -192,6 +192,7 @@ A module already in `sys.modules` SHALL be used only when its origin is the list
 | A directory of that name comes first on `sys.path` | Refused; neither runs |
 | The path names a module the distribution does not list | Refused; the package's initializer does not run |
 | The initializer puts another directory in front in its `__path__`, with a module of the same name | Refused; the other module does not run |
-| The initializer puts an import hook of its own in front, which finds the module elsewhere | Refused; the other module does not run |
+| The initializer puts an import hook of its own in front, which finds the module elsewhere, and archivey imports that module | Refused; the other module does not run |
+| The same, and the initializer imports that module itself | Refused, after the other module ran |
 | The program imported the module itself, from the listed file | That module is used, and nothing runs again |
 | Another thread is importing the module | archivey waits for it; the module runs once |
