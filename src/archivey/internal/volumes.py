@@ -824,7 +824,8 @@ def _arj_set(path: Path) -> list[Path] | None:
         return None
     base, ext = match.group("base", "ext")
     by_number: dict[int, Path] = {}
-    # Of two names that differ only in case, the one spelled as ``path`` is wins.
+    # Of names that differ only in case: ``path`` itself, then one whose base, and then
+    # whose suffix, has its case.
     for candidate in sorted(
         _siblings_with_base(path.parent, _ARJ_VOLUME_RE, base),
         key=lambda found: (
@@ -877,9 +878,14 @@ def _arj_volume_goes_on(path: Path) -> bool | None:
 
 
 def is_arj_set(volumes: Sequence[Path]) -> bool:
-    """Whether discovered ``volumes`` are an ARJ set (:func:`_arj_set`): no other set
-    starts with a name ARJ gives a volume."""
-    return len(volumes) > 1 and _ARJ_VOLUME_RE.match(volumes[0].name) is not None
+    """Whether discovered ``volumes`` are an ARJ set (:func:`_arj_set`). The first
+    name alone does not say: numbered slices with the first 99 missing start at
+    ``x.7z.100``."""
+    return (
+        len(volumes) > 1
+        and _ARJ_VOLUME_RE.match(volumes[0].name) is not None
+        and _arj_volume_goes_on(volumes[0]) is not None
+    )
 
 
 def is_spanned_zip_set(volumes: Sequence[Path]) -> bool:

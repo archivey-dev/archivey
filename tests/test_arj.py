@@ -693,6 +693,14 @@ def test_a_neighbour_that_is_no_volume_is_left_out(tmp_path: Path) -> None:
     assert _partial(tmp_path / "x.a01") == {"cut": TruncatedError}
 
 
+def test_numbered_slices_from_100_on_are_no_arj_set(tmp_path: Path) -> None:
+    """``x.7z.100`` has the shape of an ARJ volume's name: the bytes tell."""
+    for number in (100, 101):
+        (tmp_path / f"x.7z.{number}").write_bytes(bytes(range(64)))
+    with pytest.raises(TruncatedError, match="missing parts 1, 2, 3"):
+        open_archive(tmp_path / "x.7z.100")
+
+
 def test_a_volume_that_is_a_link_is_refused(tmp_path: Path) -> None:
     path = _write_set(tmp_path, arj=_FIRST, a02=_LAST)
     (tmp_path / "other").write_bytes(_MIDDLE)

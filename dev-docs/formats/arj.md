@@ -158,9 +158,9 @@ CRC-32.
 `volumes._arj_set` finds the set: the files with those names that start with `60 EA`, in
 the order of their numbers, up to the first with no flag, so a stray `name.a07` past the
 last volume, or beside an archive with no flag, is not in it. It joins the files back to
-back, and the reader goes from one volume's end header to
-the next one's main header. A split member lists the sizes of its parts added up and no
-CRC-32; each part is checked against its own as it is read (`_SplitStream`).
+back, and the reader goes from one volume's end header to the next one's main header. A
+split member lists the sizes of its parts added up and no CRC-32; each part is checked
+against its own as it is read (`_SplitStream`).
 
 With volumes missing, the ones there are listed, then `members()` raises
 `TruncatedError`, and so does reading a member with a part missing, as for a RAR set
