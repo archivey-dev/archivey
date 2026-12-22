@@ -786,13 +786,6 @@ jobs:
             install: apt-get update && apt-get install -y --no-install-recommends unar ca-certificates
           - image: debian:unstable
             expect: clean
-            # Set 2026-12-19: Debian unstable cannot install unar (unar needs
-            # libgnustep-base1.31, which depends on gnustep-base-common (= 1.31.1-5),
-            # not installable during the gnustep-base transition;
-            # https://tracker.debian.org/pkg/gnustep-base). The leg then passes
-            # without testing. Once unar installs again, the leg's last step fails
-            # and says to remove this line.
-            broken_upstream: true
             install: apt-get update && apt-get install -y --no-install-recommends unar ca-certificates
           - image: fedora:latest
             expect: clean
