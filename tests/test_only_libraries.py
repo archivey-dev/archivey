@@ -77,10 +77,11 @@ def test_the_allowlist_holds_for_a_plugins_own_module() -> None:
     """Ruling R5: a package is on when it is listed, whoever uses it."""
     policy = FormatPolicy(only_libraries={"lz4"})
     assert not policy.allows_library("my_plugin_codec")
-    listed = FormatPolicy(only_libraries={"my_plugin_codec"})
-    assert listed.allows_library("my_plugin_codec")
-    assert listed.allows_library("my_plugin_codec.fast")
-    assert not listed.allows_library("my_plugin_codec2")
+    # An installed package no plugin declares.
+    listed = FormatPolicy(only_libraries={"pytest"})
+    assert listed.allows_library("pytest")
+    assert listed.allows_library("pytest.fast")
+    assert not listed.allows_library("pytest2")
 
 
 def test_the_allowlist_leaves_the_standard_library_on() -> None:

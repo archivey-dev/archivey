@@ -392,8 +392,13 @@ def test_registration_refuses_clashes(clean_registry: None) -> None:
     with pytest.raises(ArchiveyUsageError, match="already registered"):
         register_format(ToyHandler)
 
-    # A name in another case, and one a compression has, are taken too.
-    for container in map(ContainerFormat, ("zip", "toya", "TOYA", "Zip", "xz")):
+    # Another spelling of a name (its case, "-" for "_", a constant's own name), and a
+    # name a compression has, are taken too: ``ArchiveFormat("raw-stream")`` is the
+    # built-in format.
+    for container in map(
+        ContainerFormat,
+        ("zip", "toya", "TOYA", "Zip", "xz", "raw-stream", "seven_z", "unix_compress"),
+    ):
         plugin = type(
             "Clash",
             (ToyHandler,),
@@ -404,6 +409,17 @@ def test_registration_refuses_clashes(clean_registry: None) -> None:
         )
         with pytest.raises(ArchiveyUsageError, match="already|built-in"):
             register_format(plugin)
+    dashed, folded = (
+        type(
+            "Spelled",
+            (ToyHandler,),
+            {"format": ArchiveFormat(ContainerFormat(name)), "extensions": ()},
+        )
+        for name in ("toy-b", "Toy_B")
+    )
+    register_format(dashed)
+    with pytest.raises(ArchiveyUsageError, match="already used by another plugin"):
+        register_format(folded)
     with pytest.raises(ArchiveyUsageError):
         register_format(int)  # type: ignore[arg-type]
 

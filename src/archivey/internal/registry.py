@@ -53,6 +53,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.arg_checks import check_bool, check_config
 from archivey.internal.base_reader import ReadBackend
+from archivey.internal.enum_args import normalize_spelling
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
     LibrariesOff,
@@ -65,6 +66,7 @@ from archivey.internal.format_table import container_speedup_codecs
 from archivey.internal.open_names import (
     OpenName,
     core_names,
+    core_spellings,
     is_core_name,
     is_plugin_name,
 )
@@ -363,11 +365,15 @@ class BackendRegistry:
     def check_new_name(self, handler: str, new: ContainerFormat | StreamFormat) -> None:
         """Refuse a name a handler registers when another format goes by it.
 
-        Containers and streams share one namespace, and case does not make a name
-        new: ``FormatPolicy`` holds both in one set, and ``format=`` ignores case.
+        Containers and streams share one namespace, as ``FormatPolicy`` holds both in
+        one set. Another spelling does not make a name new: case, ``-`` for ``_`` and a
+        constant's own name (``seven_z``) all read as the constant in
+        ``ArchiveFormat()`` (``open_names.coerce_name``).
         """
-        for other in (*core_names(ContainerFormat), *core_names(StreamFormat)):
-            if other.lower() == new.lower():
+        key = normalize_spelling(new)
+        for role in (ContainerFormat, StreamFormat):
+            other = core_spellings(role).get(key)
+            if other is not None:
                 raise ArchiveyUsageError(
                     f"{handler}: {new!r} is a built-in format's name ({other!r})"
                 )
@@ -377,7 +383,7 @@ class BackendRegistry:
                     raise ArchiveyUsageError(
                         f"{handler}: {new!r} is already registered"
                     )
-                if taken.lower() == new.lower():
+                if normalize_spelling(taken) == key:
                     raise ArchiveyUsageError(
                         f"{handler}: {new!r} is already used by another plugin "
                         f"({taken!r})"
