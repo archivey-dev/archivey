@@ -90,6 +90,16 @@ def test_split_lines_counts_like_git() -> None:
 # --- The fixer: Markdown -----------------------------------------------------------------
 
 
+def test_yaml_frontmatter_is_preserved_and_the_body_is_wrapped() -> None:
+    frontmatter = f"---\nname: cold-review\ndescription: |\n  {LONG}\n---\n"
+    body = f"\n{LONG}\n"
+    text = frontmatter + body
+    assert lw.problems("SKILL.md", text, {4, 7}) == [
+        f"SKILL.md:7: {len(LONG)} columns > 100"
+    ]
+    assert _md_reflow(text, {1, 2, 3, 6}) == frontmatter + _md_reflow(body, {1})
+
+
 def test_the_fixer_starts_at_the_edit_and_resumes_the_old_breaks() -> None:
     before = "The first line of this paragraph is not touched by the edit and keeps its break.\n"
     after = "A last line that the old wrap already had.\nAnd one more.\n"
