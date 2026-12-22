@@ -63,28 +63,28 @@ on:
 # the dependencies, CI, and every script outside `NOT_FULL`) runs only the pull request
 # set plus the free-threaded 3.15t leg (the `scope` job). Every job below runs on pull
 # requests unless it says otherwise. On a pull request: lint (with the script tests),
-# the `test` and `test-main` legs (Linux 3.11 and 3.15 [all], Linux 3.11 core-only, Windows 3.15 [all]),
-# free-threaded 3.13t, and one job with the structural benchmark and the LZO check
-# against liblzo2. A
-# pull request whose diff misses every `FULL` path runs lint alone, which runs the
-# script tests. A stacked pull request (its base is another pull request's branch, not
-# main) runs only lint, Linux 3.15 [all] and the benchmark job: every push to a lower
-# branch is merged up through the stack and re-ran every leg of each one. On 2026-12-22
-# that was 1,575 of 4,336 runner minutes in five hours, and two pull requests at the front
-# of the merge queue timed out waiting for a runner. GitHub starts no new run when the
-# base merges and the pull request moves to main; the merge queue runs every leg before
-# it merges. Not on a pull request: the `test-queue` legs (3.15 core-only, macOS 3.15,
-# the 3.16 prerelease), 3.15t, the distribution unar packages and PyPy, plus the
-# minimum-versions leg (`test-lowest`) when the group changes the dependencies or CI. A
-# failure in any queued job takes the pull request out of the queue, except in the 3.16
-# prerelease leg, which is allowed to fail. Only on the daily run and a dispatch (so
-# before each release): the `test-daily` legs (Linux [all] on 3.12, 3.13 and 3.14,
-# macOS and Windows 3.11), the newest dependency releases (`test-newest`), the
-# minimum versions whatever changed, and the link parity soak (`link-parity-soak`).
-# The Atheris fuzz runs nightly in atheris-fuzz.yml, not here. The split exists
-# because the organization's runners are shared (20 jobs at once, 5 of them macOS):
-# full runs on every push kept the queue's runs waiting for a runner until they timed
-# out (2026-10-29). Dispatch this workflow on a branch to run everything before queueing.
+# the `test` and `test-main` legs (Linux 3.11 and 3.15 [all], Linux 3.11 core-only,
+# Windows 3.15 [all]), free-threaded 3.13t, and one job with the structural benchmark
+# and the LZO check against liblzo2. A pull request whose diff misses every `FULL` path
+# runs lint alone, which runs the script tests. A stacked pull request (its base is
+# another pull request's branch, not main) runs only lint, Linux 3.15 [all] and the
+# benchmark job: every push to a lower branch is merged up through the stack and re-runs
+# every leg of each one. On 2026-12-22 stacked pull requests used 1,575 of 4,336 runner
+# minutes in six and a half hours, and two pull requests at the front of the merge queue
+# timed out waiting for a runner. GitHub starts no new run when the base merges and the
+# pull request moves to main; the merge queue runs every leg before it merges. Not on a
+# pull request: the `test-queue` legs (3.15 core-only, macOS 3.15, the 3.16 prerelease),
+# 3.15t, the distribution unar packages and PyPy, plus the minimum-versions leg
+# (`test-lowest`) when the group changes the dependencies or CI. A failure in any queued
+# job takes the pull request out of the queue, except in the 3.16 prerelease leg, which
+# is allowed to fail. Only on the daily run and a dispatch (so before each release): the
+# `test-daily` legs (Linux [all] on 3.12, 3.13 and 3.14, macOS and Windows 3.11), the
+# newest dependency releases (`test-newest`), the minimum versions whatever changed, and
+# the link parity soak (`link-parity-soak`). The Atheris fuzz runs nightly in
+# atheris-fuzz.yml, not here. The split exists because the organization's runners are
+# shared (20 jobs at once, 5 of them macOS): full runs on every push kept the queue's
+# runs waiting for a runner until they timed out (2026-10-29). Dispatch this workflow on
+# a branch to run everything before queueing.
 # Pull request runs read the Actions caches saved on main, which only the daily run
 # saves now, so after a `uv.lock` change they may install cold until the next daily run
 # (or a dispatch on main).
@@ -136,9 +136,9 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.scope.outputs.full != 'false') }}
     # Linux runs on ubuntu-latest (26.04 as of 2026-11), except the 3.11 [all] leg in
-    # `test-main` and the 3.11 [all-lowest] leg in `test-lowest`, which run on ubuntu-24.04: the min
-    # Python and the dependency floor also keep the older LTS image (GCC 13, libarchive
-    # 3.7, rpm 4) covered. Their check names say ubuntu-24.04.
+    # `test-main` and the 3.11 [all-lowest] leg in `test-lowest`, which run on
+    # ubuntu-24.04: the min Python and the dependency floor also keep the older LTS
+    # image (GCC 13, libarchive 3.7, rpm 4) covered. Their check names say ubuntu-24.04.
     runs-on: ${{ matrix.os }}
     # Backstop for a hang outside a test (install/sync). A hung *test* fails much sooner via
     # pytest's per-test --timeout; this just bounds the whole job so it can't run for hours.
@@ -876,8 +876,8 @@ jobs:
   #
   # 3.15t: no lz4 wheel for it (checked 2026-11-04, lz4 4.4.5), so lz4 builds from
   # source; cryptography ships cp315 wheels since 50.0 and keeps the GIL disabled there,
-  # as on 3.14t. 3.15t does not run on pull requests; 3.13t does,
-  # unless the pull request is stacked.
+  # as on 3.14t. 3.15t does not run on pull requests; 3.13t does, unless the pull
+  # request is stacked.
   # Only `CI gate` is a required check, so the leg names are free. Every leg that is not
   # `core` takes the extras path, so no axis value can skip both suites.
   free-threaded-concurrency:

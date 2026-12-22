@@ -463,8 +463,7 @@ def test_the_newest_releases_legs_run_on_the_daily_run_and_a_dispatch_only() -> 
 def test_two_linux_legs_stay_on_the_older_lts_image() -> None:
     """Linux follows ubuntu-latest, except the 3.11 [all] leg that a pull request
     to main runs and the 3.11 [all-lowest] leg, which stay on ubuntu-24.04 so the older
-    LTS
-    image (compiler, libarchive, rpm) keeps a run."""
+    LTS image (compiler, libarchive, rpm) keeps a run."""
     yaml = pytest.importorskip("yaml")
     jobs = yaml.safe_load(CI.read_text())["jobs"]
 
