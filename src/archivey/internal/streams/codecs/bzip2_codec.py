@@ -1038,13 +1038,20 @@ class Bzip2Codec(StreamCodec):
         )
         # _refuse_forward_only_accelerator has refused a source that cannot seek.
         assert views is not None
-        child = _open_rapidgzip(accel_source, "bzip2", config)
-        if child is None:
-            return None
 
-        # Both fallbacks below decode with the accelerator off.
+        # Every fallback below decodes with the accelerator off.
         def open_stdlib(fallback: CodecSource) -> BinaryIO:
             return self.open_framed(fallback, params, config)
+
+        try:
+            child = _open_rapidgzip(accel_source, "bzip2", config)
+        except Exception as exc:
+            if not crashed_on_data(exc):
+                raise
+            # The child may have moved the source: a fresh view reads from its start.
+            return open_stdlib(views.for_stdlib())
+        if child is None:
+            return None
 
         # A data error hands the read to the standard library, which delivers what it
         # delivers with the accelerator off and raises its error; see

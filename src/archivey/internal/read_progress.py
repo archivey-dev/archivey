@@ -89,6 +89,8 @@ class SourceReadReporter:
         # A report due while archivey's own thread read: the next report on a
         # caller's thread, or :meth:`flush`, delivers it.
         self._deferred: SourceProgress | None = None
+        # Reads that :meth:`read_later` left for the next :meth:`read`.
+        self._later: list[tuple[int, int]] = []
 
     def report(self, position: int, n: int, *, at_end: bool = False) -> None:
         """:meth:`archivey.formats.ReadProgress.report`, for a file a format plugin
@@ -103,6 +105,11 @@ class SourceReadReporter:
         reported then, a source under a MiB included.
         """
         self.raise_if_stopped()
+        if self._later:
+            with self._lock:
+                later, self._later = self._later, []
+            for end, count in later:
+                self.read(end, count)
         position += self._offset
         with self._lock:
             self._bytes_read += n + self._in_flight
@@ -131,6 +138,12 @@ class SourceReadReporter:
                 return
             self._deferred = None
         self._call(snapshot)
+
+    def read_later(self, position: int, n: int) -> None:
+        """As :meth:`read`, but reported just before the next one: for bytes found to
+        have been read where no caller code may run (a stream's close)."""
+        with self._lock:
+            self._later.append((position, n))
 
     def shift(self, by: int) -> None:
         """The source's offset 0 moved ``by`` bytes into the file (a rebase): later
@@ -285,6 +298,14 @@ class LocalPartsReporter:
                 self._reporter.read(
                     last, last - first, at_end=at_end and last == position
                 )
+
+    def read_later(self, position: int, n: int) -> None:
+        position += self._offset
+        start = position - n
+        for lo, hi in self._local:
+            first, last = max(lo, start), min(hi, position)
+            if first < last:
+                self._reporter.read_later(last, last - first)
 
     def shift(self, by: int) -> None:
         self._offset += by

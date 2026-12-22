@@ -527,9 +527,15 @@ class RegionReport:
     def read(self, end: int, n: int) -> None:
         self.reporter.read(self.base + end, n)
 
+    def read_later(self, end: int, n: int) -> None:
+        """As :meth:`read`, but the report waits for the source's next read."""
+        self.reporter.read_later(self.base + end, n)
+
 
 class _RegionReporter(Protocol):
     def read(self, position: int, n: int, *, at_end: bool = False) -> None: ...
+
+    def read_later(self, position: int, n: int) -> None: ...
 
     def raise_if_stopped(self) -> None: ...
 
