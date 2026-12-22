@@ -6,8 +6,9 @@ Core describes every format it reads as data: one entry per format in a table in
 `archivey`, in the shape a plugin package's manifest will have. The registry and
 detection read the entries without importing the readers, so `import archivey` loads
 no reader and a format's reader loads when that format is first needed. The plan is
-`openspec/changes/plugin-platform` (design.md §1 and §3); discovery of other packages'
-manifests, the hint table and name ownership come in its later steps.
+`openspec/changes/plugin-platform` (design.md §1 and §3). The reader of other packages'
+manifests and the loader of their code are specified here; the registry does not use
+them yet. That, the hint table and name ownership come in its later steps.
 
 ## Related specs
 
@@ -74,3 +75,53 @@ fails to import SHALL raise.
 | Eight threads use the registry first at the same time | Each sees all of core's formats |
 | Ctrl-C during the first registration | The next use registers the whole table |
 | A fork while another thread registers | The child registers, and does not deadlock |
+
+### Requirement: A package's manifest is a data file, read without running the package
+
+`internal/discovery.py` SHALL find plugin packages from the `archivey.plugins` entry
+points, sorted by normalized distribution name, without loading any entry point. An
+entry point's value SHALL name one top-level package, and the package's
+`archivey-manifest.toml` SHALL be read as a file of the entry point's own distribution.
+Finding packages SHALL import and run nothing of them.
+
+The manifest SHALL state the plugin API it needs, `api = "MAJOR.MINOR"`. archivey
+accepts it when its own major is equal and its own minor is not lower. The `api` line
+and the names of the formats SHALL be read for any version; the rest only for an
+accepted one, where an unknown key or a value of the wrong shape SHALL make the manifest
+unreadable. Every dotted path in a manifest SHALL begin with the manifest's own package.
+
+Each package SHALL have one outcome, with a reason for every outcome but the first. One
+package's fault SHALL NOT change another's outcome, nor raise.
+
+#### Scenario: what finding a package reports
+
+| Case | Expected |
+| --- | --- |
+| A wheel, a package in a zip file on `sys.path`, or an editable install whose `.pth` file holds directory lines only | `found` |
+| Two packages with an entry point expose one top-level name | `refused`, both |
+| An editable install whose `.pth` file has an `import` line, or a file list without the package | `refused` |
+| No manifest, not TOML, over 1 MiB, or a value of the wrong shape | `unreadable` |
+| `api` of another major, or a higher minor | `incompatible`, with both versions and the names of its formats |
+
+### Requirement: A dotted path runs only the code of its own distribution
+
+Before a dotted path of a manifest is imported, archivey SHALL establish that the code
+is the distribution's own, and SHALL refuse the path otherwise:
+
+- every part of the path is a file the distribution lists, checked before any part runs;
+- no other installed distribution, a plugin or not, exposes the top-level name;
+- each part is loaded after its parent, from a spec whose origin is the listed file. That
+  same spec SHALL be executed. A dotted name SHALL NOT be given to
+  `importlib.util.find_spec`, which runs the parent.
+
+A module already in `sys.modules` SHALL be used only when its origin is the listed file.
+
+#### Scenario: whose code runs
+
+| Case | Expected |
+| --- | --- |
+| Another distribution, which is no plugin, installs the same top-level name | Refused; neither runs |
+| A directory of that name comes first on `sys.path` | Refused; neither runs |
+| The path names a module the distribution does not list | Refused; the package's initializer does not run |
+| The initializer puts another directory in front in its `__path__`, with a module of the same name | Refused; the other module does not run |
+| The program imported the module itself, from the listed file | That module is used, and nothing runs again |

@@ -245,10 +245,16 @@ _ARCHIVE_WORDS = {
 # ``reader_state`` is the concurrency state machine: its ``name`` is an
 # ``OperationToken.name`` — an API operation such as ``"members"`` or ``"open"`` — so
 # ``!r`` there is correct and ``quoted()`` would be actively misleading.
+# ``manifest`` and ``discovery`` read installed packages: their names are a plugin's, and
+# their two exceptions are plain ``Exception``s, which escape nothing of their own.
 #
 # Keys are POSIX-spelled, and the scans below compare against ``as_posix()``: comparing
 # against ``str(path)`` matched nothing on Windows, where the separator is a backslash.
-_NON_ARCHIVE_MODULES = {"internal/reader_state.py"}
+_NON_ARCHIVE_MODULES = {
+    "internal/reader_state.py",
+    "internal/manifest.py",
+    "internal/discovery.py",
+}
 
 
 def test_module_exemptions_name_real_files() -> None:

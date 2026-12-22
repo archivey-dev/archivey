@@ -260,6 +260,8 @@
 - [ ] 3.1 Passive discovery: list the `archivey.plugins` entry points without loading,
   read `archivey-manifest.toml` as a file of the entry point's distribution; sorted,
   once, on first use; cost measured in a small and a large environment
+  (`internal/discovery.py` and `internal/manifest.py` are in; the registry's first use
+  does not call them yet)
 - [ ] 3.1a Owner before code: a manifest's module names belong to one distribution, the
   manifest's own, and the resolved file is that distribution's; checked for handlers,
   probes, refinement checks, decoders and the child's `native` target; two
@@ -268,6 +270,7 @@
   refused with the parent's initializer not run; each part of a dotted path is
   executed from the spec whose origin was compared with the listed file, and a
   parent `__path__` that leads elsewhere is refused, in the host and in the child
+  (done in the host, by `PluginPackage.load`; the child's part comes with 4.6a)
 - [ ] 3.2 Policy before import: no dotted path of an installed package is imported
   before the call's policy allows its provider and every library its entry lists
   (`exclude_libraries={"brotli"}` and `only_libraries=set()` with the compressors
