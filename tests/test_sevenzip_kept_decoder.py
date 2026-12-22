@@ -306,6 +306,35 @@ def test_a_stream_still_open_counts_to_its_members_end() -> None:
         assert reader.read(_NAMES[2]) == _data(_NAMES[2])
 
 
+@pytest.mark.parametrize("lent", [True, False], ids=["given-back", "taken"])
+def test_an_open_starts_where_it_was_judged_to(
+    lent: bool, decodes: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another thread can give a decoder back, or take it, between the report and the
+    open. A reported restart is then a real one; a restart may go unreported."""
+    real = SevenZipReader._take_folder
+    between: list[Callable[[], object]] = []
+
+    def take(self, folder_index, member):
+        while between:
+            between.pop()()
+        return real(self, folder_index, member)
+
+    monkeypatch.setattr(SevenZipReader, "_take_folder", take)
+    with open_archive(io.BytesIO(_archive()), concurrent_operations=True) as reader:
+        first = reader.open(_NAMES[0])
+        assert first.read() == _data(_NAMES[0])
+        if lent:
+            between.append(first.close)
+        else:
+            first.close()
+            between.append(cast(SevenZipReader, reader)._close_kept_folder)
+        assert reader.read(_NAMES[1]) == _data(_NAMES[1])
+        assert decodes == [0, 0]
+        reported = DiagnosticCode.SOLID_OPEN_REDECOMPRESSES in reader.diagnostics.counts
+        assert reported == lent
+
+
 @pytest.mark.parametrize("seed", range(40))
 def test_the_report_counts_the_bytes_decoded_before(seed: int) -> None:
     """Against a model: every decode starts at 0 or goes on from the kept decoder, so

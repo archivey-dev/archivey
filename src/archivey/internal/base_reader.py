@@ -5750,6 +5750,13 @@ class BaseArchiveReader(ArchiveReader):
                     run = run._replace(size=0)
                 self._solid_decoded[run.key] = known.after(run)
 
+    def _solid_starts(self, key: Hashable, offset: int) -> set[int]:
+        """Where the opens in flight of the member at ``offset`` in the run ``key`` were
+        judged to start decoding (``SolidRun.start``)."""
+        with self._solid_decoded_lock:
+            runs = self._solid_inflight.get(key, ())
+            return {run.start for run in runs if run.offset == offset}
+
     def _solid_open_stopped(self, key: Hashable, end: int, position: int) -> None:
         """A stream of the member that ends at ``end`` in the run ``key`` closed, with
         the run decoded through ``position``.

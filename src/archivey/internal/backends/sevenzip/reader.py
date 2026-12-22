@@ -2360,9 +2360,15 @@ class SevenZipReader(BaseArchiveReader):
         return _LentFolder(stream, position, give_back, on_stop)
 
     def _take_kept_folder(self, folder_index: int, prefix: int) -> _KeptFolder | None:
+        # Where the open was judged to start (``_solid_run``). Another thread's stream
+        # can give a decoder back since: taking that one would leave a reported restart
+        # that never happened.
+        judged = self._solid_starts(folder_index, prefix)
         with self._kept_folder_lock:
             kept = self._kept_folder
             if kept is None or kept.index != folder_index or kept.position > prefix:
+                return None
+            if judged and kept.position not in judged:
                 return None
             self._kept_folder = None
             return kept
@@ -2873,8 +2879,9 @@ class SevenZipReader(BaseArchiveReader):
             and kept.index == raw.folder_index
             and kept.position <= raw.folder_prefix
         ):
-            # Another thread's open can take the decoder before this one does. This
-            # open then decodes from the folder's start unreported: a lost advisory.
+            # Another thread's open can take the decoder, or its stream replace it,
+            # before this one does (``_take_kept_folder``). This open then decodes from
+            # the folder's start unreported: a lost advisory.
             start = kept.position
         return SolidRun(
             raw.folder_index,
