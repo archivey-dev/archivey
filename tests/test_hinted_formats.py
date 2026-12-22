@@ -9,6 +9,7 @@ import gzip
 import importlib
 import io
 import sys
+import zlib
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -180,6 +181,46 @@ def test_a_barred_package_s_file_is_refused_and_runs_nothing(site: Path) -> None
     with pytest.raises(UnsupportedFeatureError, match="does not list 'archivey-zoo'"):
         open_archive(io.BytesIO(DATA), config=config)
     assert "zoo_plugin" not in sys.modules
+
+
+_PROBE = {
+    "zoo_plugin/probe.py": """
+from archivey.detection import DetectionConfidence as C
+
+def is_zoo(prefix):
+    return C.PROBABLE if prefix[:1] == b"x" else C.REJECTED
+"""
+}
+_PROBED = ZOO_MANIFEST + 'probe = "zoo_plugin.probe:is_zoo"\n'
+
+
+@pytest.mark.usefixtures("hint")
+def test_an_excluded_format_is_detected_and_its_reader_does_not_run(site: Path) -> None:
+    install(site, OWNER, zoo_package(_PROBED, _PROBE), points="zoo = zoo_plugin")
+    _load()
+    path = site / "a.zoo"
+    path.write_bytes(b"x by probe" + bytes(100))
+    config = ArchiveyConfig(formats=FormatPolicy(exclude={ZOO.container}))
+    assert detect_format(path, config=config).format == ZOO
+    with pytest.raises(UnsupportedFeatureError, match="exclude= lists"):
+        open_archive(path, config=config)
+    assert "zoo_plugin.probe" in sys.modules
+    assert "zoo_plugin.reader" not in sys.modules
+
+
+@pytest.mark.parametrize("hinted", [True, False])
+def test_its_probe_comes_after_archivey_s_own(site: Path, hinted: bool) -> None:
+    if hinted:
+        register_hint(get_registry(), HINT)
+    install(site, OWNER, zoo_package(_PROBED, _PROBE), points="zoo = zoo_plugin")
+    _load()
+    config = ArchiveyConfig(always_probe_content=True)
+
+    def found(data: bytes) -> ArchiveFormat | None:
+        return detect_format(io.BytesIO(data), config=config).format
+
+    assert found(zlib.compress(b"hello world " * 50)) == ArchiveFormat.ZLIB
+    assert found(b"x" + bytes(100)) == ZOO
 
 
 @pytest.mark.parametrize("allowed", [True, False])

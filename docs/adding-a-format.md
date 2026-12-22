@@ -1866,6 +1866,10 @@ doesn't go unnoticed. A package can't add a codec this way yet: call `register_c
 missing from the wheel, a key with the wrong type, a signature another format has. A package that
 isn't listed at all has no entry point, or isn't installed in this environment.
 
+The manifest may say more than the handler, but not less. A handler that sets an attribute its
+manifest leaves out, such as `uses_encoding` without `encoding`, is refused when a file is opened.
+A package with a manifest must not call `register_format()` for that format too.
+
 archivey reads the file when it first needs its list of formats, and runs none of the package's code
 then. The reader's module is imported when a file of its format is opened, and the probe's when a
 file has to be identified by it, and neither in a call whose `providers=` leaves the package out.
