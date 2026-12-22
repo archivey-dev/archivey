@@ -3954,7 +3954,13 @@ def tar_header_search() -> HeaderSearch:
             lo = hi + BLOCKSIZE
         return None
 
-    return HeaderSearch(find_header, step=BLOCKSIZE, max_header_size=BLOCKSIZE)
+    return HeaderSearch(
+        find_header,
+        step=BLOCKSIZE,
+        max_header_size=BLOCKSIZE,
+        next_header=_block_after_data,
+        end_mark=bytes(BLOCKSIZE),
+    )
 
 
 @lru_cache(maxsize=1)
@@ -3969,6 +3975,18 @@ def tar_unaligned_header_search() -> HeaderSearch:
         return _ustar_anywhere(window, start, min(len(window) - BLOCKSIZE, stop - 1))
 
     return HeaderSearch(find_header, step=1, max_header_size=BLOCKSIZE)
+
+
+def _block_after_data(block: bytes) -> int | None:
+    """How far past the header ``block`` the block after its data starts, by its size
+    field; ``None`` when that does not read. A PAX record can override the size, and
+    some writers give a link one that has no data after it: the block there then fails
+    its check."""
+    try:
+        size = parse_number(block[124:136])
+    except _BadNumber:
+        return None
+    return None if size < 0 else BLOCKSIZE + size + -size % BLOCKSIZE
 
 
 def _ustar_anywhere(window: bytes, start: int, last: int) -> int | None:

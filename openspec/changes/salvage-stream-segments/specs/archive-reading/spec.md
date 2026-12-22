@@ -11,8 +11,8 @@ next segment (`compressed-streams`):
 
 - when the segment's offset is known or hinted (`compressed-streams`) and the next
   expected header lies at or after the segment's start, the walk SHALL go on there as
-  the normal walk; when the header there does not pass, it SHALL search from the
-  segment's first byte;
+  the normal walk; when the header there does not pass, or a hinted offset is not
+  confirmed by it, it SHALL search from the segment's first byte;
 - otherwise it SHALL search from the segment's first byte.
 
 The **phase** (the container's header step from the archive's start: TAR 512, CPIO

@@ -149,6 +149,17 @@ class _GzipSegments(WholeUnitSegments):
         return replace(trial, fed=trial.fed + counted.used), None
 
     @override
+    def stored_sizes(
+        self, read_at: Callable[[int, int], bytes], start: int
+    ) -> tuple[int, int] | None:
+        """From a BGZF or mgzip header, and the ISIZE at the end it gives."""
+        size = _stored_size(read_at, start)
+        if size is None or size < _FIXED_HEADER + _TRAILER:
+            return None
+        isize = read_at(start + size - 4, 4)
+        return (size, int.from_bytes(isize, "little")) if len(isize) == 4 else None
+
+    @override
     def stream_sizes_stored(
         self, read_at: Callable[[int, int], bytes], memo: dict[str, Any]
     ) -> bool:

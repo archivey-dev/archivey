@@ -113,6 +113,7 @@ from archivey.internal.backends.tar.parser import (
     TarWalker,
     shown_value,
     starts_with_header,
+    tar_header_search,
     validate_sparse_map,
 )
 from archivey.internal.base_reader import (
@@ -1705,7 +1706,7 @@ class TarReader(BaseArchiveReader):
                     raise
                 if not self._codec_damage(exc, salvage):
                     return None
-                origin = self._next_segment(exc, salvage)
+                origin = self._next_segment(exc, salvage, expected)
                 if origin is None:
                     return None
                 jumped = self._segment_jump(walker, expected, origin, salvage, end)
@@ -1722,7 +1723,7 @@ class TarReader(BaseArchiveReader):
                     and self._codec_damage(damage, salvage)
                 ):
                     # The segment ends on damage after the bytes searched.
-                    origin = self._next_segment(damage, salvage)
+                    origin = self._next_segment(damage, salvage, expected)
                     if origin is not None:
                         jumped = self._segment_jump(
                             walker, expected, origin, salvage, end
@@ -1824,19 +1825,24 @@ class TarReader(BaseArchiveReader):
             and segments.failed(exc) is not None
         )
 
-    def _next_segment(self, exc: BaseException, salvage: _SalvageWalk) -> int | None:
+    def _next_segment(
+        self, exc: BaseException, salvage: _SalvageWalk, expected: int | None
+    ) -> int | None:
         """The origin of the segment after the one whose codec damage raised ``exc``,
         found by the codec's segment search and mounted on the walk's stream
         (:meth:`SalvageSegments.next_origin`); ``None`` when no unit passes before
         the input ends, or a limit stopped the search. Unless the segment's decoded
         start is known, its phase is not proven: the next search in it runs at every
-        byte offset."""
+        byte offset. The header the walk expected at ``expected`` can make a start that
+        was only hinted known (:meth:`SalvageSegments.confirm_hint`)."""
         found = self._salvage_segments
         assert found is not None
         origin = found.next_origin(exc)
         if origin is None and found.codec_limit:
             salvage.limit_reached = True
             salvage.codec_limit = True
+        if origin is not None and expected is not None:
+            found.confirm_hint(expected, origin, tar_header_search())
         return origin
 
     def _realign(self, walker: TarWalker, found: int) -> None:

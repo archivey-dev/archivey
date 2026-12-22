@@ -25,7 +25,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, BinaryIO
 
+from archivey.exceptions import CorruptionError
+from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError
 from archivey.internal.salvage import ARCHIVE_LAYER
+from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs.segmented import (
     SEGMENT_SPAN,
     SegmentedStream,
@@ -46,6 +49,7 @@ if TYPE_CHECKING:
     from archivey.internal.base_reader import BaseArchiveReader
     from archivey.internal.bomb_tracker import ReadRatioTally
     from archivey.internal.config import StreamConfig
+    from archivey.internal.salvage import HeaderSearch
     from archivey.internal.source import ArchiveSource
     from archivey.internal.streams.codecs.segments import StreamSegment
     from archivey.types import MemberStreams
@@ -56,6 +60,9 @@ if TYPE_CHECKING:
 # about twice that on free-threaded 3.13. Charged to ``max_metadata_bytes``, so a file
 # of many tiny segments cannot grow memory the listing limits do not see.
 SEGMENT_BYTES = 32 << 10
+# The most one read of :meth:`SalvageSegments.confirm_hint` decodes on the way to a
+# header.
+_PROBE_STEP = 1 << 20
 
 
 # The compression formats whose decoders hand out bytes before the check of the unit
@@ -219,8 +226,7 @@ class SalvageSegments:
         """The segments of ``stream``, the decoded bytes of ``reader``'s own codec
         stream, in salvage mode on a seekable source whose codec has a segment search
         (gzip, lzip, zstd, LZ4, bzip2, xz). ``None`` otherwise: the walk reads
-        ``stream`` as without
-        segments."""
+        ``stream`` as without segments."""
         from archivey.internal.streams.codecs import codec_for_stream_format
 
         if not reader._salvage_mode.enabled or not source.seekable():
@@ -319,6 +325,64 @@ class SalvageSegments:
         decoded = open_segment(self._codec, view, segment, config, repeat_verdict=False)
         stream = reader._codec_stage(decoded, tally=tally, key=segment.number)
         return segments.mount(segment, stream)
+
+    def confirm_hint(self, expected: int, origin: int, search: HeaderSearch) -> None:
+        """Make the decoded start of the segment just mounted at ``origin`` known, when
+        the search only had a hint of it and the archive's headers bear the hint out
+        (design §4): the header the walk expected at ``expected`` when codec damage
+        ended the segment before passes ``search``'s check where the hint puts it, and
+        so does the one after its data, or the archive's end mark. A header at the
+        hinted
+        place alone may lie inside a member's data."""
+        number, segment = self.segment(origin)
+        if (
+            segment is None
+            or segment.decoded_start is not None
+            or segment.decoded_hint is None
+            or search.next_header is None
+            or expected >= origin
+        ):
+            return
+        before = self.segment(expected)[1]
+        if before is not None and before.decoded_start is None:
+            return
+        at = expected - self.space_origin(expected) - segment.decoded_hint
+        if not 0 <= at < SEGMENT_SPAN:
+            return
+        stream = self.stream
+        position = stream.tell()
+        try:
+            stream.seek(origin)
+            header = self._read_on(origin + at, search.max_header_size)
+            if search.find_header(header, 0, 1) != 0:
+                return
+            gap = search.next_header(header)
+            if gap is None or at + gap >= SEGMENT_SPAN:
+                return
+            after = self._read_on(origin + at + gap, search.max_header_size)
+        except AlwaysStopResourceLimitError:
+            return
+        except CorruptionError as exc:
+            if from_source_callback(exc) or self.failed(exc) is None:
+                raise
+            return
+        finally:
+            # The walk keeps its own count of where the stream stands.
+            stream.seek(position)
+        if search.find_header(after, 0, 1) == 0 or after == search.end_mark:
+            stream.set_decoded_start(number, segment.decoded_hint)
+
+    def _read_on(self, offset: int, size: int) -> bytes:
+        """``size`` bytes of the segments' stream at ``offset``, decoding up to it when
+        it lies past what the stream has read: a seek to an offset a size field gave
+        would be charged without a decode. Fewer bytes where the segment ends."""
+        stream = self.stream
+        if offset < stream.tell():
+            stream.seek(offset)
+        while (left := offset - stream.tell()) > 0:
+            if not read_blocking(stream, min(left, _PROBE_STEP)):
+                return b""
+        return read_view_at(stream, size)
 
     def forget(self) -> None:
         """Before a walk started over: unmount the later segments the last walk

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import bisect
 import io
+from dataclasses import replace
 from typing import BinaryIO
 
 from archivey.exceptions import CorruptionError, UnsupportedFeatureError
@@ -229,6 +230,13 @@ class SegmentedStream(ReadOnlyIOStream):
             assert isinstance(self.checked_spans, _SegmentSpans)
             self.checked_spans.add_segment(origin, spans)
         return origin
+
+    def set_decoded_start(self, number: int, offset: int) -> None:
+        """Segment ``number``'s first byte is at ``offset`` of the decoded stream: what
+        the walk confirmed of a hint (``StreamSegment.decoded_hint``)."""
+        segment = self._segments[number - 1]
+        assert segment is not None and segment.decoded_start is None
+        self._segments[number - 1] = replace(segment, decoded_start=offset)
 
     def unmount_later(self) -> None:
         """Close and drop every segment after segment 1, as if none had been mounted:

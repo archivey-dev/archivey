@@ -11,6 +11,7 @@ structure step: only the member *before* a trailer is named by it."""
 from __future__ import annotations
 
 import lzma
+import struct
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, BinaryIO
 
@@ -32,6 +33,9 @@ if TYPE_CHECKING:
     from archivey.internal.streams.decompressor_stream import DecompressorStream
 
 __all__ = ["LZIP_SEGMENTS"]
+
+# The last two fields of a member's trailer: its data size and its member size.
+_TRAILER_SIZES = 16
 
 
 class _LzipSegments(WholeUnitSegments):
@@ -61,6 +65,29 @@ class _LzipSegments(WholeUnitSegments):
         from archivey.internal.streams.codecs.registry import stream_codec
 
         return stream_codec(Codec.LZIP)
+
+    @override
+    def decoded_hint(
+        self,
+        read_at: Callable[[int, int], bytes],
+        failed_byte: int,
+        failed_decoded: int,
+        found_start: int,
+        memo: dict[str, Any],
+    ) -> int | None:
+        """A member states its sizes at its end: read back from the segment's start,
+        trailer by trailer, to the failed member's."""
+        end, decoded = found_start, failed_decoded
+        while end > failed_byte:
+            if end - failed_byte < HEADER_SIZE + _TRAILER_SIZES:
+                return None
+            trailer = read_at(end - _TRAILER_SIZES, _TRAILER_SIZES)
+            data_size, member_size = struct.unpack("<QQ", trailer)
+            if not member_size:
+                return None
+            decoded += data_size
+            end -= member_size
+        return decoded if end == failed_byte else None
 
     @override
     def stream_sizes_stored(

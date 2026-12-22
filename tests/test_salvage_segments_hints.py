@@ -1,0 +1,271 @@
+"""Hinted decoded offsets (design §4 of ``openspec/changes/salvage-stream-segments``):
+the sizes BGZF, mgzip, lzip, zstd and LZ4 units store say where the next stream segment
+starts in the decoded stream, but no check covers them. The offset is known only once
+the headers of the archive inside bear it out.
+"""
+
+from __future__ import annotations
+
+import io
+import random
+import struct
+from collections.abc import Callable
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from archivey import ArchiveFormat, open_archive
+from archivey.config import ListingLimits
+from archivey.diagnostics import Diagnostic, SalvageScanContext
+from archivey.exceptions import CorruptionError, ResourceLimitError
+from archivey.internal.streams.codecs.segments import SegmentCodec
+from archivey.types import ContainerFormat, StreamFormat
+from tests.conftest import requires, requires_zstd
+from tests.salvage_util import SALVAGE, salvage_kwargs
+from tests.streams_util import (
+    make_bgzf_block,
+    make_lzip_member,
+    make_mgzip_member,
+    seekable_zstd_table,
+)
+from tests.test_salvage_cpio_ar_segments import _ar, _cpio
+from tests.test_salvage_segments_whole_unit import (
+    LZ4,
+    LZIP,
+    ZSTD,
+    _lz4,
+    _search,
+    _zstd,
+)
+from tests.test_tar_salvage_known_offsets import _spanning
+from tests.test_tar_salvage_segments import _found
+
+PART = 60_000
+SKIPPABLE = b"\x50\x2a\x4d\x18\x05\x00\x00\x00hello"
+
+_BGZF = (StreamFormat.GZIP, make_bgzf_block)
+_MGZIP = (StreamFormat.GZIP, lambda part: make_mgzip_member(part, name=b"x"))
+_LZIP = (StreamFormat.LZIP, make_lzip_member)
+_ZSTD = (StreamFormat.ZSTD, _zstd)
+_ZSTD_SKIP = (StreamFormat.ZSTD, lambda part: _zstd(part) + SKIPPABLE)
+_LZ4 = (StreamFormat.LZ4, lambda part: _lz4(part, store_size=True))
+_LZ4_BLOCKS = (
+    StreamFormat.LZ4,
+    lambda part: (
+        _lz4(part, store_size=True, block_checksum=True, content_checksum=False)
+        + SKIPPABLE
+    ),
+)
+
+KINDS = pytest.mark.parametrize(
+    ("stream", "make"),
+    [
+        pytest.param(*_BGZF, id="bgzf"),
+        pytest.param(*_MGZIP, id="mgzip"),
+        pytest.param(*_LZIP, id="lzip"),
+        pytest.param(*_ZSTD, id="zstd", marks=requires_zstd()),
+        pytest.param(*_ZSTD_SKIP, id="zstd-skippable", marks=requires_zstd()),
+        pytest.param(*_LZ4, id="lz4", marks=requires("lz4")),
+        pytest.param(*_LZ4_BLOCKS, id="lz4-checksums", marks=requires("lz4")),
+    ],
+)
+Make = Callable[[bytes], bytes]
+
+
+def _units(raw: bytes, make: Make) -> list[bytearray]:
+    return [bytearray(make(raw[at : at + PART])) for at in range(0, len(raw), PART)]
+
+
+def _damage(unit: bytearray) -> None:
+    """Break the data in the middle, and none of the sizes at either end."""
+    middle = len(unit) // 2
+    unit[middle : middle + 64] = bytes(b ^ 0x5A for b in unit[middle : middle + 64])
+
+
+def _list(
+    blob: bytes, container: ContainerFormat, stream: StreamFormat, *, read: bool = True
+) -> tuple[list[str], dict[str, SalvageScanContext]]:
+    seen: list[Diagnostic] = []
+    with open_archive(
+        io.BytesIO(blob),
+        format=ArchiveFormat(container, stream),
+        on_diagnostic=seen.append,
+        **salvage_kwargs({"salvage": True}),
+    ) as reader:
+        report = reader.members_report()
+        assert isinstance(report.error, CorruptionError)
+        for member in report.members:
+            if member.name.startswith("tail") and read:
+                reader.read(member)
+    return [m.name for m in report.members], {c.member_name: c for c in _found(seen)}
+
+
+@KINDS
+@pytest.mark.parametrize("gone", [(2,), (2, 3)])
+def test_the_header_past_the_gap_confirms_the_hint(
+    stream: StreamFormat, make: Make, gone: tuple[int, ...]
+) -> None:
+    """Units 2 and 3 lie inside ``big.bin``'s data. The walk goes on at the header
+    after it, at its offset in the decoded stream, and searches nothing."""
+    raw, offsets, _ = _spanning()
+    units = _units(raw, make)
+    for index in gone:
+        _damage(units[index])
+    names, scan = _list(b"".join(units), ContainerFormat.TAR, stream)
+    tail = [f"tail{i:02d}.bin" for i in range(30)]
+    assert [n for n in names if n.startswith("tail")] == tail
+    for name in tail:
+        context = scan[name]
+        assert context.method == "stream_segment"
+        assert context.decoded_offset_known is True
+        assert context.offset == offsets[name]
+        assert context.unchecked == ()
+
+
+def _isize(unit: bytearray, by: int) -> None:
+    unit[-4:] = struct.pack("<I", struct.unpack("<I", unit[-4:])[0] + by)
+
+
+@pytest.mark.parametrize("by", [512, 1, -512])
+def test_a_wrong_hint_leaves_the_offset_unknown(by: int) -> None:
+    """No header, or another one, is where the hint puts the next one."""
+    raw, _, _ = _spanning()
+    units = _units(raw, make_bgzf_block)
+    _damage(units[2])
+    _isize(units[2], by)
+    names, scan = _list(b"".join(units), ContainerFormat.TAR, StreamFormat.GZIP)
+    assert "tail00.bin" in names and "tail29.bin" in names
+    for name in ("tail00.bin", "tail29.bin"):
+        assert scan[name].method == "header_search"
+        assert scan[name].decoded_offset_known is False
+        assert "position" in scan[name].unchecked
+
+
+def test_a_hinted_header_that_nothing_confirms() -> None:
+    """The header is where the hint puts it, and the block after its data is damaged:
+    the member is listed as the search lists it."""
+    raw, offsets, _ = _spanning()
+    damaged = bytearray(raw)
+    at = offsets["tail01.bin"]
+    damaged[at : at + 512] = b"\x01" * 512
+    units = _units(bytes(damaged), make_bgzf_block)
+    _damage(units[2])
+    names, scan = _list(b"".join(units), ContainerFormat.TAR, StreamFormat.GZIP)
+    assert "tail00.bin" in names and "tail02.bin" in names
+    assert scan["tail00.bin"].method == "header_search"
+    assert scan["tail00.bin"].decoded_offset_known is False
+    assert "position" in scan["tail00.bin"].unchecked
+
+
+def test_a_tar_that_ends_after_the_expected_header() -> None:
+    raw, offsets, _ = _spanning()
+    first = raw[: offsets["tail01.bin"]] + bytes(1024)
+    units = _units(first, make_bgzf_block)
+    _damage(units[2])
+    _, scan = _list(b"".join(units), ContainerFormat.TAR, StreamFormat.GZIP)
+    assert scan["tail00.bin"].decoded_offset_known is True
+
+
+def test_a_header_in_the_lost_bytes_confirms_nothing() -> None:
+    raw, offsets, _ = _spanning()
+    units = _units(raw, make_bgzf_block)
+    unit = offsets["tail00.bin"] // PART
+    # The first DEFLATE block's type becomes the reserved one: nothing is handed out.
+    units[unit][18] = 0xFF
+
+    _, scan = _list(b"".join(units), ContainerFormat.TAR, StreamFormat.GZIP, read=False)
+    assert scan["tail29.bin"].decoded_offset_known is False
+
+
+@KINDS
+@pytest.mark.parametrize("container", [ContainerFormat.CPIO, ContainerFormat.AR])
+def test_cpio_and_ar_confirm_a_hint(
+    stream: StreamFormat, make: Make, container: ContainerFormat
+) -> None:
+    rng = random.Random(8)
+    files = [("head.bin", rng.randbytes(5001)), ("big.bin", rng.randbytes(230_401))]
+    files += [(f"tail{i:02d}.bin", rng.randbytes(2001 + i)) for i in range(20)]
+    raw, offsets = (_cpio if container is ContainerFormat.CPIO else _ar)(files)
+    units = _units(raw, make)
+    _damage(units[2])
+    _, scan = _list(b"".join(units), container, stream)
+    assert scan["tail00.bin"].method == "stream_segment"
+    for index in range(20):
+        name = f"tail{index:02d}.bin"
+        assert scan[name].offset == offsets[name]
+        assert scan[name].decoded_offset_known is True
+
+
+def test_the_confirming_reads_count_toward_the_listings_decoded_bytes() -> None:
+    """A size can point far: what is decoded to look there is charged, and a refusal
+    there ends the listing in the limit, as the walk's own reads do."""
+    raw, offsets, _ = _spanning()
+    units = _units(raw, make_bgzf_block)
+    _damage(units[2])
+    # Past the trial of the unit after the gap, and short of the expected header.
+    limit = ListingLimits(max_decoded_bytes=4 * PART + 2_000)
+    assert offsets["tail00.bin"] > 4 * PART
+    with (
+        open_archive(
+            io.BytesIO(b"".join(units)),
+            format=ArchiveFormat.TAR_GZ,
+            config=replace(SALVAGE, listing_limits=limit),
+        ) as reader,
+        pytest.raises(ResourceLimitError),
+    ):
+        reader.members_report()
+
+
+@requires_zstd()
+@pytest.mark.parametrize("table", ["right", "short"])
+def test_the_seek_table_alone_is_a_hint(table: str) -> None:
+    """Frames that declare no size: the table's sizes, which nothing checks."""
+    raw, _, _ = _spanning()
+    units = _units(raw, lambda part: _zstd(part, size=False))
+    sizes = [len(raw[at : at + PART]) for at in range(0, len(raw), PART)]
+    if table == "short":
+        sizes[2] -= 512
+    listed = [(len(u), s) for u, s in zip(units, sizes, strict=True)]
+    _damage(units[2])
+    blob = b"".join(units) + seekable_zstd_table(listed)
+    _, scan = _list(blob, ContainerFormat.TAR, StreamFormat.ZSTD)
+    assert scan["tail00.bin"].decoded_offset_known is (table == "right")
+
+
+@pytest.mark.parametrize(
+    ("kind", "make"),
+    [
+        (LZIP, make_lzip_member),
+        pytest.param(ZSTD, _zstd, marks=requires_zstd()),
+        pytest.param(LZ4, _LZ4[1], marks=requires("lz4")),
+    ],
+    ids=["lzip", "zstd", "lz4"],
+)
+def test_units_that_do_not_run_up_to_the_segment_give_no_hint(
+    kind: Any, make: Make
+) -> None:
+    raw, _, _ = _spanning()
+    units = [bytes(u) for u in _units(raw, make)]
+    start = len(units[0])
+    for gap in (b"", b"\x01\x02\x03"):
+        broken = bytearray(units[1])
+        _damage(broken)
+        blob = units[0] + bytes(broken) + gap + b"".join(units[2:])
+        segment, _ = _search(kind, blob, start, failed_decoded=PART)
+        assert segment.compressed_start == start + len(broken) + len(gap)
+        assert segment.decoded_start is None
+        assert segment.decoded_hint == (None if gap else 2 * PART)
+        # And none when the failed unit's own start is not known.
+        segment, _ = _search(kind, blob, start)
+        assert segment.decoded_hint is None
+
+
+@pytest.mark.parametrize("member_size", [0, 1, 1 << 63])
+def test_an_lzip_member_size_that_points_nowhere(member_size: int) -> None:
+    codec: SegmentCodec = LZIP.segments
+    blob = bytes(100) + struct.pack("<QQ", 7, member_size)
+    hint = codec.decoded_hint(  # type: ignore[attr-defined]
+        lambda at, n: blob[at : at + n], 0, 0, len(blob), {}
+    )
+    assert hint is None

@@ -170,6 +170,12 @@ class HeaderSearch:
     offset of ``window[0]`` in the layer as a fourth argument: a search at every byte
     that looks for some headers only at their step (TAR's v7 headers, which have no
     magic).
+
+    ``next_header``, when given, takes a header the search accepts and returns how far
+    after its start the next header starts, by the sizes it states; ``None`` when they
+    do not read. Two headers in a row confirm where a segment of a damaged compressed
+    stream starts (``SalvageSegments.confirm_hint``). ``end_mark``: what may stand there
+    in place of the next header, at the archive's end.
     """
 
     find_header: Callable[[bytes, int, int], int | None]
@@ -177,6 +183,8 @@ class HeaderSearch:
     max_header_size: int
     unaligned: HeaderSearch | None = None
     find_header_at: Callable[[bytes, int, int, int], int | None] | None = None
+    next_header: Callable[[bytes], int | None] | None = None
+    end_mark: bytes | None = None
 
     def __post_init__(self) -> None:
         # A header at least as long as the step keeps every window's next position
@@ -1124,6 +1132,7 @@ class WalkSalvage:
             if origin is None:
                 return SearchResult(None, segments.codec_limit)
             if expected is not None:
+                segments.confirm_hint(expected, origin, search)
                 at = self._go_on_at(segments, search, expected, origin)
                 if at is not None:
                     return SearchResult(at)

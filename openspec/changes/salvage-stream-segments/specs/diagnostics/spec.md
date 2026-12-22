@@ -21,11 +21,10 @@ A member SHALL carry one of `MEMBER_FOUND_BY_SCAN` and `MEMBER_NAME_UNKNOWN`, ne
 both. `unchecked` SHALL hold `"position"` for a member whose header only its own parse
 checked and for a segment member whose offset is unknown, and SHALL be empty for a 7z
 member listed from an end header that a CRC-32 confirmed, a `"next_volume"` member and a
-`"stream_segment"` member at a known offset (or at a hinted one once its header is
-confirmed); a `"stream_segment"` member at a hinted offset not confirmed SHALL hold
-`"position"`, with `decoded_offset_known=False`. The code–method table SHALL map
-`MEMBER_FOUND_BY_SCAN` to its five methods and `MEMBER_NAME_UNKNOWN` to `"content"`.
-`DiagnosticCodeStr` SHALL list the four codes. None SHALL be emitted with
+`"stream_segment"` member, whose offset is known (a hinted one becomes known when its
+header is confirmed; when it is not, a search lists the member). The code–method table
+SHALL map `MEMBER_FOUND_BY_SCAN` to its five methods and `MEMBER_NAME_UNKNOWN` to
+`"content"`. `DiagnosticCodeStr` SHALL list the four codes. None SHALL be emitted with
 salvage off.
 
 #### Scenario: salvage diagnostics
