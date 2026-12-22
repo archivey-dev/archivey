@@ -335,6 +335,36 @@ def test_a_parent_that_moves_its_path_does_not_change_the_child(
     assert ran == ["zoo_a"]
 
 
+def test_a_parent_that_adds_a_finder_does_not_change_the_child(
+    site: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ran: list[str]
+) -> None:
+    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "reader.py").write_text(RECORD_RUN + "class Handler: pass\n")
+    files = _package("zoo_a")
+    files["zoo_a/__init__.py"] = (
+        RECORD_RUN
+        + f"""
+import sys
+from importlib.util import spec_from_file_location
+
+
+class Finder:
+    def find_spec(self, name, path=None, target=None):
+        if name == "zoo_a.reader":
+            return spec_from_file_location(name, {str(elsewhere / "reader.py")!r})
+
+
+sys.meta_path.insert(0, Finder())
+"""
+    )
+    _install(site, "zoo-alpha", files, points="a = zoo_a")
+    with pytest.raises(PluginRefusedError, match="elsewhere"):
+        _load("zoo-alpha", "zoo_a.reader:Handler")
+    assert ran == ["zoo_a"]
+
+
 def test_an_imported_module_from_elsewhere_is_refused(
     site: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ran: list[str]
 ) -> None:

@@ -136,8 +136,10 @@ class PluginPackage:
         loaded: ModuleType | None = None
         with _own_files_only(self, modules) as checked:
             # One part at a time: a part that the program imported from elsewhere is
-            # refused before the next one runs.
+            # refused before the next one runs. The finder goes in front again for each,
+            # as a part may have put one of its own there.
             for module in modules:
+                _put_finder_first()
                 loaded = importlib.import_module(module)
                 if module not in checked:
                     self._check_origin(module, getattr(loaded, "__spec__", None))
@@ -216,13 +218,19 @@ def _own_files_only(
     """Within this, an import of ``modules`` in this thread runs files of ``package`` or
     raises :class:`PluginRefusedError`. Gives the set of those found that way: a module
     imported before is not in it."""
-    # The finder stays in place. Another thread may be going through the list for an
-    # import of its own, and would skip a finder if this one were taken out.
+    with _finder.loading(package, modules) as checked:
+        yield checked
+
+
+def _put_finder_first() -> None:
+    """A finder that another thread puts in front after this, during the import itself,
+    is answered first. The module it gives is then refused only after it ran."""
+    # An earlier copy stays in the list, where it is never asked first. Another thread
+    # may be going through the list for an import of its own, and would skip a finder if
+    # one were taken out.
     with _placing:
         if not sys.meta_path or sys.meta_path[0] is not _finder:
             sys.meta_path.insert(0, _finder)
-    with _finder.loading(package, modules) as checked:
-        yield checked
 
 
 def _same_file(one: str, other: str) -> bool:
