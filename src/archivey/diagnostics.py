@@ -1283,6 +1283,8 @@ class SolidReopenContext(_JsonSafeContext):
     how much of what this open decompressed an earlier open on the same reader had
     already decompressed: the part of the solid block before the member, and the
     member's own bytes only when an earlier open decompressed them for another member.
+    On a 7z archive, a member whose stream is still open counts as decompressed to its
+    end, since it may still be read that far.
     """
 
     kind: Literal["solid_reopen"] = "solid_reopen"
