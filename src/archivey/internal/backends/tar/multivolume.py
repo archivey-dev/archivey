@@ -26,12 +26,15 @@ headers the offset is 0. A volume missing from the middle, or volumes in the wro
 order, fail that check, except a missing volume that both started and ended between
 members or among the headers before a member's data (an ``M`` header there names a later
 member, if any, and nothing can be compared), which neither archivey nor GNU tar can
-see. A volume with no ``M`` header that opens at the header of a member with data, or
-inside its data, is a gap: GNU tar writes one there. In a set written with ``-V``, each
-label numbers its volume ("LABEL Volume N"), and a number out of place is refused. The
-last volume must end with the end-of-archive marker: its tail is checked here, and the
-TAR reader raises when its walk of the joined set ends without one. Without it, the
-volumes after it are missing, as GNU tar would ask for the next volume there.
+see. One that ended inside a member's data is not seen either when the next volume, with
+no ``M`` header, opens on bytes that read as the long-name record of a member with data,
+such as a TAR stored inside the TAR. A volume with no ``M`` header that opens at the
+header of a member with data, or inside its data, is a gap: GNU tar writes one there. In
+a set written with ``-V``, each label numbers its volume ("LABEL Volume N"), and a
+number out of place is refused. The last volume must end with the end-of-archive marker:
+its tail is checked here, and the TAR reader raises when its walk of the joined set ends
+without one. Without it, the volumes after it are missing, as GNU tar would ask for the
+next volume there.
 
 At a member boundary an ``M`` header names the next member with data, after a
 directory or a link, so it is not checked there; GNU tar does not check it either,
@@ -302,9 +305,8 @@ def _continues(join: VolumeJoin, entry: TarEntry) -> bool:
     if size is None:
         # No ``M`` header: GNU tar writes none when a volume opens among the headers
         # of a member with no data, or among the long-name records before the header
-        # of one with data; it writes one from that header on. A sparse member's map
-        # sits between its header and its data, so there only its data is sure.
-        if entry.stored_size == 0 or entry.sparse_format is not None:
+        # of one with data; it writes one from the header nearest the data on.
+        if entry.stored_size == 0:
             return join.at < entry.data_offset
         return join.at < entry.data_offset - BLOCKSIZE
     if join.at == entry.header_offset:
@@ -314,8 +316,14 @@ def _continues(join: VolumeJoin, entry: TarEntry) -> bool:
         # member whose data holds a TAR header at the cut (a TAR inside the TAR) is
         # refused here. GNU tar 1.35 with ``-V`` sometimes writes a non-zero offset
         # at a boundary, and reads the set back; a labelled volume's place is already
-        # checked against its number, so its offset is not.
-        return not offset or join.labelled
+        # checked against its number, so its offset is not. Before a sparse member,
+        # GNU tar writes its logical size less its stored size, as it does among its
+        # headers.
+        return (
+            not offset
+            or join.labelled
+            or (size == entry.stored_size and offset + size == entry.size)
+        )
     if entry.stored_size == 0 and join.at < entry.data_offset:
         # Inside the header chain of a member with no data: an ``M`` header names the
         # next member with data, if there is one, so there is nothing to compare.

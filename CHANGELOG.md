@@ -37,7 +37,8 @@ line. How to write the entry: see
   from any one volume named `x.tar.part1`, `x.tar.part2` …, as the one archive GNU tar
   wrote. A missing volume raises `TruncatedError` naming it, except where GNU tar does
   not see it either, in a set without `-V` labels: it both started and ended between
-  files or among the headers before a file's data.
+  files or among the headers before a file's data, or it ended inside a stored TAR and
+  the next volume opens on a long name in it.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,

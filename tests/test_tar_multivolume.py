@@ -33,6 +33,15 @@ def _volumes(name: str) -> list[Path]:
     return sorted(FIXTURES.glob(f"{name}-[0-9].tar"))
 
 
+def _sparse(rnd: random.Random) -> bytes:
+    """Three 512-byte chunks at 64 KiB steps, holes between: a sparse map that fits
+    in the member's header, with no extension block."""
+    data = bytearray(3 * 65536)
+    for at in range(0, len(data), 65536):
+        data[at : at + 512] = rnd.randbytes(512)
+    return bytes(data)
+
+
 def _expected() -> dict[str, dict[str, bytes]]:
     """What each fixture set holds, rebuilt the way the README says it was made."""
     rnd = random.Random(20261218)
@@ -104,6 +113,7 @@ def _expected() -> dict[str, dict[str, bytes]]:
             "m" * 120: rnd.randbytes(3000),
         },
         "dir-long": {"a.bin": rnd.randbytes(9216), "e" * 120: rnd.randbytes(3000)},
+        "sparse-boundary": {"a.bin": rnd.randbytes(9728), "s.bin": _sparse(rnd)},
     }
 
 
@@ -515,21 +525,28 @@ def test_a_split_tar_under_other_names_is_not_a_set(tmp_path: Path) -> None:
     raw = data.getvalue()
     parts = []
     for index, at in enumerate(range(0, len(raw), 7000)):
-        part = tmp_path / f"part_a{'abcdefgh'[index]}"
+        part = tmp_path / f"part_a{chr(ord('a') + index)}"
         part.write_bytes(raw[at : at + 7000])
         parts.append(part)
     with pytest.raises(UnsupportedFeatureError, match="does not support multi-volume"):
         _list(parts)
 
 
-def _split_list_without_second_part(tmp_path: Path, inner_size: int) -> list[Path]:
+def _split_list_without_second_part(
+    tmp_path: Path, inner_size: int, *, count: int = 20, long_names: bool = False
+) -> list[Path]:
     """A plain TAR holding ``a.bin`` (ending exactly at byte 10 240) and then
-    ``t.tar``, a TAR of twenty files of ``inner_size`` bytes, cut every 10 240
-    bytes; the list leaves out the second part."""
+    ``t.tar``, a TAR of ``count`` files of ``inner_size`` bytes (named with 120
+    characters under ``long_names``), cut every 10 240 bytes; the list leaves out
+    the second part."""
     inner = io.BytesIO()
     with tarfile.open(fileobj=inner, mode="w", format=tarfile.GNU_FORMAT) as tar:
-        for number in range(20):
-            info = tarfile.TarInfo(f"inner{number:02d}")
+        for number in range(count):
+            info = tarfile.TarInfo(
+                f"inner{number:02d}".ljust(120, "x")
+                if long_names
+                else f"inner{number:02d}"
+            )
             info.size = inner_size
             tar.addfile(info, io.BytesIO(b"i" * inner_size))
     outer = io.BytesIO()
@@ -543,7 +560,7 @@ def _split_list_without_second_part(tmp_path: Path, inner_size: int) -> list[Pat
     raw = outer.getvalue()
     parts = []
     for index, at in enumerate(range(0, len(raw), 10240)):
-        part = tmp_path / f"part_a{'abcdefgh'[index]}"
+        part = tmp_path / f"part_a{chr(ord('a') + index)}"
         part.write_bytes(raw[at : at + 10240])
         parts.append(part)
     del parts[1]
@@ -558,6 +575,21 @@ def test_a_volume_with_no_continuation_at_a_header_with_data_is_refused(
     header of a member with data, so this is a gap."""
     with pytest.raises(UnsupportedFeatureError, match="does not support multi-volume"):
         _list(_split_list_without_second_part(tmp_path, 512))
+
+
+def test_a_gap_ending_inside_a_tar_in_the_tar_at_a_long_name_is_not_seen(
+    tmp_path: Path,
+) -> None:
+    """The documented gap: the third part starts at the ``L`` record of the second
+    member of ``t.tar``, inside ``t.tar``'s data. With no ``M`` header, those bytes read
+    as the long-name record before a member with data, where GNU tar may write no ``M``
+    header (``dir-long``), so the walk lists that inner member as the outer
+    archive's."""
+    with open_archive(
+        _split_list_without_second_part(tmp_path, 8192, count=2, long_names=True)
+    ) as archive:
+        listed = [(member.name, member.size) for member in archive.members()]
+    assert listed == [("a.bin", 9728), ("inner01".ljust(120, "x"), 8192)]
 
 
 def test_a_gap_followed_only_by_empty_files_is_refused_when_parts_are_left(
