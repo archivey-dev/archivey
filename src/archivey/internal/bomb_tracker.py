@@ -22,6 +22,7 @@ from __future__ import annotations
 import io
 import math
 import threading
+from contextlib import suppress
 from typing import TYPE_CHECKING, BinaryIO, cast
 
 from archivey.config import (
@@ -589,8 +590,11 @@ class _RatioCheck:
         try:
             position = self._seek_steps(offset, whence)
         except BaseException:
-            # A seek that moved the decoder before it raised leaves the kept bytes
-            # behind it; one refused before moving leaves them for the next read.
+            # It may have moved the decoder part of the way, which only the decoder
+            # knows. The kept bytes are then behind it; a seek refused before moving
+            # leaves them for the next read.
+            with suppress(Exception):
+                self._pos = self._inner.tell()
             if self._pos != before:
                 self._unread = b""
             raise

@@ -14,12 +14,15 @@ import sys
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import BinaryIO, Self
+from typing import TYPE_CHECKING, BinaryIO, Self
 
 import pytest
 
 from archivey.internal.streams.streamtools.binaryio import is_seekable
 from tests.conftest import CPYTHON
+
+if TYPE_CHECKING:
+    from _typeshed import WriteableBuffer
 
 
 def open_mode(source: object, *, streaming: bool) -> dict[str, bool]:
@@ -911,3 +914,54 @@ class OverReadsOnce(io.RawIOBase):
             self._broken = False
             return self._data.read(n + 1)
         return self._data.read(n)
+
+
+class FailsOnce(io.RawIOBase):
+    """A source that raises one ``OSError``, as a network share does, and works again.
+
+    :meth:`arm` says where: at the next read, or at the first read that starts at
+    ``at`` (a read before it stops there, since a raw stream may return short). The
+    read that raises moves nothing. ``seekable=False`` makes it a pipe.
+    """
+
+    def __init__(self, data: bytes, *, seekable: bool = True) -> None:
+        super().__init__()
+        self._bytes = io.BytesIO(data)
+        self._can_seek = seekable
+        self._armed = False
+        self._at: int | None = None
+
+    def arm(self, at: int | None = None) -> None:
+        self._armed = True
+        self._at = at
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return self._can_seek
+
+    def tell(self) -> int:
+        if not self._can_seek:
+            raise io.UnsupportedOperation("tell")
+        return self._bytes.tell()
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        if not self._can_seek:
+            raise io.UnsupportedOperation("seek")
+        return self._bytes.seek(offset, whence)
+
+    def readinto(self, b: WriteableBuffer, /) -> int:
+        # Every view released here: PyPy frees an unreleased one late.
+        with memoryview(b) as view, view.cast("B") as flat:
+            size = len(flat)
+            if self._armed:
+                left = 0 if self._at is None else self._at - self._bytes.tell()
+                if left == 0:
+                    self._armed = False
+                    raise OSError("the source failed once")
+                if left > 0:
+                    size = min(size, left)
+            data = self._bytes.read(size)
+            flat[: len(data)] = data
+        return len(data)
