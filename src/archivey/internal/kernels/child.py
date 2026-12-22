@@ -183,14 +183,11 @@ class ChildLzhDecompressor(_KernelProxy):
         return self._child.flag("needs_input")
 
 
-class ChildEndInputDecompressor(_KernelProxy):
-    """``zip_legacy.Decompressor`` or ``ppmd.Decompressor`` in a child."""
+class ChildStreamDecompressor(_KernelProxy):
+    """``brotli.Decompressor`` in a child."""
 
     def decompress(self, data: bytes, max_length: int = -1) -> bytes:
         return self._call("decompress", data, max_length)
-
-    def end_input(self) -> None:
-        self._call("end_input", None)
 
     @property
     def eof(self) -> bool:
@@ -203,6 +200,13 @@ class ChildEndInputDecompressor(_KernelProxy):
     @property
     def needs_input(self) -> bool:
         return self._child.flag("needs_input")
+
+
+class ChildEndInputDecompressor(ChildStreamDecompressor):
+    """``zip_legacy.Decompressor`` or ``ppmd.Decompressor`` in a child."""
+
+    def end_input(self) -> None:
+        self._call("end_input", None)
 
 
 class ChildLzxDecompressor(_Counted):
@@ -278,6 +282,11 @@ class ChildCodecs:
         self.zip_legacy = SimpleNamespace(
             Decompressor=lambda method, size, flags=0: ChildEndInputDecompressor(
                 self.build("zip_legacy.Decompressor", method, size, flags)
+            )
+        )
+        self.brotli = SimpleNamespace(
+            Decompressor=lambda: ChildStreamDecompressor(
+                self.build("brotli.Decompressor")
             )
         )
         self.ppmd = SimpleNamespace(

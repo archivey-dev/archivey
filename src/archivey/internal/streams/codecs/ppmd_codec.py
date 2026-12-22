@@ -144,7 +144,9 @@ class PpmdCodec(StreamCodec):
         return kernels.ppmd(excluded, isolated=False) is not None
 
     @override
-    def backend_uses(self) -> tuple[tuple[BackendKindStr, str], ...]:
+    def backend_uses(
+        self, config: StreamConfig
+    ) -> tuple[tuple[BackendKindStr, str], ...]:
         # ``open`` records the one it chose.
         return ()
 

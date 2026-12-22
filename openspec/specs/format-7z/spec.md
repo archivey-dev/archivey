@@ -266,7 +266,7 @@ verification stage as data is read.
 | Deflate | `0x040108` | raw `zlib` | core |
 | BZip2 | `0x040202` | `bz2` | core |
 | Zstd | `0x04f71101` | stdlib `compression.zstd` / `backports.zstd` | core on 3.14+; otherwise `[recommended]` |
-| Brotli | `0x04f71102` | `brotli` | `[recommended]` |
+| Brotli | `0x04f71102` | `archivey-speedups` when it can run, else `brotli` | `[recommended]` (`brotli`) |
 | LZ4 | `0x04f71104` | `lz4` frame decoder (same backend as standalone / `.tar.lz4`) | `[recommended]` |
 | PPMd (var.H) | `0x030401` | `archivey-speedups` when it can run, else `pyppmd` | `[recommended]` (`pyppmd`) |
 | Deflate64 | `0x040109` | `inflate64` | `[recommended]` |

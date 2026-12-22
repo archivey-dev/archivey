@@ -147,6 +147,12 @@ line. How to write the entry: see
   pyppmd. `backends_used` then names `archivey_speedups`, and
   `exclude_libraries={"pyppmd"}` alone no longer refuses PPMd: list both packages to do
   that.
+- With archivey-speedups installed, Brotli decodes with its Rust decoder, at about the
+  speed of the `brotli` package, which is no longer needed then. It finds where the
+  Brotli data ends, so a `.br` file with other bytes after it reads from a pipe too, and
+  those bytes are reported as `ARCHIVE_TRAILING_DATA`; the `brotli` package still raises
+  `CorruptionError` there. List both packages in `exclude_libraries` to refuse Brotli. A
+  plugin asks for the decoder as `speedup("brotli")`.
 - With archivey-speedups installed, LHA and ARJ members of every compressed method
   archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
   old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,

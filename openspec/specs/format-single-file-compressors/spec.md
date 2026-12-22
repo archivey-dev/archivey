@@ -438,11 +438,12 @@ are unknown, and the read or seek that reaches the damage raises `CorruptionErro
 The same holds when the bytes after a footer or trailer are a damaged header magic, as
 the second bullet above classifies them.
 
-Brotli's decoder fails on input past the end the same way it fails on damage. The
-system SHALL tell them apart by decoding the source again from the start up to the
-failure, one byte at a time over the failing region; a stream that ends before the
-failure has trailing data, anything else is corruption. On a non-seekable source it
-cannot re-read, and the failure SHALL stay `CorruptionError`.
+`archivey-speedups`' Brotli decoder reports where the stream ends. The `brotli` package,
+used where that decoder cannot run, fails on input past the end the same way it fails on
+damage. With it the system SHALL tell them apart by decoding the source again from the
+start up to the failure, one byte at a time over the failing region; a stream that ends
+before the failure has trailing data, anything else is corruption. On a non-seekable
+source it cannot re-read, and the failure SHALL stay `CorruptionError`.
 
 `.Z` (unix-compress) is outside this requirement: it has no end marker, so bytes
 after the data decode as more codes.
@@ -473,7 +474,8 @@ after the data decode as more codes.
 | `.lz` + 900 000 zero bytes + junk | Size known, seek works, full payload, one report |
 | `.xz` + 1 MiB of `00 00 59 5A`, `.lz` + 1 MiB of 8 zero bytes and one byte, repeated | Size unknown; payload and one report, after at most 4096 candidates checked |
 | `.tar.xz` with junk after the xz stream | Members read; one report with `format="xz"` |
-| Brotli + junk from a pipe | `CorruptionError` |
+| Brotli + junk from a pipe, decoded by `archivey-speedups` | Full payload; one `ARCHIVE_TRAILING_DATA` |
+| Brotli + junk from a pipe, decoded by `brotli` | `CorruptionError` |
 | Brotli damaged mid-stream | `CorruptionError` |
 | `.Z` + junk | Not this requirement |
 

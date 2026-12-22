@@ -159,7 +159,7 @@ The system SHALL decompress supported codecs through these default backends:
 | Copy/STORED | pass-through | core |
 | zstd | stdlib `compression.zstd` (3.14+) / `backports.zstd` (<3.14) | optional `[recommended]` before 3.14; core on 3.14+ |
 | lz4 | `lz4` | optional `[recommended]` |
-| Brotli | `brotli` | optional `[recommended]` |
+| Brotli | `archivey-speedups` when it can run, else `brotli` | optional (`brotli`: `[recommended]`) |
 | unix-compress `.Z` | native LZW `DecompressorStream` | core |
 | PPMd var.H | `archivey-speedups` when it can run, else `pyppmd` | optional (`pyppmd`: `[recommended]`) |
 | Deflate64 | `inflate64` | optional `[recommended]` |

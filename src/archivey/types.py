@@ -531,7 +531,8 @@ class OptionalLibrary(StrEnum):
     INFLATE64 = "inflate64"
     """Deflate64 members in ZIP and 7z."""
     BROTLI = "brotli"
-    """Brotli streams and 7z members."""
+    """Brotli streams and 7z members. archivey-speedups decodes them too, and is used
+    first when installed: turn off both to refuse Brotli."""
     LZ4 = "lz4"
     """LZ4 streams and 7z members."""
     BACKPORTS_ZSTD = "backports.zstd"
@@ -559,10 +560,10 @@ class OptionalLibrary(StrEnum):
     installed."""
     ARCHIVEY_SPEEDUPS = "archivey_speedups"
     """``archivey-speedups``: archivey's own Rust decoders, faster and safer than the
-    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd, in a child process), and,
-    in place of Python decoders, CAB's LZX, Unix ``compress`` (``.Z``), LZO, 7z's BCJ2,
-    ARM64 and RISC-V filters, traditional ZIP encryption, the CRC-16 of LHA archives,
-    and the LZFSE
+    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd, in a child process), Brotli
+    (else brotli), and, in place of Python decoders, CAB's LZX, Unix ``compress``
+    (``.Z``), LZO, 7z's BCJ2, ARM64 and RISC-V filters, traditional ZIP encryption, the
+    CRC-16 of LHA archives, and the LZFSE
     and LZVN of DMG images. The results are the same either way."""
 
 

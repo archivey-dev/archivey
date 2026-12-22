@@ -280,8 +280,8 @@ class LzwDecompressor(_Guarded):
 # ── ZIP legacy methods and PPMd ──────────────────────────────────────────────────────
 
 
-class _EndInputDecompressor(_Guarded):
-    """A decompressor with ``end_input()`` (:class:`archivey.formats.Decompressor`)."""
+class _StreamDecompressor(_Guarded):
+    """A decompressor with the :class:`archivey.formats.Decompressor` interface."""
 
     __slots__ = ()
 
@@ -292,9 +292,6 @@ class _EndInputDecompressor(_Guarded):
         self, data: bytes | bytearray | memoryview, max_length: int = -1
     ) -> bytes:
         return self._run(lambda: self._k.decompress(data, max_length))
-
-    def end_input(self) -> None:
-        self._run(self._k.end_input)
 
     @property
     def eof(self) -> bool:
@@ -307,6 +304,38 @@ class _EndInputDecompressor(_Guarded):
     @property
     def needs_input(self) -> bool:
         return self._k.needs_input
+
+
+class BrotliDecompressor(_StreamDecompressor):
+    """``brotli.Decompressor``."""
+
+    __slots__ = ()
+    _label = "Brotli"
+
+    def __init__(self, module: Kernels) -> None:
+        super().__init__(module, lambda: module.brotli.Decompressor())
+
+    @override
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes:
+        try:
+            return super().decompress(data, max_length)
+        except MemoryError as exc:
+            raise ResourceUnavailableError(
+                "The Brotli decoder could not allocate its window (16 MiB at most) or "
+                "its output. A memory limit on this process (a container limit, "
+                "RLIMIT_AS) is the likely cause."
+            ) from exc
+
+
+class _EndInputDecompressor(_StreamDecompressor):
+    """A decompressor with ``end_input()`` too."""
+
+    __slots__ = ()
+
+    def end_input(self) -> None:
+        self._run(self._k.end_input)
 
 
 class ZipLegacyDecompressor(_EndInputDecompressor):
