@@ -2174,22 +2174,23 @@ decodes, summed across its levels and its threads; `None` disables it.
   decodes. The part of a gap past the stream's end is not decoded and SHALL NOT count.
   On a stream whose size is known, a seek SHALL be refused before the decoder moves when
   the gap does not fit. On one whose size is not known yet (a compressed member not read
-  to its end), the seek SHALL count nothing and refuse nothing, and the next read SHALL
-  count the gap it decodes, reading a gap that does not fit in steps, held to the cap as
-  a read is; a seek to the end SHALL read to it, counted. A read that would cross the
-  cap SHALL ask its decoder for at most one byte past what is left, then raise the
-  always-stop `ResourceLimitError`, so an extraction stops at that member. A buffer's
-  read-ahead over a source that cannot seek SHALL be capped the same way. In a nest of
-  one level, the crossing read SHALL decode at most one byte past the cap. In a deeper
-  nest, the bytes an outer level decodes to fill an inner read count too, after the
-  inner read has sized itself. So under a cap a read SHALL be served in steps of at most
-  64 KiB, each sized against what is left, and on one thread reads SHALL pass the cap by
-  at most one step, at any depth. Stepping SHALL NOT change what the caller sees: a read
-  returns its full count, from a source that cannot seek too, and a decoder that fails
-  after some bytes gives those bytes short and fails on the next read, as without a cap.
-  A step that decodes in one go (a forward seek's gap, the start of a solid RAR, a 7z
-  header stored compressed) MAY pass the cap by what the outer levels decode for it, so
-  the count SHALL stay at or under about twice the cap. That cap is the one the outer
+  to its end), the seek SHALL read through the gap in steps, counted and held to the cap
+  as a read is, before the decoder itself seeks, and stop at the stream's end; a seek to
+  the end SHALL do the same. Damage a seek to a position meets on the way is raised by
+  the next read, as with no cap. A read that would cross the cap SHALL ask its decoder
+  for at most one byte past what is left, then raise the always-stop
+  `ResourceLimitError`, so an extraction stops at that member. A buffer's read-ahead
+  over a source that cannot seek SHALL be capped the same way. In a nest of one level,
+  the crossing read SHALL decode at most one byte past the cap. In a deeper nest, the
+  bytes an outer level decodes to fill an inner read count too, after the inner read has
+  sized itself. So under a cap a read SHALL be served in steps of at most 64 KiB, each
+  sized against what is left, and on one thread reads SHALL pass the cap by at most one
+  step, at any depth. Stepping SHALL NOT change what the caller sees: a read returns its
+  full count, from a source that cannot seek too, and a decoder that fails after some
+  bytes gives those bytes short and fails on the next read, as without a cap. A step
+  that decodes in one go (a forward seek's gap, the start of a solid RAR, a 7z header
+  stored compressed) MAY pass the cap by what the outer levels decode for it, so the
+  count SHALL stay at or under about twice the cap. That cap is the one the outer
   readers size their reads against: a child that sets a stricter cap SHALL stop its own
   reads at it, and the bytes its outer readers decode for it MAY reach their own cap.
   Readers on several threads MAY each overshoot by one step. Once spent, the nest SHALL

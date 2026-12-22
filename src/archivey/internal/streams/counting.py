@@ -155,10 +155,10 @@ class BudgetDrawStream(DelegatingStream):
     decoder serves it by decoding the bytes it skips, up to the stream's end. When the
     size is known, the seek draws it, or is refused before the decoder moves, drawing
     nothing, if it does not fit. When it is not (a compressed member not yet read to
-    its end), a seek cannot tell a gap that is data from one past the end, so the read
-    after it draws what that read finds: the gap is ``_pos`` past ``_reach`` until
-    then. A gap that does not fit is read through in drawn steps
-    (:meth:`_cross_gap`), as a seek to an unsized end is.
+    its end), a seek under a limit reads through the gap in drawn steps
+    (:meth:`_read_toward`), since it cannot tell a gap that is data from one past the
+    end, and some decoders decode the gap in the seek itself. With no limit the read
+    after the seek draws what it finds: the gap is ``_pos`` past ``_reach`` until then.
     """
 
     # Changes no bytes and no positions: verification and resume offsets are the
@@ -169,10 +169,9 @@ class BudgetDrawStream(DelegatingStream):
         super().__init__(inner)
         self._budget = budget
         self._pos = 0
-        # The furthest offset drawn, by a read or a seek. ``_pos`` past it is a gap a
-        # seek left for the next read to draw.
+        # The furthest offset drawn, by a read or a seek.
         self._reach = 0
-        self._end: int | None = None  # the end, once a read here met it
+        self._end: int | None = None  # the end, once a seek here met it
         # Bytes a read to the end took and drew in its earlier steps, when a later
         # step raised: the next read returns them first. ``_pos`` is past them, the
         # caller is not.
@@ -182,82 +181,49 @@ class BudgetDrawStream(DelegatingStream):
         # does when it is asked for the whole count at once (ADR 0014).
         self._failure: Exception | None = None
 
-    def _gap(self) -> int:
-        """Bytes a forward seek skipped that are not drawn yet."""
-        return max(0, self._pos - self._reach)
-
     def _known_end(self) -> int | None:
         size = self.try_get_size()
         return self._end if size is None else size
 
-    def _cross_gap(self) -> None:
-        """Before a read: read through a seek's gap that does not fit what is left, in
-        drawn steps, so it stops at the stream's end or one byte past the budget. A gap
-        that fits is left for the read to decode and :meth:`_draw` to count."""
-        room = self._budget._bytes_room()
-        end = self._known_end()
-        far = self._pos if end is None else min(self._pos, end)
-        if room is None or far - self._reach <= room:
-            return
-        target = self._pos
-        try:
-            self._inner.seek(self._reach)
-            self._pos = self._reach
-            while self._pos < target:
-                step = self._cap(min(target - self._pos, self._budget._step()))
-                n = len(self._pull(step))
-                self._draw(n, step)
-                if not n:
-                    self._end = self._pos
-                    break
-        finally:
-            # The caller's position, whatever happened: a read that raised is tried
-            # again from there.
-            self._pos = self._inner.seek(target)
-
-    def _cap(self, want: int) -> int:
-        """``budget._read_cap(want)`` for a read that decodes a seek's gap first."""
-        cap = self._budget._read_cap(want)
-        gap = self._gap()
-        room = self._budget._bytes_room() if gap else None
-        return cap if room is None else min(cap, max(0, room - gap) + 1)
-
-    def _pull(self, step: int) -> bytes:
-        """Read ``step`` bytes from the inner stream; the caller draws them."""
-        try:
-            return read_blocking(self._inner, step)
-        except BaseException:
-            self._draw_gap()
-            raise
-
-    def _draw_gap(self) -> None:
-        """Draw all of a seek's gap: a read that failed may have decoded any of it."""
-        gap = self._gap()
-        if gap:
-            self._reach = self._pos
-            self._budget._draw_bytes(gap)
-
-    def _draw(self, n: int, asked: int) -> None:
-        """Move past the ``n`` bytes a read of ``asked`` (negative: all) returned, and
-        draw them with the gap before them. No bytes means the end, which can come
-        before the position a seek went to: only the gap up to it is drawn."""
-        gap = self._gap()
-        if gap and not n:
-            if not asked:
+    def _read_toward(self, target: int | None) -> None:
+        """Read from the furthest offset reached to ``target`` (``None``: the end), in
+        drawn steps, so it stops at the stream's end or one byte past the budget."""
+        self._pos = self._inner.seek(self._reach)
+        most = self._budget._step()
+        while target is None or self._pos < target:
+            want = most if target is None else min(target - self._pos, most)
+            data = read_blocking(self._inner, self._budget._read_cap(want))
+            if not data:
+                self._end = self._pos
                 return
-            end = self._known_end()
-            if end is not None:
-                gap = max(0, min(gap, end - self._reach))
+            self._draw(len(data))
+
+    def _cross_gap(self, target: int) -> None:
+        """Go to ``target``, past ``_reach`` in a stream whose end is not known, through
+        :meth:`_read_toward`. If that raises, only ``_pos`` goes there: the inner stream
+        stays where it stopped, since its own seek could decode the rest uncounted, and
+        the next read tries the gap again."""
+        try:
+            self._read_toward(target)
+        except BaseException:
+            self._pos = target
+            raise
+        self._pos = self._inner.seek(target)
+
+    def _draw(self, n: int) -> None:
+        """Move past the ``n`` bytes a read returned, and draw those past ``_reach``
+        with the gap before them. A read that found no bytes past a seek's gap draws
+        the gap only up to an end that is known."""
+        start = self._pos if n else min(self._pos, self._known_end() or 0)
+        gap = max(0, start - self._reach)
         self._pos += n
-        self._reach = max(self._reach, self._pos) if n else self._reach + gap
+        self._reach = max(self._reach, start + n)
         self._budget._draw_bytes(gap + n)
 
     @override
     def tell(self) -> int:
         self._checkClosed()
-        if self._unread:
-            return self._pos - len(self._unread)
-        return super().tell()
+        return self._pos - len(self._unread)
 
     @override
     def read(self, n: int | None = -1, /) -> bytes:
@@ -272,21 +238,24 @@ class BudgetDrawStream(DelegatingStream):
         budget._check_bytes_left()
         if n is None:
             n = -1
-        if self._pos > self._reach and n:
-            self._cross_gap()
         room = budget._bytes_room()
+        unread_gap = n and room is not None and self._pos > self._reach
+        if unread_gap and self._known_end() is None:
+            # The decoder failed in the gap of the last seek.
+            self._cross_gap(self._pos)
+            room = budget._bytes_room()
         most = budget._step()
-        if room is None or 0 <= n <= min(room - self._gap(), most):
-            data = self._pull(n)
-            self._draw(len(data), n)
+        if room is None or 0 <= n <= min(room, most):
+            data = read_blocking(self._inner, n)
+            self._draw(len(data))
             return data
         if n >= 0:
             return self._read_in_steps(n, most)
         parts: list[bytes] = []
         while True:
-            step = self._cap(most)
+            step = budget._read_cap(most)
             try:
-                data = self._pull(step)
+                data = read_blocking(self._inner, step)
             except BaseException as exc:
                 # The steps before it are kept for the next read: a read that raises
                 # returns nothing, and its retry must not start past them. A stop
@@ -298,7 +267,7 @@ class BudgetDrawStream(DelegatingStream):
                 parts.clear()
                 raise
             # A refusal here drops the step it drew: every later read raises it again.
-            self._draw(len(data), step)
+            self._draw(len(data))
             if not data:
                 return b"".join(parts)
             parts.append(data)
@@ -307,9 +276,9 @@ class BudgetDrawStream(DelegatingStream):
         """``read(n)`` for a count over one step (``most``), or over what is left."""
         parts: list[bytes] = []
         while n > 0:
-            step = self._cap(min(n, most))
+            step = self._budget._read_cap(min(n, most))
             try:
-                data = self._pull(step)
+                data = read_blocking(self._inner, step)
             except Exception as exc:
                 # A limit stops the read at once, and so does a caller's own stop.
                 if (
@@ -323,7 +292,7 @@ class BudgetDrawStream(DelegatingStream):
             except BaseException:
                 self._unread = b"".join(parts)
                 raise
-            self._draw(len(data), step)  # raises if it took the last byte and one
+            self._draw(len(data))  # raises if it took the last byte and one
             parts.append(data)
             n -= len(data)
             if len(data) < step:
@@ -390,32 +359,40 @@ class BudgetDrawStream(DelegatingStream):
         room = budget._bytes_room()
         end = self._known_end()
         if whence == io.SEEK_END and end is None and room is not None:
-            # The end is not known without decoding to it: read there from the
-            # furthest offset reached, each step drawn, so the budget stops the
-            # decode where it runs out, as it does a read.
-            self._inner.seek(self._reach)
-            self._pos = self._reach
-            while self.read(budget._step()):
-                pass
-            end = self._end = self._pos
-        if end is not None and room is not None:
+            self._read_toward(None)
+            end = self._end
+        if room is not None:
             target = offset
             if whence == io.SEEK_CUR:
                 target += self._pos
+                if target >= 0:
+                    offset, whence = target, io.SEEK_SET
             elif whence == io.SEEK_END:
-                target += end
-            # Past the end there is nothing to decode.
-            gap = min(target, end) - self._reach
-            if gap > room:
-                # Refused before the decoder decodes the gap. Nothing was decoded, so
-                # nothing is drawn: the room stays for other reads.
-                budget._refuse_bytes(gap, "a seek")
+                target += end or 0
+            if end is not None:
+                # Past the end there is nothing to decode.
+                gap = min(target, end) - self._reach
+                if gap > room:
+                    # Refused before the decoder decodes the gap. Nothing was decoded,
+                    # so nothing is drawn: the room stays for other reads.
+                    budget._refuse_bytes(gap, "a seek")
+            elif target > self._reach:
+                try:
+                    self._cross_gap(target)
+                except Exception as exc:
+                    # Damage in the gap is for the next read to raise, as with no limit.
+                    if isinstance(exc, ResourceLimitError) or from_source_callback(exc):
+                        raise
+                return self._pos
         self._pos = self._inner.seek(offset, whence)
         if end is None:
             if whence != io.SEEK_END:
-                return self._pos  # the next read draws the gap
-            end = self._pos  # the decoder went to the end to answer
-        gap = min(self._pos, end) - self._reach
+                return self._pos  # with no limit the next read draws the gap
+            # The decoder went to the end to answer.
+            end = self._end = self._pos - offset
+            gap = end - self._reach
+        else:
+            gap = min(self._pos, end) - self._reach
         if gap > 0:
             self._reach += gap
             budget._draw_bytes(gap)
@@ -436,7 +413,7 @@ class BudgetDrawStream(DelegatingStream):
             return self.read(need)
         cap = self._budget._read_cap(min(n, most))
         data = cast("_ReadsAhead", self._inner).read_ahead(min(need, cap), cap)
-        self._draw(len(data), cap)
+        self._draw(len(data))
         return data
 
     def try_get_size(self) -> int | None:

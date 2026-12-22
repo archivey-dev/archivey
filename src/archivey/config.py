@@ -806,11 +806,10 @@ class DecoderLimits:
     In a nested archive it can go further, because to fill an inner reader's read the
     outer reader decodes bytes that count too: by at most 64 KiB on one thread, at any
     depth. A step that cannot stop part way (a forward seek, the start of a solid RAR, a
-    7z header stored compressed) is refused when it does not fit (a seek can leave that
-    to the next read), but the outer reader's bytes for it can bring the total to at
-    most about twice the cap. A child whose cap is stricter than its outer readers'
-    stops its own reads at its cap, but the bytes the outer readers decode for it are
-    held only by their cap.
+    7z header stored compressed) is refused when it does not fit, but the outer reader's
+    bytes for it can bring the total to at most about twice the cap. A child whose cap
+    is stricter than its outer readers' stops its own reads at its cap, but the bytes
+    the outer readers decode for it are held only by their cap.
 
     The count never refills while the nest lives, so on a reader kept open for long
     (an :class:`~archivey.fsspec.ArchiveyFileSystem`, a reader a server shares) this
