@@ -167,7 +167,8 @@ and reported.
 | Another distribution claims its name or signature | Refused, installed or not, naming the owner |
 | `register_format()` claims its name | Refused, installed or not, naming the owner |
 | `register_format()` claims its signature under another name | Accepted; detection still names the hinted format, as it does for a core format's signature |
-| `FormatPolicy(replace=)` gives a replaceable format a handler, and the package is missing | The handler reads it |
+| `FormatPolicy(replace=)` gives a replaceable format a handler, and the package is missing | The handler reads it; `format_info.provider` is the distribution |
+| The same, and `providers=` leaves the distribution out | Refused, as without the replacement |
 | Another distribution claims its extension | The extension is left out and the format kept |
 
 ### Requirement: A package's manifest is a data file, read without running the package
