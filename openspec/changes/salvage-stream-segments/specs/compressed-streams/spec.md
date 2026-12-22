@@ -74,6 +74,8 @@ bytes: None, CRC-32, CRC-64, SHA-256) SHALL only order the types tried, and the 
 type whose check verifies SHALL be taken; `Check=None` SHALL be taken only at a distance
 of 0 with the next header passing its CRC-32. When no type verifies, the unit has
 failed. zstd skippable frames SHALL be passed over.
+In a segment after the first, a unit that asks for what archivey does not support SHALL
+end the segment as a damaged unit does: a damaged header reads the same way.
 
 #### Scenario: restart points
 

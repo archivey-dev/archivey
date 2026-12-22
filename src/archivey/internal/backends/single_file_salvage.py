@@ -50,6 +50,7 @@ from archivey.internal.streams.codecs.segmented import engine_of
 from archivey.internal.streams.codecs.segments import (
     SegmentCodec,
     StreamSegment,
+    later_unit_damage,
     open_segment,
 )
 from archivey.internal.streams.kept_errors import KeptError, unraised
@@ -325,10 +326,14 @@ class SegmentMembers:
             except UnsupportedFeatureError as exc:
                 if from_source_callback(exc):
                     raise
-                # A later unit archivey cannot decode, or whose damaged header reads
-                # so. Reading the member raises it; the listing is what it is without
-                # salvage, which never decodes this far.
-                return _SegmentEnd()
+                if segment is None:
+                    # Reading the member raises it; the listing is what it is without
+                    # salvage, which never decodes this far.
+                    return _SegmentEnd()
+                damage = later_unit_damage(exc)
+                stamp(damage)
+                watch.note(damage)
+                return watch.end() or _SegmentEnd(KeptError.of(damage))
         return _SegmentEnd(size=size)
 
     def _member(

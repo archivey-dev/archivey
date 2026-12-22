@@ -115,7 +115,9 @@ class StreamSegment:                 # internal/streams/codecs/segments.py, inte
   before the target; nothing is copied.
 - A later segment is decoded the way the default decodes from offset 0: it hands out
   what the codec hands out, and its read raises where the codec raises. A unit that
-  fails ends the segment. The next segment starts at the next unit that passes.
+  fails ends the segment. The next segment starts at the next unit that passes. After
+  segment 1, a unit archivey does not support counts as failed: a damaged header reads
+  the same way. In segment 1 it ends the listing or the read as without salvage.
 
 ### 2. Finding the next segment
 

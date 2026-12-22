@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import itertools
 import random
 import tarfile
 import zlib
@@ -580,9 +581,31 @@ def test_a_segment_that_ends_in_an_unsupported_member_is_listed(tmp_path: Path) 
     with open_archive(path, config=SALVAGE) as reader:
         report = reader.members_report()
         assert isinstance(report.error, CorruptionError)
-        _, second = report.members
-        assert second.size is None
+        _, second, third = report.members
+        assert second.size == 3 * PART
+        assert reader.read(third) == DATA[7 * PART :]
         with reader.open(second) as stream:
             assert stream.read(3 * PART) == DATA[3 * PART : 6 * PART]
             with pytest.raises(UnsupportedFeatureError):
                 stream.read()
+
+
+def test_a_walk_goes_on_past_an_unsupported_member_after_damage(tmp_path: Path) -> None:
+    """After damage, a member header archivey cannot decode is most likely damaged too:
+    it ends its segment, and the walk goes on at the next member."""
+    blob, parts = _tar_gz("gzip", 2)
+    starts = list(itertools.accumulate((len(_plain(p)) for p in parts), initial=0))
+    out = bytearray(blob)
+    out[starts[5] + 2] = 7
+    path = _write(tmp_path, bytes(out), "x.tar.gz")
+    found = _tar_listing(path, SALVAGE)
+    tar = _tar()
+    for name in tar.names:
+        start = tar.offsets[name]
+        end = start + 512 + len(tar.contents[name])
+        if all(end <= m * 60_000 or start >= (m + 1) * 60_000 for m in (2, 5)):
+            assert found[name] == tar.contents[name], name
+    with open_archive(path, format=ArchiveFormat.GZ, config=SALVAGE) as reader:
+        report = reader.members_report()
+        assert len(report.members) == 3
+        assert reader.read(report.members[2]) == b"".join(parts[6:])

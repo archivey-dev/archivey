@@ -63,7 +63,12 @@ from collections.abc import Callable, Hashable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, cast, runtime_checkable
 
-from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    ResourceLimitError,
+    UnsupportedFeatureError,
+)
 from archivey.internal.overrides import override
 from archivey.internal.salvage import ARCHIVE_LAYER, WINDOW_SIZE
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
@@ -299,6 +304,15 @@ class StructuredCodec(SegmentCodec, Protocol):
     ) -> bool:
         """Whether the stream gives the decoded size of each unit that passes."""
         ...
+
+
+def later_unit_damage(exc: UnsupportedFeatureError) -> CorruptionError:
+    """``exc``, which a unit after a damaged one raised, as damage: a unit whose header
+    was overwritten reads as one that asks for what archivey does not support, and the
+    search goes on at the next unit either way."""
+    damage = CorruptionError(exc.raw_message)
+    damage.__cause__ = exc
+    return damage
 
 
 def find_next_segment(

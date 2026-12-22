@@ -35,11 +35,14 @@ import bisect
 import io
 from typing import BinaryIO
 
-from archivey.exceptions import CorruptionError
+from archivey.exceptions import CorruptionError, UnsupportedFeatureError
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.checked_spans import CheckedSpans, find_checked_spans
-from archivey.internal.streams.codecs.segments import StreamSegment
+from archivey.internal.streams.codecs.segments import (
+    StreamSegment,
+    later_unit_damage,
+)
 from archivey.internal.streams.codecs.stdlib_takeover import _StdlibOnAcceleratorError
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.internal.streams.kept_errors import KeptError
@@ -317,7 +320,12 @@ class SegmentedStream(ReadOnlyIOStream):
         if stream.tell() != offset:
             stream.seek(offset)
         try:
-            data = stream.read(n)
+            try:
+                data = stream.read(n)
+            except UnsupportedFeatureError as exc:
+                if number == 1 or from_source_callback(exc):
+                    raise
+                raise later_unit_damage(exc) from exc
         except CorruptionError as exc:
             # TruncatedError included: a segment's decode that ends on damage.
             if not from_source_callback(exc):
