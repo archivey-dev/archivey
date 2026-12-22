@@ -1,11 +1,11 @@
-"""The extra-bag overload list matches the keys backends actually write.
+"""The ``extra`` key constants match the keys backends actually write.
 
-The ``str → object`` fallback accepts any misspelled key, so nothing in the
-type itself keeps the register complete. This test is that guard:
-``typing.get_overloads`` minus the fallback must equal the keys written under
-``src/archivey/``. Deleting one known-key overload (the check used
-``zip.compress_type``) turns it red. Test-only keys (``synthetic.header_len``)
-stay on an allowlist.
+Any string is a legal key, so nothing in the types keeps the constants complete. This
+test is that guard: the ``ExtraKey`` constants of ``archivey.types`` (the ``EXTRA_*``
+ones and each format's class) must equal the keys written under ``src/archivey/``.
+Deleting one constant (the check used ``zip.compress_type``) turns it red. Test-only
+keys (``synthetic.header_len``) stay on an allowlist. A format handler's
+``extra_keys`` must equal the keys its module writes.
 
 Matching is by constructor, not local name, including constructors nested in
 ``if`` / ``for`` / ``with`` / ``try`` and functions defined inside those
@@ -13,48 +13,45 @@ blocks: a ``MemberExtra()`` bound to ``bag`` then ``bag["zip.foo"] = 1`` is a
 member write, and ``info.extra[...]`` on an ``ArchiveInfo`` parameter is an
 archive-info write. An unannotated ``.extra`` (``some_info.extra[...]``) is
 known to name a bag but not which one: those keys are checked against both
-registers together, not guessed as member. A ``MemberExtra(...)`` /
+bags together, not guessed as member. A ``MemberExtra(...)`` /
 ``ArchiveInfoExtra(...)`` whose first argument is not a dict literal raises,
 rather than skipping the site.
 
-The ``Known keys:`` bullets in each class docstring are the published copy
-(``docs/formats.md`` points at them). Those keys and type strings must match
-the overload register; adding an overload without its bullet turns it red.
+The ``Known keys:`` bullets in each bag's docstring are the published copy
+(``docs/formats.md`` points at them), and say which bag a key goes in. Those keys and
+type strings must match the constants.
 """
 
 from __future__ import annotations
 
 import ast
 import re
-import types
+import sys
 import typing
 from pathlib import Path
 
 import pytest
 
-from archivey.types import (
-    EXTRA_ALTERNATE_RAW_NAME,
-    EXTRA_IS_FILE_COPY,
-    EXTRA_IS_JUNCTION,
-    EXTRA_IS_REPARSE_POINT,
-    EXTRA_RAR_EXTRACT_VERSION,
-    EXTRA_SIZE_MOD_2_32,
-    EXTRA_SPECIAL_FILE_TYPE,
-    ArchiveInfoExtra,
-    MemberExtra,
-)
+import archivey.types as archivey_types
+from archivey.formats import FormatHandler
+from archivey.internal.format_table import CORE_FORMATS, HandlerEntry, load
+from archivey.internal.streams.codecs import lzop_codec
+from archivey.types import ArchiveInfoExtra, ExtraKey, MemberExtra
 
 REPO_SRC = Path(__file__).resolve().parents[1] / "src" / "archivey"
 REPO_TESTS = Path(__file__).resolve().parents[0]
 
-_CONST_KEYS = {
-    "EXTRA_ALTERNATE_RAW_NAME": EXTRA_ALTERNATE_RAW_NAME,
-    "EXTRA_IS_FILE_COPY": EXTRA_IS_FILE_COPY,
-    "EXTRA_IS_JUNCTION": EXTRA_IS_JUNCTION,
-    "EXTRA_IS_REPARSE_POINT": EXTRA_IS_REPARSE_POINT,
-    "EXTRA_RAR_EXTRACT_VERSION": EXTRA_RAR_EXTRACT_VERSION,
-    "EXTRA_SIZE_MOD_2_32": EXTRA_SIZE_MOD_2_32,
-    "EXTRA_SPECIAL_FILE_TYPE": EXTRA_SPECIAL_FILE_TYPE,
+# ``EXTRA_IS_JUNCTION`` or ``ZipExtra.COMPRESS_TYPE`` to its key.
+_CONST_KEYS: dict[str, str] = {
+    name: str(value)
+    for name, value in vars(archivey_types).items()
+    if isinstance(value, ExtraKey)
+} | {
+    f"{owner.__name__}.{name}": str(value)
+    for owner in vars(archivey_types).values()
+    if isinstance(owner, type)
+    for name, value in vars(owner).items()
+    if isinstance(value, ExtraKey)
 }
 
 # Written by tests, not by the library. See tests/test_codec_descriptor.py
@@ -85,62 +82,35 @@ _KNOWN_KEY_BULLET = re.compile(
 )
 
 
-def _literal_keys(mapping_cls: type) -> set[str]:
-    return set(_overload_key_types(mapping_cls))
-
-
-def _type_as_doc(ann: object) -> str:
-    """Render an annotation as the ``Known keys:`` bullets write it: bare class names.
-
-    ``typing.get_type_hints`` resolves ``Mapping[str, str]`` to a ``collections.abc``
-    generic alias, and ``str()`` of that alias is module-qualified on every Python
-    (``collections.abc.Mapping[str, str]``). So the bare-name form is rebuilt from the
-    origin and its args instead of taken from ``str()``. A union is not a generic
-    alias; it falls through to ``str()``, which already renders ``int | None``.
-    """
-    if isinstance(ann, list):  # the parameter list of a Callable
-        return "[" + ", ".join(_type_as_doc(arg) for arg in ann) + "]"
-    origin = typing.get_origin(ann)
-    if origin is typing.Literal:
-        # A closed string set documents as ``"a" | "b"``, wrapped across lines
-        # when long; the bullet reader collapses that whitespace.
-        return " | ".join(f'"{value}"' for value in typing.get_args(ann))
-    if isinstance(origin, type) and origin is not types.UnionType:
-        args = ", ".join(
-            "..." if arg is Ellipsis else _type_as_doc(arg)
-            for arg in typing.get_args(ann)
-        )
-        return f"{origin.__name__}[{args}]"
-    if isinstance(ann, type):
-        return ann.__name__
-    return str(ann)
-
-
-def _overload_key_types(mapping_cls: type) -> dict[str, str]:
+def _constant_key_types() -> dict[str, str]:
+    """Each key constant's value type, as ``archivey/types.py`` writes it. Read from the
+    source: ``ExtraKey[int]("...")`` keeps no type argument at runtime."""
+    source = (REPO_SRC / "types.py").read_text(encoding="utf-8")
+    aliases = {"SpecialFileType": _literal_as_doc(archivey_types.SpecialFileType)}
     keys: dict[str, str] = {}
-    saw_fallback = False
-    for fn in typing.get_overloads(mapping_cls.__getitem__):
-        hints = typing.get_type_hints(fn)
-        key_ann = hints.get("key")
-        if key_ann is str:
-            saw_fallback = True
-            continue
-        origin = typing.get_origin(key_ann)
-        if origin is not typing.Literal:
-            raise AssertionError(
-                f"{mapping_cls.__name__} has unexpected key annotation {key_ann!r}"
-            )
-        ret = hints.get("return")
-        if ret is None:
-            raise AssertionError(
-                f"{mapping_cls.__name__} overload for {key_ann!r} has no return type"
-            )
-        doc_type = _type_as_doc(ret)
-        for arg in typing.get_args(key_ann):
-            if isinstance(arg, str):
-                keys[arg] = doc_type
-    assert saw_fallback, f"{mapping_cls.__name__} is missing the str → object fallback"
+    for node in ast.walk(ast.parse(source)):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Subscript)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "ExtraKey"
+        ):
+            (arg,) = node.args
+            assert isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+            assert arg.value not in keys, f"two constants make {arg.value!r}"
+            written = ast.unparse(node.func.slice)
+            keys[arg.value] = aliases.get(written, written)
     return keys
+
+
+def _literal_as_doc(ann: object) -> str:
+    """A closed string set documents as ``"a" | "b"``, wrapped across lines when long;
+    the bullet reader collapses that whitespace."""
+    return " | ".join(f'"{value}"' for value in typing.get_args(ann))
+
+
+def _bag_keys(mapping_cls: type) -> set[str]:
+    return set(_docstring_key_types(mapping_cls))
 
 
 def _docstring_key_types(mapping_cls: type) -> dict[str, str]:
@@ -164,9 +134,13 @@ def _docstring_key_types(mapping_cls: type) -> dict[str, str]:
     return found
 
 
-def _assert_doc_matches_overloads(mapping_cls: type) -> None:
-    declared = _overload_key_types(mapping_cls)
-    documented = _docstring_key_types(mapping_cls)
+def _assert_docs_match_constants() -> None:
+    declared = _constant_key_types()
+    documented = _docstring_key_types(MemberExtra)
+    info = _docstring_key_types(ArchiveInfoExtra)
+    both = sorted(set(documented) & set(info))
+    assert not both, f"keys in both bags: {both}"
+    documented |= info
     if documented != declared:
         missing = sorted(set(declared) - set(documented))
         extra = sorted(set(documented) - set(declared))
@@ -174,9 +148,8 @@ def _assert_doc_matches_overloads(mapping_cls: type) -> None:
             k for k in set(declared) & set(documented) if declared[k] != documented[k]
         )
         raise AssertionError(
-            f"{mapping_cls.__name__} docstring keys != overloads; "
-            f"missing bullets {missing}; extra bullets {extra}; "
-            f"type drift {[(k, documented[k], declared[k]) for k in drifted]}"
+            f"Known keys drift: constants with no bullet {missing}; bullets with no "
+            f"constant {extra}; types differ {drifted}"
         )
 
 
@@ -235,9 +208,7 @@ def _bind_stmt(stmt: ast.stmt, bound: dict[str, str]) -> None:
 def _key_from_slice(node: ast.AST) -> str | None:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
-    if isinstance(node, ast.Name) and node.id in _CONST_KEYS:
-        return _CONST_KEYS[node.id]
-    return None
+    return _CONST_KEYS.get(ast.unparse(node))
 
 
 def _keys_from_dict(node: ast.Dict) -> set[str]:
@@ -247,8 +218,8 @@ def _keys_from_dict(node: ast.Dict) -> set[str]:
             continue
         if isinstance(key, ast.Constant) and isinstance(key.value, str):
             keys.add(key.value)
-        elif isinstance(key, ast.Name) and key.id in _CONST_KEYS:
-            keys.add(_CONST_KEYS[key.id])
+        elif (constant := _CONST_KEYS.get(ast.unparse(key))) is not None:
+            keys.add(constant)
     return keys
 
 
@@ -264,8 +235,9 @@ def _collect_ctor_keys(
             if keyword.arg != "name_key":
                 continue
             for value in ast.walk(keyword.value):
-                if isinstance(value, ast.Constant) and isinstance(value.value, str):
-                    member.add(value.value)
+                key = _key_from_slice(value)
+                if key is not None:
+                    member.add(key)
         return
     ctor = _call_ctor(node.func)
     if ctor is None:
@@ -397,38 +369,38 @@ def _written_keys(root: Path) -> tuple[set[str], set[str], set[str]]:
     return member, info, either
 
 
-def _assert_overloads_match_writes(
+def _assert_keys_match_writes(
     mapping_cls: type, written: set[str], either: set[str]
 ) -> None:
-    declared = _literal_keys(mapping_cls)
-    no_overload = written - declared
+    declared = _bag_keys(mapping_cls)
+    unlisted = written - declared
     unused = declared - written - (either & declared)
-    if no_overload or unused:
+    if unlisted or unused:
         raise AssertionError(
-            f"{mapping_cls.__name__}: writes with no overload "
-            f"{sorted(no_overload)}; unused overloads {sorted(unused)}"
+            f"{mapping_cls.__name__}: writes with no bullet "
+            f"{sorted(unlisted)}; unused bullets {sorted(unused)}"
         )
 
 
-def test_member_extra_overloads_match_src_writers() -> None:
+def test_member_extra_keys_match_src_writers() -> None:
     written, _, either = _written_keys(REPO_SRC)
-    _assert_overloads_match_writes(MemberExtra, written, either)
+    _assert_keys_match_writes(MemberExtra, written, either)
 
 
-def test_archive_info_extra_overloads_match_src_writers() -> None:
+def test_archive_info_extra_keys_match_src_writers() -> None:
     _, written, either = _written_keys(REPO_SRC)
-    _assert_overloads_match_writes(ArchiveInfoExtra, written, either)
+    _assert_keys_match_writes(ArchiveInfoExtra, written, either)
 
 
 def test_unannotated_extra_keys_are_in_some_register() -> None:
-    declared = _literal_keys(MemberExtra) | _literal_keys(ArchiveInfoExtra)
+    declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
     _, _, either = _written_keys(REPO_SRC)
     unknown = either - declared
     assert not unknown, f"unknown - declared {sorted(unknown)}"
 
 
 def test_tests_do_not_invent_undeclared_extra_keys() -> None:
-    declared = _literal_keys(MemberExtra) | _literal_keys(ArchiveInfoExtra)
+    declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
     written_member, written_info, written_either = _written_keys(REPO_TESTS)
     unexpected = (
         (written_member | written_info | written_either)
@@ -440,90 +412,72 @@ def test_tests_do_not_invent_undeclared_extra_keys() -> None:
     )
 
 
-def _is_final(annotation: ast.expr) -> bool:
-    # Bare ``Final`` only: ``Final[str]`` widens the constant just like no annotation.
-    return (isinstance(annotation, ast.Name) and annotation.id == "Final") or (
-        isinstance(annotation, ast.Attribute) and annotation.attr == "Final"
+def test_a_key_constant_is_final() -> None:
+    """Without ``Final`` a checker may widen the constant, and lose its value type."""
+    source = (REPO_SRC / "types.py").read_text(encoding="utf-8")
+    not_final = [
+        ast.unparse(node)
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, (ast.Assign, ast.AnnAssign))
+        and node.value is not None
+        and ast.unparse(node.value).startswith("ExtraKey[")
+        and not (
+            isinstance(node, ast.AnnAssign) and ast.unparse(node.annotation) == "Final"
+        )
+    ]
+    assert not not_final
+
+
+_HANDLERS: list[tuple[type[FormatHandler], Path]] = []
+for _entry in CORE_FORMATS:
+    if isinstance(_entry, HandlerEntry):
+        _handler = load(_entry.handler)
+        assert isinstance(_handler, type) and issubclass(_handler, FormatHandler)
+        _file = sys.modules[_handler.__module__].__file__
+        assert _file is not None
+        _HANDLERS.append((_handler, Path(_file)))
+
+
+@pytest.mark.parametrize(
+    ("handler", "path"),
+    _HANDLERS,
+    ids=[h.__name__ for h, _ in _HANDLERS],
+)
+def test_a_handler_declares_the_keys_its_reader_sets(
+    handler: type[FormatHandler], path: Path
+) -> None:
+    member, info, either = _written_keys_from_source(
+        path.read_text(encoding="utf-8"), path
     )
+    shared = {key for key in _CONST_KEYS.values() if "." not in key}
+    assert set(handler.extra_keys) == (member | info | either) - shared
+    assert len(set(handler.extra_keys)) == len(handler.extra_keys)
 
 
-def _extra_key_constants(source: str, known_keys: set[str]) -> dict[str, bool]:
-    """Every ``NAME = "<str>"`` in *source* that names an extra key, and if it is Final.
-
-    Walks the whole tree, so a constant declared inside an ``if`` or ``try`` counts,
-    and selects by the ``EXTRA_`` prefix *or* by a value that is a known key, so a
-    constant named off-convention is still seen.
-    """
-    found: dict[str, bool] = {}
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.AnnAssign):
-            targets, value, final = (
-                [node.target],
-                node.value,
-                _is_final(node.annotation),
-            )
-        elif isinstance(node, ast.Assign):
-            targets, value, final = node.targets, node.value, False
-        else:
-            continue
-        if not (isinstance(value, ast.Constant) and isinstance(value.value, str)):
-            continue
-        for target in targets:
-            if isinstance(target, ast.Name) and (
-                target.id.startswith("EXTRA_") or value.value in known_keys
-            ):
-                found[target.id] = found.get(target.id, True) and final
-    return found
-
-
-def test_extra_key_constants_are_final_and_registered() -> None:
-    # Without ``Final`` mypy widens the constant to ``str``, so
-    # ``extra[EXTRA_FOO]`` falls through to the ``str → object`` overload.
-    # _CONST_KEYS must also list every constant or its writes go unseen.
-    known_keys = _literal_keys(MemberExtra) | _literal_keys(ArchiveInfoExtra)
-    constants = _extra_key_constants(
-        (REPO_SRC / "types.py").read_text(encoding="utf-8"), known_keys
+def test_a_codec_handler_declares_the_keys_its_metadata_sets() -> None:
+    path = Path(lzop_codec.__file__)
+    member, info, either = _written_keys_from_source(
+        path.read_text(encoding="utf-8"), path
     )
-    not_final = sorted(name for name, final in constants.items() if not final)
-    assert not not_final, f"extra-key constants not annotated Final: {not_final}"
-    unlisted = sorted(set(constants) - set(_CONST_KEYS))
-    assert not unlisted, f"types.py constants missing from _CONST_KEYS: {unlisted}"
-    stale = sorted(set(_CONST_KEYS) - set(constants))
-    assert not stale, f"_CONST_KEYS names constants types.py lacks: {stale}"
-    unknown = sorted(set(_CONST_KEYS.values()) - known_keys)
-    assert not unknown, f"extra-key constants with no overload: {unknown}"
+    assert set(lzop_codec.LzopHandler.extra_keys) == member
+    assert not info
+    assert not either
 
 
-def test_extra_key_constant_scan_sees_nested_and_off_prefix() -> None:
-    source = (
-        "from typing import Final\n"
-        "if True:\n"
-        "    EXTRA_NESTED = 'zip.nested'\n"
-        "JUNCTION_KEY = 'is_junction'\n"
-        "EXTRA_OK: Final = 'rar.extract_version'\n"
-        "OTHER = 'unrelated'\n"
-    )
-    assert _extra_key_constants(source, {"is_junction"}) == {
-        "EXTRA_NESTED": False,
-        "JUNCTION_KEY": False,
-        "EXTRA_OK": True,
-    }
+def test_docstring_keys_match_constants() -> None:
+    _assert_docs_match_constants()
 
 
-def test_docstring_keys_match_overloads() -> None:
-    _assert_doc_matches_overloads(MemberExtra)
-    _assert_doc_matches_overloads(ArchiveInfoExtra)
-
-
-def test_docstring_guard_fails_if_bullet_missing() -> None:
+def test_docstring_guard_fails_if_bullet_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     original = MemberExtra.__doc__
     assert original is not None
-    MemberExtra.__doc__ = original.replace("* ``zip.compress_type`` (``int``)\n", "")
-    try:
-        with pytest.raises(AssertionError, match="zip.compress_type"):
-            _assert_doc_matches_overloads(MemberExtra)
-    finally:
-        MemberExtra.__doc__ = original
+    cut = original.replace("* ``zip.compress_type`` (``int``)\n", "")
+    assert cut != original
+    monkeypatch.setattr(MemberExtra, "__doc__", cut)
+    with pytest.raises(AssertionError, match="zip.compress_type"):
+        _assert_docs_match_constants()
 
 
 def test_inventory_sees_renamed_local() -> None:
@@ -587,7 +541,7 @@ def test_inventory_unannotated_extra_is_either_bag() -> None:
     assert "7z.volume_count" not in member
     assert not info
 
-    declared = _literal_keys(MemberExtra) | _literal_keys(ArchiveInfoExtra)
+    declared = _bag_keys(MemberExtra) | _bag_keys(ArchiveInfoExtra)
     member, info, either = _written_keys_from_source(
         "whatever.extra['bogus.key'] = 1\n",
         Path("probe.py"),

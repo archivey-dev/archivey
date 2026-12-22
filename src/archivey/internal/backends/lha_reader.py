@@ -95,6 +95,7 @@ from archivey.types import (
     CompressionAlgorithm,
     CompressionMethod,
     CreateSystem,
+    LhaExtra,
     MemberType,
 )
 
@@ -1292,6 +1293,13 @@ class LhaHandler(IndexedFormatHandler):
     """LHA archives: ``.lzh``, ``.lha``."""
 
     format = ArchiveFormat.LHA
+    extra_keys = (
+        LhaExtra.METHOD,
+        LhaExtra.HEADER_LEVEL,
+        LhaExtra.OS_ID,
+        LhaExtra.MAC_TYPE,
+        LhaExtra.MAC_CREATOR,
+    )
     extensions = (".lzh", ".lha")
     magic = tuple(Magic(2, method.encode("ascii")) for method in _KNOWN_METHODS)
     uses_encoding = True

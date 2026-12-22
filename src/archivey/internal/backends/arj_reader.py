@@ -82,6 +82,7 @@ from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
+    ArjExtra,
     CompressionAlgorithm,
     CompressionMethod,
     CreateSystem,
@@ -936,6 +937,10 @@ class ArjHandler(IndexedFormatHandler):
     """ARJ archives: ``.arj``."""
 
     format = ArchiveFormat.ARJ
+    extra_keys = (
+        ArjExtra.METHOD,
+        ArjExtra.FILE_TYPE,
+    )
     extensions = (".arj",)
     # Two bytes, as for ``.Z``: the main header's size and CRC-32 then confirm it at
     # open, where anything else fails as CorruptionError.

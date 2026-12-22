@@ -73,6 +73,7 @@ from archivey.types import (
     ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
+    DmgExtra,
     MemberType,
 )
 
@@ -1721,6 +1722,18 @@ class DmgHandler(IndexedFormatHandler):
     """UDIF disk images (``.dmg``) holding HFS+ or HFSX volumes."""
 
     format = ArchiveFormat.DMG
+    extra_keys = (
+        DmgExtra.XATTRS,
+        DmgExtra.RESOURCE_FORK_SIZE,
+        DmgExtra.FILESYSTEM,
+        DmgExtra.VOLUME_NAME,
+        DmgExtra.VOLUMES,
+        DmgExtra.APFS_VOLUMES,
+        DmgExtra.PARTITION_SCHEME,
+        DmgExtra.RUN_CODECS,
+        DmgExtra.CODE_SIGNATURE,
+        DmgExtra.ENCRYPTION,
+    )
     # No ``.dmg`` extension: many files named so are raw disks or renamed zips. The
     # ``koly`` block is the claim, not the name.
     extensions = ()

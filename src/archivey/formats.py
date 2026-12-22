@@ -127,6 +127,7 @@ from archivey.types import (
     ArchiveMember,
     BlockStart,
     CompressionAlgorithm,
+    ExtraKey,
     MemberType,
     PasswordConfirmVerdict,
     PluginContainer,
@@ -2305,6 +2306,14 @@ class FormatHandler(ABC):
     install_hint: ClassVar[str | None] = None
     """What to install when a module in ``requires`` is missing."""
 
+    extra_keys: ClassVar[tuple[ExtraKey[Any], ...]] = ()
+    """The format's own keys in ``ArchiveMember.extra`` and ``ArchiveInfo.extra``, as
+    :class:`~archivey.types.ExtraKey` constants. A caller reads a value through the
+    constant and gets its type. The keys archivey shares between formats (the
+    ``EXTRA_*`` constants of :mod:`archivey.types`) are not listed, nor are the keys of
+    members handed on from :meth:`ReaderContext.open_nested`, which are the inner
+    format's. archivey does not check what the reader sets at run time."""
+
     def translate_exception(self, exc: Exception) -> ArchiveyError | None:
         """Map an exception from the plugin's library to an archivey exception.
 
@@ -2804,6 +2813,10 @@ class CodecHandler(ABC):
 
     magic: ClassVar[tuple[Magic, ...]] = ()
     """Exact signatures. One counts only when no built-in signature matched."""
+
+    extra_keys: ClassVar[tuple[ExtraKey[Any], ...]] = ()
+    """The keys :meth:`stored_metadata` sets in the member's ``extra``, as
+    :attr:`FormatHandler.extra_keys` lists a format's."""
 
     probe: ClassVar[
         Callable[[bytes], DetectionConfidence] | _ProbeWithContext | None

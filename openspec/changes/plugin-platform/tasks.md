@@ -206,7 +206,7 @@
 - [ ] 2.1g `format="ZIP"`, a mixed-case extension and a spelling alias still resolve,
   on an explicit open and in `format_availability()`
 - [ ] 2.2 Remove `PluginContainer`, `PluginStream` and the `Literal` spelling lists
-- [ ] 2.2a `ExtraKey` and the generic overloads on `MemberExtra` and
+- [x] 2.2a `ExtraKey` and the generic overloads on `MemberExtra` and
   `ArchiveInfoExtra`; key constants for every format; the 62 per-key overloads
   removed; the conformance check that a reader sets only declared keys (R3); the two
   `get()` overloads ahead of the `str` ones, under both type checkers; the `EXTRA_*`

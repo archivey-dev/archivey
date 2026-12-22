@@ -71,6 +71,7 @@ from archivey.types import (
     ArchiveFormat,
     ArchiveInfoExtra,
     ContainerFormat,
+    MakeselfExtra,
     StreamFormat,
 )
 
@@ -1189,6 +1190,15 @@ class MakeselfHandler(SequentialFormatHandler):
     """makeself self-extracting archives (``.run`` installers)."""
 
     format = ArchiveFormat.MAKESELF
+    extra_keys = (
+        MakeselfExtra.LABEL,
+        MakeselfExtra.SCRIPT,
+        MakeselfExtra.TARGET_DIR,
+        MakeselfExtra.COMPRESSION,
+        MakeselfExtra.ENCRYPTION,
+        MakeselfExtra.PAYLOADS,
+        MakeselfExtra.SIGNED,
+    )
     magic = (Magic(0, MAGIC),)
     uses_encoding = True
     # openssl payloads take password= (``MakeselfReader._decrypt``).

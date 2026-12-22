@@ -143,6 +143,7 @@ from archivey.types import (
     ArchiveMember,
     CompressionAlgorithm,
     CompressionMethod,
+    IsoExtra,
     MemberExtra,
     MemberType,
     StreamFormat,
@@ -2437,6 +2438,10 @@ class IsoHandler(IndexedFormatHandler):
     ``archivey.formats``; no optional package."""
 
     format = ArchiveFormat.ISO
+    extra_keys = (
+        IsoExtra.VERSION,
+        IsoExtra.NAMESPACE,
+    )
     # A .cue sheet is text with no magic: it is found by its name, and the disc it
     # describes is read from the track files beside it (cue_sheet.py).
     extensions = (".iso", ".cue")

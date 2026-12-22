@@ -29,10 +29,12 @@ from archivey.types import (
     CompressionAlgorithm,
     CompressionMethod,
     ContainerFormat,
+    ExtraKey,
     HashAlgorithm,
     MemberExtra,
     MemberType,
     StreamFormat,
+    ZipExtra,
 )
 
 # ---------------------------------------------------------------------------
@@ -309,3 +311,16 @@ def test_every_timestamp_has_a_utc_helper(field: str) -> None:
     assert getattr(naive, field).tzinfo is None
     others = {"modified", "accessed", "created", "ctime"} - {field}
     assert all(getattr(naive, f"{other}_utc")() is None for other in others)
+
+
+def test_an_extra_key_is_its_string() -> None:
+    key = ZipExtra.COMPRESS_TYPE
+    assert key == "zip.compress_type"
+    assert hash(key) == hash("zip.compress_type")
+    assert MemberExtra({"zip.compress_type": 8})[key] == 8
+    assert MemberExtra({key: 8})["zip.compress_type"] == 8
+    assert MemberExtra().get(key) is None
+    assert json.dumps({key: 8}) == '{"zip.compress_type": 8}'
+    again = pickle.loads(pickle.dumps(key))
+    assert again == key
+    assert type(again) is ExtraKey

@@ -66,6 +66,7 @@ from archivey.types import (
     ArchiveInfoExtra,
     ArchiveMember,
     ContainerFormat,
+    DebExtra,
     HashAlgorithm,
     MemberType,
     StreamFormat,
@@ -596,6 +597,11 @@ class DebHandler(SequentialFormatHandler):
     symbols' ``.ddeb``, which share the layout."""
 
     format = ArchiveFormat.DEB
+    extra_keys = (
+        DebExtra.PACKAGE,
+        DebExtra.VERSION,
+        DebExtra.ARCHITECTURE,
+    )
     extensions = (".deb", ".udeb", ".ddeb")
     magic = tuple(Magic(0, m) for m in MAGIC)
     uses_encoding = True

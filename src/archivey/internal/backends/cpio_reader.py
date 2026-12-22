@@ -76,7 +76,13 @@ from archivey.formats import (
 )
 from archivey.internal.salvage import HeaderSearch, WalkSalvage, walk_salvage
 from archivey.terminal import quoted
-from archivey.types import ArchiveFormat, ArchiveInfoExtra, ArchiveMember, MemberType
+from archivey.types import (
+    ArchiveFormat,
+    ArchiveInfoExtra,
+    ArchiveMember,
+    CpioExtra,
+    MemberType,
+)
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -874,6 +880,7 @@ class CpioHandler(SequentialFormatHandler):
     """CPIO archives in the binary, odc, newc and crc variants: ``.cpio``."""
 
     format = ArchiveFormat.CPIO
+    extra_keys = (CpioExtra.VARIANT,)
     extensions = (".cpio",)
     magic = (
         Magic(0, _ODC),

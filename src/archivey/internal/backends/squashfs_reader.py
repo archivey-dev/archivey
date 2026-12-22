@@ -72,6 +72,7 @@ from archivey.types import (
     ArchiveMember,
     CompressionAlgorithm,
     MemberType,
+    SquashfsExtra,
     StreamFormat,
 )
 
@@ -1112,6 +1113,10 @@ class SquashfsHandler(IndexedFormatHandler):
     """SquashFS 4.0 images: ``.squashfs``, ``.sqfs`` and snap packages."""
 
     format = ArchiveFormat.SQUASHFS
+    extra_keys = (
+        SquashfsExtra.COMPRESSOR,
+        SquashfsExtra.BLOCK_SIZE,
+    )
     extensions = (".squashfs", ".sqfs", ".snap")
     # The tables are at offsets the superblock gives, past the data blocks.
     non_seekable_reason = "its directory and inode tables come after the file data"

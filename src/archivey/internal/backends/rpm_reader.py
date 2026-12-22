@@ -90,6 +90,7 @@ from archivey.types import (
     ArchiveInfoExtra,
     ArchiveMember,
     MemberType,
+    RpmExtra,
     StreamFormat,
 )
 
@@ -1079,6 +1080,16 @@ class RpmHandler(SequentialFormatHandler):
     """RPM packages, binary and source: ``.rpm``."""
 
     format = ArchiveFormat.RPM
+    extra_keys = (
+        RpmExtra.NAME,
+        RpmExtra.VERSION,
+        RpmExtra.RELEASE,
+        RpmExtra.ARCH,
+        RpmExtra.EPOCH,
+        RpmExtra.SOURCE,
+        RpmExtra.SIGNED,
+        RpmExtra.PAYLOAD_COMPRESSOR,
+    )
     extensions = (".rpm",)
     magic = (Magic(0, LEAD_MAGIC),)
     uses_encoding = True

@@ -61,7 +61,13 @@ from archivey.formats import (
 )
 from archivey.internal.salvage import HeaderSearch, WalkSalvage, walk_salvage
 from archivey.terminal import quoted
-from archivey.types import ArchiveFormat, ArchiveInfoExtra, ArchiveMember, MemberType
+from archivey.types import (
+    ArchiveFormat,
+    ArchiveInfoExtra,
+    ArchiveMember,
+    ArExtra,
+    MemberType,
+)
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -560,6 +566,10 @@ class ArHandler(SequentialFormatHandler):
     """ar archives in the GNU (System V) and BSD dialects: ``.a``, ``.ar``, ``.lib``."""
 
     format = ArchiveFormat.AR
+    extra_keys = (
+        ArExtra.SYMBOL_TABLE,
+        ArExtra.DIALECT,
+    )
     extensions = (".a", ".ar", ".lib")
     # A thin archive is claimed too, so that opening one says why it cannot be read.
     magic = (Magic(0, MAGIC), Magic(0, THIN_MAGIC))
