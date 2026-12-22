@@ -39,6 +39,10 @@ line. How to write the entry: see
   not see it either, in a set without `-V` labels: it both started and ended between
   files or among the headers before a file's data, or it ended inside a stored TAR and
   the next volume opens on a long name in it.
+- `archivey.testing` checks a format reader written against `archivey.formats`: on
+  archives cut short or damaged, from a pipe, from a source that returns a few bytes at
+  a time, under listing limits, and with file names that lead outside. It needs no test
+  framework.
 - `FormatPolicy(providers={"archivey", "some-plugin"})` lists the packages whose code
   may run in a call, by name. A format or codec from any other is not detected and not
   decoded, inside an archive either. `register_format()` and `register_codec()` take the

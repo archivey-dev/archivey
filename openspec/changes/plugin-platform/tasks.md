@@ -130,7 +130,7 @@
   `will_read` and `max_read_hints` (range hints), `read_progress` and
   `ReadProgress.report` (a cue sheet's track files); zisofs blocks decode through
   `ReaderContext.decompress_block(ZLIB, one_stream=True)`. DMG waits for its own port
-- [ ] 0.9a The test kit as a helper in the repository (R19): the first port that
+- [x] 0.9a The test kit as a helper in the repository (R19): the first port that
   needs a check adds it there, and every later port runs the whole kit on its reader
 - [ ] 0.10 No behaviour change: the full suite and the corpus comparison pass
   unchanged after each port
@@ -321,8 +321,9 @@
   whatever the version; `format_availability()` and an open by name pinned for an
   incompatible outside format, a missing known package and an unknown name; an older
   and a newer plugin tried against two host versions
-- [ ] 3.9a The test kit of 0.9a published as a public module with the pilot wheel
+- [x] 3.9a The test kit of 0.9a published as a public module with the pilot wheel
   (R19), run from the package's own tests against an installed core wheel
+  (`archivey.testing`; no port made the helper of 0.9a, so both tasks came at once)
 - [ ] 3.9b Timing: cold import and first successful operation, on a core-only, a
   recommended and a crowded environment
 - [ ] 3.9c The CI rule of R18: which jobs a core change and a package change run,

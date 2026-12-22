@@ -1665,6 +1665,58 @@ gets there:
         return out
 ```
 
+## Testing a reader
+
+A reader meets files nobody made on purpose: downloads that stopped half-way, damaged copies, and
+sources that return a few bytes at a time. `archivey.testing` tries a reader on those. Give it a
+small archive and what is in it:
+
+```python
+import pytest
+
+from archivey.testing import (
+    SAMPLE_CHECKS,
+    FormatSample,
+    check_extraction_stays_inside,
+    check_not_detected,
+)
+
+FILES = {"a.txt": b"hello", "docs/b.bin": bytes(1000)}
+
+
+@pytest.mark.parametrize("check", SAMPLE_CHECKS.values(), ids=list(SAMPLE_CHECKS))
+def test_sample(check):
+    check(FormatSample(build_toya(FILES), "toya", FILES))
+
+
+def test_other_files_are_not_toya():
+    check_not_detected("toya")
+
+
+def test_extraction_stays_inside():
+    check_extraction_stays_inside(lambda name: build_toya({name: b"x"}), "toya")
+```
+
+`build_toya` here is your own function that writes an archive. A check raises `AssertionError` with
+what went wrong, so it works without pytest too, and `check_sample()` runs all of
+`SAMPLE_CHECKS`:
+
+| Check | What it holds the reader to |
+| --- | --- |
+| `reads` | The files and their bytes, listed twice and read in either order and in one pass |
+| `detection` | The bytes alone say what the format is (`detected=False` for a format they don't) |
+| `short_reads` | The same result from a source that returns 1 or 7 bytes a read |
+| `pipe` | The same result from a source that can't seek, or `StreamNotSeekableError` at the open |
+| `cut_short` | A copy that ends early raises archivey's errors only, never wrong bytes for a file |
+| `damaged` | A copy with a changed byte raises archivey's errors only |
+| `limits` | The caller's `ListingLimits` stop the reader |
+| `early_close` | Closing the archive half-way through a file works, and leaves the caller's source open |
+
+`check_not_detected()` shows files that are no archive to the format's probe, and
+`check_extraction_stays_inside()` extracts files with names like `../outside`. None of this says
+that the reader understands the format. For that, test it on archives from the format's own tools
+too.
+
 ## Registration and trust
 
 There are two ways to add a format. A program calls `register_format()` or `register_codec()`

@@ -9,6 +9,7 @@ import io
 import os
 import random
 import struct
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,12 @@ from archivey.diagnostics import (
     UnknownMemberTypeContext,
 )
 from archivey.formats import SequentialReader
+from archivey.testing import (
+    SAMPLE_CHECKS,
+    FormatSample,
+    check_extraction_stays_inside,
+    check_not_detected,
+)
 from tests.conftest import requires_zstd
 from tests.memory_util import traced_peak
 from tests.rpm_builder import (
@@ -1631,3 +1638,25 @@ def test_a_matching_payload_target_is_not_reported() -> None:
             if member.type is MemberType.FILE:
                 reader.read(member)
         assert not reader.diagnostics.retained
+
+
+# -- archivey's own checks for a reader ------------------------------------------------
+
+_KIT_FILES = {"usr/bin/tool": b"#!/bin/sh\n" * 20, "usr/share/doc": bytes(range(256))}
+
+
+def _kit_package(files: dict[str, bytes]) -> bytes:
+    return _build(_Package([_F(b"/" + n.encode(), data=d) for n, d in files.items()]))
+
+
+@pytest.mark.parametrize("check", SAMPLE_CHECKS.values(), ids=list(SAMPLE_CHECKS))
+def test_archivey_s_checks(check: Callable[[FormatSample], None]) -> None:
+    check(FormatSample(_kit_package(_KIT_FILES), RPM, _KIT_FILES))
+
+
+def test_no_other_file_is_an_rpm() -> None:
+    check_not_detected(RPM)
+
+
+def test_hostile_names_stay_inside() -> None:
+    check_extraction_stays_inside(lambda name: _kit_package({name: b"x"}), RPM)

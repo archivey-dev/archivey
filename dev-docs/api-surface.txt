@@ -1644,6 +1644,18 @@ property archivey.speedups.ZipLegacyDecompressor.needs_input: bool
 property archivey.speedups.ZipLegacyDecompressor.unused_data: bytes
 class archivey.speedups.ZipLegacyFactory(Protocol)
 init archivey.speedups.ZipLegacyFactory(*args, **kwargs)
+module archivey.testing
+class archivey.testing.FormatSample()
+init archivey.testing.FormatSample(data: bytes, format: ArchiveFormat | str, files: Mapping[str, bytes], password: str | bytes | None = None, detected: bool = True) -> None
+field archivey.testing.FormatSample.data: bytes
+field archivey.testing.FormatSample.detected: bool = True
+field archivey.testing.FormatSample.files: Mapping[str, bytes]
+field archivey.testing.FormatSample.format: ArchiveFormat | str
+field archivey.testing.FormatSample.password: str | bytes | None = None
+constant archivey.testing.SAMPLE_CHECKS = <mappingproxy>
+function archivey.testing.check_extraction_stays_inside(build: Callable[[str], bytes | None], format: ArchiveFormat | str) -> None
+function archivey.testing.check_not_detected(format: ArchiveFormat | str) -> None
+function archivey.testing.check_sample(sample: FormatSample) -> None
 module archivey.terminal
 function archivey.terminal.display_path(path: str | os.PathLike[str]) -> str
 function archivey.terminal.escape_control_chars(text: str) -> str

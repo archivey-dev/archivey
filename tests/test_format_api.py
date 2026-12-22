@@ -114,12 +114,10 @@ class ToyReader(IndexedReader[tuple[int, int]]):
     def iter_members(self) -> Iterator[MemberRecord[tuple[int, int]]]:
         pos = 12
         for _ in range(self._count):
-            (name_len,) = struct.unpack("<H", self._source.read_at(pos, 2))
-            raw = self._source.read_at(pos + 2, name_len)
+            (name_len,) = self._source.read_struct(pos, "<H")
+            raw = self._source.read_exact(pos + 2, name_len)
             pos += 2 + name_len
-            is_dir, size, crc, offset = struct.unpack(
-                "<BIIQ", self._source.read_at(pos, 17)
-            )
+            is_dir, size, crc, offset = self._source.read_struct(pos, "<BIIQ")
             pos += 17
             kind = MemberType.DIRECTORY if is_dir else MemberType.FILE
             member = ArchiveMember(
