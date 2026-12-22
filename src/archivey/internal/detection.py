@@ -2664,4 +2664,12 @@ def _undetected_error(
             f" ArchiveyConfig.formats bars the providers of the plugin formats {names} "
             "(providers=), so they were not tried."
         )
+    # Imported here: only this error asks.
+    from archivey.internal.autoload import with_problems
+
+    if unread := with_problems():
+        message += (
+            f" The installed packages {', '.join(unread)} have formats archivey could "
+            "not add, and archivey.formats.list_providers() says why."
+        )
     return FormatDetectionError(message, archive_name=name)
