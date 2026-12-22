@@ -850,8 +850,8 @@ class StreamCodec:
     ) -> tuple[tuple[BackendKindStr, str], ...]:
         """What :attr:`~archivey.ArchiveReader.backends_used` lists for a decode with
         ``config``, as ``(kind, name)`` pairs: the optional package in use, or nothing
-        for the
-        standard library (zstd names its module, ``compression.zstd`` on 3.14+)."""
+        for the standard library (zstd names its module, ``compression.zstd`` on
+        3.14+)."""
         del config
         library = self._excludable()
         return () if library is None else (("library", str(library)),)

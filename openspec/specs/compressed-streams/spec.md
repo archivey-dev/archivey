@@ -839,7 +839,7 @@ The system SHALL NOT bound the time a decoder takes under any value.
 | 7z PPMd member of 1 KB, default config, no `archivey-speedups`, no child process can be started | `ResourceUnavailableError` naming `process_isolation` on the first read |
 | A decoder needs a fresh child part-way through a member, and none can start / the fresh child cannot allocate the PPMd model | `ResourceUnavailableError` naming `process_isolation` / `ResourceUnavailableError` saying the decoder process could not allocate the model |
 | The system refuses the memory of a PPMd member's declared model (within `max_decoder_memory`), any `process_isolation`, `archivey-speedups` or `pyppmd` | `ResourceUnavailableError` naming the `mem_size` |
-| PPMd member, `NATIVE_DECODERS`, `archivey-speedups` installed and `pyppmd` not, no child process can be started | `ResourceUnavailableError` naming `process_isolation`, not a missing package |
+| PPMd or Brotli data, `NATIVE_DECODERS`, `archivey-speedups` installed and `pyppmd` / `brotli` not, no child process can be started | `ResourceUnavailableError` naming `process_isolation`, not a missing package |
 | 7z PPMd member of 200 KB compressed, `max_ppmd_held_input=1024`, `NONE` | Decoded in-process |
 | gzip stream opened seekable, `use_rapidgzip=AUTO`, `NONE` | Standard library decoder; no warning |
 

@@ -1518,22 +1518,25 @@ def test_brotli_reads_through_the_kernel_without_its_package(
     assert availability.support is FormatSupport.FULL
 
 
-@pytest.mark.parametrize(
-    "case", ["switched off", "an old kernel", "isolated with no child"]
-)
+@pytest.mark.parametrize("case", ["switched off", "an old kernel"])
 def test_brotli_needs_its_package_where_the_kernel_cannot_run(
     case: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     built = _fake_brotli(monkeypatch, revision=0 if case == "an old kernel" else 1)
     _absent_brotli(monkeypatch)
-    config = {
-        "switched off": OFF,
-        "an old kernel": None,
-        "isolated with no child": ArchiveyConfig(
-            process_isolation=ProcessIsolation.NATIVE_DECODERS
-        ),
-    }[case]
     with pytest.raises(PackageNotInstalledError, match="brotli"):
+        _read_brotli(_BROTLI, OFF if case == "switched off" else None)
+    assert built == []
+
+
+def test_brotli_with_no_child_for_the_kernel_is_a_shortage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not a missing package: brotli would need a child too."""
+    built = _fake_brotli(monkeypatch)
+    _absent_brotli(monkeypatch)
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    with pytest.raises(ResourceUnavailableError, match="process_isolation"):
         _read_brotli(_BROTLI, config)
     assert built == []
 

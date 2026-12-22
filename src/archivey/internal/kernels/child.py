@@ -24,6 +24,7 @@ from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any, cast
 
+from archivey.exceptions import ResourceUnavailableError
 from archivey.internal import logs
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.decoder_child import (
@@ -394,9 +395,11 @@ def _read_table() -> dict[str, int] | None:
 _failed: list[str] = []
 
 
-def no_child_reason() -> str | None:
-    """Why no decoder child can run archivey-speedups, once one failed to."""
-    return _failed[-1] if _failed else None
+def no_child_error(name: str) -> ResourceUnavailableError:
+    """The error for ``name`` data that archivey-speedups could decode in this process,
+    under a ``process_isolation`` that asks for a child, when none can run it."""
+    why = _failed[-1] if _failed else "it cannot be started"
+    return isolation_error(f"No decoder process for {name}: {why}")
 
 
 def _no_child(reason: str) -> None:
