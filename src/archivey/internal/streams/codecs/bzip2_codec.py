@@ -712,8 +712,8 @@ class _Bzip2Layout:
     not been seen to do, restarts the walk over the whole index.
 
     For a container coder's single stream (``single_stream``), no further stream may
-    start: the standard library ends the data at the first one, so a block after it
-    counts as skipped, and the read hands over there.
+    start, after an empty one either: the standard library ends the data at the first
+    one, so a block after it counts as skipped, and the read hands over there.
     """
 
     def __init__(self, *, single_stream: bool = False) -> None:
@@ -770,10 +770,10 @@ class _Bzip2Layout:
                         self._last_bit = bit
                         self.covered = offsets[bit]
                         continue
-                    # Byte 0 is the first stream, checked as usual; under
-                    # single_stream any later stream is a gap.
+                    # Under single_stream only a stream at byte 0 may start: one after
+                    # empty streams is a further stream too.
                     if (
-                        self._single_stream and self._next_stream != 0
+                        self._single_stream and bit != _BZIP2_HEADER_LEN * 8
                     ) or not _bzip2_stream_starts(view, self._next_stream, bit):
                         self.gap = offsets[bit]
                         return self.gap
