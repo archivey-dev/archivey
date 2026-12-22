@@ -1736,8 +1736,8 @@ def test_extraction_stays_inside():
 ```
 
 `build_toya` here is your own function that writes an archive. A check raises `AssertionError` with
-what went wrong, so it works without pytest too, and `check_sample()` runs all of
-`SAMPLE_CHECKS`:
+what went wrong, or lets out the error your reader raised on the undamaged sample. So it works
+without pytest too, and `check_sample()` runs all of `SAMPLE_CHECKS`:
 
 | Check | What it holds the reader to |
 | --- | --- |
