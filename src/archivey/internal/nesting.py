@@ -222,7 +222,8 @@ class NestDraws:
     most ``CAPPED_STEP``, and since the first draw past the cap raises, reads on one
     thread pass the cap by at most one step, at any depth. What decodes in one go (a
     forward seek's gap, the start of a solid RAR, a 7z header stored compressed) is not
-    split: it is refused when it does not fit what is left, but the bytes the outer
+    split: it is refused when it does not fit what is left (a gap in a stream of unknown
+    size is then read through in steps instead), but the bytes the outer
     levels decode for it can pass the cap by its size, so the total stays under about
     twice the cap. That cap is the outermost one that counts: an outer reader sizes its
     reads against its own cap, not a stricter one a child sets. Readers on other threads

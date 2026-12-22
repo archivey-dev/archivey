@@ -28,6 +28,7 @@ from archivey import (
     UnsupportedFeatureError,
 )
 from archivey.config import DecoderLimits, ListingLimits
+from archivey.exceptions import CorruptionError
 from archivey.internal.nesting import (
     CAPPED_STEP,
     MAX_NESTED_DEPTH,
@@ -456,8 +457,11 @@ def test_a_seek_to_the_end_is_held_to_the_budget() -> None:
 def test_a_refused_seek_to_a_known_target_draws_nothing() -> None:
     from archivey.internal.streams.counting import BudgetDrawStream
 
+    class Sized(io.BytesIO):
+        size = 5000
+
     budget = _Nest(max_decoded_bytes=1000)
-    stream = BudgetDrawStream(io.BytesIO(b"x" * 5000), budget.draws)
+    stream = BudgetDrawStream(Sized(b"x" * 5000), budget.draws)
     with pytest.raises(ResourceLimitError, match="a seek would decode 4000 more"):
         stream.seek(4000)
     # Refused before the inner stream moved: nothing decoded, nothing drawn, and the
@@ -1300,6 +1304,83 @@ def test_a_seek_past_a_members_end_draws_only_its_bytes() -> None:
             assert stream.seek(-10, io.SEEK_END) == 90
             assert stream.read() == b"a" * 10
         assert reader.read("b.bin") == b"b" * 100
+
+
+@pytest.mark.parametrize(
+    "method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2]
+)
+@pytest.mark.parametrize(
+    ("offset", "whence"),
+    [(250_000, io.SEEK_SET), (1_000_000, io.SEEK_SET), (500_000, io.SEEK_END)],
+)
+def test_a_seek_past_a_compressed_members_end_draws_only_its_bytes(
+    method: int, offset: int, whence: int
+) -> None:
+    """A compressed member's size is not known until a read reaches its end, so the
+    read after the seek decides how much of the gap is data."""
+    size = 100_000
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", method) as out:
+        out.writestr("a.bin", b"a" * size)
+        out.writestr("b.bin", b"b" * size)
+    limits = DecoderLimits(max_nest_decoded_bytes=300_000)
+    with archivey.open_archive(
+        io.BytesIO(buffer.getvalue()),
+        config=ArchiveyConfig(decoder_limits=limits),
+        seekable_members=True,
+    ) as reader:
+        account = reader._nest.account  # ty: ignore[unresolved-attribute]
+        with reader.open("a.bin") as stream:
+            expected = offset + (size if whence == io.SEEK_END else 0)
+            assert stream.seek(offset, whence) == expected
+            assert stream.read(10) == b""
+            assert stream.tell() == expected
+            assert stream.read() == b""
+            # Once, or twice where the check of a member read out of order decodes it.
+            assert account.decoded_bytes in (size, 2 * size)
+        assert reader.read("b.bin") == b"b" * size
+
+
+def test_a_seek_into_an_unsized_stream_is_drawn_by_the_next_read() -> None:
+    """Within the room the gap counts with the read; past it the read decodes the gap
+    in drawn steps, and stops one byte over the cap."""
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    budget = _Nest(max_decoded_bytes=10_000)
+    stream = BudgetDrawStream(io.BytesIO(bytes(50_000)), budget.draws)
+    assert stream.seek(4_000) == 4_000
+    assert len(stream.read(1_000)) == 1_000
+    assert budget.decoded_bytes == 5_000
+    # Nothing between two seeks was decoded, and a seek back leaves no gap.
+    stream.seek(9_000)
+    stream.seek(5_000)
+    assert len(stream.read(10)) == 10
+    assert budget.decoded_bytes == 5_010
+    stream.seek(40_000)
+    with pytest.raises(ResourceLimitError, match="Nest limit reached"):
+        stream.read(1)
+    assert budget.decoded_bytes == 10_001
+    assert stream.tell() == 40_000
+    with pytest.raises(ResourceLimitError, match="Nest limit reached"):
+        stream.read(1)
+    assert budget.decoded_bytes == 10_001
+
+
+def test_a_failed_decode_of_a_seeks_gap_is_drawn() -> None:
+    """Any of the gap may have been decoded before the failure, so all of it counts."""
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    class Broken(io.BytesIO):
+        def read(self, n: int | None = -1, /) -> bytes:
+            raise CorruptionError("broken")
+
+    budget = _Nest(max_decoded_bytes=10_000)
+    stream = BudgetDrawStream(Broken(bytes(50_000)), budget.draws)
+    stream.seek(4_000)
+    for _ in range(2):
+        with pytest.raises(CorruptionError):
+            stream.read(1)
+        assert budget.decoded_bytes == 4_000
 
 
 def _random_members(rng: random.Random) -> dict[str, bytes]:

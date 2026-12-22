@@ -392,9 +392,9 @@ totals from the outermost reader's config:
   again, including bytes decoded only to get past a member, and it never refills. It is off by
   default. On one thread, reads pass it by at most 64 KiB, however deep the nest goes. A forward
   seek, the start of a solid RAR, or a 7z header stored compressed decodes in one go: it is refused
-  when it doesn't fit, but what the outer archives decode for it can bring the total to about twice
-  the cap. A cap set on an inner reader stops that reader's reads, but the outer readers decode for
-  it up to their own cap.
+  when it doesn't fit (a seek can leave that to the next read), but what the outer archives decode
+  for it can bring the total to about twice the cap. A cap set on an inner reader stops that
+  reader's reads, but the outer readers decode for it up to their own cap.
 
 Going over a total raises `ResourceLimitError`, and an extraction stops there. The parent can
 already be closed, so you can extract an upload first and open what you find afterwards. With no
