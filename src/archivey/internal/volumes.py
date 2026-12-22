@@ -10,14 +10,15 @@ a stream, an ``fsspec`` ``OpenFile`` or a list of volumes all come out as one so
    as a single source.
 2. A single path may be one part of a set. Discovery
    (:func:`discover_volume_siblings`) finds the other parts beside it from the four
-   naming schemes below, and Info-ZIP's ``zip -s`` names (:func:`_spanned_zip_set`).
-   Numbered parts (``x.7z.001``) and split parts (``x.tar.gz.part01``) are raw byte
-   slices, so they are joined, whatever format the joined file turns out to be; so are a
-   ``zip -s`` set's parts, whose offsets the ZIP parser moves into the join. A RAR set
-   keeps the path of the first volume present, because unrar walks the set on disk
-   itself. The RAR backend also uses the RAR naming helpers here. An ``OpenFile`` is
-   never searched: a remote set is passed as a list (maintainer ruling, 2026-11-11;
-   :data:`REMOTE_VOLUMES_AS_LIST`).
+   naming schemes below, Info-ZIP's ``zip -s`` names (:func:`_spanned_zip_set`) and
+   ARJ's (:func:`_arj_set`). Numbered parts (``x.7z.001``) and split parts
+   (``x.tar.gz.part01``) are raw byte slices, so they are joined, whatever format the
+   joined file turns out to be; so are a ``zip -s`` set's parts, whose offsets the ZIP
+   parser moves into the join, and an ARJ set's, whose reader goes from one volume's end
+   to the next one's start. A RAR set keeps the path of the first volume present,
+   because unrar walks the set on disk itself. The RAR backend also uses the RAR naming
+   helpers here. An ``OpenFile`` is never searched: a remote set is passed as a list
+   (maintainer ruling, 2026-11-11; :data:`REMOTE_VOLUMES_AS_LIST`).
 3. Anything else is one source: a path is read as the one file it names, an
    ``OpenFile`` is read by range (or through fsspec's decompression when it has a
    ``compression``), and a binary stream is wrapped as it is.
@@ -234,6 +235,16 @@ _SCHEME_NAMES = (
 _SPANNED_ZIP_PART_RE = re.compile(
     r"^(?P<base>.+)\.(?P<letter>z)(?P<part>[0-9]{2,6})\Z", re.IGNORECASE | re.ASCII
 )
+
+
+# ARJ's volumes after ``name.arj``: ``name.a01`` … ``name.a99``, then ``name.100`` to
+# ``name.999`` (measured with arj 3.10). The names have the old RAR scheme's shape, or
+# any numbered file's; :func:`_arj_set` reads one as a volume only when a ``name.arj``
+# whose header says another volume follows sits beside it.
+_ARJ_VOLUME_RE = re.compile(
+    r"^(?P<base>.+)\.(?P<ext>[aA][0-9]{2}|[1-9][0-9]{2})\Z", re.ASCII
+)
+_MAX_ARJ_VOLUME = 999
 
 
 def _volume_scheme_and_base(name: str) -> tuple[int, str] | None:
@@ -645,6 +656,10 @@ def _discover_volume_siblings(path: Path) -> list[Path] | None:
     spanned = _spanned_zip_set(path)
     if spanned is not None:
         return spanned
+    # A ``.arj`` pays one ``is_file``, for its ``.a01``; so does a ``.a01``.
+    arj = _arj_set(path)
+    if arj is not None:
+        return arj
     # Fast reject before any filesystem op: most opens (TAR/gz/plain .7z, and a ZIP past
     # the probe above) are not volume-shaped, so this saves a ``stat`` on every
     # open_archive. ``_volume_scheme_and_base`` also classifies SFX first members
@@ -785,6 +800,103 @@ def _spanned_zip_disk_count(path: Path) -> int:
             return spanned_disk_count(read_at, size)
     except OSError:
         return 1
+
+
+def _arj_set(path: Path) -> list[Path] | None:
+    """The volumes of the ARJ set ``path`` is one of, in order, the ``.arj`` first;
+    ``None`` when it is not one.
+
+    Each volume's main header says whether another follows, so the walk goes from
+    ``name.arj`` by the names ``arj`` gives, and a stray ``name.a07`` past the last
+    volume is not in the set. A volume the headers name that is not there is
+    ``TruncatedError`` naming it when a later one is. When none is, the volumes present
+    are read, and the reader says that the set goes on, as for a RAR set.
+    """
+    name = path.name
+    parent = path.parent
+    if name.lower().endswith(".arj"):
+        base, first = name[:-4], path
+        letters = ("a", "A") if name.endswith(".ARJ") else ("a",)
+    else:
+        match = _ARJ_VOLUME_RE.match(name)
+        if match is None:
+            return None
+        base = match.group("base")
+        found = next(
+            (
+                candidate
+                for candidate in (parent / f"{base}.arj", parent / f"{base}.ARJ")
+                if candidate.is_file()
+            ),
+            None,
+        )
+        if found is None:
+            return None
+        if found.is_symlink():
+            raise _discovered_link_error(found, path)
+        first = found
+        letters = ("A", "a") if match.group("ext").startswith("A") else ("a", "A")
+
+    def volume(number: int) -> Path | None:
+        if number > _MAX_ARJ_VOLUME:
+            return None
+        names = [str(number)] if number > 99 else [f"{x}{number:02d}" for x in letters]
+        for ext in names:
+            candidate = parent / f"{base}.{ext}"
+            if candidate.is_file():
+                return candidate
+        return None
+
+    # Most ``.arj`` files are alone: nothing is read then.
+    if first is path and not any(volume(number) for number in (1, 2)):
+        return None
+    if not path.is_file():
+        return None
+    volumes = [first]
+    while _arj_volume_goes_on(volumes[-1]):
+        following = volume(len(volumes))
+        if following is None:
+            later = next(
+                (
+                    found
+                    for number in range(len(volumes) + 1, len(volumes) + 9)
+                    if (found := volume(number)) is not None
+                ),
+                None,
+            )
+            if later is None:
+                break
+            number = len(volumes)
+            missing = str(number) if number > 99 else f"{letters[0]}{number:02d}"
+            raise TruncatedError(
+                f"Incomplete ARJ volume set for {display_path(first)}: missing "
+                f"{base}.{missing}, and {later.name} is there"
+            )
+        if following.is_symlink():
+            raise _discovered_link_error(following, path)
+        volumes.append(following)
+    if len(volumes) < 2 or not any(volume.name == name for volume in volumes):
+        return None
+    return volumes
+
+
+def _arj_volume_goes_on(path: Path) -> bool:
+    """Whether the main header of the ARJ file at ``path`` says another volume
+    follows it (flag ``0x04``, the header's byte 8). ``False`` when it is not an ARJ
+    file or cannot be read: the open that follows says why."""
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(9)
+    except OSError as exc:
+        _log_discovery_miss("read", path, exc)
+        return False
+    return len(head) == 9 and head[:2] == b"\x60\xea" and bool(head[8] & 0x04)
+
+
+def is_arj_set(volumes: Sequence[Path]) -> bool:
+    """Whether discovered ``volumes`` are an ARJ set (:func:`_arj_set`), which starts
+    with its ``.arj``; no other set does."""
+    return len(volumes) > 1 and volumes[0].name.lower().endswith(".arj")
 
 
 def is_spanned_zip_set(volumes: Sequence[Path]) -> bool:
@@ -2022,6 +2134,12 @@ def _resolve_single(
                 name = source_name(siblings[-1])
                 return ResolvedSource(
                     ArchiveSource.for_volumes(join_volumes(siblings), name=name),
+                    name,
+                    len(siblings),
+                )
+            if is_arj_set(siblings):
+                return ResolvedSource(
+                    ArchiveSource.for_volumes(ConcatenatedFile(siblings), name=name),
                     name,
                     len(siblings),
                 )

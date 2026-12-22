@@ -19,13 +19,13 @@ written against `archivey.formats` and registered as a built-in, as LHA and CAB 
 | Encryption | "Garbling" (`-g`): listed with `is_encrypted`, read with `password=` (§5). ARJ's later GOST cipher (encryption version 2 and later) is refused when read |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding` (DOS archives are usually cp437 or cp866), then escaped, as in every format |
 | Checksums | A CRC-32 of each basic header and each extended header, checked when it is read; a CRC-32 of each member's data, checked by the read |
-| Refuses | GOST-encrypted members and members split across volumes, when read; methods past 4, when read; a pipe, with `StreamNotSeekableError` |
+| Volume sets | `.arj`, `.a01` … found beside the path, or given as a list (§6) |
+| Refuses | GOST-encrypted members, when read; methods past 4, when read; a pipe, with `StreamNotSeekableError` |
 | Spec | `openspec/specs/format-arj/spec.md` |
 
-Not here, though a reader might look for it: multi-volume sets (`.arj`, `.a01`, ...) are
-not joined (tracked internally, after 0.4.0); ARJ's security envelope is not checked, only
-skipped (§3); chapter archives (backups that keep several
-versions of a file) get no special handling, and their chapter labels list as `OTHER`.
+Not here, though a reader might look for it: ARJ's security envelope is not checked,
+only skipped (§3); chapter archives (backups that keep several versions of a file) get
+no special handling, and their chapter labels list as `OTHER`.
 
 ## 1. Shape
 
@@ -42,7 +42,8 @@ open-source ARJ 3.10:
   volume, `0x08` continued from the last one), the method, the file type, the garble
   modifier, the modification time, the stored and original sizes, the data's CRC-32, and
   the file mode (DOS attributes, or a Unix mode when the host is Unix).
-- The first header is the archive's main header (file type 2); it has no data.
+- The first header is the archive's main header (file type 2); it has no data. Its flag
+  `0x04` says another volume follows this one (§6).
 
 **Times.** A DOS time (local, no zone), except when the host is Unix or NeXT: ARJ for
 Unix stores a Unix time there (UTC). The `7z` on the test image (p7zip) reads every time as DOS and shows
@@ -142,10 +143,36 @@ the `ResourceLimitError` an extraction's size check raises. A recorded compresse
 of 0 skips that check: the decoder then stops on the empty input. Fixtures:
 `garbled.arj`, `garbled_m1.arj`, `garbled_m4.arj` (`tests/fixtures/external/README.md`).
 
-## 6. Tests and fixtures
+## 6. Volume sets
+
+`arj a -v<size>` writes `name.arj`, `name.a01` … `name.a99`, then `name.100` on
+(measured with ARJ 3.10, which takes no volume under 10 240 bytes). Each volume is a
+whole archive: main header, members, end header. Flag `0x04` in a main header says
+another volume follows; the last one has none. A member that does not fit goes on as the
+first member of the next volume, under the same name: flag `0x04` on every part but the
+last, `0x08` on every part but the first. Each part is compressed on its own, may use
+another method, has its own garble modifier and its own CRC-32, and its header's bytes
+30 to 33 say where in the member it starts. Nothing holds the whole member's size or
+CRC-32.
+
+`volumes._arj_set` finds the set: from `name.arj` it follows the flags by those names,
+so a stray `name.a07` past the last volume, or beside an archive with no flag, is not in
+it. It joins the files back to back, and the reader goes from one volume's end header to
+the next one's main header. A split member lists the sizes of its parts added up and no
+CRC-32; each part is checked against its own as it is read (`_SplitStream`).
+
+A volume missing between two others is `TruncatedError` at open, naming it. The first or
+the last ones missing, or a gap in a list, show in the headers: the volumes there are
+listed, then `members()` raises `TruncatedError`, and so does reading a member with a
+part missing, as for a RAR set. A set whose first volume is a self-extracting program
+(ARJ for DOS had one, ARJSFXV) is not searched for from it; a list of its volumes is
+read.
+
+## 7. Tests and fixtures
 
 - `tests/test_arj.py`: `tests/fixtures/external/arj_310` (ARJ 3.10 for Linux: each method,
   links, a FIFO, a directory, a garbled member, a `-je1` self-extractor) and two of Commons Compress's archives
-  (one from ARJ for Windows); damaged archives from a test-only writer of stored members.
+  (one from ARJ for Windows); a two-volume set, plain and garbled; damaged archives and
+  volume sets with a volume missing from a test-only writer of stored members.
 - The Commons Compress corpus test matches CC on its three ARJ archives.
 - Fuzz target `arj` (`tests/atheris_fuzz`).

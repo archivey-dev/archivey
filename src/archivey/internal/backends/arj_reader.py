@@ -22,9 +22,15 @@ The methods are 0 (stored), 1 to 3 (LHA's static-Huffman stream with a 26 624-by
 dictionary, :mod:`~archivey.internal.streams.codecs.lzh_decoder`) and 4 (a plain LZ77,
 :mod:`~archivey.internal.streams.codecs.arj_fast_decoder`). Garbled (password-protected)
 members are read with ``password=``: the original garble XORs each stored byte with the
-password, so only the member's CRC-32 tells a wrong one. ARJ's later GOST cipher, and
-members split across volumes, are listed and refused when read. The handbook page is
-``dev-docs/formats/arj.md``.
+password, so only the member's CRC-32 tells a wrong one. ARJ's later GOST cipher is
+listed and refused when read. The handbook page is ``dev-docs/formats/arj.md``.
+
+A volume set (``.arj``, ``.a01`` …) reaches this reader as its volumes back to back
+(``internal/volumes.py`` finds them). Each volume is a whole archive: a main header,
+whose flag says another volume follows, members and an end header. The listing goes on
+from one volume's end header to the next one's main header. A member that did not fit is
+split into parts, one per volume, each with a header of its own and compressed and
+checksummed on its own (:class:`_SplitStream`).
 
 This module uses public archivey names only, as a format outside archivey would: it
 leaves core with LHA's decoders in the legacy-formats package
@@ -111,7 +117,8 @@ _FIXED_TIMES = 46
 _FIXED = struct.Struct("<BBBBBBBBIIIIHHBB")
 
 _FLAG_GARBLED = 0x01
-_FLAG_VOLUME = 0x04  # the member goes on in the next volume
+# The member goes on in the next volume; in a main header, another volume follows.
+_FLAG_VOLUME = 0x04
 _FLAG_EXTFILE = 0x08  # the member started in the previous volume
 # In the main header: the archive carries an ARJ-SECURITY envelope (a signature
 # made by a registered ARJ) right after its end header. The main header's size field
@@ -178,6 +185,41 @@ class _Location(NamedTuple):
     flags: int
     modifier: int
     """The garble's password modifier, the header's byte 7."""
+    size: int
+    """The size of the decoded bytes these stored ones hold."""
+    more: tuple[_Location, ...] = ()
+    """The parts of a split member after this one, in later volumes."""
+    missing: bool = False
+    """A part of the member is not in these volumes."""
+
+
+class _Split:
+    """A member split across volumes, while the listing gathers its parts."""
+
+    __slots__ = ("cut_before", "first", "parts", "size", "stored")
+
+    def __init__(self, first: _Header) -> None:
+        self.first = first
+        self.parts: list[_Location] = []
+        self.size = 0
+        self.stored = 0
+        # Its first part found here says it started in an earlier volume.
+        self.cut_before = bool(first.flags & _FLAG_EXTFILE)
+        self.add(first)
+
+    def add(self, header: _Header) -> None:
+        self.parts.append(_location(header))
+        self.size += header.size
+        self.stored += header.stored
+
+    def goes_on_in(self, header: _Header) -> bool:
+        """Whether ``header``, the first of the next volume, is this member's next
+        part. ARJ writes where in the member a part starts, from ARJ 2 on."""
+        return (
+            bool(header.flags & _FLAG_EXTFILE)
+            and header.name == self.first.name
+            and (self.cut_before or header.part_start in (None, self.size))
+        )
 
 
 class _Header:
@@ -198,6 +240,7 @@ class _Header:
         "modifier",
         "name",
         "offset",
+        "part_start",
         "size",
         "stored",
         "unix_special",
@@ -220,8 +263,22 @@ class _Header:
         self.name = b""
         self.comment = b""
         self.unix_special: tuple[int, bytes] | None = None
+        # Where in a split member this part starts, ``None`` before ARJ 2.
+        self.part_start: int | None = None
         self.end = 0
         """Where the member's stored bytes start."""
+
+
+def _location(header: _Header) -> _Location:
+    return _Location(
+        header.end,
+        header.stored,
+        header.method,
+        header.crc,
+        header.flags,
+        header.modifier,
+        header.size,
+    )
 
 
 class _HeaderSource(Protocol):
@@ -309,6 +366,10 @@ class _Headers:
             _host_data,
             _chapter,
         ) = _FIXED.unpack_from(body)
+        if first >= _FIXED_EXT_POS:
+            header.part_start = int.from_bytes(
+                body[_FIXED_MIN:_FIXED_EXT_POS], "little"
+            )
         if first >= _FIXED_TIMES:
             header.accessed, header.created = struct.unpack_from(
                 "<II", body, _FIXED_EXT_POS
@@ -405,32 +466,92 @@ class ArjReader(_Headers, IndexedReader[_Location]):
     @override
     def iter_members(self) -> Iterator[MemberRecord[_Location]]:
         pos = self._first_member
+        # The current volume's main header.
+        volume = self._main
+        split: _Split | None = None
+        starts_volume = True
+        # A part or a volume the set needs is not here: said after the whole listing,
+        # as for a RAR set.
+        missing = False
         while True:
-            if not self._source.read_at(pos, 1):
-                self._report_no_end()
-                return
-            header = self._read_header(pos)
+            ended = not self._source.read_at(pos, 1)
+            header = None if ended else self._read_header(pos)
             if header is None:
-                self._check_end(pos + 4)
+                if ended:
+                    self._report_no_end()
+                    follows = None
+                else:
+                    follows = self._next_volume(volume, pos + 4)
+                if follows is not None:
+                    volume, pos, starts_volume = follows, follows.end, True
+                    continue
+                if split is not None:
+                    yield self._split_record(split, missing=True)
+                if missing or split is not None or volume.flags & _FLAG_VOLUME:
+                    raise TruncatedError(
+                        "the ARJ archive is one of a set of volumes, and a volume "
+                        "before or after the ones read is missing; open it with "
+                        "every volume (.arj, .a01, ...) in one folder, or as a list "
+                        "in order"
+                    )
                 return
+            if split is not None:
+                goes_on = starts_volume and split.goes_on_in(header)
+                if goes_on:
+                    split.add(header)
+                    if not header.flags & _FLAG_VOLUME:
+                        missing = missing or split.cut_before
+                        yield self._split_record(split, missing=split.cut_before)
+                        split = None
+                else:
+                    missing = True
+                    yield self._split_record(split, missing=True)
+                    split = None
+                if goes_on:
+                    starts_volume = False
+                    pos = header.end + header.stored
+                    continue
             if header.file_type == _TYPE_MAIN:
                 raise CorruptionError(
                     "the ARJ archive has a second main header at offset "
                     f"{self._at(pos)}"
                 )
-            member = self._member(header)
-            yield MemberRecord(
-                member,
-                _Location(
-                    header.end,
-                    header.stored,
-                    header.method,
-                    header.crc,
-                    header.flags,
-                    header.modifier,
-                ),
-            )
+            if header.flags & _FLAG_VOLUME:
+                split = _Split(header)
+            elif header.flags & _FLAG_EXTFILE:
+                missing = True
+                yield self._split_record(_Split(header), missing=True)
+            else:
+                yield MemberRecord(self._member(header), _location(header))
+            starts_volume = False
             pos = header.end + header.stored
+
+    def _next_volume(self, volume: _Header, end: int) -> _Header | None:
+        """The main header of the volume after ``volume``, whose end header ends at
+        ``end``; ``None`` when no volume follows, after reporting data that does."""
+        if volume.flags & _FLAG_VOLUME:
+            start = self._envelope_end(volume, end)
+            if self._source.read_at(start, 2) == _MAGIC:
+                header = self._read_header(start)
+                if header is None or header.file_type != _TYPE_MAIN:
+                    raise CorruptionError(
+                        f"the ARJ volume at offset {self._at(start)} has no main header"
+                    )
+                return header
+        self._check_end(volume, end)
+        return None
+
+    def _split_record(self, split: _Split, *, missing: bool) -> MemberRecord[_Location]:
+        """The record of a member split across volumes: the first part's metadata,
+        and the sizes of all of them, or no size when a part is ``missing``. Each part
+        has a CRC-32 of its own, checked as it is read, so the member lists none."""
+        member = self._member(split.first)
+        if member.size is not None:
+            member.size = None if missing else split.size
+            member.compressed_size = None if missing else split.stored
+            member.hashes = {}
+        first, *more = split.parts
+        return MemberRecord(member, first._replace(more=tuple(more), missing=missing))
 
     def _report_no_end(self) -> None:
         self._context.report(
@@ -445,11 +566,17 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             ),
         )
 
-    def _check_end(self, end: int) -> None:
+    @staticmethod
+    def _envelope_end(main: _Header, end: int) -> int:
+        """Where an ARJ-SECURITY envelope at ``end``, right after the end header of
+        ``main``'s volume, ends; ``end`` when there is none."""
+        if main.flags & _FLAG_SECURED and main.offset + main.size == end:
+            return end + main.mode
+        return end
+
+    def _check_end(self, main: _Header, end: int) -> None:
         """Report data after the end header, past an ARJ-SECURITY envelope there."""
-        main = self._main
-        if main.flags & _FLAG_SECURED and main.size == end:
-            end += main.mode
+        end = self._envelope_end(main, end)
         tail = self._source.read_at(end, _TAIL_SCAN)
         stripped = tail.lstrip(_PADDING)
         if stripped:
@@ -562,60 +689,79 @@ class ArjReader(_Headers, IndexedReader[_Location]):
     def open_member(
         self, member: ArchiveMember, locator: _Location
     ) -> MemberData | NeedsPassword[bytes, MemberData]:
-        if locator.flags & (_FLAG_VOLUME | _FLAG_EXTFILE):
-            raise UnsupportedFeatureError(
-                f"{quoted(member.name)} is split across ARJ volumes, which archivey "
-                "does not join"
+        if locator.missing:
+            raise TruncatedError(
+                f"{quoted(member.name)} is split across ARJ volumes, and a volume "
+                "that holds a part of it is missing"
             )
-        digests = (MemberDigest("crc32", locator.crc.to_bytes(4, "big")),)
-        method = locator.method
-        if method != _METHOD_STORED and (
-            method not in _METHODS_LZH and method != _METHOD_FAST
-        ):
-            raise UnsupportedFeatureError(
-                f"{quoted(member.name)} uses ARJ method {method}, which archivey does "
-                "not read"
-            )
+        for part in (locator, *locator.more):
+            method = part.method
+            if method != _METHOD_STORED and (
+                method not in _METHODS_LZH and method != _METHOD_FAST
+            ):
+                raise UnsupportedFeatureError(
+                    f"{quoted(member.name)} uses ARJ method {method}, which archivey "
+                    "does not read"
+                )
         if locator.flags & _FLAG_GARBLED:
-            return self._garbled(member, locator, digests)
-        return self._member_data(member, locator, digests, None)
+            return self._garbled(member, locator)
+        return self._member_data(member, locator, None)
 
     def _member_data(
         self,
         member: ArchiveMember,
         locator: _Location,
-        digests: tuple[MemberDigest, ...],
-        key: bytes | None,
+        password: bytes | None,
         unlocked: PasswordConfirmVerdict | None = None,
     ) -> MemberData:
-        """The member's data, degarbled with ``key`` (``_garble_key``) when set."""
-        if locator.method == _METHOD_STORED:
-            view = self._payload.view(locator.offset, locator.stored)
+        """The member's data, degarbled with ``password`` when set."""
+        name = quoted(member.name)
+        unconfirmed = name if unlocked is PasswordConfirmVerdict.INCONCLUSIVE else None
+        if locator.more:
+            parts = (locator, *locator.more)
             return MemberData(
-                view if key is None else _Degarbled(view, key),
-                digests=digests,
+                _SplitStream(
+                    name,
+                    parts,
+                    lambda part: self._part_stream(part, password, unconfirmed),
+                    unconfirmed=unconfirmed is not None,
+                ),
+                checked=True,
                 unlocked=unlocked,
+                bounded=True,
+                ranges=tuple((p.offset, p.offset + p.stored) for p in parts),
             )
+        stream = self._part_stream(locator, password, unconfirmed)
+        digests = (MemberDigest("crc32", locator.crc.to_bytes(4, "big")),)
+        if locator.method == _METHOD_STORED:
+            return MemberData(stream, digests=digests, unlocked=unlocked)
         span = ((locator.offset, locator.offset + locator.stored),)
-        stream = _ArjStream(
-            self._payload,
-            locator,
-            member.size or 0,
-            self._lzh_factory(),
-            key,
-            unconfirmed=quoted(member.name)
-            if unlocked is PasswordConfirmVerdict.INCONCLUSIVE
-            else None,
-        )
         return MemberData(
             stream, digests=digests, unlocked=unlocked, bounded=True, ranges=span
+        )
+
+    def _part_stream(
+        self, part: _Location, password: bytes | None, unconfirmed: str | None = None
+    ) -> BinaryIO | io.RawIOBase:
+        """The decoded bytes of one run of stored bytes: a member, or one part of a
+        split one (each part's header has a garble modifier of its own)."""
+        key = None if password is None else _garble_key(password, part.modifier)
+        if part.method == _METHOD_STORED:
+            view = self._payload.view(part.offset, part.stored)
+            return view if key is None else _Degarbled(view, key)
+        return _ArjStream(
+            self._payload,
+            part,
+            part.size,
+            self._lzh_factory(),
+            key,
+            unconfirmed=unconfirmed,
         )
 
     def _garbled(
         self,
         member: ArchiveMember,
         locator: _Location,
-        digests: tuple[MemberDigest, ...],
     ) -> NeedsPassword[bytes, MemberData]:
         """A garbled member: ask for the password, and degarble with it.
 
@@ -644,8 +790,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             return self._full_check(member, locator, password)
 
         def then(password: bytes, verdict: PasswordConfirmVerdict) -> MemberData:
-            key = _garble_key(password, locator.modifier)
-            return self._member_data(member, locator, digests, key, verdict)
+            return self._member_data(member, locator, password, verdict)
 
         return NeedsPassword(
             quoted(member.name), check, full_check=full_check, member=member, then=then
@@ -661,22 +806,23 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         compressed size of 0 skips it: the decoder then stops on the empty input."""
         limits = self._context.config.decoder_limits
         size = member.size or 0
-        if limits.max_ratio is None or not locator.stored:
+        stored = locator.stored + sum(part.stored for part in locator.more)
+        if limits.max_ratio is None or not stored:
             return
-        if size > max(
-            limits.ratio_activation_threshold, limits.max_ratio * locator.stored
-        ):
+        if size > max(limits.ratio_activation_threshold, limits.max_ratio * stored):
             raise ResourceLimitError(
-                f"Decompression ratio {size / locator.stored:.0f}:1 exceeds limit "
+                f"Decompression ratio {size / stored:.0f}:1 exceeds limit "
                 f"max_ratio={limits.max_ratio:.0f}:1 (from recorded sizes: {size} "
-                f"bytes from {locator.stored} compressed)",
+                f"bytes from {stored} compressed)",
                 member_name=member.name,
             )
 
     def _full_check(
         self, member: ArchiveMember, locator: _Location, password: bytes
     ) -> tuple[bytes | None, PasswordConfirmVerdict]:
-        """Decode the member under ``password`` to its CRC-32, in bounded chunks.
+        """Decode the member under ``password`` to its CRC-32, in bounded chunks. Of a
+        split member, the parts up to the first of 4 bytes or more, each with a CRC-32
+        of its own.
 
         A decoder failure over the member's whole stored bytes is the password's: a
         wrong key feeds the decoder noise. A source that ends or fails inside them is
@@ -684,7 +830,18 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         archives' decoded-byte cap (``skip_decoded``), as the member stream's are, so a
         limit they cross raises ``ResourceLimitError``, which ends the search.
         """
-        key = _garble_key(password, locator.modifier)
+        for part in (locator, *locator.more):
+            verdict = self._check_part(member, part, password)
+            if verdict is not PasswordConfirmVerdict.INCONCLUSIVE:
+                break
+        if verdict is PasswordConfirmVerdict.REJECTED:
+            return None, verdict
+        return password, verdict
+
+    def _check_part(
+        self, member: ArchiveMember, locator: _Location, password: bytes
+    ) -> PasswordConfirmVerdict:
+        """What one part (:meth:`_full_check`) says of ``password``."""
         crc = 0
 
         def checked(data: BinaryIO) -> Callable[[int], bytes]:
@@ -697,8 +854,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             return read
 
         if locator.method == _METHOD_STORED:
-            raw = _Degarbled(self._payload.view(locator.offset, locator.stored), key)
-            with raw:
+            with self._part_stream(locator, password) as raw:
                 data = cast("BinaryIO", raw)
                 size = self._context.skip_decoded(checked(data), locator.stored)
             if size < locator.stored:
@@ -706,29 +862,21 @@ class ArjReader(_Headers, IndexedReader[_Location]):
                     f"{quoted(member.name)}: the file ends inside its stored data"
                 )
         else:
-            stream = _ArjStream(
-                self._payload,
-                locator,
-                member.size or 0,
-                self._lzh_factory(),
-                key,
-            )
+            stream = cast("_ArjStream", self._part_stream(locator, password))
             try:
                 with stream:
                     decoded = cast("BinaryIO", stream)
-                    size = self._context.skip_decoded(
-                        checked(decoded), member.size or 0
-                    )
+                    size = self._context.skip_decoded(checked(decoded), locator.size)
             except CorruptionError:
                 if stream._source_failed:
                     raise
-                return None, PasswordConfirmVerdict.REJECTED
+                return PasswordConfirmVerdict.REJECTED
         if crc != locator.crc:
-            return None, PasswordConfirmVerdict.REJECTED
+            return PasswordConfirmVerdict.REJECTED
         # Below 4 bytes a CRC-32 is weaker than the strength rule asks.
         if size < 4:
-            return password, PasswordConfirmVerdict.INCONCLUSIVE
-        return password, PasswordConfirmVerdict.CONFIRMED
+            return PasswordConfirmVerdict.INCONCLUSIVE
+        return PasswordConfirmVerdict.CONFIRMED
 
     def _lzh_factory(self) -> LzhFactory:
         """The decompressor class of methods 1 to 4."""
@@ -826,6 +974,104 @@ class _ArjStream(io.RawIOBase):
             closer()
         if self._view is not None:
             self._view.close()
+        super().close()
+
+
+class _SplitStream(io.RawIOBase):
+    """The decoded bytes of a member split across volumes, one part after another,
+    each held to its header's size and CRC-32 as it ends. Only the part being read is
+    open."""
+
+    # close() reads it, even after a failed __init__.
+    _part: BinaryIO | io.RawIOBase | None = None
+
+    def __init__(
+        self,
+        name: str,
+        parts: tuple[_Location, ...],
+        open_part: Callable[[_Location], BinaryIO | io.RawIOBase],
+        *,
+        unconfirmed: bool,
+    ) -> None:
+        """``unconfirmed``: no check confirmed the password, so a part that fails its
+        CRC-32 raises the wrong-password-or-damage ``EncryptionError``."""
+        self._name = name
+        self._parts = parts
+        self._open_part = open_part
+        self._unconfirmed = unconfirmed
+        self._index = 0
+        self._crc = 0
+        self._left = 0
+
+    @override
+    def readable(self) -> bool:
+        return True
+
+    @override
+    def readinto(self, b: WriteableBuffer, /) -> int:
+        """Fills ``b`` across parts: archivey takes a short read from a built-in
+        reader's stream for its end."""
+        with memoryview(b) as outer, outer.cast("B") as view:
+            got = 0
+            while got < len(view):
+                try:
+                    data = self._read_some(len(view) - got)
+                except ArchiveyError:
+                    if got:
+                        break  # hand back what came before; the next read raises it
+                    raise
+                if not data:
+                    break
+                view[got : got + len(data)] = data
+                got += len(data)
+            return got
+
+    def _read_some(self, n: int) -> bytes:
+        """Up to ``n`` bytes of the current part, or of the next one with any."""
+        while self._index < len(self._parts):
+            location = self._parts[self._index]
+            if self._part is None:
+                self._part = self._open_part(location)
+                self._crc = 0
+                self._left = location.size
+            data = self._part.read(n) or b""
+            if len(data) > self._left:
+                raise CorruptionError(
+                    f"{self._name}: part {self._index + 1} holds more than the "
+                    f"{location.size} bytes its header says"
+                )
+            if data:
+                self._crc = zlib.crc32(data, self._crc)
+                self._left -= len(data)
+                return data
+            self._end_part(location)
+        return b""
+
+    def _end_part(self, location: _Location) -> None:
+        number = self._index + 1
+        if self._left:
+            raise TruncatedError(
+                f"{self._name}: part {number} ends {self._left} bytes before the "
+                f"{location.size} its header says"
+            )
+        if self._crc != location.crc:
+            if self._unconfirmed:
+                raise EncryptionError(
+                    f"{self._name} fails its CRC-32: the password may be wrong, or the "
+                    "data damaged"
+                )
+            raise CorruptionError(f"{self._name}: part {number} fails its CRC-32")
+        self._close_part()
+        self._index += 1
+
+    def _close_part(self) -> None:
+        if self._part is not None:
+            part, self._part = self._part, None
+            part.close()
+
+    @override
+    def close(self) -> None:
+        self._close_part()
         super().close()
 
 
