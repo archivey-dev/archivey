@@ -398,7 +398,11 @@ _failed: list[str] = []
 def no_child_error(name: str) -> ResourceUnavailableError:
     """The error for ``name`` data that archivey-speedups could decode in this process,
     under a ``process_isolation`` that asks for a child, when none can run it."""
-    why = _failed[-1] if _failed else "it cannot be started"
+    why = (
+        _failed[-1]
+        if _failed
+        else decoder_child_unavailable_reason(name) or "it cannot be started"
+    )
     return isolation_error(f"No decoder process for {name}: {why}")
 
 

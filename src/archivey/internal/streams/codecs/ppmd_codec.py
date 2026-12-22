@@ -36,6 +36,7 @@ from archivey.internal.streams.codecs.base import (
     CodecSource,
     StreamCodec,
 )
+from archivey.internal.streams.codecs.ppmd_child import ppmd_child_unavailable_reason
 from archivey.internal.streams.codecs.ppmd_decoder import PpmdDecompressorStream
 from archivey.internal.streams.decompressor_stream import truncated_message
 from archivey.types import BackendKindStr, MissingComponent, OptionalLibrary
@@ -193,8 +194,8 @@ class PpmdCodec(StreamCodec):
 
     def _refuse_without_a_child(self, config: StreamConfig) -> None:
         """Raise ``ResourceUnavailableError`` when archivey-speedups could decode this
-        in this process and only a decoder child is missing: installing pyppmd would
-        not help, since it needs a child too."""
+        in this process and only a decoder child is missing. pyppmd would need a child
+        too, so neither installing it nor ``NONE``, its own advice, is the way out."""
         from archivey.internal import kernels
         from archivey.internal.kernels.child import no_child_error
 
@@ -219,8 +220,9 @@ class PpmdCodec(StreamCodec):
             present = deps.pyppmd.load() is not None
         else:
             present = deps.pyppmd.available()
-        if not present:
+        if not present or ppmd_child_unavailable_reason() is not None:
             self._refuse_without_a_child(config)
+        if not present:
             raise self._missing("PPMd streams", excluded=excluded)
         model = _model(params, config)
         # Prefer an explicit ``pack_size``; fall back to the sized source length
