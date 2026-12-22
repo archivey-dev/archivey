@@ -1860,7 +1860,8 @@ The other keys of a format are optional:
 archivey goes by the manifest. The handler needs only `format`, and may leave the other attributes
 at their defaults. If it does set one, the manifest has to say it too: archivey refuses to open the
 file otherwise, and the error names the key. A key archivey doesn't know is an error, so a typo
-doesn't go unnoticed. A package can't add a codec this way yet: call `register_codec()`.
+doesn't go unnoticed. Don't call `register_format()` for the same format too: it is taken by then.
+A package can't add a codec this way yet: call `register_codec()`.
 
 **If your format isn't found,** ask `archivey.formats.list_providers()`, or run
 `archivey --version -v`. Both list the packages found, with what was refused and why: a manifest
