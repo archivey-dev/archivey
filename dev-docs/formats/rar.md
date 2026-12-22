@@ -1825,6 +1825,17 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
   (deprecated, no effect) went with the name model. An out-of-order solid `open()` still
   decodes the stream ahead of the member, which `AccessCost.SOLID` advertises.
 
+- **Batches of encrypted members (2026-12-22).** A nonsolid pass reads consecutive
+  encrypted members that share a password with one `unrar` run, as it does plaintext
+  ones (`_nonsolid_pass_batches`). `rar` writes one salt per archiving run, and `unrar`
+  derives the key once per salt and process, so 200 members of 27 KB took 5.5 s one at a
+  time and 0.33 s in one run (RAR 1.5-4: 3.2 s and 0.19 s). A run given a wrong password
+  prints nothing or garbage, which only a member's own read can tell from damage, so a
+  run starts only with a proven password. The proof is the RAR5 PswCheck, an `-hp`
+  archive's headers, or, in RAR 1.5-4, the CRC32 of the batch's smallest member, decoded
+  once. Without it the members are read one at a time and fail as `open()` does. A RAR5
+  record with no usable PswCheck is never batched. `unrar` prints plaintext, so a
+  tweaked RAR5 CRC32 is compared after `ConvertHashToMAC`.
 - **Settled (0.4.0): the stream-source copy is small.** A read copies the member's
   packed bytes (nonsolid) or its solid stream up to the member into a synthetic archive
   with placeholder names (`internal/backends/rar/synthetic.py`); a pass copies batches

@@ -1846,8 +1846,11 @@ In a `stream_members()` pass over a nonsolid archive, the system SHALL put compr
 members into synthetic files of several members, run one `unrar p` without a mask per
 file, and split the output by unpacked size. A batch SHALL hold only regular files with
 a stored digest that need the same password, within an implementation size (initially
-64 MiB packed) and the spool limit. After a failure in a batch, its later members SHALL
-be read one at a time.
+64 MiB packed) and the spool limit. An encrypted batch SHALL run only with a password
+proven to be the one its members need: by the RAR5 password check value, by an encrypted
+header, or, in RAR 1.5-4, by the CRC32 of one of its members under the same salt.
+Without that proof, and after a failure in a batch, the members SHALL be read one at a
+time.
 
 #### Scenario: batch matrix
 
@@ -1857,3 +1860,6 @@ be read one at a time.
 | A member with no stored digest | Its own synthetic file, outside any batch |
 | A damaged member inside a batch | Its error is raised for it; the later members of the batch read one at a time |
 | Members with different passwords | Different batches |
+| `extract_all()` on 200 small encrypted members, one password | One `unrar` run (RAR 1.5-4: one more, to prove the password) |
+| Encrypted members, a wrong or missing password | Each member's own error, as `open()` raises it |
+| A prefix read of a RAR 1.5-4 member in a batch | No `ENCRYPTED_MEMBER_UNVERIFIED`: the password is proven |
