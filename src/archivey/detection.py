@@ -149,7 +149,8 @@ class FormatInfo:
         built-in one, else the ``provider=`` its plugin was registered with, or
         ``None`` when it named none. For a plugin's container inside a compression
         stream it is the container's, and for a built-in container inside a plugin's
-        stream it is the stream's.
+        stream it is the stream's. When the two come from two plugins it names the
+        container's only; ``FormatPolicy(providers=)`` checks both.
 
         A plugin's parser or decoder is not covered by archivey's limits, so a caller
         that reads untrusted input can refuse a format from elsewhere, or keep its
