@@ -422,6 +422,58 @@ _SYMLINKS_BY_WRITTEN_PATH = {
         ],
         ExtractionPolicy.STRICT,
     ),
+    # A ``..`` does not take back a step the disk cannot make: into a name nothing
+    # wrote, or into a file. A trailing ``/`` or ``/.`` asks for a directory.
+    "back from a missing name": (
+        [("file", "f", b"A"), ("sym", "s", "gone/../f")],
+        ExtractionPolicy.STRICT,
+    ),
+    "back from a name written later": (
+        [
+            ("sym", "s", "later/../f"),
+            ("sym", "via", "s"),
+            ("file", "f", b"A"),
+            ("dir", "later", ""),
+        ],
+        ExtractionPolicy.STRICT,
+    ),
+    "back from a file": (
+        [("file", "f", b"A"), ("sym", "s", "f/../f")],
+        ExtractionPolicy.STRICT,
+    ),
+    "through a broken link": (
+        [
+            ("file", "f", b"A"),
+            ("sym", "s", "f/../f"),
+            ("sym", "t", "gone/../f"),
+            ("sym", "via-s", "s"),
+            ("sym", "via-s-again", "s"),
+            ("sym", "via-t", "t"),
+        ],
+        ExtractionPolicy.STRICT,
+    ),
+    "back from a link to a file": (
+        [("file", "f", b"A"), ("sym", "l", "f"), ("sym", "s", "l/../f")],
+        ExtractionPolicy.STRICT,
+    ),
+    "a file named as a directory": (
+        [
+            ("file", "f", b"A"),
+            ("sym", "slash", "f/"),
+            ("sym", "dot", "f/."),
+            ("sym", "via", "slash"),
+        ],
+        ExtractionPolicy.TRUSTED,
+    ),
+    "a directory named as one": (
+        [
+            ("file", "d/f", b"A"),
+            ("sym", "slash", "d/"),
+            ("sym", "dot", "d/."),
+            ("sym", "back", "d/../d/f"),
+        ],
+        ExtractionPolicy.TRUSTED,
+    ),
 }
 
 
@@ -539,6 +591,28 @@ def test_tree_matches_extraction_on_links_and_collisions(
         # Every path ``info`` answers, not only those ``find`` walks to: ``find``
         # does not descend into a file, so it alone misses ``p/q``.
         assert cached == set(written)
+
+
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+@pytest.mark.parametrize("kind", ["sym", "hard"])
+def test_a_symlink_target_is_checked_from_the_stored_name_too(
+    memfs: Any, tmp_path: Path, policy: ExtractionPolicy, kind: str
+) -> None:
+    r"""``c\d -> ../x`` leaves the destination from the name ``c\d``, and not from
+    the ``c/d`` that ``STANDARD`` writes it as. Extraction refuses it for the first."""
+    entries: list[tuple[str, str, bytes | str]] = [("file", "x", b"hi")]
+    if kind == "sym":
+        entries.append(("sym", "c\\d", "../x"))
+    else:
+        entries += [("sym", "e/s", "../x"), ("hard", "c\\d", "e/s")]
+    data = _tar_entries(entries)
+    memfs.pipe("/d/bs.tar", data)
+    dest = tmp_path / "out"
+    with open_archive(io.BytesIO(data)) as reader:
+        reader.extract_all(dest, policy=policy, on_problem="continue")
+    with ArchiveyFileSystem("memory://d/bs.tar", policy=policy) as fs:
+        assert _listed(fs) == _written(dest)
+        assert not fs.exists("c")
 
 
 def test_a_name_nested_far_past_the_recursion_limit_is_listed(memfs: Any) -> None:
