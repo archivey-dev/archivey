@@ -312,8 +312,9 @@ class MemberVerifier:
     # (:func:`position_after_raised_seek`), so the inner is not asked twice.
     _raised_seek_at: int | None = None
     _raised_seek_noted = False
-    # A call raised and no seek of the inner has returned since. The inner may repeat
-    # its error until it is sought, so the next seek is passed on, not deferred.
+    # A call raised and no seek or ``decode_to`` on the inner has returned since. The
+    # inner may repeat its error until it is sought, so the next seek is passed on, not
+    # deferred.
     _inner_needs_seek = False
 
     @property
@@ -1276,6 +1277,7 @@ class MemberVerifier:
             # have moved before the raise.
             self._note_raised_seek(inner, seek_from)
             raise
+        self._inner_needs_seek = False
         self.note_seek(result)
         return result
 

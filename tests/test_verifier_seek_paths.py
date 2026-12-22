@@ -163,6 +163,21 @@ def test_a_seek_after_one_that_raised_reaches_the_inner() -> None:
     assert stream.read(100) == _DATA[75:175]
 
 
+def test_a_seek_is_deferred_again_once_the_inner_has_moved() -> None:
+    """A ``decode_to`` that returned moved the inner as a seek does: the next forward
+    seek keeps the checksum."""
+    inner = _SpentUntilSought(_DATA)
+    stream = VerifyingStream(inner, {HashAlgorithm.CRC32: _crc(_DATA)})
+    stream.read(200)
+    inner.spent = True
+    with pytest.raises(TruncatedError):
+        stream.read(10)
+    moved_to = stream.decode_to(100)
+    stream.seek(1000)
+    assert inner.tell() == moved_to
+    assert stream.read(10) == _DATA[1000:1010]
+
+
 def test_a_seek_back_after_an_over_run_reads_the_prefix_again() -> None:
     """Also with a digest that would not match: the over-run is the verdict, and it
     comes again from the read that reaches the end, not from the first one."""
