@@ -149,7 +149,8 @@ change that touches no path on `FULL` in `scripts/ci/ci_scope.py` (the library, 
 library tests and the files they read, the benchmarks, the dependencies, the CI, and
 every script outside the folders its `NOT_FULL` lists,
 [`scripts/README.md`](scripts/README.md)) runs only the pull request
-set plus the free-threaded 3.15t leg there. On a pull request
+set plus the free-threaded 3.15t leg there. So does a change whose paths on `FULL` all
+belong to a format package (`FORMAT_PACKAGES` in the same script). On a pull request
 push, such a change runs the lint job alone (it runs the script tests); the library
 legs wait for the queue. `ci.yml` does not
 run again after the merge; a daily run tests `main` with every job. To run the whole set

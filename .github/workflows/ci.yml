@@ -534,8 +534,10 @@ jobs:
   # (which also runs the LZO check).
   # Lint, which runs the script tests, still runs. In the merge queue those legs still
   # run, on the merged tree, so a script-only pull request is tested once before it
-  # merges; `full=false` there skips the three queue-only jobs: `test-queue`,
-  # `unar-distro-packages` and `pypy`. A second answer, `lowest`, says whether the diff
+  # merges; `core=false` there skips the three queue-only jobs: `test-queue`,
+  # `unar-distro-packages` and `pypy`. `core` is false when `full` is, and when the
+  # library paths changed are a format package's alone. A third answer, `lowest`, says
+  # whether the diff
   # changes the dependencies or CI (`DEPS` in that script); in the merge queue
   # `lowest=false` skips `test-lowest`. The daily run and a dispatch skip this
   # job and run everything. A skipped or failed scope, and a diff the compare API cut
@@ -550,6 +552,7 @@ jobs:
       contents: read
     outputs:
       full: ${{ steps.scope.outputs.full }}
+      core: ${{ steps.scope.outputs.core }}
       lowest: ${{ steps.scope.outputs.lowest }}
     steps:
       - uses: actions/checkout@v4
@@ -584,7 +587,7 @@ jobs:
   test-queue:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
     needs: scope
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.full != 'false' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.core != 'false' }}
     runs-on: ${{ matrix.os }}
     # macOS gets 35: on 2026-11-18 two queue runs of the 3.15 [all] job hit 20 minutes.
     # One was cut off at 72% of the main test step after 17m40s (about 26 minutes
@@ -777,7 +780,7 @@ jobs:
   unar-distro-packages:
     name: unar package / ${{ matrix.image }}
     needs: scope
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.full != 'false' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.core != 'false' }}
     runs-on: ubuntu-latest
     container: mirror.gcr.io/library/${{ matrix.image }}
     timeout-minutes: 15
@@ -953,7 +956,7 @@ jobs:
   pypy:
     name: ${{ matrix.python }} / ${{ matrix.suite }}
     needs: scope
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.full != 'false' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.core != 'false' }}
     runs-on: ubuntu-latest
     # Two legs in parallel, each with its own limit: the suite without optional
     # packages (core-only), and with every one that installs on PyPy (extras). As one

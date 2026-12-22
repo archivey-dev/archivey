@@ -133,10 +133,44 @@ def test_the_script_writes_a_github_output_line() -> None:
             check=True,
         ).stdout
 
-    assert run("AGENTS.md\n\n") == "full=false\nlowest=false\n"
-    assert run("AGENTS.md\nsrc/archivey/core.py\n") == "full=true\nlowest=false\n"
-    assert run("AGENTS.md\nuv.lock\n") == "full=true\nlowest=true\n"
-    assert run("AGENTS.md\n", "--truncated") == "full=true\nlowest=true\n"
+    assert run("AGENTS.md\n\n") == "full=false\ncore=false\nlowest=false\n"
+    assert run("src/archivey/core.py\n") == "full=true\ncore=true\nlowest=false\n"
+    assert run("AGENTS.md\nuv.lock\n") == "full=true\ncore=true\nlowest=true\n"
+    assert run("AGENTS.md\n", "--truncated") == "full=true\ncore=true\nlowest=true\n"
+    package = f"{scope.FORMAT_PACKAGES[0]}src/x.py\n"
+    assert run(f"AGENTS.md\n{package}") == "full=true\ncore=false\nlowest=false\n"
+
+
+def test_the_format_packages_are_the_ones_with_a_plugin_entry_point() -> None:
+    found = {
+        f"{path.parent.relative_to(ROOT).as_posix()}/"
+        for path in (ROOT / "packages").glob("*/pyproject.toml")
+        if '"archivey.plugins"' in path.read_text(encoding="utf-8")
+    }
+    assert found == set(scope.FORMAT_PACKAGES)
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        ["src/archivey/core.py"],
+        ["packages/archivey-speedups/src/lib.rs"],
+        ["packages/archivey-cli/pyproject.toml"],
+        ["tests/rpm_builder.py"],
+        ["uv.lock"],
+        [],
+    ],
+)
+def test_a_package_change_with_anything_else_runs_everything(paths: list[str]) -> None:
+    assert scope.needs_core(
+        [*paths, f"{scope.FORMAT_PACKAGES[0]}x.py"] if paths else []
+    )
+
+
+@pytest.mark.parametrize("paths", [["AGENTS.md"], ["scripts/review/review_prep.py"]])
+def test_core_is_never_needed_when_full_is_not(paths: list[str]) -> None:
+    assert not scope.needs_full(paths)
+    assert not scope.needs_core(paths)
 
 
 def test_the_full_paths_exist() -> None:
@@ -252,7 +286,8 @@ def test_the_queue_only_jobs_wait_on_scope_and_run_when_it_did_not() -> None:
         job = jobs[name]
         assert _needs(job) == ["scope"], name
         assert "!cancelled()" in job["if"], name
-        assert "needs.scope.outputs.full != 'false'" in job["if"], name
+        assert "needs.scope.outputs.core != 'false'" in job["if"], name
+    assert jobs["scope"]["outputs"]["core"] == "${{ steps.scope.outputs.core }}"
     # The gate fails a group whose scope failed, and every queue-only job counts.
     assert {"scope", *QUEUE_ONLY} <= set(_needs(jobs["gate"]))
     # Besides those, only the pull request set's library legs wait on scope; lint,

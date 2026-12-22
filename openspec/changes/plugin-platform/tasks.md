@@ -324,15 +324,24 @@
 - [x] 3.9a The test kit of 0.9a published as a public module with the pilot wheel
   (R19), run from the package's own tests against an installed core wheel
   (`archivey.testing`; no port made the helper of 0.9a, so both tasks came at once)
-- [ ] 3.9b Timing: cold import and first successful operation, on a core-only, a
+- [x] 3.9b Timing: cold import and first successful operation, on a core-only, a
   recommended and a crowded environment
-- [ ] 3.9c The CI rule of R18: which jobs a core change and a package change run,
+  (2026-12-22, medians of 10 new processes, Python 3.11. Import: 220 ms in each, since
+  it looks for no package. First open and listing of a ZIP: 84 ms core-only, 86 ms
+  recommended, 106 ms with 400 more distributions installed, 19 ms of it the search,
+  once in a process. First RPM: 100 ms, and 178 ms in the crowded one, where the check
+  that no other distribution has the package's name reads every file list)
+- [ ] 3.9c (part) The CI rule of R18: which jobs a core change and a package change run,
   with the edges read from the manifests' `speedups` lists and each package's test
   dependency group; a package's tests run with core, the package and that group
   only; skipped jobs report success; the nightly and pre-release full matrix
+  (a change to a format package alone skips the merge queue's extra jobs:
+  `FORMAT_PACKAGES` in `scripts/ci/ci_scope.py`. The edges, and an environment with
+  core, one package and its test group alone, come with the second package; the pull
+  request set installs them all)
 - [ ] 3.9d Before the wheel is first published, check that its name is free on PyPI
   (R20); the same check opens each step that publishes a package
-- [ ] 3.9e `docs/security.md` and the threat model, in the step where discovery
+- [x] 3.9e `docs/security.md` and the threat model, in the step where discovery
   lands: an installed package's probe runs by default, a plugin is trusted code like
   any dependency, the pure-Python claim covers archivey's own packages, and
   `FormatPolicy.COMMON` is the setting for files you did not make
