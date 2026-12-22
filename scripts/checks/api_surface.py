@@ -363,7 +363,8 @@ def _class_lines(qualname: str, cls: type) -> Iterator[str]:
             yield f"value {qualname}.{member.name} = {member.value!r}"
     constants = _open_name_constants(cls)
     if constants:
-        yield f"open-name {qualname}"
+        tag = "open-enum" if qualname in OPEN_ENUMS else "open-name"
+        yield f"{tag} {qualname}"
         for constant in constants:
             yield f"value {qualname}.{constant.name} = {constant.value!r}"
     own = _own_classes(cls)

@@ -1,5 +1,6 @@
-"""``ContainerFormat`` and ``StreamFormat``: strings with constants for archivey's own
-names, open to any other (``openspec/changes/plugin-platform`` design.md §2)."""
+"""``ContainerFormat``, ``StreamFormat``, ``OptionalLibrary`` and
+``CompressionAlgorithm``: constants for archivey's own names, open to any other
+(``openspec/changes/plugin-platform`` design.md §2)."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import json
 import pickle
 import re
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -29,33 +31,47 @@ from archivey.formats import register_codec, register_format
 from archivey.internal.enum_args import normalize_spelling
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.open_names import core_names
-from archivey.types import HashAlgorithm
+from archivey.types import CompressionAlgorithm, HashAlgorithm, OptionalLibrary
 from tests.test_codec_api import ToyHandler as ToyCodec
 from tests.test_format_api_sequential import ToysHandler
 
-_TYPES = (ContainerFormat, StreamFormat)
+_FORMAT_TYPES = (ContainerFormat, StreamFormat)
+_TYPES = (*_FORMAT_TYPES, OptionalLibrary, CompressionAlgorithm)
 _CONSTANTS = [(cls, name) for cls in _TYPES for name in core_names(cls)]
 
 
-@pytest.mark.parametrize(("cls", "name"), _CONSTANTS, ids=lambda v: str(v))
-def test_a_constant_is_the_one_object_of_its_value(cls: type, name: str) -> None:
+@pytest.mark.parametrize(
+    ("cls", "name"),
+    _CONSTANTS,
+    ids=lambda v: v.__name__ if isinstance(v, type) else v.value,
+)
+def test_a_constant_is_the_one_object_of_its_value(cls: type, name: Any) -> None:
     """The code tests constants with ``is``, so every way to one gives that object."""
-    text = str(name)
+    text = name.value
     assert type(text) is str
-    assert getattr(cls, name.name) is name  # type: ignore[attr-defined]
+    assert getattr(cls, name.name) is name
     assert cls(text) is name
     assert cls(name) is name
     assert copy.copy(name) is name
     assert copy.deepcopy(name) is name
     for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
         assert pickle.loads(pickle.dumps(name, protocol)) is name
-    assert repr(name) == f"{cls.__name__}.{name.name}"  # type: ignore[attr-defined]
+    assert repr(name) == f"{cls.__name__}.{name.name}"
 
 
 @pytest.mark.parametrize(
-    "name", [ContainerFormat.ZIP, StreamFormat.UNIX_COMPRESS, ContainerFormat("a.b-c")]
+    "name",
+    [
+        ContainerFormat.ZIP,
+        StreamFormat.UNIX_COMPRESS,
+        ContainerFormat("a.b-c"),
+        OptionalLibrary.BACKPORTS_ZSTD,
+        OptionalLibrary("PIL"),
+    ],
 )
-def test_a_name_is_its_string(name: ContainerFormat | StreamFormat) -> None:
+def test_a_name_is_its_string(
+    name: ContainerFormat | StreamFormat | OptionalLibrary,
+) -> None:
     text = name.value
     assert type(text) is str
     assert name == text
@@ -93,7 +109,7 @@ def test_the_constructor_refuses_another_type(value: object) -> None:
 def test_containers_and_streams_share_one_namespace() -> None:
     """``FormatPolicy`` holds both in one set, and ``format=`` ignores case, so no two
     of the names may be equal but for case."""
-    lowered = [n.lower() for cls in _TYPES for n in core_names(cls)]
+    lowered = [n.lower() for cls in _FORMAT_TYPES for n in core_names(cls)]
     assert len(set(lowered)) == len(lowered)
 
 
@@ -101,7 +117,7 @@ def test_containers_and_streams_share_one_namespace() -> None:
 def test_no_two_constants_share_a_spelling(cls: type) -> None:
     seen: dict[str, object] = {}
     for name in core_names(cls):
-        for spelling in {normalize_spelling(name.name), normalize_spelling(name)}:
+        for spelling in {normalize_spelling(name.name), normalize_spelling(name.value)}:
             assert seen.setdefault(spelling, name) is name
 
 
@@ -124,6 +140,14 @@ def test_what_the_enums_did_still_works_and_warns() -> None:
             lambda: StreamFormat.__members__["GZIP"],
             StreamFormat.GZIP,
         ),
+        "iterating over OptionalLibrary": (
+            lambda: list(OptionalLibrary),
+            list(core_names(OptionalLibrary)),
+        ),
+        "CompressionAlgorithm['LZMA2']": (
+            lambda: CompressionAlgorithm["LZMA2"],
+            CompressionAlgorithm.LZMA2,
+        ),
     }
     for message, (use, expected) in uses.items():
         with pytest.warns(DeprecationWarning, match=re.escape(message)) as caught:
@@ -132,6 +156,22 @@ def test_what_the_enums_did_still_works_and_warns() -> None:
     with pytest.warns(DeprecationWarning), pytest.raises(KeyError):
         ContainerFormat["ZOO"]
     assert ContainerFormat  # true without counting the constants
+
+
+def test_a_method_is_no_string() -> None:
+    """``FormatPolicy.exclude`` holds a method and a stream of one name apart."""
+    xz = CompressionAlgorithm.XZ
+    assert not isinstance(xz, str)
+    assert xz != "xz"
+    assert xz != StreamFormat.XZ
+    assert len({xz, StreamFormat.XZ, CompressionAlgorithm("xz")}) == 2
+    assert str(xz) == "CompressionAlgorithm.XZ"  # as the enum's member gave
+    oodle = CompressionAlgorithm("oodle")
+    assert oodle == CompressionAlgorithm("oodle") != CompressionAlgorithm("lzna")
+    assert hash(oodle) == hash(pickle.loads(pickle.dumps(oodle)))
+    assert (oodle.name, oodle.value) == ("OODLE", "oodle")
+    assert repr(oodle) == "CompressionAlgorithm('oodle')"
+    assert not hasattr(oodle, "__dict__")
 
 
 # --- the pair ----------------------------------------------------------------------
@@ -242,6 +282,16 @@ def test_open_stream_refuses_a_stream_name_nothing_goes_by() -> None:
         (FormatPolicy(exclude={StreamFormat("rar")}), "use ContainerFormat.RAR"),
         (FormatPolicy(only={ContainerFormat("zpi")}), "ContainerFormat('zpi')"),
         (FormatPolicy(exclude={StreamFormat("zoo")}), "StreamFormat('zoo')"),
+        (FormatPolicy(exclude={CompressionAlgorithm("lzma3")}), "Algorithm('lzma3')"),
+        (
+            FormatPolicy(exclude={CompressionAlgorithm("LZMA")}),
+            "did you mean CompressionAlgorithm.LZMA?",
+        ),
+        (FormatPolicy(exclude_libraries={"pyppm"}), "archivey's own: 'pyppmd', "),
+        (FormatPolicy(only_libraries={"pyppm"}), "OptionalLibrary('pyppm')"),
+        (FormatPolicy(exclude_libraries={"unrar"}), "OptionalLibrary('unrar')"),
+        (FormatPolicy(exclude_libraries={"json"}), "a standard library module"),
+        (FormatPolicy(exclude_libraries={"lz4.block"}), "inside OptionalLibrary.LZ4"),
     ],
 )
 def test_a_policy_with_such_a_name_is_refused_when_a_call_starts(
@@ -272,11 +322,76 @@ def test_a_name_read_before_its_plugin_registers_works_after() -> None:
         assert not policy.allows(ArchiveFormat.ZIP)
 
 
+class _NeedsLibraries(ToyCodec):
+    requires = ("archivey_no_such_library.core",)
+    speedups = ("Archivey_No_Such_Speedup", "json")
+
+
+@pytest.mark.parametrize("param", ["exclude_libraries", "only_libraries"])
+def test_a_library_a_registered_plugin_names_is_known(param: str) -> None:
+    """By its package too, and installed or not."""
+
+    def config(name: str) -> ArchiveyConfig:
+        return ArchiveyConfig(formats=FormatPolicy(**{param: {name}}))  # type: ignore[arg-type]
+
+    names = (
+        "archivey_no_such_library",
+        "archivey_no_such_library.core",
+        "Archivey_No_Such_Speedup",
+    )
+    for name in names:
+        with pytest.raises(ArchiveyUsageError, match=name):
+            format_availability("zip", config=config(name))
+    with registration_scope():
+        register_codec(_NeedsLibraries)
+        for name in names:
+            format_availability("zip", config=config(name))
+        with pytest.raises(ArchiveyUsageError, match="did you mean 'Archivey_No_Such"):
+            format_availability("zip", config=config("archivey_no_such_speedup"))
+
+
+def test_an_installed_package_is_a_known_library() -> None:
+    """A plugin may import a package only for some archives, and has nowhere to
+    declare it."""
+    config = ArchiveyConfig(formats=FormatPolicy(only_libraries={"pytest"}))
+    assert config.formats.allows_library("pytest")
+    format_availability("zip", config=config)
+
+
+def test_known_libraries_are_archiveys_and_the_registered_plugins() -> None:
+    own = list(core_names(OptionalLibrary))
+    assert archivey.core.list_known_libraries() == own
+    with registration_scope():
+        register_codec(_NeedsLibraries)
+        assert archivey.core.list_known_libraries() == [
+            *own,
+            "archivey_no_such_library.core",
+            "Archivey_No_Such_Speedup",
+        ]
+
+
+@pytest.mark.parametrize(
+    ("fmt", "outer"),
+    [
+        (ArchiveFormat.TAR_GZ, StreamFormat.GZIP),
+        (ArchiveFormat.XZ, StreamFormat.XZ),
+        (ArchiveFormat("cpio", "zst"), StreamFormat.ZSTD),
+        (ArchiveFormat("toys", "gz"), StreamFormat.GZIP),
+        (ArchiveFormat.TAR, None),
+        (ArchiveFormat.ZIP, None),
+        (ArchiveFormat("zip", "gz"), None),
+        (ArchiveFormat.DIRECTORY, None),
+    ],
+)
+def test_outer_stream(fmt: ArchiveFormat, outer: StreamFormat | None) -> None:
+    assert fmt.outer_stream is outer
+
+
 def test_a_streams_name_in_exclude_does_not_reach_a_members_compression() -> None:
     policy = FormatPolicy(exclude={StreamFormat("xz")})
     assert policy == FormatPolicy(exclude={StreamFormat.XZ})
     assert not policy.allows(ArchiveFormat.TAR_XZ)
-    from archivey.types import CompressionAlgorithm, CompressionMethod
+    from archivey.types import CompressionMethod
 
     assert not policy._excluded_methods((CompressionMethod(CompressionAlgorithm.XZ),))
 

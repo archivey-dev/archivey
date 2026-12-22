@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from archivey.detection import DetectionConfidence
 from archivey.exceptions import ArchiveyError
 from archivey.internal.config import StreamConfig
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.base import (
@@ -175,9 +176,7 @@ def core_handler_codec(
     backend_present: Callable[[], bool] | None = None,
     checks_frames: bool = False,
     checks_content: bool = False,
-    missing_speedups: Callable[
-        [frozenset[OptionalLibrary]], tuple[MissingComponent, ...]
-    ]
+    missing_speedups: Callable[[LibrariesOff], tuple[MissingComponent, ...]]
     | None = None,
     script_payload_check: Callable[..., Any] | None = None,
     probe: bool = False,

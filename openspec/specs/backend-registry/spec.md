@@ -222,6 +222,7 @@ def list_supported_formats(
     *, config: ArchiveyConfig | None = None
 ) -> list[ArchiveFormat]: ...
 def list_known_formats() -> list[ArchiveFormat]: ...
+def list_known_libraries() -> list[OptionalLibrary]: ...
 ```
 
 Support SHALL be computed across the format backend and codecs/tools:
@@ -273,7 +274,9 @@ The policy's `only`, `exclude` and `plugins` SHALL NOT change the answer;
 `list_supported_formats()` SHALL return FULL plus PARTIAL formats; with `config`, the
 formats that are FULL or PARTIAL under that config. It SHALL NOT filter by
 `config.formats.allows()`. `list_known_formats()` SHALL return every known format
-including NONE.
+including NONE. `list_known_libraries()` SHALL return the packages archivey and the
+registered plugins may decode with, installed or not (`packaging-and-extras`, *An
+excluded optional library reads as not installed*).
 
 `format_availability()` SHALL answer only for an `ArchiveFormat`. Any other argument —
 a `StreamFormat`, `None`, or a value of an unrelated type — SHALL raise

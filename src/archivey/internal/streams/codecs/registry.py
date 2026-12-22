@@ -25,7 +25,10 @@ from archivey.internal.config import (
     StreamConfig,
 )
 from archivey.internal.dataclass_copy import copy_with
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+)
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
     ExceptionTranslator,
@@ -77,7 +80,6 @@ from archivey.internal.streams.streamtools import (
 )
 from archivey.types import (
     MissingComponent,
-    OptionalLibrary,
     StreamFormat,
 )
 
@@ -192,7 +194,7 @@ def codec_for_stream_format(stream_format: StreamFormat) -> CodecId:
 
 
 def codec_requirement(
-    codec: CodecId, excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS
+    codec: CodecId, excluded: LibrariesOff = NO_EXCLUSIONS
 ) -> MissingComponent | None:
     """The optional-dependency requirement declared by ``codec``, if any, as a call
     with ``excluded`` reports it (:meth:`StreamCodec.requirement_under`)."""
@@ -202,7 +204,7 @@ def codec_requirement(
 
 def codec_missing_speedups(
     codec: CodecId,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     config: ArchiveyConfig,
 ) -> tuple[MissingComponent, ...]:
     """The absent packages ``codec`` would decode faster with under ``config``
@@ -211,9 +213,7 @@ def codec_missing_speedups(
     return sc.missing_speedups(excluded, config) if sc is not None else ()
 
 
-def is_codec_available(
-    codec: CodecId, excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS
-) -> bool:
+def is_codec_available(codec: CodecId, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:
     """Whether ``codec``'s decompression backend is importable right now, and
     ``excluded`` (a call's ``FormatPolicy._libraries_off``) does not turn it off.
 

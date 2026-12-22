@@ -54,8 +54,10 @@ from archivey.internal.arg_checks import check_bool, check_config
 from archivey.internal.base_reader import ReadBackend
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
+    LibrariesOff,
     as_excluded,
     is_excluded_module,
+    is_stdlib,
 )
 from archivey.internal.format_args import coerce_archive_format
 from archivey.internal.format_table import container_speedup_codecs
@@ -134,6 +136,7 @@ __all__ = [
     "format_availability",
     "get_registry",
     "list_known_formats",
+    "list_known_libraries",
     "list_supported_formats",
 ]
 
@@ -332,6 +335,18 @@ class BackendRegistry:
             else (codec.stream_format for codec in stream_codecs())
         )
         return {n for n in names if n is not None and not is_core_name(n)}
+
+    def plugin_libraries(self) -> tuple[str, ...]:
+        """The modules the registered plugins declare, in their ``requires`` and
+        ``speedups``."""
+        from archivey.internal.codec_adapter import PluginCodec
+
+        names = [n for cls in self._plugin_classes for n in cls.REQUIRED_MODULES]
+        for codec in stream_codecs():
+            # archivey's own codecs of this shape too: their packages have constants.
+            if isinstance(codec, PluginCodec):
+                names += (*codec.handler.requires, *codec.handler.speedups)
+        return tuple(dict.fromkeys(names))
 
     def check_new_name(self, handler: str, new: ContainerFormat | StreamFormat) -> None:
         """Refuse a name a handler registers when another format goes by it.
@@ -650,7 +665,7 @@ class BackendRegistry:
         return (*((dep,) if dep is not None else ()), *backend_cls.REQUIRED_MODULES)
 
     def _missing_dependency(
-        self, backend_cls: type[ReadBackend], excluded: frozenset[OptionalLibrary]
+        self, backend_cls: type[ReadBackend], excluded: LibrariesOff
     ) -> str | None:
         """The first module the backend needs that does not import, or that
         ``excluded`` turns off, else ``None``. An excluded one is not imported."""
@@ -664,7 +679,7 @@ class BackendRegistry:
         fmt: ArchiveFormat,
         *,
         check_programs: bool = False,
-        excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+        excluded: LibrariesOff = NO_EXCLUSIONS,
         replacement: type[FormatHandler] | None = None,
         config: ArchiveyConfig = DEFAULT_ARCHIVEY_CONFIG,
     ) -> FormatAvailability:
@@ -714,7 +729,7 @@ class BackendRegistry:
         *,
         check_programs: bool,
         member_codecs: bool,
-        excluded: frozenset[OptionalLibrary],
+        excluded: LibrariesOff,
         config: ArchiveyConfig,
     ) -> FormatAvailability:
         """The support of ``fmt`` when ``backend_cls`` reads it.
@@ -795,7 +810,7 @@ class BackendRegistry:
     def _missing_speedups(
         fmt: ArchiveFormat,
         member_codecs: bool,
-        excluded: frozenset[OptionalLibrary],
+        excluded: LibrariesOff,
         config: ArchiveyConfig,
     ) -> tuple[MissingComponent, ...]:
         """``FormatAvailability.faster_with`` for a readable ``fmt``: the absent
@@ -848,7 +863,7 @@ class BackendRegistry:
         )
 
     def needs_excluded_package(
-        self, fmt: ArchiveFormat, excluded: frozenset[OptionalLibrary]
+        self, fmt: ArchiveFormat, excluded: LibrariesOff
     ) -> bool:
         """Whether the backend registered for ``fmt`` needs a module ``excluded`` turns
         off: its ``OPTIONAL_DEPENDENCY`` or one of its ``REQUIRED_MODULES``."""
@@ -873,7 +888,7 @@ class BackendRegistry:
         fmt: ArchiveFormat,
         *,
         replacement: type[FormatHandler] | None = None,
-        excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> type[ReadBackend]:
         """The backend class that opens ``fmt``: ``replacement``'s, else the registered
         one.
@@ -1148,6 +1163,21 @@ def list_supported_formats(
     return get_registry().list_supported_formats(
         None if config is None else config.formats
     )
+
+
+def list_known_libraries() -> list[OptionalLibrary]:
+    """Public query: every package that archivey or a registered plugin may decode
+    with, installed or not.
+
+    The :class:`~archivey.types.OptionalLibrary` constants, then the packages the
+    plugins name in ``requires`` and ``speedups``. ``FormatPolicy(exclude_libraries=)``
+    and ``only_libraries=`` take any of them.
+    """
+    libraries = list(core_names(OptionalLibrary))
+    for module in get_registry().plugin_libraries():
+        if not is_stdlib(module) and not is_excluded_module(module, libraries):
+            libraries.append(OptionalLibrary(module))
+    return libraries
 
 
 def list_known_formats() -> list[ArchiveFormat]:

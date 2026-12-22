@@ -230,7 +230,7 @@ The system SHALL define `CompressionAlgorithm`, frozen `CompressionMethod`, and
 `tuple[CompressionMethod, ...]` for filter chains:
 
 ```python
-class CompressionAlgorithm(Enum):
+class CompressionAlgorithm:  # an open name type; the constants' values
     STORED = "stored"
     DEFLATE = "deflate"
     DEFLATE64 = "deflate64"
@@ -253,6 +253,13 @@ class CompressionMethod:
     level: int | None = None
     properties: bytes | None = None
 ```
+
+`CompressionAlgorithm` SHALL be an open type as `ContainerFormat` is: constants for the
+methods archivey names, and any other well-formed name as a value. It SHALL NOT be a
+string: it equals only another `CompressionAlgorithm`, so a `FormatPolicy.exclude` set
+can hold `CompressionAlgorithm.XZ` and `StreamFormat.XZ` as two entries. A name in
+`FormatPolicy.exclude` that no decoder goes by SHALL raise `ArchiveyUsageError` when a
+call starts. Its `str()` SHALL stay `CompressionAlgorithm.XZ`.
 
 The enum SHALL be open-ended by appending new members over time. Unrecognized
 codec IDs SHALL map to `UNKNOWN` rather than raising. Ordinary RAR M1–M5 SHALL

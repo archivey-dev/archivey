@@ -137,6 +137,22 @@ line. How to write the entry: see
   declares `format = ArchiveFormat("zoo")`, a codec `stream_format =
   StreamFormat("lzham")`. A name a built-in or another plugin's container or
   compression has, in any case, is refused at registration.
+- **Breaking:** `OptionalLibrary` and `CompressionAlgorithm` are open types in the same
+  way: `OptionalLibrary("numpy")` is a value, and so is a method archivey has no
+  constant for. `CompressionAlgorithm` is still not a string. What the enums did
+  (iterating, `len()`, `X["NAME"]`, `__members__`) warns for this minor release.
+  `OptionalLibraryStr` is gone: the parameters take `str`.
+- **Breaking:** `FormatPolicy(only_libraries=)` turns off every package it does not
+  list, a plugin's own included. A plugin whose `requires` names a package needs it
+  listed; before, a package archivey did not use was always left on.
+  `exclude_libraries=` takes a plugin's packages too, and `allows_library()` answers for
+  them.
+- **Breaking:** A misspelled package in `exclude_libraries=` or `only_libraries=` is
+  refused by the call that uses the policy, not when the policy is built, still with
+  `ArchiveyUsageError`.
+- `archivey.core.list_known_libraries()` lists the packages archivey and the registered
+  plugins may decode with, and `ArchiveFormat.outer_stream` is the compression around a
+  whole file (`GZIP` for a `.tar.gz`), or `None`.
 - **Breaking:** `OptionalLibrary.PYCDLIB` is gone, as 0.6.0 announced. ISO images have
   needed no optional package since 0.6.0; a policy that names `"pycdlib"` now raises a
   usage error instead of a `DeprecationWarning`.

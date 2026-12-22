@@ -41,7 +41,9 @@ from archivey.internal.backends.rar.headers import (
 )
 from archivey.internal.backends.rar.rar3 import _parse_rar3_ext_time
 from archivey.internal.backends.rar.rar5 import load_vint
-from archivey.internal.excluded_libraries import OptionalLibrary
+from archivey.internal.excluded_libraries import (
+    LibrariesOff,
+)
 from archivey.internal.streams.crypto import AesParams, open_aes_decrypt_stage
 
 # RAR 1.5-4 block types and flags (``arcread.cpp`` / ``headers.hpp``).
@@ -161,9 +163,7 @@ class StoredHeader:
     split: bool
 
 
-def _decrypt(
-    ciphertext: bytes, key: bytes, iv: bytes, excluded: frozenset[OptionalLibrary]
-) -> bytes:
+def _decrypt(ciphertext: bytes, key: bytes, iv: bytes, excluded: LibrariesOff) -> bytes:
     return open_aes_decrypt_stage(AesParams(key=key, iv=iv), excluded=excluded).update(
         ciphertext
     )
@@ -203,7 +203,7 @@ def read_stored_header(
     offset: int,
     size: int,
     header_keys: HeaderKeys | None = None,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     damaged: bool = False,
 ) -> StoredHeader:
     """Read the header at ``offset`` (``size`` bytes, the walk's ``header_size``) again

@@ -355,26 +355,29 @@ archivey then reads as if those packages weren't there. A PPMd member raises
 `PackageNotInstalledError` when you open it, while the other members can still be read; a `.lz4`
 file with `lz4` excluded doesn't open; and an accelerator such as rapidgzip under `AUTO` falls back
 to the standard library. The error's `missing` names the package, and its `reason` says the policy
-turned it off. Each entry is an [`OptionalLibrary`][archivey.types.OptionalLibrary] member or its
-value, and any other name is refused, so a typo can't leave a package on. The setting only affects
-calls made with that config: other calls in the same program, on any thread, still use the package.
-`format_availability(fmt, config=...)` and `list_supported_formats(config=...)` answer with the
-excluded packages counted as missing. A plugin reader that imports a package itself honours the setting
-only if it checks `config.formats.allows_library(name)` itself.
+turned it off. Each entry is an [`OptionalLibrary`][archivey.types.OptionalLibrary] constant or a
+package's import name, which can be one only a plugin uses. The call refuses a name that neither
+archivey nor a registered plugin uses and that isn't installed, so a typo can't leave a package on.
+`archivey.core.list_known_libraries()` lists the names archivey and the registered plugins declare.
+The setting only affects calls made with that config: other calls in the same program, on any
+thread, still use the package. `format_availability(fmt, config=...)` and
+`list_supported_formats(config=...)` answer with the excluded packages counted as missing. A plugin
+reader that imports a package itself honours the setting only if it checks
+`config.formats.allows_library(name)` itself.
 
-`only_libraries=` is the allowlist form, as `only=` is of `exclude=`: every optional package it
-doesn't list is turned off, including any that a later archivey release adds. `only_libraries=set()`
-runs with no optional package. On Python 3.14 that also turns off the standard library's
-`compression.zstd`, which is listed as an optional package; list it to keep zstd:
+`only_libraries=` is the allowlist form, as `only=` is of `exclude=`: every package it doesn't list
+is turned off, including a plugin's and any that a later archivey release adds.
+`only_libraries=set()` runs with no optional package. On Python 3.14 that also turns off the
+standard library's `compression.zstd`, which is listed as an optional package; list it to keep zstd:
 
 ```python
 STDLIB_ONLY = ArchiveyConfig(formats=FormatPolicy(only_libraries=set()))
 WITH_AES = ArchiveyConfig(formats=FormatPolicy(only_libraries={L.CRYPTOGRAPHY}))
 ```
 
-It covers archivey's own optional packages, not a plugin's own modules: `plugins=False` turns
-plugins off. Zstandard comes from `compression.zstd` on Python 3.14 and `backports.zstd` before
-that, so list both to keep zstd on every version.
+A plugin's format that needs a package reads as not available until you list that package. Other
+standard library modules stay on. Zstandard comes from `compression.zstd` on Python 3.14 and
+`backports.zstd` before that, so list both to keep zstd on every version.
 
 `only=` and `exclude=` check the file you open, not what's inside it. `S.XZ` there means a file
 compressed with xz as a whole, such as a `.xz` or `.tar.xz` file, not the xz codec: a ZIP member

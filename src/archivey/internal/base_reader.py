@@ -1973,8 +1973,8 @@ class BaseArchiveReader(ArchiveReader):
             else f"{quoted(member.name)} copies {quoted(decoded.name)}, which is"
         )
         them = "it" if len({entry for _, entry in excluded}) == 1 else "them"
-        if all(method is entry for method, entry in excluded):
-            names = ", ".join(f"CompressionAlgorithm.{m.name}" for m, _ in excluded)
+        if all(method == entry for method, entry in excluded):
+            names = ", ".join(repr(m) for m, _ in excluded)
             message = (
                 f"{subject} compressed with {names}, which ArchiveyConfig.formats "
                 f"turns off: exclude= lists {them}."
@@ -1983,12 +1983,7 @@ class BaseArchiveReader(ArchiveReader):
             # The member's method is not the entry: name both, so the message
             # matches the member's ``compression``.
             names = "; and ".join(
-                f"CompressionAlgorithm.{m.name}"
-                if m is entry
-                else (
-                    f"CompressionAlgorithm.{m.name}, which decodes with "
-                    f"CompressionAlgorithm.{entry.name}"
-                )
+                f"{m!r}" if m == entry else f"{m!r}, which decodes with {entry!r}"
                 for m, entry in excluded
             )
             message = f"{subject} compressed with {names}; exclude= lists {them}."

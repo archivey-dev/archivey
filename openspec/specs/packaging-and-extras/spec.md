@@ -523,30 +523,36 @@ The `PackageNotInstalledError` for an excluded package SHALL list it in `missing
 `error-handling`, *PackageNotInstalledError carries its missing components*), with the
 policy as its `reason`.
 
-`exclude_libraries` SHALL take `OptionalLibrary` members or their string values
-(`OptionalLibraryStr`, a `Literal` of exactly those values), and store
-`frozenset[OptionalLibrary]`. Any other entry SHALL be refused at construction with
-`ArchiveyUsageError` that lists the accepted names; a misspelled name SHALL NOT be
-accepted and ignored. A policy
-that names a plugin (in `replace=`, or a plugin container in `only=`) whose `requires`
-holds an excluded package SHALL be refused at construction with `ArchiveyUsageError`.
-A registered plugin the policy does not name, whose `requires` holds an excluded
-package, SHALL read as NONE under that config, and opening one of its files SHALL raise
-`PackageNotInstalledError` naming the policy. Its content probe SHALL NOT run under that
-config, since a probe is not handed the policy and may import what `requires` names; a
-file only that probe recognises is then not detected. A `requires` entry names a module,
-and one inside an excluded package (`lz4.block` when `lz4` is excluded) counts as
-excluded.
+`exclude_libraries` SHALL take `OptionalLibrary` values or import names as strings, and
+store `frozenset[OptionalLibrary]`. A string that spells one of archivey's constants in
+any case, or with `-` for `_`, SHALL give that constant; any other SHALL be kept as
+written, since an import name may have capitals. Construction SHALL refuse with
+`ArchiveyUsageError` an entry that is not a well-formed name, and `zlib`, `bz2` and
+`lzma`. Every call that takes the policy SHALL refuse with `ArchiveyUsageError`, before
+it reads anything, a name that is not known: a misspelled name SHALL NOT be accepted and
+ignored. A name is known when it is one of archivey's constants, when a registered
+plugin or a `replace=` handler declares it or a module inside it (`requires`,
+`speedups`), or when it is an installed top-level package outside the standard library.
+A module inside a known package (`lz4.block`) SHALL be refused with the package's name.
+`archivey.core.list_known_libraries()` SHALL list the constants and the packages that
+registered plugins declare. A policy that names a plugin (in `replace=`, or a plugin
+container in `only=`) whose `requires` holds an excluded package SHALL be refused at
+construction with `ArchiveyUsageError`. A registered plugin the policy does not name,
+whose `requires` holds an excluded package, SHALL read as NONE under that config, and
+opening one of its files SHALL raise `PackageNotInstalledError` naming the policy. Its
+content probe SHALL NOT run under that config, since a probe is not handed the policy
+and may import what `requires` names; a file only that probe recognises is then not
+detected. A `requires` entry names a module, and one inside an excluded package
+(`lz4.block` when `lz4` is excluded) counts as excluded.
 
 `FormatPolicy.only_libraries` SHALL be the allowlist form: `None` (the default) allows
-every package, and a set SHALL turn off every `OptionalLibrary` it does not list,
-exactly as if `exclude_libraries` named it, including a member a later release adds.
-It SHALL take the same spellings and refuse the same names as `exclude_libraries`, and
-a package in both SHALL be refused at construction. It SHALL NOT affect a module that is
-not an `OptionalLibrary` (a plugin's own modules): `plugins` governs those.
-`FormatPolicy.allows_library(module)` SHALL answer whether a module, or the package it
-is part of, may run under the policy, combining both fields, and every check archivey
-makes SHALL agree with it.
+every package, and a set SHALL turn off every package it does not list, whether archivey
+or a plugin uses it, exactly as if `exclude_libraries` named it, including one a later
+release adds. Standard library modules other than `compression.zstd` SHALL stay on. It
+SHALL take the same spellings and refuse the same names as `exclude_libraries`, and a
+package in both SHALL be refused at construction. `FormatPolicy.allows_library(module)`
+SHALL answer whether a module, or the package it is part of, may run under the policy,
+combining both fields, and every check archivey makes SHALL agree with it.
 
 #### Scenario: only_libraries turns off every package it does not list
 
@@ -580,8 +586,16 @@ makes SHALL agree with it.
 #### Scenario: A misspelled library name is refused
 
 - **WHEN** a caller builds `FormatPolicy(exclude_libraries={"pyppm"})`
-- **THEN** construction raises `ArchiveyUsageError` that lists the `OptionalLibrary` names
-- **AND** a type checker reports the same call as an error
+  and passes it to a call such as `open_archive()`
+- **THEN** the call raises `ArchiveyUsageError` that lists archivey's own names, and
+  reads nothing from the source
+
+#### Scenario: only_libraries holds for a plugin's own package
+
+- **WHEN** a registered plugin's `requires` names the installed package `toylib`
+- **THEN** its format reads as `NONE` under `FormatPolicy(only_libraries={"lz4"})`, with
+  the policy as the `reason`
+- **AND** it opens under `FormatPolicy(only_libraries={"toylib"})`
 
 ### Requirement: The base package registers the archivey fsspec protocol
 

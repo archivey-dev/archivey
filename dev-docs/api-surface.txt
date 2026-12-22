@@ -48,6 +48,7 @@ attribute archivey.ArchiveFormat.ZLIB = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.ZST = ArchiveFormat(...)
 property archivey.ArchiveFormat.display_name: str
 method archivey.ArchiveFormat.file_extension(self) -> str
+property archivey.ArchiveFormat.outer_stream: StreamFormat | None
 class archivey.ArchiveInfo()
 init archivey.ArchiveInfo(format: ArchiveFormat, format_version: str | None, is_solid: bool, member_count: int | None, comment: str | None, is_encrypted: bool, is_multivolume: bool, cost: CostReceipt, extra: ArchiveInfoExtra = <factory>) -> None
 field archivey.ArchiveInfo.comment: str | None
@@ -284,7 +285,7 @@ class archivey.FormatDetectionError(OpenError)
 init archivey.FormatDetectionError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.FormatDetectionError.report: ExtractionReport | None
 class archivey.FormatPolicy()
-init archivey.FormatPolicy(*, only: Iterable[ContainerFormat | StreamFormat] | None = None, exclude: Iterable[ContainerFormat | StreamFormat | CompressionAlgorithm] = (), plugins: bool = True, replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None, exclude_libraries: Iterable[OptionalLibrary | OptionalLibraryStr] = (), only_libraries: Iterable[OptionalLibrary | OptionalLibraryStr] | None = None) -> None
+init archivey.FormatPolicy(*, only: Iterable[ContainerFormat | StreamFormat] | None = None, exclude: Iterable[ContainerFormat | StreamFormat | CompressionAlgorithm] = (), plugins: bool = True, replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None, exclude_libraries: Iterable[OptionalLibrary | str] = (), only_libraries: Iterable[OptionalLibrary | str] | None = None) -> None
 field archivey.FormatPolicy.exclude: frozenset[ContainerFormat | StreamFormat | CompressionAlgorithm]
 field archivey.FormatPolicy.exclude_libraries: frozenset[OptionalLibrary]
 field archivey.FormatPolicy.only: frozenset[ContainerFormat | StreamFormat] | None
@@ -364,6 +365,7 @@ module archivey.core
 reexport archivey.core.detect_format = archivey.detect_format
 reexport archivey.core.format_availability = archivey.format_availability
 function archivey.core.list_known_formats() -> list[ArchiveFormat]
+function archivey.core.list_known_libraries() -> list[OptionalLibrary]
 function archivey.core.list_supported_formats(*, config: ArchiveyConfig | None = None) -> list[ArchiveFormat]
 reexport archivey.core.open_archive = archivey.open_archive
 reexport archivey.core.open_stream = archivey.open_stream
@@ -391,7 +393,7 @@ field archivey.types.BackendUse.kind: BackendKindStr
 field archivey.types.BackendUse.name: str
 field archivey.types.BackendUse.path: str | None = None
 field archivey.types.BackendUse.used_for: str
-class archivey.types.CompressionAlgorithm(Enum)
+class archivey.types.CompressionAlgorithm(OpenValue)
 open-enum archivey.types.CompressionAlgorithm
 value archivey.types.CompressionAlgorithm.STORED = 'stored'
 value archivey.types.CompressionAlgorithm.DEFLATE = 'deflate'
@@ -424,6 +426,8 @@ value archivey.types.CompressionAlgorithm.LZFSE = 'lzfse'
 value archivey.types.CompressionAlgorithm.LZVN = 'lzvn'
 value archivey.types.CompressionAlgorithm.ADC = 'adc'
 value archivey.types.CompressionAlgorithm.UNKNOWN = 'unknown'
+property archivey.types.CompressionAlgorithm.name: str
+property archivey.types.CompressionAlgorithm.value: str
 class archivey.types.CompressionMethod()
 init archivey.types.CompressionMethod(algo: CompressionAlgorithm, level: int | None = None, properties: bytes | None = None) -> None
 field archivey.types.CompressionMethod.algo: CompressionAlgorithm
@@ -534,8 +538,8 @@ value archivey.types.OnError.CONTINUE = 'continue'
 value archivey.types.OnError.KEEP_PARTIAL = 'keep_partial'
 reexport archivey.types.OnProblem = archivey.OnProblem
 alias archivey.types.OnSourceRead = Callable[[SourceProgress], None]
-class archivey.types.OptionalLibrary(StrEnum)
-enum archivey.types.OptionalLibrary
+class archivey.types.OptionalLibrary(OpenName)
+open-name archivey.types.OptionalLibrary
 value archivey.types.OptionalLibrary.PYPPMD = 'pyppmd'
 value archivey.types.OptionalLibrary.INFLATE64 = 'inflate64'
 value archivey.types.OptionalLibrary.BROTLI = 'brotli'
@@ -550,6 +554,8 @@ value archivey.types.OptionalLibrary.CRAMJAM = 'cramjam'
 value archivey.types.OptionalLibrary.GOOGLE_CRC32C = 'google_crc32c'
 value archivey.types.OptionalLibrary.CRC32C = 'crc32c'
 value archivey.types.OptionalLibrary.ARCHIVEY_SPEEDUPS = 'archivey_speedups'
+property archivey.types.OptionalLibrary.name: str
+property archivey.types.OptionalLibrary.value: str
 class archivey.types.OverwritePolicy(Enum)
 enum archivey.types.OverwritePolicy
 value archivey.types.OverwritePolicy.ERROR = 'error'

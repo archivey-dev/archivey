@@ -52,8 +52,9 @@ are read from core's format table, so they hold before any reader is imported.
 from __future__ import annotations
 
 import functools
+from collections.abc import Iterable
 from enum import Enum
-from typing import Literal, NoReturn, overload
+from typing import TYPE_CHECKING, Literal, NoReturn, overload
 
 from archivey.exceptions import (
     ArchiveyUsageError,
@@ -61,6 +62,7 @@ from archivey.exceptions import (
     _UsageValueError,
 )
 from archivey.internal.enum_args import normalize_spelling, spelling_table
+from archivey.internal.excluded_libraries import is_stdlib
 from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
 from archivey.internal.open_names import (
     core_names,
@@ -71,9 +73,14 @@ from archivey.internal.open_names import (
 from archivey.types import (
     _FORMAT_NAMES,
     ArchiveFormat,
+    CompressionAlgorithm,
     ContainerFormat,
+    OptionalLibrary,
     StreamFormat,
 )
+
+if TYPE_CHECKING:
+    from archivey.formats import FormatHandler
 
 __all__ = ["coerce_archive_format", "coerce_stream_or_archive_format"]
 
@@ -159,6 +166,55 @@ def unknown_name(name: ContainerFormat | StreamFormat) -> str | None:
         f"{name!r}, which is no {kind} archivey has and none a registered plugin adds: "
         "register the plugin first, or check the spelling."
     )
+
+
+def unknown_library(
+    name: OptionalLibrary, replacements: Iterable[type[FormatHandler]] = ()
+) -> str | None:
+    """What is wrong with ``name`` as a package to turn on or off, or ``None`` when
+    something may decode with it: archivey, a registered plugin, or one of
+    ``replacements`` (``FormatPolicy.replace``).
+
+    A plugin may use a package it does not declare (``require_library``), so an
+    installed one is known too: a misspelled name is not installed.
+    """
+    if is_core_name(name):
+        return None
+    from archivey.internal.native_codec import module_installed
+    from archivey.internal.registry import get_registry
+
+    known = [
+        *core_names(OptionalLibrary),
+        *get_registry().plugin_libraries(),
+        *(module for handler in replacements for module in handler.requires),
+    ]
+    if any(module == name or module.startswith(f"{name}.") for module in known):
+        return None
+    if is_stdlib(name):
+        return f"{name!r}, a standard library module, which cannot be turned off."
+    for module in known:
+        if name.startswith(f"{module}."):
+            return f"{name!r}, a module inside {module!r}: list the package."
+        if module.lower() == name.lower():
+            return f"{name!r}, which nothing decodes with; did you mean {module!r}?"
+    if "." not in name and module_installed(name):
+        return None
+    accepted = ", ".join(repr(lib.value) for lib in core_names(OptionalLibrary))
+    return (
+        f"{name!r}, a package that archivey and the registered plugins do not use and "
+        f"that is not installed. archivey's own: {accepted}."
+    )
+
+
+def unknown_method(name: CompressionAlgorithm) -> str | None:
+    """What is wrong with ``name`` as a method to turn off, or ``None``. No plugin can
+    declare a method yet, so only archivey's own are known."""
+    if is_core_name(name):
+        return None
+    for known in core_names(CompressionAlgorithm):
+        if known.value == normalize_spelling(name.value):
+            return f"{name!r}, which nothing decodes; did you mean {known!r}?"
+    return f"{name!r}, a method no decoder of archivey's or a plugin's goes by."
 
 
 def _checked_names(fmt: ArchiveFormat, *, call: str) -> ArchiveFormat:

@@ -190,12 +190,12 @@
   codecs and "may be replaced" as entry fields; a test that core's source names no
   moved format outside the hint table
   (done: the policy's two tables, the speed-up codecs and "may be replaced", all read
-  from `format_table`; left: the two public queries and the source test)
-- [ ] 2.1 `ContainerFormat`, `StreamFormat`, `OptionalLibrary` as open string types and
+  from `format_table`; the two queries, as `archivey.core.list_known_libraries()` and
+  `ArchiveFormat.outer_stream`; left: the source test, with step 3's hint table)
+- [x] 2.1 `ContainerFormat`, `StreamFormat`, `OptionalLibrary` as open string types and
   `CompressionAlgorithm` as an open non-string type, with core's constants;
   construction checks spelling only and touches no registry; membership is checked
   when a call resolves the name, before I/O
-  (done: `ContainerFormat` and `StreamFormat`; left: the library and method types)
 - [ ] 2.1a Tests: a known name whose package is missing, a typo at resolution, and a
   value built from a stored string before any discovery
   (done: the typo and the stored string, in `tests/test_open_names.py`; the missing
@@ -204,21 +204,20 @@
   a typed name in the wrong position at construction; `ArchiveFormat("gz")` and
   `FormatPolicy(exclude={ContainerFormat("xz")})` raise `ArchiveyUsageError` at
   resolution; `display_name` from the entries, with every pair name of today pinned
-- [ ] 2.1b `FormatPolicy` stores containers, streams and methods by role;
-  `only_libraries` by membership; a test that `exclude={StreamFormat("xz")}` still
-  reads an xz member of a ZIP
-  (done for containers and streams, with the test. They stay in the public sets as
-  given: one namespace and the check at the start of a call leave a name one role)
+- [x] 2.1b `FormatPolicy` stores containers, streams and methods by role;
+  `only_libraries` by membership; a test that `exclude={StreamFormat("xz")}` still reads
+  an xz member of a ZIP (They stay in the public sets as given: one namespace and the
+  check at the start of a call leave a name one role)
 - [x] 2.1d One namespace for container and stream names (R10): the registry refuses a
   name the other role owns, and a test pins that core's two lists do not overlap
   (the hint table's reservation across roles is task 3.6)
-- [ ] 2.1e Every core constant of the four types passes the spelling rule; names are
+- [x] 2.1e Every core constant of the four types passes the spelling rule; names are
   case-sensitive and two names differing only in case are refused
-  (done: containers and streams)
+  (a library whose name differs from a known one only in case is refused with the name
+  meant, not at registration: an import name may have capitals)
 - [x] 2.1g `format="ZIP"`, a mixed-case extension and a spelling alias still resolve,
   on an explicit open and in `format_availability()`
-- [ ] 2.2 Remove `PluginContainer`, `PluginStream` and the `Literal` spelling lists
-  (done; left: `OptionalLibraryStr`)
+- [x] 2.2 Remove `PluginContainer`, `PluginStream` and the `Literal` spelling lists
 - [ ] 2.2a `ExtraKey` and the generic overloads on `MemberExtra` and
   `ArchiveInfoExtra`; key constants for every format; the 62 per-key overloads
   removed; the conformance check that a reader sets only declared keys (R3); the two

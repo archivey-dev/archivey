@@ -1155,10 +1155,11 @@ When a module is missing, `format_availability()` reports the format as
 `PackageNotInstalledError`, as for a built-in format whose extra is not installed.
 
 A caller can turn an optional package off with `FormatPolicy(exclude_libraries=)`, or
-allow only some with `FormatPolicy(only_libraries=)`.
-archivey checks `requires` against it, so a plugin that names the package there needs
-nothing more: the format is reported as not available, and its content probe does not run. A
-probe is not handed the policy, so it must not import anything `requires` does not
+allow only some with `FormatPolicy(only_libraries=)`. Both take any package, yours included, so a
+caller who allows only some has to list every package your plugin needs. Say in your documentation
+which ones those are. archivey checks `requires` against it, so a plugin that names the package
+there needs nothing more: the format is reported as not available, and its content probe does not
+run. A probe is not handed the policy, so it must not import anything `requires` does not
 name. A plugin that imports an optional package only for some files, outside
 `requires`, checks `context.config.formats.allows_library("pyppmd")` itself before it imports
 the package, and raises `PackageNotInstalledError` with a `MissingComponent` whose

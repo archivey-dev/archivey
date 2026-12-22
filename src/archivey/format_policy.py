@@ -15,9 +15,12 @@ from typing import TYPE_CHECKING, ClassVar, cast
 
 from archivey.exceptions import _UsageTypeError, _UsageValueError
 from archivey.internal.arg_checks import check_instance
-from archivey.internal.enum_args import coerce_enum_collection
-from archivey.internal.excluded_libraries import is_excluded_module
-from archivey.internal.open_names import is_plugin_name
+from archivey.internal.excluded_libraries import (
+    LibrariesOff,
+    PolicyLibraries,
+    is_excluded_module,
+)
+from archivey.internal.open_names import coerce_name, is_plugin_name
 from archivey.internal.overrides import override
 from archivey.types import (
     ArchiveFormat,
@@ -25,7 +28,6 @@ from archivey.types import (
     CompressionMethod,
     ContainerFormat,
     OptionalLibrary,
-    OptionalLibraryStr,
     StreamFormat,
 )
 
@@ -50,8 +52,6 @@ _CALL = "FormatPolicy()"
 
 
 def _entry_name(entry: _ExcludeEntry) -> str:
-    if isinstance(entry, CompressionAlgorithm):
-        return f"CompressionAlgorithm.{entry.name}"
     return repr(entry)
 
 
@@ -130,36 +130,36 @@ _STDLIB_CODECS = frozenset({"zlib", "bz2", "lzma"})
 def _coerce_libraries(
     values: object, param: str = "exclude_libraries="
 ) -> frozenset[OptionalLibrary]:
-    """``exclude_libraries=`` or ``only_libraries=`` as a frozenset of members,
-    refusing any other name."""
-    if isinstance(values, OptionalLibrary):
-        # A StrEnum member is a str, so the shared helper would call it a bare string.
+    """``exclude_libraries=`` or ``only_libraries=`` as a frozenset of names.
+
+    A string that spells one of archivey's own packages in any case, or with ``-`` for
+    ``_``, gives its constant; any other is an import name as written, which
+    :meth:`FormatPolicy._check_names` looks up when a call starts.
+    """
+    if isinstance(values, (str, bytes)) or not isinstance(values, Iterable):
         raise _UsageTypeError(
-            f"{_CALL} takes a set of OptionalLibrary for {param}, but got the single "
-            f"member OptionalLibrary.{values.name}. Pass a set, e.g. "
-            f"{{OptionalLibrary.{values.name}}}."
+            f"{_CALL} takes a set of OptionalLibrary (or package import names) for "
+            f"{param}, but got {values!r}. Pass a set, e.g. "
+            "{OptionalLibrary.PYPPMD}."
         )
-    if isinstance(values, Iterable) and not isinstance(values, (str, bytes)):
-        # Read once: a generator would be empty for the conversion below, and an
-        # exclusion read as empty silently turns the excluded code back on.
-        values = tuple(values)
-        stdlib = sorted(
-            v for v in values if isinstance(v, str) and v.lower() in _STDLIB_CODECS
+    libraries = frozenset(
+        coerce_name(value, OptionalLibrary, call=_CALL, param=param) for value in values
+    )
+    stdlib = sorted(lib.value for lib in libraries if lib.lower() in _STDLIB_CODECS)
+    if stdlib:
+        raise _UsageValueError(
+            f"{_CALL} got {', '.join(map(repr, stdlib))} in {param}: the "
+            "standard library codecs cannot be turned off, since core formats "
+            "decode with them. Refuse the containers and compressions that "
+            "carry them with only= or exclude= instead."
         )
-        if stdlib:
-            raise _UsageValueError(
-                f"{_CALL} got {', '.join(map(repr, stdlib))} in {param}: the "
-                "standard library codecs cannot be turned off, since core formats "
-                "decode with them. Refuse the containers and compressions that "
-                "carry them with only= or exclude= instead."
-            )
-    return coerce_enum_collection(values, OptionalLibrary, call=_CALL, param=param)
+    return libraries
 
 
 def _check_named_plugins(
     replace: Mapping[ContainerFormat, type[IndexedFormatHandler]],
     only: frozenset[_FormatEntry] | None,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> None:
     """Refuse a policy that names a plugin needing a package it excludes.
 
@@ -395,8 +395,11 @@ class FormatPolicy:
     exclude_libraries: frozenset[OptionalLibrary]
     """Optional packages that read as not installed in this call.
 
-    Each entry is an :class:`~archivey.types.OptionalLibrary` member or its value, such as
-    ``"pyppmd"``; any other name is refused when the policy is built. An excluded
+    Each entry is an :class:`~archivey.types.OptionalLibrary` or its name as a string,
+    such as ``"pyppmd"``, for a package that archivey or a plugin decodes with. A name
+    nothing uses is refused when a call starts, so a typo cannot leave a package on:
+    it is known when archivey has a constant for it, a registered plugin names it (in
+    ``requires`` or ``speedups``), or a package of that name is installed. An excluded
     package decodes nothing in the call, inside an archive as for a whole file, and
     one that archivey imports on first use (``brotli``, ``pyppmd``, ``inflate64``,
     ``rapidgzip``) is not imported for it. What happens is what happens when the
@@ -417,30 +420,28 @@ class FormatPolicy:
     """The optional packages the call may decode with, or ``None`` for all of them.
 
     The allowlist form of :attr:`exclude_libraries`, as ``only`` is of ``exclude``:
-    every :class:`~archivey.types.OptionalLibrary` it does not list reads as not installed in
-    this call, with the same effects, including on a package a later archivey release
-    adds. ``only_libraries=set()`` runs with no optional package; on Python 3.14 that
-    also turns off the standard library's ``compression.zstd``, which is listed as one.
-    Both may be set,
-    as long as no package is in both.
+    every package it does not list reads as not installed in this call, with the same
+    effects, whether archivey or a plugin needs it, including a package a later
+    archivey release adds. ``only_libraries=set()`` runs with no optional package; on
+    Python 3.14 that also turns off the standard library's ``compression.zstd``, which
+    is listed as one. Both may be set, as long as no package is in both.
 
-    It covers archivey's own optional packages. A plugin's own modules are not
-    :class:`~archivey.types.OptionalLibrary` members, so it leaves them alone: ``plugins=``
-    turns plugins off. Zstandard runs on ``compression.zstd`` where the interpreter has
+    A plugin whose ``requires`` names a package has it listed here too, or its format
+    reads as not available. The standard library's other modules are not packages, so
+    they stay on. Zstandard runs on ``compression.zstd`` where the interpreter has
     it and ``backports.zstd`` otherwise, so list both to keep zstd everywhere."""
 
-    _libraries_off: frozenset[OptionalLibrary] = field(
-        init=False, repr=False, compare=False
-    )
+    _libraries_off: LibrariesOff = field(init=False, repr=False, compare=False)
     """Every package the call reads as not installed: :attr:`exclude_libraries`, and
     each one :attr:`only_libraries` does not list. Every check reads this, never the
     two fields."""
 
-    _plugin_names: tuple[ContainerFormat | StreamFormat, ...] = field(
+    _plugin_names: tuple[_ExcludeEntry | OptionalLibrary, ...] = field(
         init=False, repr=False, compare=False
     )
-    """The containers and streams :attr:`only` and :attr:`exclude` list that archivey
-    has no constant for: what :meth:`_check_names` has to look up."""
+    """The names in :attr:`only`, :attr:`exclude`, :attr:`exclude_libraries` and
+    :attr:`only_libraries` that archivey has no constant for: what
+    :meth:`_check_names` has to look up."""
 
     # A hand-written __init__, as DiagnosticPolicy has: the parameters take any
     # iterable, and the fields always hold frozensets.
@@ -451,8 +452,8 @@ class FormatPolicy:
         exclude: Iterable[ContainerFormat | StreamFormat | CompressionAlgorithm] = (),
         plugins: bool = True,
         replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None,
-        exclude_libraries: Iterable[OptionalLibrary | OptionalLibraryStr] = (),
-        only_libraries: Iterable[OptionalLibrary | OptionalLibraryStr] | None = None,
+        exclude_libraries: Iterable[OptionalLibrary | str] = (),
+        only_libraries: Iterable[OptionalLibrary | str] | None = None,
     ) -> None:
         only_parsed = (
             None
@@ -497,7 +498,6 @@ class FormatPolicy:
             if only_libraries is None
             else _coerce_libraries(only_libraries, "only_libraries=")
         )
-        libraries_off = libraries
         if only_libs is not None:
             both_libs = only_libs & libraries
             if both_libs:
@@ -506,7 +506,7 @@ class FormatPolicy:
                     f"{_CALL} got packages in both only_libraries= and "
                     f"exclude_libraries=: {names}."
                 )
-            libraries_off = libraries | (frozenset(OptionalLibrary) - only_libs)
+        libraries_off = PolicyLibraries(libraries, only_libs)
         _check_named_plugins(replace_parsed, only_parsed, libraries_off)
         object.__setattr__(self, "replace", replace_parsed)
         object.__setattr__(self, "exclude_libraries", libraries)
@@ -515,15 +515,16 @@ class FormatPolicy:
         object.__setattr__(self, "only", only_parsed)
         object.__setattr__(self, "exclude", exclude_parsed)
         object.__setattr__(self, "plugins", plugins)
-        listed = (*(only_parsed or ()), *exclude_parsed)
+        listed = (
+            *(only_parsed or ()),
+            *exclude_parsed,
+            *libraries,
+            *(only_libs or ()),
+        )
         object.__setattr__(
             self,
             "_plugin_names",
-            tuple(
-                e
-                for e in listed
-                if not isinstance(e, CompressionAlgorithm) and is_plugin_name(e)
-            ),
+            tuple(e for e in listed if is_plugin_name(e)),
         )
 
     def _replacement_for(self, fmt: ArchiveFormat) -> type[IndexedFormatHandler] | None:
@@ -536,7 +537,8 @@ class FormatPolicy:
         return plugin if plugin is not None and plugin.format == fmt else None
 
     def _check_names(self, call: str) -> None:
-        """Refuse a container or stream name nothing goes by, when a call starts.
+        """Refuse a name nothing goes by, when a call starts: a container, a stream, a
+        compression method or a package.
 
         Not when the policy is built, so that one read from a config file loads
         before its plugins register. ``ContainerFormat("xz")`` is refused here too: a
@@ -544,10 +546,19 @@ class FormatPolicy:
         """
         if not self._plugin_names:
             return
-        from archivey.internal.format_args import unknown_name
+        from archivey.internal.format_args import (
+            unknown_library,
+            unknown_method,
+            unknown_name,
+        )
 
         for name in self._plugin_names:
-            problem = unknown_name(name)
+            if isinstance(name, OptionalLibrary):
+                problem = unknown_library(name, self.replace.values())
+            elif isinstance(name, CompressionAlgorithm):
+                problem = unknown_method(name)
+            else:
+                problem = unknown_name(name)
             if problem is not None:
                 raise _UsageValueError(
                     f"{call} got a FormatPolicy that lists {problem}"
@@ -561,9 +572,10 @@ class FormatPolicy:
         """Whether the call may decode with ``module``, an import name.
 
         ``False`` when :attr:`exclude_libraries` lists the package ``module`` is or is
-        part of (``lz4.block`` is part of ``lz4``), or :attr:`only_libraries` does not
-        list it. A name that is not an :class:`~archivey.types.OptionalLibrary`, such as a
-        plugin's own module or ``zlib``, is always allowed. ``module`` is the exact
+        part of (``lz4.block`` is part of ``lz4``), or :attr:`only_libraries` is set and
+        does not list it, whether archivey or a plugin uses it. A standard library
+        module, such as ``zlib``, is always allowed, except ``compression.zstd``, which
+        is an :class:`~archivey.types.OptionalLibrary`. ``module`` is the exact
         import name and is case-sensitive (``"LZ4"`` is not ``lz4``); a non-string raises
         ``ArchiveyUsageError``. A plugin reader that
         imports an optional package outside its ``requires`` asks this before it imports
@@ -635,7 +647,7 @@ class FormatPolicy:
         """
         if isinstance(codec, CompressionAlgorithm):
             listed = self._listed_method(codec)
-            if listed is codec:
+            if listed == codec:
                 return excluded_method_refusal(codec)
             if listed is not None:
                 return (

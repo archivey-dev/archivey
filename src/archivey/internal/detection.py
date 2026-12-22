@@ -134,7 +134,10 @@ from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
     collector_from_config,
 )
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+)
 from archivey.internal.logs import detection as logger
 from archivey.internal.open_names import is_plugin_name
 from archivey.internal.overrides import override
@@ -184,7 +187,6 @@ from archivey.types import (
 
 if TYPE_CHECKING:
     from archivey.internal.streams.codecs.base import CodecId
-    from archivey.types import OptionalLibrary
 
 # Decompressed bytes the inner-container probe decodes: enough to see a TAR ``ustar``
 # signature at offset 257 (one 512-byte header block covers it). Registration keeps a
@@ -587,7 +589,7 @@ def _probe_inner_container(
 def _inner_probe_input_limit(
     codec: CodecId,
     workspace: PrefixWorkspace | None,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> int | None:
     """How much compressed input the inner-container probe may read, or ``None`` when
     the probe must not run.
@@ -678,7 +680,7 @@ def _inner_candidates(
     stream_format: StreamFormat,
     formats: FormatPolicy | None,
     workspace: PrefixWorkspace | None,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> _InnerCandidates:
     """The registry's inner-container signals for a payload of ``stream_format``.
 
@@ -731,7 +733,7 @@ def _decode_inner_head(
     *,
     view_arrived: bool,
     workspace: PrefixWorkspace | None,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> tuple[bytes, bool]:
     """Decode the first :data:`INNER_CONTAINER_PROBE_BYTES` of the payload.
 

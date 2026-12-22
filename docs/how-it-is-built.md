@@ -121,7 +121,7 @@ of release may change:
 
 - **A patch release (0.2.1)** fixes bugs and makes improvements that need no change in your
   code. It may read archives it used to refuse, report a new
-  [diagnostic code](errors-and-diagnostics.md), or add a value to an enum that says it is
+  [diagnostic code](errors-and-diagnostics.md), or add a value to a type that says it is
   open-ended, such as `CompressionAlgorithm`. It doesn't add, remove or change a function,
   class, parameter or attribute. A new code that `DiagnosticPolicy.STRICT` raises waits for a
   minor release, unless it reports damage archivey should already have caught.

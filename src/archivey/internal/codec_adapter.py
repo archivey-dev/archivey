@@ -29,6 +29,7 @@ from archivey.internal.detection_workspace import (
 from archivey.internal.diagnostics_collector import resolve_collector
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
+    LibrariesOff,
     as_excluded,
     is_excluded_module,
 )
@@ -82,7 +83,6 @@ from archivey.types import (
     ContainerFormat,
     MagicSignature,
     MissingComponent,
-    OptionalLibrary,
     StreamFormat,
 )
 
@@ -121,7 +121,7 @@ class PluginCodec(StreamCodec):
 
     @override
     def missing_speedups(
-        self, excluded: frozenset[OptionalLibrary], config: ArchiveyConfig
+        self, excluded: LibrariesOff, config: ArchiveyConfig
     ) -> tuple[MissingComponent, ...]:
         del config
         return handler_missing_speedups(self.handler, excluded)
@@ -136,9 +136,7 @@ class PluginCodec(StreamCodec):
         return level
 
     @override
-    def requirement_under(
-        self, excluded: frozenset[OptionalLibrary]
-    ) -> MissingComponent | None:
+    def requirement_under(self, excluded: LibrariesOff) -> MissingComponent | None:
         """The first module in ``requires`` that ``excluded`` turns off or that does
         not import, else the first one, so a codec that needs any reports one."""
         requires = self.handler.requires
@@ -163,11 +161,11 @@ class PluginCodec(StreamCodec):
         return all(_optional(name) is not None for name in self.handler.requires)
 
     @override
-    def excluded_by(self, excluded: frozenset[OptionalLibrary]) -> bool:
+    def excluded_by(self, excluded: LibrariesOff) -> bool:
         return any(is_excluded_module(n, excluded) for n in self.handler.requires)
 
     @override
-    def available(self, excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS) -> bool:
+    def available(self, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:
         return not self.excluded_by(excluded) and self._backend_present()
 
     @override
@@ -205,7 +203,7 @@ class PluginCodec(StreamCodec):
 
 
 def handler_missing_speedups(
-    handler: CodecHandler, excluded: frozenset[OptionalLibrary]
+    handler: CodecHandler, excluded: LibrariesOff
 ) -> tuple[MissingComponent, ...]:
     """Each module of the handler's ``speedups`` that is not installed, or that
     ``excluded`` turns off (reported with the policy as its reason)."""

@@ -30,6 +30,7 @@ See [Opening an archive](opening.md).
 ::: archivey.types.BackendKindStr
 ::: archivey.core.list_supported_formats
 ::: archivey.core.list_known_formats
+::: archivey.core.list_known_libraries
 
 ## Readers and streams
 

@@ -83,7 +83,10 @@ from archivey.internal.backends.rar.headers import (
     _span_in_file,
     comment_metadata_bytes,
 )
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+)
 from archivey.internal.listing_limits import text_bytes
 from archivey.internal.password import wrong_password_error
 from archivey.internal.streams.streamtools import read_exact
@@ -92,7 +95,6 @@ from archivey.internal.timestamps import (
     dos_to_datetime,
 )
 from archivey.terminal import quoted
-from archivey.types import OptionalLibrary
 
 if TYPE_CHECKING:
     from archivey.internal.salvage import HeaderSearch
@@ -643,7 +645,7 @@ def _parse_rar3(
     *,
     password: str | bytes | None,
     kdf_cache: RarKdfCache,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
     sfx_offset: int,
     volume_index: int = 0,
     max_members: int | None,
@@ -757,7 +759,7 @@ class _Rar3Walk:
         *,
         password: str | bytes | None,
         kdf_cache: RarKdfCache,
-        excluded: frozenset[OptionalLibrary],
+        excluded: LibrariesOff,
         sfx_offset: int,
         volume_index: int,
         max_members: int | None,
@@ -1767,7 +1769,7 @@ def _rar3_decrypt_header(
     password: str | bytes,
     kdf_cache: RarKdfCache,
     *,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> _HeaderDecryptStream:
     key, iv = kdf_cache.rar3(password, salt)
     return _HeaderDecryptStream(source, key, iv, excluded=excluded)

@@ -40,7 +40,7 @@ from archivey import (
     format_availability,
 )
 from archivey.cli.format import format_format_label
-from archivey.core import list_known_formats
+from archivey.core import list_known_formats, list_known_libraries
 from archivey.types import (
     FormatAvailability,
     FormatSupport,
@@ -332,7 +332,7 @@ def unimportable_packages(skip: Collection[str] = ()) -> dict[OptionalLibrary, s
     failure, as it does when a codec imports the package.
     """
     broken: dict[OptionalLibrary, str] = {}
-    for library in OptionalLibrary:
+    for library in list_known_libraries():
         if library in skip:
             continue
         try:

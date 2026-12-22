@@ -21,10 +21,10 @@ from typing import BinaryIO
 
 from archivey.exceptions import CorruptionError
 from archivey.internal.config import KeyDerivationBudget
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.password import wrong_password_error
 from archivey.internal.streams.crypto import AesParams, open_aes_decrypt_stage
 from archivey.internal.streams.streamtools import read_exact
-from archivey.types import OptionalLibrary
 
 _RAR_MAX_PASSWORD = 127
 _RAR_MAX_KDF_SHIFT = 24
@@ -110,7 +110,7 @@ class _HeaderDecryptStream:
         key: bytes,
         iv: bytes,
         *,
-        excluded: frozenset[OptionalLibrary],
+        excluded: LibrariesOff,
     ) -> None:
         self._source = source
         self._stage = open_aes_decrypt_stage(

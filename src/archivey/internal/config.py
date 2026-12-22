@@ -20,9 +20,12 @@ from archivey.config import (
     ProcessIsolation,
 )
 from archivey.exceptions import ResourceLimitError
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+)
 from archivey.internal.overrides import override
-from archivey.types import CompressionAlgorithm, OptionalLibrary
+from archivey.types import CompressionAlgorithm
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -184,7 +187,7 @@ class StreamConfig:
     says: one read of it can hold several whole members before the damage, which a
     lost decoder call would take with it."""
 
-    excluded_libraries: frozenset[OptionalLibrary] = NO_EXCLUSIONS
+    excluded_libraries: LibrariesOff = NO_EXCLUSIONS
     """The packages the caller's ``FormatPolicy`` turns off (``FormatPolicy._libraries_off``,
     from ``exclude_libraries`` and ``only_libraries``): a codec whose package it names
     opens as if the package were not installed."""

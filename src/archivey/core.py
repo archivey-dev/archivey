@@ -115,6 +115,7 @@ from archivey.internal.registry import (
     format_availability,
     get_registry,
     list_known_formats,
+    list_known_libraries,
     list_supported_formats,
 )
 from archivey.internal.remote import (
@@ -213,6 +214,7 @@ __all__ = [
     "detect_format",
     "format_availability",
     "list_known_formats",
+    "list_known_libraries",
     "list_supported_formats",
     "open_archive",
     "open_stream",
