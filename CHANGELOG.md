@@ -121,7 +121,7 @@ line. How to write the entry: see
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
-- **Breaking**, for type checkers only: `extra["zip.compress_type"]` with a string
+- **Breaking:** For type checkers only, `extra["zip.compress_type"]` with a string
   literal now reads as `object`. Use the key's constant for the value's type:
   `extra[ZipExtra.COMPRESS_TYPE]` is an `int`. The dictionaries hold the same keys and
   values as before.
