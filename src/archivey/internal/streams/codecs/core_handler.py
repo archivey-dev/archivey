@@ -125,6 +125,11 @@ class CoreHandlerCodec(StreamCodec):
     ) -> BinaryIO:
         excluded = config.excluded_libraries
         if not super().available(excluded) and not self._uses_speedup(config):
+            if self._speedup(excluded, isolated=False):
+                # Only a decoder child is missing, and the package would need one too.
+                from archivey.internal.kernels.child import no_child_error
+
+                raise no_child_error(self.stream_name)
             raise self._missing(
                 f"{self.stream_name} streams", note=self.missing_note, excluded=excluded
             )
@@ -235,8 +240,8 @@ def core_handler_codec(
     has a content probe, for a stream with no magic (Brotli): detection then runs it,
     loading the handler. ``speedup_runs`` is the ``kernels`` function that says whether
     archivey-speedups decodes the format too, without the ``requirement``. A member
-    method that is no file format (raw LZO1X) has no
-    ``stream_format`` and no ``magic``."""
+    method that is no file format (raw LZO1X) has no ``stream_format`` and no
+    ``magic``."""
     signatures: tuple[MagicSignature, ...] = ()
     if stream_format is not None:
         fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
