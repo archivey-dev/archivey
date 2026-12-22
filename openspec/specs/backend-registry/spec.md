@@ -24,8 +24,8 @@ selection.
 
 The system SHALL register all known core and optional backends from core's format table
 (`format-manifest`) on the registry's first use, not when `archivey` imports. A missing
-optional dependency SHALL make a format known but unavailable, not unknown, and neither
-the import nor the registration MUST fail.
+optional dependency SHALL make a format known but unavailable, not unknown, and the
+import and the registration MUST NOT fail.
 
 Each backend SHALL declare dependency metadata as data. Availability SHALL be derived
 centrally from the module-or-`None` sentinel idiom (`_optional("lz4")` returns module

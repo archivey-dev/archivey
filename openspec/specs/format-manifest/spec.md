@@ -23,17 +23,23 @@ manifests, the hint table and name ownership come in its later steps.
 
 Core SHALL list every format it reads as an entry in one table inside `archivey`
 (`internal/format_table.py`). An entry for a reader written against `archivey.formats`
-SHALL carry, as data, what its handler declares as class attributes: the format, its
-extensions, its signatures at a fixed offset, its trailers and the formats they
-preempt, the dotted path of its content probe, whether it takes a password, what it
+SHALL name its handler by dotted path and SHALL repeat, as data, what the handler
+declares as class attributes: the format, its extensions, its signatures at a fixed
+offset, the dotted path of its content probe, whether it takes a password, what it
 requires and the install hint, whether it reads in one pass, whether it decodes names
 in an encoding, and for an indexed handler the reason it cannot read a forward-only
-source. It SHALL name the handler, and optionally a refinement of another format and a
-check to run before open, by dotted path. A reader written against `BaseArchiveReader`
-SHALL be named by the dotted path of its backend class until it becomes a handler.
+source.
 
-A test SHALL hold every field of every entry equal to its handler's declaration, and
-SHALL import every dotted path the table names.
+The entry SHALL also carry what a handler cannot declare yet, which only the entry
+holds: its trailers and the formats they preempt, a refinement of another format (by a
+check's dotted path), a check to run before open, whether its signature may sit behind
+a self-extracting stub (with the stub-hit validator, and whether its reader scans the
+stub itself), and whether its reader searches past damage in salvage mode. A reader
+written against `BaseArchiveReader` SHALL be named by the dotted path of its backend
+class until it becomes a handler.
+
+A test SHALL hold every field the entry repeats from its handler equal to the handler's
+declaration, and SHALL import every dotted path the table names.
 
 #### Scenario: table and handler agree
 
@@ -61,7 +67,7 @@ fails to import SHALL raise.
 
 | Case | Expected |
 | --- | --- |
-| `import archivey` | No module under `archivey.internal.backends` is imported |
+| `import archivey` | No module that core's table names is imported (no reader module) |
 | First use of the registry | Only the `BaseArchiveReader` modules are imported |
 | Opening an ar archive in a fresh process | `ar_reader` is the only handler module imported |
 | A ZIP, a `.tar.gz` or a file that is no archive, opened in a fresh process | No handler module is imported |
