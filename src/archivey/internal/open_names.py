@@ -21,6 +21,7 @@ import functools
 import re
 import warnings
 from collections.abc import Iterator, Mapping
+from enum import Enum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
@@ -137,7 +138,8 @@ class _Named(metaclass=_OpenNameType):
                 f"{cls.__name__}() got {value!r}, which is not a well-formed name: use "
                 "ASCII letters, digits, '.', '_' and '-'."
             )
-        return cls._build(value)
+        # The text itself: a subclass of ``str`` may print as something else.
+        return cls._build(str.__str__(value))
 
     @property
     def value(self) -> str:
@@ -258,8 +260,8 @@ def coerce_name(value: object, cls: type[N], *, call: str, param: str) -> N:
     any case (``"ZIP"``, ``"SEVEN_Z"``), else as the name written."""
     if isinstance(value, cls):
         return value
-    # An ``Enum`` member or another open name is a string too, and a caller's mix-up.
-    if type(value) is not str:
+    # An ``Enum`` member or another open name may be a string too, and is a mix-up.
+    if not isinstance(value, str) or isinstance(value, (Enum, OpenName)):
         raise _UsageTypeError(
             f"{call} takes a {cls.__name__} (or its name as a string) for {param}, but "
             f"got {value!r} ({type(value).__name__})."

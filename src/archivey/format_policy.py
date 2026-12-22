@@ -544,7 +544,8 @@ class FormatPolicy:
 
         Not when the policy is built, so that one read from a config file loads
         before its plugins register. ``ContainerFormat("xz")`` is refused here too: a
-        name under the wrong type never becomes an exclusion.
+        name under the wrong type never becomes an exclusion. :meth:`allows` and
+        :meth:`allows_library` ask too: their answers must not differ from the open's.
         """
         if not self._plugin_names:
             return
@@ -571,7 +572,13 @@ class FormatPolicy:
                 )
 
     def allows(self, fmt: ArchiveFormat) -> bool:
-        """Whether ``fmt`` may open under this policy."""
+        """Whether ``fmt`` may open under this policy.
+
+        Raises:
+            ArchiveyUsageError: The policy lists a name that no format goes by, as
+                opening an archive with it does.
+        """
+        self._check_names("FormatPolicy.allows()")
         return self._refusal(fmt) is None
 
     def allows_library(self, module: OptionalLibrary | str) -> bool:
@@ -581,15 +588,16 @@ class FormatPolicy:
         part of (``lz4.block`` is part of ``lz4``), or :attr:`only_libraries` is set and
         does not list it, whether archivey or a plugin uses it. A standard library
         module, such as ``zlib``, is always allowed, except ``compression.zstd``, which
-        is an :class:`~archivey.types.OptionalLibrary`. ``module`` is the exact
-        import name and is case-sensitive (``"LZ4"`` is not ``lz4``); a non-string raises
-        ``ArchiveyUsageError``. A plugin reader that
-        imports an optional package outside its ``requires`` asks this before it imports
-        it.
+        is an :class:`~archivey.types.OptionalLibrary`. ``module`` is the exact import
+        name and is case-sensitive (``"LZ4"`` is not ``lz4``); a non-string raises
+        ``ArchiveyUsageError``, and so does a policy that lists a name nothing goes by,
+        as for :meth:`allows`. A plugin reader that imports an optional package outside
+        its ``requires`` asks this before it imports it.
         """
         check_instance(
             module, str, call="FormatPolicy.allows_library(module=…)", allow_none=False
         )
+        self._check_names("FormatPolicy.allows_library()")
         return not is_excluded_module(str(module), self._libraries_off)
 
     def _refusal(self, fmt: ArchiveFormat) -> str | None:

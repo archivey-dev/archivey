@@ -497,14 +497,15 @@ A plugin SHALL name its container or stream with a `ContainerFormat` or `StreamF
 archivey has no constant for. Containers and streams share one namespace, because
 `FormatPolicy` holds both in one set and they compare as strings. `register_format()`
 and `register_codec()` SHALL refuse with `ArchiveyUsageError` a name that equals a
-built-in or registered container or stream, or differs from one only in case.
+built-in or registered container or stream, or that `ArchiveFormat()` would read as one:
+one that differs only in case or in `-` for `_`, or is a constant's name (`seven_z`).
 `register_format()` SHALL refuse an extension a built-in format claims.
 
 #### Scenario: registration refusals
 
 | Case | Expected |
 | --- | --- |
-| Plugin container named `"zip"`, `"Zip"` or `"xz"` | `ArchiveyUsageError` |
+| Plugin container named `"zip"`, `"Zip"`, `"xz"`, `"raw-stream"` or `"seven_z"` | `ArchiveyUsageError` |
 | Plugin codec named `"zip"` or `"z"` (`"Z"` is a built-in stream) | `ArchiveyUsageError` |
 | Plugin extension `".tar"` | `ArchiveyUsageError` |
 | Same plugin registered twice | `ArchiveyUsageError` |
