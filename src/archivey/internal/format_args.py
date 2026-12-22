@@ -65,6 +65,7 @@ from archivey.internal.enum_args import normalize_spelling, spelling_table
 from archivey.internal.excluded_libraries import is_stdlib
 from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
 from archivey.internal.open_names import (
+    OpenName,
     _Named,
     core_names,
     core_spellings,
@@ -378,7 +379,7 @@ def coerce_archive_format(
         return None
     if isinstance(value, ArchiveFormat):
         return _checked_names(value, call=call)
-    # Before the string branch, and this ordering is the point: the two name types are
+    # Before the string branch, and this ordering is the point: the open name types are
     # strings, and so are the members of several of our enums, whose value is often
     # exactly an extension spelling. Read as a string, ``ContainerFormat.TAR`` would
     # coerce to ``ArchiveFormat.TAR``: the caller's half-specified assertion silently
@@ -390,7 +391,7 @@ def coerce_archive_format(
     if isinstance(value, StreamFormat):
         # Earns its own message: it is half of the pair, so naming the pairs ends it.
         _reject_stream_format(value, call=call)
-    if isinstance(value, (Enum, ContainerFormat)):
+    if isinstance(value, (Enum, OpenName)):
         _reject_wrong_type(value, call=call, expected="an ArchiveFormat")
     if isinstance(value, str):
         key = normalize_spelling(value)
@@ -424,7 +425,7 @@ def coerce_stream_or_archive_format(
     # as a spelling. ``ContainerFormat.ZIP`` would then coerce to
     # ``ArchiveFormat.ZIP``, refused only later by ``_resolve_stream_format``, for an
     # unrelated reason and with an unrelated message.
-    if isinstance(value, (Enum, ContainerFormat)):
+    if isinstance(value, (Enum, OpenName)):
         _reject_wrong_type(
             value, call=call, expected="a StreamFormat or an ArchiveFormat"
         )
@@ -453,10 +454,8 @@ def _usage_error_for(value: object) -> type[ArchiveyUsageError]:
     return _UsageValueError if isinstance(value, str) else _UsageTypeError
 
 
-def _reject_wrong_type(
-    value: Enum | ContainerFormat, *, call: str, expected: str
-) -> NoReturn:
-    """Refuse a container name or an enum member as a *type* error.
+def _reject_wrong_type(value: Enum | OpenName, *, call: str, expected: str) -> NoReturn:
+    """Refuse an enum member, or an open name of another type, as a *type* error.
 
     Reported as the wrong type rather than as an unrecognised spelling, which is what it
     is: ``ContainerFormat.TAR`` is not a misspelling of anything, it is half of the pair

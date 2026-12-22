@@ -430,6 +430,24 @@ def test_a_message_calls_an_open_name_what_it_is() -> None:
         archivey.open_archive("x.zip", format=CompressionAlgorithm.XZ)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("library", core_names(OptionalLibrary))
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda fmt: open_archive(_Unread(), format=fmt),
+        lambda fmt: open_stream(_Unread(), format=fmt),
+        format_availability,
+    ],
+)
+def test_a_library_is_no_spelling_of_a_format(
+    call: Callable[[Any], object], library: OptionalLibrary
+) -> None:
+    """``OptionalLibrary.LZ4`` is a string, and ``"lz4"`` spells a format."""
+    with pytest.raises(ArchiveyUsageError, match="got OptionalLibrary") as info:
+        call(library)
+    assert isinstance(info.value, TypeError)
+
+
 def test_known_libraries_are_archiveys_and_the_registered_plugins() -> None:
     own = list(core_names(OptionalLibrary))
     assert archivey.core.list_known_libraries() == own
