@@ -1054,7 +1054,9 @@ and damage (§5). Once reads from the start of a member over 64 KiB, whose codec
 a wrong key, have decoded its first 64 KiB, the password counts as confirmed, as a
 list's confirm would have: damage found after that raises as it would unencrypted
 (`CorruptionError`, `TruncatedError`). A read that spans that point is split there, so
-its failure is placed on the right side.
+its failure is placed on the right side. A read from a pipe follows the same rule, with
+one password or a list. It learns a bit-3 member's length only at the end: one that ends
+right at 64 KiB has only its CRC, and stays ambiguous.
 
 **A read that stops before the check is reported.** When nothing stronger than the cheap
 check accepted the password (one password), or a confirm used up its budget without

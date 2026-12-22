@@ -28,7 +28,8 @@ Module map:
 - :mod:`.shared` — ``SharedSource`` (concurrent independent views over one handle)
 - :mod:`.fullcount` — ``FullCountStream`` (full-count reads with no buffer)
 - :mod:`.locked` — ``LockedStream`` (whole-op lock wrapper)
-- :mod:`.kept` — ``KeptBytes`` / ``read_keeping`` (a failed read's bytes, kept for the retry)
+- :mod:`.kept` — ``KeptBytes`` / ``read_keeping`` / ``read_exact_keeping`` (a failed
+  read's bytes, kept for the retry)
 - :mod:`.solid` — ``SolidBlockReader`` (forward-only solid demux)
 - :mod:`.sparse` — ``SparseStream`` (a sparse file's logical bytes, holes as zeros)
 
