@@ -1647,6 +1647,7 @@ def _walk(area: bytes, max_members: int | None = None) -> tuple[WalkResult, int]
         claim=lambda lo, end: lo,
         cap=DecoderCap(),
         max_members=max_members,
+        refused=[],
     )
     return result, read
 
@@ -1729,6 +1730,35 @@ def test_an_end_header_past_max_members_raises_before_it_is_built(
     with pytest.raises(ResourceLimitError, match="max_members=4"):
         open_archive(io.BytesIO(damaged), config=_limited(4))
     assert parse.built == 0
+
+
+# ``kHeader kMainStreamsInfo kUnpackInfo kFolder``, 10,001 folders, not external.
+_FALSE_HEADER = b"\x01\x04\x07\x0b\xa7\x11\x00\x00"
+
+
+def test_a_name_that_starts_like_a_header_does_not_hide_the_end_header() -> None:
+    """R4 goes backwards, so a name in the end header is tried before the header's own
+    start. The count that its characters spell is over ``max_members``."""
+    names = {_FALSE_HEADER[:-2].decode("utf-16-le"): b""}
+    names |= {f"{i:05d}": b"" for i in range(1_500)}
+    names["last"] = b"data"
+    archive = write_7z(names, encode_header=False)
+    assert _FALSE_HEADER in archive
+    damaged = zero_start_header(archive) + bytes(600)
+    salvaged = _list(damaged, salvage=True, config=_limited(5_000))
+    assert salvaged.names == list(names)
+
+
+def test_data_that_starts_like_a_header_does_not_hide_the_header_copy() -> None:
+    """The same at a walk position, with the header's copy behind it."""
+    cut = NONSOLID[: next_header_span(NONSOLID)[0]]
+    at = _walk(cut)[0].streams[-1].end
+    moved = cut[:at] + _FALSE_HEADER + b"\x03" * 11_000 + cut[at:]
+    damaged = flip(moved, 13, 21, 29)  # the start header, so the area is the file
+    assert _list(damaged, salvage=True, config=_limited(5_000)).names == list(FILES)
+    # With no copy to find, the limit stands: the count may be a real header's.
+    with pytest.raises(ResourceLimitError, match="max_members=5000"):
+        open_archive(io.BytesIO(damaged[:-200]), config=_limited(5_000))
 
 
 def test_a_header_copy_past_max_members_raises() -> None:

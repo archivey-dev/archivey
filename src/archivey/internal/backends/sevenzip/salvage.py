@@ -29,6 +29,7 @@ from typing import Literal
 
 from archivey.exceptions import (
     CorruptionError,
+    ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
 )
@@ -454,28 +455,43 @@ def _starts_from_end(
 
 
 def header_parses_to_end(
-    data: bytes | memoryview, *, max_members: int | None, work: ParseWork | None = None
+    data: bytes | memoryview,
+    *,
+    max_members: int | None,
+    refused: list[ResourceLimitError],
+    work: ParseWork | None = None,
 ) -> int | None:
     """The length of the header block that starts ``data`` when it parses to its
-    final ``kEnd``, or ``None``. A header that names more than ``max_members`` files or
-    folders raises ``ResourceLimitError``, before its records are built. ``work`` is
-    charged for the parse."""
+    final ``kEnd``, or ``None``. One that names more than ``max_members`` files or
+    folders is ``None`` too, before its records are built, and its error is added to
+    ``refused``: it may be no header (a member's name can hold the bytes that start
+    one), so the caller tries the rest and raises the error only when no header loads.
+    ``work`` is charged for the parse."""
     try:
         _, consumed = parse_header_prefix(data, max_members=max_members, work=work)
     except (CorruptionError, TruncatedError, UnsupportedFeatureError):
+        return None
+    except ResourceLimitError as exc:
+        refused.append(exc)
         return None
     return consumed
 
 
 def zeroed_start_candidates(
-    read_at: ReadAt, file_size: int, budget: TailBudget, *, max_members: int | None
+    read_at: ReadAt,
+    file_size: int,
+    budget: TailBudget,
+    *,
+    max_members: int | None,
+    refused: list[ResourceLimitError],
 ) -> Iterator[tuple[int, bytes]]:
     """R4's candidates, nearest the end first: each header in the last
     :data:`TAIL_SEARCH` bytes that starts with ``17 06`` or ``01 04`` and parses to
     its ``kEnd`` with only zero bytes after it, as ``(start, header bytes)``. The
     caller decodes an encoded one and keeps the first that passes. At most
     :data:`R4_MAX_CANDIDATES` are given, and none once the parses cost
-    :data:`R4_WORK_FACTOR` times the tail."""
+    :data:`R4_WORK_FACTOR` times the tail. ``refused`` is as in
+    :func:`header_parses_to_end`."""
     lo = budget.claim(file_size - TAIL_SEARCH, file_size)
     if lo >= file_size:
         return
@@ -489,7 +505,7 @@ def zeroed_start_candidates(
             return
         index = start - lo
         consumed = header_parses_to_end(
-            view[index:], max_members=max_members, work=work
+            view[index:], max_members=max_members, refused=refused, work=work
         )
         if consumed is None or index + consumed < last_nonzero:
             continue

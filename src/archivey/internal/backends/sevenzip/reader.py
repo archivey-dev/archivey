@@ -1239,6 +1239,7 @@ class SevenZipReader(BaseArchiveReader):
             return read_exact(view, size)
 
         outcome = _SalvageOutcome()
+        refused: list[ResourceLimitError] = []
         signature = read_at(0, SIGNATURE_HEADER_SIZE)
         if len(signature) < SIGNATURE_HEADER_SIZE:
             return outcome
@@ -1249,7 +1250,7 @@ class SevenZipReader(BaseArchiveReader):
         budget = TailBudget(self._salvage_mode)
         if fields.start_header_crc_ok:
             outcome.header_start = SIGNATURE_HEADER_SIZE + fields.next_header_offset
-            find = self._reused_next_header(fields, read_at, file_size)
+            find = self._reused_next_header(fields, read_at, file_size, refused)
             if find is not None:
                 self._try_salvage_load(view, signature, find, outcome)
         elif start_header_is_zero(signature):
@@ -1259,6 +1260,7 @@ class SevenZipReader(BaseArchiveReader):
                 file_size,
                 budget,
                 max_members=self._config.listing_limits.max_members,
+                refused=refused,
             ):
                 find = EndHeaderFind(start, data, "R4", crc_checked=False)
                 if self._try_salvage_load(view, signature, find, outcome):
@@ -1277,7 +1279,13 @@ class SevenZipReader(BaseArchiveReader):
             budget.stopped(file_size)
             outcome.limit_reached = self._salvage_mode.limit_reached
         if outcome.archive is None and not outcome.limit_reached:
-            self._walk_packed_area(view, signature, read_at, file_size, budget, outcome)
+            self._walk_packed_area(
+                view, signature, read_at, file_size, budget, outcome, refused
+            )
+        if refused and (outcome.archive is None or outcome.content):
+            # No header loaded, and one that may be real names more than
+            # ``max_members`` members.
+            raise refused[0]
         return outcome
 
     def _walk_packed_area(
@@ -1288,6 +1296,7 @@ class SevenZipReader(BaseArchiveReader):
         file_size: int,
         budget: TailBudget,
         outcome: _SalvageOutcome,
+        refused: list[ResourceLimitError],
     ) -> None:
         """With no usable end header, walk the packed area. A header
         copy the walk finds is read as the end header; otherwise each stream found is
@@ -1343,6 +1352,7 @@ class SevenZipReader(BaseArchiveReader):
             claim=claim,
             cap=cap,
             max_members=max_members,
+            refused=refused,
             max_header=max_header,
         )
         outcome.limit_reached = state.limit_reached
@@ -1372,6 +1382,7 @@ class SevenZipReader(BaseArchiveReader):
         fields: SignatureHeaderFields,
         read_at: Callable[[int, int], bytes],
         file_size: int,
+        refused: list[ResourceLimitError],
     ) -> EndHeaderFind | None:
         """A next header that fails its CRC, or is cut, parsed as it stands: an
         encoded one is then checked by its folder CRC. ``None`` when it passes its CRC
@@ -1385,7 +1396,9 @@ class SevenZipReader(BaseArchiveReader):
         if len(data) == size and zlib.crc32(data) == fields.next_header_crc:
             return None
         consumed = header_parses_to_end(
-            data, max_members=self._config.listing_limits.max_members
+            data,
+            max_members=self._config.listing_limits.max_members,
+            refused=refused,
         )
         if consumed is None:
             return None

@@ -667,14 +667,19 @@ def _check_copy(
     streams: list[ContentStream],
     *,
     max_members: int | None,
+    refused: list[ResourceLimitError],
     work: ParseWork | None = None,
 ) -> HeaderCopy | None:
     """``data`` as a header copy at ``start``: a plain header with at least one file
     that parses to its ``kEnd`` and whose layout agrees with ``streams``. One that
-    names more than ``max_members`` files or folders raises ``ResourceLimitError``."""
+    names more than ``max_members`` files or folders is none, and its error is added to
+    ``refused`` (``salvage.header_parses_to_end``)."""
     try:
         header, consumed = parse_header_prefix(data, max_members=max_members, work=work)
     except (CorruptionError, TruncatedError, UnsupportedFeatureError):
+        return None
+    except ResourceLimitError as exc:
+        refused.append(exc)
         return None
     if not isinstance(header, PlainHeader) or not header.files:
         return None
@@ -774,11 +779,13 @@ class HeaderBudget:
     ``cap`` bytes decoded across all its LZMA1 candidates together, so that a tail
     of many candidates that each decode far costs one cap, not one each. The plain
     ones share one read of the area's end and one bound on their parses
-    (:data:`PLAIN_WORK_FACTOR`). A copy names at most ``max_members`` members."""
+    (:data:`PLAIN_WORK_FACTOR`). A copy names at most ``max_members`` members; the
+    errors of those that name more go to ``refused``."""
 
     cap: int
     left: int = -1
     max_members: int | None = field(kw_only=True)
+    refused: list[ResourceLimitError] = field(default_factory=list, kw_only=True)
     _tail: bytes | None = field(default=None, init=False, repr=False)
     _tail_start: int = field(default=0, init=False, repr=False)
     plain_work: ParseWork = field(
@@ -824,7 +831,13 @@ def _lzma1_copy(
     data = read_at(pos, min(span, _input_for(max_out)))
     decoded = decode_lzma1_prefix(data, max_out, cap)
     header.left -= len(decoded)
-    return _check_copy(pos, decoded, streams, max_members=header.max_members)
+    return _check_copy(
+        pos,
+        decoded,
+        streams,
+        max_members=header.max_members,
+        refused=header.refused,
+    )
 
 
 def copy_at(
@@ -850,6 +863,7 @@ def copy_at(
                 data,
                 streams,
                 max_members=header.max_members,
+                refused=header.refused,
                 work=header.plain_work,
             )
             if copy is not None:
@@ -1146,6 +1160,7 @@ def walk_packed_area(
     claim: ClaimFn,
     cap: DecoderCap,
     max_members: int | None,
+    refused: list[ResourceLimitError],
     max_header: int = MAX_NEXT_HEADER_SIZE,
 ) -> WalkResult:
     """Walk the packed area from offset 32 to ``end``: the streams at walk positions
@@ -1154,12 +1169,13 @@ def walk_packed_area(
     ``max_header`` bytes, decoded or plain, and so is the sum of the bytes decoded
     across all the walk's LZMA1 candidates (:class:`HeaderBudget`). Its trial
     decodes are held to ``cap``. A copy that names more than ``max_members`` members
-    raises ``ResourceLimitError``, and so do more than :data:`STREAMS_PER_MEMBER`
-    streams for each of them; the caller holds the streams it lists to
+    is passed over, with its error added to ``refused`` for the caller to raise when
+    no header loads. More than :data:`STREAMS_PER_MEMBER` streams for each of them
+    raise ``ResourceLimitError``; the caller holds the streams it lists to
     ``max_members`` (:func:`check_stream_count`)."""
     reader = CachedReader(read_at, end)
     result = WalkResult()
-    header = HeaderBudget(max_header, max_members=max_members)
+    header = HeaderBudget(max_header, max_members=max_members, refused=refused)
     resume = _walk_from(
         reader, read_at, SIGNATURE_HEADER_SIZE, end, result, header, cap
     )

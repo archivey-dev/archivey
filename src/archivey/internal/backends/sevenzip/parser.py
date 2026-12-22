@@ -936,7 +936,8 @@ def parse_header_prefix(
     runs to its ``kEnd`` and is long enough for that many files, so bytes that only
     start like a header do not raise it. A folder or unpack-stream count over it raises
     as soon as it is read, since the records it counts are built before the ``kEnd``:
-    there, bytes that only start like a header do raise it. ``work`` is charged what the parse cost,
+    there, bytes that only start like a header do raise it, so salvage raises that error
+    only when no other candidate loads. ``work`` is charged what the parse cost,
     whether it passes or not.
     """
     cur = _Cursor(data)
