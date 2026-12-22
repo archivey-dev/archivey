@@ -28,6 +28,7 @@ from archivey.formats import (
     MemberRecord,
     ReaderContext,
     ReaderSource,
+    SequentialReader,
     is_callback_error,
     register_format,
 )
@@ -37,6 +38,7 @@ from archivey.internal.nesting import NestAccount, NestDraws
 from archivey.internal.streams.callers_source import mark_source_callback
 from archivey.types import ArchiveMember, CompressionAlgorithm, MemberType
 from tests.test_format_api import ToyHandler, ToyReader, build_toya
+from tests.test_format_api_sequential import ToysHandler, build_toys
 
 
 def _unused(*args: object) -> object:
@@ -147,6 +149,20 @@ def test_what_the_open_decodes_counts_with_the_first_listing(
             refused if fails == "list" else nullcontext(),
         ):
             assert archive.read("a") == b"hello"
+
+
+def test_what_a_one_pass_open_decodes_counts_too() -> None:
+    class Handler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> SequentialReader:
+            context.charge_listing_decoded(1001)
+            return super().open_sequential(context)
+
+    data = io.BytesIO(build_toys([("a", MemberType.FILE, b"hello")]))
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=1000))
+    with registration_scope():
+        register_format(Handler)
+        with pytest.raises(ResourceLimitError, match="max_decoded_bytes=1000"):
+            open_archive(data, format="toys", config=config)
 
 
 @pytest.mark.parametrize("n", [-1, 1.5, False])

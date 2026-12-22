@@ -244,7 +244,8 @@ class BackendRegistry:
         self._plugin_classes: list[type[ReadBackend]] = []
         # The backend of each container in ``format_table.HINTED_FORMATS``: a stand-in
         # that reads nothing, until the package the table names registers its own.
-        # Either one is in ``_reader_classes``, so its signals count as archivey's.
+        # Either one is in ``_reader_classes``, so its signatures and extensions, which
+        # are the table's, count as archivey's. A content probe is the package's code.
         self._hinted: dict[ContainerFormat, type[ReadBackend]] = {}
         # A plugin container or stream name to its ``provider=``; one namespace.
         self._providers: dict[str, str | None] = {}
@@ -710,15 +711,18 @@ class BackendRegistry:
         content probe (Brotli, which has no magic; zlib, whose 2-byte header is too
         unspecific to trust on its own; LZMA Alone, whose properties byte is similarly
         too weak for exact magic). Probes accept ``prefix`` and optional
-        ``source_length=``.
+        ``source_length=``. A package's come last, also when it fills a hinted
+        format's place, so installing one changes no format archivey recognises.
         """
         probes: list[tuple[ArchiveFormat, ContentProbe]] = []
+        packaged = tuple(self._hinted.values())
         for cls in self._reader_classes:
-            probes.extend(cls.CONTENT_PROBES)
+            if cls not in packaged:
+                probes.extend(cls.CONTENT_PROBES)
         for codec in single_file_codecs():
             if codec.probes_content and codec.single_file_format is not None:
                 probes.append((codec.single_file_format, codec.content_probe))
-        for cls in self._plugin_classes:
+        for cls in (*packaged, *self._plugin_classes):
             probes.extend(cls.CONTENT_PROBES)
         return probes
 
