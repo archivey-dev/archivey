@@ -25,6 +25,8 @@ import os
 import re
 import sys
 import threading
+import zipfile
+import zlib
 from collections.abc import Generator, Iterable, Sequence
 from dataclasses import dataclass, field
 from importlib import metadata
@@ -52,6 +54,10 @@ packages claim the name. ``unreadable``: the manifest is missing or wrong.
 
 class PluginRefusedError(Exception):
     """Why a package's code may not run. The caller turns it into its own error."""
+
+
+class _DamagedListError(Exception):
+    """The distribution's list of installed files does not parse."""
 
 
 @dataclass(frozen=True)
@@ -223,8 +229,9 @@ def _own_files_only(
 
 
 def _put_finder_first() -> None:
-    """A finder that another thread puts in front after this, during the import itself,
-    is answered first. The module it gives is then refused only after it ran."""
+    """A finder that another thread, or the module being imported, puts in front after
+    this, during the import itself, is asked first. The module it gives is then refused
+    only after it ran."""
     # An earlier copy stays in the list, where it is never asked first. Another thread
     # may be going through the list for an import of its own, and would skip a finder if
     # one were taken out.
@@ -324,13 +331,11 @@ def _read(provider: str, points: list[metadata.EntryPoint]) -> FoundPlugin:
         package = _package(dist, provider, name)
     except PluginRefusedError as exc:
         return bad("refused", str(exc))
-    except Exception as exc:  # noqa: BLE001 - one package's damage is its own
-        # ``dist.files`` parses the list as it is asked, and a damaged one raises
-        # whatever the parser meets: ValueError, TypeError, csv.Error.
+    except _DamagedListError as exc:
         return bad("unreadable", f"its list of installed files is damaged: {exc}")
     try:
         data = _manifest_bytes(dist, package)
-    except Exception as exc:  # noqa: BLE001 - one package's damage is its own
+    except (OSError, LookupError, ValueError, zipfile.BadZipFile, zlib.error) as exc:
         return bad("unreadable", f"its {MANIFEST_NAME} could not be read: {exc}")
     try:
         manifest = read_manifest(data, package=name)
@@ -377,11 +382,20 @@ def _one_owner(
     )
 
 
+def _files(dist: metadata.Distribution) -> list[metadata.PackagePath]:
+    try:
+        return list(dist.files or ())
+    except Exception as exc:
+        # Only the parser runs here, and it raises whatever a damaged list makes it
+        # meet: ValueError, TypeError, csv.Error.
+        raise _DamagedListError(str(exc)) from exc
+
+
 def _package(dist: metadata.Distribution, provider: str, name: str) -> PluginPackage:
     prefix = f"{name}/"
     listed = frozenset(
         path
-        for each in dist.files or ()
+        for each in _files(dist)
         if (path := each.as_posix()).startswith(prefix) and ".." not in each.parts
     )
     if listed:
@@ -405,7 +419,7 @@ def _editable_directories(dist: metadata.Distribution) -> list[str]:
     except (ValueError, KeyError, TypeError):
         return []
     directories: list[str] = []
-    for each in dist.files or ():
+    for each in _files(dist):
         if len(each.parts) != 1 or each.suffix != ".pth":
             continue
         try:
@@ -485,8 +499,7 @@ def _exposes(dist: metadata.Distribution, package: str) -> bool:
 def _exposes_by_pth(dist: metadata.Distribution, package: str) -> bool:
     try:
         directories = _editable_directories(dist)
-    except Exception:  # noqa: BLE001 - one package's damage is its own
-        # Refused for its import hook, or its list does not parse.
+    except (PluginRefusedError, _DamagedListError):
         return False
     return any(
         os.path.isdir(os.path.join(directory, package))
