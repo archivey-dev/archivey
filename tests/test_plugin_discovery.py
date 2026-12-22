@@ -410,6 +410,57 @@ def test_metadata_without_a_name_or_version_does_not_stop_the_others(
     assert isinstance(_load("zoo-alpha", "zoo_a.reader:Handler"), type)
 
 
+def _append(site: Path, dist: str, name: str, data: bytes) -> None:
+    path = site / f"{dist.replace('-', '_')}-1.2.dist-info" / name
+    path.write_bytes((path.read_bytes() if path.exists() else b"") + data)
+    importlib.invalidate_caches()
+
+
+_DAMAGE = [
+    pytest.param("RECORD", b"zoo_b/x.py,,notanumber\n", id="size"),
+    pytest.param("RECORD", b"zoo_b/x.py,a,1,extra\n", id="columns"),
+    pytest.param("RECORD", b"\xff\n", id="list not UTF-8"),
+    pytest.param("RECORD", b"x" * 200_000 + b",,\n", id="field over csv's limit"),
+    pytest.param("METADATA", b"\xff\n", id="metadata not UTF-8"),
+    pytest.param("entry_points.txt", b"\n[other]\n\xff = x\n", id="points not UTF-8"),
+    pytest.param("entry_points.txt", b"\n[other]\nno sign\n", id="points no pair"),
+    pytest.param("direct_url.json", b"\xff", id="origin not UTF-8"),
+]
+
+
+@pytest.mark.parametrize("plugin", [True, False])
+@pytest.mark.parametrize(("name", "data"), _DAMAGE)
+def test_a_packages_damaged_metadata_does_not_change_the_others(
+    site: Path, name: str, data: bytes, plugin: bool
+) -> None:
+    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    _install(
+        site, "zoo-beta", _package("zoo_b"), points="b = zoo_b" if plugin else None
+    )
+    _append(site, "zoo-beta", name, data)
+    ours = {p.provider: p for p in find_plugins() if p.provider.startswith("zoo-")}
+    assert ours["zoo-alpha"].status == "found"
+    assert isinstance(_load("zoo-alpha", "zoo_a.reader:Handler"), type)
+    if plugin and name == "RECORD":
+        assert ours["zoo-beta"].status == "unreadable"
+        assert "list of installed files" in (ours["zoo-beta"].reason or "")
+
+
+def test_a_damaged_list_still_names_a_second_owner(site: Path, ran: list[str]) -> None:
+    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    _install(site, "rival", {"zoo_a/other.py": ""})
+    _append(site, "rival", "RECORD", b"\xff\n")
+    with pytest.raises(PluginRefusedError, match="rival"):
+        _load("zoo-alpha", "zoo_a.reader:Handler")
+    assert ran == []
+
+
+@pytest.mark.parametrize("name", ["zoo-alpha", "Zoo_Alpha", "zoo.alpha"])
+def test_a_plugin_is_found_by_any_spelling_of_its_name(site: Path, name: str) -> None:
+    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    assert _found(name).provider == "zoo-alpha"
+
+
 def test_an_incompatible_plugin_names_both_versions_and_its_formats(
     site: Path, ran: list[str]
 ) -> None:
