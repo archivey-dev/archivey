@@ -677,7 +677,8 @@ def _read_rar3_block(
 
     Nothing is checked but the framing: the CRC16 covers type-specific bytes, so the
     caller checks it. A header the file holds only part of raises
-    :class:`_RarHeaderCutError`; an invalid size raises :class:`_RarHeaderSizeError`.
+    :class:`_RarHeaderCutError`; an invalid size raises :class:`_RarHeaderSizeError`,
+    or a plain ``CorruptionError`` when the header's CRC16 matches.
     """
     header_offset = _archive_offset(header_fd)
     buf = read_exact(header_fd, _S_BLK_HDR.size)
@@ -701,7 +702,11 @@ def _read_rar3_block(
     pos = _S_BLK_HDR.size
     if flags & _RAR3_LONG_BLOCK:
         if header_size < pos + 4:
-            raise _RarHeaderSizeError(
+            # The size is too small, but the CRC16 it frames can still be checked. One
+            # that matches means the header was written this way, not damaged: it
+            # refuses the archive, as any other invalid field under a good CRC does.
+            written = header_crc == _crc32(hdata[2:]) & 0xFFFF
+            raise (CorruptionError if written else _RarHeaderSizeError)(
                 f"Invalid RAR3 header size: {header_size}, too small for the packed "
                 "size its flags declare"
             )

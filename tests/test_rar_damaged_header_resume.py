@@ -351,6 +351,21 @@ def test_a_header_size_that_cannot_be_one_keeps_the_members_before_it(
     assert "no later member of that volume is listed" in str(error)
 
 
+@pytest.mark.parametrize("size", [7, 10])
+def test_a_header_size_too_small_under_a_matching_crc_refuses_the_archive(
+    size: int,
+) -> None:
+    """A CRC16 that matches vouches for the size, so the header was written with no
+    room for the packed size it declares: not damage, and the open fails."""
+    data = (_FIXTURES / "basic_nonsolid__rar4.rar").read_bytes()
+    start = _headers(data)[2][0]
+    body = data[start + 2 : start + 5] + size.to_bytes(2, "little") + bytes(size - 7)
+    crc = (zlib.crc32(body) & 0xFFFF).to_bytes(2, "little")
+    crafted = data[:start] + crc + body + data[start + size :]
+    with pytest.raises(CorruptionError, match="too small for the packed size"):
+        open_archive(io.BytesIO(crafted))
+
+
 @pytest.mark.parametrize(("fixture", "at", "new"), _NO_SIZE)
 def test_a_main_header_size_that_cannot_be_one_is_refused_at_open(
     fixture: str, at: int, new: bytes
