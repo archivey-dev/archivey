@@ -631,6 +631,18 @@ def test_the_policy_error_names_each_off_plugin_once(clean_registry: None) -> No
     assert "GZIP" not in message
 
 
+def test_the_policy_error_leaves_out_a_plugin_whose_provider_is_listed(
+    clean_registry: None,
+) -> None:
+    # ``.toys.toy`` needs both plugins; only the codec's provider is barred.
+    register_format(ToysHandler, provider="toys-dist")
+    register_codec(ToyHandler, provider="toy-dist")
+    config = _config(providers={"archivey", "toys-dist"})
+    with pytest.raises(FormatDetectionError) as exc_info:
+        detect_format(io.BytesIO(bytes(600)), config=config)
+    assert "of the plugin formats TOY (providers=)" in str(exc_info.value)
+
+
 def test_an_off_plugins_extension_is_not_a_guess(
     clean_registry: None, tmp_path: Path
 ) -> None:

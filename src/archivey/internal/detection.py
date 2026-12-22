@@ -380,14 +380,6 @@ def _is_plugin_format(fmt: ArchiveFormat) -> bool:
     return is_plugin_name(fmt.container) or is_plugin_name(fmt.stream)
 
 
-def _plugin_name(fmt: ArchiveFormat) -> str:
-    """The plugin half of ``fmt``: its container, else its stream (``TOYS`` for
-    ``TOYS_GZIP``, ``TOY`` for ``TAR_TOY``)."""
-    if is_plugin_name(fmt.container):
-        return fmt.container.name
-    return fmt.stream.name
-
-
 def _provider_off(formats: FormatPolicy | None, fmt: ArchiveFormat) -> bool:
     """Whether ``fmt`` needs the code of a provider ``formats`` bars. Every other
     format is detected whatever the policy says, and refused after detection, so that
@@ -2034,7 +2026,7 @@ def _detect_format_body(
             detection,
             probes_stopped_by=probes_stopped_by,
             leading_scan_window=leading_scan_window,
-            off_formats=candidates.off_formats,
+            off_names=candidates.off_names,
         )
 
 
@@ -2055,8 +2047,8 @@ class _CandidateTables:
     """The tiers that lost an entry to the policy, to record as
     ``NOT_ENABLED_BY_POLICY`` once the workspace exists."""
 
-    off_formats: frozenset[ArchiveFormat]
-    """The formats of barred providers, named in the final error."""
+    off_names: frozenset[str]
+    """The containers and streams of barred providers, named in the final error."""
 
 
 def _candidate_tables(
@@ -2066,14 +2058,13 @@ def _candidate_tables(
     extension_map = registry.extension_map()
     probes = registry.content_probes()
     off_near = off_far = off_extension = off_probe = False
-    off_formats: set[ArchiveFormat] = set()
+    off_names: set[str] = set()
     if formats.providers is not None:
 
         def is_off(fmt: ArchiveFormat) -> bool:
-            if _provider_off(formats, fmt):
-                off_formats.add(fmt)
-                return True
-            return False
+            barred = formats._barred_names(fmt)
+            off_names.update(name.name for name in barred)
+            return bool(barred)
 
         kept_magic: list[MagicSignature] = []
         for e in magic_entries:
@@ -2122,7 +2113,7 @@ def _candidate_tables(
         if left_out
     )
     return _CandidateTables(
-        magic_entries, extension_map, probes, off_tiers, frozenset(off_formats)
+        magic_entries, extension_map, probes, off_tiers, frozenset(off_names)
     )
 
 
@@ -2599,7 +2590,7 @@ def _undetected_error(
     *,
     probes_stopped_by: str | None,
     leading_scan_window: int,
-    off_formats: frozenset[ArchiveFormat],
+    off_names: frozenset[str],
 ) -> FormatDetectionError:
     """The :class:`FormatDetectionError` that ends a pass no step answered.
 
@@ -2642,11 +2633,11 @@ def _undetected_error(
             f"first {leading_scan_window} bytes behind other data either; for one "
             "further in, pass format=."
         )
-    if off_formats:
+    if off_names:
         # Added to the advice above, not in its place: the file may be one of the
         # formats that advice reaches, and only the policy reaches an off plugin.
-        # Each plugin once, not each compressed pair it reads.
-        names = ", ".join(sorted({_plugin_name(f) for f in off_formats}))
+        # Each barred half, not each pair: the other half of a pair may be allowed.
+        names = ", ".join(sorted(off_names))
         message += (
             f" ArchiveyConfig.formats bars the providers of the plugin formats {names} "
             "(providers=), so they were not tried."
