@@ -144,9 +144,9 @@ def test_what_the_open_decodes_counts_with_the_first_listing(
         with (
             refused if fails == "open" else nullcontext(),
             open_archive(data, format="toya", config=config) as archive,
+            refused if fails == "list" else nullcontext(),
         ):
-            with refused if fails == "list" else nullcontext():
-                assert archive.read("a") == b"hello"
+            assert archive.read("a") == b"hello"
 
 
 @pytest.mark.parametrize("n", [-1, 1.5, False])
