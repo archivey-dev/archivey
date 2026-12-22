@@ -4,10 +4,11 @@ promises a later reader of config files."""
 from __future__ import annotations
 
 import dataclasses
+import enum
 import os
 import pathlib
 from collections.abc import Callable
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import pytest
 
@@ -19,6 +20,9 @@ from archivey.internal.named_options import (
     options_from_plain,
     options_to_plain,
 )
+
+if TYPE_CHECKING:
+    import datetime
 
 _ABS = os.path.abspath("unar-here")
 
@@ -84,6 +88,20 @@ class _Mutable:
     count: int = 1
 
 
+class _Pair(enum.Enum):
+    A = (1, 2)
+
+
+@dataclasses.dataclass(frozen=True)
+class _EnumOfTuples:
+    pair: _Pair = _Pair.A
+
+
+@dataclasses.dataclass(frozen=True)
+class _CheckerOnly:
+    when: datetime.date | None = None
+
+
 def test_an_options_class_declares_plain_fields() -> None:
     assert check_options_class(_Plain) is _Plain
 
@@ -93,6 +111,8 @@ def test_an_options_class_declares_plain_fields() -> None:
     [
         (_Callback, "_Callback.on_start"),
         (_Group, "_Group.names"),
+        (_EnumOfTuples, "_EnumOfTuples.pair"),
+        (_CheckerOnly, "_CheckerOnly declares .*datetime.*TYPE_CHECKING"),
         (_NoDefault, "no default"),
         (_Mutable, "frozen dataclass"),
         (object, "frozen dataclass"),

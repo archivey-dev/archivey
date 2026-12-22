@@ -38,10 +38,13 @@ _ENTRIES = [e for e in CORE_FORMATS if isinstance(e, HandlerEntry)]
 
 @pytest.mark.parametrize("entry", _ENTRIES, ids=lambda e: e.handler.rpartition(":")[2])
 def test_an_entry_says_what_its_handler_declares(entry: HandlerEntry) -> None:
+    # Core's table names code by path, so that registering imports no reader.
+    assert isinstance(entry.handler, str)
+    assert entry.probe is None or isinstance(entry.probe, str)
     handler = load(entry.handler)
     assert isinstance(handler, type) and issubclass(handler, FormatHandler)
     declared = entry_of(handler)
-    probe = None if entry.probe is None else load(str(entry.probe))
+    probe = None if entry.probe is None else load(entry.probe)
     assert probe is handler.probe
     # What a handler cannot declare is the table's own.
     for field in dataclasses.fields(declared):

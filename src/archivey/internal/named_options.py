@@ -24,7 +24,7 @@ from archivey.internal.format_table import CORE_FORMATS, load
 
 PlainValue = str | int | float | bool | None
 
-_PLAIN_TYPES = (str, int, float, Enum, pathlib.PurePath, type(None))
+_PLAIN_TYPES = (str, int, float, pathlib.PurePath, type(None))
 
 
 def _alternatives(hint: object) -> Iterator[object]:
@@ -40,6 +40,9 @@ def _alternatives(hint: object) -> Iterator[object]:
 
 
 def _is_plain(hint: object) -> bool:
+    if isinstance(hint, type) and issubclass(hint, Enum):
+        # Written as its value, so each member's has to be plain too.
+        return all(isinstance(member.value, (str, int, float)) for member in hint)
     return hint is os.PathLike or (
         isinstance(hint, type) and issubclass(hint, _PLAIN_TYPES)
     )
@@ -55,7 +58,13 @@ def check_options_class(cls: object) -> type[Any]:
         or not cast("Any", cls).__dataclass_params__.frozen
     ):
         raise _UsageTypeError(f"An options class is a frozen dataclass, got {cls!r}.")
-    hints = typing.get_type_hints(cls)
+    try:
+        hints = typing.get_type_hints(cls)
+    except NameError as exc:
+        raise _UsageTypeError(
+            f"{cls.__name__} declares a field with a type its module does not import at "
+            f"run time: {exc}. Import it outside TYPE_CHECKING."
+        ) from exc
     for field in dataclasses.fields(cls):
         if not all(map(_is_plain, _alternatives(hints[field.name]))):
             raise _UsageTypeError(
