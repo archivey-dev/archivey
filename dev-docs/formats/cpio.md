@@ -48,7 +48,7 @@ in the files §8 names explore each row's cases.
 | Every variant can be read forward-only: from a file, a seekable stream or a pipe, and inside the single-file compression streams archivey reads. This promises the capability, not that every operation makes exactly one pass | Initramfs images are usually compressed, and archives often arrive as a stream. The format allows it: there is no index (§1) |
 | `extra["cpio.variant"]` names the variant as GNU cpio's `-H` option does (`"bin"`, `"odc"`, `"newc"`, `"crc"`), and `"bin-be"` for a big-endian binary archive. An archive with afio's large header is `"odc"` | A caller that writes the archive again, or hands it to a tool that wants one variant (the kernel reads only newc and crc), needs the name that tool uses |
 | `format_version` is `None` | A header variant is not a version of the format. ar and TAR report `None` for their dialects too (§6) |
-| Files that share a device and inode number and have a link count above 1 are hard links to one another: one is the `FILE`, and a `HARDLINK` member always names a member listed before it. In newc and crc the name that carries the data is the `FILE`, so the listing's order can differ from the archive's. [Hard-link rules](#hard-link-rules) has the exact conditions | A link that points back can be resolved, and extracted, in one forward pass, as in every format. newc stores the data with the last name, so keeping the archive's order would leave the earlier names pointing forward (§6) |
+| Files that share a device and inode number and have a link count above 1 are hard links to one another: a name that is not a `FILE` is a `HARDLINK`, which always names a member listed before it. In newc and crc a name that carries data is a `FILE`, so the listing's order can differ from the archive's. [Hard-link rules](#hard-link-rules) has the exact conditions | A link that points back can be resolved, and extracted, in one forward pass, as in every format. newc stores the data with the last name, so keeping the archive's order would leave the earlier names pointing forward (§6) |
 | Plain CPIO reports `REQUIRES_SCANNING` listing and `DIRECT` access; inside a compression stream, `REQUIRES_DECOMPRESSION` and `SOLID` | Callers choose between one pass and lookups by these values (DR-10). They are what TAR and ar report for the same shapes |
 
 **Checksums**
@@ -76,7 +76,7 @@ in the files §8 names explore each row's cases.
 
 | Guarantee | Why |
 | --- | --- |
-| In salvage mode, damage before the trailer in an odc, newc or crc archive does not end the listing: the reader searches on for the next header and lists each member after the damage, flagged with `MEMBER_FOUND_BY_SCAN`. The pass still ends in the damage's error. [Salvage rules](#salvage-rules) has the exact conditions | A damaged header hides only its own member. Each later header still names its file, so those files can be recovered, and the flag tells the caller which ones rest on a search |
+| In salvage mode, damage before the trailer in an odc, newc or crc archive does not end the listing: the reader searches on for the next header and lists each member after the damage, flagged with `MEMBER_FOUND_BY_SCAN`. The pass still ends in the error of the first damage. [Salvage rules](#salvage-rules) has the exact conditions | A damaged header hides only its own member. Each later header still names its file, so those files can be recovered, and the flag tells the caller which ones rest on a search |
 
 ## 1. Shape
 
@@ -162,9 +162,10 @@ the same standing as the rules above. They hold with
 
 1. The search looks for headers of the variant the archive showed, or, when the start of
    the archive is lost, of any of odc, newc and crc. It looks at every 4 bytes for newc
-   and crc, whose headers are aligned. It looks at every byte for odc, after a lost
-   start until a confirmed header shows the variant, and where bytes lost from a
-   compressed stream leave the alignment unknown.
+   and crc, whose headers are aligned, and at every byte for odc. For any variant it
+   looks at every byte in two more cases: after a lost start, until a confirmed header
+   shows the variant, and where bytes lost from a compressed stream leave the alignment
+   unknown.
 2. A header is accepted when its magic matches, every numeric field parses, its name
    size is from 1 byte to 64 KiB, its name ends with a NUL there, and the archive holds
    all the data it declares.
