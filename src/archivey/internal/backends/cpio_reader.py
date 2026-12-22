@@ -506,7 +506,9 @@ class CpioReader(SequentialReader):
     def _read_entry(
         self, stream: ForwardStream, variant: Variant | None
     ) -> tuple[Header, bytes]:
-        """The next header and its name, the NUL taken off, and the name's padding.
+        """The next header and its name, and the name's padding. The NULs that end the
+        name are taken off: a writer may count several to align the data
+        (``dracut-cpio``, ``gen_init_cpio -a``).
         A header of another variant than ``variant``, the walk's, is damage."""
         header = self._read_header(stream, variant)
         raw = stream.read_exact(header.name_size)
@@ -515,7 +517,7 @@ class CpioReader(SequentialReader):
                 f"CPIO header at offset {header.offset}: the name is not NUL-terminated"
             )
         stream.skip(self._name_pad(header))
-        return header, raw[:-1]
+        return header, raw.rstrip(b"\0")
 
     # Salvage ------------------------------------------------------------------------
 

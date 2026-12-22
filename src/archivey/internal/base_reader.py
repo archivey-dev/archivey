@@ -2853,7 +2853,11 @@ class BaseArchiveReader(ArchiveReader):
                 raise
 
     def _report_unreadable_link_target(
-        self, member: ArchiveMember, exc: ArchiveyError
+        self,
+        member: ArchiveMember,
+        exc: ArchiveyError,
+        *,
+        member_id: int | None = None,
     ) -> None:
         """Leave a link whose target data cannot be read listed, targetless, and reported.
 
@@ -2889,6 +2893,7 @@ class BaseArchiveReader(ArchiveReader):
             # The archive does carry the target; reading it failed. Extraction fails
             # this member rather than dropping it under a status that reads as success.
             target_in_archive=True,
+            member_id=member_id,
         )
         # After the emit: if a strict policy raises there, the next look reports again.
         member._link_target_unreadable = True

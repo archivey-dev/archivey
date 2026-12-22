@@ -3650,32 +3650,73 @@ class SequentialReaderAdapter(_PluginAdapter):
             and member.link_target is None
             and not member._link_target_resolved
         ):
-            self._read_link_target(member, decoded, forward, length, index)
+            self._read_link_target(member, record, index)
         return member
 
     def _read_link_target(
-        self,
-        member: ArchiveMember,
-        decoded: _Decoded | None,
-        forward: ForwardStream,
-        length: int,
-        index: int,
+        self, member: ArchiveMember, record: _Span, index: int
     ) -> None:
         """Set a symlink's target from its data, for a format that stores it there
-        (``SequentialReader.link_target_in_data``), or report it too long."""
-        if decoded is not None:
+        (``SequentialReader.link_target_in_data``), or report it too long or damaged."""
+        decoded = record.decoded
+        target = b""
+        too_long = decoded is None and record.length > MAX_LINK_TARGET_BYTES
+        if not too_long:
             with self._translated_errors(member.name), self._handle_guard():
-                target = read_exact(decoded, MAX_LINK_TARGET_BYTES + 1)
-            if len(target) > MAX_LINK_TARGET_BYTES:
-                self._emit_link_target_too_long(member, member_id=index)
-            else:
-                member.link_target = target.decode("utf-8", errors="surrogateescape")
-        elif length > MAX_LINK_TARGET_BYTES:
+                target = (
+                    record.layer.forward.read_exact(record.length)
+                    if decoded is None
+                    else read_exact(decoded, MAX_LINK_TARGET_BYTES + 1)
+                )
+        if too_long or len(target) > MAX_LINK_TARGET_BYTES:
             self._emit_link_target_too_long(member, member_id=index)
+            return
+        damage = self._link_target_damage(member, record, target)
+        if damage is None:
+            # The kernel's CPIO writer counts the target's ending NUL in its size. No
+            # target ends in one, so the NULs at the end are the writer's.
+            member.link_target = target.rstrip(b"\0").decode(
+                "utf-8", errors="surrogateescape"
+            )
+        elif record.unlocked is PasswordConfirmVerdict.INCONCLUSIVE:
+            reason, message = self._locked_link_target_report(
+                member, unverified_data_error(damage.raw_message)
+            )
+            self._emit_link_target_unavailable(
+                member,
+                reason=reason,
+                message=message,
+                target_in_archive=True,
+                member_id=index,
+            )
         else:
-            with self._translated_errors(member.name), self._handle_guard():
-                target = forward.read_exact(length)
-            member.link_target = target.decode("utf-8", errors="surrogateescape")
+            self._report_unreadable_link_target(member, damage, member_id=index)
+
+    def _link_target_damage(
+        self, member: ArchiveMember, record: _Span, target: bytes
+    ) -> CorruptionError | None:
+        """What the checks of a member's data say about ``target``, a symlink's whole
+        data: the span's digests, and the listed size when a reader decoded it."""
+        expected = record.expected if record.expected is not None else member.hashes
+        size = member.size if record.decoded is not None else None
+        if not expected and not record.custom and size is None:
+            return None
+        parts = self._member_parts(
+            io.BytesIO(target),
+            member.name,
+            # Counted where it was read, by the walk.
+            track_output=False,
+            expected_hashes=expected or None,
+            expected_size=size,
+            custom_digests=record.custom,
+        )
+        try:
+            # The hasher can be the plugin's own.
+            with self._handle_guard(), self._member_stream(parts) as stream:
+                stream.read()
+        except CorruptionError as exc:
+            return exc
+        return None
 
     @override
     def _pass_reads_through_walk(self) -> bool:
