@@ -168,7 +168,7 @@ container with a string of its own, in ASCII letters, digits, `.`, `_` and `-`, 
 the stream out: `ArchiveFormat("toya")` has `StreamFormat.UNCOMPRESSED`. The name is what
 `format=` and the command line take too, so it may not already name a format or a
 compression: not a built-in one (`"zip"`, `"gz"`, `"TAR_GZ"` and the others) and not
-another plugin's. Another case, or `-` for `_`, does not make it a different name.
+another plugin's. Another case, or `-` for `_`, does not make a name free.
 `register_format()` refuses a plugin whose name is taken.
 
 A program can build `ArchiveFormat("toya")` before the plugin is registered, to read it
@@ -1412,8 +1412,8 @@ raises. The open then raises the exception unchanged.
 has no exact signature, as a format reader's `probe` does. A missing module in
 `requires` makes each format the codec is part of report `FormatSupport.NONE`.
 Registration refuses a `stream_format` that is not a `StreamFormat`, a name that a
-built-in format or another plugin uses (another case, or `-` for `_`, is the same name), and an
-extension that is already claimed, `.tar.<value>` included.
+built-in format or another plugin uses (another case, or `-` for `_`, does not make it free), and
+an extension that is already claimed, `.tar.<value>` included.
 
 A decoder that meets bad data may first return every good byte before the damage and
 raise only on a later call. Set `holds_back_errors` on the handler when it does: on a
