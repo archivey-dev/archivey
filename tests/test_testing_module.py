@@ -15,7 +15,7 @@ import pytest
 
 from archivey import testing
 from archivey.detection import DetectionConfidence
-from archivey.exceptions import ResourceLimitError
+from archivey.exceptions import ArchiveyUsageError, ResourceLimitError
 from archivey.formats import (
     FormatHandler,
     ForwardStream,
@@ -35,7 +35,7 @@ from archivey.testing import (
     check_not_detected,
     check_sample,
 )
-from archivey.types import ArchiveMember, MemberType
+from archivey.types import ArchiveFormat, ArchiveMember, ContainerFormat, MemberType
 from tests.test_format_api import TOYA, ToyHandler, ToyReader, build_toya
 from tests.test_format_api_sequential import ToysHandler, ToysReader, build_toys
 
@@ -174,6 +174,21 @@ def test_a_sample_that_is_detected_after_all_is_found() -> None:
     _fails("detection", "says detected=False", sample=sample)
 
 
+def test_a_format_that_is_another_one_s_bytes_passes() -> None:
+    """As a comic book is a ZIP: only the extension says so."""
+
+    class ByExtension(ToyHandler):
+        format = ArchiveFormat(ContainerFormat("toyb"))
+        magic = ()
+        extensions = (".toyb",)
+
+    register_format(ToyHandler)
+    register_format(ByExtension)
+    check_sample(FormatSample(_toya(), "toyb", FILES, detected=False))
+    with pytest.raises(AssertionError, match="is detected as TOYA, not TOYB"):
+        SAMPLE_CHECKS["detection"](FormatSample(_toya(), "toyb", FILES))
+
+
 class _NamesLate(ToysReader):
     """Names a member only once the caller is done with it, so the name is right in a
     listing and wrong in the pass that a pipe or a first read gives."""
@@ -291,13 +306,24 @@ def test_a_probe_that_says_yes_too_easily_is_found() -> None:
         check_not_detected("toya")
 
 
-def test_a_reader_that_writes_files_itself_is_found() -> None:
+def test_a_format_nothing_reads_is_a_usage_error() -> None:
+    register_format(ToyHandler)
+    with pytest.raises(ArchiveyUsageError, match="toyaa"):
+        check_not_detected("toyaa")
+
+
+@pytest.mark.parametrize("relative", [False, True])
+def test_a_reader_that_writes_files_itself_is_found(relative: bool) -> None:
     class Reader(ToyReader):
         def iter_members(self) -> Iterator[MemberRecord[tuple[int, int]]]:
             for record in super().iter_members():
                 stored = Path(os.fsdecode(record.member.raw_name or b""))
                 # The builder's own absolute name, not ``C:\\outside`` on Windows.
-                if Path(tempfile.gettempdir()) in stored.parents:
+                if (
+                    stored.as_posix() == "../outside"
+                    if relative
+                    else Path(tempfile.gettempdir()) in stored.parents
+                ):
                     stored.write_bytes(b"x")
                 yield record
 
@@ -306,8 +332,10 @@ def test_a_reader_that_writes_files_itself_is_found() -> None:
             return Reader(source, context)
 
     register_format(Handler)
+    before = Path.cwd()
     with pytest.raises(AssertionError, match="was written to"):
         check_extraction_stays_inside(lambda name: _toya({name: b"x"}), "toya")
+    assert Path.cwd() == before
 
 
 def test_a_builder_that_builds_nothing_is_an_error() -> None:
