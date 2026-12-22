@@ -127,7 +127,10 @@ def _junk() -> io.BytesIO:
 
 
 def _config(name: ContainerFormat | StreamFormat, param: str) -> ArchiveyConfig:
-    policy = FormatPolicy(**{param: {name}})  # type: ignore[arg-type]
+    names = {name}
+    policy = (
+        FormatPolicy(only=names) if param == "only" else FormatPolicy(exclude=names)
+    )
     return ArchiveyConfig(formats=policy)
 
 
