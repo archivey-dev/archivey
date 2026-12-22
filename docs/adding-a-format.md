@@ -745,12 +745,15 @@ These habits keep a crafted file from doing more than raising one of archivey's 
   `ReaderSource.size` when it is not `None`: it is `None` for a stream whose length
   archivey cannot learn cheaply. Refuse a count or length larger than the format can
   hold, and bound a count the format leaves wide open by `config.listing_limits`.
-- **Charge an index you decompress, before you decompress it.** Call
+- **Decompress an index in `iter_members()`, and charge it first.** Before you decode it, call
   `ReaderContext.charge_listing_decoded(size)` with its decoded size, which counts toward
   `ListingLimits.max_decoded_bytes`. Then decode it with `decompress_block()`, which stops at
-  `max_size`. If you keep the decoded index in memory while you list, also call
-  `charge_metadata(size, what="the index")`, which counts toward `max_metadata_bytes`. The
-  compressed bytes need a charge of their own only if you keep those too.
+  `max_size`. That charge counts only while archivey lists the members: in the handler's `open()`
+  or the reader's `__init__` it does nothing. If you keep the decoded index in memory while you
+  list, also call `charge_metadata(size, what="the index")`, which counts toward
+  `max_metadata_bytes`. If you keep it until the reader closes, call
+  `charge_retained_metadata()` in its place. The compressed bytes need `charge_metadata()` of
+  their own only if you keep those too.
 - **Walk trees with a loop and a set of what you have seen**, not recursion. A directory
   that lists itself is then an error, not a hang.
 - **Validate names** before you yield them. A name with `/` in a format that stores one
@@ -1846,7 +1849,7 @@ The other keys of a format are optional:
 | `extensions` | list of strings | `extensions` |
 | `signatures` | list of `{ offset, hex }` | `magic` |
 | `probe` | string, a path like `handler` | `probe` |
-| `sequential` | boolean | None: `true` for a `SequentialFormatHandler` |
+| `sequential` | boolean | No attribute. Has to be `true` for a `SequentialFormatHandler` |
 | `password` | boolean | `supports_password` |
 | `encoding` | boolean | `uses_encoding` |
 | `requires` | list of strings | `requires` |
