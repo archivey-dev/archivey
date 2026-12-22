@@ -5,7 +5,8 @@ test is that guard: the ``ExtraKey`` constants of ``archivey.types`` (the ``EXTR
 ones and each format's class) must equal the keys written under ``src/archivey/``.
 Deleting one constant (the check used ``zip.compress_type``) turns it red. Test-only
 keys (``synthetic.header_len``) stay on an allowlist. A format handler's
-``extra_keys`` must equal the keys its module writes.
+``extra_keys`` must equal the keys its module writes, and cover every key the fixtures
+read with.
 
 Matching is by constructor, not local name, including constructors nested in
 ``if`` / ``for`` / ``with`` / ``try`` and functions defined inside those
@@ -25,6 +26,8 @@ type strings must match the constants.
 from __future__ import annotations
 
 import ast
+import contextlib
+import io
 import re
 import sys
 import typing
@@ -33,10 +36,19 @@ from pathlib import Path
 import pytest
 
 import archivey.types as archivey_types
+from archivey import ArchiveFormat, ArchiveyError, StreamFormat, open_archive
 from archivey.formats import FormatHandler
-from archivey.internal.format_table import CORE_FORMATS, HandlerEntry, load
+from archivey.internal.format_table import (
+    CORE_FORMATS,
+    HandlerEntry,
+    handler_entry,
+    load,
+)
 from archivey.internal.streams.codecs import lzop_codec
-from archivey.types import ArchiveInfoExtra, ExtraKey, MemberExtra
+from archivey.types import ArchiveInfoExtra, ExtraKey, MemberExtra, TarExtra
+from tests.iso_minimal import minimal_iso
+from tests.lzop_build import make_lzop
+from tests.test_pkg import _PRODUCT
 
 REPO_SRC = Path(__file__).resolve().parents[1] / "src" / "archivey"
 REPO_TESTS = Path(__file__).resolve().parents[0]
@@ -413,7 +425,7 @@ def test_tests_do_not_invent_undeclared_extra_keys() -> None:
 
 
 def test_a_key_constant_is_final() -> None:
-    """Without ``Final`` a checker may widen the constant, and lose its value type."""
+    """A key is a public constant: ``Final`` has a checker refuse assigning to it."""
     source = (REPO_SRC / "types.py").read_text(encoding="utf-8")
     not_final = [
         ast.unparse(node)
@@ -462,6 +474,61 @@ def test_a_codec_handler_declares_the_keys_its_metadata_sets() -> None:
     assert set(lzop_codec.LzopHandler.extra_keys) == member
     assert not info
     assert not either
+
+
+def _read_extra_keys(
+    source: Path | io.BytesIO,
+) -> tuple[ArchiveFormat, set[str]] | None:
+    """The format ``source`` opens as, and the ``extra`` keys of its members up to the
+    first damage; ``None`` when it does not open (many fixtures must not)."""
+    try:
+        with open_archive(source) as reader:
+            keys = set(reader.info.extra)
+            with contextlib.suppress(ArchiveyError):
+                for member in reader:
+                    keys |= set(member.extra)
+            return reader.format, keys
+    except ArchiveyError:
+        return None
+
+
+def test_every_archive_reads_with_only_the_keys_its_handler_declares() -> None:
+    """The scans above see a write by its spelling in one module. This one sees what
+    came out, so a key written through a variable or by another module counts too."""
+    sources: list[Path | io.BytesIO] = [
+        path for path in sorted((REPO_TESTS / "fixtures").rglob("*")) if path.is_file()
+    ]
+    # The formats the fixtures lack.
+    sources += [io.BytesIO(minimal_iso()), io.BytesIO(_PRODUCT)]
+    shared = {key for key in _CONST_KEYS.values() if "." not in key}
+    # Each lists the members of TARs inside it, with the TAR reader's keys.
+    of_a_tar = {ArchiveFormat.DEB, ArchiveFormat.MAKESELF}
+    read: set[ArchiveFormat] = set()
+    undeclared: dict[str, set[str]] = {}
+    for source in sources:
+        opened = _read_extra_keys(source)
+        if opened is None:
+            continue
+        fmt, keys = opened
+        # The handler of ``.cpio.gz`` is CPIO's.
+        entry = handler_entry(ArchiveFormat(fmt.container, StreamFormat.UNCOMPRESSED))
+        if entry is None:
+            continue
+        handler = load(entry.handler)
+        assert isinstance(handler, type) and issubclass(handler, FormatHandler)
+        read.add(handler.format)
+        allowed = shared | set(handler.extra_keys)
+        if handler.format in of_a_tar:
+            allowed |= {str(k) for k in vars(TarExtra).values() if type(k) is ExtraKey}
+        if not keys <= allowed:
+            undeclared.setdefault(fmt.display_name, set()).update(keys - allowed)
+    assert not undeclared
+    assert read == {handler.format for handler, _ in _HANDLERS}
+
+
+def test_a_lzop_file_reads_with_only_the_keys_its_handler_declares() -> None:
+    opened = _read_extra_keys(io.BytesIO(make_lzop(b"data", name=b"a.txt")))
+    assert opened == (ArchiveFormat.LZOP, set(lzop_codec.LzopHandler.extra_keys))
 
 
 def test_docstring_keys_match_constants() -> None:

@@ -1002,7 +1002,7 @@ class ExtraKey(str, Generic[_V]):
     ``object``. A format plugin makes its own::
 
         class ZooExtra:
-            GENERATION = ExtraKey[int]("zoo.generation")
+            GENERATION: Final = ExtraKey[int]("zoo.generation")
 
     and lists them in its handler's ``extra_keys``. The type is for the type checker:
     archivey does not check the value.
@@ -1310,8 +1310,8 @@ class MemberExtra(_ExtraBag):
 
     A ``dict[str, object]``. A key constant (:class:`ExtraKey`) gives the value's type
     to a type checker, from a subscript and from ``.get()``:
-    ``extra[ZipExtra.COMPRESS_TYPE]`` is an ``int``. A plain string finds the same value,
-    typed ``object``. Each format has a class of constants in this module
+    ``extra[ZipExtra.COMPRESS_TYPE]`` is an ``int``. A plain string finds the same
+    value, typed ``object``. Each format has a class of constants in this module
     (:class:`ZipExtra`, :class:`TarExtra`, …): the part of the key after the dot, in
     capitals. The ``EXTRA_*`` constants name the keys several formats share.
 
