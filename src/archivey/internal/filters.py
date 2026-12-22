@@ -479,6 +479,18 @@ def disk_spelled(member: ArchiveMember) -> ArchiveMember:
     return member.replace(name=name, link_target=disk_target)
 
 
+def _names_root(name: str) -> bool:
+    """Whether ``name``, which has no ``..`` segment, is the destination itself: empty,
+    or nothing but ``.`` segments. Split at ``\\`` too, on every OS, as for ``..``: it
+    is a separator on Windows, and ``STANDARD`` writes it as ``/`` everywhere. On
+    Windows a segment of only dots and spaces adds nothing either, as Win32 trims it:
+    ``out\\...`` is ``out``."""
+    return all(
+        segment in ("", ".") or (_TRIMS_NAMES and not segment.strip(". "))
+        for segment in _SEP_SPLIT.split(name)
+    )
+
+
 def check_name_shape(member: ArchiveMember) -> None:
     """The checks of :func:`check_universal` that need no destination.
 
@@ -510,8 +522,7 @@ def check_name_shape(member: ArchiveMember) -> None:
             "Path traversal ('..') in member name", member_name=name
         )
 
-    rel = name.rstrip("/")
-    if member.type != MemberType.DIRECTORY and rel in ("", "."):
+    if member.type != MemberType.DIRECTORY and _names_root(name):
         raise FilterRejectionError(
             "Member name refers to the extraction root",
             member_name=name,
@@ -1159,7 +1170,8 @@ def extracted_top_segment(name: str) -> str:
 
 def extracted_top_key(name: str) -> str:
     """:func:`extracted_top_segment`, folded as :func:`collision_key` folds a name under
-    ``STANDARD``: NFC, case-folded, and a trailing dot or space trimmed.
+    ``STANDARD``: case and Unicode normalization folded, and a trailing dot or space
+    trimmed.
 
     Two names with the same key can land in one directory: ``STRICT`` trims the trailing
     dot or space, Win32 trims it too, and a case-insensitive filesystem (Windows, and
@@ -1263,6 +1275,24 @@ def sanitize_names(member: ArchiveMember) -> ArchiveMember:
     return member.replace(**changes) if changes else member
 
 
+# Whether ``\`` separates the segments of a path here. A module attribute, so a test
+# can take the Windows path on POSIX.
+_BACKSLASH_SEPARATES = os.sep == "\\"
+
+
+def folded_name(name: str) -> str:
+    """``name`` without its case and Unicode normalization: Unicode's canonical
+    caseless match (The Unicode Standard, D145), composed.
+
+    Decomposed before it is case-folded, and not only composed after: U+0390 folds to
+    three characters, while its upper case composes to two that fold to two others, so
+    folding the composed form keeps apart two spellings that macOS takes for one."""
+    if name.isascii():
+        return name.lower()
+    decomposed = unicodedata.normalize("NFD", name)
+    return unicodedata.normalize("NFC", decomposed.casefold())
+
+
 def collision_key(name: str, policy: ExtractionPolicy) -> str:
     """A key for a member's ``name`` that two names share whenever extraction with
     ``policy`` may write them to one file, on some filesystem.
@@ -1278,7 +1308,9 @@ def collision_key(name: str, policy: ExtractionPolicy) -> str:
 
     ``STRICT``/``STANDARD`` fold case and Unicode normalization so ``README``/``readme`` and
     NFC/NFD ``café`` collide on every platform; ``TRUSTED`` keys on the exact name (defer to
-    the local OS). Separators are normalized so ``a/b`` and ``a\\b`` share a key.
+    the local OS). ``a/b`` and ``a\\b`` share a key under ``STRICT`` and ``STANDARD``,
+    which write a ``\\`` as ``/`` or refuse it, and under ``TRUSTED`` on Windows, where
+    it is a separator. On POSIX ``TRUSTED`` writes them as two files.
 
     A trailing dot or space on a segment is dropped from the key too: Win32 trims it, so
     ``foo.`` and ``foo`` are one file on Windows. ``STRICT`` has already rewritten the name;
@@ -1288,10 +1320,11 @@ def collision_key(name: str, policy: ExtractionPolicy) -> str:
     ``apply_name_policy`` refuses under both policies but which reaches ``_physical_key``
     under ``TRUSTED`` (it keys as ``STANDARD``).
     """
-    rel = name.replace("\\", "/").rstrip("/")
     if policy is ExtractionPolicy.TRUSTED:
-        return rel
-    folded = unicodedata.normalize("NFC", rel).casefold()
+        if _BACKSLASH_SEPARATES:
+            name = name.replace("\\", "/")
+        return name.rstrip("/")
+    folded = folded_name(name.replace("\\", "/").rstrip("/"))
     if not folded.endswith((".", " ")) and "./" not in folded and " /" not in folded:
         return folded
     return "/".join(segment.rstrip(". ") or segment for segment in folded.split("/"))
