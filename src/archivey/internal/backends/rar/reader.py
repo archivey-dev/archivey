@@ -3212,9 +3212,10 @@ class RarReader(BaseArchiveReader):
             field = _timestamp_field_name(info, issue.field)
             self._emit_timestamp_invalid(member, index, replace(issue, field=field))
         # Pure; same predicate ``_rar_member_extra_and_link`` uses for extra keys.
-        if not _crc_is_tweaked(info) or self._unrar_password is not None:
+        if not _crc_is_tweaked(info) or self._passwords.candidates.has_passwords():
             return
-        # No password → cannot forward-transform; surface as unverifiable digests.
+        # No password and no provider to ask → no read can forward-transform; surface
+        # as unverifiable digests.
         for algo, present in (
             (HashAlgorithm.CRC32, info.crc32 is not None),
             (HashAlgorithm.BLAKE2SP, info.blake2sp_hash is not None),
@@ -3363,7 +3364,8 @@ class RarReader(BaseArchiveReader):
             return self._open_member(source)
         # Checked as the source's bytes from the pipe are; not counted as decoded
         # output, since the pass already counted them once.
-        hashes, vsize, transforms, verify_member = self._payload_verify_args(source)
+        with _close_on_error(stream):
+            hashes, vsize, transforms, verify_member = self._payload_verify_args(source)
         return self._member_parts(
             self._watch_unverified(stream, source),
             member.name,
@@ -4148,7 +4150,7 @@ class RarReader(BaseArchiveReader):
         offset raises, the verifier's included.
 
         ``spawn`` starts the process and returns its output stream. ``plan`` gets each
-        payload member, its stream size and whether it has a digest to check, and
+        payload member, its stream size and whether its read checks a digest, and
         returns the member's offset in that output, an ``open_fn`` that serves it
         some other way, or ``None`` to serve it exactly as ``open()`` does (a member
         the output does not hold). A plain ``int | Callable | None`` is enough for
@@ -4232,8 +4234,9 @@ class RarReader(BaseArchiveReader):
             if not raw.is_payload_file() or not member.is_file:
                 return None
             size = member.size
-            hashes, vsize, transforms, verify_member = self._payload_verify_args(member)
-            slot = self._solid_pass_slot(member, raw, plan, size, bool(hashes))
+            slot = self._solid_pass_slot(
+                member, raw, plan, size, self._read_checks_digest(member, raw)
+            )
             if slot is None:
                 return self._lazy_member_stream(member, register=False)
             open_fn: Callable[[], BinaryIO]
@@ -4259,6 +4262,15 @@ class RarReader(BaseArchiveReader):
 
             else:
                 open_fn = slot
+
+            def open_checked() -> MemberStreamParts:
+                # The digest checks are made after ``open_fn``, which starts the
+                # process and so settles the password: a provider is not asked before
+                # that, and a tweaked digest then has no key.
+                stream = open_fn()
+                with _close_on_error(stream):
+                    return self._payload_parts(stream, member, track_output=False)
+
             on_error = (
                 (lambda exc: on_member_error(member, exc))
                 if on_member_error is not None and isinstance(slot, int)
@@ -4268,15 +4280,10 @@ class RarReader(BaseArchiveReader):
             # the live-stream slot for all of them (``_iter_stream_members``).
             return self._wrap_member_stream(
                 member.name,
-                open_fn,
+                open_checked,
                 size=member.size,
                 track_output=False,
                 seekable=False,
-                expected_hashes=hashes,
-                expected_size=vsize,
-                digest_transforms=transforms,
-                verify_member=verify_member,
-                fill_size=vsize is None,
                 on_error=on_error,
             )
 
@@ -4349,6 +4356,19 @@ class RarReader(BaseArchiveReader):
         if isinstance(exc, EOFError):
             return TruncatedError("RAR solid stream ended before the requested member")
         return None
+
+    def _read_checks_digest(self, member: ArchiveMember, raw: RarMemberInfo) -> bool:
+        """Whether a read of ``member`` checks a stored digest.
+
+        Answered without the password, which a provider may not have been asked for
+        yet: a tweaked digest counts when there is a password to ask for, since the
+        read either gets one and checks the digest, or raises.
+        """
+        return bool(member.hashes) or (
+            _crc_is_tweaked(raw)
+            and (raw.crc32 is not None or raw.blake2sp_hash is not None)
+            and self._passwords.candidates.has_passwords()
+        )
 
     def _tweaked_verify_spec(
         self, info: RarMemberInfo
