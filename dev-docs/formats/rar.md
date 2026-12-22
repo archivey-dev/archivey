@@ -1836,6 +1836,14 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
   once. Without it the members are read one at a time and fail as `open()` does. A RAR5
   record with no usable PswCheck is never batched. `unrar` prints plaintext, so a
   tweaked RAR5 CRC32 is compared after `ConvertHashToMAC`.
+- **A password with a line break stays refused (maintainer, 2026-12-22, decision card in
+  the project thread of PR 2236).** `unrar` reads the password as one line. Decrypting
+  the packed bytes natively before writing the synthetic archive would read these
+  members, and any other. Measured, it is faster only for many small RAR5 members opened
+  one by one (100 members: 2.7 s to 0.7 s). It gains nothing from about 20 MB up, and
+  RAR 1.5-4 is slower, as the native key derivation takes about 110 ms. That is too
+  little for a second decryption path. A user with such a password, or another use for
+  decrypting first, would reopen it.
 - **Settled (0.4.0): the stream-source copy is small.** A read copies the member's
   packed bytes (nonsolid) or its solid stream up to the member into a synthetic archive
   with placeholder names (`internal/backends/rar/synthetic.py`); a pass copies batches
