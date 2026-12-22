@@ -590,7 +590,8 @@ class MissingComponent:
         For package entries only: a program entry's ``install_hint`` is already a
         complete message.
         """
-        # ``str()`` first: the repr of an OptionalLibrary member is the enum's.
+        # ``str()`` first: an OptionalLibrary's repr is its constant
+        # (``OptionalLibrary.LZ4``), not the quoted name.
         name = str(self.name)
         if self.reason:
             text = f"The {name!r} package is required for {purpose}, but {self.reason}."

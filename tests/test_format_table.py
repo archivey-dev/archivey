@@ -125,7 +125,7 @@ def test_the_methods_a_method_s_data_runs_too() -> None:
     LZVN blocks. Every other method runs only itself."""
     m = CompressionAlgorithm
     expected = {m.XZ: (m.XZ, m.LZMA2), m.LZFSE: (m.LZFSE, m.LZVN)}
-    for method in m:
+    for method in core_names(m):
         assert decodes_with(method) == expected.get(method, (method,))
     # Entries that share a method (xz and pbzx) say the same.
     for entry in CORE_CODECS:
