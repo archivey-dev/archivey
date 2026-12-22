@@ -83,8 +83,11 @@ _HEADER = struct.Struct(">4sHHQQI")
 _CKSUM_NONE = 0
 _CKSUM_SHA1 = 1
 _CKSUM_MD5 = 2
-_CKSUM_OTHER = 3
-_CKSUM_NAMES = {_CKSUM_SHA1: "sha1", _CKSUM_MD5: "md5"}
+# Two forks of xar gave 3 different meanings: a hash named after the fixed header, or,
+# in Apple's, SHA-256 with no name there. Apple's 4 is SHA-512.
+_CKSUM_NAMED_OR_SHA256 = 3
+_CKSUM_SHA512 = 4
+_CKSUM_NAMES = {_CKSUM_SHA1: "sha1", _CKSUM_MD5: "md5", _CKSUM_SHA512: "sha512"}
 
 # The checksum styles archivey checks, by lowercase name: the member hash each one is,
 # and its digest size in bytes. Both file and TOC checksums use this table.
@@ -116,6 +119,13 @@ _TYPES = {
     "character special": MemberType.OTHER,
     "block special": MemberType.OTHER,
     "socket": MemberType.OTHER,
+}
+# The shared ``extra["special_file_type"]`` name of each.
+_SPECIAL = {
+    "fifo": "fifo",
+    "character special": "char_device",
+    "block special": "block_device",
+    "socket": "socket",
 }
 
 # Elements of a <file> whose text the reader keeps; others (extended attributes,
@@ -548,7 +558,9 @@ class XarReader(IndexedReader[_Location]):
             return None
         if algorithm in _CKSUM_NAMES:
             return _CKSUM_NAMES[algorithm]
-        if algorithm == _CKSUM_OTHER and header_size > _HEADER.size:
+        if algorithm == _CKSUM_NAMED_OR_SHA256:
+            if header_size == _HEADER.size:
+                return "sha256"
             raw = self._read(_HEADER.size, header_size - _HEADER.size, "the header")
             name = raw.split(b"\0", 1)[0].decode("ascii", "replace").lower()
             if name in _DIGESTS:
@@ -652,6 +664,9 @@ class XarReader(IndexedReader[_Location]):
                     self._report_unchecked(member, entry.data.unchecked_style)
         elif kind is MemberType.SYMLINK:
             member.link_target = entry.target
+        special = _SPECIAL.get(entry.kind)
+        if special is not None:
+            member.extra["special_file_type"] = special
         mode = fields.get("mode")
         if mode is not None:
             try:
