@@ -1,6 +1,7 @@
 """Seeks through the ratio checks and the ZIP password layers.
 
-A decoder's seek may only note its target, so what a check may count is what was decoded.
+A decoder's seek may only note its target, so what a check may count is what was
+decoded.
 """
 
 from __future__ import annotations

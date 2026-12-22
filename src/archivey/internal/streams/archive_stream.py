@@ -1606,8 +1606,9 @@ class ArchiveStreamImpl(ArchiveStream):
     def decode_to(self, target: int) -> int:
         """``binaryio.decode_to`` with its own seek back to the end unreported.
 
-        A layer above asks for the end or for a stretch to be decoded. When the data ends
-        inside the move, the seek back is this method's, not a rewind of the caller's.
+        A layer above asks for the end or for a stretch to be decoded. When the data
+        ends inside the move, the seek back is this method's, not a rewind of the
+        caller's.
         """
         return self._counted("decode_to()", self._in_scope, self._decode_to, target)
 

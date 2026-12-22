@@ -479,8 +479,8 @@ class WinZipAesCodecEnd(DelegatingStream):
     def _authenticate_before(self, exc: Exception) -> None:
         """Run the check before ``exc``, the codec's finding about the bytes, is raised.
 
-        A codec can make one at its end or before it: damage (its own stream cut short, a
-        declared size it checks) or a setting it cannot decode, which a changed byte
+        A codec can make one at its end or before it: damage (its own stream cut short,
+        a declared size it checks) or a setting it cannot decode, which a changed byte
         can produce. The call fails either way, so the HMAC verdict comes first: a
         mismatch is the stronger finding, and a match lets the codec's error through.
         Any other error (a resource limit, a missing package, a raised diagnostic) is

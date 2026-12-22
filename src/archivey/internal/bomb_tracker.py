@@ -899,9 +899,9 @@ class MemberRatioCheck(_RatioCheck):
         # The member the caller asked for, which errors name.
         self._member_name = member_name
         self._compressed_size = member.compressed_size
-        # Bounds a ``SEEK_SET`` or ``SEEK_CUR`` target: past it the decoder only notes
-        # the position. A ``SEEK_END`` is found from the decoder (``_seek_end_target``),
-        # since a member can decode past its recorded size.
+        # Bounds a seek's target (``_decode_to``): past it the decoder only notes the
+        # position. The end itself is found from the decoder (``_find_end``), since a
+        # member can decode past its recorded size.
         self._size = member.size
         # The member the caller asked for, which may be a link to ``member`` or a copy
         # of it: the tally counts each member read, not each member's data once.
