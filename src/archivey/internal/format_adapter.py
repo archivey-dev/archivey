@@ -4396,26 +4396,9 @@ class _PluginBackend(ReadBackend):
         """The handler this backend reads with, imported now if it was not yet."""
         if isinstance(cls.HANDLER, str):
             handler = cls.LOAD(cls.HANDLER)
-            if cls.PROVIDER is not None:
-                cls._check_loaded(handler)
             assert isinstance(handler, type) and issubclass(handler, FormatHandler)
             cls.HANDLER = handler
         return cls.HANDLER
-
-    @classmethod
-    def _check_loaded(cls, handler: object) -> None:
-        """Refuse an installed package's handler that is not what its manifest says."""
-        fmt = cls.FORMATS[0]
-        shape = SequentialFormatHandler if cls.STREAM_PAIRS else IndexedFormatHandler
-        if not (isinstance(handler, type) and issubclass(handler, shape)):
-            problem = f"is no {shape.__name__}"
-        elif getattr(handler, "format", None) != fmt:
-            problem = f"does not read {fmt.display_name}"
-        else:
-            return
-        raise PluginRefusedError(
-            f"{cls.PROVIDER} names {cls.HANDLER!r} in its manifest, which {problem}"
-        )
 
     @classmethod
     def handler_for_open(cls, archive_name: str | None) -> type[FormatHandler]:
@@ -4665,6 +4648,58 @@ def _taken_extensions(entry: HandlerEntry) -> dict[str, ArchiveFormat]:
     }
 
 
+def _check_loaded(entry: HandlerEntry, provider: str, handler: object) -> None:
+    """Refuse an installed package's handler that is not what its manifest says.
+
+    archivey goes by the manifest, so what only the handler says would have no effect.
+    The manifest may say more, and an attribute at its default says nothing."""
+    fmt = entry.format
+    shape = SequentialFormatHandler if entry.sequential else IndexedFormatHandler
+    if not (isinstance(handler, type) and issubclass(handler, shape)):
+        problem = f"is no {shape.__name__}"
+    elif getattr(handler, "format", None) != fmt:
+        problem = f"does not read {fmt.display_name}"
+    else:
+        said = entry_of(handler)
+        differ = [
+            f"{attribute} ({key} in the manifest)"
+            for attribute, key, has, wants in (
+                ("extensions", "extensions", said.extensions, entry.extensions),
+                ("magic", "signatures", said.magic, entry.magic),
+                ("probe", "probe", said.probe is not None, entry.probe is not None),
+                (
+                    "supports_password",
+                    "password",
+                    said.supports_password,
+                    entry.supports_password,
+                ),
+                ("uses_encoding", "encoding", said.uses_encoding, entry.uses_encoding),
+                ("requires", "requires", said.requires, entry.requires),
+                ("install_hint", "install_hint", said.install_hint, entry.install_hint),
+                (
+                    "non_seekable_reason",
+                    "non_seekable_reason",
+                    said.non_seekable_reason,
+                    entry.non_seekable_reason,
+                ),
+            )
+            if has and not _covers(wants, has)
+        ]
+        if not differ:
+            return
+        problem = f"says something else for {', '.join(differ)}"
+    raise PluginRefusedError(
+        f"{provider} names {entry.handler} in its manifest, which {problem}"
+    )
+
+
+def _covers(wants: object, has: object) -> bool:
+    """Whether the manifest's value says all the handler's does."""
+    if isinstance(has, tuple):
+        return isinstance(wants, tuple) and set(has) <= set(wants)
+    return has == wants
+
+
 def register_found(
     registry: BackendRegistry,
     entry: HandlerEntry,
@@ -4679,6 +4714,14 @@ def register_found(
     is left out alone. A name or a signature that is taken refuses the format.
     """
     who = f"the format {entry.format.container.value!r} of {provider}"
+    written, import_code = entry, load
+
+    def load(path: str) -> object:
+        loaded = import_code(path)
+        if path == written.handler:
+            _check_loaded(written, provider, loaded)
+        return loaded
+
     if registry.hinted_package(entry.format.container) == provider:
         return _register_hinted(registry, who, entry, provider=provider, load=load)
     _check_entry(who, entry)

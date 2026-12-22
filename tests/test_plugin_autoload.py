@@ -554,6 +554,66 @@ def test_a_package_whose_name_another_has_is_refused_at_the_open(site: Path) -> 
     assert "rival" in _provider().problems[-1]
 
 
+def test_a_reader_whose_module_registers_it_too_is_told_so(site: Path) -> None:
+    module = (
+        "from archivey.formats import register_format\n"
+        "from zoo_plugin.reader import ZooHandler\n"
+        "register_format(ZooHandler)\n"
+    )
+    manifest = ZOO_MANIFEST.replace("zoo_plugin.reader:", "zoo_plugin.both:")
+    files = zoo_package(manifest, {"zoo_plugin/both.py": module})
+    install(site, "archivey-zoo", files, points=POINT)
+    _load()
+    with pytest.raises(
+        ArchiveyUsageError, match="by the manifest of the .* archivey-zoo"
+    ):
+        open_archive(io.BytesIO(DATA))
+
+
+@pytest.mark.parametrize(
+    ("line", "key"),
+    [
+        ("uses_encoding = True", "encoding"),
+        ("supports_password = True", "password"),
+        ('extensions = (".zoo", ".ark")', "extensions"),
+        ('magic = (Magic(0, b"ZOOP\\0\\1"), Magic(0, b"ARK!"))', "signatures"),
+        ('requires = ("zoo_library",)', "requires"),
+        ("probe = staticmethod(lambda prefix: None)", "probe"),
+        ('non_seekable_reason = "its index is at the end"', "non_seekable_reason"),
+    ],
+)
+def test_a_handler_s_setting_the_manifest_leaves_out_is_refused(
+    site: Path, line: str, key: str
+) -> None:
+    more = f"\n\nclass More(ZooHandler):\n    {line}\n"
+    base = zoo_package()["zoo_plugin/reader.py"].removeprefix(RECORD_RUN)
+    manifest = ZOO_MANIFEST.replace(":ZooHandler", ":More")
+    files = zoo_package(manifest, {"zoo_plugin/reader.py": base + more})
+    install(site, "archivey-zoo", files, points=POINT)
+    _load()
+    with pytest.raises(PackageNotInstalledError, match=rf"\({key} in the manifest\)"):
+        open_archive(io.BytesIO(DATA))
+
+
+def test_the_manifest_may_say_more_than_the_handler(site: Path) -> None:
+    manifest = (
+        ZOO_MANIFEST.replace('[".zoo"]', '[".zoo", ".ark"]') + "encoding = true\n"
+    )
+    install(site, "archivey-zoo", zoo_package(manifest), points=POINT)
+    _load()
+    with open_archive(io.BytesIO(DATA)) as archive:
+        assert archive.read("a") == b"hello"
+
+
+def test_a_file_nothing_reads_points_at_a_package_with_a_problem(site: Path) -> None:
+    install(site, "archivey-zoo", zoo_package(None), points=POINT)
+    _load()
+    with pytest.raises(
+        FormatDetectionError, match="archivey-zoo have .*list_providers"
+    ):
+        open_archive(io.BytesIO(DATA))
+
+
 @pytest.mark.parametrize(
     ("reader", "message"),
     [
