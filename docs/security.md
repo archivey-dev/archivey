@@ -422,8 +422,10 @@ setting does.
 If you know which formats you accept, a [`FormatPolicy`](opening.md#configuration) with an
 `only=` list refuses the rest before any reader runs on them, including formats a later archivey
 release adds and plugin formats that another library registers. An `exclude=` list refuses only
-what it names, so a format added later opens. The policy decides which reader runs, not what
-detection reads: detection still looks for every built-in format, within `detection_budget`.
+what it names, so a format added later opens. Both lists decide which reader runs, not
+what detection reads: detection still looks for every format, within `detection_budget`, and that
+can run the detection code of each registered plugin. To keep plugin code from running at all, add
+`providers={"archivey"}`, which `FormatPolicy.COMMON` already has.
 
 An optional package that's installed is used whenever a file needs it, even one installed system-wide
 that your program doesn't depend on. If you'd rather a package didn't parse your input, for

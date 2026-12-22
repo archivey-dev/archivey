@@ -940,15 +940,17 @@ the rulings above.
   name; `archivey list <path>` and `./<path>` always reach the file (`cli` spec).
 - `archivey.internal` is not public and changes freely.
 - The plugin interface is experimental and outside this rule: `archivey.formats` and the
-  name that exists only for it (`FormatPolicy.replace`) may
-  change or go in any release, with no deprecation release (maintainer, 2026-10-31: it
-  should not freeze before the maintainer has reviewed it closely).
-  `scripts/checks/api_surface.py` `EXPERIMENTAL` lists them, and `release.py notes` does
-  not ask for a minor for a line whose own name is one of them. A stable signature that
-  only mentions one (`FormatPolicy`'s constructor with `replace=`) still shows as a
-  minor; the maintainer judges that change. `FormatPolicy.plugins` stays stable
-  (maintainer, 2026-10-31): a switch that refuses plugin formats keeps working whatever
-  happens to the interface it refuses. Declaring the interface stable is the
+  name that exists only for it (`FormatPolicy.replace`) may change or go in any release,
+  with no deprecation release (maintainer, 2026-10-31: it should not freeze before the
+  maintainer has reviewed it closely). `scripts/checks/api_surface.py` `EXPERIMENTAL`
+  lists them, and `release.py notes` does not ask for a minor for a line whose own name
+  is one of them. A stable signature that only mentions one (`FormatPolicy`'s
+  constructor with `replace=`) still shows as a minor; the maintainer judges that
+  change. `FormatPolicy.providers` is stable: `providers={"archivey"}`, which refuses
+  every plugin, keeps working whatever happens to the interface it refuses. It replaces
+  `plugins=`, which stays as a deprecated spelling until the next minor release (ruling
+  R2, maintainer, 2026-11-26, which supersedes the 2026-10-31 rule that
+  `FormatPolicy.plugins` stays stable). Declaring the interface stable is the
   maintainer's call.
 - The verification level is experimental too, on the same terms: `Verification`,
   `ArchiveStream.verified` and `ArchiveStream.verifiable` may change or be removed in any
