@@ -612,13 +612,19 @@ Where the code departs from the decisions above, or settles what they leave open
 - **The tail search runs before the stream search**, so that a copy found there leaves
   no `ARCHIVE_REGION_SKIPPED` behind it. It starts after the last complete stream.
 - **A salvage open never raises at open.** With nothing found it lists zero members and
-  the pass ends in the default's error, with a note on what salvage did.
+  the pass ends in the default's error, with a note on what salvage did. The exception
+  is a lost start in which nothing is found: only the name said it was a 7z.
 - **`verifiable` can rise after a read**, from `UNLOCKED` to `LENGTH`, as for any member
   whose read completes.
 - **An `EncryptionError` from a repaired header propagates**, as the default's would.
-- **Not done in this step:** lost start (decision 11, task 2.4), so step 3's
-  `lost_start` plumbing from the TAR change is not copied; the CLI `name unknown` mark
-  (task 3.5); the `docs/` salvage page row (no such page exists yet).
+- **Lost start (decision 11) came in the last PR.** The lost count can also be zero or
+  negative (the first bytes overwritten, or others put in front), and the same formula
+  gives it. A start header that passes its CRC behind a damaged signature is used
+  directly, since a search for the end header needs the file to end there. Files with no
+  data are listed whatever was lost. With no end header, no header copy is looked for:
+  that takes a lost start, a lost end header and an intact copy at once.
+- **The CLI mark is `(found by salvage, name unknown)`**, the existing mark with a note,
+  not a mark of its own (task 3.5). `list` has no JSON output.
 
 ## Open questions
 
@@ -659,3 +665,8 @@ Where the code departs from the decisions above, or settles what they leave open
   error, so the try cannot tell which one is right.
 - **Decoding at listing to find stream ends.** The LZMA2 chunk headers give the extent
   and unpacked size without decoding (DR-15b).
+
+## Archived
+
+The spec delta was cut down when the change was archived: it keeps what a caller can rely
+on, and `dev-docs/formats/7z.md` has the search rules this design settled.

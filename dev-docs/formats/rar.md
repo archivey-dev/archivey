@@ -317,7 +317,8 @@ missing-block one. That is deliberate: under a strict policy, emitting first wou
 replace the `TruncatedError` with a `DiagnosticRaisedError` about lesser damage.
 
 **A damaged header after MAIN is followed by its sizes** (salvage step 1, maintainer
-rulings 2026-11-07 and 2026-11-21; `openspec/changes/salvage-step-1`). `unrar` does not
+rulings 2026-11-07 and 2026-11-21;
+`openspec/changes/archive/2026-11-21-salvage-step-1`). `unrar` does not
 search past a damaged header, whatever the old text here said. `arcread.cpp`
 (`ReadHeader50`, `ReadHeader15`) reports "the file header is corrupt", parses the
 damaged header anyway and sets the next block's position from its own sizes. Measured
@@ -1347,8 +1348,8 @@ the seekable reader's member building, verification and solid-pass demultiplexin
 ### 2.7 Salvage mode
 
 `ArchiveyConfig(salvage=SalvageLimits())`
-(`openspec/changes/salvage-rar-search/design.md`). Where the walk stops on damage,
-`rar.search` searches forward through the shared driver
+(`openspec/changes/archive/2026-12-22-salvage-rar-search/design.md`). Where the walk
+stops on damage, `rar.search` searches forward through the shared driver
 (`internal/salvage.search_forward`) and the walk reads on from the header it finds.
 
 - **Finders.** RAR5: a header that passes its CRC-32. Headers over 4 KiB get their CRC

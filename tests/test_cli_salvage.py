@@ -21,6 +21,7 @@ import pytest
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.extract_cmd import _problem_handling
 from archivey.cli.main import main
+from tests.sevenzip_salvage_util import source_files, write_7z
 from tests.test_tar_salvage import _build, _zeroed
 
 FOUND = "(found by salvage)"
@@ -106,6 +107,24 @@ def test_list_salvage_marks_a_zip_member_its_directory_leaves_out(
         True,
         False,
     ]
+
+
+def test_list_salvage_says_which_names_archivey_made_up(tmp_path: Path) -> None:
+    """A 7z cut before its end header: its files are listed under made-up names."""
+    archive = write_7z(source_files(3))
+    path = tmp_path / "cut.7z"
+    path.write_bytes(archive[: len(archive) * 9 // 10])
+    code, out, _ = _run(["list", str(path), "--salvage"])
+    assert code == EXIT_FAIL
+    assert "__salvaged__/7z-stream-0001.bin" in out.splitlines()[0]
+    assert all(
+        line.endswith("(found by salvage, name unknown)") for line in out.splitlines()
+    )
+    _, out, _ = _run(["list", "--details", str(path), "--salvage"])
+    found = {line for line in out.splitlines() if line.startswith("found:")}
+    assert {line.split(None, 1)[1] for line in found} == {
+        "by salvage (content), name unknown"
+    }
 
 
 def test_salvage_on_an_intact_archive_changes_nothing(tmp_path: Path) -> None:

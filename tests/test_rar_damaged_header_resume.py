@@ -1,5 +1,5 @@
 """A RAR member header that fails its CRC no longer ends the listing
-(``openspec/changes/salvage-step-1``).
+(``openspec/changes/archive/2026-11-21-salvage-step-1``).
 
 The walk follows the damaged header's own sizes, as ``unrar`` does, and goes on when
 the header they point at passes its CRC (RAR5), or the two headers there do (RAR

@@ -6,8 +6,8 @@ Three PRs, after step 3's switch PR (`salvage-mode` §1).
 
 - [x] 0.1 Rulings carried from the salvage design §0 (2026-11-20); measurements in
   `design.md` §1.
-- [ ] 0.2 Maintainer review of this change and its open questions (`design.md` §17).
-- [ ] 0.3 Agree the four driver additions with step 3 (`design.md` §15) before PR 1.
+- [x] 0.2 Maintainer review of this change and its open questions (`design.md` §17).
+- [x] 0.3 Agree the four driver additions with step 3 (`design.md` §15) before PR 1.
 
 ## 1. Finders and the search (PR 1)
 
@@ -52,7 +52,7 @@ Three PRs, after step 3's switch PR (`salvage-mode` §1).
 
 ## 4. Docs and close
 
-- [ ] 4.1 `dev-docs/formats/rar.md`: a salvage section (finders, confirmation, lost
-  start, volumes, solid rule) with the measurements. User salvage page: RAR, and "run
+- [x] 4.1 `dev-docs/formats/rar.md`: a salvage section (finders, confirmation, lost
+  start, volumes, solid rule) with the measurements. `docs/cli.md`: "run
   `rar r` or WinRAR's repair first" (Q13).
-- [ ] 4.2 Sync specs, archive the change.
+- [x] 4.2 Sync specs, archive the change.
