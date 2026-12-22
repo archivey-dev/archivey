@@ -14,7 +14,7 @@ import sys
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import BinaryIO, Self
+from typing import Any, BinaryIO, Self
 
 import pytest
 
@@ -911,3 +911,38 @@ class OverReadsOnce(io.RawIOBase):
             self._broken = False
             return self._data.read(n + 1)
         return self._data.read(n)
+
+
+class TransientSourceError(OSError):
+    """The source's own error, gone on the next call."""
+
+
+class FailsOnce(io.BytesIO):
+    """A source that raises ``error`` from one read (or seek), ``fail_after`` calls
+    after it is armed, and works before and after it."""
+
+    fail_after: int | None = None
+    on = "read"
+    fired = False
+    error: BaseException = TransientSourceError("the source failed once")
+
+    def _count(self, kind: str) -> None:
+        if self.fail_after is None or kind != self.on:
+            return
+        if self.fail_after == 0:
+            self.fail_after = None
+            self.fired = True
+            raise self.error
+        self.fail_after -= 1
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._count("read")
+        return super().read(size)
+
+    def readinto(self, buffer: Any, /) -> int:
+        self._count("read")
+        return super().readinto(buffer)
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._count("seek")
+        return super().seek(offset, whence)
