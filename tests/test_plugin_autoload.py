@@ -595,6 +595,20 @@ def test_a_handler_s_setting_the_manifest_leaves_out_is_refused(
         open_archive(io.BytesIO(DATA))
 
 
+@pytest.mark.parametrize(
+    "line", ['magic = (b"ZOOP",)', "requires = None", "extensions = ([],)"]
+)
+def test_a_handler_s_setting_of_a_wrong_type_is_refused(site: Path, line: str) -> None:
+    more = f"\n\nclass More(ZooHandler):\n    {line}\n"
+    base = zoo_package()["zoo_plugin/reader.py"].removeprefix(RECORD_RUN)
+    manifest = ZOO_MANIFEST.replace(":ZooHandler", ":More")
+    files = zoo_package(manifest, {"zoo_plugin/reader.py": base + more})
+    install(site, "archivey-zoo", files, points=POINT)
+    _load()
+    with pytest.raises(PackageNotInstalledError, match="archivey-zoo.*cannot read"):
+        open_archive(io.BytesIO(DATA))
+
+
 def test_the_manifest_may_say_more_than_the_handler(site: Path) -> None:
     manifest = (
         ZOO_MANIFEST.replace('[".zoo"]', '[".zoo", ".ark"]') + "encoding = true\n"
@@ -609,9 +623,19 @@ def test_a_file_nothing_reads_points_at_a_package_with_a_problem(site: Path) -> 
     install(site, "archivey-zoo", zoo_package(None), points=POINT)
     _load()
     with pytest.raises(
-        FormatDetectionError, match="archivey-zoo have .*list_providers"
+        FormatDetectionError, match="package archivey-zoo has .*list_providers"
     ):
         open_archive(io.BytesIO(DATA))
+    more = zoo_package(None)
+    more = {name.replace("zoo_plugin", "zoo_more"): text for name, text in more.items()}
+    install(site, "archivey-more", more, points="more = zoo_more")
+    with registration_scope():
+        autoload._state.packages.clear()
+        _load()
+        with pytest.raises(
+            FormatDetectionError, match="packages archivey-more, archivey-zoo have "
+        ):
+            open_archive(io.BytesIO(DATA))
 
 
 @pytest.mark.parametrize(
