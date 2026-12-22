@@ -2319,7 +2319,7 @@ class TarWalker:
         floor = max(start, self._win.start)
         if self._every_offset(start):
             return floor
-        return start - -(floor - start) // BLOCKSIZE * BLOCKSIZE
+        return start + _round_up(floor - start)
 
     # The walk -----------------------------------------------------------------
 

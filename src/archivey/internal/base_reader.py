@@ -1395,8 +1395,10 @@ class BaseArchiveReader(ArchiveReader):
         # later ``verify_all()`` must still return the members they cover. A check
         # that passes later takes its entry out (``_spanning_check_ran``).
         self._spanning_unreachable: dict[object, SpanningCheckError] = {}
-        # Where the outer codec stood when a walk ended with no damage and without its
-        # checksum (``_raise_members_the_codec_checked``); ``None`` otherwise.
+        # Where the outer codec stood when a walk ended without raising and without its
+        # checksum having covered the walk (``_raise_members_the_codec_checked``), so
+        # that ``verify_all()`` decodes once more to there (``_run_outer_codec_check``);
+        # ``None`` otherwise.
         self._codec_unchecked_to: int | None = None
 
         # --- Solid runs (``_solid_run``) -----------------------------------------
