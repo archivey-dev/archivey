@@ -149,7 +149,9 @@ _FACTORIES: dict[type, Factory] = {
     _ForwardMemberStream: lambda inner: _ForwardMemberStream(inner, lambda: None),
     _HeldBytes: lambda _inner: _HeldBytes(memoryview(DATA)),
     _ReadAheadStream: lambda inner: _ReadAheadStream(b"ab", inner),
-    _LentFolder: lambda inner: _LentFolder(inner, 0, lambda kept, _at: kept.close()),
+    _LentFolder: lambda inner: _LentFolder(
+        inner, 0, lambda kept, _at: kept.close(), lambda _at: None
+    ),
     _Replay: lambda inner: _Replay(b"ab", inner),
     _SpoolView: lambda _inner: _SpoolView(DATA),
     _StdlibSeekContract: _StdlibSeekContract,
