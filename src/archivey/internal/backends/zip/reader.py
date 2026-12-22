@@ -1908,8 +1908,9 @@ class ZipReader(BaseArchiveReader):
         """Mark again the members ``kept`` before a walk that stopped early
         (``_reordered_members``): a copy the listing never kept supersedes nothing.
         Of the kept copies of a name whose current copy was not kept, the current one
-        is chosen among them alone, so it is the one the directory lists last, as when
-        the directory is in data order."""
+        is chosen among them alone, by the same rule (``_current_copies``). With no
+        member found, that is the one the directory lists last, as when the directory
+        is in data order."""
         current = self._current_copies(names[: len(kept)], order, replaces)
         for member_id, member in enumerate(kept):
             name = names[member_id] if member_id < len(names) else None
