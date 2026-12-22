@@ -1017,7 +1017,7 @@ class ExtraKey(str, Generic[_V]):
     if not TYPE_CHECKING:
 
         def __new__(cls, key: str) -> str:
-            return key
+            return str(key)
 
 
 EXTRA_IS_JUNCTION: Final = ExtraKey[bool]("is_junction")
