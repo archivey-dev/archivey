@@ -21,9 +21,14 @@ cp437 text or escapes are visibly wrong.
 The scorer is not what limits the result. The evidence rule is. A reader of a pipe
 must name each member before it reads the next, and design rule DR-5 says a file and
 a pipe give the same names. So the first name is decided alone. That costs up to 17
-points of "every name right" against a decision from all names. Half of that loss
-comes back if a directory's name waits for the next file's name. That is the next
-step, and it is not built.
+points of "every name right" against a decision from all names.
+
+A caller who can read the archive twice gets that back: list it, then open it again with
+the codec most of its names were guessed in (`docs/opening.md`). On the real archives
+that is 229 fully right instead of 182. The alternative, holding a directory's name
+until the first file after it is met, gives 221 in one read. It is not built: ZIP and
+TAR readers would have to look ahead one header on a pipe, in the code that also handles
+damage, limits and salvage.
 
 ## Real archives
 
@@ -289,7 +294,7 @@ those archives with Japanese or Chinese names.
 extension and no sibling. It is case 1, and it is in 40% of the built archives. A
 directory has no data, so a reader can hold its name until the next file's name
 without reading ahead of any data. That rule ("directories wait") is worth 39 of the 267
-real archives, and the last wrong guess.
+real archives, and the last wrong guess. "Answer" says why it is not built.
 
 **3. EUC-JP names made only of kanji.** EUC-JP, GBK and EUC-KR use the same byte layout:
 two bytes, both 0xA1 to 0xFE. Each pair is a valid character in all three. A name of
