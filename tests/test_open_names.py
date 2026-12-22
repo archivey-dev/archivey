@@ -358,12 +358,24 @@ def test_a_library_a_registered_plugin_names_is_known(param: str) -> None:
             format_availability("zip", config=config("archivey_no_such_speedup"))
 
 
-def test_an_installed_package_is_a_known_library() -> None:
+def test_only_an_allow_list_takes_an_installed_package_nothing_declares() -> None:
     """A plugin may import a package only for some archives, and has nowhere to
-    declare it."""
+    declare it, so a policy may allow it. Excluding a package nothing declares would
+    turn nothing off (``rarfile`` does not read archivey's RAR), so that is an error."""
+    excluding = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={"pytest"}))
+    with pytest.raises(ArchiveyUsageError, match="would turn nothing off"):
+        format_availability("zip", config=excluding)
     config = ArchiveyConfig(formats=FormatPolicy(only_libraries={"pytest"}))
     assert config.formats.allows_library("pytest")
     format_availability("zip", config=config)
+
+
+def test_a_message_calls_an_open_name_what_it_is() -> None:
+    itself = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={"archivey"}))
+    with pytest.raises(ArchiveyUsageError, match="archivey itself, which cannot"):
+        format_availability("zip", config=itself)
+    with pytest.raises(ArchiveyUsageError, match=r"got CompressionAlgorithm\.XZ\. "):
+        archivey.open_archive("x.zip", format=CompressionAlgorithm.XZ)  # type: ignore[arg-type]
 
 
 def test_known_libraries_are_archiveys_and_the_registered_plugins() -> None:

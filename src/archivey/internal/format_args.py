@@ -65,6 +65,7 @@ from archivey.internal.enum_args import normalize_spelling, spelling_table
 from archivey.internal.excluded_libraries import is_stdlib
 from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
 from archivey.internal.open_names import (
+    _Named,
     core_names,
     core_spellings,
     is_core_name,
@@ -169,14 +170,18 @@ def unknown_name(name: ContainerFormat | StreamFormat) -> str | None:
 
 
 def unknown_library(
-    name: OptionalLibrary, replacements: Iterable[type[FormatHandler]] = ()
+    name: OptionalLibrary,
+    replacements: Iterable[type[FormatHandler]] = (),
+    *,
+    excluded: bool,
 ) -> str | None:
     """What is wrong with ``name`` as a package to turn on or off, or ``None`` when
     something may decode with it: archivey, a registered plugin, or one of
     ``replacements`` (``FormatPolicy.replace``).
 
-    A plugin may use a package it does not declare (``require_library``), so an
-    installed one is known too: a misspelled name is not installed.
+    A plugin may use a package it does not declare (``require_library``), so a policy
+    may allow any installed one (``excluded`` false). It may not exclude one: that would
+    turn nothing off for a caller who has the wrong name for what archivey uses.
     """
     if is_core_name(name):
         return None
@@ -191,18 +196,26 @@ def unknown_library(
     if any(module == name or module.startswith(f"{name}.") for module in known):
         return None
     if is_stdlib(name):
-        return f"{name!r}, a standard library module, which cannot be turned off."
+        what = "archivey itself" if name == "archivey" else "a standard library module"
+        return f"{name!r}, {what}, which cannot be turned off."
     for module in known:
         if name.startswith(f"{module}."):
             return f"{name!r}, a module inside {module!r}: list the package."
         if module.lower() == name.lower():
             return f"{name!r}, which nothing decodes with; did you mean {module!r}?"
-    if "." not in name and module_installed(name):
+    installed = "." not in name and module_installed(name)
+    if installed and not excluded:
         return None
     accepted = ", ".join(repr(lib.value) for lib in core_names(OptionalLibrary))
+    advice = (
+        "excluding it would turn nothing off. To keep a plugin from a package it does "
+        "not declare, set only_libraries= without it."
+        if installed
+        else "it is not installed."
+    )
     return (
-        f"{name!r}, a package that archivey and the registered plugins do not use and "
-        f"that is not installed. archivey's own: {accepted}."
+        f"{name!r}, a package that neither archivey nor a registered plugin declares; "
+        f"{advice} archivey's own: {accepted}."
     )
 
 
@@ -471,7 +484,7 @@ def _reject_stream_format(value: StreamFormat, *, call: str) -> NoReturn:
 
 
 def _describe(value: object) -> str:
-    if isinstance(value, (StreamFormat, ContainerFormat)):
+    if isinstance(value, _Named):
         return repr(value)
     if isinstance(value, Enum):
         # Not repr(): `<HashAlgorithm.CRC32: 'crc32'>` buries the name typed.

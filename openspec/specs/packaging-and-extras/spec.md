@@ -532,7 +532,9 @@ written, since an import name may have capitals. Construction SHALL refuse with
 it reads anything, a name that is not known: a misspelled name SHALL NOT be accepted and
 ignored. A name is known when it is one of archivey's constants, when a registered
 plugin or a `replace=` handler declares it or a module inside it (`requires`,
-`speedups`), or when it is an installed top-level package outside the standard library.
+`speedups`). `only_libraries` SHALL also take an installed top-level package outside the
+standard library that nothing declares, since a plugin may use one; `exclude_libraries`
+SHALL refuse it, since excluding it would turn nothing off.
 A module inside a known package (`lz4.block`) SHALL be refused with the package's name.
 `archivey.core.list_known_libraries()` SHALL list the constants and the packages that
 registered plugins declare. A policy that names a plugin (in `replace=`, or a plugin
@@ -589,6 +591,14 @@ combining both fields, and every check archivey makes SHALL agree with it.
   and passes it to a call such as `open_archive()`
 - **THEN** the call raises `ArchiveyUsageError` that lists archivey's own names, and
   reads nothing from the source
+
+#### Scenario: an installed package nothing declares
+
+- **WHEN** `rarfile` is installed, which neither archivey nor a registered plugin
+  declares
+- **THEN** a call with `FormatPolicy(exclude_libraries={"rarfile"})` raises
+  `ArchiveyUsageError`
+- **AND** a call with `FormatPolicy(only_libraries={"rarfile"})` runs
 
 #### Scenario: only_libraries holds for a plugin's own package
 
