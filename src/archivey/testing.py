@@ -5,7 +5,8 @@
 A reader is tried on archives nobody made on purpose: cut short, damaged, read through a
 pipe or from a source that returns a few bytes at a time. These checks do that to an
 archive the author has, a :class:`FormatSample`, and raise :class:`AssertionError` with
-what went wrong. They need no test framework. With pytest, each check of
+what went wrong. An error the reader raises on the undamaged sample may also come out as
+it is. They need no test framework. With pytest, each check of
 :data:`SAMPLE_CHECKS` can be a test of its own::
 
     SAMPLE = FormatSample(DATA, "zoo", {"a.txt": b"hello"})
