@@ -346,7 +346,9 @@
   any dependency, the pure-Python claim covers archivey's own packages, and
   `FormatPolicy.COMMON` is the setting for files you did not make
 - [ ] 3.10 A session that did not work on the migration writes the guide's indexed
-  example from the guide alone; its unchanged wheel is tried against the next minor
+  example from the guide alone; its unchanged wheel is tried against the next minor.
+  Written 12-22: the plugin works, and the guide's gaps it found are filled. Left: the
+  same wheel against the next minor
 - [ ] 3.11 Spec deltas: `format-manifest`, `format-plugins`, `packaging-and-extras`
 
 ## 4. Services, pulled by the reader that needs them
