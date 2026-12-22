@@ -66,7 +66,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO, Literal, assert_never, cast
+from typing import TYPE_CHECKING, BinaryIO, Literal, assert_never, cast
 
 from archivey.config import ArchiveyConfig
 from archivey.cost import (
@@ -190,6 +190,9 @@ from archivey.types import (
     Verification,
     _ReadOnlyDict,
 )
+
+if TYPE_CHECKING:
+    from archivey.internal.backends.tar.multivolume import PendingJoins
 
 # Read size for the trailing-bytes scan. The tail past the trailer is unbounded (a
 # concatenated archive, a padded record, arbitrary junk), so it is consumed in chunks
@@ -977,6 +980,10 @@ class TarReader(BaseArchiveReader):
         self._stitched_tar = (
             joined.stitched_tar if joined is not None and not self._compressed else None
         )
+        # The joins its walk has yet to compare with a later member.
+        self._pending_joins: PendingJoins | None = (
+            None if self._stitched_tar is None else self._stitched_tar.pending_joins()
+        )
         # Streaming only: the buffer in front of the codec stream or the source, built
         # by this reader, so closed by it. Random access keeps each walk's view
         # (``_walker_view``) and each compressed member's view instead, so a reader
@@ -1212,12 +1219,15 @@ class TarReader(BaseArchiveReader):
             # A volume join inside the member, or among headers that do not parse,
             # may be a missing volume, and an end marker inside the first volume
             # makes the list two whole archives (``tar/multivolume.py``).
+            pending = self._pending_joins
+            assert pending is not None
+            pending.step(start, walker.position)
             if isinstance(entry, TarEntry):
-                stitched.check_member(entry)
+                stitched.check_member(entry, pending)
             elif entry.kind is TarEndKind.REJECTED:
                 stitched.check_rejected(start, entry.offset)
             else:
-                stitched.check_end(entry)
+                stitched.check_end(entry, pending)
         return entry
 
     def _first_entry(

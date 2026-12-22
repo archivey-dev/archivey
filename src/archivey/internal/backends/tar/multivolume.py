@@ -37,12 +37,15 @@ without one. Without it, the volumes after it are missing, as GNU tar would ask 
 next volume there.
 
 At a member boundary an ``M`` header names the next member with data, after a
-directory or a link, so it is not checked there; GNU tar does not check it either,
-and with ``-V`` sometimes writes one there with a non-zero offset. Without an ``M``
-header, a volume starts inside the header chain of a member with no data, or among
-the long-name records of one with data. For a sparse
-member the offset counts logical bytes and the size stored bytes, so offset plus size
-is still the member's size.
+directory or a link, so with offset 0 it is not checked there; GNU tar does not check
+it either, and with ``-V`` sometimes writes one there with a non-zero offset. Without
+an ``M`` header, a volume starts inside the header chain of a member with no data, or
+among the long-name records of one with data. For a sparse member the offset counts
+logical bytes and the size stored bytes, so offset plus size is still the member's size.
+So an ``M`` header written before any of a sparse member's data has a non-zero offset,
+its logical size less its stored size. When the volume opens at a directory or a link
+before that member, or among its headers, the walk compares the ``M`` header with the
+members that follow (:class:`PendingJoins`).
 
 GNU tar's POSIX format writes continuations as ``g`` headers with ``GNU.volume.*``
 records instead; such a set is refused by name. The layout was taken from sets GNU
@@ -109,6 +112,27 @@ class VolumeJoin(NamedTuple):
     labelled: bool = False  # the volume has a ``V`` label, checked against its place
 
 
+class PendingJoins:
+    """The joins a walk has passed at members with no data whose ``M`` header has a
+    non-zero offset: it names a sparse member further on, which must be the next one
+    with data. ``at`` is where the walk stood after the last of those members: a step
+    that starts anywhere else (a walk started over, or one that a salvage search moved)
+    did not come from them, so there is nothing to compare."""
+
+    __slots__ = ("at", "joins")
+
+    def __init__(self) -> None:
+        self.at = -1
+        self.joins: list[VolumeJoin] = []
+
+    def step(self, start: int, stop: int) -> None:
+        """The walk read one member or the end, from ``start``, and stands at
+        ``stop``."""
+        if start != self.at:
+            self.joins.clear()
+        self.at = stop
+
+
 @dataclass(frozen=True, slots=True)
 class StitchedTar:
     """A GNU tar multi-volume set, as :func:`stitch_volumes` found it."""
@@ -124,16 +148,25 @@ class StitchedTar:
     # archives) or a member's data (a set). ``None`` when the probe could tell.
     unsure_end: int | None = None
 
-    def check_end(self, end: TarEnd) -> None:
+    def pending_joins(self) -> PendingJoins:
+        """The state one reader's walks keep between their checks."""
+        return PendingJoins()
+
+    def check_end(self, end: TarEnd, pending: PendingJoins) -> None:
         """Raise :class:`UnsupportedFeatureError` when the walk ends at a marker
         inside the first volume, with two whole blocks of it there: the first
         volume is a whole archive, and the list is not one archive's volumes. A
         marker that starts in the volume's last block is cut across the volumes,
         as GNU tar writes it. Refuse a zero block that ends the walk before a
         later volume holding more than the rest of the marker (``_refuse``): that
-        volume belongs to no archive the walk read."""
+        volume belongs to no archive the walk read. Refuse one that comes before the
+        member a ``pending`` join names."""
         if end.kind is not TarEndKind.ZERO_BLOCK:
             return
+        if pending.joins:
+            self._refuse(
+                pending.joins[0], "but the archive ends before the member it names"
+            )
         if (
             self.unsure_end is not None
             and end.offset + 2 * BLOCKSIZE <= self.unsure_end
@@ -160,12 +193,24 @@ class StitchedTar:
                 "parse",
             )
 
-    def check_member(self, entry: TarEntry) -> None:
+    def check_member(self, entry: TarEntry, pending: PendingJoins) -> None:
         """Raise :class:`TruncatedError` when a join inside ``entry`` does not
         continue it (a volume before the join is missing, or the volumes are out of
         order), as when a volume with no ``M`` header opens at its header or inside
         its data while it has data. In a list with no ``M`` header and no
-        label, raise :class:`UnsupportedFeatureError` instead."""
+        label, raise :class:`UnsupportedFeatureError` instead.
+
+        An ``M`` header with a non-zero offset inside a member with no data goes to
+        ``pending``, and is refused at the next member with data unless it names that
+        one, or one with no data before it (a sparse file that is all hole)."""
+        if pending.joins:
+            left = [join for join in pending.joins if not _names(join, entry)]
+            pending.joins = left if entry.stored_size == 0 else []
+            if left and entry.stored_size:
+                self._refuse(
+                    left[0],
+                    f"but the next member with data is {quoted(_shown(entry.name))}",
+                )
         start = entry.header_offset
         end = entry.data_offset + entry.stored_size
         index = bisect_left(self.joins, start, key=lambda join: join.at)
@@ -173,6 +218,10 @@ class StitchedTar:
             join = self.joins[index]
             index += 1
             if _continues(join, entry):
+                continue
+            if join.offset and entry.stored_size == 0:
+                if not _names(join, entry):
+                    pending.joins.append(join)
                 continue
             name = quoted(_shown(entry.name))
             if join.size is not None or join.offset is None:
@@ -302,6 +351,17 @@ def _is_posix_continuation(read_at: ReadAt, start: int, header: HeaderBlock) -> 
         return False
     records = read_at(start + BLOCKSIZE, min(header.size, _PAX_PROBE))
     return b" GNU.volume." in records
+
+
+def _names(join: VolumeJoin, entry: TarEntry) -> bool:
+    """Whether ``join``'s ``M`` header is the one GNU tar writes before any of
+    ``entry``'s stored bytes: its name (cut to 100 bytes), its stored size, and an
+    offset that is its logical size less that."""
+    return (
+        join.name == entry.name[:_NAME_LENGTH]
+        and join.size == entry.stored_size
+        and join.offset == entry.size - entry.stored_size
+    )
 
 
 def _continues(join: VolumeJoin, entry: TarEntry) -> bool:

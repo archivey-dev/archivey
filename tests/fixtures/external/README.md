@@ -58,6 +58,9 @@ rebuilt byte for byte. Written on 2026-12-18.
 | `link-chain-data-1..2` | `-b 1`: a symbolic link with a 120-character name follows `a.bin`, and its `L` header ends the first volume; the second starts with the name block, with no `M` header, though `m…` (120 characters, with data) follows. Written on 2026-12-22 |
 | `dir-long-1..2` | `-b 1`: a directory's header ends the first volume; the second starts with the `L` record of `e…` (120 characters, with data), with no `M` header. Written on 2026-12-22 |
 | `sparse-boundary-1..3` | `-S -b 1`: a sparse member whose map fits in its header starts the second volume; GNU writes its `M` header with offset = logical size less stored size (184 320), not 0. Written on 2026-12-22 |
+| `sparse-after-dir-1..3` | `-S`, default blocking: a directory starts the second volume and a sparse member follows; the `M` header names that member, with offset = logical size less stored size. Written on 2026-12-22 |
+| `sparse-after-link-1..3` | the same with a symbolic link of a 120-character name, whose `L` header ends the first volume. Written on 2026-12-22 |
+| `hole-after-dir-1..3` | the same with a sparse member that is all hole first: the `M` header names it, with offset 200 000 (its logical size) and size 0. Written on 2026-12-22 |
 | `nested-1..3` | `t.tar`, itself a TAR of 16 files of 512 bytes (`-b 2`), follows `a.bin`, which ends the first volume; the third continues `t.tar` at byte 9 216, where an inner header sits |
 | `sparse-1..5` | a sparse member (`-S`: 5 000 bytes, a hole, 30 000 bytes, 230 000 in all) across five volumes: each `M` offset counts logical bytes, its size stored bytes |
 
