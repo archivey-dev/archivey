@@ -132,9 +132,11 @@ def _coerce_libraries(
 ) -> frozenset[OptionalLibrary]:
     """``exclude_libraries=`` or ``only_libraries=`` as a frozenset of names.
 
-    A string that spells one of archivey's own packages in any case, or with ``-`` for
-    ``_``, gives its constant; any other is an import name as written, which
-    :meth:`FormatPolicy._check_names` looks up when a call starts.
+    A string that spells the import name of one of archivey's own packages in any case,
+    or with ``-`` for ``_``, gives its constant. A constant's name (``"BZIP3"``) does
+    not: it may be another package's import name. Any other string is kept as written,
+    for
+    :meth:`FormatPolicy._check_names` to look up when a call starts.
     """
     if isinstance(values, (str, bytes)) or not isinstance(values, Iterable):
         raise _UsageTypeError(
@@ -143,7 +145,8 @@ def _coerce_libraries(
             "{OptionalLibrary.PYPPMD}."
         )
     libraries = frozenset(
-        coerce_name(value, OptionalLibrary, call=_CALL, param=param) for value in values
+        coerce_name(value, OptionalLibrary, call=_CALL, param=param, values_only=True)
+        for value in values
     )
     stdlib = sorted(lib.value for lib in libraries if lib.lower() in _STDLIB_CODECS)
     if stdlib:

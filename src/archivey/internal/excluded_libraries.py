@@ -81,9 +81,10 @@ class PolicyLibraries(Container[str]):
 
 def is_stdlib(module: str) -> bool:
     """Whether ``module`` is the standard library's (or archivey's own, which is no more
-    a package to turn off)."""
+    a package to turn off). ``compression`` is on every Python version, though it is new
+    in 3.14, so a policy gets one answer on all of them."""
     top = module.partition(".")[0]
-    return top in sys.stdlib_module_names or top == "archivey"
+    return top in sys.stdlib_module_names or top in ("archivey", "compression")
 
 
 def as_excluded(component: MissingComponent) -> MissingComponent:

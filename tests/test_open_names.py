@@ -311,6 +311,16 @@ def test_open_stream_refuses_a_stream_name_nothing_goes_by() -> None:
         (FormatPolicy(exclude_libraries={"unrar"}), "OptionalLibrary('unrar')"),
         (FormatPolicy(exclude_libraries={"json"}), "a standard library module"),
         (FormatPolicy(exclude_libraries={"lz4.block"}), "inside OptionalLibrary.LZ4"),
+        (FormatPolicy(exclude_libraries={"compression"}), "a standard library module"),
+        (FormatPolicy(only_libraries={"compression"}), "a standard library module"),
+        (FormatPolicy(only_libraries={"_pytest.config"}), "a module inside '_pytest'"),
+        (FormatPolicy(exclude_libraries={"_pytest.config"}), "would turn nothing off"),
+        (FormatPolicy(exclude_libraries={"bzip3"}), "mean OptionalLibrary.BZIP3?"),
+        (FormatPolicy(only_libraries={"BZIP3"}), "mean OptionalLibrary.BZIP3?"),
+        (
+            FormatPolicy(exclude_libraries={"backports-zstd"}),
+            "mean OptionalLibrary.BACKPORTS_ZSTD?",
+        ),
         (FormatPolicy(exclude={ContainerFormat("ZIP")}), "mean ContainerFormat.ZIP?"),
         (FormatPolicy(exclude={ContainerFormat("seven_z")}), "ContainerFormat.SEVEN_Z"),
     ],
@@ -345,6 +355,31 @@ def test_a_name_read_before_its_plugin_registers_works_after() -> None:
         assert format_availability(fmt, config=config).format == ToysHandler.format
         assert policy.allows(ToysHandler.format)
         assert not policy.allows(ArchiveFormat.ZIP)
+
+
+class _NeedsConstantNames(ToyCodec):
+    requires = tuple(
+        lib.name.lower()
+        for lib in core_names(OptionalLibrary)
+        if lib.name.lower() != lib.value
+    )
+
+
+def test_a_plugins_package_named_as_a_constant_is_not_the_constants_package() -> None:
+    """``BZIP3`` is the package imported as ``bz3``, so the string ``"bzip3"`` is a
+    plugin's package of that import name, and not archivey's."""
+    assert "bzip3" in _NeedsConstantNames.requires
+    with registration_scope():
+        register_codec(_NeedsConstantNames)
+        for name in _NeedsConstantNames.requires:
+            constant = OptionalLibrary.__dict__[name.upper()]
+            assert OptionalLibrary(name) in archivey.core.list_known_libraries()
+            excluding = FormatPolicy(exclude_libraries={name})
+            assert not excluding.allows_library(name)
+            assert excluding.allows_library(constant)
+            only = FormatPolicy(only_libraries={name})
+            assert only.allows_library(name)
+            assert not only.allows_library(constant)
 
 
 class _NeedsLibraries(ToyCodec):

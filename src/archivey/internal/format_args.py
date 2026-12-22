@@ -194,19 +194,26 @@ def unknown_library(
         *get_registry().plugin_libraries(),
         *(module for handler in replacements for module in handler.requires),
     ]
-    if any(module == name or module.startswith(f"{name}.") for module in known):
-        return None
+    # First: ``compression`` holds ``compression.zstd``, and is not a package itself.
     if is_stdlib(name):
         what = "archivey itself" if name == "archivey" else "a standard library module"
         return f"{name!r}, {what}, which cannot be turned off."
+    if any(module == name or module.startswith(f"{name}.") for module in known):
+        return None
     for module in known:
         if name.startswith(f"{module}."):
             return f"{name!r}, a module inside {module!r}: list the package."
         if module.lower() == name.lower():
             return f"{name!r}, which nothing decodes with; did you mean {module!r}?"
-    installed = "." not in name and module_installed(name)
+    package = name.partition(".")[0]
+    installed = module_installed(package)
     if installed and not excluded:
-        return None
+        if package == name:
+            return None
+        return f"{name!r}, a module inside {package!r}: list the package."
+    constant = core_spellings(OptionalLibrary).get(normalize_spelling(name))
+    if constant is not None:
+        return f"{name!r}, which nothing decodes with; did you mean {constant!r}?"
     accepted = ", ".join(repr(lib.value) for lib in core_names(OptionalLibrary))
     advice = (
         "excluding it would turn nothing off. To keep a plugin from a package it does "
