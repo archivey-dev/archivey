@@ -42,15 +42,15 @@ state cannot be kept or copied.
 (bzip2 one block at a time), never an accelerator, which decodes a whole stream from
 its start; ``process_isolation`` applies as for any decode.
 
-**Codecs.** bzip2 (:data:`BZIP2_SEGMENTS`), xz (:data:`XZ_SEGMENTS`) and gzip
-(:mod:`.gzip_segments`: its members, those of BGZF and mgzip included). xz stores
-where its units start: a codec that does (:class:`StructuredCodec`) is asked first for
-the unit after the failed one (the xz index), and that unit is trial-decoded as a found
-candidate is; when it fails, the jump is dropped and the search runs from the failed
-unit (design §2, step 1). The same structure gives a segment's ``decoded_start``
-(design §4): an index whose CRC-32 passes and whose stream header lies where its sizes
-put it, or the failed block's header sizes when they land on the segment found. A size
-no check covers is never an offset.
+**Codecs.** bzip2 (:data:`BZIP2_SEGMENTS`), xz (:data:`XZ_SEGMENTS`), gzip
+(:mod:`.gzip_segments`: its members, those of BGZF and mgzip included) and lzip
+(:mod:`.lzip_segments`). xz stores where its units start: a codec that does
+(:class:`StructuredCodec`) is asked first for the unit after the failed one (the xz
+index), and that unit is trial-decoded as a found candidate is; when it fails, the jump
+is dropped and the search runs from the failed unit (design §2, step 1). The same
+structure gives a segment's ``decoded_start`` (design §4): an index whose CRC-32 passes
+and whose stream header lies where its sizes put it, or the failed block's header sizes
+when they land on the segment found. A size no check covers is never an offset.
 """
 
 from __future__ import annotations
@@ -1427,4 +1427,8 @@ def segment_codec(codec: object) -> SegmentCodec | None:
         from archivey.internal.streams.codecs.gzip_segments import GZIP_SEGMENTS
 
         return GZIP_SEGMENTS
+    if codec == Codec.LZIP:
+        from archivey.internal.streams.codecs.lzip_segments import LZIP_SEGMENTS
+
+        return LZIP_SEGMENTS
     return None

@@ -1757,8 +1757,8 @@ class TarReader(BaseArchiveReader):
     ) -> SegmentedStream | None:
         """The random-access walk's stream over a compressed tar's codec stream
         ``stream``, in salvage mode on a seekable source whose codec has a segment
-        search (gzip, bzip2, xz): a :class:`SegmentedStream`, which reads segment 1 as
-        ``stream`` and each later segment the walk finds at an origin of its own.
+        search (gzip, lzip, bzip2, xz): a :class:`SegmentedStream`, which reads segment
+        1 as ``stream`` and each later segment the walk finds at an origin of its own.
         ``None`` otherwise: the walk reads ``stream`` as on main."""
         found = SalvageSegments.open(self, source, stream, self._member_streams)
         if found is None:

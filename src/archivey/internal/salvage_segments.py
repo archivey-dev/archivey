@@ -205,7 +205,8 @@ class SalvageSegments:
     ) -> SalvageSegments | None:
         """The segments of ``stream``, the decoded bytes of ``reader``'s own codec
         stream, in salvage mode on a seekable source whose codec has a segment search
-        (gzip, bzip2, xz). ``None`` otherwise: the walk reads ``stream`` as without
+        (gzip, lzip, bzip2, xz). ``None`` otherwise: the walk reads ``stream`` as
+        without
         segments."""
         from archivey.internal.streams.codecs import codec_for_stream_format
 

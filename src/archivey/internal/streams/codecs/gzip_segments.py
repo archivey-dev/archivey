@@ -23,13 +23,12 @@ decoded stream is not known (design §4).
 
 from __future__ import annotations
 
-import io
 import zlib
-from collections.abc import Callable, Hashable
+from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, BinaryIO
 
-from archivey.exceptions import ArchiveyError, CorruptionError
+from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.base import GZIP_WBITS
 from archivey.internal.streams.codecs.bgzf_index import (
     _FIXED_HEADER,
@@ -42,103 +41,80 @@ from archivey.internal.streams.codecs.bgzf_index import (
 )
 from archivey.internal.streams.codecs.deflate_decoder import GzipDecoder
 from archivey.internal.streams.codecs.segments import (
-    READ_BUFFER,
-    TRIAL_CHUNK,
-    TRIAL_FIRST_CHUNK,
     CountedReads,
     ReadBudgetSpent,
     SegmentCodec,
-    StreamSegment,
     Trial,
-    decoder_work,
-    segment_stream,
 )
+from archivey.internal.streams.codecs.whole_unit_segments import WholeUnitSegments
 from archivey.internal.streams.decompressor_stream import (
     DecompressorStream,
     release_decoder,
 )
-from archivey.internal.streams.streamtools.slice import SlicingStream
 
 if TYPE_CHECKING:
     from archivey.internal.config import StreamConfig
+    from archivey.internal.streams.codecs.base import StreamCodec
 
 __all__ = ["GZIP_SEGMENTS"]
 
 _MEMBER_START = b"\x1f\x8b\x08"
 _RESERVED_FLAGS = 0xE0
-# The most output one call of a trial decode gives, counted by ``draw`` before the next.
-_TRIAL_OUTPUT = 1 << 20
 
 
-class _GzipSegments:
-    """gzip's segments (module docstring), a :class:`~.segments.StructuredCodec`."""
+class _GzipMember:
+    """The decode of one member (:class:`~.whole_unit_segments.UnitDecode`)."""
+
+    def __init__(self, config: StreamConfig) -> None:
+        self._decomp: Any = config.natives.zlib_decompressobj(GZIP_WBITS)
+        self._more = False
+
+    @property
+    def eof(self) -> bool:
+        return self._decomp.eof
+
+    def decompress(self, data: bytes, max_length: int) -> bytes:
+        data = self._decomp.unconsumed_tail + data
+        if not data and not self._more:
+            return b""
+        out = self._decomp.decompress(data, max_length)
+        # zlib may hold output back only when the call gave all it was allowed.
+        self._more = len(out) == max_length
+        return out
+
+    def close(self) -> None:
+        release_decoder(self._decomp)
+
+
+class _GzipSegments(WholeUnitSegments):
+    """gzip's segments (module docstring)."""
 
     name = "gzip"
     unit = "gzip member"
+    magic = _MEMBER_START
     # The magic, the method and the flags; zlib checks the rest in the trial.
     header_bytes = 4
-    every_unit_checked = True
-    sizes_stored = False
 
-    def candidates(self, data: bytes, first_bit: int, end_bit: int) -> list[int]:
-        end = -(-end_bit // 8)
-        found = []
-        at = data.find(_MEMBER_START, -(-first_bit // 8))
-        while 0 <= at < end:
-            if _starts_member(data[at : at + 4]):
-                found.append(8 * at)
-            at = data.find(_MEMBER_START, at + 1)
-        return found
+    @override
+    def starts_unit(self, head: bytes) -> bool:
+        return _starts_member(head)
 
-    def trial(
-        self,
-        read_at: Callable[[int, int], bytes],
-        bit: int,
-        *,
-        max_input: int | None,
-        draw: Callable[[int], None] | None,
-        config: StreamConfig,
-        input_end: int | None = None,
-        memo: dict[str, Any] | None = None,
-    ) -> Trial:
-        """Decode the member at ``bit`` to its end."""
-        del memo
-        start = bit // 8
-        decomp = config.natives.zlib_decompressobj(GZIP_WBITS)
-        work = decoder_work(config)
-        fed = produced = 0
-        size = TRIAL_FIRST_CHUNK
-        try:
-            while not decomp.eof:
-                ask = size if max_input is None else min(size, max_input - fed)
-                if input_end is not None:
-                    ask = min(ask, input_end - start - fed)
-                    if ask <= 0 and start + fed >= input_end:
-                        break
-                if ask <= 0:
-                    return Trial(None, fed, limit_reached=True, work=work + fed)
-                data = read_at(start + fed, ask)
-                if not data:
-                    break
-                fed += len(data)
-                size = min(2 * size, TRIAL_CHUNK)
-                while True:
-                    try:
-                        out = decomp.decompress(data, _TRIAL_OUTPUT)
-                    except (zlib.error, CorruptionError):
-                        return Trial(None, fed, work=work + fed)
-                    if out:
-                        produced += len(out)
-                        if draw is not None:
-                            draw(len(out))
-                    data = decomp.unconsumed_tail
-                    if decomp.eof or not (data or len(out) == _TRIAL_OUTPUT):
-                        break
-            passed = decomp.eof and produced > 0
-        finally:
-            release_decoder(decomp)
-        return Trial((start, None) if passed else None, fed, work=work + fed)
+    @override
+    def decode_unit(self, config: StreamConfig) -> _GzipMember:
+        return _GzipMember(config)
 
+    @override
+    def refuses(self, exc: Exception) -> bool:
+        return isinstance(exc, zlib.error)
+
+    @override
+    def stream_codec(self) -> StreamCodec:
+        from archivey.internal.streams.codecs import Codec
+        from archivey.internal.streams.codecs.registry import stream_codec
+
+        return stream_codec(Codec.GZIP)
+
+    @override
     def jump(
         self,
         read_at: Callable[[int, int], bytes],
@@ -168,24 +144,7 @@ class _GzipSegments:
         )
         return replace(trial, fed=trial.fed + counted.used), None
 
-    def decoded_start(
-        self,
-        read_at: Callable[[int, int], bytes],
-        failed_byte: int,
-        failed_decoded: int | None,
-        found_start: int,
-        token: Hashable,
-        memo: dict[str, Any],
-    ) -> int | None:
-        """Never known: ISIZE belongs to the member that failed."""
-        return None
-
-    def segment_flags(
-        self, read_at: Callable[[int, int], bytes], start: int, token: Hashable
-    ) -> tuple[bool, bool]:
-        """Every member carries a CRC-32."""
-        return self.every_unit_checked, self.sizes_stored
-
+    @override
     def stream_sizes_stored(
         self, read_at: Callable[[int, int], bytes], memo: dict[str, Any]
     ) -> bool:
@@ -193,42 +152,22 @@ class _GzipSegments:
         that passed."""
         return True
 
-    def open(
-        self,
-        source: BinaryIO,
-        segment: StreamSegment,
-        config: StreamConfig,
-        *,
-        repeat_verdict: bool = True,
-        stamp: Callable[[ArchiveyError], None] | None = None,
-    ) -> BinaryIO:
-        from archivey.internal.streams.codecs import Codec
-        from archivey.internal.streams.codecs.registry import stream_codec
-
-        codec = stream_codec(Codec.GZIP)
-
-        def engine() -> BinaryIO:
-            raw = SlicingStream(source, segment.compressed_start)
-            return DecompressorStream(
-                io.BufferedReader(raw, buffer_size=READ_BUFFER),
-                make_decoder=lambda point, _inner: GzipDecoder(
-                    index=config.records_restart_points,
-                    collector=config.collector,
-                    start=point,
-                    natives=config.natives,
-                ),
+    @override
+    def engine(self, source: BinaryIO, config: StreamConfig) -> DecompressorStream:
+        return DecompressorStream(
+            source,
+            make_decoder=lambda point, _inner: GzipDecoder(
+                index=config.records_restart_points,
                 collector=config.collector,
-                codec_name=codec.stream_name,
-                report_trailing_data=config.report_trailing_data,
-                owns_inner=True,
-                # A walk of the sizes BGZF and mgzip members store would trust those
-                # of the members after further damage.
-                file_index=False,
-                source_origin=config.source_origin + segment.compressed_start,
-            )
-
-        return segment_stream(
-            engine, codec, config, repeat_verdict=repeat_verdict, stamp=stamp
+                start=point,
+                natives=config.natives,
+            ),
+            collector=config.collector,
+            codec_name=self.stream_codec().stream_name,
+            report_trailing_data=config.report_trailing_data,
+            owns_inner=True,
+            file_index=False,
+            source_origin=config.source_origin,
         )
 
 

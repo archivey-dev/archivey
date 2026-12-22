@@ -164,9 +164,9 @@ treated as unknown until PR 2b.
 
 ## 6. lzip (PR 6)
 
-- [ ] 6.1 Member finder; trailer check; a hint of the lost size from the failed
-  member's trailer when its member size equals the distance.
-- [ ] 6.2 Tests: multi-member `.lz` (generated with archivey's writer or committed
+- [x] 6.1 Member finder; trailer check. **Hints PR**: a hint of the lost size from the
+  failed member's trailer when its member size equals the distance.
+- [x] 6.2 Tests: multi-member `.lz` (generated with archivey's writer or committed
   fixtures; `lzip` is not installed in the container).
 
 ## 7. zstd (PR 7)
