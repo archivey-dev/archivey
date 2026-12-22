@@ -161,6 +161,7 @@ from archivey.internal.streams.streamtools import (
     OverReadError,
     ReadOnlyIOStream,
     SharedSource,
+    SharedView,
     SlicingStream,
     check_read_size,
     ensure_bufferedio,
@@ -2021,6 +2022,7 @@ def _outer_copy(member: ArchiveMember) -> ArchiveMember:
     # The inner listing settled the target (an empty one it reported): the outer
     # listing does not look for it in the data, nor report it again.
     copy._link_target_resolved = member._link_target_resolved
+    copy._link_target_absent = member._link_target_absent
     copy._name_fallback_reported = member._name_fallback_reported
     copy._superseded_by_name = member._superseded_by_name
     return copy
@@ -2876,14 +2878,18 @@ class SequentialReaderAdapter(_PluginAdapter):
                 )
             return
         if self._streaming:
-            # On a pipe, the buffer fills from what has arrived, so a short archive
-            # whose writer keeps the pipe open opens at once (TAR's rule).
-            raw = source if source.seekable() else cast(BinaryIO, source.arrived_view())
             if source.seekable():
                 self._walk_start = source.tell()
-            self._owned_stream = cast(
-                BinaryIO, ensure_bufferedio(self._track_source_seeks(raw))
-            )
+                # A view: it goes back to its own place after an inner archive's reader
+                # moved the source (``_layer_forward``).
+                raw: BinaryIO = SharedView(
+                    self._track_source_seeks(source), lock=nullcontext()
+                )
+            else:
+                # On a pipe, the buffer fills from what has arrived, so a short archive
+                # whose writer keeps the pipe open opens at once (TAR's rule).
+                raw = self._track_source_seeks(cast(BinaryIO, source.arrived_view()))
+            self._owned_stream = cast(BinaryIO, ensure_bufferedio(raw))
         else:
             self._shared = SharedSource(source, wrap_handle=self._seek_handle_wrapper())
 
@@ -3138,16 +3144,25 @@ class SequentialReaderAdapter(_PluginAdapter):
             skip,
             functools.partial(self._decompress_layer, walk, layer),
         )
-        shared = layer.shared
-        if seekable and shared is not None and not layer.drawn:
+        shared, base = layer.shared if seekable else None, 0
+        if self._walk_start is not None and not layer.drawn:
+            # A streaming walk over a file: its own stream is a view of the source too.
+            assert self._source is not None
+            shared = SharedSource(self._source, wrap_handle=self._seek_handle_wrapper())
+            base = self._walk_start
+            # The inner reader read those bytes: the walk does not read them again.
+            layer.forward._pass_view_fn = stream.seek
+        if shared is not None and not layer.drawn:
             # The archive's own bytes on a seekable source: an inner archive a
             # reader takes (``ForwardStream.take``, ``_view_of_taken``) reads a view of
-            # them, so its reader can go back (maintainer ruling, 2026-11-22).
+            # them, so its reader can go back (maintainer ruling, 2026-11-22). In one
+            # streaming pass too: a decoder that fails then gives every byte before the
+            # damage, as with random access.
             def view(offset: int, n: int) -> BinaryIO | None:
                 size = shared.size
-                if size is None or offset + n > size:
+                if size is None or base + offset + n > size:
                     return None
-                return shared.view(offset, n)
+                return shared.view(base + offset, n)
 
             layer.forward._view_fn = view
         return layer

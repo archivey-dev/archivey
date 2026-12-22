@@ -779,6 +779,9 @@ class ForwardStream:
         # or a decoded layer) and that source holds them (``_view_of_taken``).
         # ``None`` when the source ends first.
         self._view_fn: Callable[[int, int], BinaryIO | None] | None = None
+        # ``_pass_view_fn(offset)`` moves the stream to ``offset``, the end of such a
+        # view; ``None`` where ``skip`` seeks anyway.
+        self._pass_view_fn: Callable[[int], object] | None = None
 
     @property
     def offset(self) -> int:
@@ -865,6 +868,10 @@ class ForwardStream:
             # Nothing reads a view once the walk is past its bytes, also when the inner
             # reader stopped before its own close.
             taken.close()
+            if self._pass_view_fn is not None:
+                self._pass_view_fn(taken.end)
+                self._offset = taken.end
+                return
         if left:
             self._skip_fn(self._offset, left)
             self._offset += left
@@ -979,6 +986,9 @@ class _TakenBytes(io.RawIOBase):
         while got < want:
             data = forward._read_fn(want - got)
             if not data:
+                if got:
+                    # The bytes before the cut first: the next read raises.
+                    break
                 raise TruncatedError(
                     f"the archive ends at offset {forward._offset}, inside the "
                     f"{self.end - forward._offset} bytes up to offset {self.end}"

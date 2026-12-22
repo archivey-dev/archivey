@@ -14,6 +14,7 @@ import gzip
 import inspect
 import io
 import lzma
+import random
 import struct
 import tarfile
 import warnings
@@ -67,7 +68,12 @@ from archivey.internal.format_adapter import (
 )
 from archivey.internal.listing_limits import ListingLimitTracker
 from archivey.internal.nesting import NestAccount, NestDraws
-from archivey.types import CompressionAlgorithm, PluginContainer, PluginStream
+from archivey.types import (
+    CompressionAlgorithm,
+    PluginContainer,
+    PluginStream,
+    SourceProgress,
+)
 from tests.streams_util import (
     NonSeekableBytesIO,
     hold_views,
@@ -904,6 +910,28 @@ def test_a_zero_byte_read_or_skip_leaves_an_open_take_alone() -> None:
     assert forward.offset == 0
     assert taken.read() == b"0123"
     assert forward.read(1) == b"4"
+
+
+def test_a_streaming_pass_over_a_file_reads_nested_archives_once(boxes: None) -> None:
+    """The walk moves past an inner archive its reader has read, and does not read the
+    bytes again."""
+    noise = random.Random(1).randbytes(400_000)
+    data = _boxes((b"T", _tar([("a", noise)])), (b"T", _tar([("b", noise)])))
+    read = 0
+
+    def count(progress: SourceProgress) -> None:
+        nonlocal read
+        read = progress.bytes_read
+
+    with open_archive(
+        io.BytesIO(data),
+        format=BoxesHandler.format,
+        streaming=True,
+        on_source_read=count,
+    ) as reader:
+        got = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
+    assert got == {"0/a": noise, "1/b": noise}
+    assert len(data) <= read < len(data) * 1.5
 
 
 class LinksInDataBoxesReader(BoxesReader):
