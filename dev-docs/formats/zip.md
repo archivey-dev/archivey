@@ -578,7 +578,10 @@ Windows path, so the parser normalizes it (`normalize_windows_link_target`, shar
 7z and with RAR5 redirect types 2 and 3): every `\` becomes `/`, a leading `\??\` or
 `\\?\` is dropped, and `UNC\` after it becomes `//`. So `\??\C:\Windows` lists as
 `C:/Windows`, `\??\UNC\srv\share` as `//srv/share` and `..\up\x` as `../up/x`, in
-all three formats. Extraction refuses a symlink target with a drive letter or a UNC root
+all three formats. A name that is neither a drive path nor `UNC\` after the prefix keeps
+it, spelled `//?/`: a junction to a mounted volume, `\??\Volume{guid}\`, lists as
+`//?/Volume{guid}/`, as `Volume{guid}/` alone would be a relative path the archive never
+stored (DR-1). Extraction refuses a symlink target with a drive letter or a UNC root
 at every policy and on every OS (maintainer ruling 2026-10-06, `safe-extraction`): on
 POSIX `C:/Windows` would otherwise be created as a relative link into a directory named
 `C:`, and on Windows the same archive is refused, so one archive would extract two ways.
