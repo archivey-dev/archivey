@@ -19,7 +19,7 @@ and it is not public.
     `archivey.formats` is experimental and outside the
     [stability policy](how-it-is-built.md#versioning-and-stability): any release, a patch
     release included, may change or remove it with no deprecation warning first. So may
-    the names that exist only for it: `FormatPolicy.replace` and `FormatInfo.from_plugin`. Pin the
+    the name that exists only for it, `FormatPolicy.replace`. Pin the
     exact archivey version your plugin is tested with (`archivey==X.Y.Z`).
 
 A format reader reads one of two kinds of format:
@@ -620,9 +620,9 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   `MemberSpan` per inner member, its decoded data in `MemberSpan.data`. A format that
   needs a seekable source (7z, RAR) raises `UnsupportedFeatureError`, and so does an
   archive nested more than 8 deep, which a format that reads its inner format from its
-  own bytes can be made to reach. Under `FormatPolicy(plugins=False)` a plugin format
-  inside raises it too. Call it from `walk()` only. Stop early by closing the
-  iterator it returns; archivey closes one left open when the archive closes.
+  own bytes can be made to reach. A format whose provider `FormatPolicy(providers=)` leaves out
+  raises it too. Call it from `walk()` only. Stop early by closing the iterator it returns; archivey
+  closes one left open when the archive closes.
 - **One archive to the caller.** The inner reader works for the outer one: it shares the
   outer archive's limits rather than getting its own. What it keeps counts toward the
   same `max_metadata_bytes`, its decoders get the `max_decoder_memory` the outer levels
@@ -1137,7 +1137,8 @@ archivey recognises a plugin's format by its `magic`, its `extensions`, and an o
   prefix alone and do not reach outside it. Use a probe only for a format with no fixed
   signature.
 
-`FormatInfo.from_plugin` is `True` when detection chose a plugin's format.
+`FormatInfo.provider` is the name your registration gave as `provider=` when detection chose your
+format, and `"archivey"` for a built-in one. See [Registration and trust](#registration-and-trust).
 
 ## Optional dependencies
 
@@ -1264,9 +1265,9 @@ with open_archive("a.zip", config=MY_ZIP) as reader:
 The replacement is an indexed plugin whose `format` is the built-in one, here
 `ArchiveFormat.ZIP`, and it declares no `extensions`, `magic` or `probe`: the file is
 found by the built-in detection, which does not change. `reader.format` is the built-in
-format and `format_info.from_plugin` is false. ZIP, 7z, RAR, ISO, SquashFS, XAR, CAB, LHA, ARJ and
-DMG can be replaced. `FormatPolicy` checks the plugin when it is built, so a plugin that does not
-fit fails there, before any open.
+format and `format_info.provider` is `"archivey"`. ZIP, 7z, RAR, ISO, SquashFS, XAR, CAB, LHA, ARJ
+and DMG can be replaced. `FormatPolicy` checks the plugin when it is built, so a plugin that does
+not fit fails there, before any open.
 
 The replacement gets what any indexed plugin gets: a source that can seek, from the
 start of the archive. archivey refuses, before `open()` runs, a multi-volume set and an
@@ -1674,14 +1675,25 @@ the plugin hands over: listing limits, member names, extraction limits, and the 
 checksum checks on member data. They cannot cover the plugin's own parser, which could use
 unbounded memory or crash on a crafted file; [Reading untrusted bytes](#reading-untrusted-bytes)
 lists what a plugin's author can do about that. A program that reads untrusted archives
-can turn plugin formats and plugin codecs off for a call with
-`ArchiveyConfig(formats=FormatPolicy(plugins=False))`; a format turned off is not detected
-either, so its code does not run. A plugin codec is off inside an archive too: a
-`ReaderContext.decompress` or `ForwardStream.decompress` call that asks for it raises
-`UnsupportedFeatureError`, and so does a `ReaderContext.open_nested` call for a plugin
-format. A
-[replacement](#replacing-a-built-in-reader) is not a plugin format, so `plugins=False` does not
-turn it off: a replacement runs only in a call whose config names it in `replace=`.
+can choose whose code runs in a call with
+`ArchiveyConfig(formats=FormatPolicy(providers={"archivey", "archivey-zoo"}))`, or keep every plugin
+out with `providers={"archivey"}`, as `FormatPolicy.COMMON` does. A format whose provider is not
+listed is not detected either, so its code does not run. The rule holds inside an archive too: a
+`ReaderContext.decompress` or `ForwardStream.decompress` call that asks for such a codec raises
+`UnsupportedFeatureError`, and so does a `ReaderContext.open_nested` call for such a format. A
+[replacement](#replacing-a-built-in-reader) runs whatever `providers=` says, and only in a call
+whose config names it in `replace=`.
+
+Give your package's name when you register, so that a program can list it:
+
+```python
+register_format(ZooHandler, provider="archivey-zoo")
+```
+
+A handler registered without `provider=` opens files under the default policy only: every value of
+`providers=` leaves it out. `only=` and `exclude=` choose which formats open, not whose code runs:
+the magic, extensions and probe of a plugin format they refuse still count in detection, and the
+open then refuses the file.
 
 ## What is not supported yet
 

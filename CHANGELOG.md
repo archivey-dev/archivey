@@ -39,6 +39,11 @@ line. How to write the entry: see
   does not see either, in a set without `-V` labels: it both started and ended exactly on
   a file boundary, it started inside the long name of a link or a folder, or only empty
   files, links or folders follow it.
+- `FormatPolicy(providers={"archivey", "some-plugin"})` lists the packages whose code
+  may run in a call, by name. A format or codec from any other is not detected and not
+  decoded, inside an archive either. `register_format()` and `register_codec()` take the
+  name as `provider=`, and `FormatInfo.provider` reports it (`"archivey"` for a built-in
+  format).
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
@@ -85,6 +90,14 @@ line. How to write the entry: see
 - **Breaking:** A `format=` or a `FormatPolicy` naming a format or codec no plugin has
   registered raises `ArchiveyUsageError` when the call starts. `format=` raised
   `UnsupportedFeatureError`, and the policy was accepted.
+- **Breaking:** `FormatPolicy.COMMON` runs no plugin's code: it now has
+  `providers={"archivey"}`. Its `only=` already refused every plugin format, so what
+  opens is the same, unless you build on it with
+  `dataclasses.replace(FormatPolicy.COMMON, only=...)` to add a plugin's format: add the
+  plugin's provider there too.
+- **Breaking:** `only=` and `exclude=` no longer take a plugin's format out of
+  detection, so a file it recognises is refused at open instead of being read as another
+  plugin's format. Use `providers=` to keep a plugin's code from running at all.
 - `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
@@ -131,8 +144,15 @@ line. How to write the entry: see
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
 
+### Deprecated
+
+- `FormatPolicy(plugins=)` and `FormatPolicy.plugins`, which go in the next minor
+  release: `plugins=False` is `providers={"archivey"}`.
+
 ### Removed
 
+- **Breaking:** The experimental `FormatInfo.from_plugin` is gone. Use
+  `info.provider != "archivey"`.
 - **Breaking:** The experimental `PluginContainer` and `PluginStream` are gone. A plugin
   declares `format = ArchiveFormat("zoo")`, a codec `stream_format =
   StreamFormat("lzham")`. A name a built-in or another plugin's container or

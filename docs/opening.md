@@ -326,22 +326,35 @@ UPLOADS = ArchiveyConfig(formats=FormatPolicy.COMMON)
 # ZIP, and TAR with or without gzip or xz. Nothing else opens.
 ZIP_OR_TAR = ArchiveyConfig(formats=FormatPolicy(only={C.ZIP, C.TAR, S.GZIP, S.XZ}))
 
-# Everything except RAR, and no plugin formats.
-NO_RAR = ArchiveyConfig(formats=FormatPolicy(exclude={C.RAR}, plugins=False))
+# Everything except RAR, and no code but archivey's own.
+NO_RAR = ArchiveyConfig(formats=FormatPolicy(exclude={C.RAR}, providers={"archivey"}))
 ```
 
 A file in a format the policy turns off raises `UnsupportedFeatureError`, and the message says
 which entry would let it open. `format=` doesn't get around it. `detect_format` still reports
-what a file is, and `config.formats.allows(info.format)` tells you whether it would open. A plugin
-format that's turned off isn't detected at all, so its code doesn't run.
+what a file is, and `config.formats.allows(info.format)` tells you whether it would open.
+
+`providers=` lists whose code may run: `"archivey"` for archivey's own, and the package name of each
+[plugin](adding-a-format.md) you accept. Any other plugin's format isn't detected at all, since
+recognising it can run its code. `only=` and `exclude=` don't go that far: a plugin's format they
+refuse is still recognised, then refused. `detect_format(path).provider` says which package reads a
+file's format.
 
 `FormatPolicy.COMMON` is a preset for files you didn't make, such as uploads. It opens ZIP, TAR,
 RAR and 7z, and gzip, bzip2, xz and zstd, as a whole file or around a TAR. It refuses ZIP members
 compressed with Shrink, Implode, Reduce or DCL Implode, methods only PKZIP 1.x and earlier wrote.
 Everything else is refused: disk images, packages, cabinets, the rarer compressions, plugin
 formats, and any format a later release adds. Their readers and their pure-Python decoders then
-never run on what you're sent. To add a format, build on it:
-`FormatPolicy(only=FormatPolicy.COMMON.only | {S.LZ4}, exclude=FormatPolicy.COMMON.exclude)`.
+never run on what you're sent, and no plugin's code runs either. To add a format, build on it, which
+keeps every other setting:
+
+```python
+import dataclasses
+
+COMMON_AND_LZ4 = dataclasses.replace(
+    FormatPolicy.COMMON, only=FormatPolicy.COMMON.only | {S.LZ4}
+)
+```
 
 `exclude_libraries=` turns off optional packages for the call, even when they're installed:
 
@@ -395,7 +408,7 @@ a BCJ or Delta filter ahead of LZMA2, and only its header says so, so
 `exclude={CompressionAlgorithm.BCJ}` or `{CompressionAlgorithm.DELTA}` stops a read at the first
 block that uses that filter, with `UnsupportedFeatureError`; xz data whose blocks don't use it reads
 as usual. `only=` takes no
-methods. `plugins=False`, `exclude_libraries=` and `only_libraries=` are different, since they turn
-off the code that decodes, wherever it runs. Under `plugins=False`, no plugin codec or plugin format
+methods. `providers=`, `exclude_libraries=` and `only_libraries=` are different, since they turn
+off the code that decodes, wherever it runs. No codec or format from a provider you didn't list
 runs in the call, even for a member or an archive inside an archive: reading a member that needs one
 raises `UnsupportedFeatureError`.

@@ -1,7 +1,7 @@
 """The shared structures archivey reads formats with, open to formats from outside.
 
 **Experimental.** This interface, and the names that exist only for it
-(``FormatPolicy.replace`` and ``FormatInfo.from_plugin``), is outside the stability
+(``FormatPolicy.replace``), is outside the stability
 policy: any release may change or remove it, a patch release included, with no
 deprecation warning first. Pin the exact archivey version a plugin is tested with.
 
@@ -884,8 +884,8 @@ class ForwardStream:
         :attr:`SequentialReader.data_on_demand`) is right from the open.
 
         The caller's ``FormatPolicy`` holds here as for a member: under
-        ``plugins=False`` a plugin's stream raises ``UnsupportedFeatureError``, and a
-        package the policy turns off (``exclude_libraries`` or ``only_libraries``)
+        ``providers={"archivey"}`` a plugin's stream raises ``UnsupportedFeatureError``,
+        and a package the policy turns off (``exclude_libraries`` or ``only_libraries``)
         reads as missing. ``only`` and the
         format entries of ``exclude`` do not apply, since they check only the file the
         call opens. A :class:`~archivey.types.CompressionAlgorithm` in ``exclude`` does: a
@@ -1482,11 +1482,11 @@ class ReaderContext:
         The caller's ``FormatPolicy`` holds as for :meth:`decompress`: a replaced
         format is read by its replacement, ``exclude_libraries`` and ``only_libraries``
         hold, and under
-        ``plugins=False`` a plugin format or codec raises ``UnsupportedFeatureError``,
-        and so does a format whose compression decodes with a
-        :class:`~archivey.types.CompressionAlgorithm` ``exclude`` lists. ``only`` and the
-        format entries of ``exclude`` check only the file the call opens, and a method
-        entry holds for the inner reader's members too. A format that needs a
+        ``providers={"archivey"}`` a plugin format or codec raises
+        ``UnsupportedFeatureError``, and so does a format whose compression decodes with
+        a :class:`~archivey.types.CompressionAlgorithm` ``exclude`` lists. ``only`` and
+        the format entries of ``exclude`` check only the file the call opens, and a
+        method entry holds for the inner reader's members too. A format that needs a
         seekable source (7z, or RAR without RARLAB ``unrar`` 7.00 or later) raises
         ``UnsupportedFeatureError``, and so does an
         archive nested more than 8 deep (an inner reader calling ``open_nested`` in
@@ -1986,11 +1986,11 @@ class ReaderContext:
         own name. Any other method raises ``UnsupportedFeatureError``, and one whose
         optional package is missing raises ``PackageNotInstalledError``.
 
-        The caller's ``FormatPolicy`` holds for each member: under ``plugins=False`` a
-        plugin's stream raises ``UnsupportedFeatureError`` before the codec runs, and
-        a package the policy turns off (``exclude_libraries`` or ``only_libraries``)
-        raises ``PackageNotInstalledError``.
-        ``only`` and the format entries of ``exclude`` do not apply: they check only the
+        The caller's ``FormatPolicy`` holds for each member: under
+        ``providers={"archivey"}`` a plugin's stream raises ``UnsupportedFeatureError``
+        before the codec runs, and a package the policy turns off (``exclude_libraries``
+        or ``only_libraries``) raises ``PackageNotInstalledError``. ``only`` and the
+        format entries of ``exclude`` do not apply: they check only the
         file the call opens, so a member stored with ``StreamFormat.XZ`` decodes under
         ``exclude={StreamFormat.XZ}``. A :class:`~archivey.types.CompressionAlgorithm` in
         ``exclude`` does apply: ``exclude={CompressionAlgorithm.XZ}`` refuses that
@@ -2353,6 +2353,8 @@ _register_lock = threading.Lock()
 
 def register_format(
     handler: type[IndexedFormatHandler | SequentialFormatHandler],
+    *,
+    provider: str | None = None,
 ) -> None:
     """Make archivey read the format ``handler`` declares, in this process.
 
@@ -2362,6 +2364,12 @@ def register_format(
     After the call, ``open_archive``, ``detect_format``, ``format_availability``, the
     format lists and ``format="<extension>"`` all know the format. There is no way to
     remove a registration.
+
+    ``provider`` is the name of the distribution that ships the handler, for
+    :attr:`FormatInfo.provider <archivey.FormatInfo.provider>` and
+    ``FormatPolicy(providers=)``. Without one, the format runs only in a call whose
+    policy does not restrict providers: no value of ``providers=`` allows it.
+    ``"archivey"`` is refused.
 
     Raises ``ArchiveyUsageError`` when ``handler`` subclasses neither
     :class:`IndexedFormatHandler` nor :class:`SequentialFormatHandler`, when the format
@@ -2374,7 +2382,7 @@ def register_format(
     from archivey.internal.format_adapter import register_plugin
 
     with _register_lock:
-        register_plugin(handler)
+        register_plugin(handler, provider=provider)
 
 
 class Decompressor(Protocol):
@@ -2974,7 +2982,7 @@ class CodecHandler(ABC):
         return None
 
 
-def register_codec(handler: type[CodecHandler]) -> None:
+def register_codec(handler: type[CodecHandler], *, provider: str | None = None) -> None:
     """Make archivey decode the compression format ``handler`` declares, in this
     process.
 
@@ -2988,6 +2996,12 @@ def register_codec(handler: type[CodecHandler]) -> None:
     ``detect_format``, ``format_availability``, the format lists and
     ``format="<extension>"`` all know it. There is no way to remove a registration.
 
+    ``provider`` is the name of the distribution that ships the handler, for
+    :attr:`FormatInfo.provider <archivey.FormatInfo.provider>` and
+    ``FormatPolicy(providers=)``. Without one, the codec runs only in a call whose
+    policy does not restrict providers: no value of ``providers=`` allows it.
+    ``"archivey"`` is refused.
+
     Raises ``ArchiveyUsageError`` when the stream format is registered already, when
     its value is a built-in's or another codec's, or when one of its extensions is
     already claimed.
@@ -2996,7 +3010,7 @@ def register_codec(handler: type[CodecHandler]) -> None:
     from archivey.internal.codec_adapter import register_plugin_codec
 
     with _register_lock:
-        register_plugin_codec(handler)
+        register_plugin_codec(handler, provider=provider)
 
 
 _UNIX_TYPES = {

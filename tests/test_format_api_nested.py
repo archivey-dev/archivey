@@ -958,19 +958,19 @@ def test_an_inner_symlink_with_no_target_does_not_end_the_inner_walk() -> None:
 @pytest.mark.parametrize(
     ("inner", "what"),
     [
-        (BoxesHandler.format, "plugin format"),
+        (BoxesHandler.format, "ContainerFormat"),
         # Refused before the reader lookup, so the codec need not be registered.
         (
             ArchiveFormat(ContainerFormat.TAR, StreamFormat("nested-codec")),
-            "plugin codec",
+            "StreamFormat",
         ),
     ],
     ids=["container", "codec"],
 )
-def test_a_plugin_format_inside_is_refused_under_plugins_false(
+def test_a_barred_provider_inside_is_refused(
     monkeypatch: pytest.MonkeyPatch, inner: ArchiveFormat, what: str
 ) -> None:
-    """plugins=False holds for nested archives. No built-in reader calls open_nested
+    """``providers=`` holds for nested archives. No built-in reader calls open_nested
     yet, so the outer BOXES stands in for one: the open's own check passes it, and the
     plugin format or codec inside it is refused."""
     refusal = FormatPolicy._refusal
@@ -984,9 +984,11 @@ def test_a_plugin_format_inside_is_refused_under_plugins_false(
     if inner == BoxesHandler.format:
         with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
             assert [m.name for m in reader.members()] == ["0/0/a"]
-    config = ArchiveyConfig(formats=FormatPolicy(plugins=False))
+    config = ArchiveyConfig(formats=FormatPolicy(providers={"archivey"}))
     with (
-        pytest.raises(UnsupportedFeatureError, match=f"turns off every {what}"),
+        pytest.raises(
+            UnsupportedFeatureError, match=f"plugin for {what}.*no provider="
+        ),
         open_archive(io.BytesIO(data), format=BoxesHandler.format, config=config) as r,
     ):
         r.members()

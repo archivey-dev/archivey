@@ -92,7 +92,6 @@ OPEN_ENUMS = frozenset(
 EXPERIMENTAL = (
     "archivey.formats",
     "archivey.FormatPolicy.replace",
-    "archivey.detection.FormatInfo.from_plugin",
     "archivey.types.Verification",
     "archivey.ArchiveStream.verified",
     "archivey.ArchiveStream.verifiable",

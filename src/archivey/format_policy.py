@@ -1,14 +1,14 @@
 """Which format readers one open may use: :class:`FormatPolicy`.
 
 A caller sets it as ``ArchiveyConfig(formats=FormatPolicy(...))``, per call, as it sets
-``diagnostic_policy``. Detection still reports the true built-in format; the policy then
-decides whether that format opens. A plugin format the policy turns off is left out of
-detection altogether, so its code does not run and its signals cannot claim a file that
-an allowed plugin matches.
+``diagnostic_policy``. Detection still reports the true format; the policy then decides
+whether that format opens. Only ``providers`` reaches detection: a barred provider's
+code does not run there either, and its signals are left out.
 """
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, cast
@@ -22,6 +22,7 @@ from archivey.internal.excluded_libraries import (
 )
 from archivey.internal.open_names import coerce_name, is_plugin_name
 from archivey.internal.overrides import override
+from archivey.internal.providers import CORE_PROVIDER, provider_name
 from archivey.types import (
     ArchiveFormat,
     CompressionAlgorithm,
@@ -156,6 +157,25 @@ def _coerce_libraries(
     return libraries
 
 
+def _coerce_providers(values: object) -> frozenset[str]:
+    """``providers=`` as a frozenset of normalized distribution names."""
+    param = "providers="
+    if isinstance(values, (str, bytes)) or not isinstance(values, Iterable):
+        raise _UsageTypeError(
+            f"{_CALL} takes a set of distribution names for {param}, got {values!r}."
+        )
+    providers = frozenset(
+        provider_name(value, call=_CALL, param=param) for value in values
+    )
+    if CORE_PROVIDER not in providers:
+        raise _UsageValueError(
+            f"{_CALL} got {param} without {CORE_PROVIDER!r}. archivey's own code runs in "
+            "every call, so list it, and choose the formats that open with only= or "
+            "exclude=."
+        )
+    return providers
+
+
 def _check_named_plugins(
     replace: Mapping[ContainerFormat, type[IndexedFormatHandler]],
     only: frozenset[_FormatEntry] | None,
@@ -257,8 +277,8 @@ class FormatPolicy:
         UPLOADS = ArchiveyConfig(
             formats=FormatPolicy(only={C.ZIP, C.TAR, S.GZIP, S.XZ})
         )
-        # Everything except RAR, and no plugin formats.
-        NO_RAR = ArchiveyConfig(formats=FormatPolicy(exclude={C.RAR}, plugins=False))
+        # Everything except RAR, and no code but archivey's own.
+        NO_RAR = ArchiveyConfig(formats=FormatPolicy(exclude={C.RAR}, providers={"archivey"}))
 
     An :class:`~archivey.ArchiveFormat` is a container and a compression, and both
     halves must pass. ``only={C.TAR}`` refuses ``.tar.gz`` until ``S.GZIP`` is listed
@@ -270,22 +290,23 @@ class FormatPolicy:
     file, or the xz around a ``.tar.xz``. It is not the xz codec. An xz-compressed ZIP
     member, or the xz payload a plugin reader decodes inside its own archive, still
     decodes under ``exclude={S.XZ}``: a member's compression is part of its archive's
-    format. ``plugins``, ``exclude_libraries`` and ``only_libraries`` turn off the code
-    that decodes, wherever it runs, so they hold for every member too: under
-    ``plugins=False`` no plugin codec decodes anything in the call, and an excluded
-    package decodes nothing.
-    A :class:`~archivey.types.CompressionAlgorithm` in ``exclude`` turns that decoder off:
-    it refuses every member compressed with that method, in every archive the call
-    opens, and a file compressed with it as a whole. ``LZMA2`` turns xz off too, as
-    every xz stream holds LZMA2 data.
+    format. ``providers``, ``exclude_libraries`` and ``only_libraries`` turn off the
+    code that decodes, wherever it runs, so they hold for every member too: under
+    ``providers={"archivey"}`` no plugin codec decodes anything in the call, and an
+    excluded package decodes nothing. A :class:`~archivey.types.CompressionAlgorithm` in
+    ``exclude`` turns that decoder off: it refuses every member compressed with that
+    method, in every archive the call opens, and a file compressed with it as a whole.
+    ``LZMA2`` turns xz off too, as every xz stream holds LZMA2 data.
 
     :func:`~archivey.open_archive` and :func:`~archivey.open_stream` refuse a format
     the policy does not allow with :class:`~archivey.UnsupportedFeatureError`,
     whose message names every entry to change; ``format=`` does not bypass the policy.
-    :func:`~archivey.detect_format` reports the true format of a built-in file whatever
-    the policy says, so a caller can check :meth:`allows` before opening. A plugin
-    format or codec the policy turns off is not detected at all: its magic, extensions and
-    content probe are left out of that call, and the detection receipt records each
+    :func:`~archivey.detect_format` reports the true format whatever ``only`` and
+    ``exclude`` say, a plugin's included, so a caller can check :meth:`allows` before
+    opening, and a file never reads as one thing under one policy and as another under
+    the next. ``providers`` is the exception, because identifying a file can run code: a
+    format or codec whose provider it bars is not detected at all. Its magic, extensions
+    and content probe are left out of that call, and the detection receipt records each
     tier that left one out as ``NOT_ENABLED_BY_POLICY``.
 
     Otherwise the policy decides which reader runs, not what detection reads: magic,
@@ -304,15 +325,20 @@ class FormatPolicy:
     - ``FormatPolicy.COMMON`` is for files you did not make, such as uploads: the
       formats people send today and nothing else. It is
       ``FormatPolicy(only={C.ZIP, C.TAR, C.RAR, C.SEVEN_Z, C.RAW_STREAM, S.GZIP,
-      S.BZIP2, S.XZ, S.ZSTD}, exclude={SHRINK, IMPLODE, REDUCE, DCL_IMPLODE})``, the
-      last four being the ZIP methods only PKZIP 1.x and earlier wrote. Disk images,
-      packages, cabinets, the rarer compressions and plugin formats are refused, so
-      their readers and their pure-Python decoders do not run, and so is a format a
-      later release adds. Each entry is a deliberate choice, and a release changes
-      one only with a changelog line. To add a format, build on it:
-      ``FormatPolicy(only=FormatPolicy.COMMON.only | {S.LZ4},
-      exclude=FormatPolicy.COMMON.exclude)``. It bounds which code runs, not how long
-      it runs: a 7z member's BCJ2 filter and ZipCrypto still decode in Python.
+      S.BZIP2, S.XZ, S.ZSTD}, exclude={SHRINK, IMPLODE, REDUCE, DCL_IMPLODE},
+      providers={"archivey"})``, the four methods being the ZIP ones only PKZIP 1.x and
+      earlier wrote. Disk images, packages, cabinets, the rarer compressions and plugin
+      formats are refused, so their readers and their pure-Python decoders do not run,
+      and so is a format a later release adds. No plugin's code runs, in detection
+      either. Each entry is a deliberate choice, and a release changes one only with a
+      changelog line. To add a format, build on it, which keeps every other setting::
+
+          common = FormatPolicy.COMMON
+          dataclasses.replace(common, only=common.only | {S.LZ4})
+
+      For a plugin's format, add its provider to ``providers`` too. ``COMMON`` bounds
+      which code runs, not how long it runs: a 7z member's BCJ2 filter and ZipCrypto
+      still decode in Python.
     """
 
     COMMON: ClassVar[FormatPolicy]
@@ -357,21 +383,22 @@ class FormatPolicy:
     To turn off a package wherever it decodes, use ``exclude_libraries`` or
     ``only_libraries``."""
 
-    plugins: bool
-    """Whether registered plugin formats and plugin codecs may run in this call. Use
-    ``False`` with ``exclude``; under ``only``, a file in a plugin format opens only
-    when its container (or its :class:`~archivey.StreamFormat`, for a codec) is listed.
+    providers: frozenset[str] | None
+    """The distributions whose code may run in this call, by name, or ``None`` for any.
 
-    ``False`` turns a plugin codec off everywhere in the call: as the compression of
-    the file opened, and inside an archive, when a reader (a ``replace=`` plugin, for
-    example) asks ``ReaderContext.decompress`` for it. A plugin format, or a format
-    with a plugin codec, is off inside an archive too: ``ReaderContext.open_nested``
-    refuses it. Each refusal raises
-    :class:`~archivey.UnsupportedFeatureError` that names this setting, before the
-    codec's code runs. A ``replace=`` reader is not a plugin format, so it still opens.
+    ``"archivey"`` is archivey's own formats and codecs, and has to be listed. A plugin
+    has the name its registration gave (``register_format(provider=)``), and one that
+    gave none is barred by every value but ``None``. Names are compared as ``pip`` does:
+    ``archivey_dmg`` is ``archivey-dmg``. :attr:`FormatInfo.provider
+    <archivey.FormatInfo.provider>` says who provides a detected format.
 
-    Stable, unlike the experimental plugin interface it refuses: ``plugins=False``
-    keeps working whatever happens to that interface."""
+    A barred provider's code runs nowhere in the call: not to identify a file, not as
+    the compression of the file opened, and not inside an archive, when a reader (a
+    ``replace=`` plugin, for example) asks ``ReaderContext.decompress`` for its codec or
+    ``ReaderContext.open_nested`` for its format. Opening one raises
+    :class:`~archivey.UnsupportedFeatureError` that names this setting. ``only`` and
+    ``exclude`` do not do that: the code that identifies a format they refuse still
+    runs. A ``replace=`` reader was named by the caller, so it runs whatever this says."""
 
     replace: Mapping[ContainerFormat, type[IndexedFormatHandler]]
     """Built-in containers read by a plugin instead of the built-in reader.
@@ -383,12 +410,13 @@ class FormatPolicy:
     Its plugin is a ``archivey.formats.IndexedFormatHandler`` that is not registered: its
     ``format`` is the built-in one (``ArchiveFormat.ZIP``), and it declares no
     ``extensions``, ``magic`` or ``probe``, because the file is found by the built-in
-    detection. The reader's ``format`` is the built-in format and ``format_info.from_plugin`` is
-    false. The plugin gets what any indexed plugin gets, a seekable source from the
-    start of the archive, so a multi-volume set and an archive behind a
-    self-extracting stub are refused with :class:`~archivey.UnsupportedFeatureError`,
-    a source that cannot seek with :class:`~archivey.exceptions.StreamNotSeekableError`, and a
-    raw CD sector image detected as ISO (only the built-in reader strips its sectors). The
+    detection. The reader's ``format`` is the built-in format and
+    ``format_info.provider`` is ``"archivey"``. The plugin gets what any indexed plugin
+    gets, a seekable source from the start of the archive, so a multi-volume set and an
+    archive behind a self-extracting stub are refused with
+    :class:`~archivey.UnsupportedFeatureError`, a source that cannot seek with
+    :class:`~archivey.exceptions.StreamNotSeekableError`, and a raw CD sector image
+    detected as ISO (only the built-in reader strips its sectors). The
     format's own ``ArchiveyConfig`` options reach the plugin through
     ``ReaderContext.config``."""
 
@@ -450,10 +478,11 @@ class FormatPolicy:
         *,
         only: Iterable[ContainerFormat | StreamFormat] | None = None,
         exclude: Iterable[ContainerFormat | StreamFormat | CompressionAlgorithm] = (),
-        plugins: bool = True,
+        providers: Iterable[str] | None = None,
         replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None,
         exclude_libraries: Iterable[OptionalLibrary | str] = (),
         only_libraries: Iterable[OptionalLibrary | str] | None = None,
+        plugins: bool | None = None,
     ) -> None:
         only_parsed = (
             None
@@ -462,7 +491,24 @@ class FormatPolicy:
             else cast("frozenset[_FormatEntry]", _coerce_entries(only, param="only="))
         )
         exclude_parsed = _coerce_entries(exclude, param="exclude=", methods=True)
-        check_instance(plugins, bool, call="FormatPolicy(plugins=…)", allow_none=False)
+        providers_parsed = None if providers is None else _coerce_providers(providers)
+        if plugins is not None:
+            check_instance(plugins, bool, call="FormatPolicy(plugins=…)")
+            warnings.warn(
+                "FormatPolicy(plugins=) is deprecated and will be removed in the next "
+                "minor release. Use providers={'archivey'} for plugins=False, and leave "
+                "both out for plugins=True.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            meant = None if plugins else frozenset({CORE_PROVIDER})
+            if providers_parsed is None:
+                providers_parsed = meant
+            elif providers_parsed != meant:
+                raise _UsageValueError(
+                    f"{_CALL} got plugins={plugins} and a different providers=. Drop "
+                    "plugins=, which is deprecated."
+                )
         if StreamFormat.UNCOMPRESSED in exclude_parsed:
             raise _UsageValueError(
                 f"{_CALL} got StreamFormat.UNCOMPRESSED in exclude=, which would turn "
@@ -477,11 +523,12 @@ class FormatPolicy:
                     f"{_CALL} got entries in both only= and exclude=: {names}."
                 )
             listed_plugins = [e for e in only_parsed if is_plugin_name(e)]
-            if listed_plugins and not plugins:
+            if listed_plugins and providers_parsed == {CORE_PROVIDER}:
                 names = ", ".join(sorted(_entry_name(e) for e in listed_plugins))
                 raise _UsageValueError(
-                    f"{_CALL} lists the plugin formats {names} in only= but sets "
-                    "plugins=False. Drop one of the two."
+                    f"{_CALL} lists the plugin formats {names} in only=, but "
+                    "providers= allows archivey's own code only. Add the plugin's "
+                    "provider, or drop the format."
                 )
         replace_parsed = _coerce_replacements({} if replace is None else replace)
         for container in replace_parsed:
@@ -514,7 +561,7 @@ class FormatPolicy:
         object.__setattr__(self, "_libraries_off", libraries_off)
         object.__setattr__(self, "only", only_parsed)
         object.__setattr__(self, "exclude", exclude_parsed)
-        object.__setattr__(self, "plugins", plugins)
+        object.__setattr__(self, "providers", providers_parsed)
         listed = (
             *(only_parsed or ()),
             *exclude_parsed,
@@ -525,6 +572,40 @@ class FormatPolicy:
             self,
             "_plugin_names",
             tuple(e for e in listed if is_plugin_name(e)),
+        )
+
+    @property
+    def plugins(self) -> bool:
+        """Deprecated: whether :attr:`providers` allows any code but archivey's own."""
+        warnings.warn(
+            "FormatPolicy.plugins is deprecated and will be removed in the next minor "
+            "release. Read FormatPolicy.providers.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.providers != {CORE_PROVIDER}
+
+    def _provider_refusal(self, name: ContainerFormat | StreamFormat) -> str | None:
+        """Why :attr:`providers` bars the code behind ``name``, or ``None``."""
+        if self.providers is None or not is_plugin_name(name):
+            return None
+        from archivey.internal.registry import get_registry
+
+        provider = get_registry().provider_of(name)
+        if provider is None:
+            return (
+                f"providers= is set, and the plugin for {_entry_name(name)} was "
+                "registered with no provider="
+            )
+        if provider in self.providers:
+            return None
+        return f"providers= does not list {provider!r}, which adds {_entry_name(name)}"
+
+    def _allows_provider(self, fmt: ArchiveFormat) -> bool:
+        """Whether :attr:`providers` lets the code that identifies, reads and decodes
+        ``fmt`` run: what detection asks before it uses one of the format's signals."""
+        return self.providers is None or not any(
+            map(self._provider_refusal, (fmt.container, fmt.stream))
         )
 
     def _replacement_for(self, fmt: ArchiveFormat) -> type[IndexedFormatHandler] | None:
@@ -640,7 +721,7 @@ class FormatPolicy:
         """The refusal text for ``codec`` decoding inside an open (a member's data, or
         the rest of an archive a reader hands on), or ``None``.
 
-        Only ``plugins``, ``exclude_libraries``, ``only_libraries`` and a method in
+        Only ``providers``, ``exclude_libraries``, ``only_libraries`` and a method in
         ``exclude`` reach that far; ``only`` and the format entries of ``exclude`` choose the file
         opened, so they are not asked. An excluded package is refused by the codec
         layer, which reads it as missing.
@@ -662,22 +743,22 @@ class FormatPolicy:
                 f"this archive: exclude= lists {_entry_name(method)}, which it "
                 "decodes with"
             )
-        if is_plugin_name(codec) and not self.plugins:
-            return (
-                f"ArchiveyConfig.formats does not allow the plugin codec "
-                f"{_entry_name(codec)}: plugins=False turns off every plugin codec, "
-                "inside an archive as for a whole file"
-            )
-        return None
+        barred = self._provider_refusal(codec)
+        if barred is None:
+            return None
+        return (
+            f"ArchiveyConfig.formats does not allow the plugin codec "
+            f"{_entry_name(codec)}, inside an archive as for a whole file: {barred}"
+        )
 
     def _nested_refusal(self, fmt: ArchiveFormat) -> str | None:
         """The refusal text for ``fmt`` read as an archive inside an open
         (``ReaderContext.open_nested``), or ``None``.
 
-        As for :meth:`_codec_refusal`, only ``plugins`` and a method in ``exclude``
-        reach that far here: a plugin container or plugin codec does not run under
-        ``plugins=False``, and a stream format whose method ``exclude`` lists does not
-        run at all. ``exclude_libraries`` holds in the reader lookup.
+        As for :meth:`_codec_refusal`, only ``providers`` and a method in ``exclude``
+        reach that far here: a barred provider's container or codec does not run, and a
+        stream format whose method ``exclude`` lists does not run at all.
+        ``exclude_libraries`` holds in the reader lookup.
         """
         reasons: list[str] = []
         stream = fmt.stream
@@ -687,10 +768,10 @@ class FormatPolicy:
                 f"exclude= lists {_entry_name(method)}, which "
                 f"{_entry_name(stream)} decodes with"
             )
-        if not self.plugins and is_plugin_name(fmt.container):
-            reasons.append("plugins=False turns off every plugin format")
-        if not self.plugins and is_plugin_name(fmt.stream):
-            reasons.append("plugins=False turns off every plugin codec")
+        for name in (fmt.container, fmt.stream):
+            barred = self._provider_refusal(name)
+            if barred is not None:
+                reasons.append(barred)
         if not reasons:
             return None
         return (
@@ -704,15 +785,17 @@ class FormatPolicy:
         reasons: list[str] = []
         unlisted: list[_FormatEntry] = []
         container = fmt.container
-        if is_plugin_name(container) and not self.plugins:
-            reasons.append("plugins=False turns off every plugin format")
+        barred = self._provider_refusal(container)
+        if barred is not None:
+            reasons.append(barred)
         elif container in self.exclude:
             reasons.append(f"exclude= lists {_entry_name(container)}")
         elif self.only is not None and container not in self.only:
             unlisted.append(container)
         stream = fmt.stream
-        if is_plugin_name(stream) and not self.plugins:
-            reasons.append("plugins=False turns off every plugin codec")
+        barred = self._provider_refusal(stream)
+        if barred is not None:
+            reasons.append(barred)
         elif stream is not StreamFormat.UNCOMPRESSED:
             method = self._listed_stream_method(stream)
             if stream in self.exclude:
@@ -729,16 +812,6 @@ class FormatPolicy:
             pronoun = "it" if len(unlisted) == 1 else "them"
             reasons.append(f"only= does not list {names}; add {pronoun} to open this")
         return reasons
-
-    @property
-    def _turns_off_plugins(self) -> bool:
-        """Whether some plugin format could be off: the cheap test detection makes
-        before it filters each plugin signal through :meth:`allows`."""
-        return (
-            not self.plugins
-            or self.only is not None
-            or any(not isinstance(e, CompressionAlgorithm) for e in self.exclude)
-        )
 
 
 FormatPolicy.COMMON = FormatPolicy(
@@ -759,4 +832,5 @@ FormatPolicy.COMMON = FormatPolicy(
         CompressionAlgorithm.REDUCE,
         CompressionAlgorithm.DCL_IMPLODE,
     },
+    providers={CORE_PROVIDER},
 )

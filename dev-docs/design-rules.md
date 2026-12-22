@@ -940,7 +940,7 @@ the rulings above.
   name; `archivey list <path>` and `./<path>` always reach the file (`cli` spec).
 - `archivey.internal` is not public and changes freely.
 - The plugin interface is experimental and outside this rule: `archivey.formats` and the
-  names that exist only for it (`FormatPolicy.replace`, `FormatInfo.from_plugin`) may
+  name that exists only for it (`FormatPolicy.replace`) may
   change or go in any release, with no deprecation release (maintainer, 2026-10-31: it
   should not freeze before the maintainer has reviewed it closely).
   `scripts/checks/api_surface.py` `EXPERIMENTAL` lists them, and `release.py notes` does

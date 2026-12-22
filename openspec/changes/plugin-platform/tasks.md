@@ -224,24 +224,24 @@
   `get()` overloads ahead of the `str` ones, under both type checkers; the `EXTRA_*`
   constants retyped in place; keys declared on the handler, core's shared keys
   allowed to every reader
-- [ ] 2.3 `FormatInfo.provider` replaces `from_plugin`; `FormatPolicy(providers=...)`,
+- [x] 2.3 `FormatInfo.provider` replaces `from_plugin`; `FormatPolicy(providers=...)`,
   with `plugins=False` as a deprecated spelling of `providers={"archivey"}` (R2)
-- [ ] 2.3c `register_format()` and `register_codec()` take `provider=`, `None` by
+- [x] 2.3c `register_format()` and `register_codec()` take `provider=`, `None` by
   default (R17): tests that an entry without a provider opens under the default
   policy and is barred by every `providers=` value, `COMMON` included; that a named
   entry is allowed by its name; and that `archivey` or an installed manifest's
   distribution name is refused as a provider
-- [ ] 2.3a Detect first, judge after (R9), in the same pull request as `providers=`: a
+  (the refusal of an installed manifest's name lands with the manifests, in step 3)
+- [x] 2.3a Detect first, judge after (R9), in the same pull request as `providers=`: a
   policy that allows a base and bars its refinement refuses the refined file and
   names the refinement; a barred provider's check and probe never run; the
-  2026-10-28 "left out of detection" tests are rewritten. Until this lands, a plugin
-  format the policy turns off stays out of detection
-- [ ] 2.3b `FormatPolicy.COMMON` gains `providers={"archivey"}` (R11) with 2.3a, with a
+  2026-10-28 "left out of detection" tests are rewritten
+- [x] 2.3b `FormatPolicy.COMMON` gains `providers={"archivey"}` (R11) with 2.3a, with a
   **Breaking:** line; the docstring's recipe for building on `COMMON` rewritten as
-  `dataclasses.replace` (R22), with a test that its result carries `providers` and
-  bars an outside probe (review F9);
-  the recorder test uses a file that would run an outside probe
-  and one that would run an outside refinement check under another policy
+  `dataclasses.replace` (R22), with a test that its result carries `providers` and bars
+  an outside probe (review F9); the recorder test uses a file that would run an outside
+  probe and one that would run an outside refinement check under another policy (a
+  refinement check from outside needs a manifest: its half of the test is step 3's)
 - [ ] 2.3d Format options (R24), the manifest's side: the options class named on an
   entry under a short name, core's `rar` included; tests that a field
   holding a callable is refused when the class is declared, and that a name with a

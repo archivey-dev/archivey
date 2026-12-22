@@ -184,20 +184,19 @@ The system SHALL execute format detection with this algorithm:
    extension allows, the message SHALL name the three ways to read a nameless
    probe-only stream: `format=`, `open_stream()` and `always_probe_content=True`. When
    the policy left a plugin out at any step, the message SHALL also name the policy
-   and the plugin formats it turned off, since none of the three reaches a plugin that
-   is off.
+   and the plugin formats whose providers it bars, since none of the three reaches a
+   format that is left out.
 
-A plugin format that `ArchiveyConfig.formats` does not allow SHALL NOT be a candidate
-at any step: its magic SHALL NOT match at steps 2 and 4, its probe SHALL NOT run at step
-6, and its extensions SHALL NOT match at step 7, so that an off plugin neither runs code
-nor claims a file an allowed plugin matches. The same holds for the bytes a compression
-stream decodes to (*Compressed streams are probed for an inner TAR*): a plugin pair
-`(container, stream)` the policy does not allow SHALL NOT match there, and the step
-SHALL be recorded as `inner_tar`. A plugin codec's magic and probe SHALL stay a
-candidate while the policy allows the bare stream or any pair with that stream, since
-they also find the containers read inside it. Each step that leaves one out SHALL be
-recorded in `unavailable_tiers` with `NOT_ENABLED_BY_POLICY`. Built-in formats SHALL be
-candidates under every policy.
+A format that needs the code of a provider `FormatPolicy.providers` bars, for its
+container or its compression, SHALL NOT be a candidate at any step: its magic SHALL NOT
+match at steps 2 and 4, its probe SHALL NOT run at step 6, and its extensions SHALL NOT
+match at step 7, so that a barred provider neither runs code nor claims a file an
+allowed one matches. The same holds for the bytes a compression stream decodes to
+(*Compressed streams are probed for an inner TAR*): a pair `(container, stream)` with a
+barred provider's half SHALL NOT match there, and the step SHALL be recorded as
+`inner_tar`. `only=` and `exclude=` SHALL leave no format out, a plugin's included:
+detection SHALL report the format, and the open SHALL refuse it, so that a file does not
+read as one format under one policy and as another under the next.
 
 Steps are ordered attempts, not alternatives: a step that produces no match falls through,
 and attempting one never prevents a later one from running.
@@ -362,10 +361,10 @@ step SHALL be recorded in `unavailable_tiers` as `content_probe` /
 `NOT_ENABLED_BY_POLICY`. `ArchiveyConfig.always_probe_content=True` SHALL run every
 probe whatever the name. `open_stream` SHALL always run every probe: its caller says the
 source is a compressed stream, so a probe only picks the codec. Both rules stop at the
-caller's format policy: the probe of a plugin format that `ArchiveyConfig.formats` does
-not allow SHALL NOT run, under `always_probe_content=True` and in `open_stream` alike,
+caller's format policy: the probe of a format whose provider `FormatPolicy.providers`
+bars SHALL NOT run, under `always_probe_content=True` and in `open_stream` alike,
 and the skip SHALL be recorded in `unavailable_tiers` as `content_probe` /
-`NOT_ENABLED_BY_POLICY` (the off plugin's magic and extensions are left out too; see
+`NOT_ENABLED_BY_POLICY` (that format's magic and extensions are left out too; see
 *Magic-first detection*). `exclude_libraries` is the one entry that reaches built-in
 probes: a probe whose format needs a package the policy turns off (its stream codec's,
 or a plugin's `requires`) SHALL NOT run, so the package is not called. Nothing SHALL be
@@ -505,29 +504,44 @@ here still opens through a `.lzma` name.
 | Plausible Alone header (e.g. an ID3v2.3 tag) followed by a zero run, or by `00`, a few bytes and a zero run | No Alone claim — no measured encoder writes the run, though it decodes |
 | Real Alone stream of an all-zero input (liblzma or LZMA SDK, any level) | `LZMA_ALONE`, `content_probe` — unaffected |
 
-#### Scenario: A plugin that is off runs no code, even when every probe is asked for
+#### Scenario: A barred provider runs no code, even when every probe is asked for
 
 - **WHEN** a plugin with a content probe is registered and a caller runs
   `detect_format` with `ArchiveyConfig(always_probe_content=True,
-  formats=FormatPolicy(plugins=False))` on a file only that probe recognises
+  formats=FormatPolicy(providers={"archivey"}))` on a file only that probe recognises
 - **THEN** the plugin's probe is not called
 - **AND** `unavailable_tiers` records `content_probe` as `NOT_ENABLED_BY_POLICY`
 - **AND** the `FormatDetectionError` message names the format policy
 
-#### Scenario: A plugin that is off is not found inside a compression stream
+#### Scenario: A barred provider's format is not found inside a compression stream
 
 - **WHEN** a sequential plugin is registered and a caller runs `detect_format` with
-  `FormatPolicy(plugins=False)` on a gzip of an archive in that plugin's format
+  `FormatPolicy(providers={"archivey"})` on a gzip of an archive in that plugin's format
 - **THEN** detection reports `GZ`, and the plugin's magic and probe are not used
 - **AND** `unavailable_tiers` records `inner_tar` as `NOT_ENABLED_BY_POLICY`
 
-#### Scenario: A plugin that is off does not shadow an allowed one
+#### Scenario: A barred provider does not shadow an allowed one
+
+- **WHEN** plugins `A` and `B` of the providers `a` and `b` are registered in that
+  order, both with magic that matches a file, and a caller opens the file with
+  `FormatPolicy(providers={"archivey", "b"})`
+- **THEN** detection reports `B`'s format and `B` reads the file
+- **AND** `unavailable_tiers` records `near_magic` as `NOT_ENABLED_BY_POLICY`
+
+#### Scenario: A plugin format that only= or exclude= refuses is still detected
 
 - **WHEN** plugins `A` and `B` are registered in that order, both with magic that
   matches a file, and a caller opens the file with
   `FormatPolicy(exclude={A.format.container})`
-- **THEN** detection reports `B`'s format and `B` reads the file
-- **AND** `unavailable_tiers` records `near_magic` as `NOT_ENABLED_BY_POLICY`
+- **THEN** detection reports `A`'s format
+- **AND** the open raises `UnsupportedFeatureError` that names `exclude=`, and `B` does
+  not read the file
+
+#### Scenario: A refinement the policy leaves out is refused by its own name
+
+- **WHEN** a caller opens a macOS `.pkg` with `FormatPolicy(only={ContainerFormat.XAR})`
+- **THEN** the open raises `UnsupportedFeatureError` that names `ContainerFormat.PKG`,
+  and the file is not read as a XAR
 
 ### Requirement: Compressed streams are probed for an inner TAR
 

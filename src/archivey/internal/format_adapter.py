@@ -121,6 +121,7 @@ from archivey.internal.plugin_passwords import (
     resolve_request,
 )
 from archivey.internal.probe_verdict import PROBE_REJECTED, PROBE_VERDICTS, ProbeVerdict
+from archivey.internal.providers import check_new_provider
 from archivey.internal.registry import BackendRegistry, ContentProbe, get_registry
 from archivey.internal.remote import MAX_PENDING_HINTS
 from archivey.internal.resource_usage import handler_name
@@ -4807,7 +4808,7 @@ def register_builtin_format(
     (:func:`entry_backend_class`).
 
     The format keeps its built-in container, extensions, magic and place among the
-    built-in backends, so detection does not change and ``FormatInfo.from_plugin`` is
+    built-in backends, so detection does not change and ``FormatInfo.provider`` is
     false. A sequential format's compressed pairs are spelled as a plugin's are
     (``"ar.gz"``). ``overrides`` sets backend attributes a handler cannot declare
     (``format_table._backend_attributes``).
@@ -4821,11 +4822,16 @@ def register_builtin_format(
     return backend
 
 
-def register_plugin(plugin: type[FormatHandler]) -> None:
+def register_plugin(
+    plugin: type[FormatHandler], *, provider: str | None = None
+) -> None:
     """Build the backend class for ``plugin`` and register it (``register_format``)."""
+    provider = check_new_provider(provider, call="register_format()")
     fmt = _check_plugin(plugin)
     backend = _backend_class(plugin, fmt, {})
-    get_registry().register_plugin_backend(backend)
+    registry = get_registry()
+    registry.register_plugin_backend(backend)
+    registry.set_provider(fmt.container, provider)
     for each in (fmt, *(compressed_formats(fmt) if backend.STREAM_PAIRS else ())):
         add_plugin_spellings(each)
 

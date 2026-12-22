@@ -285,16 +285,17 @@ class archivey.FormatDetectionError(OpenError)
 init archivey.FormatDetectionError(message: str, *, source_format: ArchiveFormat | None = None, archive_name: str | None = None, member_name: str | None = None, link_target: str | None = None, format_unconfirmed: bool = False) -> None
 field archivey.FormatDetectionError.report: ExtractionReport | None
 class archivey.FormatPolicy()
-init archivey.FormatPolicy(*, only: Iterable[ContainerFormat | StreamFormat] | None = None, exclude: Iterable[ContainerFormat | StreamFormat | CompressionAlgorithm] = (), plugins: bool = True, replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None, exclude_libraries: Iterable[OptionalLibrary | str] = (), only_libraries: Iterable[OptionalLibrary | str] | None = None) -> None
+init archivey.FormatPolicy(*, only: Iterable[ContainerFormat | StreamFormat] | None = None, exclude: Iterable[ContainerFormat | StreamFormat | CompressionAlgorithm] = (), providers: Iterable[str] | None = None, replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None, exclude_libraries: Iterable[OptionalLibrary | str] = (), only_libraries: Iterable[OptionalLibrary | str] | None = None, plugins: bool | None = None) -> None
 field archivey.FormatPolicy.exclude: frozenset[ContainerFormat | StreamFormat | CompressionAlgorithm]
 field archivey.FormatPolicy.exclude_libraries: frozenset[OptionalLibrary]
 field archivey.FormatPolicy.only: frozenset[ContainerFormat | StreamFormat] | None
 field archivey.FormatPolicy.only_libraries: frozenset[OptionalLibrary] | None
-field archivey.FormatPolicy.plugins: bool
+field archivey.FormatPolicy.providers: frozenset[str] | None
 field archivey.FormatPolicy.replace: Mapping[ContainerFormat, type[IndexedFormatHandler]]
 attribute archivey.FormatPolicy.COMMON = FormatPolicy(...)
 method archivey.FormatPolicy.allows(self, fmt: ArchiveFormat) -> bool
 method archivey.FormatPolicy.allows_library(self, module: OptionalLibrary | str) -> bool
+property archivey.FormatPolicy.plugins: bool
 class archivey.ForwardArchiveReader(ABC)
 property archivey.ForwardArchiveReader.backends_used: tuple[BackendUse, ...]
 method archivey.ForwardArchiveReader.close(self) -> None
@@ -601,7 +602,7 @@ field archivey.detection.FormatInfo.payload_end: int | None = None
 field archivey.detection.FormatInfo.payload_offset: int = 0
 field archivey.detection.FormatInfo.prefixed: bool = False
 field archivey.detection.FormatInfo.unavailable_tiers: tuple[TierSkip, ...] = ()
-property archivey.detection.FormatInfo.from_plugin: bool
+property archivey.detection.FormatInfo.provider: str | None
 module archivey.config
 class archivey.config.AcceleratorMode(Enum)
 enum archivey.config.AcceleratorMode
@@ -1566,8 +1567,8 @@ function archivey.formats.buffered_stream(stream: BinaryIO | io.RawIOBase) -> Bi
 function archivey.formats.collision_key(name: str, policy: ExtractionPolicy) -> str
 function archivey.formats.extracted_segments(name: str) -> list[str]
 function archivey.formats.is_callback_error(exc: BaseException) -> bool
-function archivey.formats.register_codec(handler: type[CodecHandler]) -> None
-function archivey.formats.register_format(handler: type[IndexedFormatHandler | SequentialFormatHandler]) -> None
+function archivey.formats.register_codec(handler: type[CodecHandler], *, provider: str | None = None) -> None
+function archivey.formats.register_format(handler: type[IndexedFormatHandler | SequentialFormatHandler], *, provider: str | None = None) -> None
 function archivey.formats.str_retained_bytes(value: str) -> int
 function archivey.formats.unix_member_type(mode: int, *, has_data: bool) -> tuple[MemberType, SpecialFileType | None]
 module archivey.speedups

@@ -10,7 +10,7 @@ is loaded on the first decode. ``tests/test_core_handler_entries.py`` checks tha
 every entry declares what its handler does.
 
 A handler here keeps a built-in stream format and codec id, so detection, the format
-lists and ``FormatInfo.from_plugin`` do not change; ``register_codec`` would refuse
+lists and ``FormatInfo.provider`` do not change; ``register_codec`` would refuse
 both. Its decoder runs as a registered codec's does (``codec_adapter``): through
 ``CodecCall``, with the speedups it takes given back when the stream ends, and its
 block states checked as plain values.

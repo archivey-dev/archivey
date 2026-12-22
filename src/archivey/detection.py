@@ -144,12 +144,18 @@ class FormatInfo:
     total size of the source is not known."""
 
     @property
-    def from_plugin(self) -> bool:
-        """Whether ``format`` is one a plugin added (``archivey.formats``), not a
-        built-in one: its container or its compression stream. A plugin's parser or
-        decoder is not covered by archivey's limits, so a caller that reads untrusted
-        input can refuse such a format. Experimental, with ``archivey.formats``: any
-        release may change it."""
-        return is_plugin_name(self.format.container) or is_plugin_name(
-            self.format.stream
-        )
+    def provider(self) -> str | None:
+        """The distribution that ships the code for ``format``: ``"archivey"`` for a
+        built-in one, else the ``provider=`` its plugin was registered with, or
+        ``None`` when it named none. For a plugin's container inside a compression
+        stream it is the container's, and for a built-in container inside a plugin's
+        stream it is the stream's.
+
+        A plugin's parser or decoder is not covered by archivey's limits, so a caller
+        that reads untrusted input can refuse a format from elsewhere, or keep its
+        code from running at all with ``FormatPolicy(providers=)``."""
+        from archivey.internal.registry import get_registry
+
+        fmt = self.format
+        name = fmt.container if is_plugin_name(fmt.container) else fmt.stream
+        return get_registry().provider_of(name)

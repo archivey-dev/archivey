@@ -147,7 +147,7 @@ def test_a_damaged_lzo_block(tmp_path: Path, lzo_decoder: str) -> None:
 def test_detected_by_magic_and_by_name(tmp_path: Path) -> None:
     info = detect_format(DATA / "gzip.sqfs")
     assert info.format == SQUASHFS
-    assert not info.from_plugin
+    assert info.provider == "archivey"
     renamed = _image(tmp_path, (DATA / "gzip.sqfs").read_bytes(), "image.bin")
     assert detect_format(renamed).format == SQUASHFS
 

@@ -68,6 +68,7 @@ from archivey.internal.open_names import (
     is_plugin_name,
 )
 from archivey.internal.probe_verdict import ProbeVerdict
+from archivey.internal.providers import CORE_PROVIDER
 from archivey.internal.sfx import HitValidator
 from archivey.internal.streams.codecs import (
     Codec,
@@ -234,6 +235,8 @@ class BackendRegistry:
         # ``magic_entries``). Detection also tries a plugin format's signatures in a
         # later tier of its own, so a built-in signal wins either way.
         self._plugin_classes: list[type[ReadBackend]] = []
+        # A plugin container or stream name to its ``provider=``; one namespace.
+        self._providers: dict[str, str | None] = {}
         # The backend with ``RAW_STREAMS``, which reads a bare single-file compressed
         # stream (``.gz``, ``.xz``): those formats have no ``_readers`` entry of their
         # own, so a codec registered later is readable too (``_backend_for``).
@@ -336,6 +339,14 @@ class BackendRegistry:
         )
         return {n for n in names if n is not None and not is_core_name(n)}
 
+    def provider_of(self, name: OpenName) -> str | None:
+        """Who ships the container or stream ``name``: ``"archivey"``, the
+        ``provider=`` a plugin was registered with, or ``None`` without one."""
+        return CORE_PROVIDER if is_core_name(name) else self._providers.get(name)
+
+    def set_provider(self, name: OpenName, provider: str | None) -> None:
+        self._providers[name] = provider
+
     def plugin_libraries(self) -> tuple[str, ...]:
         """The modules the registered plugins declare, in their ``requires`` and
         ``speedups``."""
@@ -405,10 +416,12 @@ class BackendRegistry:
         """Save what :meth:`register_plugin_backend` writes; the result restores it."""
         readers = dict(self._readers)
         plugin_classes = list(self._plugin_classes)
+        providers = dict(self._providers)
 
         def restore() -> None:
             self._readers = readers
             self._plugin_classes = plugin_classes
+            self._providers = providers
             self._extension_map_cache = None
 
         return restore

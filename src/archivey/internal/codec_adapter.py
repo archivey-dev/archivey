@@ -43,6 +43,7 @@ from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
 from archivey.internal.native_codec import NativeTarget
 from archivey.internal.open_names import is_plugin_name
 from archivey.internal.overrides import override
+from archivey.internal.providers import check_new_provider
 from archivey.internal.registry import _optional, get_registry
 from archivey.internal.resource_usage import handler_name
 from archivey.internal.streams import decompressor_stream
@@ -1135,11 +1136,15 @@ def _spelled(pair: ArchiveFormat) -> bool:
     return is_plugin_name(pair.container) or pair.container in PAIR_SPELLED_CONTAINERS
 
 
-def register_plugin_codec(handler: type[CodecHandler]) -> None:
+def register_plugin_codec(
+    handler: type[CodecHandler], *, provider: str | None = None
+) -> None:
     """Add ``handler``'s codec to the registry (``register_codec``)."""
+    provider = check_new_provider(provider, call="register_codec()")
     stream = _check_handler(handler)
     add_stream_codec(plugin_codec_class(handler)())
     registry = get_registry()
+    registry.set_provider(stream, provider)
     registry.codecs_changed()
     add_plugin_spellings(ArchiveFormat(ContainerFormat.RAW_STREAM, stream))
     for base in registry.stream_pair_bases():
