@@ -333,27 +333,23 @@ class BackendRegistry:
         )
         return {n for n in names if n is not None and not is_core_name(n)}
 
-    def check_new_name(
-        self, handler: str, name: ContainerFormat | StreamFormat
-    ) -> None:
+    def check_new_name(self, handler: str, new: ContainerFormat | StreamFormat) -> None:
         """Refuse a name a handler registers when another format goes by it.
 
         Containers and streams share one namespace, and case does not make a name
         new: ``FormatPolicy`` holds both in one set, and ``format=`` ignores case.
         """
-        role = "container" if isinstance(name, ContainerFormat) else "stream"
         for other in (*core_names(ContainerFormat), *core_names(StreamFormat)):
-            if other.lower() == name.lower():
+            if other.lower() == new.lower():
                 raise ArchiveyUsageError(
-                    f"{handler}: {role} name {str(name)!r} is a built-in format's "
-                    f"({other!r})"
+                    f"{handler}: {new!r} is a built-in format's name ({other!r})"
                 )
-        for kind in (ContainerFormat, StreamFormat):
-            for taken in self._plugin_names(kind):
-                if taken.lower() == name.lower():
+        for role in (ContainerFormat, StreamFormat):
+            for taken in self._plugin_names(role):
+                if taken.lower() == new.lower():
                     raise ArchiveyUsageError(
-                        f"{handler}: {role} name {str(name)!r} is already used by "
-                        f"another plugin ({taken!r})"
+                        f"{handler}: {new!r} is already used by another plugin "
+                        f"({taken!r})"
                     )
 
     def save_builtin_state(self) -> Callable[[], None]:
