@@ -618,7 +618,9 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
     count: rapidgzip indexes only output its prefetch has decoded, so that seek would
     skip no decoding and would lose the proof (``restarts_follow_decoding``). Reading
     those bytes is also faster than asking the child for a restart point at every
-    member. Any other seek passes through. A forward read-through that meets the
+    member. A restart point in a later stream segment of a salvage walk
+    (``codecs.segmented``) always counts, since the standard library decodes those
+    segments. Any other seek passes through. A forward read-through that meets the
     stream's end stops there and returns where it stopped: a seek past the end
     would count bytes no decoder produced (a member size that lies past the end),
     and the ratio guard would refuse the archive for them.
@@ -631,7 +633,9 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
         self._inner = inner
         # Asked once. A standard-library takeover can replace the rapidgzip layer
         # later; the walk then reads through where it could have seeked, which is
-        # never wrong.
+        # never wrong inside one segment. A target in a later salvage segment always
+        # seeks (``_in_later_segment``): reading on through segment 1 meets its damage
+        # again.
         self._restarts_skip_decoding = not restarts_follow_decoding(inner)
 
     @override
