@@ -50,38 +50,6 @@ _UNEXCLUDABLE_METHODS = frozenset(
 _CALL = "FormatPolicy()"
 
 
-# Methods whose data runs another method's decoder too: every xz stream holds LZMA2
-# data, so turning LZMA2 off turns xz off. Not the reverse: 7z's LZMA2 has no xz
-# container around it. An LZFSE stream may hold LZVN blocks, so turning LZVN off
-# turns LZFSE off too.
-_DECODES_WITH: dict[CompressionAlgorithm, tuple[CompressionAlgorithm, ...]] = {
-    CompressionAlgorithm.XZ: (CompressionAlgorithm.XZ, CompressionAlgorithm.LZMA2),
-    CompressionAlgorithm.LZFSE: (CompressionAlgorithm.LZFSE, CompressionAlgorithm.LZVN),
-}
-
-# The method each whole-file compression decodes with, so a method in ``exclude``
-# refuses a file compressed with it as a whole too. The encodings (uuencode, base64)
-# compress nothing and have no entry. The single-file reader lists the same method in
-# its member's ``compression``, so ``exclude=`` and the listing agree.
-_STREAM_METHODS: dict[StreamFormat, CompressionAlgorithm] = {
-    StreamFormat.GZIP: CompressionAlgorithm.DEFLATE,
-    StreamFormat.ZLIB: CompressionAlgorithm.DEFLATE,
-    StreamFormat.BZIP2: CompressionAlgorithm.BZIP2,
-    StreamFormat.XZ: CompressionAlgorithm.XZ,
-    StreamFormat.LZMA_ALONE: CompressionAlgorithm.LZMA,
-    StreamFormat.LZIP: CompressionAlgorithm.LZMA,
-    StreamFormat.ZSTD: CompressionAlgorithm.ZSTD,
-    StreamFormat.LZ4: CompressionAlgorithm.LZ4,
-    StreamFormat.MOZLZ4: CompressionAlgorithm.LZ4,
-    StreamFormat.BROTLI: CompressionAlgorithm.BROTLI,
-    StreamFormat.LZOP: CompressionAlgorithm.LZO,
-    StreamFormat.UNIX_COMPRESS: CompressionAlgorithm.LZW,
-    StreamFormat.BZIP3: CompressionAlgorithm.BZIP3,
-    StreamFormat.SNAPPY: CompressionAlgorithm.SNAPPY,
-    StreamFormat.PBZX: CompressionAlgorithm.XZ,
-}
-
-
 def _entry_name(entry: _ExcludeEntry) -> str:
     return f"{type(entry).__name__}.{entry.name}"
 
@@ -609,7 +577,7 @@ class FormatPolicy:
         """The methods of a member's ``compression`` chain that :attr:`exclude` turns
         off, as ``(method, entry)`` pairs in chain order and once each: ``entry`` is
         the :attr:`exclude` entry, ``method`` itself or a method it decodes with
-        (``_DECODES_WITH``). Empty when the member may decode."""
+        (``format_table.decodes_with``). Empty when the member may decode."""
         if not self.exclude:
             return ()
         hits: list[tuple[CompressionAlgorithm, CompressionAlgorithm]] = []
@@ -623,8 +591,12 @@ class FormatPolicy:
         self, method: CompressionAlgorithm
     ) -> CompressionAlgorithm | None:
         """The entry of :attr:`exclude` that turns ``method`` off: ``method`` itself,
-        or a method its data also decodes with (``_DECODES_WITH``), else ``None``."""
-        for decoder in _DECODES_WITH.get(method, (method,)):
+        or a method its data also decodes with (``format_table.decodes_with``), else ``None``."""
+        # Not imported at the top: the table's codec ids import ``archivey.config``,
+        # which imports this module.
+        from archivey.internal.format_table import decodes_with
+
+        for decoder in decodes_with(method):
             if decoder in self.exclude:
                 return decoder
         return None
@@ -632,8 +604,10 @@ class FormatPolicy:
     def _listed_stream_method(self, stream: object) -> CompressionAlgorithm | None:
         """The entry of :attr:`exclude` that turns off the method ``stream`` (a
         whole-file compression) decodes with, or ``None``."""
+        from archivey.internal.format_table import stream_methods
+
         method = (
-            _STREAM_METHODS.get(stream) if isinstance(stream, StreamFormat) else None
+            stream_methods().get(stream) if isinstance(stream, StreamFormat) else None
         )
         return None if method is None else self._listed_method(method)
 
