@@ -74,7 +74,13 @@ def main() -> int:
             env = {}
             if form == "extra":
                 wanted = f"archivey[free-threaded] @ {core.as_uri()}"
-                _install(python, "--find-links", wheels, wanted)
+                # A constraint, so it is still the extra that asks for the package, and
+                # this tree's wheel that answers: never an index's newer upload.
+                ours = work / "ours.txt"
+                ours.write_text(
+                    f"archivey-package-formats @ {package.as_uri()}\n", encoding="utf-8"
+                )
+                _install(python, "--constraint", ours, wanted)
             elif form == "editable":
                 _install(python, "-e", ROOT, "-e", PACKAGE)
             elif form == "zip":
@@ -104,6 +110,7 @@ def _expect(what: bool, message: object) -> None:
 
 
 def probe(form: str) -> None:
+    import importlib.metadata
     import io
     import zipfile
 
@@ -137,6 +144,8 @@ def probe(form: str) -> None:
     archive.seek(0)
     with archivey.open_archive(archive) as reader:
         _expect(reader.read("a.txt") == b"a", "a ZIP reads")
+    version = importlib.metadata.version("archivey-package-formats")
+    _expect(version == archivey.__version__, f"the package is {version}")
     known = archivey.format_availability("rpm")
     _expect(archivey.detect_format(rpm).format == known.format, "an RPM is detected")
     _expect(_loaded() == [], f"archivey imported {_loaded()} without an RPM to read")
