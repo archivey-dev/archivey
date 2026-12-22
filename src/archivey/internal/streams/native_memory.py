@@ -20,8 +20,13 @@ Two measures answer it:
 - :func:`end_lzma_decoder`: an estimate cannot see a dictionary that only the stream
   declares (up to 4 GiB with no cap), so a decoder's ``close`` ends its liblzma
   decoders at once (``release_decoder_children``) and cancels the pressure they
-  reported. No other library offers that: zstd and brotli are C extensions under PyPy
-  with no way to free their state but dropping the object.
+  reported. No other library offers that: bz2, zstd and brotli have no way to free
+  their state but dropping the object.
+
+A closed stream can stay referenced for many collections, because PyPy frees a chain of
+objects with finalizers one link per collection, and a decoder is at the bottom of its
+streams. So the same walk also drops its holder's reference to a ``bz2`` decoder, and
+the next collection frees it.
 """
 
 from __future__ import annotations
