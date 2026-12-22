@@ -23,7 +23,12 @@ import pytest
 from archivey import DiagnosticCode
 from archivey.config import ProcessIsolation, SalvageLimits
 from archivey.diagnostics import RegionSkippedContext
-from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    ResourceLimitError,
+    UnsupportedFeatureError,
+)
 from archivey.internal.config import StreamConfig
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import SalvageState
@@ -41,6 +46,8 @@ from archivey.internal.streams.codecs.segments import (
 )
 from archivey.internal.streams.codecs.xz_decoder import _read_xz_index_backwards
 from archivey.internal.streams.decompressor_stream import DecompressorStream
+from archivey.types import CompressionAlgorithm
+from tests.test_format_policy_methods import _one_stream
 
 _MAGIC = b"\xfd7zXZ\x00"
 _CHECK_SIZE = {
@@ -1251,3 +1258,55 @@ def test_a_segment_with_an_empty_block_reads_again_after_a_seek_back() -> None:
         assert seg.read() == want
         seg.seek(0)
         assert seg.read() == want
+
+
+@pytest.mark.parametrize("index", [True, False])
+def test_a_trial_does_not_run_a_filter_the_policy_excludes(
+    index: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The block after a damaged one declares x86 BCJ, which the format policy
+    excludes: the search raises the policy's refusal, as a read of the block does, and
+    no liblzma decoder is given its header."""
+    x86 = [{"id": lzma.FILTER_X86}, {"id": lzma.FILTER_LZMA2}]
+    parts = [lzma.compress(DATA[:_BLOCK]), lzma.compress(DATA[:_BLOCK], filters=x86)]
+    blob = _one_stream(parts[0], parts[0], parts[1])
+    index_size = (int.from_bytes(parts[0][-8:-4], "little") + 1) * 4
+    second = len(parts[0]) - 12 - index_size  # where the first block ends
+    damaged = _flipped(blob, second + 3000)
+    if not index:
+        damaged = _no_index(damaged)
+    header = parts[1][12 : 12 + (parts[1][12] + 1) * 4]
+    assert header in damaged
+
+    fed: list[bytes] = []
+    real = xz_decoder.new_capped_decompressor
+
+    class Recorder:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._inner = real(*args, **kwargs)
+
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            fed.append(data)
+            return self._inner.decompress(data, max_length)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    monkeypatch.setattr(xz_decoder, "new_capped_decompressor", Recorder)
+    state, _collector = _state()
+    config = _config(excluded_methods=frozenset({CompressionAlgorithm.BCJ}))
+    with pytest.raises(UnsupportedFeatureError, match="BCJ"):
+        find_next_segment(
+            state,
+            XZ_SEGMENTS,
+            _reader(damaged),
+            after_bit=8 * second,
+            number=2,
+            config=config,
+        )
+    assert not any(header in data for data in fed)
+    segment = find_next_segment(
+        _state()[0], XZ_SEGMENTS, _reader(damaged), after_bit=8 * second, number=2
+    )
+    assert segment is not None
+    assert header in b"".join(fed)

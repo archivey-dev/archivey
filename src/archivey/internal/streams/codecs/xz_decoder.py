@@ -1393,7 +1393,7 @@ def xz_filters_off(excluded: frozenset[CompressionAlgorithm]) -> frozenset[int]:
     return frozenset(i for i, m in _XZ_FILTER_METHODS.items() if m in excluded)
 
 
-def _filter_refusal(filter_id: int) -> ArchiveyError:
+def filter_refusal(filter_id: int) -> ArchiveyError:
     """The policy's refusal of a block that runs ``filter_id``. It is no verdict on
     the data: a seek that resumes at the block raises it, rather than doubt the index
     and decode again from the start to the same refusal."""
@@ -1407,7 +1407,7 @@ def _filter_refusal(filter_id: int) -> ArchiveyError:
 
 def _unread_header() -> ArchiveyError:
     """The guard's stop at a block header it cannot follow, raised only if liblzma
-    accepts that header; it is no verdict on the data, as :func:`_filter_refusal`."""
+    accepts that header; it is no verdict on the data, as :func:`filter_refusal`."""
     return mark_no_verdict(
         UnsupportedFeatureError(
             "XZ block header is not one the check for the filters "
@@ -1577,7 +1577,7 @@ class _XzFilterGuard:
         if ids is not None:
             for filter_id in ids:
                 if filter_id in self._filters_off:
-                    raise _filter_refusal(filter_id)
+                    raise filter_refusal(filter_id)
         if ids is None or ids[-1] != lzma.FILTER_LZMA2:
             # liblzma refuses this header with its own error, the same with the
             # policy as without it: it gets the whole header, and none of the block.
@@ -3115,7 +3115,7 @@ def _head_filter_chain(
     chain: list[dict[str, int]] = []
     for index, (filter_id, props) in enumerate(filters):
         if filter_id in filters_off:
-            raise _filter_refusal(filter_id)
+            raise filter_refusal(filter_id)
         props_size = len(props)
         if index == last and filter_id == lzma.FILTER_LZMA2 and props_size == 1:
             declared = _lzma2_dictionary(props[0])
