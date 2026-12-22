@@ -1428,7 +1428,7 @@ class _PluginAdapter(BaseArchiveReader):
                         first,
                         member,
                         outer,
-                        on_demand=seekable,
+                        random_access=seekable,
                     ),
                 )
         finally:
@@ -2163,13 +2163,12 @@ class _NestedData(io.RawIOBase):
         inner: ArchiveMember,
         outer: ArchiveMember,
         *,
-        on_demand: bool = False,
+        random_access: bool = False,
     ) -> None:
         self._stream = stream
-        # The inner reader reads with random access (a view of a seekable source):
-        # the data reads the inner archive only when read, so the outer walk moves
-        # past it without draining it, as a ``data_on_demand`` reader's.
-        self.on_demand = on_demand
+        # The inner reader reads a view of a seekable source: a walk that passes the
+        # data decodes nothing for it. Else the inner reader reads forward through it.
+        self.random_access = random_access
         self._collector = collector
         self._first = first
         # What the inner reader attaches to its member while the data is read is
@@ -2221,9 +2220,10 @@ class _NestedData(io.RawIOBase):
 
 
 def _on_demand(data: object) -> bool:
-    """Whether a span's ``data`` reads its archive only when read
-    (:attr:`_NestedData.on_demand`)."""
-    return isinstance(data, _NestedData) and data.on_demand
+    """Whether the outer walk moves past a span's ``data`` without draining it, as past
+    a ``data_on_demand`` reader's: an inner reader gets past its own members, from a
+    pipe too, also past one it cannot decode."""
+    return isinstance(data, _NestedData)
 
 
 class _Nest:
@@ -2450,8 +2450,7 @@ class _Decoded:
         on_demand: bool = False,
     ) -> None:
         self.stream = stream
-        # The data reads its archive only when read (an inner reader with random
-        # access, ``_NestedData.on_demand``): the walk moves past it undrained.
+        # The walk moves past the data undrained (``_on_demand``).
         self.on_demand = on_demand
         self.checked = checked
         # The span's digests as (name, expected): a rewalk must state the same ones.
@@ -3371,7 +3370,12 @@ class SequentialReaderAdapter(_PluginAdapter):
                 self._listing_decoded = None
                 with self._translated_errors(member.name), guard:
                     self._leave_decoded(decoded)
-                prefix += decoded.consumed
+                data = span.data if isinstance(span, MemberSpan) else None
+                passed = decoded.consumed
+                if isinstance(data, _NestedData) and not data.random_access:
+                    # The inner reader reads past what the caller left.
+                    passed = max(passed, decoded.size or 0)
+                prefix += passed
                 with boundary, guard:
                     span = self._walk_next(walk, winners=self._listing_walk.winners)
                 continue
