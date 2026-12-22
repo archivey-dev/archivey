@@ -681,6 +681,27 @@ def test_a_member_with_data_and_a_directory_mode_is_a_file(
     assert (tmp_path / "a").read_bytes() == _FILE_DATA
 
 
+@pytest.mark.parametrize(
+    ("attributes", "mode", "windows_attrs"),
+    [
+        pytest.param(0x0008_0020, None, 0x0008_0020, id="pinned"),
+        pytest.param(0x0040_0020, None, 0x0040_0020, id="recall-on-data-access"),
+        # INTEGRITY_STREAM shares its bit with the Unix extension.
+        pytest.param(0x0008_8020, None, 0x0008_8020, id="pinned-on-refs"),
+        pytest.param(0x81A4_8020, 0o644, 0x8020, id="unix-mode"),
+    ],
+)
+def test_windows_attrs_keep_the_bits_above_the_low_word(
+    attributes: int, mode: int | None, windows_attrs: int
+) -> None:
+    """7-Zip on Windows stores the whole attribute word of a file OneDrive keeps on the
+    device or in the cloud. The high word is left out only when it is a Unix mode."""
+    data = _copy_archive(["a.txt"], _attributes([attributes]))
+    with open_archive(io.BytesIO(data)) as reader:
+        (member,) = reader.members()
+    assert (member.mode, member.windows_attrs) == (mode, windows_attrs)
+
+
 def test_an_anti_bit_left_on_a_member_with_data_is_dropped() -> None:
     """``kEmptyStream`` repeated after ``kAnti`` moves the stream to the anti entry.
 

@@ -1072,8 +1072,8 @@ class SevenZipReader(BaseArchiveReader):
         # Keyed by member id. A value that is an exception is the failed read,
         # raised again when the link resolves, so it gets the handling a direct read
         # would have got. Bytes stay charged to ``max_metadata_bytes`` while they are
-        # here; a reparse point's are cut to what its parse uses. An error is kept without
-        # its traceback, whose frames would weigh three times the error itself.
+        # here; a reparse point's are cut to what its parse uses. An error is kept
+        # without its traceback, whose frames would weigh three times the error itself.
         self._link_data: dict[int, bytes | ArchiveyError] = {}
         # The link member a data pass is on, and how to open it from that pass's own
         # folder decode. Valid only until the pass moves on; ``extract_all`` reads an
@@ -2085,7 +2085,10 @@ class SevenZipReader(BaseArchiveReader):
             create_system=CreateSystem.UNIX
             if unix_mode is not None
             else CreateSystem.WINDOWS_NTFS,
-            windows_attrs=attrs & 0xFFFF if attrs is not None else None,
+            # The high word is a Unix mode or more Windows attributes, never both.
+            windows_attrs=attrs
+            if attrs is None or unix_mode is None
+            else attrs & 0xFFFF,
             hashes=hashes,
             extra=extra,
             _raw=_MemberRaw(record, folder_index, record.file_in_folder, folder_prefix),
