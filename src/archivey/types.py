@@ -775,7 +775,7 @@ class CompressionAlgorithm(OpenValue):
     constants. It is not a string: ``CompressionAlgorithm.XZ`` is unequal to ``"xz"``
     and to ``StreamFormat.XZ``, because :attr:`FormatPolicy.exclude
     <archivey.FormatPolicy.exclude>` takes both and they turn different things off.
-    :attr:`value` is the name as a string.
+    ``value`` is the name as a string.
     """
 
     __slots__ = ()
