@@ -223,8 +223,23 @@ def test_its_probe_comes_after_archivey_s_own(site: Path, hinted: bool) -> None:
     assert found(b"x" + bytes(100)) == ZOO
 
 
+@pytest.mark.parametrize("probe", [True, False])
+@pytest.mark.usefixtures("hint")
+def test_a_barred_package_s_content_probe_was_not_tried(
+    site: Path, probe: bool
+) -> None:
+    files = zoo_package(_PROBED, _PROBE) if probe else zoo_package()
+    install(site, OWNER, files, points="zoo = zoo_plugin")
+    _load()
+    config = dataclasses.replace(_only_archivey(), always_probe_content=True)
+    with pytest.raises(FormatDetectionError) as info:
+        detect_format(io.BytesIO(b"y" + bytes(600)), config=config)
+    assert ("the plugin formats ZOO (" in str(info.value)) is probe
+    assert "zoo_plugin.probe" not in sys.modules
+
+
 @pytest.mark.parametrize("allowed", [True, False])
-def test_barring_it_leaves_its_name_out_of_what_was_not_tried(
+def test_a_missing_package_is_not_among_what_was_not_tried(
     site: Path, allowed: bool
 ) -> None:
     register_hint(get_registry(), SEQUENTIAL)
@@ -398,9 +413,13 @@ def test_a_replaceable_one_is_read_by_the_handler_the_caller_chose(
             io.BytesIO(DATA), config=ArchiveyConfig(formats=policy)
         ) as archive:
             assert archive.format == ZOO
+            assert archive.format_info.provider == OWNER
             assert archive.read("a") == b"hello"
         with pytest.raises(PackageNotInstalledError):
             open_archive(io.BytesIO(DATA))
+        barred = dataclasses.replace(policy, providers=frozenset({"archivey"}))
+        with pytest.raises(UnsupportedFeatureError, match=f"does not list '{OWNER}'"):
+            open_archive(io.BytesIO(DATA), config=ArchiveyConfig(formats=barred))
     finally:
         monkeypatch.undo()
         format_table.replaceable_containers.cache_clear()
