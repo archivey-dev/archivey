@@ -90,6 +90,7 @@ from archivey.internal.streams.codecs.lzh_decoder import (
 from archivey.speedups import Crc16, LzhFactory
 from archivey.terminal import quoted
 from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveMember,
     CompressionAlgorithm,
@@ -862,7 +863,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
         if header.os_id is not None:
             member.extra[LhaExtra.OS_ID] = chr(header.os_id)
         if special is not None:
-            member.extra["special_file_type"] = special
+            member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
         self._set_times(member, header)
         if member_type is MemberType.SYMLINK and link_target is None:
             context.link_target_unavailable(

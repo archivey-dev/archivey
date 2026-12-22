@@ -86,6 +86,7 @@ from archivey.formats import (
 )
 from archivey.terminal import quoted
 from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
@@ -690,7 +691,7 @@ class RpmReader(SequentialReader):
             assert package.targets is not None  # _files checked it
             member.link_target = context.decode_name(package.targets[file.index])
         if special is not None:
-            member.extra["special_file_type"] = special
+            member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
         if special == "unknown":
             kind = file.mode & _S_IFMT
             context.report(

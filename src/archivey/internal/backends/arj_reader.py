@@ -80,6 +80,7 @@ from archivey.internal.streams.codecs.lzh_decoder import LzhReads, decompressor
 from archivey.speedups import LzhFactory
 from archivey.terminal import quoted
 from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveMember,
     ArjExtra,
@@ -536,7 +537,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         member.extra[ArjExtra.METHOD] = method
         member.extra[ArjExtra.FILE_TYPE] = file_type
         if special is not None:
-            member.extra["special_file_type"] = special
+            member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
         times: tuple[tuple[_TimeField, int], ...] = (
             ("modified", header.modified),
             ("accessed", header.accessed),

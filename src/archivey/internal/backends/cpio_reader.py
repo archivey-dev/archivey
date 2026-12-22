@@ -77,6 +77,7 @@ from archivey.formats import (
 from archivey.internal.salvage import HeaderSearch, WalkSalvage, walk_salvage
 from archivey.terminal import quoted
 from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
@@ -797,7 +798,7 @@ class CpioReader(SequentialReader):
         )
         context.set_unix_time(member, "modified", header.mtime, source="cpio")
         if special is not None:
-            member.extra["special_file_type"] = special
+            member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
         if special == "unknown":
             kind = header.mode & _S_IFMT
             context.report(

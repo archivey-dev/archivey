@@ -427,16 +427,62 @@ def test_tests_do_not_invent_undeclared_extra_keys() -> None:
 def test_the_readers_name_each_key_by_its_constant() -> None:
     """A key's text is written once, in ``types.py``: a literal elsewhere would keep its
     spelling when the constant's changes."""
-    keys = {key for key in _CONST_KEYS.values() if "." in key}
-    assert "zip.compress_type" in keys
     literals = [
-        f"{path.relative_to(REPO_SRC)}:{node.lineno}: {node.value}"
+        f"{path.relative_to(REPO_SRC)}:{line}: {key}"
         for path in sorted(REPO_SRC.rglob("*.py"))
         if path.name != "types.py"
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-        if isinstance(node, ast.Constant) and node.value in keys
+        for line, key in _literal_keys(path.read_text(encoding="utf-8"))
     ]
     assert not literals
+
+
+def _literal_keys(source: str) -> list[tuple[int, str]]:
+    """Each key written as text: a format's own key (``"zip.compress_type"``) anywhere,
+    and any text used as the key of an ``extra`` map. A shared key has no dot, so
+    elsewhere the same word may be something else (the attribute ``is_junction``)."""
+    own = {key for key in _CONST_KEYS.values() if "." in key}
+    found: list[ast.expr | None] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Constant) and node.value in own:
+            found.append(node)
+        elif isinstance(node, ast.Subscript) and _is_extra(node.value):
+            found.append(node.slice)
+        elif isinstance(node, ast.Compare) and any(map(_is_extra, node.comparators)):
+            found.append(node.left)
+        elif isinstance(node, ast.Call):
+            called = node.func
+            if isinstance(called, ast.Attribute) and _is_extra(called.value):
+                found += node.args[:1]
+            elif _call_ctor(called) and node.args:
+                found += node.args[0].keys if isinstance(node.args[0], ast.Dict) else []
+    return sorted(
+        {
+            (node.lineno, node.value)
+            for node in found
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        }
+    )
+
+
+def _is_extra(node: ast.AST) -> bool:
+    return _name_or_attr(node) == "extra"
+
+
+@pytest.mark.parametrize(
+    ("source", "keys"),
+    [
+        ('member.extra["special_file_type"] = kind', ["special_file_type"]),
+        ('extra["is_junction"] = True', ["is_junction"]),
+        ('member.extra.get("special_file_type")', ["special_file_type"]),
+        ('"is_junction" in member.extra', ["is_junction"]),
+        ('MemberExtra({"is_file_copy": True})', ["is_file_copy"]),
+        ('KEY = "zip.compress_type"', ["zip.compress_type"]),
+        ("member.extra[EXTRA_SPECIAL_FILE_TYPE] = kind", []),
+        ('getattr(entry, "is_junction", None)', []),
+    ],
+)
+def test_a_key_written_as_text_is_found(source: str, keys: list[str]) -> None:
+    assert [key for _, key in _literal_keys(source)] == keys
 
 
 def test_a_key_constant_is_final() -> None:

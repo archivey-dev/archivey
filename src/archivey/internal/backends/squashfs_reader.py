@@ -67,6 +67,7 @@ from archivey.formats import (
 )
 from archivey.terminal import quoted
 from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
@@ -1027,7 +1028,7 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
                 member.link_target = self._context.decode_name(target)
             else:
                 member.type = MemberType.OTHER
-                member.extra["special_file_type"] = _SPECIAL[entry.kind]
+                member.extra[EXTRA_SPECIAL_FILE_TYPE] = _SPECIAL[entry.kind]
         return MemberRecord(member, location)
 
     @override

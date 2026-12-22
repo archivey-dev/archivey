@@ -70,6 +70,7 @@ from archivey.internal.backends.udif import (
 )
 from archivey.terminal import quoted
 from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
@@ -1192,7 +1193,7 @@ class _VolumeWalk:
             return MemberRecord(member, None)
         if kind == hfsplus.SPECIAL:
             member.type = MemberType.OTHER
-            member.extra["special_file_type"] = special
+            member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
             self._add_xattrs(member, entry.cnid, compressed=False)
             return MemberRecord(member, None)
         return MemberRecord(member, self._file_data(member, entry))
@@ -1548,7 +1549,7 @@ class _ApfsWalk:
         if kind != _S_IFREG:
             first[oid] = path
             member.type = MemberType.OTHER
-            member.extra["special_file_type"] = hfsplus.SPECIAL_FILES.get(
+            member.extra[EXTRA_SPECIAL_FILE_TYPE] = hfsplus.SPECIAL_FILES.get(
                 kind, f"0o{kind:o}"
             )
             self._add_xattrs(member, oid, compressed=False)
