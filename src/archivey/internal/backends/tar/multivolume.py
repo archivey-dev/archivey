@@ -117,19 +117,25 @@ class PendingJoins:
     non-zero offset: it names a sparse member further on, which must be the next one
     with data. ``at`` is where the walk stood after the last of those members: a step
     that starts anywhere else (a walk started over, or one that a salvage search moved)
-    did not come from them, so there is nothing to compare."""
+    did not come from them, so there is nothing to compare.
 
-    __slots__ = ("at", "joins")
+    ``announced`` holds every ``M`` join passed since the last member's data began,
+    whatever its offset. GNU tar names a member once: a later volume that opens among
+    that member's own headers has no ``M`` header, or one for the member after it."""
+
+    __slots__ = ("announced", "at", "joins")
 
     def __init__(self) -> None:
         self.at = -1
         self.joins: list[VolumeJoin] = []
+        self.announced: list[VolumeJoin] = []
 
     def step(self, start: int, stop: int) -> None:
         """The walk read one member or the end, from ``start``, and stands at
         ``stop``."""
         if start != self.at:
             self.joins.clear()
+            self.announced.clear()
         self.at = stop
 
 
@@ -202,7 +208,11 @@ class StitchedTar:
 
         An ``M`` header with a non-zero offset inside a member with no data goes to
         ``pending``, and is refused at the next member with data unless it names that
-        one, or one with no data before it (a sparse file that is all hole)."""
+        one, or one with no data before it (a sparse file that is all hole).
+
+        A member with data that an ``M`` header named before is like one with no data
+        up to its data: a volume that opens among its headers may have no ``M`` header,
+        or one that names a member after it."""
         if pending.joins:
             left = [join for join in pending.joins if not _names(join, entry)]
             pending.joins = left if entry.stored_size == 0 else []
@@ -211,15 +221,24 @@ class StitchedTar:
                     left[0],
                     f"but the next member with data is {quoted(_shown(entry.name))}",
                 )
+        named = False
+        if entry.stored_size:
+            named = any(_names(join, entry) for join in pending.announced)
+            pending.announced.clear()
         start = entry.header_offset
         end = entry.data_offset + entry.stored_size
         index = bisect_left(self.joins, start, key=lambda join: join.at)
         while index < len(self.joins) and self.joins[index].at < end:
             join = self.joins[index]
             index += 1
+            in_headers = join.at < entry.data_offset
+            if in_headers and join.size is not None:
+                pending.announced.append(join)
             if _continues(join, entry):
                 continue
-            if join.offset and entry.stored_size == 0:
+            if named and in_headers and join.offset == 0:
+                continue
+            if join.offset and (entry.stored_size == 0 or (named and in_headers)):
                 if not _names(join, entry):
                     pending.joins.append(join)
                 continue

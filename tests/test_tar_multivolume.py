@@ -46,7 +46,7 @@ def _sparse(rnd: random.Random) -> bytes:
 
 def _expected() -> dict[str, dict[str, bytes]]:
     """What each fixture set holds, rebuilt the way the README says it was made."""
-    rnd = random.Random(20261218)
+    rnd, later = random.Random(20261218), random.Random(20261222)
     long_name = "d/" + "long-name-" * 12 + "end.bin"
     basic = {
         "a.txt": b"first member\n" * 60,
@@ -122,6 +122,15 @@ def _expected() -> dict[str, dict[str, bytes]]:
             "a.bin": rnd.randbytes(9728),
             "h.bin": bytes(200000),
             "s.bin": _sparse(rnd),
+        },
+        "sparse-named": {
+            "a.bin": later.randbytes(9728),
+            "s.bin": bytes(131072) + later.randbytes(5000),
+        },
+        "sparse-named-next": {
+            "a.bin": later.randbytes(8192),
+            "s" * 120: bytes(131072) + later.randbytes(9216),
+            "z.txt": b"after sparse\n" * 20,
         },
     }
 
@@ -212,6 +221,21 @@ def test_a_continuation_before_another_member_than_it_names_is_refused(
             with pytest.raises(TruncatedError, match="part 2 continues a member at"):
                 for _member in archive.stream_members():
                     pass
+
+
+@pytest.mark.parametrize("named", [b"a", b"other"])
+def test_only_the_member_named_before_opens_a_volume_with_no_continuation(
+    named: bytes,
+) -> None:
+    """GNU tar names a member once, so its header may open the next volume bare. The
+    header of any other member with data there is a gap."""
+    volumes = _set(_FIRST, _continuation(named, offset=0) + _DIR, _FIRST + END)
+    with open_archive(volumes) as archive:
+        if named == b"a":
+            assert [member.name for member in archive.members()] == ["a", "d/", "a"]
+            return
+        with pytest.raises(TruncatedError, match="starts with no continuation header"):
+            archive.members()
 
 
 def test_salvage_lists_the_members_after_a_sparse_one_lost_behind_a_join() -> None:

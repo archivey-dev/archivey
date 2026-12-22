@@ -300,8 +300,11 @@ boundary, inside the header chain of a member with no data, or in the end of the
 archive; an unlabelled volume whose `M` header falls on a member boundary SHALL give
 offset 0, or that sparse offset; an `M` header with the sparse offset at, or inside the
 header chain of, a member with no data SHALL be the one of the next member with data (or
-of a sparse member that is all hole before it), by its name, its size and its offset; a
-volume join among headers that do not parse SHALL raise `TruncatedError`. A list with no
+of a sparse member that is all hole before it), by its name, its size and its offset. GNU
+tar names a member with data in one `M` header only: a later volume that opens at that
+member's own header or among its headers SHALL also join with no `M` header, or with one
+that names the member after it. A volume join among headers that do not parse SHALL
+raise `TruncatedError`. A list with no
 `M` header and no label anywhere whose joins fail is no GNU set (a plain TAR cut by
 `split`), and SHALL raise `UnsupportedFeatureError`. A first volume that starts with an
 `M` header, a check that fails, a `V` label whose volume number ("LABEL Volume N") is
