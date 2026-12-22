@@ -141,10 +141,11 @@
   plugin-shaped readers and ZIP, TAR, 7z, RAR, single-file and directory
   (the 13 handler entries carry their handlers' declarations, held to them by
   `tests/test_format_table.py`; the six `BaseArchiveReader` formats still name a module)
-- [ ] 1.1a Core's table has codec entries too (review F5): for every stream codec on
+- [x] 1.1a Core's table has codec entries too (review F5): for every stream codec on
   main, its stream facet, the method it runs and the methods it also decodes, so
   the policy's tables can be read from data in step 2. Method bindings and
-  eligibility stay in group 4
+  eligibility stay in group 4 (`format_table.CORE_CODECS`, held to the codecs and to
+  the policy's `_STREAM_METHODS` and `_DECODES_WITH` by `tests/test_format_table.py`)
 - [x] 1.1b The two imports of reader modules in `core.py` go (review F2): the ISO
   raw-sector refusal becomes a check the entry names, run before open and for a
   replacement too; the makeself hint reads the magic from the entry

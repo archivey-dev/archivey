@@ -9,12 +9,14 @@ import pytest
 
 from archivey.formats import FormatHandler, SequentialFormatHandler
 from archivey.internal.format_table import (
+    CORE_CODECS,
     CORE_FORMATS,
+    CodecEntry,
     HandlerEntry,
     handler_entry,
     load,
 )
-from archivey.types import ArchiveFormat
+from archivey.types import ArchiveFormat, CompressionAlgorithm
 
 _ENTRIES = [e for e in CORE_FORMATS if isinstance(e, HandlerEntry)]
 
@@ -64,3 +66,39 @@ def test_a_lazy_check_names_the_function_it_stands_for() -> None:
     path = "archivey.internal.backends.cpio_reader:_binary_probe"
     wrapper = _lazy(path)
     assert path in repr(wrapper)
+
+
+def test_every_core_codec_has_one_entry_in_its_order() -> None:
+    from archivey.internal.streams.codecs.registry import stream_codecs
+
+    assert [e.codec for e in CORE_CODECS] == [c.codec for c in stream_codecs()]
+
+
+@pytest.mark.parametrize("entry", CORE_CODECS, ids=lambda e: e.codec.name)
+def test_a_codec_entry_says_what_its_codec_declares(entry: CodecEntry) -> None:
+    from archivey.internal.streams.codecs.registry import stream_codec
+
+    codec = stream_codec(entry.codec)
+    assert entry.stream == codec.stream_format
+    assert entry.extensions == codec.extension_aliases
+    assert entry.magic == tuple((m.offset, m.magic) for m in codec.magic)
+    assert all(m.format == codec.single_file_format for m in codec.magic)
+
+
+def test_the_policy_s_tables_agree_with_the_codec_entries() -> None:
+    """What step 2 reads from the entries in place of the policy's own tables: the
+    method each whole-file compression runs, and the methods a method's data runs
+    too."""
+    from archivey.format_policy import _DECODES_WITH, _STREAM_METHODS
+
+    streams = {
+        e.stream: e.method
+        for e in CORE_CODECS
+        if e.stream is not None and e.method not in (None, CompressionAlgorithm.STORED)
+    }
+    assert streams == _STREAM_METHODS
+    for entry in CORE_CODECS:
+        if entry.method is None:
+            continue
+        expected = (entry.method, *entry.also_decodes)
+        assert _DECODES_WITH.get(entry.method, (entry.method,)) == expected
