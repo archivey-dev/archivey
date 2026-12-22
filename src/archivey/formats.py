@@ -2245,9 +2245,9 @@ class FormatHandler(ABC):
     format: ClassVar[ArchiveFormat]
     """The format, with ``StreamFormat.UNCOMPRESSED``. A plugin gives it a name no
     other container or compression has: ``ArchiveFormat("zoo")``. Another case, or
-    ``-`` for ``_``, is the same name. A handler that replaces a built-in
-    reader through ``FormatPolicy(replace=)`` uses the built-in format, such as
-    ``ArchiveFormat.ZIP``, and is not registered."""
+    ``-`` for ``_``, does not make a name free: registration refuses it. A handler that
+    replaces a built-in reader through ``FormatPolicy(replace=)`` uses the built-in
+    format, such as ``ArchiveFormat.ZIP``, and is not registered."""
 
     extensions: ClassVar[tuple[str, ...]] = ()
     """File extensions with the dot (``".zoo"``). An extension a built-in format uses
