@@ -318,6 +318,52 @@ def test_a_damaged_size_field_is_followed_where_it_points(fixture: str) -> None:
         assert names == [*_NAMES[:3], *_NAMES[4:]]
 
 
+# The third header's bytes changed so that it declares no size a header can have:
+# (fixture, offset in the header, the new bytes).
+_NO_SIZE = [
+    pytest.param("basic_nonsolid__rar4.rar", 5, bytes(2), id="rar4-zero"),
+    pytest.param("basic_nonsolid__rar4.rar", 5, b"\x06\x00", id="rar4-below-block"),
+    # The packed size its flags declare is bytes 7 to 10.
+    pytest.param("basic_nonsolid__rar4.rar", 5, b"\x0a\x00", id="rar4-below-fields"),
+    pytest.param("basic_nonsolid__.rar", 4, b"\x80" * 3, id="rar5-long-vint"),
+]
+
+
+@pytest.mark.parametrize(("fixture", "at", "new"), _NO_SIZE)
+@pytest.mark.parametrize("access", ["random", "pipe"])
+def test_a_header_size_that_cannot_be_one_keeps_the_members_before_it(
+    fixture: str, at: int, new: bytes, access: str
+) -> None:
+    """The size is as unchecked as the rest of a damaged header, so it is the same
+    damage. It used to refuse the whole archive at open, where ``unrar lb`` 7.00
+    lists the two members before it."""
+    data = (_FIXTURES / fixture).read_bytes()
+    start = _headers(data)[2][0] + at
+    damaged = data[:start] + new + data[start + len(new) :]
+    source = _pipe(damaged) if access == "pipe" else io.BytesIO(damaged)
+    seen, error = _read_pass(source, streaming=access == "pipe")
+    expected = _expected(data)
+    assert [(name, content) for name, content, _ in seen] == [
+        (name, expected[name]) for name in _NAMES[:2]
+    ]
+    assert type(error) is CorruptionError
+    assert "header size" in str(error)
+    assert "no later member of that volume is listed" in str(error)
+
+
+@pytest.mark.parametrize(("fixture", "at", "new"), _NO_SIZE)
+def test_a_main_header_size_that_cannot_be_one_is_refused_at_open(
+    fixture: str, at: int, new: bytes
+) -> None:
+    data = (_FIXTURES / fixture).read_bytes()
+    start = (8 if fixture.endswith("__.rar") else 7) + at
+    if new == b"\x0a\x00":
+        new = b"\x05\x00"  # MAIN declares no packed size
+    with pytest.raises(CorruptionError, match="header size") as raised:
+        open_archive(io.BytesIO(data[:start] + new + data[start + len(new) :]))
+    assert type(raised.value) is CorruptionError
+
+
 @requires_binary("unrar")
 def test_unrar_lists_a_size_jump_as_archivey_does(tmp_path: Path) -> None:
     data = (_FIXTURES / "basic_nonsolid__rar4.rar").read_bytes()
