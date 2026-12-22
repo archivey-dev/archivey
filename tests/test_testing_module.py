@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import os
 import tarfile
+import tempfile
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -295,7 +296,8 @@ def test_a_reader_that_writes_files_itself_is_found() -> None:
         def iter_members(self) -> Iterator[MemberRecord[tuple[int, int]]]:
             for record in super().iter_members():
                 stored = Path(os.fsdecode(record.member.raw_name or b""))
-                if stored.is_absolute():
+                # The builder's own absolute name, not ``C:\\outside`` on Windows.
+                if Path(tempfile.gettempdir()) in stored.parents:
                     stored.write_bytes(b"x")
                 yield record
 
