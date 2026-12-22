@@ -3,7 +3,9 @@ check reaches, which message a refusal carries, and when two names share a key."
 
 from __future__ import annotations
 
+import ctypes
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -95,6 +97,33 @@ def test_a_segment_ending_in_a_space_shares_a_key_without_it() -> None:
     assert collision_key("a /b", standard) == collision_key("a/b", standard)
     assert collision_key("a./b", standard) == collision_key("a/b", standard)
     assert collision_key("a /b", ExtractionPolicy.TRUSTED) == "a /b"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="asks Windows")
+def test_names_windows_takes_for_one_file_share_a_key(tmp_path: Path) -> None:
+    """Windows compares names one UTF-16 unit at a time, by ``RtlUpcaseUnicodeChar``:
+    every pair of characters that function upcases to the same one must share a key,
+    or the second member silently replaces the first."""
+    assert sys.platform == "win32"
+    upcase = ctypes.WinDLL("ntdll").RtlUpcaseUnicodeChar
+    upcase.argtypes = [ctypes.c_wchar]
+    upcase.restype = ctypes.c_wchar
+    split = []
+    for code in range(0x80, 0x10000):
+        char = chr(code)
+        if 0xD800 <= code < 0xE000:
+            continue
+        upper = upcase(char)
+        if upper != char and collision_key(
+            char, ExtractionPolicy.STANDARD
+        ) != collision_key(upper, ExtractionPolicy.STANDARD):
+            split.append(f"U+{code:04X} -> U+{ord(upper):04X}")
+    assert split == []
+
+    # The table says what the filesystem does: the dotless i, which str.upper() turns
+    # into I and str.casefold() leaves alone, names a file of its own.
+    (tmp_path / "READM\u0131").write_bytes(b"dotless")
+    assert (tmp_path / "READMI").exists() == (upcase("\u0131") == "I")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks")
