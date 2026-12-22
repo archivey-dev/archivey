@@ -153,6 +153,12 @@ line. How to write the entry: see
   those bytes are reported as `ARCHIVE_TRAILING_DATA`; the `brotli` package still raises
   `CorruptionError` there. List both packages in `exclude_libraries` to refuse Brotli. A
   plugin asks for the decoder as `speedup("brotli")`.
+- With archivey-speedups installed, Snappy files (`.sz`) decode and check in Rust where
+  no native package does it: about 30 times faster than Python for the data, and about
+  70 times for the CRC-32C, which had no fast version on free-threaded Python
+  without `google-crc32c` or `crc32c`. compress-utils, cramjam and the CRC packages are
+  still used first, because they are faster. A plugin asks for the two as
+  `speedup("snappy")` and `speedup("crc32c")`.
 - With archivey-speedups installed, LHA and ARJ members of every compressed method
   archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
   old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,

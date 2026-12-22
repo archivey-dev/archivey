@@ -727,7 +727,8 @@ index is built from and the checks that end a stream. The native code that does 
 decode compressed data SHALL stay in the caller's process under every value: checksums
 (`zlib.crc32`, `hashlib`) and AES decryption through `cryptography`. Snappy's CRC-32C
 package is the exception: under `NATIVE_DECODERS` it runs in the Snappy child with the
-raw-block decoder, so each chunk crosses the pipe once. The external
+raw-block decoder, so each chunk crosses the pipe once. archivey-speedups' CRC-32C is
+not one of those packages, and runs in the caller's process. The external
 programs (`unrar`, `unar`, `7z`) are separate processes under every value.
 
 #### Scenario: where decoding runs

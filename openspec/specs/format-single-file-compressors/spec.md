@@ -645,22 +645,30 @@ names only its own layer.
 The system SHALL read Snappy's framing format (`.sz`, stream identifier
 `ff 06 00 00 73 4e 61 50 70 59`) with no third-party package, and SHALL use
 `compress-utils` or `cramjam` for raw blocks and `google-crc32c` or `crc32c` for the
-CRC-32C when they are installed and not excluded by the format policy. A
-`compress-utils` built without Snappy (its `is_available("snappy")` is false) SHALL be
-treated as absent, in the caller's process and in a child. Under
-`process_isolation=NATIVE_DECODERS` the packages SHALL run in a child process held for
-the stream, one round trip per data chunk for its decode and its CRC together, and the
-framing and every check SHALL stay in the caller's process; a package the child cannot
-import SHALL be skipped. Which of them are installed SHALL NOT
-change which streams are read or the bytes they read to: a raw block a package refuses,
-or decodes to a length other than the one it declares, SHALL be decoded again in Python,
-whose result SHALL be used.
+CRC-32C when they are installed and not excluded by the format policy. For a job that
+none of them does, it SHALL use archivey-speedups (`snappy`, `crc32c`) when that can
+run, and Python otherwise. A `compress-utils` built without Snappy (its
+`is_available("snappy")` is false) SHALL be treated as absent, in the caller's process
+and in a child. Under `process_isolation=NATIVE_DECODERS` the packages SHALL run in a
+child process held for the stream, one round trip per data chunk for its decode and its
+CRC together, and the framing and every check SHALL stay in the caller's process; a
+package the child cannot import SHALL be skipped. archivey-speedups' block decoder SHALL
+run in a child process there too, and its CRC-32C in the caller's process. Which of them
+are installed SHALL NOT change which streams are read or the bytes they read to: a raw
+block a package or archivey-speedups refuses, or decodes to a length other than the one
+it declares, SHALL be decoded again in Python, whose result SHALL be used.
 
 #### Scenario: A block cramjam refuses is read
 - **GIVEN** a `.sz` file whose raw block stores a one-byte literal with a two-byte
   length field, which Google Snappy accepts and cramjam 2.14 refuses
 - **WHEN** it is read with only cramjam installed, and with no package installed
 - **THEN** both reads return the same byte
+
+#### Scenario: archivey-speedups does the job no package does
+- **GIVEN** archivey-speedups and `compress-utils` installed, and no CRC-32C package
+- **WHEN** a `.sz` file is read
+- **THEN** `compress-utils` decodes the blocks and archivey-speedups computes the
+  CRC-32C, and the backends used name both
 
 #### Scenario: A compress-utils built without Snappy is not used
 - **GIVEN** a `compress-utils` whose build leaves Snappy out, and no other package

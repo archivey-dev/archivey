@@ -309,6 +309,10 @@ class _Codecs:
         """Raw LZVN: the package's ``lzvn.decompress``."""
         return self._one_shot("lzvn", data, out_size, max_size)
 
+    def snappy(self, block: bytes, out_size: int | None, max_size: int | None) -> bytes:
+        """One raw Snappy block: the package's ``snappy.decompress``."""
+        return self._one_shot("snappy", block, out_size, max_size)
+
     def _one_shot(
         self, kernel: str, data: bytes, out_size: int | None, max_size: int | None
     ) -> bytes:
