@@ -550,7 +550,8 @@ A backward seek puts the handle back. It does not re-read the prefix:
 
 A non-seekable source is read for what has arrived, not to fill the window, and the near
 step stops once no later byte can change its answer: every signature ahead of the match in
-table order has either all of its bytes in hand or a byte that already differs
+the order detection tries them (table order, with a longer signature ahead of a shorter
+one it starts with) has either all of its bytes in hand or a byte that already differs
 (`_near_magic_settled`). So a ZIP or a gzip stream of a few KiB sent down a pipe whose
 writer keeps it open is detected without waiting for the writer to close. Detection is
 not the whole read: §5 says where open and the reads still wait, per format. The inner-TAR
