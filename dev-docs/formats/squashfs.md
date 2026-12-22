@@ -52,7 +52,7 @@ the files §8 names explore each row's cases.
 | Guarantee | Why |
 | --- | --- |
 | A big-endian image (SquashFS 3 and older, magic `sqsh`) and a version other than 4.0 raise `UnsupportedFeatureError` at the open, from a stream with no name too | The caller learns that the file is SquashFS and too old, not that it is damaged or unknown (DR-4). Old firmware images still have this layout |
-| A size, offset or name that no valid image holds raises `CorruptionError` before it decides how much is read, and an image cut short raises `TruncatedError`. [Image checks](#image-checks) has the exact list | Every size in an image is the archive's own claim. Checking it first keeps a small image from asking for gigabytes or for an endless walk, and tells damage from a cut (DR-9) |
+| A size, offset or name that no valid image holds raises `CorruptionError` before it decides how much is read, and an image cut short raises `TruncatedError`. [Image checks](#image-checks) has the exact conditions of the main checks | Every size in an image is the archive's own claim. Checking it first keeps a small image from asking for gigabytes or for an endless walk, and tells damage from a cut (DR-9) |
 | A compressed block raises `CorruptionError` when it does not decode, when its codec's own check fails (zlib's Adler-32, the xz CRC), or when its stored size stops before its stream ends, even where only the check value is missing. A data block must also decode to the length its file needs | SquashFS stores no checksum of its own, so these are all the checks there are, and none may be skipped (DR-1). Damage inside a block stored uncompressed cannot be seen |
 
 **Limits**
@@ -156,9 +156,11 @@ listing time: `mksquashfs` writes most sparse files under a basic inode, which h
 
 These rules are part of the guarantee "A size, offset or name that no valid image holds
 raises `CorruptionError`" ([Guarantees](#guarantees)): each numbered rule is a promise,
-and a change to one needs the decision a Guarantees row needs. This is the one place
-that lists them. They are structural bounds, not policy limits, so no setting changes
-them. Each raises `CorruptionError` unless it says otherwise.
+and a change to one needs the decision a Guarantees row needs. The row covers more than
+these: the reader also refuses other structures no valid image holds, such as an unknown
+inode type or a listing that does not end at its declared size. The rules are structural
+bounds, not policy limits, so no setting changes them. Each raises `CorruptionError`
+unless it says otherwise.
 
 1. An image that ends before what it declares raises `TruncatedError`: at the open when
    the superblock declares more bytes than the source holds, whether or not the source's

@@ -988,6 +988,17 @@ def test_a_fragment_past_the_table(tmp_path: Path) -> None:
         archive.read("a.txt")
 
 
+def test_a_fragment_table_past_the_image_end(tmp_path: Path) -> None:
+    """A wrong offset, not a cut: every byte the image declares is there."""
+    data = _uncompressed()
+    data[80:88] = struct.pack("<Q", _superblock_field(data, 40, "<Q") + 4096)
+    with (
+        open_archive(_image(tmp_path, bytes(data))) as archive,
+        pytest.raises(CorruptionError, match="fragment table starts past"),
+    ):
+        archive.read("a.txt")
+
+
 def test_a_truncation_names_the_structure_it_cuts(tmp_path: Path) -> None:
     """An id table index placed at the image's last bytes runs past its end."""
     data = _uncompressed()
