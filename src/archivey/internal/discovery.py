@@ -339,7 +339,7 @@ def _one_owner(
         for provider, theirs in sorted(points.items())
         if provider != found.provider
         and any(
-            re.split(r"[.:\s]", each.value.strip(), maxsplit=1)[0] == name
+            re.split(r"[.: \t]", each.value.strip(), maxsplit=1)[0] == name
             and each.dist is not None
             and _exposes(each.dist, name)
             for each in theirs
@@ -442,7 +442,7 @@ def _exposes(dist: metadata.Distribution, package: str) -> bool:
         return package in names
     # In the text of ``RECORD``, which is a fraction of the time ``files`` takes.
     line = rf'^"?{re.escape(package)}(?:/|\.py[cdw]?\b|\.so\b|\.[^/,]*\.(?:so|pyd)\b)'
-    if re.search(line, record, re.MULTILINE):
+    if re.search(line, record, re.MULTILINE | re.ASCII):
         return True
     return ".pth," in record and _exposes_by_pth(dist, package)
 
