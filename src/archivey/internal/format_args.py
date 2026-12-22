@@ -159,7 +159,7 @@ def unknown_name(name: ContainerFormat | StreamFormat) -> str | None:
                 f"{container!r}."
             )
         kind, constants = "compression", core_names(StreamFormat)
-    for known in constants:
+    for known in (*constants, *registry.plugin_names(type(name))):
         if known.lower() == text.lower():
             return f"{name!r}, which no format goes by; did you mean {known!r}?"
     return (

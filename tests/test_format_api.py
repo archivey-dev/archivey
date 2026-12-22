@@ -389,7 +389,7 @@ def test_an_indexed_format_gets_no_compressed_forms(toya: ArchiveFormat) -> None
 
 def test_registration_refuses_clashes(clean_registry: None) -> None:
     register_format(ToyHandler)
-    with pytest.raises(ArchiveyUsageError, match="already used by another plugin"):
+    with pytest.raises(ArchiveyUsageError, match="already registered"):
         register_format(ToyHandler)
 
     # A name in another case, and one a compression has, are taken too.

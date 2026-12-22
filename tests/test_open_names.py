@@ -270,6 +270,14 @@ def test_a_call_refuses_a_name_nothing_goes_by(
         assert isinstance(exc_info.value, ValueError)
 
 
+def test_a_registered_name_in_another_case_is_suggested() -> None:
+    with registration_scope():
+        register_format(ToysHandler)
+        with pytest.raises(ArchiveyUsageError, match="did you mean .*'toys'") as info:
+            open_archive(_Unread(), format=ArchiveFormat("TOYS"))
+        assert "ContainerFormat('TOYS')" in str(info.value)
+
+
 def test_open_stream_refuses_a_stream_name_nothing_goes_by() -> None:
     with pytest.raises(ArchiveyUsageError, match="'zoo'"):
         open_stream(_Unread(), format=StreamFormat("zoo"))

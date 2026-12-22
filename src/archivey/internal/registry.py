@@ -325,9 +325,9 @@ class BackendRegistry:
     def knows_name(self, name: ContainerFormat | StreamFormat) -> bool:
         """Whether archivey or a registered plugin has a container (a stream, for a
         :class:`~archivey.StreamFormat`) of this name."""
-        return is_core_name(name) or name in self._plugin_names(type(name))
+        return is_core_name(name) or name in self.plugin_names(type(name))
 
-    def _plugin_names(self, role: type[OpenName]) -> set[OpenName]:
+    def plugin_names(self, role: type[OpenName]) -> set[OpenName]:
         """The container or stream names registered beside archivey's constants."""
         names: Iterable[OpenName | None] = (
             (fmt.container for fmt in self._readers)
@@ -360,7 +360,11 @@ class BackendRegistry:
                     f"{handler}: {new!r} is a built-in format's name ({other!r})"
                 )
         for role in (ContainerFormat, StreamFormat):
-            for taken in self._plugin_names(role):
+            for taken in self.plugin_names(role):
+                if taken == new and role is type(new):
+                    raise ArchiveyUsageError(
+                        f"{handler}: {new!r} is already registered"
+                    )
                 if taken.lower() == new.lower():
                     raise ArchiveyUsageError(
                         f"{handler}: {new!r} is already used by another plugin "

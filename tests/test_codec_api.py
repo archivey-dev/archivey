@@ -1067,7 +1067,7 @@ def test_an_extension_a_pair_would_take_is_refused() -> None:
 def test_a_value_is_registered_once() -> None:
     with registration_scope():
         register_codec(ToyHandler)
-        with pytest.raises(ArchiveyUsageError, match="already used"):
+        with pytest.raises(ArchiveyUsageError, match="already registered"):
             register_codec(_SameValue)
 
 
