@@ -47,5 +47,5 @@
 
 ## 5. Release
 
-- [ ] 5.1 Merge for 0.7.0, not for a 0.6.x patch (maintainer, 2026-12-12)
-- [ ] 5.2 Archive this change after merge
+- [x] 5.1 Merge for 0.7.0, not for a 0.6.x patch (maintainer, 2026-12-12)
+- [x] 5.2 Archive this change after merge
