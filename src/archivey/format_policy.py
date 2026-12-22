@@ -17,6 +17,7 @@ from archivey.exceptions import _UsageTypeError, _UsageValueError
 from archivey.internal.arg_checks import check_instance
 from archivey.internal.enum_args import coerce_enum_collection
 from archivey.internal.excluded_libraries import is_excluded_module
+from archivey.internal.open_names import is_plugin_name
 from archivey.internal.overrides import override
 from archivey.types import (
     ArchiveFormat,
@@ -25,8 +26,6 @@ from archivey.types import (
     ContainerFormat,
     OptionalLibrary,
     OptionalLibraryStr,
-    PluginContainer,
-    PluginStream,
     StreamFormat,
 )
 
@@ -37,7 +36,7 @@ __all__ = ["FormatPolicy"]
 
 # One entry of ``only`` or ``exclude``: a container or a compression, each half of an
 # ArchiveFormat.
-_FormatEntry = ContainerFormat | PluginContainer | StreamFormat | PluginStream
+_FormatEntry = ContainerFormat | StreamFormat
 # One entry of ``exclude``: a format entry, or a member compression method.
 _ExcludeEntry = _FormatEntry | CompressionAlgorithm
 
@@ -51,7 +50,9 @@ _CALL = "FormatPolicy()"
 
 
 def _entry_name(entry: _ExcludeEntry) -> str:
-    return f"{type(entry).__name__}.{entry.name}"
+    if isinstance(entry, CompressionAlgorithm):
+        return f"CompressionAlgorithm.{entry.name}"
+    return repr(entry)
 
 
 def excluded_method_refusal(method: CompressionAlgorithm) -> str:
@@ -67,18 +68,17 @@ def excluded_method_refusal(method: CompressionAlgorithm) -> str:
 def _coerce_entries(
     values: object, *, param: str, methods: bool = False
 ) -> frozenset[_ExcludeEntry]:
-    """``values`` as a frozenset of members, refusing anything that is not one.
+    """``values`` as a frozenset, refusing anything of another type.
 
-    Members only, not their string spellings: ``"zip"`` would name a container and
-    ``"gz"`` a compression, so a string cannot say which half of the format it is.
+    Typed names only, not plain strings: ``"zip"`` would name a container and ``"gz"`` a
+    compression, so a string cannot say which half of the format it is.
     ``methods`` admits :class:`~archivey.types.CompressionAlgorithm` members (``exclude=``
     only).
     """
     kinds = (
-        "ContainerFormat, PluginContainer, StreamFormat, PluginStream and "
-        "CompressionAlgorithm"
+        "ContainerFormat, StreamFormat and CompressionAlgorithm"
         if methods
-        else "ContainerFormat, PluginContainer, StreamFormat and PluginStream"
+        else "ContainerFormat and StreamFormat"
     )
     if isinstance(values, (str, bytes)) or not isinstance(values, Iterable):
         raise _UsageTypeError(
@@ -108,9 +108,7 @@ def _coerce_entries(
                 )
             entries.add(value)
             continue
-        if not isinstance(
-            value, (ContainerFormat, PluginContainer, StreamFormat, PluginStream)
-        ):
+        if not isinstance(value, (ContainerFormat, StreamFormat)):
             raise _UsageTypeError(
                 f"{_CALL} takes {kinds} members for {param}, got {value!r} "
                 f"({type(value).__name__})."
@@ -175,7 +173,9 @@ def _check_named_plugins(
         (f"replace= reads {_entry_name(container)} with", plugin)
         for container, plugin in replace.items()
     ]
-    listed = {e for e in only or () if isinstance(e, PluginContainer)}
+    listed = {
+        e for e in only or () if isinstance(e, ContainerFormat) and is_plugin_name(e)
+    }
     if listed:
         # Imported here: the plugin adapter imports the config, which builds a default
         # policy as it loads.
@@ -317,23 +317,14 @@ class FormatPolicy:
 
     COMMON: ClassVar[FormatPolicy]
 
-    only: (
-        frozenset[ContainerFormat | PluginContainer | StreamFormat | PluginStream]
-        | None
-    )
+    only: frozenset[ContainerFormat | StreamFormat] | None
     """The containers and compressions of the file the call may open, or ``None`` for
     all of them.
 
     Only the file the call opens is checked. A member's compression is not: under
     ``only={C.ZIP}`` an xz-compressed ZIP member still decodes."""
 
-    exclude: frozenset[
-        ContainerFormat
-        | PluginContainer
-        | StreamFormat
-        | PluginStream
-        | CompressionAlgorithm
-    ]
+    exclude: frozenset[ContainerFormat | StreamFormat | CompressionAlgorithm]
     """The containers and compressions of the file the call may not open, and the
     member compression methods it may not decode.
 
@@ -369,7 +360,7 @@ class FormatPolicy:
     plugins: bool
     """Whether registered plugin formats and plugin codecs may run in this call. Use
     ``False`` with ``exclude``; under ``only``, a file in a plugin format opens only
-    when its container (or its :class:`~archivey.types.PluginStream`, for a codec) is listed.
+    when its container (or its :class:`~archivey.StreamFormat`, for a codec) is listed.
 
     ``False`` turns a plugin codec off everywhere in the call: as the compression of
     the file opened, and inside an archive, when a reader (a ``replace=`` plugin, for
@@ -445,20 +436,19 @@ class FormatPolicy:
     each one :attr:`only_libraries` does not list. Every check reads this, never the
     two fields."""
 
+    _plugin_names: tuple[ContainerFormat | StreamFormat, ...] = field(
+        init=False, repr=False, compare=False
+    )
+    """The containers and streams :attr:`only` and :attr:`exclude` list that archivey
+    has no constant for: what :meth:`_check_names` has to look up."""
+
     # A hand-written __init__, as DiagnosticPolicy has: the parameters take any
     # iterable, and the fields always hold frozensets.
     def __init__(
         self,
         *,
-        only: Iterable[ContainerFormat | PluginContainer | StreamFormat | PluginStream]
-        | None = None,
-        exclude: Iterable[
-            ContainerFormat
-            | PluginContainer
-            | StreamFormat
-            | PluginStream
-            | CompressionAlgorithm
-        ] = (),
+        only: Iterable[ContainerFormat | StreamFormat] | None = None,
+        exclude: Iterable[ContainerFormat | StreamFormat | CompressionAlgorithm] = (),
         plugins: bool = True,
         replace: Mapping[ContainerFormat, type[IndexedFormatHandler]] | None = None,
         exclude_libraries: Iterable[OptionalLibrary | OptionalLibraryStr] = (),
@@ -485,9 +475,7 @@ class FormatPolicy:
                 raise _UsageValueError(
                     f"{_CALL} got entries in both only= and exclude=: {names}."
                 )
-            listed_plugins = [
-                e for e in only_parsed if isinstance(e, (PluginContainer, PluginStream))
-            ]
+            listed_plugins = [e for e in only_parsed if is_plugin_name(e)]
             if listed_plugins and not plugins:
                 names = ", ".join(sorted(_entry_name(e) for e in listed_plugins))
                 raise _UsageValueError(
@@ -527,6 +515,16 @@ class FormatPolicy:
         object.__setattr__(self, "only", only_parsed)
         object.__setattr__(self, "exclude", exclude_parsed)
         object.__setattr__(self, "plugins", plugins)
+        listed = (*(only_parsed or ()), *exclude_parsed)
+        object.__setattr__(
+            self,
+            "_plugin_names",
+            tuple(
+                e
+                for e in listed
+                if not isinstance(e, CompressionAlgorithm) and is_plugin_name(e)
+            ),
+        )
 
     def _replacement_for(self, fmt: ArchiveFormat) -> type[IndexedFormatHandler] | None:
         """The plugin :attr:`replace` names to read ``fmt``, else ``None``.
@@ -534,11 +532,26 @@ class FormatPolicy:
         The one place that answers it: the open's refusals for a replacement and the
         reader it opens with both follow this answer.
         """
-        container = fmt.container
-        if not isinstance(container, ContainerFormat):
-            return None
-        plugin = self.replace.get(container)
+        plugin = self.replace.get(fmt.container)
         return plugin if plugin is not None and plugin.format == fmt else None
+
+    def _check_names(self, call: str) -> None:
+        """Refuse a container or stream name nothing goes by, when a call starts.
+
+        Not when the policy is built, so that one read from a config file loads
+        before its plugins register. ``ContainerFormat("xz")`` is refused here too: a
+        name under the wrong type never becomes an exclusion.
+        """
+        if not self._plugin_names:
+            return
+        from archivey.internal.format_args import unknown_name
+
+        for name in self._plugin_names:
+            problem = unknown_name(name)
+            if problem is not None:
+                raise _UsageValueError(
+                    f"{call} got a FormatPolicy that lists {problem}"
+                )
 
     def allows(self, fmt: ArchiveFormat) -> bool:
         """Whether ``fmt`` may open under this policy."""
@@ -601,19 +614,17 @@ class FormatPolicy:
                 return decoder
         return None
 
-    def _listed_stream_method(self, stream: object) -> CompressionAlgorithm | None:
+    def _listed_stream_method(
+        self, stream: StreamFormat
+    ) -> CompressionAlgorithm | None:
         """The entry of :attr:`exclude` that turns off the method ``stream`` (a
         whole-file compression) decodes with, or ``None``."""
         from archivey.internal.format_table import stream_methods
 
-        method = (
-            stream_methods().get(stream) if isinstance(stream, StreamFormat) else None
-        )
+        method = stream_methods().get(stream)
         return None if method is None else self._listed_method(method)
 
-    def _codec_refusal(
-        self, codec: StreamFormat | PluginStream | CompressionAlgorithm
-    ) -> str | None:
+    def _codec_refusal(self, codec: StreamFormat | CompressionAlgorithm) -> str | None:
         """The refusal text for ``codec`` decoding inside an open (a member's data, or
         the rest of an archive a reader hands on), or ``None``.
 
@@ -639,7 +650,7 @@ class FormatPolicy:
                 f"this archive: exclude= lists {_entry_name(method)}, which it "
                 "decodes with"
             )
-        if isinstance(codec, PluginStream) and not self.plugins:
+        if is_plugin_name(codec) and not self.plugins:
             return (
                 f"ArchiveyConfig.formats does not allow the plugin codec "
                 f"{_entry_name(codec)}: plugins=False turns off every plugin codec, "
@@ -664,9 +675,9 @@ class FormatPolicy:
                 f"exclude= lists {_entry_name(method)}, which "
                 f"{_entry_name(stream)} decodes with"
             )
-        if not self.plugins and isinstance(fmt.container, PluginContainer):
+        if not self.plugins and is_plugin_name(fmt.container):
             reasons.append("plugins=False turns off every plugin format")
-        if not self.plugins and isinstance(fmt.stream, PluginStream):
+        if not self.plugins and is_plugin_name(fmt.stream):
             reasons.append("plugins=False turns off every plugin codec")
         if not reasons:
             return None
@@ -681,14 +692,14 @@ class FormatPolicy:
         reasons: list[str] = []
         unlisted: list[_FormatEntry] = []
         container = fmt.container
-        if isinstance(container, PluginContainer) and not self.plugins:
+        if is_plugin_name(container) and not self.plugins:
             reasons.append("plugins=False turns off every plugin format")
         elif container in self.exclude:
             reasons.append(f"exclude= lists {_entry_name(container)}")
         elif self.only is not None and container not in self.only:
             unlisted.append(container)
         stream = fmt.stream
-        if isinstance(stream, PluginStream) and not self.plugins:
+        if is_plugin_name(stream) and not self.plugins:
             reasons.append("plugins=False turns off every plugin codec")
         elif stream is not StreamFormat.UNCOMPRESSED:
             method = self._listed_stream_method(stream)

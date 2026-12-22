@@ -1,7 +1,7 @@
 """Core data types for the Archivey public API.
 
 The values a caller gets back from a reader or passes to one: formats
-(:class:`ArchiveFormat` and the enums it is built from), members
+(:class:`ArchiveFormat` and the two names it is built from), members
 (:class:`ArchiveMember` and its ``extra``), archive-level :class:`ArchiveInfo`,
 format availability, and the extraction policies, progress and results. Readers build
 these values; nothing here reads an archive. :mod:`archivey` re-exports the names a
@@ -31,7 +31,12 @@ from typing import (
 from archivey.cost import CostReceipt, StreamCapability
 from archivey.exceptions import ArchiveyError
 from archivey.internal.dataclass_copy import copy_with
-from archivey.internal.enum_args import coerce_enum
+from archivey.internal.open_names import (
+    OpenName,
+    coerce_name,
+    core_name,
+    is_core_name,
+)
 from archivey.internal.overrides import override
 
 if TYPE_CHECKING:
@@ -79,219 +84,140 @@ class MemberStreams(Flag):
     SEEKABLE = auto()
 
 
-class ContainerFormat(StrEnum):
+class ContainerFormat(OpenName):
     """The archive format that holds the members, the first half of an
-    :class:`~archivey.ArchiveFormat`."""
+    :class:`~archivey.ArchiveFormat`: a constant for each one archivey ships, or any
+    other name, such as a plugin's (``ContainerFormat("zoo")``).
 
-    ZIP = "zip"
-    TAR = "tar"
-    RAR = "rar"
-    SEVEN_Z = "7z"
-    ISO = "iso"
+    A string, equal to a plain string of the same spelling. Building one checks the
+    spelling only (ASCII letters, digits, ``.``, ``_`` and ``-``); a name no format
+    goes by raises :class:`~archivey.ArchiveyUsageError` when a call uses it. Code that
+    matches on one needs a default case.
+    """
+
+    __slots__ = ()
+
+    ZIP: ClassVar[ContainerFormat] = core_name("zip")
+    TAR: ClassVar[ContainerFormat] = core_name("tar")
+    RAR: ClassVar[ContainerFormat] = core_name("rar")
+    SEVEN_Z: ClassVar[ContainerFormat] = core_name("7z")
+    ISO: ClassVar[ContainerFormat] = core_name("iso")
     """An ISO 9660 disc image."""
-    AR = "ar"
+    AR: ClassVar[ContainerFormat] = core_name("ar")
     """A Unix ar archive: a static library (``.a``, ``.lib``) or the outer layer of a
     ``.deb`` package. Read in one forward pass, so from a pipe and inside a compression
     stream too."""
-    DEB = "deb"
+    DEB: ClassVar[ContainerFormat] = core_name("deb")
     """A Debian binary package (``.deb``): an ar archive holding a control tar and a
     data tar. Listed as the files it installs, the control files under ``DEBIAN/``, as
     ``dpkg-deb -R`` unpacks it; ``format=ArchiveFormat.AR`` reads the ar layer instead.
     Read in one forward pass, so from a pipe too."""
-    CPIO = "cpio"
+    CPIO: ClassVar[ContainerFormat] = core_name("cpio")
     """A CPIO archive in any of its variants (binary, odc, newc, crc): an initramfs or
     an RPM payload, for example. Read in one forward pass, so from a pipe and inside a
     compression stream too."""
-    RPM = "rpm"
+    RPM: ClassVar[ContainerFormat] = core_name("rpm")
     """An RPM package, binary or source: its files, listed from its header, with their
     data from the CPIO payload that follows. Read in one forward pass, so from a pipe
     too."""
-    MAKESELF = "makeself"
+    MAKESELF: ClassVar[ContainerFormat] = core_name("makeself")
     """A makeself self-extracting archive (a ``.run`` installer): a shell script that
     states where its payloads start, followed by one or more compressed TARs. Its
     files are the TARs' files, payload after payload. Read in one forward pass, so
     from a pipe too."""
-    SQUASHFS = "squashfs"
+    SQUASHFS: ClassVar[ContainerFormat] = core_name("squashfs")
     """A SquashFS 4.0 filesystem image: a snap package or a live system's root, for
     example. Needs a source that can seek."""
-    XAR = "xar"
+    XAR: ClassVar[ContainerFormat] = core_name("xar")
     """A XAR archive (``.xar``), listed as the archive holds it: a macOS installer
     package's ``Payload`` is one member, not expanded. Needs a source that can seek."""
-    PKG = "pkg"
+    PKG: ClassVar[ContainerFormat] = core_name("pkg")
     """A macOS installer package (``.pkg``) or Xcode ``.xip``: a XAR archive whose
     ``Payload``, ``Scripts`` and ``Content`` members are listed as the files they hold,
     under ``Payload/``, ``Scripts/`` and ``Content/``, as ``pkgutil --expand-full``
     unpacks a package. ``format=ArchiveFormat.XAR`` reads the XAR layer instead.
     Needs a source that can seek."""
-    CAB = "cab"
+    CAB: ClassVar[ContainerFormat] = core_name("cab")
     """A Microsoft cabinet (``.cab``): Windows updates, drivers and installer
     payloads. Stored, MSZIP and LZX folders are read; needs a source that can seek."""
-    LHA = "lha"
+    LHA: ClassVar[ContainerFormat] = core_name("lha")
     """An LHA archive (``.lzh``, ``.lha``), from DOS, the Amiga and Japanese PCs.
     Header levels 0 to 3 are read, with stored members (``-lh0-``, ``-lz4-``,
     ``-pm0-``) and the ``-lh1-``, ``-lh4-`` to ``-lh7-``, ``-lhx-``, ``-lk7-``,
     ``-lzs-`` and ``-lz5-`` methods; needs a source that can seek."""
-    ARJ = "arj"
+    ARJ: ClassVar[ContainerFormat] = core_name("arj")
     """An ARJ archive (``.arj``), from DOS and ARJ for Unix. Methods 0 to 4 are read;
     garbled (password-protected) members and members split across volumes are listed
     but not read. Needs a source that can seek."""
-    DMG = "dmg"
+    DMG: ClassVar[ContainerFormat] = core_name("dmg")
     """An Apple disk image. archivey recognises one so that opening it can refuse it by
     name, but cannot read it."""
-    DIRECTORY = "directory"
+    DIRECTORY: ClassVar[ContainerFormat] = core_name("directory")
     """A folder on disk, read as if it were an archive."""
-    RAW_STREAM = "raw_stream"
+    RAW_STREAM: ClassVar[ContainerFormat] = core_name("raw_stream")
     """No container: a single compressed file, such as a ``.gz``. The
     :class:`~archivey.StreamFormat` says which compressor."""
-    UNKNOWN = "unknown"
+    UNKNOWN: ClassVar[ContainerFormat] = core_name("unknown")
     """What detection reports when no format matches. Passing a format with this
     container to ``open_archive()`` or ``open_stream()`` raises
     :class:`~archivey.ArchiveyUsageError`."""
 
 
-# The string spellings of ``ContainerFormat``, which ``ArchiveFormat`` takes for its
-# ``container`` argument, so a type checker flags a bad one at the call. Deliberately
-# narrower than what ``internal.enum_args`` accepts: coercion also takes the member
-# *name* and ignores case, and a literal can express neither. A plugin's container has
-# no spelling here: it is passed as its member. Keep it beside the enum:
-# ``tests/test_enum_arguments.py`` fails if the two drift.
-ContainerFormatStr = Literal[
-    "zip",
-    "tar",
-    "rar",
-    "7z",
-    "iso",
-    "ar",
-    "deb",
-    "cpio",
-    "rpm",
-    "makeself",
-    "squashfs",
-    "xar",
-    "pkg",
-    "cab",
-    "lha",
-    "arj",
-    "dmg",
-    "directory",
-    "raw_stream",
-    "raw-stream",
-    "unknown",
-]
-
-
-class PluginContainer(StrEnum):
-    """Base class for a container enum that a format plugin defines.
-
-    A plugin subclasses it with one member per container it adds, and builds its
-    :class:`~archivey.ArchiveFormat` from that member::
-
-        class ZooContainer(PluginContainer):
-            ZOO = "zoo"
-
-        ZOO = ArchiveFormat(ZooContainer.ZOO, StreamFormat.UNCOMPRESSED)
-
-    Experimental, with the rest of ``archivey.formats``: any release may change it.
-    Code that matches on ``ArchiveFormat.container`` needs a default case once a plugin
-    is registered.
-    """
-
-
-class PluginStream(StrEnum):
-    """Base class for a stream enum that a codec plugin defines.
-
-    A plugin subclasses it with one member per compression stream format it adds. The
-    value is the format's file extension, as a :class:`~archivey.StreamFormat` value
-    is::
-
-        class LzhamStream(PluginStream):
-            LZHAM = "lzham"
-
-    The member is the codec's ``CodecHandler.stream_format``, and the second half of
-    each :class:`~archivey.ArchiveFormat` read with it: ``ArchiveFormat(RAW_STREAM,
-    LzhamStream.LZHAM)`` for a single ``.lzham`` file, ``ArchiveFormat(TAR, ...)`` for
-    a ``.tar.lzham``.
-
-    Experimental, with the rest of ``archivey.formats``: any release may change it.
-    Code that matches on ``ArchiveFormat.stream`` needs a default case once a codec is
-    registered.
-    """
-
-
-class StreamFormat(StrEnum):
+class StreamFormat(OpenName):
     """The compression around the whole container, the second half of an
-    :class:`~archivey.ArchiveFormat`. Each value is the format's file extension."""
+    :class:`~archivey.ArchiveFormat`. Each value is the format's file extension.
 
-    UNCOMPRESSED = "uncompressed"
+    A constant for each one archivey ships, or any other name, such as a plugin
+    codec's (``StreamFormat("lzham")``), as for :class:`~archivey.ContainerFormat`.
+    """
+
+    __slots__ = ()
+
+    UNCOMPRESSED: ClassVar[StreamFormat] = core_name("uncompressed")
     """No compression around the container. ZIP, 7z, RAR, ISO and a plain TAR use this;
     their members can still be compressed inside."""
-    GZIP = "gz"
-    BZIP2 = "bz2"
-    XZ = "xz"
-    ZSTD = "zst"
-    LZ4 = "lz4"
-    LZIP = "lz"
-    LZMA_ALONE = "lzma"
+    GZIP: ClassVar[StreamFormat] = core_name("gz")
+    BZIP2: ClassVar[StreamFormat] = core_name("bz2")
+    XZ: ClassVar[StreamFormat] = core_name("xz")
+    ZSTD: ClassVar[StreamFormat] = core_name("zst")
+    LZ4: ClassVar[StreamFormat] = core_name("lz4")
+    LZIP: ClassVar[StreamFormat] = core_name("lz")
+    LZMA_ALONE: ClassVar[StreamFormat] = core_name("lzma")
     """The legacy ``.lzma`` file format, also called LZMA Alone."""
-    ZLIB = "zz"
-    BROTLI = "br"
+    ZLIB: ClassVar[StreamFormat] = core_name("zz")
+    BROTLI: ClassVar[StreamFormat] = core_name("br")
     """Brotli has no signature, so archivey detects it by the file name."""
-    UNIX_COMPRESS = "Z"
+    UNIX_COMPRESS: ClassVar[StreamFormat] = core_name("Z")
     """The Unix ``compress`` format."""
-    LZOP = "lzo"
+    LZOP: ClassVar[StreamFormat] = core_name("lzo")
     """The ``.lzo`` file format ``lzop`` writes: LZO1X blocks behind a header.
     archivey decodes LZO1X with ``compress-utils`` when it is installed, else in Python,
     more than 20 times slower on text."""
-    BZIP3 = "bz3"
+    BZIP3: ClassVar[StreamFormat] = core_name("bz3")
     """The ``.bz3`` files the ``bzip3`` tool writes. Needs ``archivey[bzip3]``; the
     decoder runs in a child process unless ``process_isolation`` is ``NONE``."""
-    MOZLZ4 = "mozlz4"
+    MOZLZ4: ClassVar[StreamFormat] = core_name("mozlz4")
     """Firefox's ``mozLz40`` files (``.jsonlz4``, ``.mozlz4``, ``.baklz4``, and
     ``addonStartup.json.lz4``): one raw LZ4 block behind a magic and the decoded size.
     Needs ``lz4``, as LZ4 does."""
-    SNAPPY = "sz"
+    SNAPPY: ClassVar[StreamFormat] = core_name("sz")
     """Snappy's framing format (``.sz``), as ``snzip`` and the Snappy libraries write
     it: 64 KiB chunks, each with a CRC-32C. archivey decodes it in Python; ``cramjam``
     or ``compress-utils`` makes it faster when installed, and ``google-crc32c`` or
     ``crc32c`` speeds up the checksum. Hadoop's ``.snappy`` and raw Snappy have no
     signature and are not read."""
-    PBZX = "pbzx"
+    PBZX: ClassVar[StreamFormat] = core_name("pbzx")
     """Apple's pbzx framing: xz chunks, or chunks stored as they are, behind a chunk
     size. A macOS ``.pkg`` stores its ``Payload`` this way, and a ``.xip`` its
     ``Content``, each around a CPIO archive."""
-    UU = "uu"
+    UU: ClassVar[StreamFormat] = core_name("uu")
     """uuencoded files (``.uu``, ``.uue``), including the ``begin-base64`` variant
     ``uuencode -m`` writes. Text before the ``begin`` line (a mail or news post's
     headers) is skipped."""
-    BASE64 = "b64"
+    BASE64: ClassVar[StreamFormat] = core_name("b64")
     """Bare base64 text (``.b64``, ``.base64``), in lines of one length or one long
     line. Detected without such a name only when it decodes to a known format's
     magic."""
-
-
-# The string spellings of ``StreamFormat``, which ``ArchiveFormat`` takes for its
-# ``stream`` argument; see ``ContainerFormatStr``. A plugin's stream has no spelling
-# here: it is passed as its member.
-StreamFormatStr = Literal[
-    "uncompressed",
-    "gz",
-    "bz2",
-    "xz",
-    "zst",
-    "lz4",
-    "lz",
-    "lzma",
-    "zz",
-    "br",
-    "Z",
-    "lzo",
-    "bz3",
-    "mozlz4",
-    "sz",
-    "pbzx",
-    "uu",
-    "b64",
-]
 
 
 @dataclass(frozen=True)
@@ -304,63 +230,52 @@ class ArchiveFormat:
     without per-use suppressions. ``_FORMAT_NAMES`` is built from the same
     assignments so ``repr`` / ``display_name`` stay in sync automatically.
 
-    A pair built by hand from strings — ``ArchiveFormat("raw_stream", "gz")``, say,
-    from a format round-tripped through a config file — is converted to the enum
-    members at construction, with the same spellings the other enum arguments take,
-    and an unknown spelling raises :class:`~archivey.ArchiveyUsageError` there.
+    A pair built by hand from strings, such as ``ArchiveFormat("tar", "gz")`` from a
+    config file, is converted to the two name types at construction. A string that
+    spells a constant in any case gives that constant, and any other well-formed one is
+    kept as written: a plugin's format is ``ArchiveFormat("zoo")``. Whether a format
+    goes by the name is checked when a call uses it, which raises
+    :class:`~archivey.ArchiveyUsageError` if none does.
     """
 
-    container: ContainerFormat | PluginContainer
-    """The archive format, such as ``ZIP`` or ``TAR``, or a member of a
-    :class:`~archivey.types.PluginContainer` subclass for a format a plugin adds."""
+    container: ContainerFormat
+    """The archive format, such as ``ZIP`` or ``TAR``."""
 
-    stream: StreamFormat | PluginStream
+    stream: StreamFormat = StreamFormat.UNCOMPRESSED
     """The compression around the archive, such as ``GZIP`` for a ``.tar.gz``, or
-    ``UNCOMPRESSED``, or a member of a :class:`~archivey.types.PluginStream` subclass for a
-    compression format a plugin adds."""
+    ``UNCOMPRESSED``."""
 
     if TYPE_CHECKING:
-        # The constructor's input types, wider than the fields: a string spelling is
-        # converted to the member in ``__post_init__``, so the fields hold members only.
-        # ``@dataclass`` does not replace an ``__init__`` the class body defines, and
-        # this one exists only for type checkers, so the runtime keeps the generated
-        # one. ``tests/test_api_surface.py`` fails if the two differ in anything but
-        # these annotations.
+        # The constructor's input types, wider than the fields: a plain string is
+        # converted in ``__post_init__``. ``@dataclass`` does not replace an
+        # ``__init__`` the class body defines, and this one exists only for type
+        # checkers, so the runtime keeps the generated one.
+        # ``tests/test_api_surface.py`` fails if the two differ in anything but these
+        # annotations.
         def __init__(
             self,
-            container: ContainerFormat | PluginContainer | ContainerFormatStr,
-            stream: StreamFormat | PluginStream | StreamFormatStr,
+            container: ContainerFormat | str,
+            stream: StreamFormat | str = ...,
         ) -> None: ...
 
     def __post_init__(self) -> None:
-        # Converted, not only checked: both enums are ``StrEnum``, so a member is a
-        # ``str`` and a string pair compares and hashes equal to the named format,
-        # while the code that decides behaviour tests ``container is
-        # ContainerFormat.RAW_STREAM`` and would take the other branch for it.
-        # Holding members makes the two agree. A member of another enum is refused
-        # as a container, but left as it is as a stream: the codec registry is keyed
-        # on these pairs, and a codec registered from outside
-        # (``tests/test_codec_descriptor.py`` does) brings its own stream enum. A
-        # plugin's container is kept as it is too (``archivey.formats``).
-        if not isinstance(self.container, (ContainerFormat, PluginContainer)):
-            object.__setattr__(
-                self,
-                "container",
-                coerce_enum(
-                    self.container,
-                    ContainerFormat,
-                    call="ArchiveFormat()",
-                    param="container=",
-                ),
+        # Converted, not only checked: a string pair would compare and hash equal to
+        # the named format, while the code that decides behaviour tests ``container is
+        # ContainerFormat.RAW_STREAM`` and would take the other branch for it. A name
+        # of the other half's type is refused.
+        if type(self.container) is not ContainerFormat:
+            container = coerce_name(
+                self.container,
+                ContainerFormat,
+                call="ArchiveFormat()",
+                param="container=",
             )
-        if not isinstance(self.stream, Enum):
-            object.__setattr__(
-                self,
-                "stream",
-                coerce_enum(
-                    self.stream, StreamFormat, call="ArchiveFormat()", param="stream="
-                ),
+            object.__setattr__(self, "container", container)
+        if type(self.stream) is not StreamFormat:
+            stream = coerce_name(
+                self.stream, StreamFormat, call="ArchiveFormat()", param="stream="
             )
+            object.__setattr__(self, "stream", stream)
 
     ZIP: ClassVar[ArchiveFormat]
     TAR: ClassVar[ArchiveFormat]
@@ -428,22 +343,20 @@ class ArchiveFormat:
         """Human-readable name for this format, e.g. ``"ZIP"``, ``"TAR_GZ"``.
 
         Uses the predefined named-instance attribute name (``ZIP``, ``TAR_GZ``, …).
-        A pair with no named constant, such as ``tar.lz``, gets
-        ``CONTAINER_STREAM`` from the two enum member names (``"TAR_LZIP"``), or the
-        container name alone when the stream is ``UNCOMPRESSED`` (a plugin's
-        ``"CPIO"``); its ``repr()`` stays the explicit constructor form. ``_FORMAT_NAMES`` is
-        populated just after the class definition — safe at runtime because this
-        property is never called before the module is fully loaded.
+        A pair with no named constant, such as ``tar.lz``, gets ``CONTAINER_STREAM``
+        from its two names (``"TAR_LZIP"``), or one of them alone when the other says
+        nothing: the container's for an ``UNCOMPRESSED`` stream, the stream's for a
+        ``RAW_STREAM`` container. A registered plugin's name is shown in capitals
+        (``"ZOO"``), and one no format goes by as it is written.
         """
         name = _FORMAT_NAMES.get(self)
         if name is not None:
             return name
-        if self.stream == StreamFormat.UNCOMPRESSED:
-            return self.container.name
+        if self.stream is StreamFormat.UNCOMPRESSED:
+            return _shown_name(self.container)
         if self.container is ContainerFormat.RAW_STREAM:
-            # A plugin codec's single file, named by its stream as ``GZ`` is.
-            return self.stream.name
-        return f"{self.container.name}_{self.stream.name}"
+            return _shown_name(self.stream)
+        return f"{_shown_name(self.container)}_{_shown_name(self.stream)}"
 
     @override
     def __repr__(self) -> str:
@@ -451,6 +364,18 @@ class ArchiveFormat:
         if name is not None:
             return f"ArchiveFormat.{name}"
         return f"ArchiveFormat({self.container!r}, {self.stream!r})"
+
+
+def _shown_name(name: ContainerFormat | StreamFormat) -> str:
+    """``name`` as :attr:`ArchiveFormat.display_name` shows it."""
+    if not is_core_name(name):
+        # Imported here: the registry sits above this module. Only a name archivey has
+        # no constant for asks it.
+        from archivey.internal.registry import get_registry
+
+        if not get_registry().knows_name(name):
+            return str(name)
+    return name.name
 
 
 # Predefined named instances, assigned as class attributes.
@@ -2779,8 +2704,6 @@ __all__ = [
     "OnSourceRead",
     "OptionalLibrary",
     "OverwritePolicy",
-    "PluginContainer",
-    "PluginStream",
     "SourceProgress",
     "StreamFormat",
     "Verification",

@@ -63,6 +63,7 @@ from archivey.internal.backends.rar.search import (
     crc32_from_prefixes,
     is_rar5_qo_copy,
 )
+from archivey.types import ContainerFormat
 from tests.conftest import (
     requires,
     requires_binary,
@@ -1057,10 +1058,6 @@ def test_a_rar_inside_another_archive_records_forward_only_reader() -> None:
         register_format,
     )
     from archivey.internal.format_adapter import registration_scope
-    from archivey.types import PluginContainer
-
-    class Box(PluginContainer):
-        RARBOX = "rarbox"
 
     class BoxReader(SequentialReader):
         def __init__(self, context: ReaderContext) -> None:
@@ -1071,7 +1068,7 @@ def test_a_rar_inside_another_archive_records_forward_only_reader() -> None:
             yield from self._context.open_nested(stream, ArchiveFormat.RAR)
 
     class BoxHandler(SequentialFormatHandler):
-        format = ArchiveFormat(Box.RARBOX, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(ContainerFormat("rarbox"), StreamFormat.UNCOMPRESSED)
         magic = (Magic(0, b"RARBOX"),)
 
         def open_sequential(self, context: ReaderContext) -> BoxReader:

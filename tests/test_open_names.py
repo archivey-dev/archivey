@@ -1,0 +1,293 @@
+"""``ContainerFormat`` and ``StreamFormat``: strings with constants for archivey's own
+names, open to any other (``openspec/changes/plugin-platform`` design.md §2)."""
+
+from __future__ import annotations
+
+import copy
+import io
+import json
+import pickle
+import re
+from collections.abc import Callable
+
+import pytest
+
+import archivey
+from archivey import (
+    ArchiveFormat,
+    ArchiveyConfig,
+    ContainerFormat,
+    FormatPolicy,
+    StreamFormat,
+    detect_format,
+    format_availability,
+    open_archive,
+    open_stream,
+)
+from archivey.exceptions import ArchiveyUsageError
+from archivey.formats import register_codec, register_format
+from archivey.internal.enum_args import normalize_spelling
+from archivey.internal.format_adapter import registration_scope
+from archivey.internal.open_names import core_names
+from archivey.types import HashAlgorithm
+from tests.test_codec_api import ToyHandler as ToyCodec
+from tests.test_format_api_sequential import ToysHandler
+
+_TYPES = (ContainerFormat, StreamFormat)
+_CONSTANTS = [(cls, name) for cls in _TYPES for name in core_names(cls)]
+
+
+@pytest.mark.parametrize(("cls", "name"), _CONSTANTS, ids=lambda v: str(v))
+def test_a_constant_is_the_one_object_of_its_value(cls: type, name: str) -> None:
+    """The code tests constants with ``is``, so every way to one gives that object."""
+    text = str(name)
+    assert type(text) is str
+    assert getattr(cls, name.name) is name  # type: ignore[attr-defined]
+    assert cls(text) is name
+    assert cls(name) is name
+    assert copy.copy(name) is name
+    assert copy.deepcopy(name) is name
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        assert pickle.loads(pickle.dumps(name, protocol)) is name
+    assert repr(name) == f"{cls.__name__}.{name.name}"  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "name", [ContainerFormat.ZIP, StreamFormat.UNIX_COMPRESS, ContainerFormat("a.b-c")]
+)
+def test_a_name_is_its_string(name: ContainerFormat | StreamFormat) -> None:
+    text = name.value
+    assert type(text) is str
+    assert name == text
+    assert hash(name) == hash(text)
+    assert f"{name}" == format(name) == str(name) == text
+    assert json.dumps({name: name}) == json.dumps({text: text})
+
+
+def test_any_other_name_is_a_value() -> None:
+    zoo = ContainerFormat("zoo")
+    assert zoo == "zoo" == ContainerFormat("zoo")
+    assert zoo.name == "ZOO"
+    assert repr(zoo) == "ContainerFormat('zoo')"
+    assert type(pickle.loads(pickle.dumps(zoo))) is ContainerFormat
+    # As written: a name is not folded, so this is no constant.
+    assert ContainerFormat("ZIP") != ContainerFormat.ZIP
+    assert not hasattr(zoo, "__dict__")
+
+
+@pytest.mark.parametrize("cls", _TYPES)
+@pytest.mark.parametrize("text", ["", " ", "a b", "a/b", "zöo", "zip\n", "\x1b[1m"])
+def test_the_constructor_checks_the_spelling(cls: type, text: str) -> None:
+    with pytest.raises(ArchiveyUsageError, match="not a well-formed name") as exc_info:
+        cls(text)
+    assert isinstance(exc_info.value, ValueError)
+
+
+@pytest.mark.parametrize("value", [None, 3, b"zip", StreamFormat.GZIP])
+def test_the_constructor_refuses_another_type(value: object) -> None:
+    with pytest.raises(ArchiveyUsageError, match="takes a name as a string") as info:
+        ContainerFormat(value)  # type: ignore[arg-type]
+    assert isinstance(info.value, TypeError)
+
+
+def test_containers_and_streams_share_one_namespace() -> None:
+    """``FormatPolicy`` holds both in one set, and ``format=`` ignores case, so no two
+    of the names may be equal but for case."""
+    lowered = [n.lower() for cls in _TYPES for n in core_names(cls)]
+    assert len(set(lowered)) == len(lowered)
+
+
+@pytest.mark.parametrize("cls", _TYPES)
+def test_no_two_constants_share_a_spelling(cls: type) -> None:
+    seen: dict[str, object] = {}
+    for name in core_names(cls):
+        for spelling in {normalize_spelling(name.name), normalize_spelling(name)}:
+            assert seen.setdefault(spelling, name) is name
+
+
+def test_what_the_enums_did_still_works_and_warns() -> None:
+    """One minor release of notice (DR-12a), from the caller's own line."""
+    uses: dict[str, tuple[Callable[[], object], object]] = {
+        "iterating over": (
+            lambda: list(ContainerFormat),
+            list(core_names(ContainerFormat)),
+        ),
+        "len(StreamFormat)": (
+            lambda: len(StreamFormat),
+            len(core_names(StreamFormat)),
+        ),
+        "ContainerFormat['SEVEN_Z']": (
+            lambda: ContainerFormat["SEVEN_Z"],
+            ContainerFormat.SEVEN_Z,
+        ),
+        "StreamFormat.__members__": (
+            lambda: StreamFormat.__members__["GZIP"],
+            StreamFormat.GZIP,
+        ),
+    }
+    for message, (use, expected) in uses.items():
+        with pytest.warns(DeprecationWarning, match=re.escape(message)) as caught:
+            assert use() == expected
+        assert {w.filename for w in caught} == {__file__}
+    with pytest.warns(DeprecationWarning), pytest.raises(KeyError):
+        ContainerFormat["ZOO"]
+    assert ContainerFormat  # true without counting the constants
+
+
+# --- the pair ----------------------------------------------------------------------
+
+
+def test_a_pair_takes_plain_strings() -> None:
+    assert ArchiveFormat("zip") == ArchiveFormat.ZIP
+    # A constant's spelling in any case, as before; another name as it is written.
+    assert ArchiveFormat("SEVEN-Z").container is ContainerFormat.SEVEN_Z
+    assert ArchiveFormat("tar", "GZIP") == ArchiveFormat.TAR_GZ
+    assert ArchiveFormat("Zoo", "gz").container == "Zoo"
+    fmt = ArchiveFormat("zoo")
+    assert type(fmt.container) is ContainerFormat
+    assert fmt.stream is StreamFormat.UNCOMPRESSED
+    assert pickle.loads(pickle.dumps(fmt)) == fmt
+
+
+@pytest.mark.parametrize(
+    "halves",
+    [
+        (StreamFormat.GZIP,),
+        (StreamFormat("zoo"),),
+        (ContainerFormat.TAR, ContainerFormat.TAR),
+        (HashAlgorithm.CRC32,),
+        (None,),
+    ],
+)
+def test_a_pair_refuses_a_name_in_the_wrong_place(halves: tuple[object, ...]) -> None:
+    with pytest.raises(ArchiveyUsageError) as exc_info:
+        ArchiveFormat(*halves)  # type: ignore[arg-type]
+    assert isinstance(exc_info.value, TypeError)
+
+
+def test_every_pair_of_constants_keeps_its_display_name() -> None:
+    for container in core_names(ContainerFormat):
+        for stream in core_names(StreamFormat):
+            fmt = ArchiveFormat(container, stream)
+            named = [
+                name
+                for name, value in vars(ArchiveFormat).items()
+                if isinstance(value, ArchiveFormat) and value == fmt
+            ]
+            if named:
+                assert fmt.display_name == named[0]
+            elif stream is StreamFormat.UNCOMPRESSED:
+                assert fmt.display_name == container.name
+            else:
+                assert fmt.display_name == f"{container.name}_{stream.name}"
+    # Two by value: these come from the constant's name, not the value.
+    assert ArchiveFormat("tar", "lz").display_name == "TAR_LZIP"
+    assert ArchiveFormat("cpio", "Z").display_name == "CPIO_UNIX_COMPRESS"
+
+
+def test_a_plugins_display_name_is_capitals_once_registered() -> None:
+    fmt = ArchiveFormat("toys", "gz")
+    assert fmt.display_name == "toys_GZIP"
+    with registration_scope():
+        register_format(ToysHandler)
+        assert fmt.display_name == "TOYS_GZIP"
+        assert ArchiveFormat("toys").display_name == "TOYS"
+
+
+# --- a call asks whether the name is a format's --------------------------------------
+
+
+class _Unread(io.BytesIO):
+    """A source that must be refused before any of it is read."""
+
+    def read(self, *args: object) -> bytes:  # type: ignore[override]
+        raise AssertionError("read before the name was checked")
+
+    readinto = read  # type: ignore[assignment]
+
+
+@pytest.mark.parametrize(
+    ("fmt", "message"),
+    [
+        (ArchiveFormat("zoo"), "ContainerFormat('zoo'), which is no container"),
+        (ArchiveFormat("tar", "zoo"), "StreamFormat('zoo'), which is no compression"),
+        # The other half's name: the message gives the pair that was meant.
+        (ArchiveFormat("gz"), "'gz' is a compression, not a container: use Archive"),
+        (ArchiveFormat("tar", "zip"), "'zip' is a container, not a compression"),
+        (ArchiveFormat(ContainerFormat("ZIP")), "did you mean ContainerFormat.ZIP?"),
+    ],
+)
+def test_a_call_refuses_a_name_nothing_goes_by(
+    fmt: ArchiveFormat, message: str
+) -> None:
+    for call in (
+        lambda: open_archive(_Unread(), format=fmt),
+        lambda: open_stream(_Unread(), format=fmt),
+        lambda: format_availability(fmt),
+    ):
+        with pytest.raises(ArchiveyUsageError, match=re.escape(message)) as exc_info:
+            call()
+        assert isinstance(exc_info.value, ValueError)
+
+
+def test_open_stream_refuses_a_stream_name_nothing_goes_by() -> None:
+    with pytest.raises(ArchiveyUsageError, match="'zoo'"):
+        open_stream(_Unread(), format=StreamFormat("zoo"))
+
+
+@pytest.mark.parametrize(
+    ("policy", "message"),
+    [
+        (FormatPolicy(exclude={ContainerFormat("xz")}), "use ArchiveFormat.XZ or Str"),
+        (FormatPolicy(exclude={StreamFormat("rar")}), "use ContainerFormat.RAR"),
+        (FormatPolicy(only={ContainerFormat("zpi")}), "ContainerFormat('zpi')"),
+        (FormatPolicy(exclude={StreamFormat("zoo")}), "StreamFormat('zoo')"),
+    ],
+)
+def test_a_policy_with_such_a_name_is_refused_when_a_call_starts(
+    policy: FormatPolicy, message: str
+) -> None:
+    """Never an exclusion that excludes nothing."""
+    config = ArchiveyConfig(formats=policy)
+    for call in (
+        lambda: open_archive(_Unread(), config=config),
+        lambda: open_stream(_Unread(), config=config),
+        lambda: detect_format(_Unread(), config=config),
+        lambda: format_availability(ArchiveFormat.ZIP, config=config),
+        lambda: archivey.core.list_supported_formats(config=config),
+    ):
+        with pytest.raises(ArchiveyUsageError, match=re.escape(message)):
+            call()
+
+
+def test_a_name_read_before_its_plugin_registers_works_after() -> None:
+    fmt = ArchiveFormat("toys")
+    policy = FormatPolicy(only={fmt.container, StreamFormat("toy"), StreamFormat.GZIP})
+    config = ArchiveyConfig(formats=policy)
+    with registration_scope():
+        register_format(ToysHandler)
+        register_codec(ToyCodec)
+        assert format_availability(fmt, config=config).format == ToysHandler.format
+        assert policy.allows(ToysHandler.format)
+        assert not policy.allows(ArchiveFormat.ZIP)
+
+
+def test_a_streams_name_in_exclude_does_not_reach_a_members_compression() -> None:
+    policy = FormatPolicy(exclude={StreamFormat("xz")})
+    assert policy == FormatPolicy(exclude={StreamFormat.XZ})
+    assert not policy.allows(ArchiveFormat.TAR_XZ)
+    from archivey.types import CompressionAlgorithm, CompressionMethod
+
+    assert not policy._excluded_methods((CompressionMethod(CompressionAlgorithm.XZ),))
+
+
+@pytest.mark.parametrize("spelling", ["ZIP", "Zip", "tar.GZ", "SEVEN_Z", "raw-stream"])
+def test_a_format_argument_still_ignores_case(spelling: str) -> None:
+    if spelling == "raw-stream":
+        assert ArchiveFormat(spelling, "gz") == ArchiveFormat.GZ
+    else:
+        assert format_availability(spelling).format in (
+            ArchiveFormat.ZIP,
+            ArchiveFormat.TAR_GZ,
+            ArchiveFormat.SEVEN_Z,
+        )

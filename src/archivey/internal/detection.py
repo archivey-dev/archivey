@@ -136,6 +136,7 @@ from archivey.internal.diagnostics_collector import (
 )
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.logs import detection as logger
+from archivey.internal.open_names import is_plugin_name
 from archivey.internal.overrides import override
 from archivey.internal.probe_verdict import (
     PROBE_REJECTED,
@@ -177,8 +178,6 @@ from archivey.types import (
     ArchiveFormat,
     ContainerFormat,
     MagicSignature,
-    PluginContainer,
-    PluginStream,
     StreamFormat,
     TrailerSignature,
 )
@@ -376,15 +375,13 @@ def _match_trailer(
 
 def _is_plugin_format(fmt: ArchiveFormat) -> bool:
     """Whether a plugin reads or decodes ``fmt``: its container or its stream is one."""
-    return isinstance(fmt.container, PluginContainer) or isinstance(
-        fmt.stream, PluginStream
-    )
+    return is_plugin_name(fmt.container) or is_plugin_name(fmt.stream)
 
 
 def _plugin_name(fmt: ArchiveFormat) -> str:
     """The plugin half of ``fmt``: its container, else its stream (``TOYS`` for
     ``TOYS_GZIP``, ``TOY`` for ``TAR_TOY``)."""
-    if isinstance(fmt.container, PluginContainer):
+    if is_plugin_name(fmt.container):
         return fmt.container.name
     return fmt.stream.name
 
@@ -469,7 +466,7 @@ def _match_extension(
 
 
 def _probe_inner_container(
-    stream_format: StreamFormat | PluginStream,
+    stream_format: StreamFormat,
     peek_more: CandidateView,
     workspace: PrefixWorkspace | None = None,
     *,
@@ -678,7 +675,7 @@ class _InnerCandidates:
 
 
 def _inner_candidates(
-    stream_format: StreamFormat | PluginStream,
+    stream_format: StreamFormat,
     formats: FormatPolicy | None,
     workspace: PrefixWorkspace | None,
     excluded: frozenset[OptionalLibrary],
@@ -690,7 +687,7 @@ def _inner_candidates(
     """
     registry = get_registry()
 
-    def kept(container: ContainerFormat | PluginContainer) -> bool:
+    def kept(container: ContainerFormat) -> bool:
         return not _plugin_off(formats, ArchiveFormat(container, stream_format))
 
     inner_magic = registry.inner_magic_entries()
@@ -730,7 +727,7 @@ def _inner_candidates(
 def _decode_inner_head(
     codec: CodecId,
     codec_input: BinaryIO,
-    stream_format: StreamFormat | PluginStream,
+    stream_format: StreamFormat,
     *,
     view_arrived: bool,
     workspace: PrefixWorkspace | None,
@@ -1036,7 +1033,7 @@ _ALSO_NAMES_STREAM: dict[str, StreamFormat] = {".tlz": StreamFormat.LZMA_ALONE}
 
 def _streams_named_by(
     ext_match: tuple[ArchiveFormat, str] | None,
-) -> frozenset[StreamFormat | PluginStream]:
+) -> frozenset[StreamFormat]:
     """The stream formats whose content probe the source's extension allows."""
     if ext_match is None:
         return frozenset()
@@ -1090,7 +1087,7 @@ def _resolve_single_file_or_tar(
     view that returns what has arrived (:class:`_BoundedPeekReader`).
     """
     named = None
-    if ext_match is not None and ext_match[0].stream is fmt.stream:
+    if ext_match is not None and ext_match[0].stream == fmt.stream:
         named = ArchiveFormat(ext_match[0].container, StreamFormat.UNCOMPRESSED)
     inner = (
         _probe_inner_container(

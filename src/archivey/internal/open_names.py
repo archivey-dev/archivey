@@ -1,0 +1,202 @@
+"""Open name types: a short string a registry gives a meaning to
+(``openspec/changes/plugin-platform`` design.md §2).
+
+:class:`~archivey.ContainerFormat` and :class:`~archivey.StreamFormat` are the two.
+Each has constants for the names archivey itself ships, and takes any other well-formed
+name, such as a plugin's. Building one checks the spelling only: it reads no registry,
+so a name from a config file loads where the plugin is missing. Whether anything goes by
+the name is asked when a call resolves it (``format_args``, ``FormatPolicy``).
+
+A constant is the only object of its value: ``ContainerFormat("zip") is
+ContainerFormat.ZIP``, through ``pickle`` and ``copy`` too, so ``is`` works on the
+constants as it did when these were enums. Any other name is compared with ``==``.
+"""
+
+from __future__ import annotations
+
+import functools
+import re
+import warnings
+from collections.abc import Iterator, Mapping
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
+
+from archivey.exceptions import _UsageTypeError, _UsageValueError
+from archivey.internal.enum_args import normalize_spelling, spelling_table
+from archivey.internal.overrides import override
+
+if TYPE_CHECKING:
+    from typing import Self
+
+_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+N = TypeVar("N", bound="OpenName")
+
+
+class _CoreName:
+    """What :func:`core_name` leaves in a class body for the metaclass to replace."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+def core_name(text: str) -> Any:  # each constant declares its own type
+    """A constant of an :class:`OpenName` class, in its class body."""
+    return _CoreName(text)
+
+
+def _deprecated(cls: type, what: str) -> None:
+    warnings.warn(
+        f"{cls.__name__} is no longer an enum, and {what} will stop working in the "
+        "next minor release. archivey.core.list_known_formats() lists the formats, "
+        "a plugin's included.",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+
+
+class _OpenNameType(type):
+    """Builds the constants, and keeps what callers did with the enums working for one
+    minor release (DR-12a): iteration, ``len()``, ``X["NAME"]``, ``X.__members__``."""
+
+    _core: Mapping[str, Any]
+    _constant_names: Mapping[str, str]
+
+    def __new__(
+        mcs, name: str, bases: tuple[type, ...], namespace: dict[str, Any]
+    ) -> _OpenNameType:
+        texts = {k: v.text for k, v in namespace.items() if isinstance(v, _CoreName)}
+        cls = super().__new__(mcs, name, bases, namespace)
+        # Not through the constructor, which looks the constants up.
+        new: Any = str.__new__
+        core = {text: new(cls, text) for text in texts.values()}
+        cls._core = MappingProxyType(core)
+        cls._constant_names = MappingProxyType({t: k for k, t in texts.items()})
+        for constant, text in texts.items():
+            setattr(cls, constant, core[text])
+        return cls
+
+    def __iter__(cls) -> Iterator[Any]:
+        _deprecated(cls, f"iterating over {cls.__name__}")
+        return iter(cls._core.values())
+
+    def __len__(cls) -> int:
+        _deprecated(cls, f"len({cls.__name__})")
+        return len(cls._core)
+
+    def __bool__(cls) -> bool:
+        return True
+
+    def __getitem__(cls, constant: str) -> Any:
+        _deprecated(cls, f"{cls.__name__}[{constant!r}]")
+        return _members(cls)[constant]
+
+    @property
+    def __members__(cls) -> Mapping[str, Any]:
+        _deprecated(cls, f"{cls.__name__}.__members__")
+        return _members(cls)
+
+
+def _members(cls: _OpenNameType) -> dict[str, Any]:
+    return {name: cls._core[text] for text, name in cls._constant_names.items()}
+
+
+class OpenName(str, metaclass=_OpenNameType):
+    """Base of the open name types; see the module docstring."""
+
+    __slots__ = ()
+
+    _core: ClassVar[Mapping[str, Any]]
+    _constant_names: ClassVar[Mapping[str, str]]
+
+    def __new__(cls, value: str) -> Self:
+        if type(value) is not cls and (
+            not isinstance(value, str) or isinstance(value, OpenName)
+        ):
+            raise _UsageTypeError(
+                f"{cls.__name__}() takes a name as a string, but got {value!r} "
+                f"({type(value).__name__})."
+            )
+        known = cls._core.get(value)
+        if known is not None:
+            return known
+        if _NAME.fullmatch(value) is None:
+            raise _UsageValueError(
+                f"{cls.__name__}() got {value!r}, which is not a well-formed name: use "
+                "ASCII letters, digits, '.', '_' and '-'."
+            )
+        return super().__new__(cls, value)
+
+    @property
+    def value(self) -> str:
+        """The name as a plain string."""
+        return str(self)
+
+    @property
+    def name(self) -> str:
+        """The constant's name (``SEVEN_Z`` for ``"7z"``), or the name in capitals when
+        archivey has no constant for it."""
+        return self._constant_names.get(self) or self.upper()
+
+    @override
+    def __str__(self) -> str:
+        return str.__str__(self)
+
+    @override
+    def __repr__(self) -> str:
+        constant = self._constant_names.get(self)
+        if constant is not None:
+            return f"{type(self).__name__}.{constant}"
+        return f"{type(self).__name__}({str(self)!r})"
+
+    @override
+    def __reduce__(self) -> tuple[type[Self], tuple[str]]:
+        return type(self), (str(self),)
+
+    @override
+    def __reduce_ex__(self, protocol: Any, /) -> tuple[type[Self], tuple[str]]:
+        return self.__reduce__()
+
+
+def is_core_name(name: OpenName) -> bool:
+    """Whether archivey has a constant for ``name``: it is not a plugin's."""
+    return name in name._core
+
+
+def is_plugin_name(name: object) -> bool:
+    """Whether ``name`` is a container or stream name archivey has no constant for."""
+    return isinstance(name, OpenName) and name not in name._core
+
+
+def core_names(cls: type[N]) -> tuple[N, ...]:
+    """The constants of ``cls``, in declaration order."""
+    return tuple(cls._core.values())
+
+
+def core_spellings(cls: type[N]) -> Mapping[str, N]:
+    """Normalized spelling to constant, for the value and the constant's name, as
+    ``enum_args`` spells an enum's members."""
+    return _spellings(cls)
+
+
+@functools.cache
+def _spellings(cls: type[OpenName]) -> Mapping[str, Any]:
+    return spelling_table(
+        fallback=((c.name, c) for c in core_names(cls)),
+        preferred=((str(c), c) for c in core_names(cls)),
+    )
+
+
+def coerce_name(value: object, cls: type[N], *, call: str, param: str) -> N:
+    """``value`` as a ``cls``: one as it is, and a string as the constant it spells in
+    any case (``"ZIP"``, ``"SEVEN_Z"``), else as the name written."""
+    if isinstance(value, cls):
+        return value
+    # An ``Enum`` member or another open name is a string too, and a caller's mix-up.
+    if type(value) is not str:
+        raise _UsageTypeError(
+            f"{call} takes a {cls.__name__} (or its name as a string) for {param}, but "
+            f"got {value!r} ({type(value).__name__})."
+        )
+    constant = core_spellings(cls).get(normalize_spelling(value))
+    return constant if constant is not None else cls(value)

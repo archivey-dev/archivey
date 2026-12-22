@@ -54,7 +54,6 @@ from archivey.formats import (
     MemberData,
     MemberDigest,
     MemberRecord,
-    PluginStream,
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
@@ -69,9 +68,9 @@ from archivey.internal.registry import get_registry
 from archivey.internal.streams.streamtools import OverReadError
 from archivey.types import (
     CompressionAlgorithm,
+    ContainerFormat,
     FormatSupport,
     HashAlgorithm,
-    PluginContainer,
 )
 from tests.conftest import requires, requires_zstd
 from tests.streams_util import NonSeekableBytesIO
@@ -79,11 +78,7 @@ from tests.streams_util import NonSeekableBytesIO
 _MAGIC = b"TOYARC1\n"
 
 
-class ToyContainer(PluginContainer):
-    TOYA = "toya"
-
-
-TOYA = ArchiveFormat(ToyContainer.TOYA, StreamFormat.UNCOMPRESSED)
+TOYA = ArchiveFormat(ContainerFormat("toya"), StreamFormat.UNCOMPRESSED)
 
 
 def build_toya(
@@ -182,10 +177,10 @@ def _write(tmp_path: Path, data: bytes, name: str = "t.toya") -> Path:
 
 
 def test_format_identity() -> None:
-    assert TOYA.display_name == "TOYA"
+    assert TOYA.display_name == "toya"  # not registered here
     assert TOYA.file_extension() == "toya"
-    assert TOYA.container is ToyContainer.TOYA
-    assert ArchiveFormat(ToyContainer.TOYA, "uncompressed") == TOYA
+    assert TOYA.container == ContainerFormat("toya")
+    assert ArchiveFormat(ContainerFormat("toya"), "uncompressed") == TOYA
 
 
 def test_open_list_and_read(toya: ArchiveFormat, tmp_path: Path) -> None:
@@ -277,11 +272,9 @@ def test_name_is_normalized(toya: ArchiveFormat, tmp_path: Path) -> None:
 
 
 def test_builtin_magic_wins(clean_registry: None) -> None:
-    class ZipLike(PluginContainer):
-        ZIPLIKE = "ziplike"
 
     class ZipLikeHandler(ToyHandler):
-        format = ArchiveFormat(ZipLike.ZIPLIKE, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(ContainerFormat("ziplike"), StreamFormat.UNCOMPRESSED)
         extensions = ()
         magic = (Magic(0, b"PK\x03\x04"),)
 
@@ -341,11 +334,8 @@ def test_builtin_magic_past_the_start_wins_over_plugin_near_magic(
     data = build()
     assert detect_format(io.BytesIO(data)).format == expected
 
-    class Overlap(PluginContainer):
-        OVERLAP = "overlap"
-
     class OverlapHandler(ToyHandler):
-        format = ArchiveFormat(Overlap.OVERLAP, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(ContainerFormat("overlap"), StreamFormat.UNCOMPRESSED)
         extensions = ()
 
     OverlapHandler.magic = (magic,)
@@ -369,9 +359,9 @@ def test_builtin_magic_past_the_start_wins_over_plugin_near_magic(
         ({"probe": 3}, "must be callable"),
         ({"requires": "zlib"}, "requires must be a tuple of module names"),
         ({"format": "toya"}, "must be an ArchiveFormat"),
-        ({"format": ArchiveFormat.ZIP}, "PluginContainer"),
+        ({"format": ArchiveFormat.ZIP}, "is a built-in format's"),
         (
-            {"format": ArchiveFormat(ToyContainer.TOYA, StreamFormat.GZIP)},
+            {"format": ArchiveFormat(ContainerFormat("toya"), StreamFormat.GZIP)},
             "UNCOMPRESSED stream: an indexed format inside a compression stream",
         ),
     ],
@@ -388,7 +378,7 @@ def test_an_indexed_format_gets_no_compressed_forms(toya: ArchiveFormat) -> None
     """Only a sequential format is read inside a compression stream: an indexed one
     gets no compressed pairs, no compound extensions and no inner magic, so a gzip
     whose decoded start is the format's magic stays a gzip."""
-    toya_gz = ArchiveFormat(ToyContainer.TOYA, StreamFormat.GZIP)
+    toya_gz = ArchiveFormat(ContainerFormat("toya"), StreamFormat.GZIP)
     assert toya_gz not in archivey.core.list_known_formats()
     registry = get_registry()
     assert ".toya.gz" not in registry.extension_map()
@@ -399,16 +389,11 @@ def test_an_indexed_format_gets_no_compressed_forms(toya: ArchiveFormat) -> None
 
 def test_registration_refuses_clashes(clean_registry: None) -> None:
     register_format(ToyHandler)
-    with pytest.raises(ArchiveyUsageError, match="already registered"):
+    with pytest.raises(ArchiveyUsageError, match="already used by another plugin"):
         register_format(ToyHandler)
 
-    class Builtin(PluginContainer):
-        ZIP = "zip"
-
-    class Other(PluginContainer):
-        TOYA = "toya"
-
-    for container in (Builtin.ZIP, Other.TOYA):
+    # A name in another case, and one a compression has, are taken too.
+    for container in map(ContainerFormat, ("zip", "toya", "TOYA", "Zip", "xz")):
         plugin = type(
             "Clash",
             (ToyHandler,),
@@ -417,7 +402,7 @@ def test_registration_refuses_clashes(clean_registry: None) -> None:
                 "extensions": (),
             },
         )
-        with pytest.raises(ArchiveyUsageError):
+        with pytest.raises(ArchiveyUsageError, match="already|built-in"):
             register_format(plugin)
     with pytest.raises(ArchiveyUsageError):
         register_format(int)  # type: ignore[arg-type]
@@ -427,11 +412,8 @@ def test_a_handler_of_no_shape_is_refused(clean_registry: None) -> None:
     """``FormatHandler`` is the base of both shapes; a direct subclass opens neither
     reader, so registering it is refused."""
 
-    class Neither(PluginContainer):
-        NEITHER = "neither"
-
     class NoShape(FormatHandler):
-        format = ArchiveFormat(Neither.NEITHER, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(ContainerFormat("neither"), StreamFormat.UNCOMPRESSED)
 
     with pytest.raises(ArchiveyUsageError, match="IndexedFormatHandler or a"):
         register_format(NoShape)
@@ -449,11 +431,8 @@ def test_the_non_seekable_reason_reaches_a_pipe(
     ):
         open_archive(NonSeekableBytesIO(data), format=ToyHandler.format)
 
-    class Reasoned(PluginContainer):
-        REASONED = "reasoned"
-
     class ReasonedHandler(ToyHandler):
-        format = ArchiveFormat(Reasoned.REASONED, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(ContainerFormat("reasoned"), StreamFormat.UNCOMPRESSED)
         extensions = (".reasoned",)
         magic = ()
         non_seekable_reason = "its toy index is at the end"
@@ -466,11 +445,9 @@ def test_the_non_seekable_reason_reaches_a_pipe(
 
 
 def test_missing_requirement(clean_registry: None, tmp_path: Path) -> None:
-    class Needs(PluginContainer):
-        NEEDS = "needsmod"
 
     class NeedsHandler(ToyHandler):
-        format = ArchiveFormat(Needs.NEEDS, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(ContainerFormat("needsmod"), StreamFormat.UNCOMPRESSED)
         extensions = (".needsmod",)
         magic = ()
         requires = ("archivey_no_such_module_for_test",)
@@ -537,8 +514,7 @@ def _plugin_with(
     **attrs: object,
 ) -> type[ToyHandler]:
     """A TOYA variant registered under its own container, reading with ``reader``."""
-    container = PluginContainer(f"{name}Container", {name.upper(): name})  # type: ignore[call-overload]
-    fmt = ArchiveFormat(container[name.upper()], StreamFormat.UNCOMPRESSED)
+    fmt = ArchiveFormat(name)
 
     def open_(
         self: IndexedFormatHandler, source: ReaderSource, context: ReaderContext
@@ -558,36 +534,23 @@ def _plugin_with(
 
 
 @pytest.mark.parametrize(
-    ("container_value", "owner"),
-    [("tar.gz", "TAR_GZ"), ("TAR_GZ", "TAR_GZ"), ("zz", "ZLIB")],
+    ("container_name", "owner"),
+    [("tar.gz", "TAR_GZ"), ("TAR_GZ", "TAR_GZ")],
 )
 def test_registration_refuses_a_taken_spelling(
-    clean_registry: None, container_value: str, owner: str
+    clean_registry: None, container_name: str, owner: str
 ) -> None:
-    """A container value or member name that spells another format is refused, so a
+    """A container name that spells another format is refused, so a
     plugin never registers with no ``format=`` spelling of its own."""
-    container = PluginContainer("Taken", {"MINE": container_value})  # type: ignore[call-overload]
     plugin = type(
         "Taken",
         (ToyHandler,),
         {
-            "format": ArchiveFormat(container.MINE, StreamFormat.UNCOMPRESSED),
+            "format": ArchiveFormat(ContainerFormat(container_name)),
             "extensions": (),
         },
     )
     with pytest.raises(ArchiveyUsageError, match=f"already names {owner};"):
-        register_format(plugin)
-
-    named_zip = PluginContainer("NamedZip", {"ZIP": "mine"})  # type: ignore[call-overload]
-    plugin = type(
-        "NamedZip",
-        (ToyHandler,),
-        {
-            "format": ArchiveFormat(named_zip.ZIP, StreamFormat.UNCOMPRESSED),
-            "extensions": (),
-        },
-    )
-    with pytest.raises(ArchiveyUsageError, match="'ZIP' already names ZIP;"):
         register_format(plugin)
 
 
@@ -1308,7 +1271,7 @@ _PLAIN = b"plugin member data " * 200
 
 
 def _compressed_plugin(
-    method: CompressionAlgorithm | StreamFormat | PluginStream,
+    method: CompressionAlgorithm | StreamFormat,
     properties: bytes | None = None,
     translated: list[Exception] | None = None,
     *,
@@ -1770,15 +1733,11 @@ def test_one_stream_reads_a_whole_stream(clean_registry: None, tmp_path: Path) -
         assert not reader.diagnostics.counts
 
 
-class _OneStreamPluginStream(PluginStream):
-    NOT_ONE = "one-stream-test"
-
-
 @pytest.mark.parametrize(
-    "method", [StreamFormat.GZIP, _OneStreamPluginStream.NOT_ONE], ids=["gz", "plugin"]
+    "method", [StreamFormat.GZIP, StreamFormat("one-stream-test")], ids=["gz", "plugin"]
 )
 def test_one_stream_refuses_a_format_it_cannot_hold_to_it(
-    clean_registry: None, tmp_path: Path, method: StreamFormat | PluginStream
+    clean_registry: None, tmp_path: Path, method: StreamFormat
 ) -> None:
     """gzip's decoders skip what follows its last member, and a registered codec
     promises nothing about it, so either is refused before any byte is decoded, not
@@ -3148,9 +3107,6 @@ def test_reader_context_calls_raise_after_close() -> None:
     helper that only converts a value does not."""
     kept: list[ReaderContext] = []
 
-    class _Container(PluginContainer):
-        KEEP = "ctx_after_close"
-
     class _Reader(IndexedReader[None]):
         def iter_members(self) -> Iterator[MemberRecord[None]]:
             return iter(())
@@ -3159,7 +3115,9 @@ def test_reader_context_calls_raise_after_close() -> None:
             raise AssertionError("no members")
 
     class _Handler(IndexedFormatHandler):
-        format = ArchiveFormat(_Container.KEEP, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(
+            ContainerFormat("ctx_after_close"), StreamFormat.UNCOMPRESSED
+        )
         magic = (Magic(0, b"KEEP"),)
 
         def open(self, source: ReaderSource, context: ReaderContext) -> _Reader:

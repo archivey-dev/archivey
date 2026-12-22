@@ -144,7 +144,7 @@ def coerce_enum(
         return value
     if isinstance(value, Enum):
         # Checked ahead of the string branch on purpose: several of our enums are
-        # ``StrEnum`` (``AbortOn``, ``StreamFormat``, …), so a member of the *wrong*
+        # ``StrEnum`` (``AbortOn``, ``OnProblem``, …), so a member of the *wrong*
         # class is a string too, and would otherwise be reported as a bad spelling
         # rather than as the wrong type — which is what it is.
         raise _UsageTypeError(
