@@ -2668,8 +2668,9 @@ def _undetected_error(
     from archivey.internal.autoload import with_problems
 
     if unread := with_problems():
+        have = "package {} has" if len(unread) == 1 else "packages {} have"
         message += (
-            f" The installed packages {', '.join(unread)} have formats archivey could "
+            f" The installed {have.format(', '.join(unread))} formats archivey could "
             "not add, and archivey.formats.list_providers() says why."
         )
     return FormatDetectionError(message, archive_name=name)
