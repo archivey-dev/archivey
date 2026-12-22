@@ -40,6 +40,7 @@ from archivey.internal.streams.codecs.segments import (
 )
 from archivey.internal.streams.streamtools import SharedView
 from archivey.internal.streams.streamtools.binaryio import read_blocking
+from archivey.types import StreamFormat
 
 if TYPE_CHECKING:
     from archivey.internal.base_reader import BaseArchiveReader
@@ -55,6 +56,33 @@ if TYPE_CHECKING:
 # about twice that on free-threaded 3.13. Charged to ``max_metadata_bytes``, so a file
 # of many tiny segments cannot grow memory the listing limits do not see.
 SEGMENT_BYTES = 32 << 10
+
+
+# The compression formats whose decoders hand out bytes before the check of the unit
+# that holds them, from a stream that does not state how many there are: a damaged byte
+# can change the count, and shifts every byte after it until the check fails. bzip2
+# hands a block out only once its CRC passes, and xz's LZMA2 chunk headers state each
+# chunk's size.
+_INEXACT_COUNTS = frozenset(
+    {
+        StreamFormat.GZIP,
+        StreamFormat.ZLIB,
+        StreamFormat.LZIP,
+        StreamFormat.LZMA_ALONE,
+        StreamFormat.ZSTD,
+        StreamFormat.LZ4,
+        StreamFormat.BROTLI,
+        StreamFormat.UNIX_COMPRESS,
+    }
+)
+
+
+def counts_exactly(stream_format: object) -> bool:
+    """Whether every byte ``stream_format``'s decoder hands out stands at its own
+    offset in the decoded stream, whatever the damage. Where it does not, a container's
+    headers after damage may lie at any offset, so a salvage walk searches every byte
+    (design §5 of ``openspec/changes/salvage-stream-segments``, "the phase")."""
+    return stream_format not in _INEXACT_COUNTS
 
 
 class SegmentSearch:
@@ -177,7 +205,7 @@ class SalvageSegments:
     ) -> SalvageSegments | None:
         """The segments of ``stream``, the decoded bytes of ``reader``'s own codec
         stream, in salvage mode on a seekable source whose codec has a segment search
-        (bzip2, xz). ``None`` otherwise: the walk reads ``stream`` as without
+        (gzip, bzip2, xz). ``None`` otherwise: the walk reads ``stream`` as without
         segments."""
         from archivey.internal.streams.codecs import codec_for_stream_format
 

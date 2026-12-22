@@ -35,7 +35,11 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, BinaryIO
 
 from archivey.diagnostics import DiagnosticCode, SalvageScanContext
-from archivey.exceptions import ArchiveyError, CorruptionError
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    UnsupportedFeatureError,
+)
 from archivey.internal.config import without_accelerators
 from archivey.internal.logs import backends as logger
 from archivey.internal.salvage import noting_search_limit
@@ -318,6 +322,13 @@ class SegmentMembers:
                 stamp(exc)
                 watch.note(exc)
                 return watch.end() or _SegmentEnd(KeptError.of(exc))
+            except UnsupportedFeatureError as exc:
+                if from_source_callback(exc):
+                    raise
+                # A later unit archivey cannot decode, or whose damaged header reads
+                # so. Reading the member raises it; the listing is what it is without
+                # salvage, which never decodes this far.
+                return _SegmentEnd()
         return _SegmentEnd(size=size)
 
     def _member(

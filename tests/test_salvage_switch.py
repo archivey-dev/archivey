@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import bz2
 import dataclasses
+import gzip
 import io
 import json
 import lzma
@@ -100,6 +101,11 @@ def _xz(path: Path) -> Path:
     return path
 
 
+def _gz(path: Path) -> Path:
+    path.write_bytes(gzip.compress(b"alpha" * 1000))
+    return path
+
+
 # The formats with a salvage search, and the suffix each one's file takes.
 _SALVAGING = [
     (_tar, "tar"),
@@ -109,8 +115,9 @@ _SALVAGING = [
     (_rar, "rar"),
     (_bz2, "bz2"),
     (_xz, "xz"),
+    (_gz, "gz"),
 ]
-_SALVAGING_IDS = ["tar", "cpio", "ar", "deb", "rar", "bz2", "xz"]
+_SALVAGING_IDS = ["tar", "cpio", "ar", "deb", "rar", "bz2", "xz", "gz"]
 
 
 def _listing(path: Path, **kwargs: object) -> list[tuple[object, ...]]:

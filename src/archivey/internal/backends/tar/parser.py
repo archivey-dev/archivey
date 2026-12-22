@@ -1549,6 +1549,7 @@ class TarWalker:
         source_seekable: bool = False,
         restarts: RestartPoints | None = None,
         owner: object | None = None,
+        counts_exactly: bool = True,
     ) -> None:
         self._stream = stream
         self._seekable = seekable
@@ -1564,6 +1565,9 @@ class TarWalker:
         # The codec stream's restart points (bgzip, Seekable Zstandard): a move past
         # the window that one lets skip decoding seeks, and keeps nothing behind.
         self._restarts = restarts
+        # False over a codec whose damage can shift the bytes after it
+        # (``salvage_segments.counts_exactly``): a header may then lie at any offset.
+        self._counts_exactly = counts_exactly
         # Byte length of the archive when it is a fact (a plain file). A read is then
         # clamped to what the file holds, so one member is one read. Unknown (a
         # compressed stream, a test buffer) keeps the stepped read.
@@ -1868,6 +1872,9 @@ class TarWalker:
         ``start`` (:class:`SearchSpace`): its records, its search position and its
         budget count from the segment's origin, and where the segment's phase is not
         proven it examines every byte offset (:func:`tar_unaligned_header_search`).
+        So does every search over a codec that may hand out a wrong count of bytes
+        before its check fails, which still finds v7 headers where the walk expects
+        block starts (:func:`tar_shifted_header_search`).
         """
         if self._end is not None:
             end = self._end if end is None else min(end, self._end)
@@ -1883,6 +1890,9 @@ class TarWalker:
         if space.phase is None:
             # A later segment whose phase nothing proves yet: every byte offset.
             search = tar_unaligned_header_search()
+            base = 0
+        elif not self._counts_exactly:
+            search = tar_shifted_header_search()
             base = 0
         else:
             search = tar_header_search()
@@ -1924,6 +1934,12 @@ class TarWalker:
                 self._stream_pos = found
             self.resume_at(found)
         return result
+
+    def search_step(self, offset: int) -> int:
+        """How far past a header the search found at ``offset`` the next search
+        starts when that header made no member: one candidate position."""
+        aligned = self._counts_exactly and self.space(offset).phase is not None
+        return BLOCKSIZE if aligned else 1
 
     def _salvage_read(self, offset: int, size: int) -> bytes:
         """``size`` bytes from ``offset``, fewer only where the stream ends.
@@ -3950,22 +3966,64 @@ def tar_unaligned_header_search() -> HeaderSearch:
     ``ustar`` to the next."""
 
     def find_header(window: bytes, start: int, stop: int) -> int | None:
-        last = min(len(window) - BLOCKSIZE, stop - 1)
-        look = start + 257
-        while look <= last + 257:
-            hit = window.find(b"ustar", look, last + 257 + 5)
-            if hit < 0:
-                return None
-            at = hit - 257
-            magic = window[hit : hit + 8]
-            if (
-                magic[:6] == POSIX_MAGIC or magic == GNU_MAGIC
-            ) and passes_header_search(window[at : at + BLOCKSIZE]):
-                return at
-            look = hit + 1
-        return None
+        return _ustar_anywhere(window, start, min(len(window) - BLOCKSIZE, stop - 1))
 
     return HeaderSearch(find_header, step=1, max_header_size=BLOCKSIZE)
+
+
+def _ustar_anywhere(window: bytes, start: int, last: int) -> int | None:
+    """The first offset from ``start`` to ``last`` where a block with the ``ustar``
+    magic passes :func:`passes_header_search`; ``None`` if none."""
+    look = start + 257
+    while look <= last + 257:
+        hit = window.find(b"ustar", look, last + 257 + 5)
+        if hit < 0:
+            return None
+        at = hit - 257
+        magic = window[hit : hit + 8]
+        if (magic[:6] == POSIX_MAGIC or magic == GNU_MAGIC) and passes_header_search(
+            window[at : at + BLOCKSIZE]
+        ):
+            return at
+        look = hit + 1
+    return None
+
+
+@lru_cache(maxsize=1)
+def tar_shifted_header_search() -> HeaderSearch:
+    """Salvage's search for a TAR header where the codec may have handed out a wrong
+    count of bytes (``salvage_segments.counts_exactly``): as
+    :func:`tar_unaligned_header_search` at every byte offset, and a v7 header, which
+    has no magic, where a block starts when no byte was lost. An intact codec stream
+    around a damaged tar is the case it keeps: nothing shifted there, and automake
+    wrote v7 tars by default for years."""
+
+    def find_header_at(window: bytes, start: int, stop: int, at: int) -> int | None:
+        last = min(len(window) - BLOCKSIZE, stop - 1)
+        # One stretch at a time, as tar_header_search scans.
+        lo = start
+        while lo <= last:
+            hi = min(last, lo + _FIND_STRETCH - 1)
+            ustar_hit = _ustar_anywhere(window, lo, hi)
+            before = hi if ustar_hit is None else ustar_hit - 1
+            first = lo + -(at + lo) % BLOCKSIZE
+            if first <= before:
+                v7_hit = _checksum_text_at(
+                    window, first, before - (before - first) % BLOCKSIZE
+                )
+                if v7_hit is not None:
+                    return v7_hit
+            if ustar_hit is not None:
+                return ustar_hit
+            lo = hi + 1
+        return None
+
+    def find_header(window: bytes, start: int, stop: int) -> int | None:
+        return find_header_at(window, start, stop, 0)
+
+    return HeaderSearch(
+        find_header, step=1, max_header_size=BLOCKSIZE, find_header_at=find_header_at
+    )
 
 
 class _HoldExceeded:

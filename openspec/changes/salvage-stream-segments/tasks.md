@@ -81,8 +81,9 @@ treated as unknown until PR 2b.
   main).
 - [x] 2.1b Extended headers across a gap: `x`/`L`/`K` records dropped (the walk
   resumes at the found header); `g` by #1774's rule.
-- [ ] 2.2 The phase rule for layers that are not count-exact (DEFLATE, LZMA1, zstd,
-  LZ4): unaligned search at any damage in such a layer. PR 2b. In bzip2's segments
+- [x] 2.2 The phase rule for layers that are not count-exact (DEFLATE, LZMA1, zstd,
+  LZ4): unaligned search at any damage in such a layer, plus v7 TAR headers at block
+  starts (built with PR 5). In bzip2's segments
   the phase is that of the header that started the chain the walk is on (2.1); every
   search in a later segment is unaligned, so v7 headers there are found only by
   walking to them.
@@ -153,11 +154,12 @@ treated as unknown until PR 2b.
 
 ## 5. gzip, BGZF, mgzip (PR 5)
 
-- [ ] 5.1 Member finder and header check (`FHCRC` when set); member CRC-32 and ISIZE.
-- [ ] 5.2 BGZF `BC` and mgzip `MZ` structure steps; ISIZE as a hint of the lost size
+- [x] 5.1 Member finder and header check (`FHCRC` when set); member CRC-32 and ISIZE.
+- [x] 5.2 BGZF `BC` and mgzip `MZ` structure steps. **Hints PR**, for every codec that
+  gives one, with 2.6's test of an unconfirmed one: ISIZE as a hint of the lost size
   when the member size lands on the next header, never a known offset alone.
-- [ ] 5.3 Segment 1 through rapidgzip unchanged; later segments through zlib.
-- [ ] 5.4 Tests: concatenated `.gz`, `bgzip` and mgzip fixtures; single-member `.gz`
+- [x] 5.3 Segment 1 through rapidgzip unchanged; later segments through zlib.
+- [x] 5.4 Tests: concatenated `.gz`, `bgzip` and mgzip fixtures; single-member `.gz`
   gains nothing.
 
 ## 6. lzip (PR 6)

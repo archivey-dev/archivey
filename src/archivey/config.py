@@ -1271,7 +1271,7 @@ class ArchiveyConfig:
     members found there, flagged ``MEMBER_FOUND_BY_SCAN``, after every member the
     default lists. Content found with no usable header, such as a 7z packed stream, is
     listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``; so is each part
-    of a damaged ``.bz2`` or ``.xz`` file that decodes after the damage, as
+    of a damaged ``.gz``, ``.bz2`` or ``.xz`` file that decodes after the damage, as
     ``data.txt.segment-0002``. The listing still ends in the default's error. Nothing
     proves a found member belongs to the archive, so never use salvage to decide what an
     archive holds or whether it is safe.
