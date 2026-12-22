@@ -102,7 +102,7 @@ one package under the same checks.
 
 | Case | Expected |
 | --- | --- |
-| `format_availability()`, `list_supported_formats()`, `list_providers()`, or building a `FormatPolicy` that lists its format | None of its modules is imported |
+| `format_availability()`, `list_supported_formats()`, `list_providers()`, or building a `FormatPolicy` that lists its format | None of its modules is imported, nor one its entry requires |
 | Any call under `providers={"archivey"}` or `FormatPolicy.COMMON`, in any order with others | None |
 | A ZIP opened under the default policy | None |
 | Its own format opened under a policy that allows it | The handler's module and its parents |
@@ -127,6 +127,7 @@ in `missing` and the reason in its `reason`. A `FormatPolicy` MAY list the name.
 | The package is installed and the search is off | The error names `load_provider()`, not an install command |
 | Another distribution has the same top-level package | The open is refused, naming it; `list_providers()` says `REFUSED` |
 | The handler's module fails to import something, or is not what the manifest says | `PackageNotInstalledError` with the reason |
+| The package is in use, and archivey did not take this one of its formats | `PackageNotInstalledError` that says so, with the reason for this format alone and no install command |
 | A name in no manifest | `ArchiveyUsageError` |
 
 ### Requirement: A format that has left core stays known
@@ -192,9 +193,11 @@ is the distribution's own, and SHALL refuse the path otherwise:
 
 - every part of the path is a file the distribution lists, checked before any part runs;
 - no other installed distribution, a plugin or not, exposes the top-level name;
-- each part is loaded after its parent, from a spec whose origin is the listed file.
-  That same spec SHALL be executed, by the import system, under its lock for the module.
-  A dotted name SHALL NOT be given to `importlib.util.find_spec`, which runs the parent.
+- each part is loaded after its parent, from a spec whose origin is the listed file. That
+  same spec SHALL be executed, by the import system, under its lock for the module. A
+  dotted name SHALL NOT be given to `importlib.util.find_spec`, which runs the parent.
+  An import hook that another thread puts in front during that import is outside this:
+  its file is refused only after it ran.
 
 An editable install that exposes a name through an import hook lists no directory, so
 the second check does not see it. The third one SHALL refuse its files.
@@ -209,5 +212,6 @@ A module already in `sys.modules` SHALL be used only when its origin is the list
 | A directory of that name comes first on `sys.path` | Refused; neither runs |
 | The path names a module the distribution does not list | Refused; the package's initializer does not run |
 | The initializer puts another directory in front in its `__path__`, with a module of the same name | Refused; the other module does not run |
+| The initializer puts an import hook of its own in front, which finds the module elsewhere | Refused; the other module does not run |
 | The program imported the module itself, from the listed file | That module is used, and nothing runs again |
 | Another thread is importing the module | archivey waits for it; the module runs once |

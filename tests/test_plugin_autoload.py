@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -190,12 +190,11 @@ print(json.dumps(out))
 """
 
 
-def _record(
-    site: Path, *steps: str, env: dict[str, str] | None = None
-) -> list[tuple[str, str, list[str]]]:
+def _run(site: Path, script: str, argument: str, env: Mapping[str, str] = {}) -> str:
+    """What ``script`` prints in a fresh process that finds the packages of ``site``."""
     source = str(Path(archivey.__file__).parents[1])
     done = subprocess.run(
-        [sys.executable, "-c", _RECORDER, json.dumps(steps)],
+        [sys.executable, "-c", script, argument],
         capture_output=True,
         text=True,
         check=False,
@@ -203,11 +202,18 @@ def _record(
             **os.environ,
             "PYTHONPATH": os.pathsep.join((str(site), source)),
             autoload.SWITCH: "1",
-            **(env or {}),
+            **env,
         },
     )
     assert done.returncode == 0, done.stderr
-    return [(name, result, ran) for name, result, ran in json.loads(done.stdout)]
+    return done.stdout
+
+
+def _record(
+    site: Path, *steps: str, env: Mapping[str, str] = {}
+) -> list[tuple[str, str, list[str]]]:
+    out = _run(site, _RECORDER, json.dumps(steps), env)
+    return [(name, result, ran) for name, result, ran in json.loads(out)]
 
 
 _PROBE = """
@@ -225,8 +231,14 @@ def probing_site(site: Path) -> Path:
         site,
         "archivey-zoo",
         zoo_package(
-            ZOO_MANIFEST + 'probe = "zoo_plugin.probe:is_zoo"\n',
-            {"zoo_plugin/probe.py": _PROBE},
+            # The second module is the package's own code too.
+            ZOO_MANIFEST
+            + 'probe = "zoo_plugin.probe:is_zoo"\nrequires = ["zoo_helpers.fast"]\n',
+            {
+                "zoo_plugin/probe.py": _PROBE,
+                "zoo_helpers/__init__.py": "",
+                "zoo_helpers/fast.py": "",
+            },
         ),
         points=POINT,
     )
@@ -272,6 +284,15 @@ def test_an_allowed_package_runs_only_what_the_call_needs(probing_site: Path) ->
     ((_, result, ran),) = _record(probing_site, "excluded:guess")
     assert result != "read"
     assert ran == ["zoo_plugin", "zoo_plugin.probe"]
+
+
+def test_a_library_a_package_needs_is_found_without_running_it(site: Path) -> None:
+    manifest = ZOO_MANIFEST + 'requires = ["zoo_library"]\n'
+    install(site, "archivey-zoo", zoo_package(manifest), points=POINT)
+    _load()
+    availability = format_availability("zoo")
+    assert availability.support is FormatSupport.NONE
+    assert [m.name for m in availability.missing] == ["zoo_library"]
 
 
 def test_a_probe_does_not_run_when_a_library_it_needs_is_barred(site: Path) -> None:
@@ -408,6 +429,50 @@ def test_a_program_cannot_pass_its_code_for_a_package_s(site: Path) -> None:
         register_format(_Zoo, provider="mine")
 
 
+_CLAIM_FIRST = """
+import json, sys
+from archivey.formats import CodecHandler, IndexedFormatHandler
+from archivey.formats import register_codec, register_format
+from archivey.exceptions import ArchiveyUsageError
+from archivey.types import ArchiveFormat, StreamFormat
+
+
+class Mine(IndexedFormatHandler):
+    format = ArchiveFormat("mine")
+
+    def open(self, source, context):
+        raise NotImplementedError
+
+
+class MineCodec(CodecHandler):
+    stream_format = StreamFormat("minec")
+    extensions = (".minec",)
+
+    def open(self, call):
+        raise NotImplementedError
+
+
+register, handler = {
+    "format": (register_format, Mine),
+    "codec": (register_codec, MineCodec),
+}[sys.argv[1]]
+try:
+    register(handler, provider="archivey-zoo")
+except ArchiveyUsageError as exc:
+    print(exc)
+else:
+    print("accepted")
+"""
+
+
+@pytest.mark.parametrize("what", ["format", "codec"])
+def test_a_registration_that_comes_first_does_not_pass_for_a_package_either(
+    site: Path, what: str
+) -> None:
+    install(site, "archivey-zoo", zoo_package(), points=POINT)
+    assert "an installed package that adds" in _run(site, _CLAIM_FIRST, what)
+
+
 # -- a package that cannot be used -----------------------------------------------------
 
 
@@ -438,6 +503,31 @@ def test_an_incompatible_package_is_named_with_both_versions(site: Path) -> None
     # The name is free for a program that reads the format itself.
     register_format(_Zoo)
     assert format_availability("zoo").support is FormatSupport.FULL
+
+
+def test_a_package_in_use_without_one_of_its_formats_says_which(site: Path) -> None:
+    second = """
+[[format]]
+name = "zootwo"
+extensions = [".zoo2"]
+signatures = [{ offset = 0, hex = "504b0304" }]
+handler = "zoo_plugin.reader:ZooHandler"
+"""
+    manifest = ZOO_MANIFEST.replace('[".zoo"]', '[".zoo", ".iso"]') + second
+    install(site, "archivey-zoo", zoo_package(manifest), points=POINT)
+    _load()
+    info = _provider()
+    assert (info.status, info.formats) == (ProviderStatus.LOADED, (ZOO,))
+    assert len(info.problems) == 2
+    with pytest.raises(PackageNotInstalledError) as caught:
+        open_archive(io.BytesIO(DATA), format="zootwo")
+    (missing,) = caught.value.missing
+    assert missing == format_availability("zootwo").missing[0]
+    assert missing.install_hint == ""
+    assert "is loaded without this format" in missing.advice
+    assert "ZIP's" in missing.advice
+    assert ".iso" not in str(caught.value)
+    assert "cannot be used" not in str(caught.value)
 
 
 def test_an_unknown_name_stays_a_usage_error(site: Path) -> None:

@@ -841,6 +841,8 @@ class ReadBackend(ABC):
     # The distribution that has the reader, when this class only stands in for it: the
     # format is recognised and not read (``format_table.HINTED_FORMATS``).
     READS_FOR: str | None = None
+    # The installed package whose manifest the backend comes from, or None.
+    PROVIDER: ClassVar[str | None] = None
 
     @classmethod
     def missing_programs(cls, config: ArchiveyConfig) -> tuple[MissingComponent, ...]:
