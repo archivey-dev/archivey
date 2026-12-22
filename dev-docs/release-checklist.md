@@ -29,8 +29,7 @@ disagree, and `publish.yml` fails if the tag and a packaged version disagree.
       `dev-docs/release-repo-cutover.md`; the repo is already named `archivey`.
       Do a TestPyPI dry run first (§6).
 - [ ] First release of a new package only (next: `archivey-package-formats`): its name
-  is
-      still free on PyPI, and PyPI and TestPyPI each have a "pending publisher" for it
+      is still free on PyPI, and PyPI and TestPyPI each have a "pending publisher" for it
       (the top of `publish.yml` lists the fields). The upload of archivey waits for it.
 
 ---
