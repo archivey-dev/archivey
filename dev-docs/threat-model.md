@@ -1744,13 +1744,16 @@ names the object's size (a `206` or `416` `Content-Range`, a whole answer's
 too. The `ETag` and `Last-Modified` of each answer are checked against the first ones
 from the same address, after redirects: every one that both answers have must differ,
 because mirrors and servers behind one address can give one file different `ETag`
-values. So a replacement within the same second (one `Last-Modified`) is missed. Without
-those headers, and on other stores, a replacement of the same length returns full ranges
-and nothing in the requests shows it, nor does a longer one on other stores: `cat_file`
-reports no total size, and a size request per fetch would double the request count.
-Member data with a checksum is checked when it is read to the end, so a change there
-most often raises `CorruptionError`; other bytes, such as an index, a TAR member or a
-partly read member, may come from the new file with no error. archivey records the
+values. So a replacement within the same second (one `Last-Modified`) is missed. So is
+one behind a server that redirects each request to a new address, whose first answer
+there has nothing to be compared with: the advisory below is recorded for any redirect.
+One that starts to redirect, or drops the headers, only after the open is not reported.
+Without those headers, and on other stores, a replacement of the same length returns
+full ranges and nothing in the requests shows it, nor does a longer one on other stores:
+`cat_file` reports no total size, and a size request per fetch would double the request
+count. Member data with a checksum is checked when it is read to the end, so a change
+there most often raises `CorruptionError`; other bytes, such as an index, a TAR member
+or a partly read member, may come from the new file with no error. archivey records the
 advisory `SOURCE_CHANGE_UNDETECTABLE` at open, so silence never reads as "checked".
 Version pinning would close this for the stores that have versions; it is later work
 (fsspec-integration design §D7, tier 1). Accepted by the maintainer (2026-10-25, design

@@ -675,7 +675,8 @@ SHORT_RANGE_REQUESTS = 8
 
 
 # Addresses a source remembers the version of: a server that redirects each request to
-# a new one must not grow the record without end.
+# a new one must not grow the record without end. Answers from later ones are not
+# compared, and ``SOURCE_CHANGE_UNDETECTABLE`` is recorded for any redirect.
 MAX_ADDRESSES = 32
 
 
@@ -726,9 +727,11 @@ class RangeSource(io.RawIOBase):
         # address when a URL redirects to one of several mirrors, which name versions
         # each their own way.
         self._validators: dict[str, Validator] = {}
-        # Whether the answer read at open named a version, so a replacement of the
-        # same length is noticed.
+        # Whether every answer so far named a version and came from the address asked
+        # for, so a replacement of the same length is noticed. A server that redirects
+        # may send the next request to an address with nothing to compare against.
         self.names_versions = False
+        self._asked_address: str | None = None
         # What :meth:`fetch` has asked the file system for: one per request (a
         # request sent again counts again), and the bytes the file system returned.
         # Read by ``--track-io`` (``IoStats``).
@@ -1006,19 +1009,27 @@ class RangeSource(io.RawIOBase):
 
     def _version_at_open(self, info: dict[str, Any]) -> None:
         """Keep the version that fsspec's HTTP ``info`` names."""
+        from archivey.internal._http_range import asked_address, validator_of
+
         etag, modified = info.get("ETag"), info.get("Last-Modified")
-        self.names_versions = etag is not None or modified is not None
+        self._asked_address = asked_address(self.path)
+        address = info.get("url")
+        named = (
+            validator_of(address, etag, modified) if isinstance(address, str) else None
+        )
+        self.names_versions = named is not None and named.address == self._asked_address
         # Older fsspec releases leave ``Last-Modified`` out, and an ``ETag`` alone is
         # not held against an answer that has both: the first range answer is kept then.
-        from archivey.internal._http_range import validator_of
-
-        if modified is not None and isinstance(address := info.get("url"), str):
-            self._check_validator(validator_of(address, etag, modified))
+        if named is not None and named.modified is not None:
+            self._check_validator(named)
 
     def _check_validator(self, validator: Validator | None) -> None:
         """Hold an answer to the version its address gave first, or keep it as that."""
         if validator is None:
+            self.names_versions = False
             return
+        if validator.address != self._asked_address:
+            self.names_versions = False
         first = self._validators.get(validator.address)
         if first is None:
             if len(self._validators) < MAX_ADDRESSES:
@@ -1162,12 +1173,12 @@ def emit_source_change_undetectable(
     """Record ``SOURCE_CHANGE_UNDETECTABLE`` once for a remote ``source``.
 
     Read by range (``remote_sources``): over HTTP each answer's ``ETag`` and
-    ``Last-Modified`` are compared, so nothing is recorded when every part has given
-    one. archivey pins no object version yet (design D7, tier 1), so elsewhere a fetch
-    catches a change of length only. Read through fsspec's decompressing file
-    (``fsspec_decompressed``): archivey checks nothing, because every read goes through
-    fsspec's file and its cache, never through a fetch it can compare with the size
-    seen at open. A local source records nothing.
+    ``Last-Modified`` are compared, so nothing is recorded when every part has given one
+    with no redirect. archivey pins no object version yet (design D7, tier 1), so
+    elsewhere a fetch catches a change of length only. Read through fsspec's
+    decompressing file (``fsspec_decompressed``): archivey checks nothing, because every
+    read goes through fsspec's file and its cache, never through a fetch it can compare
+    with the size seen at open. A local source records nothing.
     """
     ranges = source.remote_sources
     decompressed = source.fsspec_decompressed
@@ -1181,7 +1192,7 @@ def emit_source_change_undetectable(
             f"be detected"
         )
         reason = (
-            "the server gave no ETag or Last-Modified to compare"
+            "the server redirects, or gave no ETag or Last-Modified to compare"
             if unguarded.over_http
             else "archivey implements no version check for this file system"
         )

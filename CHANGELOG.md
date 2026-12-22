@@ -120,7 +120,7 @@ line. How to write the entry: see
 - A file replaced on an HTTP server while archivey reads it raises `SourceChangedError`
   when the new one has the same length too, if the server sends an `ETag` or
   `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at
-  open.
+  open, unless the server redirects.
 
 ### Removed
 

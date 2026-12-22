@@ -253,11 +253,12 @@ archive again reads the new file. Over HTTP, an answer that names the file's siz
 other than the one seen at open raises `SourceChangedError` too, so a longer file is usually caught
 there. Most HTTP servers also send an `ETag` or a `Last-Modified` header with each answer. When both
 differ from the first ones, or the only one sent does, archivey raises `SourceChangedError`, so it
-catches a new file of the same length too. Without those headers, and on other stores, nothing in
-the requests shows a new file of the same length, and on other stores neither does a longer one.
-Members with a checksum are still checked as they're read, so changed bytes there most often raise
-`CorruptionError`, but bytes with no checksum, such as an index, may be read from the new file with
-no error.
+catches a new file of the same length too. If the server redirects to another address, archivey may
+have nothing to compare, and a new file can be missed. Without those headers, and on other stores,
+nothing in the requests shows a new file of the same length, and on other stores neither does a
+longer one. Members with a checksum are still checked as they're read, so changed bytes there most
+often raise `CorruptionError`, but bytes with no checksum, such as an index, may be read from the
+new file with no error.
 
 Archivey says at open that it can't tell, with the diagnostic `SOURCE_CHANGE_UNDETECTABLE`. Its
 context names the store's protocol and why the reads aren't guarded. It is advisory: it describes

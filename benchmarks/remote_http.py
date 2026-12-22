@@ -21,7 +21,7 @@ import argparse
 import sys
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -121,9 +121,11 @@ def range_server(root: Path) -> Iterator[RangeServer]:
         thread.join()
 
 
-def compare_cases(scale: str = "ci") -> tuple[int, list[str]]:
+def compare_cases(
+    scale: str = "ci", *, formats: Collection[str] | None = None
+) -> tuple[int, list[str]]:
     """How many cases ran, and a line for each whose HTTP requests differ from the
-    planner's.
+    planner's. ``formats`` keeps to those; ``None`` runs all.
 
     The order is compared too, so ``threads``, whose order changes from run to run, is
     left out.
@@ -137,6 +139,8 @@ def compare_cases(scale: str = "ci") -> tuple[int, list[str]]:
         paths = fixture_paths(fixtures, scale)
         with range_server(fixtures) as server:
             for fmt, path in paths.items():
+                if formats is not None and fmt not in formats:
+                    continue
                 for operation in OPERATIONS:
                     if operation in UNGATED_OPERATIONS or (
                         operation in MULTI_STREAM_OPERATIONS

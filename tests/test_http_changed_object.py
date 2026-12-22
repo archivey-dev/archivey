@@ -55,6 +55,7 @@ class _Handler(BaseHTTPRequestHandler):
         if server.redirects:
             to = server.redirects[server.count % len(server.redirects)]
             server.count += 1
+            to = to.format(n=server.count)
             self.send_response(302)
             self.send_header("Location", f"{to}/x?sig={server.count}")
             self.send_header("Content-Length", "0")
@@ -205,3 +206,32 @@ def test_only_a_server_that_names_no_version_is_reported(
     assert len(found) == recorded
     if found:
         assert "ETag" in found[0].context.reason
+
+
+@pytest.mark.parametrize(
+    "path", ["", "/t{n}"], ids=["one-target", "new-path-each-time"]
+)
+def test_a_server_that_redirects_is_reported(servers: list[_Server], path: str) -> None:
+    """The next request may land on an address archivey has no version for, where a
+    replaced file reads as the first answer from there."""
+    front, store = servers[:2]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("a.txt", b"hello")
+    front.redirects = [_base(store) + path]
+    store.data, store.headers = buf.getvalue(), {"ETag": '"a"', "Last-Modified": MON}
+    with open_archive(fsspec.open(f"{_base(front)}/x.zip")) as reader:
+        assert reader.read("a.txt") == b"hello"
+        codes = [d.code for d in reader.diagnostics.retained]
+    assert codes == [DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE]
+
+
+def test_range_answers_with_no_version_are_reported(servers: list[_Server]) -> None:
+    """The size request named one, but no answer that carries data does."""
+    server = servers[0]
+    server.headers = {"ETag": '"a"'}
+    with _source(server) as src:
+        assert src.names_versions
+        server.headers = {}
+        src.read(10)
+        assert not src.names_versions

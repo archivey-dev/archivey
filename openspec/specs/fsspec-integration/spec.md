@@ -77,7 +77,11 @@ When the source's file system can pin a version of the object, the planner SHALL
 version seen at open. Over HTTP, the planner SHALL compare the `ETag` (a weak tag as the
 strong one) and `Last-Modified` of each answer with the first ones from the same
 address, after redirects and without the query, and SHALL raise `SourceChangedError`
-when every one that both answers have differs. When neither is possible, the reader
+when every one that both answers have differs. It SHALL remember the first answers of
+at most 32 addresses, and answers from later ones are not compared. A redirect can lead
+the next request to an address with nothing to compare against, so the comparison counts
+as possible only when every answer up to the open named a version and came from the
+address asked for. When neither is possible, the reader
 SHALL record `SOURCE_CHANGE_UNDETECTABLE` (`diagnostics`) at open, saying that a
 replacement of the same length cannot be detected, nor a longer one on a store whose
 answers name no size, and the planner SHALL raise on each fetch that returns fewer bytes
@@ -100,6 +104,8 @@ reader SHALL record `SOURCE_CHANGE_UNDETECTABLE` for it, naming that file in the
 | Versioned store, object replaced mid-read | Reads continue from the pinned version |
 | HTTP with `ETag` or `Last-Modified`, object replaced mid-read at the same length | The next fetch raises `SourceChangedError`; no `SOURCE_CHANGE_UNDETECTABLE` at open |
 | HTTP, another `ETag` with the same `Last-Modified`, or an answer from another mirror | Reads continue: servers of one file can name it differently |
+| HTTP server that redirects, to one address or to a new one each time | `SOURCE_CHANGE_UNDETECTABLE` at open; answers from an address seen before are still compared |
+| `ETag` in the answer that gave the size, none in the range answers read at open | `SOURCE_CHANGE_UNDETECTABLE` at open |
 | No version, no `ETag`, no `Last-Modified` | `SOURCE_CHANGE_UNDETECTABLE` at open; a shorter object raises `SourceChangedError` on the next fetch past its end; a longer one raises it over HTTP when an answer names the new size (`Content-Range`, `Content-Length`), and is not detected on a store whose answers name no size |
 | A file system that ignores ranges and returns the whole object | `OSError` on the first fetch, not `SourceChangedError` |
 | `DiagnosticPolicy.STRICT`, no version, no `ETag`, no `Last-Modified` | Opens; the diagnostic is collected, not raised |

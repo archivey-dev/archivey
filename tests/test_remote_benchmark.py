@@ -56,10 +56,11 @@ def test_http_asks_for_the_ranges_the_planner_asks_for():
     pytest.importorskip("aiohttp")
     from benchmarks.remote_http import compare_cases
 
-    ran, failures = compare_cases()
+    # One format shows a range split or widened on the way; the script runs the rest,
+    # too slow here under coverage.
+    ran, failures = compare_cases(formats={"zip_stored"})
     assert failures == []
-    # Every operation but ``threads`` ran on each gated format.
-    assert ran >= len(GATED_FORMATS) * (len(OPERATIONS) - 1)
+    assert ran == len(OPERATIONS) - 1  # all but ``threads``
 
 
 def _result(
