@@ -21,12 +21,14 @@ must be named to be installed.
 
 If you use a free-threaded Python build, [Free-threaded Python](#free-threaded-python) has the extra
 to use instead. There's no extra per format, because ZIP, 7z and TAR share their compression
-methods.
+methods. Some formats are read by a package of archivey's own, which `[recommended]` brings and
+which you can also install by its name: `pip install archivey-package-formats` for RPM. Installing
+it is all it takes, and it has archivey's version number.
 
 | You install | It reads |
 | --- | --- |
 | `archivey` | ZIP, TAR and 7z with their common compression methods, ISO images, and directories. gzip, bzip2, xz, LZMA, zlib, lzip and `.Z` files, alone or inside a TAR, and Zstandard too on Python 3.14 and later. RAR archives can be listed, and their uncompressed, unencrypted files read. |
-| `[recommended]` adds | LZ4, Brotli and Zstandard files (Zstandard only before Python 3.14). PPMd, Deflate64 and Zstandard inside 7z and ZIP, and Brotli and LZ4 inside 7z. AES decryption for 7z, RAR and WinZip AES ZIP files. Faster LZO decoding for `.lzo` files and SquashFS images, and faster Snappy `.sz` reads, on CPython except on Intel macOS (on Intel macOS, only Snappy's faster CRC check). Progress bars in the command-line tool. |
+| `[recommended]` adds | RPM packages, through the package `archivey-package-formats`. LZ4, Brotli and Zstandard files (Zstandard only before Python 3.14). PPMd, Deflate64 and Zstandard inside 7z and ZIP, and Brotli and LZ4 inside 7z. AES decryption for 7z, RAR and WinZip AES ZIP files. Faster LZO decoding for `.lzo` files and SquashFS images, and faster Snappy `.sz` reads, on CPython except on Intel macOS (on Intel macOS, only Snappy's faster CRC check). Progress bars in the command-line tool. |
 | `[bzip3]` adds | `.bz3` files, alone or inside a TAR ([bzip3](#bzip3)). |
 | `[seekable]` adds | No new format. Large gzip, zlib and bzip2 data, and large DEFLATE members in ZIP and 7z, decoded in parallel. Seeking works without it, and is faster with it when you open with `seekable_members=True`. Without that option, reading is faster with it for large bzip2 data on two or more CPUs, and on Linux and macOS for large DEFLATE data that compresses 3:1 or less. |
 

@@ -34,6 +34,14 @@ def test_archivey_sdist_expectation_matches_only_include() -> None:
     assert _expected("dist/archivey/archivey-*.tar.gz") == listed | BACKEND_ADDED
 
 
+def test_format_package_sdist_expectation_matches_only_include() -> None:
+    folder = REPO_ROOT / "packages" / "archivey-package-formats"
+    with (folder / "pyproject.toml").open("rb") as fh:
+        sdist = tomllib.load(fh)["tool"]["hatch"]["build"]["targets"]["sdist"]
+    glob = "dist/archivey-package-formats/archivey_package_formats-*.tar.gz"
+    assert _expected(glob) == set(sdist["only-include"]) | BACKEND_ADDED
+
+
 def test_cli_sdist_expectation_matches_its_folder() -> None:
     folder = REPO_ROOT / "packages" / "archivey-cli"
     files = {p.name for p in folder.iterdir() if not p.name.startswith(".")}

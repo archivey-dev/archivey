@@ -30,7 +30,6 @@ added from outside would be: a ``*Handler`` declares the format and opens a
 - :mod:`.iso_reader` — ISO 9660, Joliet, Rock Ridge (:mod:`.iso9660`) and UDF
   (:mod:`.udf`)
 - :mod:`.ar_reader` — Unix ar
-- :mod:`.rpm_reader` — RPM packages (headers, then the CPIO payload)
 - :mod:`.deb_reader` — Debian packages, an ar layer whose tars it reads through
   ``ReaderContext.open_nested``
 - :mod:`.makeself_reader` — makeself ``.run`` installers (a shell header, then TARs)

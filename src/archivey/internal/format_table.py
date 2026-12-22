@@ -305,16 +305,6 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         replaceable=True,
         options=("rar", "archivey.config:RarOptions"),
     ),
-    HandlerEntry(
-        f"{_BACKENDS}.rpm_reader:RpmHandler",
-        ArchiveFormat.RPM,
-        uses_encoding=True,
-        extensions=(".rpm",),
-        magic=((0, b"\xed\xab\xee\xdb"),),
-        sequential=True,
-        # The compressed payload.
-        speedup_codecs=(Codec.GZIP, Codec.BZIP2),
-    ),
     ModuleEntry(
         f"{_BACKENDS}.sevenzip.reader:SevenZipReadBackend",
         ArchiveFormat.SEVEN_Z,
@@ -344,7 +334,18 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
 )
 
 
-HINTED_FORMATS: tuple[HandlerEntry, ...] = ()
+HINTED_FORMATS: tuple[HandlerEntry, ...] = (
+    HandlerEntry(
+        "archivey-package-formats",
+        ArchiveFormat("rpm"),
+        uses_encoding=True,
+        extensions=(".rpm",),
+        magic=((0, b"\xed\xab\xee\xdb"),),
+        sequential=True,
+        # The compressed payload.
+        speedup_codecs=(Codec.GZIP, Codec.BZIP2),
+    ),
+)
 """The formats whose readers left archivey for a package of their own (the hint table,
 design.md §4). ``handler`` holds the name of that distribution, and no other field holds
 a dotted path: this is data only.

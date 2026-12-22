@@ -28,7 +28,7 @@ attribute archivey.ArchiveFormat.MOZLZ4 = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.PBZX = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.PKG = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.RAR = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.RPM = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.RPM = <_MovedConstant>
 attribute archivey.ArchiveFormat.SEVEN_Z = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.SNAPPY = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.SQUASHFS = ArchiveFormat(...)
@@ -186,7 +186,6 @@ value archivey.ContainerFormat.ISO = 'iso'
 value archivey.ContainerFormat.AR = 'ar'
 value archivey.ContainerFormat.DEB = 'deb'
 value archivey.ContainerFormat.CPIO = 'cpio'
-value archivey.ContainerFormat.RPM = 'rpm'
 value archivey.ContainerFormat.MAKESELF = 'makeself'
 value archivey.ContainerFormat.SQUASHFS = 'squashfs'
 value archivey.ContainerFormat.XAR = 'xar'
@@ -198,6 +197,7 @@ value archivey.ContainerFormat.DMG = 'dmg'
 value archivey.ContainerFormat.DIRECTORY = 'directory'
 value archivey.ContainerFormat.RAW_STREAM = 'raw_stream'
 value archivey.ContainerFormat.UNKNOWN = 'unknown'
+attribute archivey.ContainerFormat.RPM = <_MovedConstant>
 property archivey.ContainerFormat.name: str
 property archivey.ContainerFormat.value: str
 class archivey.CorruptionError(ReadError)

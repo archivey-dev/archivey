@@ -59,7 +59,7 @@ def test_payload_and_member_containers_report_rapidgzip(
     for fmt in (
         ArchiveFormat.XAR,
         ArchiveFormat.PKG,
-        ArchiveFormat.RPM,
+        ArchiveFormat("rpm"),
         ArchiveFormat.DEB,
     ):
         assert _names(fmt) == ["rapidgzip"], fmt

@@ -29,7 +29,7 @@ from archivey import (
 )
 from archivey.config import DecoderLimits, ListingLimits
 from archivey.internal.nesting import MAX_NESTED_DEPTH, NestAccount, NestDraws
-from tests.conftest import requires_binary
+from tests.conftest import requires, requires_binary
 
 _MEMBER = 100_000
 
@@ -580,17 +580,18 @@ def test_a_cab_folder_draws_the_members_it_decodes_past() -> None:
     assert budget.decoded_bytes <= _MEMBER + 32768
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("compressor", [b"gzip", None], ids=["gzip", "uncompressed"])
 def test_a_plugin_layer_draws_the_members_it_decodes_past(
     compressor: bytes | None,
 ) -> None:
     """An RPM's payload is a ``decompress()`` layer of the format adapter, whose
     member data streams read it on demand. Stored, the data streams draw."""
-    from tests.test_rpm import _F, _build, _Package
+    from tests.rpm_builder import RpmFile, RpmPackage, build_rpm
 
     blobs = [bytes([i]) * _MEMBER for i in range(3)]
-    files = [_F(f"/opt/f{i}".encode(), data=b) for i, b in enumerate(blobs)]
-    data = _build(_Package(files, compressor=compressor))
+    files = [RpmFile(f"/opt/f{i}".encode(), data=b) for i, b in enumerate(blobs)]
+    data = build_rpm(RpmPackage(files, compressor=compressor))
     budget = _Nest()
     with _open(data, budget, streaming=True) as reader:
         assert _read_last(reader, "opt/f2") == blobs[2]

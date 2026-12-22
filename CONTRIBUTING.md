@@ -225,6 +225,10 @@ Whether a release can be a patch follows
   third-party packages. Everything else is an optional extra (see
   `openspec/specs/packaging-and-extras/spec.md`). Don't add a runtime dependency to the
   core.
+- **Format packages.** A format under `packages/` (RPM) is a plugin of archivey's own:
+  it imports archivey's public names only. `uv sync --extra all` installs it in place,
+  and its tests run with the others. `python scripts/ci/check_format_packages.py` tries
+  it as users install it.
 
 ## Coding standards
 

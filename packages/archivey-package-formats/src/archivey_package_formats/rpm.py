@@ -46,10 +46,9 @@ any member is listed. The digests are not signed: they detect damage, not tamper
 names (MD5 when absent): it is checked as the member is read. Signatures are reported in
 the archive info, not checked.
 
-The reader is written against ``archivey.formats`` and archivey's public names only,
-as a format added from outside would be (``tests/test_plugin_modules_use_public_api.py``
-checks); core's format table registers its handler. Handbook page:
-``dev-docs/formats/rpm.md``.
+The reader is written against ``archivey.formats`` and archivey's public names only, as
+any plugin is. ``archivey-manifest.toml`` in this package names its handler. Handbook
+page: ``dev-docs/formats/rpm.md`` in the repository.
 """
 
 from __future__ import annotations
@@ -86,12 +85,12 @@ from archivey.formats import (
 )
 from archivey.terminal import quoted
 from archivey.types import (
-    ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
     MemberType,
     StreamFormat,
 )
+from archivey_package_formats import RPM
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -1078,7 +1077,7 @@ def _hex(raw: bytes, what: str, offset: int) -> int:
 class RpmHandler(SequentialFormatHandler):
     """RPM packages, binary and source: ``.rpm``."""
 
-    format = ArchiveFormat.RPM
+    format = RPM
     extensions = (".rpm",)
     magic = (Magic(0, LEAD_MAGIC),)
     uses_encoding = True

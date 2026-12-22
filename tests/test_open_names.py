@@ -126,7 +126,8 @@ def test_what_the_enums_did_still_works_and_warns() -> None:
     uses: dict[str, tuple[Callable[[], object], object]] = {
         "iterating over": (
             lambda: list(ContainerFormat),
-            list(core_names(ContainerFormat)),
+            # The constants that moved to a package too, for the same one release.
+            [*core_names(ContainerFormat), ContainerFormat("rpm")],
         ),
         "len(StreamFormat)": (
             lambda: len(StreamFormat),

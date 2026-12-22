@@ -58,9 +58,9 @@ codecs, encryption, seeking accelerators, and the CLI.
 | Extra | Pulls in | Enables |
 | --- | --- | --- |
 | *(none)* | stdlib only + native parsers | ZIP, TAR + stdlib compressed TAR variants including `.tar.Z`, GZ, BZ2, XZ, Z (unix-compress), directory, ISO (ISO 9660, Joliet, Rock Ridge, UDF), 7z read for common codecs (including every BCJ branch filter), RAR metadata/listing; RAR data still needs RARLAB `unrar` |
-| `[recommended]` | `pyppmd`, `inflate64`, `brotli`, `lz4`, `backports.zstd` on Python <3.14, `cryptography`, `tqdm` | Every format and codec that installs everywhere: PPMd, Deflate64, Zstd, Brotli, LZ4, AES/crypto (7z, RAR headers, WinZip AES ZIP), CLI progress |
+| `[recommended]` | `archivey-package-formats`, `pyppmd`, `inflate64`, `brotli`, `lz4`, `backports.zstd` on Python <3.14, `cryptography`, `tqdm` | Every format and codec that installs everywhere: RPM packages, PPMd, Deflate64, Zstd, Brotli, LZ4, AES/crypto (7z, RAR headers, WinZip AES ZIP), CLI progress |
 | `[seekable]` | `rapidgzip` | Faster gzip/bzip2 decompression and random access via rapidgzip / bundled `IndexedBzip2File` |
-| `[free-threaded]` | `lz4`, `tqdm`, `backports.zstd` on Python <3.14, `cryptography` on Python >=3.14 | The subset that keeps the GIL **disabled** on free-threaded builds |
+| `[free-threaded]` | `archivey-package-formats`, `lz4`, `tqdm`, `backports.zstd` on Python <3.14, `cryptography` on Python >=3.14 | The subset that keeps the GIL **disabled** on free-threaded builds |
 | `[all]` | `[recommended]` + `[seekable]` | Everything above |
 | `[bzip3]` | `bzip3` | `.bz3` files and `.tar.bz3`; in neither `[recommended]` nor `[all]` |
 
@@ -211,10 +211,10 @@ needs no program: archivey decrypts it with `cryptography` (`format-rar`).
 
 ### Requirement: Optional extras map only to libraries the code uses
 
-User-facing extras SHALL list only libraries imported by `src/` at runtime for that
-capability. A package used only by tests, decode oracles, fixture generation, or
-fuzz harnesses MUST live in a PEP 735 dependency group (`dev`, `fuzz`, …) and be
-absent from every user-facing extra.
+User-facing extras SHALL list only archivey's own format packages and libraries imported
+by `src/` at runtime for that capability. A package used only by tests, decode oracles,
+fixture generation, or fuzz harnesses MUST live in a PEP 735 dependency group (`dev`,
+`fuzz`, …) and be absent from every user-facing extra.
 
 The per-codec library choice and rationale SHALL be recorded in
 `dev-docs/library-analysis.md`. A guard test or check script SHALL prevent dead or
@@ -368,6 +368,39 @@ remove the command entry points.
 | `tqdm` not installed | Command runs; progress bars suppressed |
 | `pip install archivey[recommended]` | Progress available when the CLI would show a bar |
 
+### Requirement: Formats in packages of archivey's own
+
+A format MAY be read by a distribution of archivey's own, a plugin package under
+`packages/` that core finds through its manifest (`format-manifest`). Today that is
+`archivey-package-formats`, for RPM. Such a package:
+
+- SHALL use only archivey's public names and depend on archivey and nothing else;
+- SHALL have archivey's version, be published from the same tag, and depend on archivey
+  with `~=` on that version, so that it installs beside its own minor of archivey only;
+- SHALL be in `[recommended]` and `[free-threaded]`, and so in `[all]` and
+  `archivey-cli`, with the same `~=` requirement. No extra is named after a package: it
+  is installed alone by its own name.
+
+archivey SHALL keep the format's name, extensions and signatures (`format-manifest`, the
+hint table), equal to what the package's manifest says, and SHALL name the format
+nowhere else in its source, except in the constants the format had. Those SHALL work for
+one minor release after the move, with a `DeprecationWarning` that names the package
+(DR-12a).
+
+Reason: core stays small, and archivey's own packages use what any plugin has, so the
+plugin interface is tried by real formats.
+
+#### Scenario: a format in a package
+
+| Case | Expected |
+| --- | --- |
+| `pip install archivey`, then an RPM is opened | `PackageNotInstalledError` with `pip install archivey-package-formats` |
+| `pip install archivey-package-formats`, or `archivey[recommended]` | An RPM opens, with nothing imported or registered by the caller |
+| `ArchiveFormat.RPM`, `ContainerFormat.RPM` | The format's value, with a `DeprecationWarning` at the caller's line |
+| `archivey[free-threaded]` with the package, an RPM read | GIL still disabled |
+| archivey and the package installed as wheels, with `-e`, or as zip files on the path | The package is found and reads (CI's `format-packages` job) |
+| Its manifest and the hint table differ, or its version and archivey's | `tests/test_format_packages.py` fails |
+
 ### Requirement: an archivey-cli companion distribution installs the CLI with [recommended]
 
 The repository SHALL ship a second distribution, `archivey-cli`, from
@@ -393,14 +426,16 @@ Reason: Python packaging has no default extras, so `uvx archivey` runs the core 
 | `uvx archivey-cli --version -v` | Runs the archivey CLI; formats that need `[recommended]` report full support, and on a platform with bzip3 and rapidgzip wheels, so do `.bz3` and the parallel decoders |
 | `pipx install archivey-cli` then `archivey --version` | Command runs |
 | Root version bumped without the companion's version or pin | `tests/test_cli_companion_package.py` fails |
-| Tag `vX.Y.Z` where either built wheel has another version | `publish.yml` build job fails before upload |
+| Tag `vX.Y.Z` where a built wheel has another version | `publish.yml` build job fails before upload |
 
 ### Requirement: Source distributions hold only what a build needs
 
 The `archivey` sdist SHALL hold `src/`, `LICENSE`, `README.md`, `CHANGELOG.md`, and the
 files the build backend adds (`pyproject.toml`, `PKG-INFO`, the repository's
-`.gitignore`). The `archivey-cli` sdist SHALL hold its `LICENSE`, `README.md` and
-`pyproject.toml` plus the same generated files. Tests SHALL NOT be shipped in the sdist.
+`.gitignore`). The sdist of a format package SHALL hold `src/`, `LICENSE`, `README.md`
+and the same generated files. The `archivey-cli` sdist SHALL hold its `LICENSE`,
+`README.md` and `pyproject.toml` plus the same generated files. Tests SHALL NOT be
+shipped in the sdist.
 
 Reason: without a list the build packs every tracked file (the 0.2.0rc1 sdist was about
 7.5 MB with design notes and tests). Many tests read files that exist only in a git
@@ -411,7 +446,7 @@ from an unpacked sdist; packagers who run tests use the git tag.
 
 | Case | Expected |
 | --- | --- |
-| Tag `vX.Y.Z`, either sdist holds a top-level entry not listed above | `publish.yml` build job fails before upload |
+| Tag `vX.Y.Z`, any sdist holds a top-level entry not listed above | `publish.yml` build job fails before upload |
 | `only-include` in `pyproject.toml` changed without the `publish.yml` expectation | `tests/test_sdist_contents.py` fails |
 | Unpack the `archivey` sdist and build a wheel from it | Builds; no `tests/` directory |
 

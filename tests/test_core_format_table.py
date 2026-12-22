@@ -17,7 +17,7 @@ from archivey.internal.backends import lha_reader, udif
 from archivey.internal.registry import get_registry
 from archivey.types import ArchiveFormat
 
-# The 13 readers the plugin plan moves out of core.
+# The readers the plugin plan still has to move out of core.
 _HANDLER_MODULES = (
     "ar_reader",
     "arj_reader",
@@ -29,7 +29,6 @@ _HANDLER_MODULES = (
     "lha_reader",
     "makeself_reader",
     "pkg_reader",
-    "rpm_reader",
     "squashfs_reader",
     "xar_reader",
 )

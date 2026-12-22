@@ -183,15 +183,15 @@
   attributes, the `Literal` aliases and persisted values in `src/`, `tests/`, `docs/`
   and the CLI; which names get a deprecation window under DR-12a (the stable ones) and
   which go at once (the experimental ones)
-- [ ] 2.0a The couplings outside the readers that step 2 touches (design.md §5): the
-  policy's stream-to-method and decodes-with tables read from the codec entries of
-  1.1a, a public query for the known libraries (the CLI's version report), a public
-  "has an outer stream" property in place of the CLI's container list, the speed-up
-  codecs and "may be replaced" as entry fields; a test that core's source names no
-  moved format outside the hint table
-  (done: the policy's two tables, the speed-up codecs and "may be replaced", all read
-  from `format_table`; the two queries, as `archivey.core.list_known_libraries()` and
-  `ArchiveFormat.outer_stream`; left: the source test, with step 3's hint table)
+- [x] 2.0a The couplings outside the readers that step 2 touches (design.md §5): the
+  policy's stream-to-method and decodes-with tables read from the codec entries of 1.1a,
+  a public query for the known libraries (the CLI's version report), a public "has an
+  outer stream" property in place of the CLI's container list, the speed-up codecs and
+  "may be replaced" as entry fields; a test that core's source names no moved format
+  outside the hint table (done: the policy's two tables, the speed-up codecs and "may be
+  replaced", all read from `format_table`; the two queries, as
+  `archivey.core.list_known_libraries()` and `ArchiveFormat.outer_stream`; the source
+  test is in `tests/test_format_packages.py`)
 - [x] 2.1 `ContainerFormat`, `StreamFormat`, `OptionalLibrary` as open string types and
   `CompressionAlgorithm` as an open non-string type, with core's constants;
   construction checks spelling only and touches no registry; membership is checked
@@ -296,23 +296,26 @@
 - [x] 3.5 The off switch (environment variable and function); it turns our own packages
   off too; `load_provider()` for one named distribution under the same checks; the
   error for an installed package that was not loaded differs from the install hint
-- [ ] 3.6 The hint table, and the test that keeps it equal to the packages' manifests;
+- [x] 3.6 The hint table, and the test that keeps it equal to the packages' manifests;
   it reserves a name for both roles (R10) and lists the libraries and methods of the
   moved formats, so a policy that names one stays valid without the package
-  (the table and its rules are in, empty: `format_table.HINTED_FORMATS`; 3.7 adds the
-  first line, with the test against the manifest. Method slots come with the first
-  package that has a codec)
-- [ ] 3.7 `packages/archivey-package-formats` with rpm alone (cpio waits for pkg,
+  (`format_table.HINTED_FORMATS`; `tests/test_format_packages.py` compares it with the
+  manifests. Method slots come with the first package that has a codec)
+- [x] 3.7 `packages/archivey-package-formats` with rpm alone (cpio waits for pkg,
   which opens it nested; a test lists every `open_nested` target of a core reader
   and fails when one is not a core format), exporting a constant for every library
   it uses (R8, as each later package does), added to
   `[recommended]`, `[all]` and `[free-threaded]`; type checkers, fuzz targets and
   `test.sh --all-configs` extended to `packages/`
-- [ ] 3.8 CI: build the wheel, install it beside a core wheel in a fresh environment,
+  (rpm uses no library itself, so it exports none. The source test of 2.0a stands for
+  the `open_nested` test: core's source names no format of a package, nested or not)
+- [x] 3.8 CI: build the wheel, install it beside a core wheel in a fresh environment,
   run the public-names test of 0.1 and the pilot checks (discovery, an rpm with a
-  compressed payload, limits, cleanup); wheel, editable and zipped installs; the editable rule of
-  design.md §3 (a `.pth` of directory lines is accepted, one with an `import` line
-  and a hook-based install are refused)
+  compressed payload, limits, cleanup); wheel, editable and zipped installs; the
+  editable rule of design.md §3 (a `.pth` of directory lines is accepted, one with an
+  `import` line and a hook-based install are refused)
+  (`scripts/ci/check_format_packages.py`; the `.pth` rule is tested in
+  `tests/test_plugin_discovery.py`)
 - [ ] 3.9 `archivey.formats.API_VERSION` with the acceptance rule of design.md §5,
   checked on the manifest before import; the manifest envelope (`api` and names) read
   whatever the version; `format_availability()` and an open by name pinned for an

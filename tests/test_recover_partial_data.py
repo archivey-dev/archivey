@@ -25,6 +25,7 @@ from archivey import ArchiveyConfig, open_archive
 from archivey.config import PartialDataRecovery, PartialDataRecoveryStr
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError, CorruptionError
 from archivey.types import Verification
+from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 
 _OFF = ArchiveyConfig(recover_partial_data=PartialDataRecovery.OFF)
@@ -139,6 +140,7 @@ def test_a_compressed_tar_stream_recovers_whatever_the_setting(
     assert all(stream._recover for stream in built)
 
 
+@requires("archivey_package_formats")
 def test_a_plugin_container_stream_recovers_whatever_the_setting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -1179,7 +1179,10 @@ _UNTESTED: tuple[tuple[str, str], ...] = (
     ),
     (
         "rpm",
-        "no corpus builder (needs rpmbuild); tests/test_rpm.py seeks inside members",
+        (
+            "no corpus builder (needs rpmbuild); the package's own tests seek inside "
+            "members"
+        ),
     ),
     (
         "makeself",
@@ -1222,7 +1225,7 @@ _UNTESTED_FORMATS = {
     ArchiveFormat.CAB: "cab",
     ArchiveFormat.LHA: "lha",
     ArchiveFormat.ARJ: "arj",
-    **{ArchiveFormat(ContainerFormat.RPM, s): "rpm" for s in core_names(StreamFormat)},
+    **{ArchiveFormat("rpm", s): "rpm" for s in core_names(StreamFormat)},
     **{
         ArchiveFormat(ContainerFormat.MAKESELF, s): "makeself"
         for s in core_names(StreamFormat)

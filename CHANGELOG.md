@@ -85,6 +85,13 @@ line. How to write the entry: see
 
 ### Changed
 
+- **Breaking:** RPM packages are read by a package of archivey's own,
+  `archivey-package-formats`, which `[recommended]`, `[all]`, `[free-threaded]` and
+  `archivey-cli` install. After a plain `pip install archivey`, an RPM is recognised and
+  opening it raises `PackageNotInstalledError`: run
+  `pip install archivey-package-formats`. There is nothing to import or register.
+  `ArchiveFormat.RPM` and `ContainerFormat.RPM` work for this minor release with a
+  `DeprecationWarning`; use `archivey_package_formats.RPM`, or `"rpm"`.
 - **Breaking:** `ContainerFormat` and `StreamFormat` are open string types instead of
   enums, so a plugin's format is a name like any other: `ArchiveFormat("zoo")`. The
   constants keep their values and still work with `is`, `==`, `match`, `.name`,
