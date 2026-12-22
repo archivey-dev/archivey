@@ -116,6 +116,7 @@ class _Shapes:
     text: str = ""
     named: RarDecompressor | None = None
     root: pathlib.Path | None = None
+    base: os.PathLike[str] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -140,6 +141,7 @@ class _ChoiceOrPath:
         _Shapes(level=True),
         _Shapes(level=_Level.LOW, count=1, ratio=0.5),
         _Shapes(text="unar", named=RarDecompressor.UNAR, root=pathlib.Path("a/b")),
+        _Shapes(base=pathlib.Path("a/b")),
     ],
 )
 def test_each_shape_a_field_may_have_reads_back_equal(

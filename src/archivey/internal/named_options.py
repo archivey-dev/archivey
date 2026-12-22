@@ -24,7 +24,7 @@ from archivey.internal.format_table import CORE_FORMATS, load
 
 PlainValue = str | int | float | bool | None
 
-_PLAIN_TYPES = (str, int, float, pathlib.PurePath, type(None))
+_PLAIN_TYPES = (str, int, float, type(None))
 
 
 def _alternatives(hint: object) -> Iterator[object]:
@@ -39,11 +39,20 @@ def _alternatives(hint: object) -> Iterator[object]:
         yield origin or hint
 
 
+def _path_type(hint: object) -> type[pathlib.PurePath] | None:
+    """What reads text back as a path when ``hint`` is one, else ``None``."""
+    if hint is os.PathLike:
+        return pathlib.Path
+    if isinstance(hint, type) and issubclass(hint, pathlib.PurePath):
+        return hint
+    return None
+
+
 def _is_plain(hint: object) -> bool:
     if isinstance(hint, type) and issubclass(hint, Enum):
         # Written as its value, so each member's has to be plain too.
         return all(isinstance(member.value, (str, int, float)) for member in hint)
-    return hint is os.PathLike or (
+    return _path_type(hint) is not None or (
         isinstance(hint, type) and issubclass(hint, _PLAIN_TYPES)
     )
 
@@ -57,7 +66,7 @@ def _written_types(hint: object) -> set[type]:
     members' values', and a path is text."""
     if _is_enum(hint):
         return {type(member.value) for member in cast("type[Enum]", hint)}
-    if hint is os.PathLike or issubclass(cast("type", hint), pathlib.PurePath):
+    if _path_type(hint) is not None:
         return {str}
     return {cast("type", hint)}
 
@@ -149,9 +158,8 @@ def _from_plain(hint: object, value: object) -> object:
             if type(value) is type(member.value) and value == member.value:
                 return member
     if type(value) is str and str not in each:
-        for cls in each:
-            if isinstance(cls, type) and issubclass(cls, pathlib.PurePath):
-                return cls(value)
+        for path_type in filter(None, map(_path_type, each)):
+            return path_type(value)
     return value
 
 
