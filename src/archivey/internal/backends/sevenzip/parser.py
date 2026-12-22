@@ -934,7 +934,9 @@ def parse_header_prefix(
 
     A file count over ``max_members`` is ``ResourceLimitError`` only for a header that
     runs to its ``kEnd`` and is long enough for that many files, so bytes that only
-    start like a header do not raise it. ``work`` is charged what the parse cost,
+    start like a header do not raise it. A folder or unpack-stream count over it raises
+    as soon as it is read, since the records it counts are built before the ``kEnd``:
+    there, bytes that only start like a header do raise it. ``work`` is charged what the parse cost,
     whether it passes or not.
     """
     cur = _Cursor(data)
@@ -1266,6 +1268,8 @@ def _read_unpack_info(cur: _Cursor, *, max_members: int | None) -> list[SevenZip
         raise UnsupportedFeatureError(
             "External 7z folder definitions are not supported"
         )
+    # Judged now also where the file count waits for the header's end
+    # (:func:`parse_header_prefix`): the folders are built right here.
     _require_member_scaled_count(num_folders, len(cur.buf), max_members, "folder")
 
     folders = [_read_folder(cur) for _ in range(num_folders)]

@@ -15,6 +15,7 @@ import lzma
 import struct
 import subprocess
 import sys
+import tracemalloc
 import zlib
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -814,6 +815,17 @@ def _lines_run_by_parse(header: bytes) -> int:
     return count
 
 
+def _peak_of_parse(header: bytes) -> int:
+    """The most memory a refused parse held, in bytes."""
+    tracemalloc.start()
+    try:
+        with pytest.raises(CorruptionError):
+            parse_header_block(header)
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
 _COST_FILES = 400
 
 
@@ -852,6 +864,22 @@ def test_a_repeated_file_property_does_not_walk_the_file_table_again(
     once = _lines_run_by_parse(header(1))
     many = _lines_run_by_parse(header(1 + repeats))
     assert many - once < repeats * _COST_FILES // 4
+
+
+@pytest.mark.parametrize("all_defined", [False, True], ids=["bits", "all-defined"])
+def test_a_digest_list_longer_than_the_header_is_refused_before_it_is_built(
+    all_defined: bool,
+) -> None:
+    """The pack digests of 200,000 streams, with nothing left in the header for them:
+    refused by the count, not after a list of that many items."""
+    count = 200_000
+    sizes = b"\x09" + b"\x01" * count
+    header = b"\x01\x04\x06\x00" + _num(count) + sizes + b"\x0a"
+    # One CRC-32, or bits for all the streams but the last few.
+    header += b"\x01" + bytes(4) if all_defined else b"\x00" + bytes(count // 8 - 1)
+    # The sizes before the digests need a list too, so its peak is the measure.
+    without = _peak_of_parse(header[: header.index(b"\x0a")])
+    assert _peak_of_parse(header) < without + 4 * count
 
 
 def test_the_cost_of_a_file_table_grows_with_its_files() -> None:
