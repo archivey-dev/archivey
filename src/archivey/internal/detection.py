@@ -2074,13 +2074,19 @@ def _candidate_tables(
     off_names: set[str] = set()
     if formats.providers is not None:
 
-        def is_off(fmt: ArchiveFormat) -> bool:
-            barred = formats._barred_names(fmt)
-            off_names.update(name.name for name in barred)
+        def is_off(fmt: ArchiveFormat, *, data_only: bool = False) -> bool:
+            """``data_only`` is for a signal that runs no code: a half whose signals
+            are archivey's own data does not turn it off."""
+            barred = [
+                name.name
+                for name in formats._barred_names(fmt)
+                if not data_only or registry.hinted_package(name) is None
+            ]
+            off_names.update(barred)
             return bool(barred)
 
         def signals_off(fmt: ArchiveFormat) -> bool:
-            return _is_plugin_format(fmt) and is_off(fmt)
+            return _is_plugin_format(fmt) and is_off(fmt, data_only=True)
 
         kept_magic: list[MagicSignature] = []
         for e in magic_entries:
