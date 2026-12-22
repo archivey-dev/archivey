@@ -51,8 +51,8 @@ class _LzipSegments(WholeUnitSegments):
         return MemberDecode(config.decoder_limits, config.natives)
 
     @override
-    def refuses(self, exc: Exception) -> bool:
-        return isinstance(exc, lzma.LZMAError)
+    def refuses(self, exc: Exception, config: StreamConfig) -> bool:
+        return isinstance(exc, lzma.LZMAError) or super().refuses(exc, config)
 
     @override
     def stream_codec(self) -> StreamCodec:

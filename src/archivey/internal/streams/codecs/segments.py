@@ -43,14 +43,15 @@ state cannot be kept or copied.
 its start; ``process_isolation`` applies as for any decode.
 
 **Codecs.** bzip2 (:data:`BZIP2_SEGMENTS`), xz (:data:`XZ_SEGMENTS`), gzip
-(:mod:`.gzip_segments`: its members, those of BGZF and mgzip included) and lzip
-(:mod:`.lzip_segments`). xz stores where its units start: a codec that does
-(:class:`StructuredCodec`) is asked first for the unit after the failed one (the xz
-index), and that unit is trial-decoded as a found candidate is; when it fails, the jump
-is dropped and the search runs from the failed unit (design §2, step 1). The same
-structure gives a segment's ``decoded_start`` (design §4): an index whose CRC-32 passes
-and whose stream header lies where its sizes put it, or the failed block's header sizes
-when they land on the segment found. A size no check covers is never an offset.
+(:mod:`.gzip_segments`: its members, those of BGZF and mgzip included), lzip
+(:mod:`.lzip_segments`) and zstd (:mod:`.zstd_segments`). xz stores where its units
+start: a codec that does (:class:`StructuredCodec`) is asked first for the unit after
+the failed one (the xz index), and that unit is trial-decoded as a found candidate is;
+when it fails, the jump is dropped and the search runs from the failed unit (design §2,
+step 1). The same structure gives a segment's ``decoded_start`` (design §4): an index
+whose CRC-32 passes and whose stream header lies where its sizes put it, or the failed
+block's header sizes when they land on the segment found. A size no check covers is
+never an offset.
 """
 
 from __future__ import annotations
@@ -928,7 +929,7 @@ class _XzSegments:
         memo: dict[str, Any] | None = None,
     ) -> Trial:
         # The layer's size, which ``input_end`` gives when the search window
-        # reaches the end, is in the layer's memo (``_layer_size``).
+        # reaches the end, is in the layer's memo (``layer_size``).
         del input_end
         return self._try(
             read_at,
@@ -990,7 +991,7 @@ class _XzSegments:
             return Trial(None, counted.used, limit_reached=True, work=counted.used)
         fed = counted.used
         work = fed
-        size = _layer_size(counted, memo)
+        size = layer_size(counted, memo)
         for kind in order:
             if padded + _check_size(kind) > size:
                 continue
@@ -1315,7 +1316,7 @@ def _input_size(read_at: Callable[[int, int], bytes]) -> int:
     return low
 
 
-class _ReadAtIO(io.RawIOBase):
+class ReadAtIO(io.RawIOBase):
     """A seekable reader over ``read_at`` for the index walk."""
 
     def __init__(self, read_at: Callable[[int, int], bytes], size: int) -> None:
@@ -1357,7 +1358,7 @@ class _ReadAtIO(io.RawIOBase):
         return len(data)
 
 
-def _layer_size(read_at: Callable[[int, int], bytes], memo: dict[str, Any]) -> int:
+def layer_size(read_at: Callable[[int, int], bytes], memo: dict[str, Any]) -> int:
     """The size of the layer's input, found once per layer (:func:`_input_size`)."""
     if "size" not in memo:
         memo["size"] = _input_size(read_at)
@@ -1370,7 +1371,7 @@ def _index_walks(
     """The layer's bound on index walks, shared by its searches and its segments'
     readers (:class:`IndexWalks`)."""
     if "index_walks" not in memo:
-        memo["index_walks"] = IndexWalks(_layer_size(read_at, memo))
+        memo["index_walks"] = IndexWalks(layer_size(read_at, memo))
     return memo["index_walks"]
 
 
@@ -1383,11 +1384,9 @@ def _xz_index(
     where its sizes put it. Read once per layer and kept in ``memo``."""
     if "xz_index" in memo:
         return memo["xz_index"]
-    size = _layer_size(read_at, memo)
+    size = layer_size(read_at, memo)
     try:
-        blocks = _read_xz_index_backwards(
-            cast(BinaryIO, _ReadAtIO(read_at, size)), size
-        )
+        blocks = _read_xz_index_backwards(cast(BinaryIO, ReadAtIO(read_at, size)), size)
     except ArchiveyError:
         blocks = None
     memo["xz_index"] = blocks
@@ -1446,4 +1445,8 @@ def segment_codec(codec: object) -> SegmentCodec | None:
         from archivey.internal.streams.codecs.lzip_segments import LZIP_SEGMENTS
 
         return LZIP_SEGMENTS
+    if codec == Codec.ZSTD:
+        from archivey.internal.streams.codecs.zstd_segments import ZSTD_SEGMENTS
+
+        return ZSTD_SEGMENTS
     return None

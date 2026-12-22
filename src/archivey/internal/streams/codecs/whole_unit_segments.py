@@ -72,10 +72,13 @@ class WholeUnitSegments(ABC):
     def decode_unit(self, config: StreamConfig) -> UnitDecode:
         """A decode of one unit, from its header."""
 
-    @abstractmethod
-    def refuses(self, exc: Exception) -> bool:
-        """Whether ``exc``, raised by a :meth:`decode_unit` decode, says the unit is
-        damaged or cannot be decoded."""
+    def refuses(self, exc: Exception, config: StreamConfig) -> bool:
+        """Whether ``exc``, raised by a :meth:`decode_unit` decode under ``config``,
+        says the unit is damaged or cannot be decoded: a dictionary or window over the
+        caller's ``max_decoder_memory`` too, which the segment's own decode would
+        refuse.
+        """
+        return isinstance(exc, (CorruptionError, ResourceLimitError))
 
     @abstractmethod
     def stream_codec(self) -> StreamCodec: ...
@@ -113,6 +116,8 @@ class WholeUnitSegments(ABC):
         del memo
         start = bit // 8
         work = decoder_work(config)
+        # What a trial's decoder reserves is no part of what the archive's reads used.
+        config = replace(config, seekable=False, usage=None)
         unit = self.decode_unit(config)
         fed = produced = 0
         size = TRIAL_FIRST_CHUNK
@@ -135,7 +140,7 @@ class WholeUnitSegments(ABC):
                     try:
                         out = unit.decompress(data, _TRIAL_OUTPUT)
                     except Exception as exc:
-                        if from_source_callback(exc) or not self._refused(exc):
+                        if from_source_callback(exc) or not self.refuses(exc, config):
                             raise
                         return Trial(None, fed, work=work + fed)
                     if not out:
@@ -152,13 +157,6 @@ class WholeUnitSegments(ABC):
         if not passed:
             return Trial(None, fed, work=work + fed)
         return Trial((start, None), fed, work=work + fed, output=produced)
-
-    def _refused(self, exc: Exception) -> bool:
-        # ResourceLimitError: a dictionary or window over the caller's
-        # max_decoder_memory, which the segment's own decode would refuse too.
-        return isinstance(exc, (CorruptionError, ResourceLimitError)) or self.refuses(
-            exc
-        )
 
     def jump(
         self,

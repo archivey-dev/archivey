@@ -201,8 +201,8 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   of an archive stored inside a member passes too, and a crafted file can put one anywhere.
   Extraction checks every found member as it checks any other, so the guarantees at the top of this
   page still hold. TAR (compressed or not), CPIO, ar (a `.deb` package's outer layer among them),
-  RAR, 7z, and single `.gz`, `.lz`, `.bz2` and `.xz` files have salvage support; every other format
-  reads as it does without salvage and records `SALVAGE_UNAVAILABLE`.
+  RAR, 7z, and single `.gz`, `.lz`, `.zst`, `.bz2` and `.xz` files have salvage support; every other
+  format reads as it does without salvage and records `SALVAGE_UNAVAILABLE`.
 
 ## Decoders in a child process
 

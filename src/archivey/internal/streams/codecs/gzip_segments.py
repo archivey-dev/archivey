@@ -105,8 +105,8 @@ class _GzipSegments(WholeUnitSegments):
         return _GzipMember(config)
 
     @override
-    def refuses(self, exc: Exception) -> bool:
-        return isinstance(exc, zlib.error)
+    def refuses(self, exc: Exception, config: StreamConfig) -> bool:
+        return isinstance(exc, zlib.error) or super().refuses(exc, config)
 
     @override
     def stream_codec(self) -> StreamCodec:

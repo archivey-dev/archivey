@@ -174,10 +174,11 @@ treated as unknown until PR 2b.
 
 ## 7. zstd (PR 7)
 
-- [ ] 7.1 Frame finder and header checks; skippable frames.
-- [ ] 7.2 Seek table as the structure step; its entries and `Frame_Content_Size` are
-  hints, known only when the entry equals the failed frame's `Frame_Content_Size`.
-- [ ] 7.3 Tests: multi-frame and seekable fixtures; single-frame gains nothing.
+- [x] 7.1 Frame finder and header checks; skippable frames.
+- [x] 7.2 Seek table as the structure step (**hints PR**: the hints); its entries and
+  `Frame_Content_Size` are hints, known only when the entry equals the failed frame's
+  `Frame_Content_Size`.
+- [x] 7.3 Tests: multi-frame and seekable fixtures; single-frame gains nothing.
 
 ## 8. LZ4 (PR 8)
 
