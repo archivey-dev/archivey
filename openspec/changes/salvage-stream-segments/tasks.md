@@ -195,9 +195,10 @@ treated as unknown until PR 2b.
 
 ## 9. Docs and close (PR 9)
 
-- [ ] 9.1 Salvage docs page: the codec table, what gains and what does not (single-block
-  xz, single-frame zstd, single-member gzip).
-- [ ] 9.2 `docs/security.md`: set `max_search_bytes` for untrusted input in salvage
+- [x] 9.1 `docs/cli.md`, "Reading a damaged archive": the codec table, what gains and
+  what does not (single-block xz, single-frame zstd, single-member gzip).
+- [x] 9.2 `docs/security.md`: set `max_search_bytes` for untrusted input in salvage
   mode.
-- [ ] 9.3 Fuzz harness: a salvage entry point per codec.
+- [x] 9.3 Fuzz harness: a salvage entry point per codec
+  (`tests/atheris_fuzz/salvage.py`).
 - [ ] 9.4 Sync specs, archive the change.
