@@ -255,6 +255,20 @@ def test_a_wrong_md5_fails_the_read() -> None:
             reader.read("usr/a")
 
 
+def test_blank_lines_before_the_control_fields_are_skipped() -> None:
+    """dpkg-deb builds and shows such a package. The paragraph still ends at the first
+    blank line after a field."""
+    control = b"\n \n" + CONTROL + b"\nPackage: other\n"
+    raw = _deb(control=[("./", None), ("./control", control)])
+    with open_archive(io.BytesIO(raw)) as reader:
+        reader.members()
+        assert dict(reader.info.extra) == {
+            "deb.package": "tiny",
+            "deb.version": "2:1.0-3",
+            "deb.architecture": "amd64",
+        }
+
+
 def _md5sums_package(*lines: bytes) -> bytes:
     return _deb(control=[("./control", CONTROL), ("./md5sums", b"\n".join(lines))])
 
