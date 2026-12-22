@@ -71,7 +71,8 @@ Like rarfile, archivey reads files stored without compression in a RAR archive o
 a program for compressed ones: RARLAB's `unrar` or `rar`, or `unar` when neither is installed.
 rarfile can also use `7z` or `bsdtar`, and archivey can't.
 
-Three options to `open_archive` allow ways of reading that are off by default:
+Two options to `open_archive`, and a function of its own for pipes, allow ways of reading that are
+off by default:
 
 - **Seek in a member:** `seekable_members=True`. With the [`seekable`
   extra](reading.md#seeking-inside-a-member), seeks in bzip2 and large DEFLATE data (gzip files and

@@ -892,7 +892,8 @@ def _start_may_be_lost(detected: FormatInfo | None) -> bool:
 def _volume_set_message(parts: int) -> str:
     return (
         f"open_pipe() reads one stream, and this source is a volume set of {parts} "
-        "parts, which a single stream cannot join; open the set with open_archive()."
+        "parts, which a single stream cannot join; open the set with open_archive(), "
+        "without pipe=."
     )
 
 
@@ -931,7 +932,7 @@ def _read_as_pipe(resolved: ResolvedSource) -> ResolvedSource:
         source.close()
         raise _UsageValueError(
             "open_pipe() reads a stream of bytes, and a directory is not one; open the "
-            "directory with open_archive()."
+            "directory with open_archive(), without pipe=."
         )
     if resolved.volume_count > 1:
         source.close()
@@ -1477,8 +1478,8 @@ def _backend_for_source(
             message = (
                 f"Format {resolved_format.display_name} cannot be read as a pipe "
                 f"({refused_cls.NON_SEEKABLE_REASON}). Open it again with "
-                "open_archive(), from the position where the archive starts (where the "
-                "stream was when this call began)."
+                "open_archive(), without pipe=, from the position where the archive "
+                "starts (where the stream was when this call began)."
             )
         else:
             # One message whatever the mode: no flag makes this source readable.

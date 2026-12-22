@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import os
+import random
 import stat
 import tarfile
 import warnings
@@ -21,7 +22,8 @@ import pytest
 import archivey
 from archivey import ArchiveyUsageError
 from archivey.cost import StreamCapability
-from archivey.exceptions import StreamNotSeekableError
+from archivey.diagnostics import DiagnosticPolicy
+from archivey.exceptions import DiagnosticRaisedError, StreamNotSeekableError
 from archivey.types import SourceProgress
 from tests.conftest import unrar_reads_from_pipes
 from tests.iso_minimal import minimal_iso
@@ -191,7 +193,7 @@ def test_pipe_on_a_seekable_source_gives_what_a_pipe_gives(
     else:
         source = open(path, "rb")  # noqa: SIM115  # closed below
     try:
-        with archivey.open_pipe(source) as reader:  # type: ignore[call-overload]  # source kinds vary
+        with archivey.open_pipe(source) as reader:  # type: ignore[arg-type]  # source kinds vary
             assert reader.cost.stream_capability is StreamCapability.FORWARD_ONLY
             assert _first_pass(reader) == expected_pass
             assert _final(reader) == expected_final
@@ -251,17 +253,13 @@ def test_open_pipe_reads_one_pass_only() -> None:
 
 def test_open_pipe_passes_every_argument_on() -> None:
     seen: list[object] = []
-    config = archivey.ArchiveyConfig(discover_volumes=False)
     with (
         archivey.open_archive(io.BytesIO(_zip_with_symlink())) as parent,
         archivey.open_pipe(
             io.BytesIO(_tar_gz()),
-            format=archivey.ArchiveFormat.TAR_GZ,
             password="unused",
-            config=config,
             on_diagnostic=lambda d: seen.append(d.code),
             on_source_read=seen.append,
-            source_read_step=0,
             parent=parent,
         ) as reader,
     ):
@@ -269,7 +267,47 @@ def test_open_pipe_passes_every_argument_on() -> None:
     # TAR has no encryption, so the password it was given is reported.
     assert archivey.DiagnosticCode.PASSWORD_ARGUMENT_UNUSED in seen
     reads = [s for s in seen if isinstance(s, SourceProgress)]
-    assert reads and {r.nest_level for r in reads} == {1}
+    assert {r.nest_level for r in reads} == {1}
+    # A step of 0 reports every read, where the default adds small ones up.
+    # The data is 300 KB of noise, so that it takes several reads.
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as tar:
+        info = tarfile.TarInfo("noise")
+        info.size = 300_000
+        tar.addfile(info, io.BytesIO(random.Random(0).randbytes(info.size)))
+    reports: dict[int | None, list[object]] = {None: [], 0: []}
+    for step, seen_here in reports.items():
+        with archivey.open_pipe(
+            io.BytesIO(packed.getvalue()),
+            on_source_read=seen_here.append,
+            source_read_step=step,
+        ) as reader:
+            list(reader)
+    assert len(reports[0]) > len(reports[None])
+
+    # Read as the format given, not as the compressed TAR detection finds.
+    with archivey.open_pipe(
+        io.BytesIO(_tar_gz()), format=archivey.ArchiveFormat.GZ
+    ) as reader:
+        assert len(list(reader)) == 1
+
+    strict = archivey.ArchiveyConfig(
+        diagnostic_policy=DiagnosticPolicy(
+            raise_on={archivey.DiagnosticCode.PASSWORD_ARGUMENT_UNUSED}
+        )
+    )
+    with pytest.raises(DiagnosticRaisedError):
+        archivey.open_pipe(io.BytesIO(_tar_gz()), password="unused", config=strict)
+
+
+def test_the_deprecated_flag_on_a_directory_says_to_leave_it_out(
+    tmp_path: Path,
+) -> None:
+    with (
+        pytest.warns(DeprecationWarning),
+        pytest.raises(ValueError, match=r"open_archive\(\), without pipe="),
+    ):
+        archivey.open_archive(tmp_path, pipe=True)
 
 
 # --- the deprecated open_archive(pipe=) ----------------------------------------------
@@ -335,7 +373,7 @@ def test_a_format_that_needs_seek_is_refused_under_pipe(make) -> None:
         StreamNotSeekableError, match="cannot be read as a pipe"
     ) as info:
         archivey.open_pipe(io.BytesIO(data))
-    assert "Open it again with open_archive()" in str(info.value)
+    assert "Open it again with open_archive(), without pipe=" in str(info.value)
     assert "where the stream was when this call began" in str(info.value)
     # The same bytes from a source that cannot seek: one message for every mode, and
     # it proposes only a seekable copy. Only whether detection read from the source
@@ -380,8 +418,8 @@ def test_a_volume_set_is_refused_under_pipe(kind: str, tmp_path: Path) -> None:
     else:
         source = _split_zip(tmp_path)
     with pytest.raises(ArchiveyUsageError, match="volume set of") as info:
-        archivey.open_pipe(source)  # type: ignore[call-overload]  # source kinds vary
-    assert "open the set with open_archive()" in str(info.value)
+        archivey.open_pipe(source)  # type: ignore[arg-type]  # source kinds vary
+    assert "open the set with open_archive(), without pipe=" in str(info.value)
     with archivey.open_archive(source, streaming=True) as reader:  # type: ignore[call-overload]  # source kinds vary
         assert [m for m, _ in reader.stream_members()]
 
@@ -395,7 +433,7 @@ def test_a_list_of_parts_is_refused_under_pipe_before_it_is_read(
     streams = [_SeekCounting(first.read_bytes()), _SeekCounting(second.read_bytes())]
     parts: list[object] = list(streams) if kind == "streams" else [first, streams[1]]
     with pytest.raises(ArchiveyUsageError, match="volume set of 2 parts"):
-        archivey.open_pipe(parts)  # type: ignore[call-overload]  # source kinds vary
+        archivey.open_pipe(parts)  # type: ignore[arg-type]  # source kinds vary
     assert all(s.seeks == 0 and s.tell() == 0 for s in streams)
 
 
@@ -463,7 +501,7 @@ def test_pipe_keeps_the_name_hint(tmp_path: Path) -> None:
     results = []
     with open(path, "rb") as opened:
         for source in (path, opened, NamedPipe(path.read_bytes())):
-            with archivey.open_pipe(source) as reader:  # type: ignore[call-overload]  # source kinds vary
+            with archivey.open_pipe(source) as reader:  # type: ignore[arg-type]  # source kinds vary
                 results.append(
                     [
                         (m.name, s.read() if s else None)
@@ -641,7 +679,7 @@ def test_pipe_reads_a_stream_whose_readinto_is_missing() -> None:
         _ReadOnlyRaw(data, seekable=True),
         _NoReadinto(data),
     ):
-        with archivey.open_pipe(source) as reader:  # type: ignore[call-overload]  # source kinds vary
+        with archivey.open_pipe(source) as reader:  # type: ignore[arg-type]  # source kinds vary
             assert _final(reader) == expected
 
 
