@@ -377,6 +377,8 @@ class BudgetDrawStream(DelegatingStream):
                     # so nothing is drawn: the room stays for other reads.
                     budget._refuse_bytes(gap, "a seek")
             elif target > self._reach:
+                if not self.seekable():
+                    raise io.UnsupportedOperation("seek")
                 try:
                     self._cross_gap(target)
                 except Exception as exc:

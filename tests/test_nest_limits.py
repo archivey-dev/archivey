@@ -39,6 +39,7 @@ from archivey.internal.nesting import (
     NestDraws,
 )
 from tests.conftest import requires, requires_binary
+from tests.streams_util import NonSeekableBytesIO
 
 _MEMBER = 100_000
 
@@ -643,7 +644,6 @@ def test_a_streaming_zip_member_read_is_drawn_once() -> None:
 
 
 def _open_pipe(data: bytes, budget: _Nest) -> archivey.ArchiveReader:
-    from tests.streams_util import NonSeekableBytesIO
 
     return budget.open(NonSeekableBytesIO(data), pipe=True)
 
@@ -715,7 +715,6 @@ def test_an_outer_compressed_cpio_draws_the_members_it_decodes_past() -> None:
 def test_a_tar_gz_on_a_pipe_stops_one_byte_past_the_budget(pipe: bool) -> None:
     """A buffer over a codec on a source that cannot seek fills by ``read_ahead``,
     in 1 MiB steps for member data: capped like a read, it stops one byte past."""
-    from tests.streams_util import NonSeekableBytesIO
 
     member = random.Random(3).randbytes(3_000_000)
     buf = io.BytesIO()
@@ -1436,6 +1435,20 @@ def test_damage_in_a_seeks_gap_is_raised_by_the_next_read() -> None:
     assert budget.decoded_bytes == 4_001
 
 
+@pytest.mark.parametrize("cap", [None, 10_000])
+def test_a_forward_seek_on_a_stream_that_cannot_seek_raises_with_any_cap(
+    cap: int | None,
+) -> None:
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    inner = NonSeekableBytesIO(bytes(50_000))
+    stream = BudgetDrawStream(inner, _Nest(max_decoded_bytes=cap).draws)
+    with pytest.raises(io.UnsupportedOperation):
+        stream.seek(4_000)
+    assert stream.tell() == 0
+    assert len(stream.read(10)) == 10
+
+
 @requires("rapidgzip")
 def test_a_seek_in_a_decoder_that_decodes_at_once_is_held_to_the_cap() -> None:
     """rapidgzip's child decodes up to the target in the seek itself. The 7z start
@@ -1513,7 +1526,6 @@ def test_a_cap_changes_no_read_that_stays_under_it(
 ) -> None:
     """A step bounds one call to the decoder, not what ``read(n)`` returns: a short
     read means the end, so a member cut to one step would look truncated."""
-    from tests.streams_util import NonSeekableBytesIO
 
     for seed in range(6):
         rng = random.Random(seed)
@@ -1535,7 +1547,6 @@ def test_a_cap_changes_no_read_that_stays_under_it(
 
 @pytest.mark.parametrize("kind", ["tar.gz", "deflate-zip"])
 def test_a_nest_on_a_pipe_passes_its_cap_by_at_most_one_step(kind: str) -> None:
-    from tests.streams_util import NonSeekableBytesIO
 
     blob = _packed(kind, {"big.bin": random.Random(5).randbytes(3_000_000)})
     blob = gzip.compress(_tar_of({"inner": blob}), mtime=0)
