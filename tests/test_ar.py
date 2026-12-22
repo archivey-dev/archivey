@@ -830,6 +830,41 @@ def test_a_pass_read_that_raised_keeps_the_bytes_buffered_before_it(mode: str) -
         assert stream.read() == b"next"
 
 
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("mode", ["random", "streaming", "pipe"])
+def test_a_pass_read_of_many_steps_that_raised_keeps_every_step(
+    mode: str, compressed: bool
+) -> None:
+    """The walk serves a read over 64 KiB in steps of it. When a later step raises, the
+    steps before it are read again, by a sized retry and by one to the end."""
+    data = Random(7).randbytes(600_000)
+    raw = _ar((b"a", data), (b"b", b"next"))
+    source_bytes = gzip.compress(raw, 1) if compressed else raw
+    for size in (300_000, -1):
+        for at in range(150_000, 600_000, 50_000):
+            source = FailsOnce(source_bytes, seekable=mode != "pipe")
+            with open_archive(
+                source, streaming=mode == "streaming", pipe=mode == "pipe"
+            ) as reader:
+                members = reader.stream_members()
+                _, stream = next(members)
+                assert stream is not None
+                got = stream.read(100_000)
+                source.arm(at=at)
+                while len(got) < len(data):
+                    here = stream.tell()
+                    assert here == len(got)
+                    try:
+                        got += stream.read(size)
+                    except OSError as error:
+                        assert str(error) == "the source failed once"
+                        assert stream.tell() == here
+                assert got == data
+                _, stream = next(members)
+                assert stream is not None
+                assert stream.read() == b"next"
+
+
 @pytest.mark.parametrize("streaming", [False, True])
 def test_a_source_error_inside_a_header_is_not_a_truncation(streaming: bool) -> None:
     """The walk's buffer ends inside the second header, and the source raises on the

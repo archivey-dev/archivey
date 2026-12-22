@@ -217,6 +217,13 @@ class ReadAheadStream(DelegatingStream):
             raise err
         self._held = err
 
+    def unread(self, data: bytes) -> None:
+        """Put back ``data``, the bytes the last reads returned: the next read returns
+        them first. For a caller that joins several reads and meets an error in a later
+        one, so that its own retry starts with them."""
+        self._buffer = data + self._buffer[self._offset :]
+        self._offset = 0
+
     def read_arrived(self, n: int, /) -> bytes:
         """Between 1 and ``n`` bytes, or ``b""`` only at the end: the buffered bytes
         when there are any, else one fill. With ``fill_arrived`` that fill is what the

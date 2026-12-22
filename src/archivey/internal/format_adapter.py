@@ -2338,7 +2338,7 @@ class _Layer:
     __slots__ = ("drawn", "forward", "shared", "stream")
 
     def __init__(
-        self, stream: BinaryIO, shared: SharedSource | None, *, drawn: bool
+        self, stream: ReadAheadStream, shared: SharedSource | None, *, drawn: bool
     ) -> None:
         self.stream = stream
         self.shared = shared
@@ -2730,7 +2730,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         source = self._source
         assert source is not None
         # Streaming: the buffer the walk reads through, made here, so closed here.
-        self._owned_stream: BinaryIO | None = None
+        self._owned_stream: ReadAheadStream | None = None
         # The listing walk: the layer it reads now and its own views (``_new_walk``).
         self._listing_walk = _Walk()
         # The layer of the member a streaming pass yielded last.
@@ -3124,9 +3124,15 @@ class SequentialReaderAdapter(_PluginAdapter):
             # A plain file of known size clamps the read to what is left, as ``skip``
             # trusts that size: no step copies, so a large honest table (an ar ``//``
             # member) costs one buffer, not the steps and their join.
+            # A member read of a pass comes here too: when a later step raises, the
+            # steps before it go back in the buffer for the retry.
             remaining = size - stream.tell() if seekable and size is not None else None
             return read_within_reach(
-                refusing, n, remaining=remaining, step=_HEADER_READ_STEP
+                refusing,
+                n,
+                remaining=remaining,
+                step=_HEADER_READ_STEP,
+                give_back=stream.unread,
             )
 
         layer.forward = ForwardStream(
