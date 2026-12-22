@@ -7,7 +7,7 @@ import io
 import pickle
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 import pytest
 
@@ -29,16 +29,23 @@ from archivey.formats import (
     CodecCall,
     CodecHandler,
     ForwardStream,
+    IndexedFormatHandler,
+    IndexedReader,
     Magic,
+    MemberData,
     MemberDigest,
+    MemberRecord,
     MemberSpan,
+    PasswordConfirmVerdict,
     ReaderContext,
+    ReaderSource,
     SequentialFormatHandler,
     SequentialReader,
     register_codec,
     register_format,
 )
 from archivey.internal.format_adapter import registration_scope
+from tests.streams_util import NonSeekableBytesIO
 
 if TYPE_CHECKING:
     Walk = Callable[["_Reader", ForwardStream], Iterator[Any]]
@@ -221,6 +228,64 @@ def test_a_codecs_bug_inside_a_format_plugin_names_the_codec() -> None:
         ):
             reader.members()
     assert raised.value.provider == "codec-pkg"
+
+
+def _bad_unlocked(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
+    del reader, stream
+    member = ArchiveMember(name="a", type=MemberType.DIRECTORY)
+    yield MemberSpan(member, unlocked="bogus")  # type: ignore[arg-type]
+
+
+class _RejectingIndexed(IndexedReader[int]):
+    """Gives ``unlocked`` a value archivey does not take, at the step ``at``."""
+
+    def __init__(self, at: str) -> None:
+        self.at = at
+        self.opened = 0
+
+    def iter_members(self) -> Iterator[MemberRecord[int]]:
+        bad: Any = "bogus" if self.at == "iter_members" else None
+        yield MemberRecord(ArchiveMember(name="a", type=MemberType.FILE), 0, bad)
+
+    def open_member(self, member: ArchiveMember, locator: int) -> MemberData:
+        self.opened += 1
+        bad: Any = None
+        if self.at == "open_member" or (self.at == "reopen" and self.opened > 1):
+            bad = PasswordConfirmVerdict.REJECTED
+        return MemberData(cast(BinaryIO, NonSeekableBytesIO(b"xyz")), unlocked=bad)
+
+    def translate_exception(self, exc: Exception) -> ArchiveyError | None:
+        return CorruptionError(f"claimed: {exc}")
+
+
+@pytest.mark.parametrize("at", ["walk", "iter_members", "open_member", "reopen"])
+def test_a_wrong_unlocked_names_the_plugin(at: str) -> None:
+    """Checked between two plugin calls, where no translator would name the error."""
+
+    class ToyHandler(IndexedFormatHandler):
+        format = _FORMAT
+        magic = (Magic(0, b"TBUG"),)
+
+        def open(
+            self, source: ReaderSource, context: ReaderContext
+        ) -> _RejectingIndexed:
+            del source, context
+            return _RejectingIndexed(at)
+
+    with registration_scope():
+        register_format(
+            _handler(_bad_unlocked) if at == "walk" else ToyHandler, provider="toy-pkg"
+        )
+        with (
+            pytest.raises(PluginError, match="gave unlocked=") as raised,
+            open_archive(io.BytesIO(_DATA), seekable_members=True) as reader,
+        ):
+            (member,) = reader.members()
+            with reader.open(member) as stream:
+                stream.read()
+                stream.seek(0)
+                stream.read()
+    assert (raised.value.plugin, raised.value.provider) == ("ToyHandler", "toy-pkg")
 
 
 def test_a_format_plugins_bug_under_a_codec_names_the_format() -> None:

@@ -1477,6 +1477,19 @@ class _PluginAdapter(BaseArchiveReader):
         self._name_plugin(error)
         return error
 
+    def _checked_verdict(self, value: object) -> PasswordConfirmVerdict | None:
+        """``value`` as a ``MemberData``/``MemberRecord``/``MemberSpan.unlocked``, or a
+        plugin bug."""
+        if value is None or (
+            isinstance(value, PasswordConfirmVerdict)
+            and value is not PasswordConfirmVerdict.REJECTED
+        ):
+            return value
+        raise self._plugin_error(
+            f"{type(self._reader).__name__} gave unlocked={value!r}, not CONFIRMED, "
+            "INCONCLUSIVE or None"
+        )
+
     def _name_plugin(self, error: PluginError) -> None:
         name_plugin_error(error, self._plugin, self._plugin.format.container)
 
@@ -1783,7 +1796,7 @@ class IndexedReaderAdapter(_PluginAdapter):
                     f"{type(member).__name__}, not an ArchiveMember"
                 )
             if (
-                _checked_verdict(record.unlocked, f"{type(self._reader).__name__}")
+                self._checked_verdict(record.unlocked)
                 is PasswordConfirmVerdict.CONFIRMED
                 and member.is_encrypted
             ):
@@ -1924,7 +1937,7 @@ class IndexedReaderAdapter(_PluginAdapter):
                 else (member.hashes, None)
             )
             # The stream's own verdict, which a respawn replaces with its new one.
-            verdict = [_checked_verdict(data.unlocked, type(self._reader).__name__)]
+            verdict = [self._checked_verdict(data.unlocked)]
             rewind: RewindWarning | None = None
             if self._seek_declared() and not is_seekable(stream):
                 # The caller asked for seekable members and the plugin's stream reads
@@ -1937,9 +1950,7 @@ class IndexedReaderAdapter(_PluginAdapter):
                         member, allow_provider=False, winners=winners
                     )
                     try:
-                        verdict[0] = _checked_verdict(
-                            again.unlocked, type(self._reader).__name__
-                        )
+                        verdict[0] = self._checked_verdict(again.unlocked)
                         self._check_reopened(member, data, again)
                     except BaseException:
                         again_stream.close()
@@ -3593,7 +3604,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         custom: CustomDigests | None = None
         if span.digests:
             expected, custom = self._member_digests(member, span.digests, "walk")
-        unlocked = _checked_verdict(span.unlocked, name)
+        unlocked = self._checked_verdict(span.unlocked)
         decoded: _Decoded | None = None
         if data is not None:
             stream = self._decoded_stream(data, index, layer)
@@ -3927,7 +3938,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                     index,
                     decoded.size,
                     decoded.name,
-                    _checked_verdict(span.unlocked, type(self._reader).__name__),
+                    self._checked_verdict(span.unlocked),
                     span.digests,
                     on_demand=_on_demand(data),
                 )
@@ -4261,19 +4272,6 @@ def _digest_values(digests: object) -> tuple[tuple[object, object], ...]:
     if not isinstance(digests, tuple):
         return (("", digests),)
     return tuple((getattr(d, "name", d), getattr(d, "expected", None)) for d in digests)
-
-
-def _checked_verdict(value: object, owner: str) -> PasswordConfirmVerdict | None:
-    """``value`` as a ``MemberData``/``MemberRecord``/``MemberSpan.unlocked``, or a
-    plugin bug."""
-    if value is None or (
-        isinstance(value, PasswordConfirmVerdict)
-        and value is not PasswordConfirmVerdict.REJECTED
-    ):
-        return value
-    raise PluginError(
-        f"{owner} gave unlocked={value!r}, not CONFIRMED, INCONCLUSIVE or None"
-    )
 
 
 def _call(fn: Callable[[], _T]) -> _T:
