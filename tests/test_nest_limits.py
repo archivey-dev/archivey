@@ -1300,3 +1300,89 @@ def test_a_seek_past_a_members_end_draws_only_its_bytes() -> None:
             assert stream.seek(-10, io.SEEK_END) == 90
             assert stream.read() == b"a" * 10
         assert reader.read("b.bin") == b"b" * 100
+
+
+def _random_members(rng: random.Random) -> dict[str, bytes]:
+    """Members over several steps long, one that deflates well and one that does not."""
+    sizes = [rng.randrange(CAPPED_STEP * 2, CAPPED_STEP * 12) for _ in range(3)]
+    data = {f"r{i}.bin": rng.randbytes(size) for i, size in enumerate(sizes[:2])}
+    return data | {"zeros.bin": _payload(sizes[2], 50)}
+
+
+def _packed(kind: str, files: dict[str, bytes]) -> bytes:
+    if kind == "stored-zip":
+        return _stored_zip(files)
+    if kind == "tar.gz":
+        return gzip.compress(_tar_of(files), mtime=0)
+    buf = io.BytesIO()
+    method = {"deflate-zip": zipfile.ZIP_DEFLATED, "bzip2-zip": zipfile.ZIP_BZIP2}
+    with zipfile.ZipFile(buf, "w", method[kind]) as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def _read_in_parts(
+    reader: archivey.ArchiveReader, files: dict[str, bytes], rng: random.Random
+) -> None:
+    """Read each member in counts of up to eight steps, each of which must be full."""
+    seen = []
+    for member, stream in reader.stream_members():
+        assert stream is not None
+        left = files[member.name]
+        while left:
+            n = rng.randrange(1, CAPPED_STEP * 8)
+            assert stream.read(n) == left[:n], (member.name, n)
+            left = left[n:]
+        assert stream.read(1) == b""
+        seen.append(member.name)
+    assert seen == list(files)
+
+
+@pytest.mark.parametrize("kind", ["tar.gz", "deflate-zip", "bzip2-zip", "stored-zip"])
+@pytest.mark.parametrize("pipe", [False, True], ids=["seekable", "pipe"])
+@pytest.mark.parametrize("nested", [False, True], ids=["alone", "nested"])
+def test_a_cap_changes_no_read_that_stays_under_it(
+    kind: str, pipe: bool, nested: bool
+) -> None:
+    """A step bounds one call to the decoder, not what ``read(n)`` returns: a short
+    read means the end, so a member cut to one step would look truncated."""
+    from tests.streams_util import NonSeekableBytesIO
+
+    for seed in range(6):
+        rng = random.Random(seed)
+        files = _random_members(rng)
+        blob = _packed(kind, files)
+        if nested:
+            blob = gzip.compress(_tar_of({"inner": blob}), mtime=0)
+        budget = _Nest()
+        source = NonSeekableBytesIO(blob) if pipe else io.BytesIO(blob)
+        with budget.open(source, streaming=True, pipe=pipe) as outer:
+            if not nested:
+                _read_in_parts(outer, files, rng)
+                continue
+            for _member, stream in outer.stream_members():
+                assert stream is not None
+                with budget.open(stream, streaming=True, pipe=True) as inner:
+                    _read_in_parts(inner, files, rng)
+
+
+@pytest.mark.parametrize("kind", ["tar.gz", "deflate-zip"])
+def test_a_nest_on_a_pipe_passes_its_cap_by_at_most_one_step(kind: str) -> None:
+    from tests.streams_util import NonSeekableBytesIO
+
+    blob = _packed(kind, {"big.bin": random.Random(5).randbytes(3_000_000)})
+    blob = gzip.compress(_tar_of({"inner": blob}), mtime=0)
+    cap = 2_000_000
+    budget = _Nest(max_decoded_bytes=cap)
+    with (
+        pytest.raises(ResourceLimitError, match="Nest limit reached"),
+        budget.open(NonSeekableBytesIO(blob), streaming=True, pipe=True) as outer,
+    ):
+        for _member, stream in outer.stream_members():
+            assert stream is not None
+            with budget.open(stream, streaming=True, pipe=True) as inner:
+                for _inner_member, data in inner.stream_members():
+                    assert data is not None
+                    data.read(2_500_000)
+    assert cap < budget.decoded_bytes <= cap + CAPPED_STEP

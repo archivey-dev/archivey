@@ -719,7 +719,7 @@ class StageDraws:
     def _read_cap(self, want: int) -> int:
         self._check_bytes_left()
         room = self._bytes_room()
-        return want if room is None else min(want, room + 1, self._step())
+        return want if room is None else min(want, room + 1)
 
     def _draw_bytes(self, n: int) -> None:
         if self._budget is not None:

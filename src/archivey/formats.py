@@ -1831,7 +1831,7 @@ class ReaderContext:
         while skipped < n:
             want = n - skipped
             if nest is not None:
-                want = nest._read_cap(want)
+                want = nest._read_cap(min(want, nest._step()))
             got = len(read(want))
             if not got:
                 break

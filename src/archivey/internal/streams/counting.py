@@ -350,13 +350,17 @@ class BudgetDrawStream(DelegatingStream):
     def read_ahead(self, need: int, n: int, /) -> bytes:
         """The decoder's ``read_ahead``, drawn and capped like a read: at most one
         byte past the room, even when ``need`` is more, so that byte's draw raises
-        rather than the decoder filling the whole ``need``."""
+        rather than the decoder filling the whole ``need``. A ``need`` over one step is
+        a plain read, which goes in steps."""
         if self._failure is not None:
             return self.read(need)  # raises it
         if self._unread:
             # The kept bytes first; ``read(need)`` waits for no more than ``need``.
             return self._read_unread(min(max(need, len(self._unread)), n))
-        cap = self._budget._read_cap(n)
+        most = self._budget._step()
+        if need > most:
+            return self.read(need)
+        cap = self._budget._read_cap(min(n, most))
         data = cast("_ReadsAhead", self._inner).read_ahead(min(need, cap), cap)
         self._advance(len(data))
         self._budget._draw_bytes(len(data))
