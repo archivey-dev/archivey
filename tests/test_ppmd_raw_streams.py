@@ -498,7 +498,13 @@ def _run_ppmd_child(script: str, *, timeout: float = 60.0) -> None:
     accepted here so required CI is not flaky-red on a documented residual.
     Mid-script crashes (no ``ok``, or non-zero before success) still fail the
     test.
+
+    The script decodes PPMd with pyppmd, whether or not archivey-speedups is installed.
     """
+    script = (
+        "from archivey.internal import kernels\n"
+        "kernels.ppmd = lambda excluded, *, isolated: None\n"
+    ) + script
     env = dict(os.environ)
     env.setdefault("PYTHONFAULTHANDLER", "1")
     # ``src`` for archivey; repo root for ``tests.test_ppmd_raw_streams`` helpers.

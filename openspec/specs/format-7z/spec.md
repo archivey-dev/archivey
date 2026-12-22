@@ -268,7 +268,7 @@ verification stage as data is read.
 | Zstd | `0x04f71101` | stdlib `compression.zstd` / `backports.zstd` | core on 3.14+; otherwise `[recommended]` |
 | Brotli | `0x04f71102` | `brotli` | `[recommended]` |
 | LZ4 | `0x04f71104` | `lz4` frame decoder (same backend as standalone / `.tar.lz4`) | `[recommended]` |
-| PPMd (var.H) | `0x030401` | `pyppmd` | `[recommended]` |
+| PPMd (var.H) | `0x030401` | `archivey-speedups` when it can run, else `pyppmd` | `[recommended]` (`pyppmd`) |
 | Deflate64 | `0x040109` | `inflate64` | `[recommended]` |
 | AES-256 / SHA-256 | `0x06f10701` | crypto backend | `[recommended]` |
 | BCJ2 | `0x0303011B` | archivey's own decoder (pure Python) | core |
@@ -353,10 +353,11 @@ the data the stream holds SHALL raise `CorruptionError`, not `TruncatedError`, s
 the input is too long rather than short. One zero byte after an LZMA1 stream without an
 end marker reads: 7-Zip's encoder sometimes flushes it past the decoder's last read.
 What cannot be told from a valid stream is a declared size that cuts off only zero
-bytes of LZMA1 data, or the last few symbols of PPMd data where pyppmd's end flag has
-already risen: there the hidden data is zeros, or a few bits. Under the rapidgzip
-accelerator, a Deflate or BZip2 coder SHALL hand over to the standard-library decoder
-where a further stream starts, so the verdict is the standard library's.
+bytes of LZMA1 data, or the last few symbols of PPMd data that need no more input: there
+the hidden data is zeros, or a few bits. With `archivey-speedups` the PPMd check is
+7-Zip's own (the range coder's code is zero), which misses fewer such cuts. Under the
+rapidgzip accelerator, a Deflate or BZip2 coder SHALL hand over to the standard-library
+decoder where a further stream starts, so the verdict is the standard library's.
 
 #### Scenario: coder-chain matrix
 
@@ -368,7 +369,7 @@ where a further stream starts, so the verdict is the standard library's.
 | RISC-V + LZMA2 folder written by 7-Zip 24+ (`-mf=RISCV`), with or without a start offset | LZMA2 chain, then a staged RISC-V filter, returns original bytes; the member CRC32 verifies |
 | RISC-V coder with an odd start offset | `UnsupportedFeatureError` when the folder is planned |
 | Member with stored CRC32 | Terminal verification raises `CorruptionError` on mismatch |
-| PPMd without `pyppmd` | `PackageNotInstalledError` names `pyppmd` and the `[recommended]` extra |
+| PPMd without `pyppmd` or `archivey-speedups` | `PackageNotInstalledError` names `pyppmd` and the `[recommended]` extra |
 | AES + LZMA2 folder | Crypto stage decrypts before LZMA2 decompression |
 | LZ4 folder (`0x04f71104`) with `lz4` installed | Shared `Codec.LZ4` returns original bytes |
 | LZ4 folder without `lz4` | `PackageNotInstalledError` names `lz4` and the `[recommended]` extra |

@@ -526,7 +526,8 @@ class OptionalLibrary(StrEnum):
     """
 
     PYPPMD = "pyppmd"
-    """PPMd members in 7z and ZIP."""
+    """PPMd members in 7z and ZIP. archivey-speedups decodes them too, and is used
+    instead when it is installed and allowed."""
     INFLATE64 = "inflate64"
     """Deflate64 members in ZIP and 7z."""
     BROTLI = "brotli"
@@ -557,12 +558,12 @@ class OptionalLibrary(StrEnum):
     """``crc32c``: the CRC-32C of ``.sz`` files, used when ``google-crc32c`` is not
     installed."""
     ARCHIVEY_SPEEDUPS = "archivey_speedups"
-    """``archivey-speedups``: Rust versions of decoders archivey otherwise runs in
-    Python: CAB's LZX, Unix ``compress`` (``.Z``), LZO, 7z's BCJ2, ARM64 and RISC-V
-    filters, traditional ZIP encryption, the CRC-16 of LHA archives, and the LZFSE
-    and LZVN of DMG images. They give the same bytes and the same errors, faster.
-    The package is not on PyPI yet; until it is installed, this switch changes
-    nothing."""
+    """``archivey-speedups``: archivey's own Rust decoders, faster and safer than the
+    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd, in a child process), and,
+    in place of Python decoders, CAB's LZX, Unix ``compress`` (``.Z``), LZO, 7z's BCJ2,
+    ARM64 and RISC-V filters, traditional ZIP encryption, the CRC-16 of LHA archives,
+    and the LZFSE
+    and LZVN of DMG images. The results are the same either way."""
 
 
 OptionalLibraryStr = Literal[

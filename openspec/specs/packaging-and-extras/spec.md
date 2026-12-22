@@ -560,7 +560,8 @@ makes SHALL agree with it.
 #### Scenario: An excluded pyppmd refuses only the PPMd member
 
 - **WHEN** a caller opens a 7z archive that holds a PPMd member and a LZMA2 member with
-  `FormatPolicy(exclude_libraries={"pyppmd"})`, with `pyppmd` installed
+  `FormatPolicy(exclude_libraries={"pyppmd"})`, with `pyppmd` installed and
+  `archivey-speedups` not
 - **THEN** both members are listed
 - **AND** reading the PPMd member raises `PackageNotInstalledError` whose `missing`
   holds `pyppmd` with the policy as its `reason`

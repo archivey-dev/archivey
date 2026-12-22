@@ -45,10 +45,16 @@ set `process_isolation=ProcessIsolation.NONE`
 
 ### Faster decoders: archivey-speedups
 
-`pip install archivey-speedups` installs archivey's own Rust versions of decoders that archivey
-otherwise runs in Python: LZX in CAB files, BCJ2 and the ARM64 and RISC-V filters in 7z, Unix
-compress (`.Z`), LZO, ZipCrypto, LHA's CRC-16, and LZFSE and LZVN in macOS disk images. archivey
-uses it whenever it is installed, with the same results and the same errors as without it. It is
+`pip install archivey-speedups` installs archivey's own Rust decoders. They make some of what
+archivey decodes faster and safer, with the same results either way:
+
+- In place of Python decoders: LZX in CAB files, BCJ2 and the ARM64 and RISC-V filters in 7z, Unix
+  compress (`.Z`), LZO, ZipCrypto, LHA's CRC-16, and LZFSE and LZVN in macOS disk images.
+- In place of pyppmd: PPMd in 7z and ZIP. pyppmd is C code that has crashed on damaged files, so
+  archivey runs it in a child process. The Rust decoder doesn't need one, which about halves the
+  time for an archive of many small PPMd members, and it reads PPMd without pyppmd installed.
+
+archivey uses the package whenever it is installed. It is
 a separate package with its own version, not an extra, and has wheels for CPython 3.11 and later
 and for free-threaded 3.14t, on Linux (glibc and musl), macOS and Windows, on x86-64 and ARM64.
 There is no wheel for free-threaded 3.13t, and its source package does not build there: archivey

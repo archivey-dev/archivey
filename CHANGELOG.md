@@ -141,6 +141,12 @@ line. How to write the entry: see
   import loads about 90 fewer modules and takes about a third less time. A format
   written against `archivey.formats` loads its reader on the first open of that
   format, or earlier when detection first needs one of its probes or checks.
+- With archivey-speedups installed, PPMd members of 7z and ZIP archives decode with its
+  Rust decoder instead of pyppmd, in the caller's process rather than a child: an
+  archive of many small members reads in about half the time, and PPMd no longer needs
+  pyppmd. `backends_used` then names `archivey_speedups`, and
+  `exclude_libraries={"pyppmd"}` alone no longer refuses PPMd: list both packages to do
+  that.
 - With archivey-speedups installed, LHA and ARJ members of every compressed method
   archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
   old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,

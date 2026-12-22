@@ -51,7 +51,7 @@ ended the same way, PKWARE DCL Implode (method 10), decoded in core in pure Pyth
 ended by its own end code, and extended codecs when their backends are
 installed: Deflate64 (method 9, via `[recommended]`/`inflate64`), ZSTD (method 93, and
 20 from APPNOTE 6.3.7), PPMD (method 98, ZIP PPMd8 framing via
-`[recommended]`/`pyppmd`). A missing optional backend SHALL raise
+`archivey-speedups` or `[recommended]`/`pyppmd`). A missing optional backend SHALL raise
 `PackageNotInstalledError`. An unknown/unsupported method id SHALL
 raise `UnsupportedFeatureError`. `format_availability(ZIP)` SHALL report FULL
 when every optional ZIP member codec is installed, else PARTIAL with the missing
@@ -250,11 +250,10 @@ cannot find its end SHALL be passed by the same scan for its descriptor on its s
 bytes, with no key. The scan starts at the last 4 MiB the decode read and counts the
 bytes before them into the size it matches; a decode that read more than that past the
 data's end leaves the descriptor behind the scan's start, and the pass SHALL then end
-with the scan's error. A bit-3 PPMd member is decoded in a child process, like every
-PPMd member, except under `process_isolation=NONE`, which SHALL decode it in-process,
-fed in pieces. Several
-password candidates SHALL be confirmed on a kept prefix of the member's data
-(`archive-reading`, "A unit read once").
+with the scan's error. A bit-3 PPMd member that `pyppmd` decodes runs in a child
+process, like every such PPMd member, except under `process_isolation=NONE`, which SHALL
+decode it in-process, fed in pieces. Several password candidates SHALL be confirmed on a
+kept prefix of the member's data (`archive-reading`, "A unit read once").
 
 `stream_members()` SHALL yield each member with what its local header gives: `mode`,
 `create_system` and `comment` are `None`, `uid` and `gid` are `None` even when the local

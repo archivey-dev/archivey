@@ -183,8 +183,8 @@ class ChildLzhDecompressor(_KernelProxy):
         return self._child.flag("needs_input")
 
 
-class ChildZipLegacyDecompressor(_KernelProxy):
-    """``zip_legacy.Decompressor`` in a child."""
+class ChildEndInputDecompressor(_KernelProxy):
+    """``zip_legacy.Decompressor`` or ``ppmd.Decompressor`` in a child."""
 
     def decompress(self, data: bytes, max_length: int = -1) -> bytes:
         return self._call("decompress", data, max_length)
@@ -276,8 +276,13 @@ class ChildCodecs:
             )
         )
         self.zip_legacy = SimpleNamespace(
-            Decompressor=lambda method, size, flags=0: ChildZipLegacyDecompressor(
+            Decompressor=lambda method, size, flags=0: ChildEndInputDecompressor(
                 self.build("zip_legacy.Decompressor", method, size, flags)
+            )
+        )
+        self.ppmd = SimpleNamespace(
+            Decompressor=lambda *args, **kwargs: ChildEndInputDecompressor(
+                self.build("ppmd.Decompressor", *args, **kwargs)
             )
         )
         self.lzo1x = SimpleNamespace(

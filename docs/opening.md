@@ -348,10 +348,10 @@ never run on what you're sent. To add a format, build on it:
 ```python
 from archivey.types import OptionalLibrary as L
 
-NO_PPMD = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={L.PYPPMD, "inflate64"}))
+NO_DEFLATE64 = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={L.INFLATE64, "lz4"}))
 ```
 
-archivey then reads as if those packages weren't there. A PPMd member raises
+archivey then reads as if those packages weren't there. A Deflate64 member raises
 `PackageNotInstalledError` when you open it, while the other members can still be read; a `.lz4`
 file with `lz4` excluded doesn't open; and an accelerator such as rapidgzip under `AUTO` falls back
 to the standard library. The error's `missing` names the package, and its `reason` says the policy
