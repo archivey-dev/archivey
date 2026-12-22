@@ -126,3 +126,24 @@ def test_deb_wins_whatever_order_the_table_lists_deb_and_ar_in() -> None:
         timeout=60,
     ).stdout
     assert out.strip() == "True"
+
+
+def test_a_plugin_codec_never_goes_ahead_of_a_built_in_signature_it_extends() -> None:
+    """A plugin cannot refine a built-in format on its own word: a plugin codec whose
+    magic starts with ZIP's stays after ZIP's in the list detection tries."""
+    from archivey.formats import Magic, register_codec
+    from archivey.internal.format_adapter import registration_scope
+    from archivey.internal.registry import get_registry
+    from tests.test_codec_api import ToyHandler
+
+    longer = b"PK\x03\x04\x14\x00"
+
+    class ZipLike(ToyHandler):
+        magic = (Magic(0, longer),)
+
+    with registration_scope():
+        register_codec(ZipLike)
+        entries = get_registry().magic_entries()
+        zip_at = next(i for i, e in enumerate(entries) if e.format == ArchiveFormat.ZIP)
+        plugin_at = next(i for i, e in enumerate(entries) if e.magic == longer)
+        assert zip_at < plugin_at

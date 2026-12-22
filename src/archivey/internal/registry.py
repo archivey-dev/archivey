@@ -80,6 +80,7 @@ from archivey.types import (
     MissingComponent,
     OptionalLibrary,
     PluginContainer,
+    PluginStream,
     StreamFormat,
     TrailerSignature,
 )
@@ -245,8 +246,10 @@ class BackendRegistry:
         # Unique reader classes in registration order (a class may serve several formats).
         self._reader_classes: list[type[ReadBackend]] = []
         # Plugin backends (``archivey.formats.register_format``), kept apart so every
-        # detection table lists them after the built-in backends and the stream codecs:
-        # detection takes the first match in table order, so a built-in signal wins.
+        # detection table lists them after the built-in backends and core's stream
+        # codecs (a plugin codec's signatures come after those too, see
+        # ``magic_entries``). Detection also tries a plugin format's signatures in a
+        # later tier of its own, so a built-in signal wins either way.
         self._plugin_classes: list[type[ReadBackend]] = []
         # The backend with ``RAW_STREAMS``, which reads a bare single-file compressed
         # stream (``.gz``, ``.xz``): those formats have no ``_readers`` entry of their
@@ -390,15 +393,24 @@ class BackendRegistry:
         signature goes ahead of every shorter one at the same offset that it starts
         with, so a refinement stated as a longer signature (deb's ``!<arch>\\n`` then
         ``debian-binary``, over ar's ``!<arch>\\n``) wins whatever the table order.
-        A plugin's signatures come after all of them: a plugin cannot refine a
-        built-in format on its own word.
+        A plugin's signatures, a plugin codec's included, come after all of them and
+        take no part in that reordering: a plugin cannot refine a built-in format on
+        its own word. Detection holds that rule a second way too, by trying plugin
+        formats' signatures in a later tier of their own (``detection.py``).
         """
         builtin: list[MagicSignature] = []
+        plugin_codecs: list[MagicSignature] = []
         for cls in self._reader_classes:
             builtin.extend(cls.MAGIC)
         for codec in stream_codecs():
-            builtin.extend(codec.magic)
+            into = (
+                plugin_codecs
+                if isinstance(codec.stream_format, PluginStream)
+                else builtin
+            )
+            into.extend(codec.magic)
         entries = _longer_signatures_first(builtin)
+        entries.extend(plugin_codecs)
         for cls in self._plugin_classes:
             entries.extend(cls.MAGIC)
         return entries

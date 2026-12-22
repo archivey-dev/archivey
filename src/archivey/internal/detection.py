@@ -420,7 +420,8 @@ def _near_magic_settled(
     """Whether :func:`_match_magic` gives the same answer for every longer prefix.
 
     ``head`` is a prefix of the source, maybe shorter than the window. Signatures are
-    tried in table order, as :func:`_match_magic` tries them. A signature whose bytes
+    tried in the order :meth:`BackendRegistry.magic_entries` gives, as
+    :func:`_match_magic` tries them. A signature whose bytes
     are all in ``head`` matches or not, and no later byte changes that. One whose bytes
     in ``head`` already differ from it cannot match. Any other one could still match,
     so the answer is not settled. A match settles the answer unless a trailer can
