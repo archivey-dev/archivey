@@ -33,6 +33,7 @@ from archivey.internal import autoload, discovery
 from archivey.internal.format_adapter import register_hint, registration_scope
 from archivey.internal.format_table import HandlerEntry
 from archivey.internal.registry import get_registry
+from archivey.types import FormatSupport
 from tests.plugin_packages import ZOO_MAGIC, ZOO_MANIFEST, install, zoo_package
 from tests.test_codec_api import ToyHandler
 from tests.test_format_api_sequential import ToysHandler
@@ -191,8 +192,9 @@ def test_every_call_agrees_about_a_container(
         asking, known
     )
     if expected != UNKNOWN:
-        missing = format_availability(fmt).missing
-        assert bool(missing) == (expected == UNREADABLE)
+        # Not ``missing``, which may name an optional codec of ZIP's.
+        support = format_availability(fmt).support
+        assert (support is FormatSupport.NONE) == (expected == UNREADABLE)
 
 
 @pytest.mark.parametrize(("setup", "name", "expected"), _STREAMS)
