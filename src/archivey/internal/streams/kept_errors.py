@@ -5,7 +5,8 @@ decoder's recorded death (``DecoderChild``), a decompressor's deferred end error
 (``DecompressorStream``), the Adler-32 verdict of the zlib accelerator path
 (``zlib_codec``), a member stream's content verdict and its failed lazy open
 (``ArchiveStreamImpl``), a failed stream segment's decode error, raised again for a
-read past where it failed (``SegmentedStream``). The kept instance must never be the
+read past where it failed (``SegmentedStream``). A reader keeps the damage its listing
+ended on the same way (:func:`without_frames`). The kept instance must never be the
 one raised. A raise attaches a traceback, whose frames hold the stream, and the stream
 holds the instance: a cycle that only the garbage collector breaks, and until it runs,
 every local of those frames stays alive, a decoder holding a leased child process
@@ -62,6 +63,71 @@ def unraised(exc: _E) -> _E:
         return copy.copy(exc)
     except Exception:  # noqa: BLE001 - a type copy cannot rebuild: keep the instance
         return exc
+
+
+def without_frames(raised: _E) -> _E:
+    """A copy of ``raised`` that pins no frame, for an object that outlives the call.
+
+    For an error a reader keeps and hands to the caller as a value
+    (``MemberListReport.error``), where :class:`KeptError` keeps one only to raise it.
+    Its causes are copies too, of the same types, so ``__cause__`` is still the
+    decoder's own exception. The last of them is caused by an :class:`EarlierRaise`
+    that holds the whole traceback as text, so a printed error still shows where it
+    was raised. An exception that cannot be copied ends the chain there. Contexts are
+    only in the text: one can be an exception the caller is handling.
+
+    Raise :func:`copy_to_raise` of it, never the copy itself. ``raised`` is unchanged.
+    """
+    first_raise = EarlierRaise(
+        f"first raised here:\n{''.join(traceback.format_exception(raised))}"
+    )
+    kept = unraised(raised)
+    if kept is raised:
+        return raised
+    copied: BaseException = kept
+    for cause in _causes(raised):
+        cause_copy = unraised(cause)
+        if cause_copy is cause:
+            break
+        copied.__cause__ = cause_copy
+        copied = cause_copy
+    copied.__cause__ = first_raise
+    return kept
+
+
+def drop_frames(raised: BaseException) -> None:
+    """Take the frames off ``raised`` and its causes, once nothing raises it any more.
+
+    For an error whose copy (:func:`without_frames`) serves from now on, and which the
+    code that raised it may have kept too (a parser that raises it again)."""
+    for exc in (raised, *_causes(raised)):
+        exc.__traceback__ = None
+        # Cut, not cleaned: it can be an exception the caller is handling.
+        exc.__context__ = None
+
+
+def _causes(exc: BaseException) -> list[BaseException]:
+    """The explicit causes of ``exc``, nearest first, up to a repeat or a group, which
+    holds exceptions of its own."""
+    found: list[BaseException] = []
+    cause = exc.__cause__
+    while (
+        cause is not None
+        and cause is not exc
+        and not isinstance(cause, BaseExceptionGroup)
+        and all(cause is not seen for seen in found)
+    ):
+        found.append(cause)
+        cause = cause.__cause__
+    return found
+
+
+def copy_to_raise(kept: _E) -> _E:
+    """A copy of ``kept`` (:func:`without_frames`), with its causes, for one raise or
+    for one caller, whose frames then hold the copy and not ``kept``."""
+    again = unraised(kept)
+    again.__cause__ = kept.__cause__
+    return again
 
 
 @dataclass(frozen=True)

@@ -57,8 +57,8 @@ class _PasswordCandidatesExhausted(EncryptionError):
     """Internal marker: candidate decrypts failed or no candidate was supplied.
 
     An exception the provider itself raises, an ``EncryptionError`` included, never
-    reaches the code that catches this one (``ProviderStop``), so a backend can customize
-    true candidate exhaustion without rewriting a provider-side failure.
+    reaches the code that catches this one (``ProviderStop``), so a backend can
+    customize true candidate exhaustion without rewriting a provider-side failure.
     """
 
     def __init__(

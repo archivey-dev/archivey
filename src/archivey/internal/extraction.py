@@ -832,7 +832,7 @@ def _until_listing_damage(
     try:
         yield from pairs
     except CorruptionError as exc:
-        if exc is not reader._walk_error:
+        if not reader._is_listing_error(exc):
             raise
         found.append(exc)
 
@@ -1851,7 +1851,7 @@ class ExtractionCoordinator:
                 members_done += 1
 
         if listing_damage and any(
-            listing_damage[0] is error for _, error in reader._failed_at_end
+            reader._is_listing_error(error) for _, error in reader._failed_at_end
         ):
             # The walk raised for a member placement deals with: its result carries
             # the failure, unless a seekable read of the same bytes would not have
@@ -3918,10 +3918,15 @@ class ExtractionCoordinator:
                     "file's content, which a streaming pass cannot go back for",
                     member_name=original.name,
                 )
-            with contextlib.closing(reader._lazy_member_stream(original)) as reopened:
+            reopened = reader._lazy_member_stream(original)
+            try:
                 return self._write_file_atomic(
                     reopened, dest_path, transformed, keep_partial=True
                 )
+            finally:
+                # This run's own stream, so not ``close()``: that refuses inside a
+                # callback, and the caller may run this extraction in one.
+                reopened._close_owned()
         written_source = self._open_written_source(original, dest_path)
         if written_source is not None:
             # A file copy whose source this run wrote: its bytes come from that file,

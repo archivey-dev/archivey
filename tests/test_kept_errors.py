@@ -3,21 +3,30 @@ collector: no raise ties the stream to a traceback that holds the stream."""
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import gzip
 import io
 import os
+import tarfile
 import traceback
 import weakref
 import zipfile
-from collections.abc import Iterator
+import zlib
+from collections.abc import Callable, Iterator
 
 import pytest
 
 from archivey import open_archive
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.streams.decompressor_stream import DecompressorStream
-from archivey.internal.streams.kept_errors import EarlierRaise, KeptError
+from archivey.internal.streams.kept_errors import (
+    EarlierRaise,
+    KeptError,
+    copy_to_raise,
+    without_frames,
+)
+from archivey.reader import ArchiveReader
 from tests.conftest import CPYTHON
 from tests.test_decompressor_stream_read import _FailsOnFeed
 
@@ -214,3 +223,138 @@ def test_a_member_stream_whose_forward_verify_failed_is_freed_without_the_collec
         finally:
             streams.close()
         assert alive() is None
+
+
+def _tar_cut_in_its_second_member() -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for name in ("a", "b"):
+            info = tarfile.TarInfo(name)
+            info.size = 900
+            tar.addfile(info, io.BytesIO(name.encode() * 900))
+    return out.getvalue()[: 3 * 512 + 512 + 100]
+
+
+def _peeks(reader: ArchiveReader) -> None:
+    assert reader.members_report_if_available() is None
+    assert reader.members_report().error is not None
+
+
+def _raises_the_report_error(reader: ArchiveReader) -> None:
+    error = reader.members_report().error
+    assert error is not None
+    with contextlib.suppress(TruncatedError):
+        raise error
+
+
+def _lists(reader: ArchiveReader) -> None:
+    with contextlib.suppress(TruncatedError):
+        reader.members()
+
+
+def _iterates(reader: ArchiveReader) -> None:
+    with contextlib.suppress(TruncatedError):
+        for _ in reader:
+            pass
+
+
+def _passes(reader: ArchiveReader) -> None:
+    with contextlib.suppress(TruncatedError):
+        for _, stream in reader.stream_members():
+            if stream is not None:
+                stream.read(1)
+
+
+def _looks_up(reader: ArchiveReader) -> None:
+    with contextlib.suppress(TruncatedError):
+        reader.get("lost")
+
+
+def _verifies(reader: ArchiveReader) -> None:
+    assert reader.verify_all().structure_error is not None
+
+
+@pytest.mark.parametrize(
+    "ask",
+    [
+        _peeks,
+        _raises_the_report_error,
+        _lists,
+        _iterates,
+        _passes,
+        _looks_up,
+        _verifies,
+    ],
+)
+def test_a_stream_dropped_beside_a_damaged_listing_blocks_no_later_open(
+    ask: Callable[[ArchiveReader], None],
+) -> None:
+    """The reader keeps the error its listing ended on for as long as it lives. An
+    error with a traceback would keep the function that listed the archive alive too,
+    and with it the member stream that function never closed."""
+
+    def first_look(reader: ArchiveReader) -> None:
+        ask(reader)
+        stream = reader.open("a")
+        assert stream.read(1) == b"a"
+
+    data = _tar_cut_in_its_second_member()
+    with open_archive(io.BytesIO(data), format="tar") as reader:
+        first_look(reader)
+        assert reader.read("a") == b"a" * 900
+
+
+def test_a_listing_error_lives_as_long_as_the_caller_holds_it() -> None:
+    """Every call gives the caller the same error while they hold it, and a new one
+    after, which prints where the damage was first met."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for name in ("a", "b"):
+            info = tarfile.TarInfo(name)
+            info.size = 200_000
+            tar.addfile(info, io.BytesIO(bytes(info.size)))
+    data = bytearray(gzip.compress(out.getvalue(), 0))  # stored blocks
+    second_block = 10 + 5 + int.from_bytes(data[11:13], "little")
+    data[second_block + 1] ^= 0xFF  # its length no longer matches the complement
+    with open_archive(io.BytesIO(data)) as reader:
+        report = reader.members_report()
+        assert reader.members_report() is report
+        with pytest.raises(CorruptionError) as caught:
+            reader.members()
+        assert caught.value is report.error
+        message = str(report.error)
+        dropped = weakref.ref(report.error)
+        del report, caught
+        gc.collect()  # pytest's own references
+        assert dropped() is None
+        error = reader.members_report().error
+    assert isinstance(error, CorruptionError)
+    assert str(error) == message
+    assert isinstance(error.__cause__, EarlierRaise)
+    assert "zlib" in str(error.__cause__)
+
+
+def test_a_copy_without_frames_keeps_the_causes() -> None:
+    """The copy's cause is a copy of the decoder's exception, and the original keeps
+    its own traceback."""
+    try:
+        try:
+            raise zlib.error("bad block")
+        except zlib.error as exc:
+            raise CorruptionError("damaged") from exc
+    except CorruptionError as exc:
+        raised = exc
+    copied = without_frames(raised)
+    assert type(copied) is CorruptionError
+    assert copied is not raised
+    assert copied.__traceback__ is None
+    assert raised.__traceback__ is not None
+    cause = copied.__cause__
+    assert isinstance(cause, zlib.error)
+    assert cause is not raised.__cause__
+    assert cause.__traceback__ is None
+    assert isinstance(cause.__cause__, EarlierRaise)
+    assert "bad block" in str(cause.__cause__)
+    again = copy_to_raise(copied)
+    assert again is not copied
+    assert again.__cause__ is cause
