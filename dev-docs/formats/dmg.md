@@ -140,9 +140,11 @@ open stay within 64 MiB (`udif.OPEN_BUDGET`), else `ResourceLimitError`.
 
 1. `koly` block: segmented images and images with no property list are refused by
    name; the data fork, property list and `koly` block must lie inside the file and not
-   overlap. A code signature outside the file or overlapping another structure is
-   `ARCHIVE_STRUCTURE_INCONSISTENT` (`structure="code_signature"`) and ignored. Non-zero
-   bytes no structure covers are `ARCHIVE_TRAILING_DATA`.
+   overlap. A range past the end is `CorruptionError`, or `TruncatedError` when the
+   `koly` block is at offset 0, since a cut file then still has it. A code signature
+   outside the file or overlapping another structure is `ARCHIVE_STRUCTURE_INCONSISTENT`
+   (`structure="code_signature"`) and ignored. Non-zero bytes no structure covers are
+   `ARCHIVE_TRAILING_DATA`.
 2. Property list: at most 64 MiB, checked before a byte is read. Each `mish` table is
    checked (signature, version, run count against the `Data` length, every run inside
    the table and the data fork, a compressed run's stored length at most twice its
@@ -171,6 +173,9 @@ open stay within 64 MiB (`udif.OPEN_BUDGET`), else `ResourceLimitError`.
    A damaged or refused container beside other volumes does not stop the open: a
    refused one is `ARCHIVE_UNLISTED_DATA`, a damaged one raises after the others are
    listed.
+7. The same holds for a partition whose probe cannot be read (an unknown run type is
+   refused, a run that does not decode is damaged) and for a damaged HFS+ volume
+   header. An HFS+ volume refused for its journal refuses the image.
 
 The first listing, per volume (`_VolumeWalk`):
 
@@ -195,7 +200,9 @@ Damage in a catalog node stops that volume's listing: the members before it are
 delivered, the other volumes are listed, then the error is raised. A record whose name
 cannot be a path component (empty, `.`, `..`, or holding a NUL; a stored `/` is shown
 as `:`) is left out with everything inside it when it is a folder, and the volume's
-listing ends with `CorruptionError`, as for an orphan.
+listing ends with `CorruptionError`, as for an orphan. A folder record whose id an
+earlier one already has is left out the same way: the first is the folder and holds the
+contents.
 
 The first listing, per APFS container (`ApfsContainer.load`, also reached from
 `archive_info()`):
@@ -222,7 +229,8 @@ which member reads need) is counted against `max_metadata_bytes` on the listing'
 tracker (`DmgReader._keep`, through the adapter's `ReaderContext._keep_metadata` and
 `ListingLimitTracker.keep`), so it counts together with the members listed and, for an
 archive inside another, with what the outer levels keep. Unlike `charge_metadata`, the
-charge stays across listings.
+charge stays across listings. A listing a source `OSError` stopped starts its step over,
+and the bytes that step had already counted are not counted again (`apfs._ChargeOnce`).
 
 Per APFS volume, at the first listing (`ApfsVolume.walk`, then `_ApfsWalk`): one walk of
 the filesystem tree in key order keeps the inodes, directory records, extended

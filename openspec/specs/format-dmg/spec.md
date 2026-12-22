@@ -31,10 +31,12 @@ that overlap or leave their table's sector range, and stored ranges outside the 
 fork SHALL raise `CorruptionError`; a file that ends inside a run or the property list
 SHALL raise `TruncatedError`. An unknown run type, and a compressed run that declares
 more than 16 MiB decoded, SHALL raise `UnsupportedFeatureError` from the read that needs
-it, leaving other members readable. Every member read, on `open()` and on extraction,
-SHALL count in the archive-wide ratio (`DecoderLimits.max_ratio` times the image's
-size), as for ISO, whatever runs serve it, zero fill and the in-house decoders included.
-The format SHALL require a seekable source. A run's stored range SHALL be
+it, leaving other members readable; so does one in a partition's first bytes beside
+another volume, whose partition SHALL be reported as not listed. Every member read, on
+`open()` and on extraction, SHALL count in the archive-wide ratio
+(`DecoderLimits.max_ratio` times the image's size), as for ISO, whatever runs serve it,
+zero fill and the in-house decoders included. The format SHALL require a seekable
+source. A run's stored range SHALL be
 `data fork offset + mish data offset + compressed offset` for its compressed length,
 inside the data fork. A code-signature blob declared in the `koly` block SHALL be
 allowed and not verified; file bytes outside the declared structures SHALL be reported
@@ -130,6 +132,7 @@ extraction.
 | The private hard-link folders | Not listed |
 | `hello.txt` | `extra` lists `com.example.test` |
 | A catalog leaf whose next link points back | `CorruptionError` after the members before it |
+| Two folder records with one folder id | The first is the folder and holds the contents; `CorruptionError` after the other members |
 | A `/` in a stored name | Listed with `:` |
 | A symlink set only in the BSD mode | `SYMLINK` |
 | A journal with `start != end` | `UnsupportedFeatureError` naming the unreplayed journal |
