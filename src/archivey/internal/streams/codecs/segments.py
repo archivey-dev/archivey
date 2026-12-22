@@ -105,6 +105,7 @@ from archivey.internal.streams.decompressor_stream import (
     SeekPoint,
     release_decoder,
 )
+from archivey.internal.streams.streamtools.binaryio import resolve_seek
 from archivey.internal.streams.streamtools.slice import SlicingStream
 from archivey.types import BlockStart
 
@@ -1278,8 +1279,7 @@ class _ReadAtIO(io.RawIOBase):
 
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
-        base = {io.SEEK_SET: 0, io.SEEK_CUR: self._pos, io.SEEK_END: self._size}
-        self._pos = base[whence] + offset
+        self._pos = resolve_seek(offset, whence, pos=self._pos, end=lambda: self._size)
         return self._pos
 
     @override

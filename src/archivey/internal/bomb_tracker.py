@@ -41,6 +41,7 @@ from archivey.internal.streams.streamtools.binaryio import (
     ask_cheap_size,
     decode_to,
     read_blocking,
+    resolve_seek,
     source_byte_size,
 )
 
@@ -585,7 +586,7 @@ class _RatioCheck:
         before, unread = self._pos, self._unread
         if unread and whence == io.SEEK_CUR:
             # The decoder is past the kept bytes, the caller is not.
-            offset, whence = before - len(unread) + offset, io.SEEK_SET
+            offset, whence = max(0, before - len(unread) + offset), io.SEEK_SET
         try:
             position = self._seek_steps(offset, whence)
         except BaseException:
@@ -599,23 +600,7 @@ class _RatioCheck:
 
     def _seek_steps(self, offset: int, whence: int) -> int:
         """The seek, decoding a forward gap in steps so the checks judge it."""
-        if whence == io.SEEK_END:
-            # The decoder serves this by decoding to its end in one call: find the
-            # end from its cheap size, or by reading to it a step at a time.
-            size = source_byte_size(self._inner)
-            if size is None:
-                if not self._inner.seekable():
-                    # Refused before the drain, not after decoding it all.
-                    raise io.UnsupportedOperation("seek")
-                while True:
-                    data = read_blocking(self._inner, _GUARD_STEP)
-                    if not data:
-                        break
-                    self._pos += len(data)
-                    self._check(self._pos)
-                size = self._pos
-            offset, whence = size + offset, io.SEEK_SET
-        target = offset if whence == io.SEEK_SET else self._pos + offset
+        target = resolve_seek(offset, whence, pos=self._pos, end=self._find_end)
         while target - self._pos > _GUARD_STEP:
             step_to = self._pos + _GUARD_STEP
             self._pos = self._inner.seek(step_to)
@@ -625,6 +610,22 @@ class _RatioCheck:
         self._pos = self._inner.seek(target)
         self._check(self._pos)
         return self._pos
+
+    def _find_end(self) -> int:
+        """The decoded size. The decoder serves a ``SEEK_END`` by decoding to its end in
+        one call, so ask it for a cheap size, or read to the end a step at a time."""
+        size = source_byte_size(self._inner)
+        if size is not None:
+            return size
+        if not self._inner.seekable():
+            # Refused before the drain, not after decoding it all.
+            raise io.UnsupportedOperation("seek")
+        while True:
+            data = read_blocking(self._inner, _GUARD_STEP)
+            if not data:
+                return self._pos
+            self._pos += len(data)
+            self._check(self._pos)
 
     def tell(self, /) -> int:
         return self._pos - len(self._unread)
