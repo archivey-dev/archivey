@@ -1747,14 +1747,16 @@ because mirrors and servers behind one address can give one file different `ETag
 values. So a replacement within the same second (one `Last-Modified`) is missed. So is
 one behind a server that redirects each request to a new address, whose first answer
 there has nothing to be compared with: the advisory below is recorded for any redirect.
-One that starts to redirect, or drops the headers, only after the open is not reported.
-Without those headers, and on other stores, a replacement of the same length returns
-full ranges and nothing in the requests shows it, nor does a longer one on other stores:
-`cat_file` reports no total size, and a size request per fetch would double the request
-count. Member data with a checksum is checked when it is read to the end, so a change
-there most often raises `CorruptionError`; other bytes, such as an index, a TAR member
-or a partly read member, may come from the new file with no error. archivey records the
-advisory `SOURCE_CHANGE_UNDETECTABLE` at open, so silence never reads as "checked".
+The advisory is decided from the answer that gives the size, before any data is read, so
+a server that names a version there, but whose range answers have no such header or are
+redirected, is neither checked in full nor reported. Without those headers, and on other
+stores, a replacement of the same length returns full ranges and nothing in the requests
+shows it, nor does a longer one on other stores: `cat_file` reports no total size, and a
+size request per fetch would double the request count. Member data with a checksum is
+checked when it is read to the end, so a change there most often raises
+`CorruptionError`; other bytes, such as an index, a TAR member or a partly read member,
+may come from the new file with no error. archivey records the advisory
+`SOURCE_CHANGE_UNDETECTABLE` at open, so but for that server silence means "checked".
 Version pinning would close this for the stores that have versions; it is later work
 (fsspec-integration design §D7, tier 1). Accepted by the maintainer (2026-10-25, design
 §Decisions by the maintainer, item 3). Public: [remote.md §If the remote file

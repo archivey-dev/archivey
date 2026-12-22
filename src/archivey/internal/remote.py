@@ -727,11 +727,12 @@ class RangeSource(io.RawIOBase):
         # address when a URL redirects to one of several mirrors, which name versions
         # each their own way.
         self._validators: dict[str, Validator] = {}
-        # Whether every answer so far named a version and came from the address asked
-        # for, so a replacement of the same length is noticed. A server that redirects
-        # may send the next request to an address with nothing to compare against.
+        # Whether the answer that gave the size named a version and came from the
+        # address asked for, so a replacement of the same length is likely noticed. A
+        # server that redirects may send the next request to an address with nothing to
+        # compare against. ``SOURCE_CHANGE_UNDETECTABLE`` is decided from this before
+        # any range is read, so what the range answers name is not counted.
         self.names_versions = False
-        self._asked_address: str | None = None
         # What :meth:`fetch` has asked the file system for: one per request (a
         # request sent again counts again), and the bytes the file system returned.
         # Read by ``--track-io`` (``IoStats``).
@@ -1012,12 +1013,12 @@ class RangeSource(io.RawIOBase):
         from archivey.internal._http_range import asked_address, validator_of
 
         etag, modified = info.get("ETag"), info.get("Last-Modified")
-        self._asked_address = asked_address(self.path)
+        asked = asked_address(self.fs.encode_url(self.path))
         address = info.get("url")
         named = (
             validator_of(address, etag, modified) if isinstance(address, str) else None
         )
-        self.names_versions = named is not None and named.address == self._asked_address
+        self.names_versions = named is not None and named.address == asked
         # Older fsspec releases leave ``Last-Modified`` out, and an ``ETag`` alone is
         # not held against an answer that has both: the first range answer is kept then.
         if named is not None and named.modified is not None:
@@ -1026,10 +1027,7 @@ class RangeSource(io.RawIOBase):
     def _check_validator(self, validator: Validator | None) -> None:
         """Hold an answer to the version its address gave first, or keep it as that."""
         if validator is None:
-            self.names_versions = False
             return
-        if validator.address != self._asked_address:
-            self.names_versions = False
         first = self._validators.get(validator.address)
         if first is None:
             if len(self._validators) < MAX_ADDRESSES:

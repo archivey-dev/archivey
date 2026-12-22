@@ -86,11 +86,10 @@ def validator_of(
     return Validator(address.partition("?")[0], etag, modified)
 
 
-def asked_address(url: str) -> str:
-    """The :attr:`Validator.address` of an answer to ``url`` with no redirect."""
-    from yarl import URL  # aiohttp's own URL type: it normalizes as the request does
-
-    return str(URL(url)).partition("#")[0].partition("?")[0]
+def asked_address(url: Any) -> str:
+    """The :attr:`Validator.address` of an answer to ``url`` with no redirect. ``url``
+    is what the request sends: the file system's ``encode_url``."""
+    return str(url).partition("#")[0].partition("?")[0]
 
 
 def _validator(response: Any) -> Validator | None:

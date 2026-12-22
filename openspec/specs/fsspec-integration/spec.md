@@ -105,7 +105,7 @@ reader SHALL record `SOURCE_CHANGE_UNDETECTABLE` for it, naming that file in the
 | HTTP with `ETag` or `Last-Modified`, object replaced mid-read at the same length | The next fetch raises `SourceChangedError`; no `SOURCE_CHANGE_UNDETECTABLE` at open |
 | HTTP, another `ETag` with the same `Last-Modified`, or an answer from another mirror | Reads continue: servers of one file can name it differently |
 | HTTP server that redirects, to one address or to a new one each time | `SOURCE_CHANGE_UNDETECTABLE` at open; answers from an address seen before are still compared |
-| `ETag` in the answer that gave the size, none in the range answers read at open | `SOURCE_CHANGE_UNDETECTABLE` at open |
+| The answer that gives the size names a version with no redirect, and later answers name none or are redirected | No `SOURCE_CHANGE_UNDETECTABLE`: it is decided from the size answer, before any data is read. An answer that names a version is compared with the earlier ones from its address |
 | No version, no `ETag`, no `Last-Modified` | `SOURCE_CHANGE_UNDETECTABLE` at open; a shorter object raises `SourceChangedError` on the next fetch past its end; a longer one raises it over HTTP when an answer names the new size (`Content-Range`, `Content-Length`), and is not detected on a store whose answers name no size |
 | A file system that ignores ranges and returns the whole object | `OSError` on the first fetch, not `SourceChangedError` |
 | `DiagnosticPolicy.STRICT`, no version, no `ETag`, no `Last-Modified` | Opens; the diagnostic is collected, not raised |

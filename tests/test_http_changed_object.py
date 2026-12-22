@@ -17,7 +17,7 @@ import pytest
 pytest.importorskip("aiohttp")
 fsspec = pytest.importorskip("fsspec")
 
-from archivey import open_archive  # noqa: E402
+from archivey import ArchiveFormat, open_archive  # noqa: E402
 from archivey.diagnostics import DiagnosticCode  # noqa: E402
 from archivey.exceptions import SourceChangedError  # noqa: E402
 from archivey.internal._http_range import Validator  # noqa: E402
@@ -34,6 +34,8 @@ class _Server(ThreadingHTTPServer):
 
     data = OLD
     headers: dict[str, str]
+    # Sent with the answer to a ``HEAD`` alone.
+    size_headers: dict[str, str]
     redirects: list[str]
     count = 0
 
@@ -71,7 +73,8 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self.send_response(200)
             self.send_header("Accept-Ranges", "bytes")
-        for name, value in server.headers.items():
+        named = server.headers if body else server.headers | server.size_headers
+        for name, value in named.items():
             self.send_header(name, value)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -85,6 +88,7 @@ def servers() -> Iterator[list[_Server]]:
     for _ in range(3):
         server = _Server(("127.0.0.1", 0), _Handler)
         server.headers, server.redirects = {}, []
+        server.size_headers = {}
         threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
         made.append(server)
     try:
@@ -226,12 +230,37 @@ def test_a_server_that_redirects_is_reported(servers: list[_Server], path: str) 
     assert codes == [DiagnosticCode.SOURCE_CHANGE_UNDETECTABLE]
 
 
-def test_range_answers_with_no_version_are_reported(servers: list[_Server]) -> None:
-    """The size request named one, but no answer that carries data does."""
+def test_a_version_only_in_the_size_answer_is_not_reported(
+    servers: list[_Server],
+) -> None:
+    """A known gap: the advisory is decided from the size answer, before any data
+    arrives, and the range answers here name nothing to compare."""
     server = servers[0]
-    server.headers = {"ETag": '"a"'}
-    with _source(server) as src:
-        assert src.names_versions
-        server.headers = {}
-        src.read(10)
-        assert not src.names_versions
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("a.txt", b"hello")
+    server.data, server.size_headers = buf.getvalue(), {"ETag": '"a"'}
+    with open_archive(fsspec.open(f"{_base(server)}/x.zip")) as reader:
+        assert reader.read("a.txt") == b"hello"
+        assert not reader.diagnostics.retained
+
+
+@pytest.mark.parametrize(
+    "name", ["/x.zip", "/a%7Eb.zip", "/a%20b.zip", "/x.zip?k=a%2Fb"]
+)
+@pytest.mark.parametrize("encoded", [False, True])
+def test_an_escape_in_the_url_is_no_redirect(
+    servers: list[_Server], name: str, encoded: bool
+) -> None:
+    """The address is compared as the request sends it, which ``encoded=True`` leaves
+    as given."""
+    server = servers[0]
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("a.txt", b"hello")
+    server.data = buf.getvalue()
+    server.headers = {"ETag": '"a"', "Last-Modified": MON}
+    file = fsspec.open(_base(server) + name, encoded=encoded)
+    with open_archive(file, format=ArchiveFormat.ZIP) as reader:
+        assert reader.read("a.txt") == b"hello"
+        assert not reader.diagnostics.retained
