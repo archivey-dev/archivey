@@ -45,7 +45,11 @@ from archivey.internal.backends.zip.local_walk import _HeldBytes
 from archivey.internal.backends.zip.passwords import _UnconfirmedZipCryptoStream
 from archivey.internal.backends.zip.reader import _ClosesPayload
 from archivey.internal.backends.zip.zipcrypto import ZipCryptoDecryptStream, new_keys
-from archivey.internal.bomb_tracker import DecodeRatioGuard
+from archivey.internal.bomb_tracker import (
+    DecodeRatioGuard,
+    MemberRatioCheck,
+    ReadRatioTally,
+)
 from archivey.internal.format_adapter import _ForwardInput
 from archivey.internal.measurement import ByteCounter, SeekCounter
 from archivey.internal.password_confirm import UnverifiedPasswordReadWatch
@@ -59,6 +63,7 @@ from archivey.internal.streams.counting import (
     OutputCountingStream,
     SeekCountingStream,
 )
+from archivey.internal.streams.crypto import AesDecryptStream, AesParams
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.internal.streams.kept_ranges import KeptRangesStream
 from archivey.internal.streams.readahead import ReadAheadStream
@@ -69,7 +74,13 @@ from archivey.internal.streams.streamtools.slice import SharedView, SlicingStrea
 from archivey.internal.streams.streamtools.sparse import SparseStream
 from archivey.internal.streams.verify import VerifyingStream
 from archivey.internal.walk_handoff import MemberDataView
-from tests.streams_util import NonSeekableBytesIO
+from archivey.types import ArchiveMember, MemberType
+from tests.conftest import requires
+from tests.streams_util import (
+    FailsOnceAtCall,
+    NonSeekableBytesIO,
+    check_every_failure_can_be_retried,
+)
 from tests.test_decompressor_stream_read import _ScalingDecoder
 from tests.test_stream_bases import (
     _import_all_archivey_modules,
@@ -989,6 +1000,71 @@ def test_a_readall_over_short_reads_that_raised_loses_no_bytes(
     """The same over an inner whose bounded reads come back short, so a stream that
     gathers inner reads holds some when the failure comes."""
     _check_readall_retry(factory, _ShortFailsOnceMidway(DATA, at), prefix)
+
+
+def _aes(inner: BinaryIO) -> io.IOBase:
+    # Any bytes decrypt: CBC checks nothing.
+    return AesDecryptStream(inner, AesParams(key=bytes(16), iv=bytes(16)))
+
+
+def _member_ratio_check(inner: BinaryIO) -> io.IOBase:
+    check = MemberRatioCheck(
+        limits=DecoderLimits(),
+        member=ArchiveMember(name="m", type=MemberType.FILE, size=len(DATA)),
+        tally_key=0,
+        member_name="m",
+        tally=ReadRatioTally(),
+        static_size=None,
+        consumed=None,
+    )
+    check.attach(inner)
+    # Not a stream itself; the member stream over it makes the same calls.
+    return cast("io.IOBase", check)
+
+
+# An inner of this kind that the class never meets.
+_RETRY_INNER_NOT_MET: dict[tuple[type, str], str] = {
+    (ZipCryptoDecryptStream, "seek-moves"): (
+        "it reads a view of the archive, whose seek moves nothing before the next read"
+    ),
+}
+
+
+def _every_failure_params() -> list[ParameterSet]:
+    return [
+        *_retry_params(),
+        pytest.param(None, _aes, id="AesDecryptStream", marks=requires("cryptography")),
+        pytest.param(None, _member_ratio_check, id="MemberRatioCheck"),
+    ]
+
+
+@pytest.mark.parametrize("mode", ["seekable", "seek-moves", "forward-only"])
+@pytest.mark.parametrize(("cls", "factory"), _every_failure_params())
+def test_every_failed_read_or_seek_can_be_retried(
+    cls: type, factory: Factory, mode: str
+) -> None:
+    """The inner fails once at each of its reads and seeks in turn: the call after the
+    failure returns the bytes from ``tell()``, or raises, and never other bytes."""
+    if (cls, mode) in _RETRY_INNER_NOT_MET:
+        pytest.skip(_RETRY_INNER_NOT_MET[cls, mode])
+    seekable = mode != "forward-only"
+
+    def inner(wrap: Callable[[bytes], BinaryIO]) -> BinaryIO:
+        return cast("BinaryIO", factory(wrap(DATA)))
+
+    probe = FailsOnceAtCall(DATA, 0, seekable=seekable, seek_moves=False)
+    try:
+        stream = factory(probe)
+        stream.read(1)
+    except (ValueError, io.UnsupportedOperation):
+        pytest.skip("cannot read this inner")
+    can_seek = not isinstance(stream, io.IOBase) or stream.seekable()
+    stream.close()
+    if seekable and not can_seek:
+        pytest.skip("cannot seek over any inner")
+    assert check_every_failure_can_be_retried(
+        inner, seekable=seekable, seek_moves=mode == "seek-moves"
+    )
 
 
 def _check_readall_retry(

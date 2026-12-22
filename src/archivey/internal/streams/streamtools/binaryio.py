@@ -363,7 +363,12 @@ def readinto_or_read(stream: ReadableStream, b: WriteableBuffer) -> int:
     return n
 
 
-def read_exact(stream: ReadableStream, n: int) -> bytes:
+def read_exact(
+    stream: ReadableStream,
+    n: int,
+    *,
+    give_back: Callable[[bytes], None] | None = None,
+) -> bytes:
     """Read up to ``n`` bytes, treating a short non-empty return as "ask again".
 
     Stops only on empty (EOF) or once ``n`` bytes are gathered. That is the
@@ -372,6 +377,8 @@ def read_exact(stream: ReadableStream, n: int) -> bytes:
     (nothing ready on a non-blocking stream) is not EOF either, so it raises
     ``BlockingIOError``, as :func:`read_blocking` does. When ``None`` follows a
     short chunk, that chunk has already left the stream and is not returned.
+    The same goes for any raise after a short chunk. ``give_back``, when given, gets
+    those bytes before the raise goes on, for a caller that must keep them for a retry.
 
     This is the *exception*, not the default. Most bounded reads in the stream
     layer issue a plain ``inner.read(n)``, because their inner is full-count
@@ -431,14 +438,19 @@ def read_exact(stream: ReadableStream, n: int) -> bytes:
     # chunks: join wins every size, extend by 1.05-1.2x and prealloc by 1.3-1.5x.
     chunks = [data]
     gathered = len(data)
-    while gathered < n:
-        chunk: bytes | None = stream.read(n - gathered)
-        if not chunk:
-            if chunk is None:
-                raise BlockingIOError(_BLOCKING_READ_MESSAGE)
-            break
-        chunks.append(chunk)
-        gathered += len(chunk)
+    try:
+        while gathered < n:
+            chunk: bytes | None = stream.read(n - gathered)
+            if not chunk:
+                if chunk is None:
+                    raise BlockingIOError(_BLOCKING_READ_MESSAGE)
+                break
+            chunks.append(chunk)
+            gathered += len(chunk)
+    except BaseException:
+        if give_back is not None:
+            give_back(b"".join(chunks))
+        raise
     if gathered > n:
         # The excess is already consumed and cannot be given back, so this refuses
         # rather than clamps. Off the single-read fast path above, so it costs that

@@ -49,6 +49,14 @@ def _seek_to(stream: BinaryIO, target: int) -> bool:
     return True
 
 
+def _position_or_none(stream: BinaryIO) -> int | None:
+    """Where ``stream`` is, or ``None`` when it cannot say, without raising."""
+    try:
+        return stream.tell()
+    except (OSError, AttributeError, ValueError, io.UnsupportedOperation):
+        return None
+
+
 class ReadAheadStream(DelegatingStream):
     """Buffer reads of a full-count ``inner``, reading it at most once per ``read``.
 
@@ -222,10 +230,10 @@ class ReadAheadStream(DelegatingStream):
             # Follows seekable(), even for a target the buffer still holds: what a
             # seek may do does not depend on how far the buffer happens to reach.
             raise io.UnsupportedOperation("seek on a stream that cannot seek")
+        end = self._inner.tell() if self._buffer else 0
         if self._buffer and whence != io.SEEK_END:
             # A target inside the buffer moves the offset and leaves the inner where
             # it is, saving a seek on the inner.
-            end = self._inner.tell()
             begin = end - len(self._buffer)
             target = offset if whence == io.SEEK_SET else begin + self._offset + offset
             if begin <= target <= end:
@@ -234,7 +242,16 @@ class ReadAheadStream(DelegatingStream):
         if whence == io.SEEK_CUR:
             # The inner is ahead of the caller by the bytes still in the buffer.
             offset -= len(self._buffer) - self._offset
-        position = self._inner.seek(offset, whence)
+        try:
+            position = self._inner.seek(offset, whence)
+        except BaseException:
+            # The buffer holds the bytes just before the inner's position. A seek that
+            # moved the inner before it raised breaks that: ``tell()`` then answers
+            # where the inner is.
+            if self._buffer and _position_or_none(self._inner) != end:
+                self._buffer = b""
+                self._offset = 0
+            raise
         self._buffer = b""
         self._offset = 0
         self._held = None

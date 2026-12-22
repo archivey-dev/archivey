@@ -1524,8 +1524,11 @@ class ArchiveSource(ReadOnlyIOStream):
             self._pos = self._seek_target = self._stream().seek(offset, whence)
             self._resync_due = False
             return self._pos
-        except Exception as exc:
-            raise_recarried(exc)
+        except BaseException as exc:
+            # A seek that raised may have moved the source part of the way.
+            self._resync(exc)
+            if isinstance(exc, Exception):
+                raise_recarried(exc)
             raise
 
     @override
