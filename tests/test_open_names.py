@@ -362,6 +362,15 @@ def test_allows_refuses_a_format_nothing_goes_by(
             policy.allows(fmt)
 
 
+@pytest.mark.parametrize(
+    "value", ["zip", ContainerFormat.ZIP, OptionalLibrary.LZ4, None], ids=repr
+)
+def test_allows_takes_an_archive_format_only(value: Any) -> None:
+    with pytest.raises(ArchiveyUsageError, match="ArchiveFormat") as caught:
+        FormatPolicy().allows(value)
+    assert isinstance(caught.value, TypeError)
+
+
 def test_a_name_read_before_its_plugin_registers_works_after() -> None:
     fmt = ArchiveFormat("toys")
     policy = FormatPolicy(only={fmt.container, StreamFormat("toy"), StreamFormat.GZIP})
