@@ -28,7 +28,7 @@ from archivey import (
     CorruptionError,
     open_archive,
 )
-from archivey.exceptions import FilterRejectionError
+from archivey.exceptions import ExtractionError, FilterRejectionError
 from archivey.types import ExtractionStatus, OnProblem
 
 _PAYLOAD = bytes(range(256)) * 40
@@ -309,7 +309,7 @@ def test_a_report_and_its_members_survive_pickle_and_copy(
     locks, and the reader still opens a copied member."""
     (tmp_path / "a.txt").write_bytes(b"already here")
     with open_archive(io.BytesIO(build(b"hello"))) as reader:
-        with pytest.raises(archivey.ExtractionError) as caught:
+        with pytest.raises(ExtractionError) as caught:
             reader.extract_all(tmp_path)
         dup = duplicate(caught.value)
         assert type(dup) is type(caught.value)

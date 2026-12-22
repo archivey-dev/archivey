@@ -74,7 +74,7 @@ from archivey.internal.streams.codecs import (
     single_file_codecs,
     stream_codecs,
 )
-from archivey.internal.streams.codecs.deps import warn_import_failed
+from archivey.internal.streams.lazy_optional import warn_import_failed
 from archivey.types import (
     ArchiveFormat,
     ContainerFormat,

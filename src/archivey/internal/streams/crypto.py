@@ -37,7 +37,7 @@ from archivey.exceptions import (
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS, as_reported
 from archivey.internal.overrides import override
 from archivey.internal.resource_usage import ResourceUsageRecorder
-from archivey.internal.streams.codecs.deps import LazyOptional
+from archivey.internal.streams.lazy_optional import LazyOptional
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import (
     ReadOnlyIOStream,
