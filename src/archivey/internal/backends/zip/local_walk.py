@@ -1962,7 +1962,10 @@ class ForwardTail:
         header: no more than the data a stub could have prepended. A file read not
         told where the archive starts (``format=`` skips the detection that slices
         the stub off) would instead read a record the locator names in unkept bytes
-        within that shift; that takes a stub longer than the tail keeps. Otherwise the
+        within that shift; that takes a stub longer than the tail keeps. A locator
+        whose offset counts a stub that was cut off (``parser._counts_a_cut_stub``)
+        places the record past the one before it: the shift is negative, and the
+        parser's checks alone decide, as in ``find_end_record``. Otherwise the
         record the locator names is unseen, not missing. A split set is refused as
         from a file (``read_zip64_locator``); a corrupt locator is left to
         ``find_end_record``, which reads past it when the classic record needs

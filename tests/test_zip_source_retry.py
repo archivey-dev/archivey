@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from archivey import open_archive
-from archivey.exceptions import ArchiveyError, CorruptionError
+from archivey.exceptions import ArchiveyError, CorruptionError, EncryptionError
 from archivey.types import Verification
 from tests.conftest import requires
 from tests.zip_aes_fixture import build_aes_zip
@@ -239,17 +239,21 @@ def test_a_read_retried_after_a_source_error_gives_every_byte(
     assert inside > 5
 
 
-@pytest.mark.parametrize("size", [-1, 700], ids=["all", "short"])
-@pytest.mark.parametrize("layout", ["plain", "plain-bit3", "aes", "aes-bit3"])
+@pytest.mark.parametrize(
+    ("how", "size"),
+    [("pipe", -1), ("pipe", 700), ("pipe-large", -1), ("pipe-large", 1 << 20)],
+)
+@pytest.mark.parametrize("layout", _LAYOUTS)
 @pytest.mark.parametrize("method", [0, 8], ids=["stored", "deflated"])
 def test_a_retried_read_still_checks_the_member(
-    layout: str, method: int, size: int
+    layout: str, method: int, how: str, size: int
 ) -> None:
-    """A member whose check fails never reads clean, whichever source read fails."""
+    """A member whose check fails never reads clean, whichever source read fails, and
+    ends in the error it ends in when none does."""
     if layout.startswith("aes"):
         pytest.importorskip("cryptography")
     build, password = _LAYOUTS[layout]
-    content = _SOURCES["pipe"][0]
+    content = _SOURCES[how][0]
     built = bytearray(build(content, method))
     if layout.startswith("aes"):
         # The last byte of the authentication code.
@@ -260,18 +264,19 @@ def test_a_retried_read_still_checks_the_member(
         crc = zlib.crc32(content).to_bytes(4, "little")
         built = built.replace(crc, bytes([crc[0] ^ 1]) + crc[1:])
     data = with_plain_member(bytes(built))
-    source, _ = _source_and_error(data, None, password, size)
+    source, unfailing = _source_and_error(data, None, password, size, how)
+    assert unfailing in (CorruptionError, EncryptionError)
     for fail_at in range(source.reads):
-        failing, error = _source_and_error(data, fail_at, password, size)
+        failing, error = _source_and_error(data, fail_at, password, size, how)
         assert failing.failed
-        assert error in (CorruptionError, "outside a read"), fail_at
+        assert error in (unfailing, "outside a read"), fail_at
 
 
 def _source_and_error(
-    data: bytes, fail_at: int | None, password: object, size: int
+    data: bytes, fail_at: int | None, password: object, size: int, how: str
 ) -> tuple[_FailsOnce, object]:
     """The source, and the type of the error the first member's read ends in."""
-    source = _FailsOnce(data, fail_at, step=100, seekable=False)
+    source = _FailsOnce(data, fail_at, step=_SOURCES[how][1], seekable=False)
     in_read = False
     try:
         with open_archive(

@@ -1266,7 +1266,8 @@ class _PassData:
             try:
                 return owed + self._read_on(n - len(owed))
             except BaseException:
-                self._owed = owed + self._owed
+                if not self.done:  # else a verdict on the data withholds them
+                    self._owed = owed + self._owed
                 raise
         except ArchiveyError as exc:
             failure = self._as_read_failure(exc)
@@ -1290,7 +1291,8 @@ class _PassData:
         try:
             return head + self._read_part(n - need)
         except BaseException:
-            self._owed = head + self._owed
+            if not self.done:  # else a verdict on the data withholds them
+                self._owed = head + self._owed
             raise
 
     def _open_unless_done(self, n: int) -> None:
