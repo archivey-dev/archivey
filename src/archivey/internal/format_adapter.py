@@ -1433,6 +1433,7 @@ class _PluginAdapter(BaseArchiveReader):
                         member,
                         outer,
                         nest=random_access,
+                        repeat=repeat,
                     ),
                 )
         finally:
@@ -2167,8 +2168,12 @@ class _NestedData(io.RawIOBase):
         outer: ArchiveMember,
         *,
         nest: _OpenNest | None = None,
+        repeat: bool = False,
     ) -> None:
         self._stream = stream
+        # The listing read this archive, so what a read finds about the archive as a
+        # whole (bytes after its compressed stream, say) was reported then.
+        self._quiet = collector.archive_reports_muted if repeat else nullcontext
         # The inner archive, when its reader reads with random access (a view of a
         # seekable source): it can open the member again while the walk is inside it.
         self.nest = nest
@@ -2213,7 +2218,7 @@ class _NestedData(io.RawIOBase):
         stream = self._stream
         assert stream is not None
         try:
-            with self._collector.member_ids_from(self._first):
+            with self._collector.member_ids_from(self._first), self._quiet():
                 data = stream.read(len(buffer))
         finally:
             self._pass_on_diagnostics()
@@ -2226,7 +2231,7 @@ class _NestedData(io.RawIOBase):
             try:
                 stream = self._stream
                 if stream is not None:
-                    with self._collector.member_ids_from(self._first):
+                    with self._collector.member_ids_from(self._first), self._quiet():
                         stream.close()
                     self._pass_on_diagnostics()
             finally:
@@ -2283,6 +2288,7 @@ class _OpenNest:
             inner,
             listed,
             nest=self,
+            repeat=True,
         )
 
 

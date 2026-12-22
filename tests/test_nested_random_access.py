@@ -22,7 +22,7 @@ from archivey.internal.backends.deb_reader import DebReader
 from archivey.internal.backends.makeself_reader import MakeselfReader
 from archivey.internal.watched_take import take_watched
 from tests.streams_util import NonSeekableBytesIO
-from tests.test_deb import _deb, _tar
+from tests.test_deb import _ar, _deb, _tar
 from tests.test_format_api_nested import (
     BoxesHandler,
     BoxesReader,
@@ -362,6 +362,38 @@ def test_a_watched_take_needs_bytes_it_can_read_again() -> None:
     assert forward.offset == 0
     pipe = ForwardStream(io.BytesIO(b"x" * 100).read, lambda offset, n: None)
     assert take_watched(pipe, 10, lambda _: None) is None
+
+
+@pytest.mark.parametrize("order", [(3, 0), (2, 2), (3, 2, 1, 0, 1, 2, 3)])
+@pytest.mark.parametrize("outer", ["deb", "makeself"])
+def test_a_jump_back_reports_nothing_about_the_archive_again(
+    outer: str, order: tuple[int, ...]
+) -> None:
+    # Small members, so a decoder opened for any of them also meets the end of the gzip
+    # stream and the junk after it, which the listing reported.
+    files = {f"f{i}": _RANDOM.randbytes(3000) for i in range(4)}
+    junk = b"JUNK"
+    if outer == "deb":
+        control = _tar([("./", None), ("./control", b"Package: a\nVersion: 1\n")])
+        data = _ar(
+            (b"debian-binary", b"2.0\n"),
+            (b"control.tar", control),
+            (b"data.tar.gz", _tar(_members(files), "gz") + junk),
+        )
+    else:
+        payload = _tar(_members(files), "gz") + junk
+        data = _with_payload("gzip-2.7.1.run", payload)
+    reports: list[str] = []
+    with open_archive(
+        io.BytesIO(data), on_diagnostic=lambda d: reports.append(d.code)
+    ) as reader:
+        reader.members()
+        assert reports.count("archive_trailing_data") == 1
+        listed = list(reports)
+        for i in order:
+            assert reader.read(f"f{i}") == files[f"f{i}"]
+        assert reports == listed
+        assert reader.diagnostics.total_count == len(listed)
 
 
 def test_a_piped_makeself_archive_reads_as_before() -> None:
