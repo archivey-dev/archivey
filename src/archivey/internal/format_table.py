@@ -1,4 +1,5 @@
-"""Core's table of its own formats, in registration order.
+"""Core's table of its own formats, in registration order, and of its stream codecs
+(:data:`CORE_CODECS`).
 
 This is the first form of the manifest's entries (``openspec/changes/plugin-platform``,
 step 1). A reader written against ``archivey.formats`` does not register itself: its
@@ -31,7 +32,14 @@ import importlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from archivey.types import ArchiveFormat, MagicSignature, TrailerSignature
+from archivey.internal.streams.codecs.base import Codec
+from archivey.types import (
+    ArchiveFormat,
+    CompressionAlgorithm,
+    MagicSignature,
+    StreamFormat,
+    TrailerSignature,
+)
 
 if TYPE_CHECKING:
     from archivey.internal.registry import BackendRegistry
@@ -267,6 +275,89 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     ),
     ModuleEntry(f"{_BACKENDS}.tar.reader:TarReadBackend"),
     ModuleEntry(f"{_BACKENDS}.zip.reader:ZipReadBackend"),
+)
+
+
+@dataclass(frozen=True)
+class CodecEntry:
+    """A stream codec of core's, as data (plugin plan task 1.1a, design.md §6).
+
+    ``codec`` is the codec's id. The stream facet is ``stream``, the format of a file
+    compressed as a whole with it (``None`` for a coder only containers use),
+    ``extensions`` (the names such files are given besides the canonical one) and
+    ``magic`` as ``(offset, bytes)`` pairs. ``method`` is the compression method its
+    data runs, the one a ``FormatPolicy`` ``exclude=`` entry refuses it by (``None``
+    for an encoding that compresses nothing), and ``also_decodes`` the methods its data
+    runs too (every xz stream holds LZMA2 data). The policy's tables are to read these in step 2;
+    ``tests/test_format_table.py`` holds each entry's stream facet to its codec, its
+    method to ZIP's and 7z's method tables and the readers' calls by method, and both
+    to the policy's tables.
+    """
+
+    codec: Codec
+    method: CompressionAlgorithm | None
+    stream: StreamFormat | None = None
+    extensions: tuple[str, ...] = ()
+    magic: tuple[tuple[int, bytes], ...] = ()
+    also_decodes: tuple[CompressionAlgorithm, ...] = ()
+
+
+_M = CompressionAlgorithm
+_S = StreamFormat
+
+CORE_CODECS: tuple[CodecEntry, ...] = (
+    CodecEntry(Codec.STORED, _M.STORED, _S.UNCOMPRESSED),
+    CodecEntry(Codec.GZIP, _M.DEFLATE, _S.GZIP, magic=((0, b"\x1f\x8b"),)),
+    CodecEntry(Codec.BZIP2, _M.BZIP2, _S.BZIP2, magic=((0, b"BZh"),)),
+    CodecEntry(
+        Codec.XZ,
+        _M.XZ,
+        _S.XZ,
+        magic=((0, b"\xfd7zXZ\x00"),),
+        also_decodes=(_M.LZMA2,),
+    ),
+    CodecEntry(Codec.LZIP, _M.LZMA, _S.LZIP, magic=((0, b"LZIP"),)),
+    CodecEntry(Codec.LZMA_ALONE, _M.LZMA, _S.LZMA_ALONE),
+    CodecEntry(Codec.LZMA, _M.LZMA),
+    CodecEntry(Codec.LZMA2, _M.LZMA2),
+    CodecEntry(Codec.DEFLATE, _M.DEFLATE),
+    CodecEntry(Codec.ZLIB, _M.DEFLATE, _S.ZLIB, extensions=(".zlib",)),
+    CodecEntry(Codec.ZSTD, _M.ZSTD, _S.ZSTD, magic=((0, b"(\xb5/\xfd"),)),
+    CodecEntry(
+        Codec.LZ4,
+        _M.LZ4,
+        _S.LZ4,
+        magic=((0, b'\x04"M\x18'), (0, b"\x02!L\x18")),
+    ),
+    CodecEntry(Codec.BROTLI, _M.BROTLI, _S.BROTLI, extensions=(".brotli",)),
+    CodecEntry(
+        Codec.UNIX_COMPRESS, _M.LZW, _S.UNIX_COMPRESS, magic=((0, b"\x1f\x9d"),)
+    ),
+    CodecEntry(Codec.PPMD, _M.PPMD),
+    CodecEntry(Codec.DEFLATE64, _M.DEFLATE64),
+    CodecEntry(Codec.SHRINK, _M.SHRINK),
+    CodecEntry(Codec.IMPLODE, _M.IMPLODE),
+    CodecEntry(Codec.REDUCE, _M.REDUCE),
+    CodecEntry(Codec.DCL_IMPLODE, _M.DCL_IMPLODE),
+    CodecEntry(Codec.LZOP, _M.LZO, _S.LZOP, magic=((0, b"\x89LZO\x00\r\n\x1a\n"),)),
+    CodecEntry(
+        Codec.MOZLZ4,
+        _M.LZ4,
+        _S.MOZLZ4,
+        extensions=(".jsonlz4", ".baklz4"),
+        magic=((0, b"mozLz40\x00"),),
+    ),
+    CodecEntry(Codec.LZ4_BLOCK, _M.LZ4),
+    CodecEntry(Codec.BZIP3, _M.BZIP3, _S.BZIP3, magic=((0, b"BZ3v1"),)),
+    CodecEntry(
+        Codec.SNAPPY, _M.SNAPPY, _S.SNAPPY, magic=((0, b"\xff\x06\x00\x00sNaPpY"),)
+    ),
+    CodecEntry(
+        Codec.PBZX, _M.XZ, _S.PBZX, magic=((0, b"pbzx"),), also_decodes=(_M.LZMA2,)
+    ),
+    CodecEntry(Codec.LZO, _M.LZO),
+    CodecEntry(Codec.UU, None, _S.UU, extensions=(".uue",)),
+    CodecEntry(Codec.BASE64, None, _S.BASE64, extensions=(".base64",)),
 )
 
 
