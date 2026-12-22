@@ -1828,8 +1828,10 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
 - **Settled (0.4.0): the stream-source copy is small.** A read copies the member's
   packed bytes (nonsolid) or its solid stream up to the member into a synthetic archive
   with placeholder names (`internal/backends/rar/synthetic.py`); a pass copies batches
-  or runs of streams, and the whole archive only in the fallbacks §2.3 lists. Every copy
-  is charged to `SpoolLimits.max_bytes`. Design and measurements:
+  or runs of streams, and the whole archive only in the fallbacks §2.3 lists. Each
+  header is read again right before its data is copied: reading all the headers first
+  made a remote source fetch the archive twice. Every copy is charged to
+  `SpoolLimits.max_bytes`. Design and measurements:
   `openspec/changes/archive/2026-11-27-rar-synthetic-archives` (PR 1151). With `unrar`
   7.00 or later, the copies that would be whole (over 64 MiB, a member or solid chain
   the limit has no room for, a stream-source solid pass of several runs or whose whole

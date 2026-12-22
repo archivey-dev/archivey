@@ -140,6 +140,8 @@ line. How to write the entry: see
   it would replace and then fail. Its checks run before anything is removed, so a link
   refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will
   not create without Developer Mode leaves the old file there, still `EXTRACTED`.
+- `extract_all()` with a `members=` predicate on a solid RAR no longer keeps the data of
+  files whose copies the predicate did not select (since 0.6.2).
 
 ### Performance
 
@@ -152,6 +154,8 @@ line. How to write the entry: see
   archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
   old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,
   `speedup("zip_legacy")` and `speedup("adc")`.
+- A pass over a remote RAR whose members need `unrar`, and a read far into a remote
+  solid RAR, download the members once. They fetched most of the archive twice.
 
 ## [0.6.2] - 2026-12-15
 
