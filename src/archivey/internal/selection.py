@@ -210,6 +210,11 @@ def normalize_member_selector(
     """
     if members is None:
         return None
+    if isinstance(members, CollectionSelector):
+        # Already normalized (the extraction coordinator's own selection). It runs no
+        # caller code, and wrapped as a predicate it could not be asked ahead, so a
+        # solid RAR pass kept the source of copies that nobody selected.
+        return members
     if isinstance(members, bytes):
         # Like str below, bytes is iterable, so it must be refused before the
         # collection arm. It gets no list-wrapping advice: [b'notes.txt'] is itself
