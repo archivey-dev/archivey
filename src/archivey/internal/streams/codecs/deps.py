@@ -15,15 +15,27 @@ from archivey.internal import logs
 from archivey.types import OptionalLibrary
 
 
+def warn_import_failed(name: str, exc: Exception) -> None:
+    """Log that a package is installed and does not import (a broken wheel, a missing
+    shared library). The caller then treats it as absent."""
+    logs.streams.warning(
+        "%r is installed but failed to import (%r); archivey reads as "
+        "if it were absent.",
+        str(name),
+        exc,
+    )
+
+
 # Optional packages: resolved once via importlib (rather than static imports) because
 # several of these have no type stubs and are absent in the core-only environment. Absence
 # becomes a clear PackageNotInstalledError when the corresponding codec is opened.
 def _optional(name: str) -> ModuleType | None:
     try:
         return importlib.import_module(name)
-    except (
-        ImportError
-    ):  # pragma: no cover - the absent path runs in the core-only CI leg
+    except ImportError:  # pragma: no cover - runs in the core-only CI leg
+        return None
+    except Exception as exc:  # noqa: BLE001 - any import failure means absent
+        warn_import_failed(name, exc)
         return None
 
 
@@ -35,6 +47,8 @@ def _optional_zstd() -> tuple[ModuleType | None, OptionalLibrary | None]:
             return importlib.import_module(name), name
         except ImportError:
             continue
+        except Exception as exc:  # noqa: BLE001 - any import failure means absent
+            warn_import_failed(name, exc)
     return None, None
 
 
@@ -57,8 +71,16 @@ class LazyOptional:
     not repeat-safe in that way needs a lock.
     """
 
-    def __init__(self, name: OptionalLibrary, *, present: bool | None = None) -> None:
+    def __init__(
+        self,
+        name: OptionalLibrary,
+        *,
+        module: str | None = None,
+        present: bool | None = None,
+    ) -> None:
         self.name = name
+        # The module :meth:`load` imports: ``name``'s own, or one inside it.
+        self._import_name = module or str(name)
         # ``present=`` overrides the lookup: ``False`` stands for an absent package
         # (also one archivey does not use here), ``True`` for an installed one (tests).
         self._present = present
@@ -86,15 +108,10 @@ class LazyOptional:
         """
         if self._module is None and not self._import_failed and self.available():
             try:
-                self._module = importlib.import_module(self.name)
+                self._module = importlib.import_module(self._import_name)
             except Exception as exc:  # noqa: BLE001 - any import failure means absent
                 self._import_failed = True
-                logs.streams.warning(
-                    "%r is installed but failed to import (%r); archivey reads as "
-                    "if it were absent.",
-                    str(self.name),
-                    exc,
-                )
+                warn_import_failed(self.name, exc)
         return self._module
 
     def failed_in_child(self, exc: BaseException) -> None:
@@ -154,7 +171,8 @@ def unused_reason(package: OptionalLibrary) -> str:
 
 _LZ4_UNUSED = bool(unused_reason(OptionalLibrary.LZ4))
 lz4_frame = None if _LZ4_UNUSED else _optional("lz4.frame")
-lz4_block = None if _LZ4_UNUSED else _optional("lz4.block")
+# Not tried after a failed ``lz4.frame``: one package, reported once.
+lz4_block = None if lz4_frame is None else _optional("lz4.block")
 brotli = LazyOptional(OptionalLibrary.BROTLI)
 # compress-utils: only an accelerator, since LZO1X decodes in Python without it. It
 # keeps the GIL disabled (0.12.1, measured 2026-11-17 on 3.14t); lazy so that a

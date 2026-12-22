@@ -25,7 +25,6 @@ beside RAR's in ``rar.crypto`` and WinZip AES's in ``zip.aes``.
 
 from __future__ import annotations
 
-import importlib.util
 import io
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
@@ -38,6 +37,7 @@ from archivey.exceptions import (
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS, as_reported
 from archivey.internal.overrides import override
 from archivey.internal.resource_usage import ResourceUsageRecorder
+from archivey.internal.streams.codecs.deps import LazyOptional
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import (
     ReadOnlyIOStream,
@@ -51,6 +51,10 @@ from archivey.types import ArchiveFormat, MissingComponent, OptionalLibrary
 # The package name surfaced to users, and the single install hint every AES raise site
 # (here and in zip.aes) formats its message from.
 CRYPTO_PACKAGE = OptionalLibrary.CRYPTOGRAPHY
+# Imported when an archive first needs AES, with the module the stages below use.
+_ciphers = LazyOptional(
+    OptionalLibrary.CRYPTOGRAPHY, module="cryptography.hazmat.primitives.ciphers"
+)
 
 
 def note_crypto_use(usage: ResourceUsageRecorder | None) -> None:
@@ -260,12 +264,12 @@ class _CryptographyBackend(CryptoBackend):
 
 
 def _crypto_available() -> bool:
-    """Whether the crypto backend's package is importable.
+    """Whether the crypto backend's package is installed and imports.
 
     Wrapped in a function (rather than an import-time flag) so tests can simulate the
     package being absent by patching this symbol.
     """
-    return importlib.util.find_spec(CRYPTO_PACKAGE) is not None
+    return _ciphers.load() is not None
 
 
 def crypto_missing(

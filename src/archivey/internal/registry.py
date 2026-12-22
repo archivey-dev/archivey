@@ -74,6 +74,7 @@ from archivey.internal.streams.codecs import (
     single_file_codecs,
     stream_codecs,
 )
+from archivey.internal.streams.codecs.deps import warn_import_failed
 from archivey.types import (
     ArchiveFormat,
     ContainerFormat,
@@ -136,7 +137,8 @@ __all__ = [
 
 @functools.cache
 def _optional(name: str) -> ModuleType | None:
-    """Return the named module, or ``None`` when it (the optional extra) is not installed.
+    """Return the named module, or ``None`` when it (the optional extra) is not installed
+    or does not import.
 
     Memoized, because Python has no negative import cache: a *present* module is a
     ``sys.modules`` hit, but a **missing** one re-runs the finders over every
@@ -157,6 +159,9 @@ def _optional(name: str) -> ModuleType | None:
     try:
         return importlib.import_module(name)
     except ImportError:
+        return None
+    except Exception as exc:  # noqa: BLE001 - any import failure means absent
+        warn_import_failed(name, exc)
         return None
 
 
