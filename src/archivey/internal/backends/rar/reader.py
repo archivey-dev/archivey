@@ -3854,7 +3854,8 @@ class RarReader(BaseArchiveReader):
             cleanup()
             raise
         # Each member is held to its CRC32 by the run and verified on its own,
-        # so the exit code adds nothing; the password is known to be right.
+        # so the exit code adds nothing: the members are plaintext, or the password was
+        # proved before the run (``_batch_password``).
         owned = _UnrarOwnedStream(
             stdout, proc, has_verifiable_hash=True, encrypted=False
         )
@@ -3946,8 +3947,10 @@ class RarReader(BaseArchiveReader):
                 if view is not None:
                     if batch.tainted is None:
                         with _close_on_error(view):
-                            # No unverified-read report: the run's password was
-                            # proved for the salt this member has.
+                            # No unverified-read report: a plaintext member has
+                            # nothing to report, and an encrypted batch runs only
+                            # with a password proved for its salt
+                            # (``_batch_password``).
                             return self._payload_parts(view, member, track_output=False)
                     view.close()
             return self._open_member(member)

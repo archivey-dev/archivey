@@ -163,6 +163,11 @@ def test_a_batch_gives_what_reading_each_member_alone_gives(
     batched = _outcomes(BytesIO(data), password, prefix=prefix)
     monkeypatch.setattr(RarReader, "_nonsolid_pass_batches", lambda self: [])
     alone = _outcomes(BytesIO(data), password, prefix=prefix)
+    # The members each password's runs serve. The damage in ``c.txt`` ends the first
+    # run, so ``d.txt`` and ``e.txt`` are read alone after it.
+    proved = {"one": "ab" if change is _damaged else "abcde", "two": "fgh"}.get(
+        str(password), ""
+    )
     for (name, got, codes), (_, got_alone, codes_alone) in zip(
         batched, alone, strict=True
     ):
@@ -170,7 +175,10 @@ def test_a_batch_gives_what_reading_each_member_alone_gives(
             assert prefix is not None or not isinstance(got, bytes)
             continue
         assert got == got_alone, name
-        assert codes in (codes_alone, []), name
+        if version == "rar4" and prefix is not None and name[0] in proved:
+            assert codes_alone == ["encrypted_member_unverified"], name
+            codes_alone = []
+        assert codes == codes_alone, name
 
 
 @pytest.mark.parametrize("version", _VERSIONS)
