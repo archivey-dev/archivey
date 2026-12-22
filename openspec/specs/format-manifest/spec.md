@@ -159,7 +159,9 @@ and reported.
 | The package is missing | `detect_format()` names the format; `format_availability()` is `NONE`; the open names `pip install <distribution>` |
 | The package is missing, and the file is a sequential format inside gzip | The pair, never a plain `.gz` |
 | The package is installed and incompatible, unreadable, refused, not loaded, or lacks the format | The open says which, with the package's version |
-| The policy bars the package or the format | The format is detected; the policy's refusal comes first; no code of the package runs |
+| `providers=` leaves the package out | The format is detected by the table's signatures and extensions; the policy's refusal comes first; no code of the package runs |
+| `only=` or `exclude=` refuses the format | The format is detected as under any policy, so the package's content probe may run; the policy's refusal comes before its reader is imported |
+| The package has a content probe that accepts a stream archivey's own probe recognises (zlib) | archivey's format |
 | A policy lists the format or a library it reads with, and the package is missing | Accepted |
 | Another distribution claims its name or signature | Refused, installed or not, naming the owner |
 | `register_format()` claims its name | Refused, installed or not, naming the owner |
