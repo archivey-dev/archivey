@@ -33,7 +33,8 @@ anywhere; its listing SHALL end in that error.
 
 | Archive, salvage on | Expected |
 | --- | --- |
-| Intact | As without salvage; no salvage code |
+| Intact, every byte in a member, the directory or the end records | As without salvage; no salvage code |
+| Intact, with other bytes that hold no local header | As without salvage, plus one `ARCHIVE_REGION_SKIPPED` per range |
 | An entry deleted from the directory alone | Listed in its place and read, `MEMBER_HIDDEN`; nothing raised |
 | A ZIP appended to another | Both archives' members; a name in both is current in the appended one |
 | A stored member that is itself a ZIP | Its own members are not listed |

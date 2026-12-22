@@ -43,7 +43,12 @@ from archivey.formats import (
     SequentialReader,
     register_format,
 )
-from archivey.internal.backends.zip.salvage import _PaidRanges, unclaimed
+from archivey.internal.backends.zip.local_walk import LocalEntry
+from archivey.internal.backends.zip.salvage import (
+    _Descriptors,
+    _PaidRanges,
+    unclaimed,
+)
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.salvage import QuietSalvageState
 from archivey.types import PluginContainer
@@ -615,3 +620,26 @@ def test_a_directory_damaged_part_way() -> None:
     assert read.data == [_FILES[n] for n in read.names]
     assert set(read.found(SCAN)) == {"d.txt", "e.txt"}
     assert type(read.error) is type(default.error) is CorruptionError
+
+
+def test_a_small_file_of_failing_descriptor_lookups_is_cheap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each bit-3 header asks for a descriptor, and each planted signature is one more
+    place to compare, so 32 KB of them would make a million comparisons."""
+    header = struct.pack(
+        "<4sHHHHHIIIHH", b"PK\x03\x04", 20, 8, 8, 0, 0x21, 0, 0, 0, 1, 0
+    )
+    crafted = (header + b"a") * 530 + b"PK\x01\x02" * 4096
+    calls = 0
+    ending_at = _Descriptors._ending_at
+
+    def counted(self: _Descriptors, end: int, entry: LocalEntry) -> object:
+        nonlocal calls
+        calls += 1
+        return ending_at(self, end, entry)
+
+    monkeypatch.setattr(_Descriptors, "_ending_at", counted)
+    read = _Read(crafted + _make({"z.txt": b"z"}))
+    assert read.members[-1].name == "z.txt"
+    assert calls < 100_000

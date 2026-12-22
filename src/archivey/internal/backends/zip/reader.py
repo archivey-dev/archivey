@@ -1831,10 +1831,11 @@ class ZipReader(BaseArchiveReader):
         walk's replay log (``BaseArchiveReader._pull_replayable``). ``rank(slot)``
         orders the slots for which copy is current, the highest; salvage ranks the
         members it found below the listed ones (``_FoundMembers.rank``). Building a
-        member twice costs only an archive whose directory is out of data order. A
-        build that fails stops the first one there: the members before it are listed
-        as from a directory in data order, marked over the names built, and the
-        listing build raises the same error at the same member.
+        member twice costs only an archive whose directory is out of data order, or a
+        salvage listing that found a member (``_in_data_order``). A build that fails
+        stops the first one there: the members before it are listed as from a directory
+        in data order, marked over the names built, and the listing build raises the
+        same error at the same member.
         """
         names: list[str] = []
         with self._diagnostics_collector.muted():

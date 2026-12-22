@@ -69,8 +69,9 @@ _CHUNK = 1 << 18
 _MAX_HELD_SIGNATURES = 1 << 20
 # Descriptor lookups that fail may compare this many signature positions, plus one per
 # 16 bytes the searches examined: without a bound, headers and signatures planted
-# together would cost their product.
-_FREE_FAILED_CHECKS = 1 << 20
+# together would cost their product. Each comparison is a small read, about 6 µs, so the
+# fixed part costs a file of any size at most about half a second.
+_FREE_FAILED_CHECKS = 1 << 16
 
 
 def _find_local_header(window: bytes, start: int, stop: int) -> int | None:
