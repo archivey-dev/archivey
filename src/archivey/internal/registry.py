@@ -240,6 +240,7 @@ class BackendRegistry:
         self._plugin_classes: list[type[ReadBackend]] = []
         # A plugin container or stream name to its ``provider=``; one namespace.
         self._providers: dict[str, str | None] = {}
+        self._plugin_magic_cache: list[MagicSignature] | None = None
         # The backend with ``RAW_STREAMS``, which reads a bare single-file compressed
         # stream (``.gz``, ``.xz``): those formats have no ``_readers`` entry of their
         # own, so a codec registered later is readable too (``_backend_for``).
@@ -333,6 +334,22 @@ class BackendRegistry:
         :class:`~archivey.StreamFormat`) of this name."""
         return is_core_name(name) or name in self.plugin_names(type(name))
 
+    def knows_unusable_name(self, name: ContainerFormat | StreamFormat) -> bool:
+        """Whether an installed package that cannot be used has a format of this name:
+        then a call with it says what is wrong with the package."""
+        return self._unusable(name) is not None
+
+    def _unusable(
+        self, name: ContainerFormat | StreamFormat
+    ) -> MissingComponent | None:
+        from archivey.internal import autoload
+
+        # A manifest lists containers only, so far.
+        if not isinstance(name, ContainerFormat) or self.knows_name(name):
+            return None
+        why = autoload.why_unusable(name)
+        return why[1] if why is not None and why[0] == name else None
+
     def plugin_names(self, role: type[OpenName]) -> set[OpenName]:
         """The container or stream names registered beside archivey's constants."""
         names: Iterable[OpenName | None] = (
@@ -414,22 +431,25 @@ class BackendRegistry:
         for fmt in backend_cls.FORMATS:
             self._readers[fmt] = backend_cls
         self._extension_map_cache = None
+        self._plugin_magic_cache = None
 
     def plugin_backends(self) -> tuple[type[ReadBackend], ...]:
         """The backends :meth:`register_plugin_backend` registered, in that order."""
         return tuple(self._plugin_classes)
 
     def save_plugin_state(self) -> Callable[[], None]:
-        """Save what :meth:`register_plugin_backend` writes; the result restores it."""
+        """Save what :meth:`register_plugin_backend` writes; the result restores it, as
+        many times as it is called."""
         readers = dict(self._readers)
         plugin_classes = list(self._plugin_classes)
         providers = dict(self._providers)
 
         def restore() -> None:
-            self._readers = readers
-            self._plugin_classes = plugin_classes
-            self._providers = providers
+            self._readers = dict(readers)
+            self._plugin_classes = list(plugin_classes)
+            self._providers = dict(providers)
             self._extension_map_cache = None
+            self._plugin_magic_cache = None
 
         return restore
 
@@ -448,7 +468,9 @@ class BackendRegistry:
         A plugin's signatures, a plugin codec's included, come after all of them and
         take no part in that reordering: a plugin cannot refine a built-in format on
         its own word. Detection holds that rule a second way too, by trying plugin
-        formats' signatures in a later tier of their own (``detection.py``).
+        formats' signatures in a later tier of their own (``detection.py``). Among the
+        plugins the one registered first is asked first, whatever the lengths, and
+        among one provider's formats a longer signature goes ahead as above.
         """
         builtin: list[MagicSignature] = []
         plugin_codecs: list[MagicSignature] = []
@@ -459,9 +481,21 @@ class BackendRegistry:
             into.extend(codec.magic)
         entries = _longer_signatures_first(builtin)
         entries.extend(plugin_codecs)
-        for cls in self._plugin_classes:
-            entries.extend(cls.MAGIC)
+        entries.extend(self._plugin_magic())
         return entries
+
+    def _plugin_magic(self) -> list[MagicSignature]:
+        if self._plugin_magic_cache is None:
+            by_owner: dict[object, list[MagicSignature]] = {}
+            for cls in self._plugin_classes:
+                provider = self._providers.get(cls.FORMATS[0].container)
+                # Without a provider nothing says two formats have one owner.
+                owner = cls if provider is None else provider
+                by_owner.setdefault(owner, []).extend(cls.MAGIC)
+            self._plugin_magic_cache = [
+                sig for own in by_owner.values() for sig in _order_longer_first(own)
+            ]
+        return self._plugin_magic_cache
 
     def inner_magic_entries(self) -> list[MagicSignature]:
         """Magic the inner-container probe matches in decoded bytes (``INNER_MAGIC``).
@@ -735,8 +769,14 @@ class BackendRegistry:
         backend_cls = self._backend_for(fmt)
         if backend_cls is None:
             # No backend, so no source shape to report: the SEEKABLE default stands as
-            # the conservative answer.
-            return FormatAvailability(fmt, FormatSupport.NONE, ())
+            # the conservative answer. An installed package that cannot be used may
+            # have the name, and then says why.
+            missing = tuple(
+                component
+                for name in (fmt.container, fmt.stream)
+                if (component := self._unusable(name)) is not None
+            )
+            return FormatAvailability(fmt, FormatSupport.NONE, missing)
         return self._backend_availability(
             fmt,
             backend_cls,
@@ -947,7 +987,7 @@ class BackendRegistry:
         availability = self.format_availability(fmt, excluded=excluded)
         if availability.support is FormatSupport.NONE:
             backend_cls = self._backend_for(fmt)
-            if backend_cls is None:
+            if backend_cls is None and not availability.missing:
                 raise UnsupportedFeatureError(
                     f"No read backend registered for format {fmt.display_name}",
                     source_format=fmt,
@@ -1012,7 +1052,9 @@ _core_lock = threading.RLock()
 # What the registry and the spellings held before the first attempt to register core,
 # taken once. Every attempt starts from it, so a retry starts clean even when the undo
 # of an earlier attempt was itself cut short (a second Ctrl-C).
-_before_core: tuple[Callable[[], None], dict[str, ArchiveFormat]] | None = None
+_before_core: tuple[tuple[Callable[[], None], ...], dict[str, ArchiveFormat]] | None = (
+    None
+)
 
 
 def _core_lock_holds() -> int:
@@ -1054,19 +1096,21 @@ if hasattr(os, "register_at_fork"):
 
 
 def _restore_before_core() -> None:
-    """Put the registry's built-in backends and the spellings back to
-    :data:`_before_core`."""
+    """Put the registry, what is known of the installed plugin packages, and the
+    spellings back to :data:`_before_core`."""
     from archivey.internal import format_args
 
     assert _before_core is not None
-    restore_builtins, spellings = _before_core
-    restore_builtins()
+    restores, spellings = _before_core
+    for restore in restores:
+        restore()
     format_args._plugin_spellings.clear()
     format_args._plugin_spellings.update(spellings)
 
 
 def _register_core_formats() -> None:
-    """Register core's own formats, once (``format_table.register_core_backends``).
+    """Register core's own formats, once (``format_table.register_core_backends``),
+    then those of the installed plugin packages (``autoload.register_installed``).
 
     Another thread that asks meanwhile waits for the lock, so it never sees a registry
     with part of core in it. An attempt that fails part way (an import error, or
@@ -1080,7 +1124,7 @@ def _register_core_formats() -> None:
     with _core_lock:
         if _core_state != _CORE_NOT_LOADED:
             return
-        from archivey.internal import format_args
+        from archivey.internal import autoload, format_args
         from archivey.internal.format_table import register_core_backends
 
         loaded = False
@@ -1088,13 +1132,19 @@ def _register_core_formats() -> None:
             _core_state = _CORE_LOADING
             if _before_core is None:
                 _before_core = (
-                    _registry.save_builtin_state(),
+                    (
+                        # In this order: the first writes ``_readers`` whole too.
+                        _registry.save_plugin_state(),
+                        _registry.save_builtin_state(),
+                        autoload.save(),
+                    ),
                     dict(format_args._plugin_spellings),
                 )
             else:
                 _restore_before_core()
             try:
                 register_core_backends(_registry)
+                autoload.register_installed(_registry)
                 loaded = True
             finally:
                 if not loaded:
@@ -1104,11 +1154,13 @@ def _register_core_formats() -> None:
 
 
 def get_registry() -> BackendRegistry:
-    """The process-wide :class:`BackendRegistry`, with core's own formats registered.
+    """The process-wide :class:`BackendRegistry`, with core's own formats and those of
+    the installed plugin packages registered.
 
     The first call registers core's table and imports only the reader modules written
     against ``BaseArchiveReader``; a handler module loads on the first open, probe or
-    check of its format. ``import archivey`` imports no reader module
+    check of its format. Of an installed package it reads the manifest and imports
+    nothing. ``import archivey`` imports no reader module
     (``tests/test_import_cost.py``).
     """
     if _core_state != _CORE_LOADED:

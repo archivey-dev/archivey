@@ -478,7 +478,8 @@ SHALL receive the caller's `password=` through `NeedsPassword` like any plugin.
 The system SHALL let a package outside archivey add a read-only format by subclassing
 `archivey.formats.FormatHandler` and one of `archivey.formats.IndexedReader` or
 `archivey.formats.SequentialReader`, and calling
-`archivey.formats.register_format()`. A plugin reader SHALL NOT subclass or see
+`archivey.formats.register_format()`, or being installed with a manifest that names the
+handler (`format-manifest`). A plugin reader SHALL NOT subclass or see
 `BaseArchiveReader`. An internal adapter SHALL present it as an ordinary
 `ArchiveReader`.
 
@@ -624,10 +625,10 @@ is set.
 
 `register_format()` and `register_codec()` SHALL take `provider=`, the name of the
 distribution that ships the handler, `None` by default. A value that is not a
-distribution name, and archivey's own name, SHALL be refused with `ArchiveyUsageError`,
-with nothing registered. `FormatInfo.provider` SHALL be that name in its normalized form
-(PEP 503), of the container's plugin or else the compression's, and `"archivey"` for a
-built-in format.
+distribution name, archivey's own name, and the name of an installed plugin package
+SHALL be refused with `ArchiveyUsageError`, with nothing registered.
+`FormatInfo.provider` SHALL be that name in its normalized form (PEP 503), of the
+container's plugin or else the compression's, and `"archivey"` for a built-in format.
 
 #### Scenario: provider
 

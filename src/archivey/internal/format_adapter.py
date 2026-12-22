@@ -57,6 +57,7 @@ from archivey.exceptions import (
     ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
+    PackageNotInstalledError,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
@@ -102,6 +103,7 @@ from archivey.internal.config import (
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.detection import INNER_CONTAINER_PROBE_BYTES
 from archivey.internal.diagnostics_collector import DiagnosticCollector
+from archivey.internal.discovery import PluginRefusedError
 from archivey.internal.format_args import (
     add_plugin_spellings,
     plugin_spelling_clash,
@@ -197,6 +199,7 @@ from archivey.types import (
     MagicSignature,
     MemberStreams,
     MemberType,
+    MissingComponent,
     StreamFormat,
     Verification,
 )
@@ -4384,14 +4387,65 @@ class _PluginBackend(ReadBackend):
     HANDLER: ClassVar[str | type[FormatHandler]]
     """The handler, or its dotted path until the first open of the format."""
 
+    LOAD: ClassVar[Callable[[str], object]] = staticmethod(load)
+    """What imports ``HANDLER``: an installed package's own loader, which runs only that
+    package's files."""
+
+    PROVIDER: ClassVar[str | None] = None
+    """The installed package whose manifest the entry comes from, or ``None``."""
+
     @classmethod
     def handler(cls) -> type[FormatHandler]:
         """The handler this backend reads with, imported now if it was not yet."""
         if isinstance(cls.HANDLER, str):
-            handler = load(cls.HANDLER)
+            handler = cls.LOAD(cls.HANDLER)
+            if cls.PROVIDER is not None:
+                cls._check_loaded(handler)
             assert isinstance(handler, type) and issubclass(handler, FormatHandler)
             cls.HANDLER = handler
         return cls.HANDLER
+
+    @classmethod
+    def _check_loaded(cls, handler: object) -> None:
+        """Refuse an installed package's handler that is not what its manifest says."""
+        fmt = cls.FORMATS[0]
+        shape = SequentialFormatHandler if cls.STREAM_PAIRS else IndexedFormatHandler
+        if not (isinstance(handler, type) and issubclass(handler, shape)):
+            problem = f"is no {shape.__name__}"
+        elif getattr(handler, "format", None) != fmt:
+            problem = f"does not read {fmt.display_name}"
+        else:
+            return
+        raise PluginRefusedError(
+            f"{cls.PROVIDER} names {cls.HANDLER!r} in its manifest, which {problem}"
+        )
+
+    @classmethod
+    def handler_for_open(cls, archive_name: str | None) -> type[FormatHandler]:
+        """:meth:`handler`, where a package that cannot be used is the caller's to
+        hear about: one refused, or one whose module imports something missing."""
+        try:
+            return cls.handler()
+        except (PluginRefusedError, ImportError) as exc:
+            if cls.PROVIDER is None:
+                raise
+            reason = (
+                str(exc)
+                if isinstance(exc, PluginRefusedError)
+                else f"importing {cls.HANDLER} failed: {exc}"
+            )
+            fmt = cls.FORMATS[0]
+            raise PackageNotInstalledError(
+                f"Format {fmt.display_name} is not available: the package "
+                f"{cls.PROVIDER} cannot be used: {reason}",
+                missing=(
+                    MissingComponent(
+                        cls.PROVIDER, f"pip install {cls.PROVIDER}", reason=reason
+                    ),
+                ),
+                source_format=fmt,
+                archive_name=archive_name,
+            ) from exc
 
     @override
     def open_read(
@@ -4410,7 +4464,7 @@ class _PluginBackend(ReadBackend):
         end_offset: int | None = None,
         program_resources: ProgramResources | None = None,
     ) -> _PluginAdapter:
-        handler = self.handler()
+        handler = self.handler_for_open(archive_name)
         common = (
             handler(),
             source,
@@ -4548,30 +4602,14 @@ def _check_plugin(plugin: type[FormatHandler]) -> ArchiveFormat:
                 else "an indexed format inside a compression stream is not supported"
             )
         )
-    registry = get_registry()
-    registry.check_new_name(plugin.__name__, fmt.container)
-    for each in (fmt, *(compressed_formats(fmt) if sequential else ())):
-        clash = plugin_spelling_clash(each)
-        if clash is not None:
-            spelling, owner = clash
-            raise ArchiveyUsageError(
-                f"{plugin.__name__}: format= spelling {spelling!r} already names "
-                f"{owner.display_name}; choose a container name no "
-                "format uses"
-            )
+    check_requires(plugin.__name__, plugin.requires)
+    if plugin.probe is not None and not callable(plugin.probe):
+        raise ArchiveyUsageError(f"{plugin.__name__}.probe must be callable or None")
     for ext in plugin.extensions:
         if not ext.startswith(".") or len(ext) < 2:
             raise ArchiveyUsageError(
                 f"{plugin.__name__}: extension {ext!r} must be a dot followed by at "
                 "least one character"
-            )
-    claimed = {ext.lower(): owner for ext, owner in registry.extension_map().items()}
-    for ext in _extensions(plugin, fmt, sequential=sequential):
-        owner = claimed.get(ext.lower())
-        if owner is not None:
-            raise ArchiveyUsageError(
-                f"{plugin.__name__}: extension {ext!r} is already claimed by "
-                f"{owner.display_name}"
             )
     for magic in plugin.magic:
         if magic.offset < 0 or not magic.data:
@@ -4579,20 +4617,95 @@ def _check_plugin(plugin: type[FormatHandler]) -> ArchiveFormat:
                 f"{plugin.__name__}: magic {magic!r} needs a non-negative offset "
                 "and at least one byte"
             )
-        end = magic.offset + len(magic.data)
-        if sequential and end > INNER_CONTAINER_PROBE_BYTES:
+    entry = entry_of(plugin)
+    _check_entry(plugin.__name__, entry)
+    for ext, owner in _taken_extensions(entry).items():
+        raise ArchiveyUsageError(
+            f"{plugin.__name__}: extension {ext!r} is already claimed by "
+            f"{owner.display_name}"
+        )
+    return fmt
+
+
+def _check_entry(who: str, entry: HandlerEntry) -> None:
+    """Refuse a format of ``who`` (a handler, or an installed package) that archivey
+    cannot take beside the ones it has: its name or a ``format=`` spelling is another's,
+    or a signature of a sequential format ends too late."""
+    fmt = entry.format
+    get_registry().check_new_name(who, fmt.container)
+    for each in (fmt, *(compressed_formats(fmt) if entry.sequential else ())):
+        clash = plugin_spelling_clash(each)
+        if clash is not None:
+            spelling, owner = clash
+            raise ArchiveyUsageError(
+                f"{who}: format= spelling {spelling!r} already names "
+                f"{owner.display_name}; choose a container name no "
+                "format uses"
+            )
+    for offset, data in entry.magic:
+        end = offset + len(data)
+        if entry.sequential and end > INNER_CONTAINER_PROBE_BYTES:
             # Detection finds a sequential format inside a compression stream by this
             # magic, in the bytes it already decodes for TAR's: one that ends later
             # would make it decode more.
             raise ArchiveyUsageError(
-                f"{plugin.__name__}: magic {magic!r} ends at byte {end}; a sequential "
-                f"format's magic must end within the first {INNER_CONTAINER_PROBE_BYTES} "
-                "bytes"
+                f"{who}: magic 0x{data.hex()} at offset {offset} ends at byte {end}; a "
+                "sequential format's magic must end within the first "
+                f"{INNER_CONTAINER_PROBE_BYTES} bytes"
             )
-    if plugin.probe is not None and not callable(plugin.probe):
-        raise ArchiveyUsageError(f"{plugin.__name__}.probe must be callable or None")
-    check_requires(plugin.__name__, plugin.requires)
-    return fmt
+
+
+def _taken_extensions(entry: HandlerEntry) -> dict[str, ArchiveFormat]:
+    """The extensions of ``entry``, and those of a sequential format's compressed pairs,
+    that another format has, with that format."""
+    claimed = {
+        ext.lower(): owner for ext, owner in get_registry().extension_map().items()
+    }
+    return {
+        ext: owner
+        for ext in _extensions(entry)
+        if (owner := claimed.get(ext.lower())) is not None
+    }
+
+
+def register_found(
+    registry: BackendRegistry,
+    entry: HandlerEntry,
+    *,
+    provider: str,
+    load: Callable[[str], object],
+) -> list[str]:
+    """Register a format of the installed package ``provider``, whose code ``load``
+    imports; return what was left out of it.
+
+    An extension is weak evidence, which unrelated formats share, so one that is taken
+    is left out alone. A name or a signature that is taken refuses the format.
+    """
+    who = f"the format {entry.format.container.value!r} of {provider}"
+    _check_entry(who, entry)
+    taken = {(sig.offset, sig.magic): sig.format for sig in registry.magic_entries()}
+    for offset, data in entry.magic:
+        owner = taken.get((offset, data))
+        if owner is not None:
+            raise ArchiveyUsageError(
+                f"{who}: its signature 0x{data.hex()} at offset {offset} is "
+                f"{owner.display_name}'s"
+            )
+    clashes = _taken_extensions(entry)
+    left_out: dict[str, ArchiveFormat] = {}
+    for ext in entry.extensions:
+        for full, owner in clashes.items():
+            # ``.zoo``, or a pair made from it (``.zoo.gz``).
+            if full == ext or full.startswith(f"{ext}."):
+                left_out.setdefault(ext, owner)
+    entry = replace(
+        entry, extensions=tuple(e for e in entry.extensions if e not in left_out)
+    )
+    register_entry(registry, entry, provider=provider, load=load)
+    return [
+        f"{who}: its extension {ext!r} is {owner.display_name}'s, so it is not used"
+        for ext, owner in left_out.items()
+    ]
 
 
 def check_requires(name: str, requires: object) -> None:
@@ -4612,18 +4725,17 @@ def compressed_formats(fmt: ArchiveFormat) -> tuple[ArchiveFormat, ...]:
     )
 
 
-def _extensions(
-    plugin: type[FormatHandler], fmt: ArchiveFormat, *, sequential: bool
-) -> dict[str, ArchiveFormat]:
-    """The plugin's extensions, and for a sequential format each one followed by a
+def _extensions(entry: HandlerEntry) -> dict[str, ArchiveFormat]:
+    """The entry's extensions, and for a sequential format each one followed by a
     compression stream's (``.cpio`` gives ``.cpio.gz``, ``.cpio.xz``, …)."""
-    extensions = dict.fromkeys(plugin.extensions, fmt)
-    if sequential:
+    fmt = entry.format
+    extensions = dict.fromkeys(entry.extensions, fmt)
+    if entry.sequential:
         for codec in single_file_codecs():
             if codec.stream_format is None:
                 continue
             pair = ArchiveFormat(fmt.container, codec.stream_format)
-            for ext in plugin.extensions:
+            for ext in entry.extensions:
                 for codec_ext in codec.extensions:
                     extensions[f"{ext}{codec_ext}"] = pair
     return extensions
@@ -4679,19 +4791,27 @@ def replacement_backend(plugin: type[FormatHandler]) -> type[ReadBackend]:
     return _backend_class(entry_of(plugin))
 
 
-def _backend_class(entry: HandlerEntry) -> type[_PluginBackend]:
+def _backend_class(
+    entry: HandlerEntry,
+    *,
+    provider: str | None = None,
+    load: Callable[[str], object] = load,
+) -> type[_PluginBackend]:
     """The :class:`ReadBackend` subclass that reads ``entry``'s format.
 
     It translates the entry into the class attributes the registry and detection read
     (``FORMATS``, ``EXTENSIONS``, ``MAGIC``, ``CONTENT_PROBES``, ...), and its
     ``open_read`` builds the adapter. Code the entry names by path (the handler, a
-    probe, a refinement check, a stub validator) is imported on its first use, not here.
+    probe, a refinement check, a stub validator) is imported on its first use, not here,
+    with ``load``. ``provider`` is the installed package the entry comes from.
     """
     fmt = entry.format
     sequential = entry.sequential
     magic = tuple(MagicSignature(offset, data, fmt) for offset, data in entry.magic)
     attrs: dict[str, object] = {
         "HANDLER": entry.handler,
+        "LOAD": staticmethod(load),
+        "PROVIDER": provider,
         "FORMATS": (fmt,),
         # A sequential format reads through every single-file compression stream;
         # the registry makes those pairs, so a codec registered later has one too.
@@ -4701,7 +4821,7 @@ def _backend_class(entry: HandlerEntry) -> type[_PluginBackend]:
         "MAGIC": magic,
         "INNER_MAGIC": magic if sequential else (),
         "CONTENT_PROBES": (
-            ((fmt, prefix_probe(_lazy(entry.probe))),)
+            ((fmt, prefix_probe(_lazy(entry.probe, load))),)
             if entry.probe is not None
             else ()
         ),
@@ -4714,7 +4834,7 @@ def _backend_class(entry: HandlerEntry) -> type[_PluginBackend]:
         "REQUIRED_MODULES": entry.requires,
         "TRAILER": entry.trailers,
         "MAGIC_REFINEMENTS": tuple(
-            (base, _lazy(check)) for base, check in entry.refines
+            (base, _lazy(check, load)) for base, check in entry.refines
         ),
         "SUPPORTS_SALVAGE": entry.salvage,
     }
@@ -4725,16 +4845,18 @@ def _backend_class(entry: HandlerEntry) -> type[_PluginBackend]:
     if entry.behind_stub:
         attrs["SFX_MAGIC"] = magic
         if entry.stub_validator is not None:
-            attrs["SFX_HIT_VALIDATOR"] = staticmethod(_lazy(entry.stub_validator))
+            attrs["SFX_HIT_VALIDATOR"] = staticmethod(_lazy(entry.stub_validator, load))
         attrs["SFX_PARSER_SCANS"] = entry.stub_parser_scans
     handler = entry.handler
     name = handler.rpartition(":")[2] if isinstance(handler, str) else handler.__name__
     return type(f"{name}Backend", (_PluginBackend,), attrs)
 
 
-def _lazy(target: str | Callable[..., Any]) -> Callable[..., Any]:
+def _lazy(
+    target: str | Callable[..., Any], load: Callable[[str], object] = load
+) -> Callable[..., Any]:
     """``target``, or for a dotted path a function that imports the one it names on its
-    first call, and calls it.
+    first call, with ``load``, and calls it.
 
     That function's name is ``lazy <path>``, so a log line about it (a probe that
     raised) names the function it stands for.
@@ -4779,7 +4901,11 @@ def entry_of(handler: type[FormatHandler]) -> HandlerEntry:
 
 
 def register_entry(
-    registry: BackendRegistry, entry: HandlerEntry, *, provider: str | None
+    registry: BackendRegistry,
+    entry: HandlerEntry,
+    *,
+    provider: str | None,
+    load: Callable[[str], object] | None = None,
 ) -> None:
     """Register in ``registry`` the format ``entry`` describes, built in or a plugin's.
 
@@ -4788,8 +4914,13 @@ def register_entry(
     backends, and any other after them all, so a built-in signal always wins detection.
     A sequential format's compressed pairs get their spellings (``"ar.gz"``) either way;
     a plugin's format gets its own too, which a built-in one has from its constant.
+    ``load`` imports the code of an installed package's entry.
     """
-    backend = _backend_class(entry)
+    backend = (
+        _backend_class(entry)
+        if load is None
+        else _backend_class(entry, provider=provider, load=load)
+    )
     pairs = compressed_formats(entry.format) if entry.sequential else ()
     if provider == CORE_PROVIDER:
         registry.register_reader(backend)
@@ -4814,10 +4945,17 @@ def register_plugin(
     register_entry(get_registry(), entry_of(plugin), provider=provider)
 
 
-def registered_plugins() -> tuple[type[FormatHandler], ...]:
-    """The plugins :func:`register_plugin` registered, in registration order."""
-    backends = get_registry().plugin_backends()
-    return tuple(cast("type[_PluginBackend]", cls).handler() for cls in backends)
+def registered_needs() -> tuple[tuple[ContainerFormat, str, tuple[str, ...]], ...]:
+    """Each plugin format's container, the name of its handler and the modules it
+    requires, in registration order. Imports no handler."""
+    needs: list[tuple[ContainerFormat, str, tuple[str, ...]]] = []
+    for cls in get_registry().plugin_backends():
+        handler = cast("type[_PluginBackend]", cls).HANDLER
+        name = (
+            handler.rpartition(":")[2] if isinstance(handler, str) else handler.__name__
+        )
+        needs.append((cls.FORMATS[0].container, name, cls.REQUIRED_MODULES))
+    return tuple(needs)
 
 
 @contextmanager
@@ -4829,15 +4967,19 @@ def registration_scope() -> Generator[None]:
     table :func:`register_plugin` writes; a table that function comes to write is saved
     here too, next to the others.
     """
+    from archivey.internal import autoload
+
     registry = get_registry()
     restore_registry = registry.save_plugin_state()
     restore_codecs = save_codec_state()
+    restore_packages = autoload.save()
     spellings = dict(format_args._plugin_spellings)
     try:
         yield
     finally:
         restore_registry()
         restore_codecs()
+        restore_packages()
         registry.codecs_changed()
         format_args._plugin_spellings.clear()
         format_args._plugin_spellings.update(spellings)

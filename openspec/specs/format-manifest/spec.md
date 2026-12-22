@@ -6,9 +6,8 @@ Core describes every format it reads as data: one entry per format in a table in
 `archivey`, in the shape a plugin package's manifest will have. The registry and
 detection read the entries without importing the readers, so `import archivey` loads
 no reader and a format's reader loads when that format is first needed. The plan is
-`openspec/changes/plugin-platform` (design.md §1 and §3). The reader of other packages'
-manifests and the loader of their code are specified here; the registry does not use
-them yet. That, the hint table and name ownership come in its later steps.
+`openspec/changes/plugin-platform` (design.md §1 and §3). The
+hint table for formats whose package is missing comes in a later step.
 
 ## Related specs
 
@@ -76,6 +75,61 @@ fails to import SHALL raise.
 | Ctrl-C during the first registration | The next use registers the whole table |
 | A fork while another thread registers | The child registers, and does not deadlock |
 
+### Requirement: Installed packages join the registry on its first use
+
+After core's table, the registry's first use SHALL register the formats of every package
+found, in the order of their names, from their manifests alone. `import archivey` SHALL
+look for none.
+
+No module of a package SHALL be imported in a call whose `FormatPolicy` bars the package
+(`providers=`) or, for a probe, a library its entry requires. An allowed package's probe
+MAY run for a format that `only=` or `exclude=` then refuses.
+
+A plugin SHALL add and never take over:
+
+- a format whose name, `format=` spelling or exact signature core or an earlier package
+  has SHALL be refused, and the package's other formats kept;
+- an extension that is taken, alone or in a compressed pair of a sequential format,
+  SHALL be left out, and the format kept;
+- detection SHALL ask core's signals first, then each package's in the order of
+  registration, and a longer signature goes ahead only of the same package's.
+
+`ARCHIVEY_PLUGIN_AUTOLOAD=0` and `archivey.formats.disable_autoload()` SHALL turn the
+search off for the process. Any value of the variable but an empty one, `1`, `true`,
+`yes` and `on` turns it off. `archivey.formats.load_provider(name)` SHALL then register
+one package under the same checks.
+
+#### Scenario: which calls run a package's code
+
+| Case | Expected |
+| --- | --- |
+| `format_availability()`, `list_supported_formats()`, `list_providers()`, or building a `FormatPolicy` that lists its format | None of its modules is imported |
+| Any call under `providers={"archivey"}` or `FormatPolicy.COMMON`, in any order with others | None |
+| A ZIP opened under the default policy | None |
+| Its own format opened under a policy that allows it | The handler's module and its parents |
+| A file only its probe identifies, under `exclude=` with that format | The probe's module; the open refuses the format |
+
+### Requirement: A package that cannot be used is named with its reason
+
+`archivey.formats.list_providers()` SHALL list every installed package with an
+`archivey.plugins` entry point: its name, version, status, registered formats, and the
+problems found. `archivey --version -v` SHALL print the list.
+
+A format name in the manifest of a package that is incompatible, refused or left out by
+the off switch SHALL stay known. `open_archive(format=)` with it SHALL raise
+`PackageNotInstalledError`, and `format_availability()` answer `NONE`, with the package
+in `missing` and the reason in its `reason`. A `FormatPolicy` MAY list the name.
+
+#### Scenario: lookups by name
+
+| Case | Expected |
+| --- | --- |
+| The package needs another API version | Both versions in the error |
+| The package is installed and the search is off | The error names `load_provider()`, not an install command |
+| Another distribution has the same top-level package | The open is refused, naming it; `list_providers()` says `REFUSED` |
+| The handler's module fails to import something, or is not what the manifest says | `PackageNotInstalledError` with the reason |
+| A name in no manifest | `ArchiveyUsageError` |
+
 ### Requirement: A package's manifest is a data file, read without running the package
 
 `internal/discovery.py` SHALL find plugin packages from the `archivey.plugins` entry
@@ -110,8 +164,8 @@ is the distribution's own, and SHALL refuse the path otherwise:
 
 - every part of the path is a file the distribution lists, checked before any part runs;
 - no other installed distribution, a plugin or not, exposes the top-level name;
-- each part is loaded after its parent, from a spec whose origin is the listed file. That
-  same spec SHALL be executed. A dotted name SHALL NOT be given to
+- each part is loaded after its parent, from a spec whose origin is the listed file.
+  That same spec SHALL be executed. A dotted name SHALL NOT be given to
   `importlib.util.find_spec`, which runs the parent.
 
 A module already in `sys.modules` SHALL be used only when its origin is the listed file.

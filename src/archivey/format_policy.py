@@ -33,7 +33,7 @@ from archivey.types import (
 )
 
 if TYPE_CHECKING:
-    from archivey.formats import FormatHandler, IndexedFormatHandler
+    from archivey.formats import IndexedFormatHandler
 
 __all__ = ["FormatPolicy"]
 
@@ -206,8 +206,12 @@ def _check_named_plugins(
     """
     if not excluded:
         return
-    named: list[tuple[str, type[FormatHandler]]] = [
-        (f"replace= reads {_entry_name(container)} with", plugin)
+    named: list[tuple[str, str, tuple[str, ...]]] = [
+        (
+            f"replace= reads {_entry_name(container)} with",
+            plugin.__name__,
+            plugin.requires,
+        )
         for container, plugin in replace.items()
     ]
     listed = {
@@ -216,20 +220,18 @@ def _check_named_plugins(
     if listed:
         # Imported here: the plugin adapter imports the config, which builds a default
         # policy as it loads.
-        from archivey.internal.format_adapter import registered_plugins
+        from archivey.internal.format_adapter import registered_needs
 
         named.extend(
-            (f"only= lists {_entry_name(plugin.format.container)}, read by", plugin)
-            for plugin in registered_plugins()
-            if plugin.format.container in listed
+            (f"only= lists {_entry_name(container)}, read by", handler, requires)
+            for container, handler, requires in registered_needs()
+            if container in listed
         )
-    for where, plugin in named:
-        clash = sorted(
-            name for name in plugin.requires if is_excluded_module(name, excluded)
-        )
+    for where, handler, requires in named:
+        clash = sorted(name for name in requires if is_excluded_module(name, excluded))
         if clash:
             raise _UsageValueError(
-                f"{_CALL} {where} {plugin.__name__}, which requires "
+                f"{_CALL} {where} {handler}, which requires "
                 f"{', '.join(clash)}, but exclude_libraries= or only_libraries= "
                 f"turns {'it' if len(clash) == 1 else 'them'} off. Drop the plugin, "
                 "or let the package run."
@@ -350,8 +352,8 @@ class FormatPolicy:
       either. Each entry is a deliberate choice, and a release changes one only with a
       changelog line. To add a format, build on it, which keeps every other setting::
 
-          common = FormatPolicy.COMMON
-          dataclasses.replace(common, only=common.only | {S.LZ4})
+          common = FormatPolicy.COMMON dataclasses.replace(common, only=common.only |
+          {S.LZ4})
 
       For a plugin's format, add its provider to ``providers`` too. ``COMMON`` bounds
       which code runs, not how long it runs: a 7z member's BCJ2 filter and ZipCrypto

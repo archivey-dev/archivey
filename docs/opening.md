@@ -338,7 +338,8 @@ what a file is, and `config.formats.allows(info.format)` tells you whether it wo
 [plugin](adding-a-format.md) you accept. Any other plugin's format isn't detected at all, since
 recognising it can run its code. `only=` and `exclude=` don't go that far: a plugin's format they
 refuse is still recognised, then refused. `detect_format(path).provider` says which package reads a
-file's format.
+file's format. A plugin package counts as soon as it's installed, so list the ones you accept if
+other software shares your environment.
 
 `FormatPolicy.COMMON` is a preset for files you didn't make, such as uploads. It opens ZIP, TAR,
 RAR and 7z, and gzip, bzip2, xz and zstd, as a whole file or around a TAR. It refuses ZIP members

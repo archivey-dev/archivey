@@ -1328,6 +1328,9 @@ function archivey.paths.match_tar_glob(*patterns: str) -> Callable[[ArchiveMembe
 function archivey.paths.numbered_name(name: str, n: int, *, is_dir: bool) -> str
 function archivey.paths.sanitize_names(member: ArchiveMember) -> ArchiveMember
 module archivey.formats
+constant archivey.formats.API_VERSION: tuple
+item archivey.formats.API_VERSION 0
+item archivey.formats.API_VERSION 1
 class archivey.formats.BlockStart()
 init archivey.formats.BlockStart(input_offset: int, output_offset: int, state: Hashable = None) -> None
 field archivey.formats.BlockStart.input_offset: int
@@ -1467,6 +1470,20 @@ method archivey.formats.ProbeContext.decodes(self, end: int | None = None) -> bo
 method archivey.formats.ProbeContext.read_at(self, offset: int, length: int) -> bytes | None
 method archivey.formats.ProbeContext.read_available(self, offset: int, length: int) -> tuple[bytes, bool] | None
 property archivey.formats.ProbeContext.source_length: int | None
+class archivey.formats.ProviderInfo()
+init archivey.formats.ProviderInfo(name: str, version: str, status: ProviderStatus, formats: tuple[ArchiveFormat, ...] = (), problems: tuple[str, ...] = ()) -> None
+field archivey.formats.ProviderInfo.formats: tuple[ArchiveFormat, ...] = ()
+field archivey.formats.ProviderInfo.name: str
+field archivey.formats.ProviderInfo.problems: tuple[str, ...] = ()
+field archivey.formats.ProviderInfo.status: ProviderStatus
+field archivey.formats.ProviderInfo.version: str
+class archivey.formats.ProviderStatus(Enum)
+enum archivey.formats.ProviderStatus
+value archivey.formats.ProviderStatus.LOADED = 'loaded'
+value archivey.formats.ProviderStatus.NOT_LOADED = 'not loaded'
+value archivey.formats.ProviderStatus.REFUSED = 'refused'
+value archivey.formats.ProviderStatus.UNREADABLE = 'unreadable'
+value archivey.formats.ProviderStatus.INCOMPATIBLE = 'incompatible'
 class archivey.formats.ReadProgress(Protocol)
 init archivey.formats.ReadProgress(*args, **kwargs)
 method archivey.formats.ReadProgress.report(self, position: int, n: int, *, at_end: bool = False) -> None
@@ -1565,8 +1582,11 @@ alias archivey.formats.TimeField = Literal['modified', 'accessed', 'created']
 function archivey.formats.block_stream(size: int, block_size: int, read_block: Callable[[int], bytes | BinaryIO]) -> BinaryIO
 function archivey.formats.buffered_stream(stream: BinaryIO | io.RawIOBase) -> BinaryIO
 function archivey.formats.collision_key(name: str, policy: ExtractionPolicy) -> str
+function archivey.formats.disable_autoload() -> None
 function archivey.formats.extracted_segments(name: str) -> list[str]
 function archivey.formats.is_callback_error(exc: BaseException) -> bool
+function archivey.formats.list_providers() -> list[ProviderInfo]
+function archivey.formats.load_provider(name: str) -> None
 function archivey.formats.register_codec(handler: type[CodecHandler], *, provider: str | None = None) -> None
 function archivey.formats.register_format(handler: type[IndexedFormatHandler | SequentialFormatHandler], *, provider: str | None = None) -> None
 function archivey.formats.str_retained_bytes(value: str) -> int

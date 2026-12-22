@@ -17,9 +17,8 @@ import pytest
 
 from archivey.internal import discovery
 from archivey.internal.discovery import FoundPlugin, PluginRefusedError, find_plugins
+from tests.plugin_packages import RAN, RECORD_RUN, install
 
-RAN = "_archivey_test_ran"
-RECORD_RUN = f"import builtins\nbuiltins.{RAN}.append(__name__)\n"
 MANIFEST = """
 api = "1.0"
 [[format]]
@@ -60,37 +59,6 @@ def _package(name: str, *, manifest: str | None = MANIFEST) -> dict[str, str]:
     return files
 
 
-def _install(
-    site: Path,
-    dist: str,
-    files: Mapping[str, str],
-    *,
-    points: str | None = None,
-    unlisted: tuple[str, ...] = (),
-    metadata: Mapping[str, str] = {},
-) -> None:
-    """``files`` as the distribution ``dist``, as an installer leaves them: the entry
-    points ``points``, and a ``RECORD`` of every file that is not in ``unlisted``."""
-    info = f"{dist.replace('-', '_')}-1.2.dist-info"
-    everything = dict(files)
-    everything[f"{info}/METADATA"] = (
-        f"Metadata-Version: 2.1\nName: {dist}\nVersion: 1.2\n"
-    )
-    if points is not None:
-        everything[f"{info}/entry_points.txt"] = f"[archivey.plugins]\n{points}\n"
-    for name, text in metadata.items():
-        everything[f"{info}/{name}"] = text
-    listed = [name for name in everything if name not in unlisted]
-    everything[f"{info}/RECORD"] = "".join(
-        f"{name},,\n" for name in (*listed, f"{info}/RECORD")
-    )
-    for name, text in everything.items():
-        path = site / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    importlib.invalidate_caches()
-
-
 def _found(provider: str) -> FoundPlugin:
     (found,) = find_plugins(provider)
     return found
@@ -103,9 +71,9 @@ def _load(provider: str, target: str) -> object:
 
 
 def test_a_plugin_is_found_without_running_it(site: Path, ran: list[str]) -> None:
-    _install(site, "Zoo.Beta", _package("zoo_b"), points="b = zoo_b")
-    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
-    _install(site, "zoo-other", _package("zoo_c"))
+    install(site, "Zoo.Beta", _package("zoo_b"), points="b = zoo_b")
+    install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    install(site, "zoo-other", _package("zoo_c"))
     ours = [p for p in find_plugins() if p.provider.startswith("zoo-")]
     assert [(p.provider, p.version, p.status, p.reason) for p in ours] == [
         ("zoo-alpha", "1.2", "found", None),
@@ -118,7 +86,7 @@ def test_a_plugin_is_found_without_running_it(site: Path, ran: list[str]) -> Non
 
 
 def test_loading_runs_each_part_once(site: Path, ran: list[str]) -> None:
-    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
     package = _found("zoo-alpha").package
     assert package is not None
     handler = package.load("zoo_a.reader:Handler")
@@ -133,7 +101,7 @@ def test_loading_runs_each_part_once(site: Path, ran: list[str]) -> None:
 def test_a_module_the_program_imported_already_is_used(
     site: Path, ran: list[str]
 ) -> None:
-    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
     module = importlib.import_module("zoo_a.reader")
     assert _load("zoo-alpha", "zoo_a.reader:Handler") is module.Handler
     assert ran == ["zoo_a", "zoo_a.reader"]
@@ -144,7 +112,7 @@ def test_threads_that_load_together_get_one_class(site: Path, ran: list[str]) ->
     files["zoo_a/reader.py"] = (
         RECORD_RUN + "import time\ntime.sleep(0.05)\nclass Handler: pass\n"
     )
-    _install(site, "zoo-alpha", files, points="a = zoo_a")
+    install(site, "zoo-alpha", files, points="a = zoo_a")
     package = _found("zoo-alpha").package
     assert package is not None
     seen: list[object] = []
@@ -169,7 +137,7 @@ def test_a_module_that_fails_can_be_loaded_again(site: Path, ran: list[str]) -> 
         RECORD_RUN + f"import builtins\nif len(builtins.{RAN}) < 3: 1 / 0\n"
         "class Handler: pass\n"
     )
-    _install(site, "zoo-alpha", files, points="a = zoo_a")
+    install(site, "zoo-alpha", files, points="a = zoo_a")
     with pytest.raises(ZeroDivisionError):
         _load("zoo-alpha", "zoo_a.reader:Handler")
     assert "zoo_a.reader" not in sys.modules
@@ -177,7 +145,7 @@ def test_a_module_that_fails_can_be_loaded_again(site: Path, ran: list[str]) -> 
 
 
 def test_a_name_the_module_lacks_is_refused(site: Path) -> None:
-    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
     with pytest.raises(PluginRefusedError, match="Missing"):
         _load("zoo-alpha", "zoo_a.reader:Missing")
 
@@ -191,8 +159,8 @@ def test_two_plugins_with_one_import_name_are_both_refused(
     other = tmp_path / "other"
     other.mkdir()
     monkeypatch.syspath_prepend(str(other))
-    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
-    _install(other, "zoo-beta", _package("zoo_a"), points="a = zoo_a")
+    install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    install(other, "zoo-beta", _package("zoo_a"), points="a = zoo_a")
     for name, rival in (("zoo-alpha", "zoo-beta"), ("zoo-beta", "zoo-alpha")):
         (found,) = [p for p in find_plugins() if p.provider == name]
         assert found.status == "refused"
@@ -218,8 +186,8 @@ def test_a_package_another_distribution_has_too_does_not_run(
         monkeypatch.syspath_prepend(str(other))
     else:
         monkeypatch.setattr(sys, "path", [*sys.path, str(other)])
-    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
-    _install(other, "rival", {shape: RECORD_RUN})
+    install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    install(other, "rival", {shape: RECORD_RUN})
     with pytest.raises(PluginRefusedError, match="rival"):
         _load("zoo-alpha", "zoo_a.reader:Handler")
     assert ran == []
@@ -229,7 +197,7 @@ def test_a_package_no_distribution_lists_does_not_run_in_its_place(
     site: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ran: list[str]
 ) -> None:
     """A directory of the same name in front on ``sys.path``."""
-    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
     stray = tmp_path / "stray"
     (stray / "zoo_a").mkdir(parents=True)
     (stray / "zoo_a" / "__init__.py").write_text(RECORD_RUN)
@@ -242,7 +210,7 @@ def test_a_package_no_distribution_lists_does_not_run_in_its_place(
 def test_a_file_the_distribution_does_not_list_does_not_run(
     site: Path, ran: list[str]
 ) -> None:
-    _install(
+    install(
         site,
         "zoo-alpha",
         _package("zoo_a"),
@@ -264,7 +232,7 @@ def test_a_parent_that_moves_its_path_does_not_change_the_child(
     files["zoo_a/__init__.py"] = (
         RECORD_RUN + f"__path__.insert(0, {str(elsewhere)!r})\n"
     )
-    _install(site, "zoo-alpha", files, points="a = zoo_a")
+    install(site, "zoo-alpha", files, points="a = zoo_a")
     with pytest.raises(PluginRefusedError, match="elsewhere"):
         _load("zoo-alpha", "zoo_a.reader:Handler")
     assert ran == ["zoo_a"]
@@ -279,7 +247,7 @@ def test_an_imported_module_from_elsewhere_is_refused(
     with monkeypatch.context() as patch:
         patch.syspath_prepend(str(stray))
         importlib.import_module("zoo_a")
-    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
     with pytest.raises(PluginRefusedError, match="stray"):
         _load("zoo-alpha", "zoo_a.reader:Handler")
     assert ran == []
@@ -302,7 +270,7 @@ def test_an_imported_module_from_elsewhere_is_refused(
 def test_an_entry_point_that_names_no_package_of_its_own_is_refused(
     site: Path, ran: list[str], points: str, reason: str
 ) -> None:
-    _install(site, "zoo-alpha", _package("zoo_a"), points=points)
+    install(site, "zoo-alpha", _package("zoo_a"), points=points)
     found = _found("zoo-alpha")
     assert found.status == "refused"
     assert reason in (found.reason or "")
@@ -312,9 +280,9 @@ def test_an_entry_point_that_names_no_package_of_its_own_is_refused(
 def test_a_wrong_or_missing_manifest_is_reported_and_the_others_stay(
     site: Path,
 ) -> None:
-    _install(site, "zoo-alpha", _package("zoo_a", manifest="api ="), points="a = zoo_a")
-    _install(site, "zoo-beta", _package("zoo_b", manifest=None), points="b = zoo_b")
-    _install(site, "zoo-gamma", _package("zoo_c"), points="c = zoo_c")
+    install(site, "zoo-alpha", _package("zoo_a", manifest="api ="), points="a = zoo_a")
+    install(site, "zoo-beta", _package("zoo_b", manifest=None), points="b = zoo_b")
+    install(site, "zoo-gamma", _package("zoo_c"), points="c = zoo_c")
     assert _found("zoo-alpha").status == "unreadable"
     assert _found("zoo-beta").status == "unreadable"
     assert "archivey-manifest.toml" in (_found("zoo-beta").reason or "")
@@ -324,7 +292,7 @@ def test_a_wrong_or_missing_manifest_is_reported_and_the_others_stay(
 def test_an_incompatible_plugin_names_both_versions_and_its_formats(
     site: Path, ran: list[str]
 ) -> None:
-    _install(
+    install(
         site,
         "zoo-alpha",
         _package("zoo_a", manifest=MANIFEST.replace("1.0", "9.3")),
@@ -358,7 +326,7 @@ def _editable(
         path.write_text(text, encoding="utf-8")
     # What ``site`` does with the file at start-up.
     monkeypatch.syspath_prepend(str(source))
-    _install(
+    install(
         site,
         "zoo-alpha",
         {"_zoo_alpha.pth": pth.format(source=source)},
@@ -404,7 +372,7 @@ def test_an_editable_install_counts_as_an_owner(
     site: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ran: list[str]
 ) -> None:
     _editable(site, tmp_path, monkeypatch, "{source}\n")
-    _install(site, "zoo-beta", _package("zoo_a", manifest=None))
+    install(site, "zoo-beta", _package("zoo_a", manifest=None))
     with pytest.raises(PluginRefusedError, match="zoo-beta"):
         _load("zoo-alpha", "zoo_a.reader:Handler")
     discovery._exposing.cache_clear()
@@ -417,7 +385,7 @@ def test_a_package_in_a_zip_file_on_the_path_runs(
 ) -> None:
     unpacked = tmp_path / "unpacked"
     unpacked.mkdir()
-    _install(unpacked, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    install(unpacked, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
     bundle = tmp_path / "bundle.zip"
     with zipfile.ZipFile(bundle, "w") as archive:
         for path in sorted(unpacked.rglob("*")):
@@ -435,7 +403,7 @@ def test_the_listing_does_not_open_the_other_file_lists(
 ) -> None:
     """Listing plugins reads the entry points and the plugins' own files. Only loading
     code asks every distribution which modules it has."""
-    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
 
     def refuse(package: str) -> tuple[str, ...]:
         raise AssertionError(package)

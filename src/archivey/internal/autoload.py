@@ -1,0 +1,239 @@
+"""The formats of installed plugin packages in the registry
+(``openspec/changes/plugin-platform`` design.md §3).
+
+The registry's first use registers what :func:`archivey.internal.discovery.find_plugins`
+finds (:func:`register_installed`), after core's own formats. Only the manifests are
+read. A package's code runs when a call needs it, and its ``FormatPolicy`` has allowed
+the package by then: a barred provider's signals are not candidates in detection
+(``detection._candidate_tables``) and its formats do not open.
+
+``ARCHIVEY_PLUGIN_AUTOLOAD=0`` or :func:`disable` skips that listing for the process,
+and :func:`load_one` then registers one package by name.
+
+A package that cannot be used leaves its formats' names known (:func:`why_unusable`), so
+a lookup by such a name says what is wrong with the package, not that nothing goes by
+the name.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
+
+from archivey.exceptions import ArchiveyUsageError, PackageNotInstalledError
+from archivey.formats import ProviderInfo, ProviderStatus
+from archivey.internal.discovery import FoundPlugin, PluginRefusedError, find_plugins
+from archivey.internal.enum_args import normalize_spelling
+from archivey.internal.providers import provider_name
+from archivey.types import ArchiveFormat, MissingComponent
+
+if TYPE_CHECKING:
+    from archivey.internal.registry import BackendRegistry
+
+SWITCH = "ARCHIVEY_PLUGIN_AUTOLOAD"
+_ON = ("", "1", "true", "yes", "on")
+
+_STATUS = {
+    "refused": ProviderStatus.REFUSED,
+    "unreadable": ProviderStatus.UNREADABLE,
+    "incompatible": ProviderStatus.INCOMPATIBLE,
+}
+
+
+@dataclass
+class _State:
+    """What this process has made of the installed packages, by provider name."""
+
+    disabled: bool = False
+    listed: bool = False
+    """The registry's first use has passed: the packages are registered, or the listing
+    was off and skipped."""
+    packages: dict[str, tuple[FoundPlugin, ProviderInfo]] = field(default_factory=dict)
+
+
+_state = _State()
+
+
+def is_off() -> bool:
+    """Whether this process registers only the packages it names. Any value of the
+    variable but the ones that say yes turns the listing off."""
+    return _state.disabled or os.environ.get(SWITCH, "").strip().lower() not in _ON
+
+
+def disable() -> None:
+    """``archivey.formats.disable_autoload()``."""
+    if _state.listed and not is_off():
+        raise ArchiveyUsageError(
+            "disable_autoload() came too late: archivey has registered the installed "
+            "plugin packages already. Call it before the first archive is opened or "
+            f"format looked up, or set {SWITCH}=0 in the environment."
+        )
+    _state.disabled = True
+
+
+def register_installed(registry: BackendRegistry) -> None:
+    """Register every installed plugin package, on the registry's first use."""
+    if not is_off():
+        for found in find_plugins():
+            _register(registry, found)
+    _state.listed = True
+
+
+def load_one(registry: BackendRegistry, name: str) -> None:
+    """``archivey.formats.load_provider()``."""
+    provider = provider_name(name, call="load_provider()", param="name")
+    known = _state.packages.get(provider)
+    if known is None:
+        found = find_plugins(provider)
+        if not found:
+            raise PackageNotInstalledError(
+                f"load_provider() found no installed package {provider!r} that adds "
+                "formats to archivey.",
+                missing=(MissingComponent(provider, f"pip install {provider}"),),
+            )
+        known = (found[0], _register(registry, found[0]))
+    _, info = known
+    if info.status is not ProviderStatus.LOADED:
+        raise PackageNotInstalledError(
+            f"load_provider() cannot use the package {provider!r}: "
+            f"{'; '.join(info.problems)}.",
+            missing=(_component(info),),
+        )
+
+
+def _register(registry: BackendRegistry, found: FoundPlugin) -> ProviderInfo:
+    """Register the formats of ``found`` and keep what came of it. A format archivey
+    cannot take is left out, with the reason, and the others stay."""
+    from archivey.internal.format_adapter import register_found
+
+    problems: list[str] = [found.reason] if found.reason is not None else []
+    formats: list[ArchiveFormat] = []
+    if found.status == "found":
+        assert found.manifest is not None and found.package is not None
+        for entry in found.manifest.formats:
+            try:
+                problems += register_found(
+                    registry, entry, provider=found.provider, load=found.package.load
+                )
+            except ArchiveyUsageError as exc:
+                problems.append(str(exc))
+            else:
+                formats.append(entry.format)
+        status = ProviderStatus.LOADED if formats else ProviderStatus.REFUSED
+    else:
+        status = _STATUS[found.status]
+    info = ProviderInfo(
+        found.provider, found.version, status, tuple(formats), tuple(problems)
+    )
+    _state.packages[found.provider] = (found, info)
+    return info
+
+
+def installed() -> tuple[ProviderInfo, ...]:
+    """``archivey.formats.list_providers()``: every installed plugin package, sorted
+    by name. The one-owner check of a loaded package runs here too, since a caller who
+    asks wants to know before a format fails to open."""
+    infos: list[ProviderInfo] = []
+    for found in _everything():
+        known = _state.packages.get(found.provider)
+        if known is None:
+            infos.append(
+                ProviderInfo(
+                    found.provider,
+                    found.version,
+                    ProviderStatus.NOT_LOADED
+                    if found.status == "found"
+                    else _STATUS[found.status],
+                    (),
+                    (
+                        _not_loaded(found.provider)
+                        if found.reason is None
+                        else found.reason,
+                    ),
+                )
+            )
+            continue
+        info = known[1]
+        if info.status is ProviderStatus.LOADED and found.package is not None:
+            try:
+                found.package.check_owner()
+            except PluginRefusedError as exc:
+                info = replace(
+                    info,
+                    status=ProviderStatus.REFUSED,
+                    problems=(*info.problems, str(exc)),
+                )
+        infos.append(info)
+    return tuple(infos)
+
+
+def _everything() -> Iterable[FoundPlugin]:
+    """The packages registered, and those the switch left out."""
+    if not is_off():
+        return [found for found, _ in _state.packages.values()]
+    found = {each.provider: each for each in find_plugins()}
+    found.update({name: known[0] for name, known in _state.packages.items()})
+    return [found[name] for name in sorted(found)]
+
+
+def _not_loaded(provider: str) -> str:
+    return (
+        f"the package {provider} is installed, and this process does not load installed "
+        f"packages by itself ({SWITCH} or disable_autoload()): call "
+        f"archivey.formats.load_provider({provider!r}) first"
+    )
+
+
+def _component(info: ProviderInfo) -> MissingComponent:
+    return MissingComponent(
+        info.name,
+        f"pip install {info.name}",
+        reason=f"the package {info.name} {info.version} cannot be used: "
+        + "; ".join(info.problems),
+    )
+
+
+def why_unusable(name: str) -> tuple[str, MissingComponent] | None:
+    """For a name no registered format goes by: the name as an installed package's
+    manifest writes it, and what keeps that package from being used. ``None`` when no
+    installed package has the name."""
+    key = normalize_spelling(name)
+
+    def has(found: FoundPlugin) -> str | None:
+        names = found.manifest.names if found.manifest is not None else ()
+        return next((n for n in names if normalize_spelling(n) == key), None)
+
+    for found, info in _state.packages.values():
+        written = has(found)
+        if written is not None:
+            return written, _component(info)
+    if is_off():
+        for found in find_plugins():
+            written = has(found)
+            if written is not None and found.provider not in _state.packages:
+                return written, MissingComponent(
+                    found.provider,
+                    f"pip install {found.provider}",
+                    reason=found.reason or _not_loaded(found.provider),
+                )
+    return None
+
+
+def is_installed_provider(name: str) -> bool:
+    """Whether an installed plugin package goes by the (normalized) ``name``."""
+    return name in _state.packages or (is_off() and bool(find_plugins(name)))
+
+
+def save() -> Callable[[], None]:
+    """Save what the process knows of the packages; the result restores it. For tests
+    and for a first registration that fails."""
+    saved = _State(_state.disabled, _state.listed, dict(_state.packages))
+
+    def restore() -> None:
+        _state.disabled = saved.disabled
+        _state.listed = saved.listed
+        _state.packages = dict(saved.packages)
+
+    return restore

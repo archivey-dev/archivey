@@ -40,4 +40,13 @@ def check_new_provider(provider: str | None, *, call: str) -> str | None:
             f"{call} got provider={provider!r}, which is archivey's own name. Give the "
             "name of the package that ships the code, or leave provider= out."
         )
+    # Imported here: only a registration that names a provider asks.
+    from archivey.internal.autoload import is_installed_provider
+
+    if is_installed_provider(name):
+        raise _UsageValueError(
+            f"{call} got provider={provider!r}, an installed package that adds its own "
+            "formats: a program's code must not pass for the package's. Use another "
+            "name, or leave provider= out."
+        )
     return name

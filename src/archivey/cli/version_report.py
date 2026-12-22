@@ -1,13 +1,14 @@
 """``archivey --version -v``: which formats this install reads, and what would add more.
 
-The report has three parts. Archive formats and compression formats are listed
-separately, by support level. A container read inside a compression (``tar.zst``) is
-not listed: its support is the weaker of its two parts, so one sentence names the
-containers that pair up, and only a pair whose support differs from its parts is
-printed on its own. Last, everything missing or slower is grouped by the command that
+The report has up to four parts. Archive formats and compression formats are listed
+separately, by support level. A container read inside a compression (``tar.zst``) is not
+listed: its support is the weaker of its two parts, so one sentence names the containers
+that pair up, and only a pair whose support differs from its parts is printed on its
+own. The installed plugin packages come next, when there are any, each with what it adds
+or why it does not. Last, everything missing or slower is grouped by the command that
 installs it, each command once, in the form that fits how the CLI was installed
-(:func:`install_command`). A command run from an environment made for the library
-alone (``uvx archivey``) is pointed at ``archivey-cli``.
+(:func:`install_command`). A command run from an environment made for the library alone
+(``uvx archivey``) is pointed at ``archivey-cli``.
 
 ``format_availability`` finds optional packages without importing them, so it counts a
 package that is installed but fails to import as present, where a read treats it as
@@ -41,6 +42,7 @@ from archivey import (
 )
 from archivey.cli.format import format_format_label
 from archivey.core import list_known_formats, list_known_libraries
+from archivey.formats import ProviderInfo, ProviderStatus, list_providers
 from archivey.types import (
     FormatAvailability,
     FormatSupport,
@@ -269,6 +271,21 @@ def _format_line(fmt: ArchiveFormat, availability: FormatAvailability) -> list[s
     return [f"  {text}"]
 
 
+def _provider_lines(providers: Sequence[ProviderInfo]) -> list[str]:
+    """Each installed plugin package: its formats, or its state, and what is wrong."""
+    lines: list[str] = []
+    for provider in providers:
+        state = (
+            ", ".join(format_format_label(f) for f in provider.formats)
+            if provider.status is ProviderStatus.LOADED
+            else provider.status.value
+        )
+        lines += _wrapped(f"  {provider.name} {provider.version}: ", [state], 4)
+        for problem in provider.problems:
+            lines += _wrapped("    ", [problem], 6)
+    return lines
+
+
 def _groups(
     formats: Sequence[ArchiveFormat], avail: dict[ArchiveFormat, FormatAvailability]
 ) -> dict[str, _Group]:
@@ -424,6 +441,10 @@ def print_version_report(*, version: str, verbose: bool, out: TextIO) -> None:
         lines += ["", "combinations that differ from their parts"]
         for fmt in outliers:
             lines += _format_line(fmt, avail[fmt])
+
+    providers = list_providers()
+    if providers:
+        lines += ["", "plugin packages", *_provider_lines(providers)]
 
     groups = _groups([*containers, *streams, *outliers], avail)
     if groups:

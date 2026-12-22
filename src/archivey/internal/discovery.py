@@ -110,6 +110,17 @@ class PluginPackage:
                 self._loaded[target] = self._load(target)
             return self._loaded[target]
 
+    def check_owner(self) -> None:
+        """Refuse a package that another installed distribution has too.
+
+        Reads the file list of everything installed, once for each package."""
+        others = [p for p in _exposing(self.name) if p != self.provider]
+        if others:
+            raise PluginRefusedError(
+                f"the package {self.name!r} belongs to {self.provider} and to "
+                f"{', '.join(others)}, so its name does not say whose code would run"
+            )
+
     def _load(self, target: str) -> Any:
         dotted, _, attribute = target.partition(":")
         parts = dotted.split(".")
@@ -122,12 +133,7 @@ class PluginPackage:
                     f"{self.provider} names the module {module!r}, and its list of "
                     "installed files has no such module"
                 )
-        others = [p for p in _exposing(self.name) if p != self.provider]
-        if others:
-            raise PluginRefusedError(
-                f"the package {self.name!r} belongs to {self.provider} and to "
-                f"{', '.join(others)}, so its name does not say whose code would run"
-            )
+        self.check_owner()
         loaded: ModuleType | None = None
         for module in modules:
             loaded = self._module(module, parent=loaded)

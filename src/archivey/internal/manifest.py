@@ -3,7 +3,8 @@
 
 archivey reads it as a file: nothing of the package is imported or run. It says the same
 as an entry of core's own table (``format_table``), and becomes one: a
-:class:`~archivey.internal.format_table.HandlerEntry` whose code is named by dotted path.
+:class:`~archivey.internal.format_table.HandlerEntry` whose code is named by dotted
+path.
 
 ::
 
@@ -227,6 +228,10 @@ def _format(
     except ArchiveyUsageError as exc:
         raise ManifestError(f"format {name!r}: {exc}") from exc
     sequential = fields.take("sequential", _bool, False)
+    requires = fields.take("requires", _modules, ())
+    if any(module.partition(".")[0] == package for module in requires):
+        # Asking whether a required module is there imports it.
+        raise fields.error("requires", "names the package itself")
     entry = HandlerEntry(
         handler,
         fmt,
@@ -234,7 +239,7 @@ def _format(
         magic=fields.take("signatures", _signatures, ()),
         probe=fields.take("probe", target, None),
         supports_password=fields.take("password", _bool, False),
-        requires=fields.take("requires", _modules, ()),
+        requires=requires,
         install_hint=fields.take("install_hint", _text, None),
         sequential=sequential,
         uses_encoding=fields.take("encoding", _bool, False),

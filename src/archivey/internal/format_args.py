@@ -141,7 +141,7 @@ def unknown_name(name: ContainerFormat | StreamFormat) -> str | None:
     from archivey.internal.registry import get_registry
 
     registry = get_registry()
-    if registry.knows_name(name):
+    if registry.knows_name(name) or registry.knows_unusable_name(name):
         return None
     text = str(name)
     if isinstance(name, ContainerFormat):
@@ -259,6 +259,15 @@ def _registered_spellings() -> dict[str, ArchiveFormat]:
 
     get_registry()
     return _plugin_spellings
+
+
+def _unusable_format(value: str) -> ArchiveFormat | None:
+    """The format ``value`` spells in an installed package that cannot be used, so that
+    the call names what is wrong with the package."""
+    from archivey.internal.autoload import why_unusable
+
+    why = why_unusable(value)
+    return None if why is None else ArchiveFormat(ContainerFormat(why[0]))
 
 
 def _plugin_format_spellings(fmt: ArchiveFormat) -> tuple[str, str]:
@@ -396,6 +405,8 @@ def coerce_archive_format(
     if isinstance(value, str):
         key = normalize_spelling(value)
         fmt = _archive_format_spellings().get(key) or _registered_spellings().get(key)
+        if fmt is None:
+            fmt = _unusable_format(value)
         if fmt is not None:
             return fmt
     raise _usage_error_for(value)(

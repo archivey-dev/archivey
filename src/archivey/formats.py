@@ -18,9 +18,15 @@ its limits, and the size and digest checks on member data. Formats that do not f
 need special features or more speed, are written against archivey's internal reader
 classes instead.
 
-A program registers a format with :func:`register_format`. Nothing is loaded
-automatically. Plugin code runs in the caller's process as trusted code: archivey's
-limits cover what the reader hands over, not the reader's own parser.
+A program registers a format with :func:`register_format`. An installed package adds its
+formats by itself: archivey finds the package by its ``archivey.plugins`` entry point
+and reads what it adds from a data file, its ``archivey-manifest.toml``, without running
+it. The package's code runs when a call needs it to identify or read a file, and only
+where the call's ``FormatPolicy(providers=)`` allows the package. :func:`list_providers`
+lists the packages found, :func:`disable_autoload` turns this off, and
+:func:`load_provider` then loads one by name. Plugin code runs in the caller's process
+as trusted code: archivey's limits cover what the reader hands over, not the reader's
+own parser.
 
 A compression format, such as one a library outside archivey decodes, is one
 :class:`CodecHandler` subclass, registered with :func:`register_codec`. archivey then
@@ -65,6 +71,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import InitVar, dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import (
     Any,
@@ -100,6 +107,7 @@ from archivey.exceptions import (
 from archivey.internal.arg_checks import check_bool
 from archivey.internal.filters import collision_key, extracted_segments
 from archivey.internal.listing_limits import str_retained_bytes
+from archivey.internal.manifest import API_VERSION
 from archivey.internal.naming import normalize_member_name
 from archivey.internal.nesting import NestDraws
 from archivey.internal.overrides import override
@@ -133,6 +141,7 @@ from archivey.types import (
 )
 
 __all__ = [
+    "API_VERSION",
     "DEFAULT_TRAILING_SCAN",
     "BlockStart",
     "CodecCall",
@@ -154,6 +163,8 @@ __all__ = [
     "NeedsPassword",
     "PasswordConfirmVerdict",
     "ProbeContext",
+    "ProviderInfo",
+    "ProviderStatus",
     "ReadProgress",
     "ReaderArchiveInfo",
     "ReaderContext",
@@ -168,8 +179,11 @@ __all__ = [
     "block_stream",
     "buffered_stream",
     "collision_key",
+    "disable_autoload",
     "extracted_segments",
     "is_callback_error",
+    "list_providers",
+    "load_provider",
     "register_codec",
     "register_format",
     "str_retained_bytes",
@@ -2384,6 +2398,94 @@ def register_format(
 
     with _register_lock:
         register_plugin(handler, provider=provider)
+
+
+class ProviderStatus(Enum):
+    """What archivey made of an installed package that has an ``archivey.plugins`` entry
+    point."""
+
+    LOADED = "loaded"
+    """At least one of its formats is registered. None of its code need have run."""
+    NOT_LOADED = "not loaded"
+    """This process does not load installed packages by itself, and has not named this
+    one (:func:`load_provider`)."""
+    REFUSED = "refused"
+    """Its metadata does not say which files are its own, another package has the same
+    top-level name, or each of its formats takes a name or a signature of another."""
+    UNREADABLE = "unreadable"
+    """Its ``archivey-manifest.toml`` is missing or wrong."""
+    INCOMPATIBLE = "incompatible"
+    """It needs a version of this interface that this archivey does not have
+    (:data:`API_VERSION`)."""
+
+
+@dataclass(frozen=True)
+class ProviderInfo:
+    """One installed package that adds formats, as :func:`list_providers` lists it."""
+
+    name: str
+    """The distribution's name as ``FormatPolicy(providers=)`` takes it:
+    ``archivey_dmg`` is ``"archivey-dmg"``."""
+
+    version: str
+    status: ProviderStatus
+
+    formats: tuple[ArchiveFormat, ...] = ()
+    """The formats registered from it."""
+
+    problems: tuple[str, ...] = ()
+    """Why it is not loaded, or for a loaded one what was left out: a format whose name
+    is taken, an extension another format has."""
+
+
+def list_providers() -> list[ProviderInfo]:
+    """The installed packages with an ``archivey.plugins`` entry point, by name, and what
+    archivey made of each. Runs none of their code.
+
+    archivey itself is not listed, nor a ``provider=`` that a program gave to
+    :func:`register_format`. The call checks that no other installed package has a
+    loaded package's top-level name, which reads the file list of everything
+    installed: tens of milliseconds in a large environment.
+    """
+    from archivey.internal import autoload
+    from archivey.internal.registry import get_registry
+
+    get_registry()
+    return list(autoload.installed())
+
+
+def disable_autoload() -> None:
+    """Do not load installed packages in this process: archivey then reads its own
+    formats, those a program registers, and those of a package named to
+    :func:`load_provider`.
+
+    Call it before the first archive is opened or format looked up. After that it raises
+    ``ArchiveyUsageError``, since the packages are loaded. The environment variable
+    ``ARCHIVEY_PLUGIN_AUTOLOAD=0`` does the same from outside the program. To bar a
+    package in one call only, use ``FormatPolicy(providers=)``.
+    """
+    from archivey.internal import autoload
+
+    with _register_lock:
+        autoload.disable()
+
+
+def load_provider(name: str) -> None:
+    """Load the formats of the installed package ``name``, for a process that does not
+    load them all (:func:`disable_autoload`). Does nothing for one already loaded.
+
+    Call it before other threads open archives, as :func:`register_format`. Like the
+    automatic loading, it reads the package's manifest and runs none of its code.
+
+    Raises ``PackageNotInstalledError`` when no such package is installed or archivey
+    cannot use it, and ``ArchiveyUsageError`` when ``name`` is not a distribution name.
+    """
+    from archivey.internal import autoload
+    from archivey.internal.registry import get_registry
+
+    registry = get_registry()
+    with _register_lock:
+        autoload.load_one(registry, name)
 
 
 class Decompressor(Protocol):

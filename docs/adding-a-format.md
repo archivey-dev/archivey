@@ -1667,9 +1667,9 @@ gets there:
 
 ## Registration and trust
 
-`register_format()` and `register_codec()` are the only ways to add a format: nothing is
-loaded automatically because a package is installed. The program that calls it chooses which parsers read its
-input.
+There are two ways to add a format. A program calls `register_format()` or `register_codec()`
+itself. Or it installs a package that says which formats it adds, and archivey finds the package
+([below](#a-package-archivey-finds-by-itself)).
 
 A plugin's code runs in your process like any other import. archivey's limits cover what
 the plugin hands over: listing limits, member names, extraction limits, and the size and
@@ -1695,6 +1695,50 @@ A handler registered without `provider=` opens files under the default policy on
 `providers=` leaves it out. `only=` and `exclude=` choose which formats open, not whose code runs:
 the magic, extensions and probe of a plugin format they refuse still count in detection, and the
 open then refuses the file.
+
+### A package archivey finds by itself
+
+An installed package adds a format with no call in the program when it has two things. One is an
+entry point in the `archivey.plugins` group that names its top-level package:
+
+```toml
+[project.entry-points."archivey.plugins"]
+zoo = "archivey_zoo"
+```
+
+The other is a data file in that package, `archivey_zoo/archivey-manifest.toml`, which says the same
+as the handler's class attributes and where the handler is:
+
+```toml
+api = "1.0"
+
+[[format]]
+name = "zoo"
+extensions = [".zoo"]
+signatures = [{ offset = 20, hex = "dca7c4fd" }]
+handler = "archivey_zoo.reader:ZooHandler"
+```
+
+`api` is the version of this interface the package needs, which archivey has as
+`archivey.formats.API_VERSION`. It accepts a package that asks for the same major version and a
+minor version no higher than its own. The other keys of a format are optional: `probe` (a path like
+`handler`), `sequential` (needed for a `SequentialFormatHandler`), `password`, `encoding`,
+`requires`, `install_hint` and `non_seekable_reason`. A key archivey doesn't know is an error, so a
+typo doesn't go unnoticed. A package can't add a codec this way yet: call `register_codec()`.
+
+archivey reads the file when it first needs its list of formats, and runs none of the package's code
+then. The reader's module is imported when a file of its format is opened, and the probe's when a
+file has to be identified by it, and neither in a call whose `providers=` leaves the package out.
+The name to list there is the package's own.
+
+A plugin adds formats and takes nothing over. A format whose name or signature another format has is
+refused, and an extension another format has is dropped. `archivey.formats.list_providers()` lists
+the packages found, with what was refused and why, and `archivey --version -v` prints it. When two
+installed packages contain the same top-level package, neither one's code runs.
+
+To load only the packages your program names, set `ARCHIVEY_PLUGIN_AUTOLOAD=0` in the environment or
+call `archivey.formats.disable_autoload()` before anything else, then
+`archivey.formats.load_provider("archivey-zoo")` for each one.
 
 ## What is not supported yet
 

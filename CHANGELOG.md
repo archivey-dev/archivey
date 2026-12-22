@@ -44,6 +44,13 @@ line. How to write the entry: see
   decoded, inside an archive either. `register_format()` and `register_codec()` take the
   name as `provider=`, and `FormatInfo.provider` reports it (`"archivey"` for a built-in
   format).
+- An installed package can add formats with no call in the program: an entry point in
+  the `archivey.plugins` group and an `archivey-manifest.toml` file say what it adds.
+  archivey reads the file and runs the package's code only when a call that allows the
+  package needs it. `archivey.formats.list_providers()` and `archivey --version -v` list
+  the packages found and what was refused. `ARCHIVEY_PLUGIN_AUTOLOAD=0` or
+  `archivey.formats.disable_autoload()` turns this off, and
+  `archivey.formats.load_provider()` then loads one package by name.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
