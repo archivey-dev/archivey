@@ -233,11 +233,17 @@ def segment(lines: list[str], *, docstring: bool) -> Layout:
             paragraphs.append(current)
             current = None
 
-    # A Markdown header between delimiters is YAML data. Keep its lines and
-    # indentation intact, and retain the original line numbers for the prose below.
+    # YAML frontmatter starts with a mapping key after the opening delimiter.
+    # A thematic break can also start a file, so the delimiter alone is ambiguous.
     start = 0
-    if not docstring and lines[:1] == ["---"] and "---" in lines[1:]:
-        start = lines.index("---", 1) + 1
+    if (
+        not docstring
+        and len(lines) >= 3
+        and lines[0] == "---"
+        and re.match(r"[A-Za-z_][\w-]*:(?:[ \t]|$)", lines[1], re.ASCII)
+        and "---" in lines[2:]
+    ):
+        start = lines.index("---", 2) + 1
     for index, line in enumerate(lines[start:], start):
         stripped = line.strip()
         if fence is not None:

@@ -100,6 +100,15 @@ def test_yaml_frontmatter_is_preserved_and_the_body_is_wrapped() -> None:
     assert _md_reflow(text, {1, 2, 3, 6}) == frontmatter + _md_reflow(body, {1})
 
 
+def test_leading_thematic_break_leaves_prose_between_rules() -> None:
+    text = f"---\n\n{LONG}\n\n---\n\n{LONG}\n"
+    assert lw.problems("notes.md", text, {3, 7}) == [
+        f"notes.md:{line}: {len(LONG)} columns > 100" for line in (3, 7)
+    ]
+    wrapped = _md_reflow(f"\n{LONG}\n", {1}).strip()
+    assert _md_reflow(text, {2, 6}) == f"---\n\n{wrapped}\n\n---\n\n{wrapped}\n"
+
+
 def test_the_fixer_starts_at_the_edit_and_resumes_the_old_breaks() -> None:
     before = "The first line of this paragraph is not touched by the edit and keeps its break.\n"
     after = "A last line that the old wrap already had.\nAnd one more.\n"
