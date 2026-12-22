@@ -189,6 +189,21 @@ class PpmdCodec(StreamCodec):
             size=params.unpack_size,
         )
 
+    def _refuse_without_a_child(self, config: StreamConfig) -> None:
+        """Raise ``ResourceUnavailableError`` when archivey-speedups could decode this
+        in this process and only a decoder child is missing: installing pyppmd would
+        not help, since it needs a child too."""
+        from archivey.internal import kernels
+        from archivey.internal.kernels.child import no_child_reason
+        from archivey.internal.streams.codecs.decoder_child import isolation_error
+
+        if (
+            config.process_isolation is ProcessIsolation.NATIVE_DECODERS
+            and kernels.ppmd(config.excluded_libraries, isolated=False) is not None
+        ):
+            why = no_child_reason() or "it cannot be started"
+            raise isolation_error(f"No decoder process for PPMd: {why}")
+
     def _open_pyppmd(
         self,
         source: CodecSource,
@@ -205,6 +220,7 @@ class PpmdCodec(StreamCodec):
         else:
             present = deps.pyppmd.available()
         if not present:
+            self._refuse_without_a_child(config)
             raise self._missing("PPMd streams", excluded=excluded)
         model = _model(params, config)
         # Prefer an explicit ``pack_size``; fall back to the sized source length

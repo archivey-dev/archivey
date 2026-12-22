@@ -382,6 +382,11 @@ def _read_table() -> dict[str, int] | None:
 _failed: list[str] = []
 
 
+def no_child_reason() -> str | None:
+    """Why no decoder child can run archivey-speedups, once one failed to."""
+    return _failed[-1] if _failed else None
+
+
 def _no_child(reason: str) -> None:
     _failed.append(reason)
     logs.streams.debug(
