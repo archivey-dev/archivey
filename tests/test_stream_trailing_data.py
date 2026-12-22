@@ -1357,3 +1357,31 @@ def test_brotli_damage_keeps_the_output_decoded_before_it(tmp_path: Path) -> Non
                 got.extend(data)
         counts.append(len(got))
     assert len(set(counts)) == 1, counts
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize(
+    "compress", [gzip.compress, bz2.compress, lzma.compress], ids=["gz", "bz2", "xz"]
+)
+def test_the_open_does_not_report_what_follows_an_empty_stream(
+    compress: Callable[[bytes], bytes], strict: bool
+) -> None:
+    """The one-byte check at open reaches the end of an empty stream. What follows it
+    is the member read's to report, or to raise under a strict policy."""
+    codes: list[DiagnosticCode] = []
+    config = ArchiveyConfig(
+        diagnostic_policy=DiagnosticPolicy.STRICT if strict else DiagnosticPolicy()
+    )
+    with open_archive(
+        io.BytesIO(compress(b"") + b"junk\n"),
+        config=config,
+        on_diagnostic=lambda diagnostic: codes.append(diagnostic.code),
+    ) as reader:
+        (member,) = reader.members()
+        assert codes == []
+        if strict:
+            with pytest.raises(DiagnosticRaisedError):
+                reader.read(member)
+        else:
+            assert reader.read(member) == b""
+    assert codes == [DiagnosticCode.ARCHIVE_TRAILING_DATA]
