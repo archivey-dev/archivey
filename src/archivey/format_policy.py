@@ -426,8 +426,8 @@ class FormatPolicy:
     Each entry is an :class:`~archivey.types.OptionalLibrary` or its name as a string,
     such as ``"pyppmd"``, for a package that archivey or a plugin decodes with. A name
     nothing uses is refused when a call starts, so a typo cannot leave a package on:
-    it is known when archivey has a constant for it, a registered plugin names it (in
-    ``requires`` or ``speedups``), or a package of that name is installed. An excluded
+    it is known when archivey has a constant for it or a registered plugin names it (in
+    ``requires`` or ``speedups``). An excluded
     package decodes nothing in the call, inside an archive as for a whole file, and
     one that archivey imports on first use (``brotli``, ``pyppmd``, ``inflate64``,
     ``rapidgzip``) is not imported for it. What happens is what happens when the
@@ -455,7 +455,9 @@ class FormatPolicy:
     is listed as one. Both may be set, as long as no package is in both.
 
     A plugin whose ``requires`` names a package has it listed here too, or its format
-    reads as not available. The standard library's other modules are not packages, so
+    reads as not available. A plugin may also use a package it does not declare, so
+    this takes any installed package, which :attr:`exclude_libraries` does not. The
+    standard library's other modules are not packages, so
     they stay on. Zstandard runs on ``compression.zstd`` where the interpreter has
     it and ``backports.zstd`` otherwise, so list both to keep zstd everywhere."""
 
@@ -635,7 +637,11 @@ class FormatPolicy:
 
         for name in self._plugin_names:
             if isinstance(name, OptionalLibrary):
-                problem = unknown_library(name, self.replace.values())
+                problem = unknown_library(
+                    name,
+                    self.replace.values(),
+                    excluded=name in self.exclude_libraries,
+                )
             elif isinstance(name, CompressionAlgorithm):
                 problem = unknown_method(name)
             else:

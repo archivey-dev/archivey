@@ -370,7 +370,7 @@ file with `lz4` excluded doesn't open; and an accelerator such as rapidgzip unde
 to the standard library. The error's `missing` names the package, and its `reason` says the policy
 turned it off. Each entry is an [`OptionalLibrary`][archivey.types.OptionalLibrary] constant or a
 package's import name, which can be one only a plugin uses. The call refuses a name that neither
-archivey nor a registered plugin uses and that isn't installed, so a typo can't leave a package on.
+archivey nor a registered plugin declares, so a typo can't leave a package on.
 `archivey.core.list_known_libraries()` lists the names archivey and the registered plugins declare.
 The setting only affects calls made with that config: other calls in the same program, on any
 thread, still use the package. `format_availability(fmt, config=...)` and
@@ -388,7 +388,8 @@ STDLIB_ONLY = ArchiveyConfig(formats=FormatPolicy(only_libraries=set()))
 WITH_AES = ArchiveyConfig(formats=FormatPolicy(only_libraries={L.CRYPTOGRAPHY}))
 ```
 
-A plugin's format that needs a package reads as not available until you list that package. Other
+A plugin's format that needs a package reads as not available until you list that package. This list
+also takes any other installed package, for a plugin that uses one it doesn't declare. Other
 standard library modules stay on. Zstandard comes from `compression.zstd` on Python 3.14 and
 `backports.zstd` before that, so list both to keep zstd on every version.
 
