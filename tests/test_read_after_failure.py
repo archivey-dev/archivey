@@ -8,12 +8,14 @@ Spec ``compressed-streams``, "A decoder seek decodes at the next read".
 from __future__ import annotations
 
 import contextlib
+import functools
 import gzip
 import io
 import lzma
 import random
 import sys
 import tarfile
+import threading
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -377,6 +379,30 @@ class _Interrupt(BaseException):
     """What a signal handler raises, on any line of the code it stops."""
 
 
+def _in_its_own_thread(test: Callable[..., None]) -> Callable[..., None]:
+    """Run ``test`` in a new thread. CPython 3.11 keeps the exception being handled when
+    a trace function raises inside an ``except`` block's own bookkeeping, and every later
+    error in that thread then gets it as its ``__context__``, also in other tests."""
+
+    @functools.wraps(test)
+    def run(*args: Any, **kwargs: Any) -> None:
+        raised: list[BaseException] = []
+
+        def body() -> None:
+            try:
+                test(*args, **kwargs)
+            except BaseException as exc:  # noqa: BLE001 - raised again below
+                raised.append(exc)
+
+        thread = threading.Thread(target=body)
+        thread.start()
+        thread.join()
+        if raised:
+            raise raised[0]
+
+    return run
+
+
 @contextmanager
 def _interrupt_at(line: int) -> Iterator[list[int]]:
     """Raise :class:`_Interrupt` before the ``line``-th line of the decompressor
@@ -409,6 +435,7 @@ _CALLS: dict[str, Callable[[DecompressorStream], object]] = {
 }
 
 
+@_in_its_own_thread
 @pytest.mark.parametrize("call", _CALLS)
 def test_an_interrupt_on_any_line_loses_no_bytes(
     monkeypatch: pytest.MonkeyPatch, call: str
@@ -434,6 +461,7 @@ def test_an_interrupt_on_any_line_loses_no_bytes(
     assert line > 10
 
 
+@_in_its_own_thread
 def test_an_interrupt_on_any_line_before_damage_keeps_the_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
