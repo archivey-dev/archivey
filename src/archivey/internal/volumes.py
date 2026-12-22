@@ -60,6 +60,7 @@ from archivey.internal.arg_checks import (
 )
 from archivey.internal.logs import detection as logger
 from archivey.internal.overrides import override
+from archivey.internal.read_progress import LocalPartsReporter, SourceReadReporter
 from archivey.internal.remote import (
     DEFAULT_MAX_READ_THROUGH,
     FsspecDecompressed,
@@ -70,7 +71,12 @@ from archivey.internal.remote import (
     open_file_compression,
     open_file_name,
 )
-from archivey.internal.source import ArchiveSource, seek_is_expensive
+from archivey.internal.source import (
+    ArchiveSource,
+    absolute_path,
+    report_parts,
+    seek_is_expensive,
+)
 from archivey.internal.streams.streamtools import (
     is_seekable,
     is_stream,
@@ -89,6 +95,7 @@ if TYPE_CHECKING:
     from fsspec.core import OpenFile
 
     from archivey.internal.backends.tar.multivolume import StitchedTar
+    from archivey.types import OnSourceRead
 
 if TYPE_CHECKING:
     # An ``fsspec.core.OpenFile`` is a source too; fsspec is never imported at run
@@ -931,6 +938,13 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
         self._path_handles: OrderedDict[int, _CachedPathHandle] = OrderedDict()
         if not sources:
             raise _UsageValueError("at least one volume is required")
+        # A path volume is opened again for reads, so it is kept absolute. The error for
+        # one that cannot be sized, below, names it as given.
+        given = sources
+        sources = [
+            absolute_path(source) if isinstance(source, Path) else source
+            for source in sources
+        ]
         # Retained so format-specific openers (RAR) can recover real volume paths —
         # unrar needs sibling files on disk, not a concatenated byte stream.
         self._volume_paths: list[Path] = [
@@ -950,7 +964,7 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
         )
         offsets = [0]
         total = 0
-        for source in sources:
+        for source in given:
             if isinstance(source, Path):
                 # No handle: a 100-part set must not hold 100 descriptors from
                 # construction, and sizing does not need one.
@@ -1730,7 +1744,10 @@ def join_volumes(paths: Sequence[Path]) -> ConcatenatedFile:
 
 
 def _stitched_tar_volumes(
-    joined: ConcatenatedFile, *, byte_slices: bool
+    joined: ConcatenatedFile,
+    *,
+    byte_slices: bool,
+    progress: SourceReadReporter | LocalPartsReporter | None = None,
 ) -> ConcatenatedFile | None:
     """``joined`` read as a GNU tar multi-volume set (``tar -M``), with the headers
     between volumes dropped; ``None`` when it is not one.
@@ -1741,14 +1758,17 @@ def _stitched_tar_volumes(
     ``joined`` when it returns a stitched set, and when the set does not hold
     together. ``byte_slices``: the volumes are named as the parts of one cut file,
     which a set with no ``M`` header is read as (the same bytes, since nothing is
-    dropped).
+    dropped). ``progress`` is told of each read (:meth:`ReportReads.of_joining`).
     """
     # Imported here: the layout is the TAR backend's, and most sets are not TAR.
     from archivey.internal.backends.tar.multivolume import stitch_volumes
 
     def read_at(offset: int, n: int) -> bytes:
         joined.seek(offset)
-        return joined.read(n)
+        data = joined.read(n)
+        if progress is not None and data:
+            progress.read(offset + len(data), len(data))
+        return data
 
     names = [
         item.name if isinstance(item, Path) else source_name(item) or f"part {n}"
@@ -1779,6 +1799,31 @@ class ResolvedSource:
     source: ArchiveSource
     archive_name: str | None
     volume_count: int
+    #: What reported the reads that joined the volumes, for the source's own reports to
+    #: go on from (:meth:`ArchiveSource.report_reads`).
+    reported: SourceReadReporter | None = None
+
+
+@dataclass(frozen=True)
+class ReportReads:
+    """Where an opening call reports its source's reads (``on_source_read``)."""
+
+    callback: OnSourceRead
+    step: int
+    nest_level: int
+
+    def of_joining(
+        self,
+        joined: ConcatenatedFile,
+        name: str | None,
+        remote: Sequence[RangeSource] = (),
+    ) -> tuple[SourceReadReporter, SourceReadReporter | LocalPartsReporter | None]:
+        """A reporter for the reads that look at the parts of ``joined``, before there
+        is an :class:`ArchiveSource`, and what those that are not requests report to."""
+        reporter = SourceReadReporter(
+            self.callback, name, joined.size, self.step, self.nest_level
+        )
+        return reporter, report_parts(reporter, joined, remote)
 
 
 def _coerce_path_or_stream(
@@ -1853,6 +1898,7 @@ def resolve_source(
     discover_volumes: bool = True,
     max_read_through: int = DEFAULT_MAX_READ_THROUGH,
     pipe: bool = False,
+    report: ReportReads | None = None,
 ) -> ResolvedSource:
     """Turn ``source`` into the one :class:`ArchiveSource` every later step reads.
 
@@ -1877,6 +1923,9 @@ def resolve_source(
     decompressing file, through a :class:`~archivey.internal.source.PipeView`, so
     resolving it never seeks it or measures it by decoding. ``open_archive`` refuses a
     list of parts under ``pipe`` before calling this.
+
+    ``report`` is told of the reads made here, to join volumes. The caller still sets up
+    the source's own reports, from ``ResolvedSource.reported`` on.
     """
     if is_source_sequence(source):
         raw_items = list(source)
@@ -1888,13 +1937,15 @@ def resolve_source(
                 discover_volumes=discover_volumes,
                 max_read_through=max_read_through,
                 pipe=pipe,
+                report=report,
             )
-        return _resolve_volume_list(raw_items, max_read_through)
+        return _resolve_volume_list(raw_items, max_read_through, report)
     return _resolve_single(
         source,
         discover_volumes=discover_volumes,
         max_read_through=max_read_through,
         pipe=pipe,
+        report=report,
     )
 
 
@@ -1916,7 +1967,7 @@ def _part_name(raw: object, item: Path | BinaryIO) -> PurePath | None:
 
 
 def _resolve_volume_list(
-    raw_items: Sequence[object], max_read_through: int
+    raw_items: Sequence[object], max_read_through: int, report: ReportReads | None
 ) -> ResolvedSource:
     """Join the two or more parts the caller listed.
 
@@ -1947,15 +1998,22 @@ def _resolve_volume_list(
         # Only a list whose every name is a part of one byte-slice set is one cut
         # file; the checks above have then held it to 1..N (or 0..N-1).
         byte_slices = _byte_slice_set(named) if named else None
+        name = source_name(items[0])
+        if byte_slices is not None:
+            name = _joined_name(name, named[0].name, byte_slices.scheme)
+        reported, progress = (
+            (None, None)
+            if report is None
+            else report.of_joining(joined, name, ranges.opened)
+        )
         # A GNU tar multi-volume set is one archive once the headers between its
         # volumes are dropped.
-        stitched = _stitched_tar_volumes(joined, byte_slices=byte_slices is not None)
+        stitched = _stitched_tar_volumes(
+            joined, byte_slices=byte_slices is not None, progress=progress
+        )
     except BaseException:
         ranges.close_all()
         raise
-    name = source_name(items[0])
-    if byte_slices is not None:
-        name = _joined_name(name, named[0].name, byte_slices.scheme)
     archive_source = ArchiveSource.for_volumes(
         joined if stitched is None else stitched,
         name=name,
@@ -1964,11 +2022,16 @@ def _resolve_volume_list(
     if ranges.opened:
         archive_source.on_close(ranges.close_all)
         archive_source.adopt_remote(tuple(ranges.opened))
-    return ResolvedSource(archive_source, name, len(items))
+    return ResolvedSource(archive_source, name, len(items), reported)
 
 
 def _resolve_single(
-    source: object, *, discover_volumes: bool, max_read_through: int, pipe: bool
+    source: object,
+    *,
+    discover_volumes: bool,
+    max_read_through: int,
+    pipe: bool,
+    report: ReportReads | None = None,
 ) -> ResolvedSource:
     """Resolve one source, which may still turn out to be part of a volume set.
 
@@ -2030,11 +2093,18 @@ def _resolve_single(
                 name = _joined_name(name, siblings[0].name, byte_slices.scheme)
                 # ``tar -M`` writes volumes under any names, ``x.tar.part1`` too.
                 joined = join_volumes(siblings)
-                joined = _stitched_tar_volumes(joined, byte_slices=True) or joined
+                reported, progress = (
+                    (None, None) if report is None else report.of_joining(joined, name)
+                )
+                joined = (
+                    _stitched_tar_volumes(joined, byte_slices=True, progress=progress)
+                    or joined
+                )
                 return ResolvedSource(
                     ArchiveSource.for_volumes(joined, name=name, byte_slices=True),
                     name,
                     len(siblings),
+                    reported,
                 )
             return ResolvedSource(
                 ArchiveSource.for_path(siblings[0], volume_count=len(siblings)),
