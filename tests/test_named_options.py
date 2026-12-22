@@ -156,6 +156,26 @@ def test_each_shape_a_field_may_have_reads_back_equal(
     assert repr(built) == repr(options)
 
 
+@dataclasses.dataclass(frozen=True)
+class _Derived:
+    size: int = 1
+    count: int = dataclasses.field(init=False, default=1)
+
+
+@dataclasses.dataclass(frozen=True)
+class _Unwritten:
+    size: int = 1
+    scale: dataclasses.InitVar[int] = 1
+
+
+@dataclasses.dataclass(frozen=True, init=False)
+class _Required:
+    size: int = 1
+
+    def __init__(self, size: int) -> None:
+        object.__setattr__(self, "size", size)
+
+
 def test_an_options_class_declares_plain_fields() -> None:
     assert check_options_class(_Plain) is _Plain
 
@@ -171,6 +191,9 @@ def test_an_options_class_declares_plain_fields() -> None:
         (_EnumOfTuples, "_EnumOfTuples.pair"),
         (_CheckerOnly, "_CheckerOnly declares .*datetime.*TYPE_CHECKING"),
         (_NoDefault, "no default"),
+        (_Derived, r"_Derived\(\) has to take .*'count'"),
+        (_Unwritten, r"_Unwritten\(\) has to take .*'scale'"),
+        (_Required, r"_Required\(\) has to take .*'size'"),
         (_Mutable, "frozen dataclass"),
         (object, "frozen dataclass"),
     ],

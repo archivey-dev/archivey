@@ -11,6 +11,7 @@ it is read.
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import os
 import pathlib
 import types
@@ -84,8 +85,8 @@ def _is_ambiguous(hint: object) -> bool:
 
 def check_options_class(cls: object) -> type[Any]:
     """``cls``, or ``ArchiveyUsageError`` unless it is a frozen dataclass whose fields
-    are all declared to hold plain values and have defaults, so that any object of it
-    can be written as text and read back.
+    are all declared to hold plain values and have defaults, and whose constructor takes
+    exactly those fields, so that any object of it can be written as text and read back.
 
     A field declared to take text or a path has to store text, as ``RarOptions`` does:
     the types cannot show that it does, and text is what is read back."""
@@ -120,6 +121,19 @@ def check_options_class(cls: object) -> type[Any]:
             raise _UsageTypeError(
                 f"{cls.__name__}.{field.name} has no default; every options field does."
             )
+    # Reading back passes each field by name. A field with ``init=False`` has no
+    # parameter, and an ``InitVar`` is a parameter that is not written.
+    parameters = {
+        p.name
+        for p in inspect.signature(cls).parameters.values()
+        if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
+        and p.default is not p.empty
+    }
+    if odd := parameters ^ {f.name for f in dataclasses.fields(cls)}:
+        raise _UsageTypeError(
+            f"{cls.__name__}() has to take each options field by name, with a default, "
+            f"and nothing else; the difference is {sorted(odd)}."
+        )
     return cls
 
 
