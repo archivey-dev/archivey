@@ -774,6 +774,13 @@ class MemberVerifier:
                 # hash is present (best-effort verdict). Seek alone cannot satisfy this
                 # check. After a gap read the inner sits at that EOF (no restore — we
                 # are raising).
+                if delivered < self._pos and resume is None:
+                    # A seek jumped past the bytes read, and the data ended before its
+                    # target: how many bytes there are is not known here.
+                    raise TruncatedError(
+                        "Decompressed content ended before its declared size of "
+                        f"{expected_size} bytes."
+                    )
                 raise TruncatedError(
                     f"Decompressed content ended after {delivered} of "
                     f"{expected_size} expected bytes."
@@ -1233,15 +1240,12 @@ class MemberVerifier:
                 if planned is not None:
                     raise planned
                 return target
-        if due is not None and target is not None:
+        if due is not None and target is not None and whence == 1:
             # The inner is still where the deferred seek left it, not at ``_pos``: a
             # relative ``whence`` must not apply to it as given. ``SEEK_CUR`` stays
             # relative to where the inner is, so a target before 0 is the inner's to
             # clamp or refuse, as it would be with no deferred seek.
-            if whence == 1:
-                offset = target - due[1]
-            else:
-                offset, whence = target, 0
+            offset = target - due[1]
         try:
             result = inner.seek(offset, whence)
         except BaseException:

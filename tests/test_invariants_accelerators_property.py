@@ -21,6 +21,9 @@ for it:
 - a header flag of a second gzip member (``dev-docs/formats/gzip.md`` §5): ``_damaged``;
 - the seek that decodes at once and the one that decodes at the next read
   (``compressed-streams`` "A decoder seek decodes at the next read"): ``_same_calls``;
+- the ratio limit or the end of the data, whichever a decoder meets first, in a member
+  that declares gigabytes it does not hold (``dev-docs/invariants.md``):
+  ``_zip_false_size``;
 - the checksum given up by a seek that jumps over data (DR-1): ``_same_calls``;
 - truncated or corrupt away from Linux, where rapidgzip is built on another decoder
   (DR-4: the split is best effort): ``_kind``.
@@ -35,6 +38,7 @@ from __future__ import annotations
 import bz2
 import gzip
 import io
+import itertools
 import sys
 import tarfile
 import zipfile
@@ -64,6 +68,7 @@ from archivey.format_policy import FormatPolicy
 from archivey.internal.streams.codecs import deps
 from archivey.types import MemberType, OptionalLibrary
 from tests.conftest import requires
+from tests.test_audit2_zip import _build_zip, _Entry, _raw_deflate
 
 _DEEP = settings.default.max_examples > 100
 _budget = settings(suppress_health_check=[HealthCheck.too_slow])
@@ -143,6 +148,18 @@ def _zip(payloads: list[bytes], method: int) -> bytes:
     return out.getvalue()
 
 
+def _zip_false_size(payloads: list[bytes]) -> bytes:
+    """A DEFLATE archive whose members declare sizes far from their data's, all under
+    the size where the decompression ratio is judged."""
+    sizes = itertools.cycle([1_000_000, 5])
+    return _build_zip(
+        [
+            _Entry(b"m%d" % number, _raw_deflate(p), 8, plain=p, usize=size)
+            for number, (p, size) in enumerate(zip(payloads, sizes, strict=False))
+        ]
+    )
+
+
 def _gzip(payload: bytes) -> bytes:
     return gzip.compress(payload, mtime=0)
 
@@ -159,11 +176,22 @@ def _write(label: str, payloads: list[bytes]) -> tuple[ArchiveFormat, list[bytes
         return ArchiveFormat.TAR_GZ, [_gzip(_tar(payloads))]
     if label == "tar.bz2":
         return ArchiveFormat.TAR_BZ2, [bz2.compress(_tar(payloads), 1)]
+    if label == "zip-false-size":
+        return ArchiveFormat.ZIP, [_zip_false_size(payloads)]
     method = zipfile.ZIP_BZIP2 if label == "zip-bzip2" else zipfile.ZIP_DEFLATED
     return ArchiveFormat.ZIP, [_zip(payloads, method)]
 
 
-_LABELS = ["gz", "bz2", "zz", "tar.gz", "tar.bz2", "zip-deflate", "zip-bzip2"]
+_LABELS = [
+    "gz",
+    "bz2",
+    "zz",
+    "tar.gz",
+    "tar.bz2",
+    "zip-deflate",
+    "zip-bzip2",
+    "zip-false-size",
+]
 _DAMAGES = ["none", "flip", "flip", "zero", "cut", "junk", "insert", "delete"]
 
 
@@ -402,12 +430,16 @@ def _same_calls(
             if isinstance(got, Raised) != isinstance(wanted, Raised):
                 # One decoder reached the damage in the seek, the other reaches it in
                 # the next read. Both start again after that.
-                late, error = (off, got) if isinstance(got, Raised) else (on, wanted)
+                early, late = (on, off) if isinstance(got, Raised) else (off, on)
+                error = got if isinstance(got, Raised) else wanted
                 assert isinstance(error, Raised)
+                again = _call(early, "read", 1)
+                assert isinstance(again, Raised), (done, error, again)
+                assert again.kind == error.kind, (done, error, again)
                 if not (late is on and error.checksum):
                     after = _call(late, "read", 1)
                     assert isinstance(after, Raised), (done, error, after)
-                    assert after.kind == error.kind, done
+                    assert after.kind == error.kind, (done, error, after)
                 assert on.seek(0) == off.seek(0) == 0
                 jumped = False
                 continue

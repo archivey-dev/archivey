@@ -19,7 +19,7 @@ for the next test; **unit** means unit tests pin it and no property test covers 
 | ID | Invariant | Source | Status |
 | --- | --- | --- | --- |
 | INV-1 | One archive read five ways (path + `stream_members()`, path + random access, path + `streaming=True`, `BytesIO` + random access, a pipe) gives the same members, in the same order, with the same bytes and the same errors, when any damage lies inside one member's data or cuts the archive short | DR-5; ZIP "member order = data order in every mode" (12-03) | **tested**: `test_access_modes_agree` (ZIP, TAR) |
-| INV-1a | Accelerators on and off give the same members, bytes, error types and stream positions, also after an error and across seeks | DR-5, "accelerators never change result or error type" | **tested**: `test_invariants_accelerators_property.py`, for rapidgzip (gzip, zlib, bzip2, ZIP, compressed TAR) and archivey-speedups (LHA, ARJ, CAB, lzop, ZipCrypto, 7z RISC-V) |
+| INV-1a | Accelerators on and off give the same members, bytes, error types and stream positions, also after an error and across seeks (a seek itself may raise with one and leave the error to the next read with the other; the position right after such a raise may differ) | DR-5, "accelerators never change result or error type" | **tested**: `test_invariants_accelerators_property.py`, for rapidgzip (gzip, zlib, bzip2, ZIP, compressed TAR) and archivey-speedups (LHA, ARJ, CAB, lzop, ZipCrypto, 7z RISC-V) |
 | INV-1b | `extract_all()` streaming and non-streaming write the same tree with the same statuses | ruling "streaming and non-streaming extraction match" | **tested** for TAR links: `test_link_parity_property.py`; next for other formats and damage |
 | INV-1c | Options that only change how the caller uses a reader (`seekable_members`, `concurrent_operations`, `on_source_read`) do not change members or bytes | ruling "same archive, same contents regardless of options" | next |
 | INV-1d | `members_report()`, `__iter__` and `stream_members()` give the same recovered prefix, then the same error; `members()` raises it and never returns a partial list | error-handling "Terminal archive listing errors stay loud" | partly: INV-1 compares prefixes; next: all three APIs on one reader |
@@ -104,7 +104,10 @@ For the accelerator tests (INV-1a), each fix they led to was taken out again:
 | A CAB read after an error skips a block, or raises a plain `ValueError` | not caught: the same with speedups on and off; pinned in `test_cab.py` |
 
 The differences these tests make room for are ruled or documented; the module's
-docstring lists them. Not covered yet: 7z with rapidgzip, `.Z`, the old ZIP methods,
+docstring lists them. One is open, not ruled: a ZIP member that declares gigabytes and
+holds a few bytes. The ratio limit judges a far seek by its target, so the read after it
+can raise `ResourceLimitError` with one decoder and `TruncatedError` with the other.
+Both refuse the member. Not covered yet: 7z with rapidgzip, `.Z`, the old ZIP methods,
 BCJ2, SquashFS LZO and DMG with speedups.
 
 ## Running and extending

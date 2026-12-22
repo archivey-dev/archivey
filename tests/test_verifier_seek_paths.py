@@ -125,6 +125,15 @@ def test_a_seek_back_from_the_end_counts_from_the_declared_size(
     assert stream.read(10) == _DATA[len(_DATA) + extra - 8000 :][:10]
 
 
+def test_a_seek_to_the_end_after_a_deferred_seek_finds_the_data_s_end() -> None:
+    """As it does with no deferred seek before it."""
+    stream, _ = _verifying(expected_size=len(_DATA) + 100)
+    assert stream.seek(0, io.SEEK_END) == len(_DATA)
+    stream, _ = _verifying(expected_size=len(_DATA) + 100)
+    stream.seek(1000)
+    assert stream.seek(0, io.SEEK_END) == len(_DATA)
+
+
 class _SpentUntilSought(_DecodingInner):
     """Its ``SEEK_END`` raises, and so does every read until a seek restarts it, as a
     decoder stream over cut data does."""

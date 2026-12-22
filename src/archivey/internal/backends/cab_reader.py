@@ -856,15 +856,17 @@ class _FolderStream:
         d = self._lzx
         assert d is not None
         if self._lzx_error is not None:
-            raise type(self._lzx_error)(*self._lzx_error.args) from self._lzx_error
-        wanted = d.total_out + frame_size
-        if not self._lzx_sized and wanted != self._lzx_told:
+            kept = self._lzx_error
+            raise type(kept)(kept.raw_message) from kept
+        if not self._lzx_sized:
             # Without an output size the decoder ends the stream where its input
             # does, at a frame boundary; a frame asked for past that is cut short,
             # so the decoder is told this frame is wanted. Told once for each frame: a
             # read repeated after the source failed goes on inside the same frame.
-            d.set_output_size(wanted)
-            self._lzx_told = wanted
+            wanted = d.total_out + frame_size
+            if wanted != self._lzx_told:
+                d.set_output_size(wanted)
+                self._lzx_told = wanted
         while True:
             out = self._lzx_step(b"", frame_size)
             if out:
@@ -888,7 +890,7 @@ class _FolderStream:
                 return d.flush(frame_size)
             return d.decompress(data, frame_size)
         except CorruptionError as exc:
-            self._lzx_error = type(exc)(*exc.args)
+            self._lzx_error = type(exc)(exc.raw_message)
             raise
 
     def _decode_next(self) -> bytes:

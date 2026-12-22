@@ -21,7 +21,12 @@ import pytest
 
 from archivey import ArchiveFormat, open_archive
 from archivey.config import AcceleratorMode, ArchiveyConfig
-from archivey.exceptions import CorruptionError
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    ResourceLimitError,
+    TruncatedError,
+)
 from archivey.internal.streams.codecs.rapidgzip_child import RapidgzipChildStream
 from tests.conftest import requires, requires_binary, run_7z
 from tests.test_audit2_zip import _build_zip, _Entry, _outcome, _raw_deflate
@@ -180,3 +185,39 @@ def test_members_before_the_damage_in_a_tar_bz2_read_with_rapidgzip_on() -> None
             with pytest.raises(CorruptionError):
                 reader.read(last)
             assert reader.read(first) == payload
+
+
+_SMALL = bytes(range(256)) * 40
+
+
+@pytest.mark.parametrize("whence", [io.SEEK_SET, io.SEEK_END])
+@pytest.mark.parametrize(
+    ("declared", "error"), [(0xFFFFFFF0, ResourceLimitError), (20_000, TruncatedError)]
+)
+@pytest.mark.parametrize("mode", [AcceleratorMode.OFF, AcceleratorMode.ON])
+def test_a_seek_past_the_data_of_a_member_with_a_false_size(
+    mode: AcceleratorMode, declared: int, error: type[ArchiveyError], whence: int
+) -> None:
+    """The seek may raise or leave that to the next read. Every read after it raises the
+    same type, and a message never counts bytes nobody read."""
+    entry = _Entry(b"m", _raw_deflate(_SMALL), 8, plain=_SMALL, usize=declared)
+    offset = -100 if whence == io.SEEK_END else declared - 100
+    with (
+        open_archive(
+            io.BytesIO(_build_zip([entry])),
+            config=ArchiveyConfig(use_rapidgzip=mode),
+            seekable_members=True,
+        ) as reader,
+        reader.open("m") as stream,
+    ):
+        try:
+            assert stream.seek(offset, whence) == declared - 100
+        except ArchiveyError as raised:
+            assert type(raised) is error
+        for _ in range(2):
+            with pytest.raises(ArchiveyError) as info:
+                stream.read(10)
+            assert type(info.value) is error
+            assert "after 0 of" not in str(info.value)
+        stream.seek(5)
+        assert stream.read(10) == _SMALL[5:15]
