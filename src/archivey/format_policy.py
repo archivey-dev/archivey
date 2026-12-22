@@ -159,6 +159,21 @@ def _coerce_libraries(
     return libraries
 
 
+class _PolicyProviders(frozenset[str]):
+    """The set a policy holds, so that the constructor knows it from a caller's own.
+
+    ``dataclasses.replace(policy, plugins=True)`` passes ``policy.providers`` on beside
+    the ``plugins`` the caller wrote, which is no conflict. The type tells the two
+    apart, and survives ``pickle`` and ``copy``. Goes with ``plugins=``.
+    """
+
+    __slots__ = ()
+
+    @override
+    def __repr__(self) -> str:
+        return repr(frozenset(self))
+
+
 def _coerce_providers(values: object) -> frozenset[str]:
     """``providers=`` as a frozenset of normalized distribution names."""
     param = "providers="
@@ -508,6 +523,11 @@ class FormatPolicy:
             meant = None if plugins else frozenset({CORE_PROVIDER})
             if providers_parsed is None:
                 providers_parsed = meant
+            elif isinstance(providers, _PolicyProviders):
+                # From ``dataclasses.replace(policy, plugins=...)``. A list of plugins'
+                # providers already means ``plugins=True``, so it stays.
+                if plugins is (providers_parsed == {CORE_PROVIDER}):
+                    providers_parsed = meant
             elif providers_parsed != meant:
                 raise _UsageValueError(
                     f"{_CALL} got plugins={plugins} and a different providers=. Drop "
@@ -565,7 +585,8 @@ class FormatPolicy:
         object.__setattr__(self, "_libraries_off", libraries_off)
         object.__setattr__(self, "only", only_parsed)
         object.__setattr__(self, "exclude", exclude_parsed)
-        object.__setattr__(self, "providers", providers_parsed)
+        held = None if providers_parsed is None else _PolicyProviders(providers_parsed)
+        object.__setattr__(self, "providers", held)
         listed = (
             *(only_parsed or ()),
             *exclude_parsed,
