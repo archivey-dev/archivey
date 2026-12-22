@@ -1516,7 +1516,7 @@ def _probe_pe_tail(
     def read_at(offset: int, length: int) -> bytes:
         if span_start <= offset and offset + length <= end:
             return span[offset - span_start : offset - span_start + length]
-        return workspace.read_at(offset, length) or b""
+        return workspace.read_near_tail(offset, length, tier="sfx_tail") or b""
 
     found = locate_classic_record(read_at, end)
     if found is None:

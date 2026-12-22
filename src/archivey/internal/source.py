@@ -1785,22 +1785,36 @@ def seeks_to_end_are_cheap(stream: BinaryIO) -> bool:
         end = source_byte_size(stream)
     if end is None:
         return False
-    for target in (max(end - _TAIL_WINDOW, 0), end // 2, stream.tell()):
-        resume = ask_resume_offset(stream, target)
-        if resume is None or resume < target - _RESUME_TOLERANCE:
-            return False
-        # A member view clamps a resume point behind its own start to 0
-        # (``SlicingStream.nearest_resume_offset``): a small member of a ``.tar.xz``
-        # answers 0, and reaching it decodes the outer stream from its origin. So 0
-        # for a later target is no answer.
-        if resume == 0 and target > 0:
-            return False
-    return True
+    return all(
+        _resumes_near(stream, target)
+        for target in (max(end - _TAIL_WINDOW, 0), end // 2, stream.tell())
+    )
+
+
+def seek_to_is_cheap(stream: BinaryIO, target: int) -> bool:
+    """Whether a probe may seek the seekable ``stream`` to ``target`` without decoding.
+
+    For a place :func:`seeks_to_end_are_cheap` does not ask about: a decoder with few
+    resume points can be cheap at the end and the middle and not in between."""
+    return not seek_is_expensive(stream) or _resumes_near(stream, target)
+
+
+def _resumes_near(stream: BinaryIO, target: int) -> bool:
+    """Whether ``stream`` says a seek to ``target`` resumes there or just before."""
+    resume = ask_resume_offset(stream, target)
+    if resume is None or resume < target - _RESUME_TOLERANCE:
+        return False
+    # A member view clamps a resume point behind its own start to 0
+    # (``SlicingStream.nearest_resume_offset``): a small member of a ``.tar.xz``
+    # answers 0, and reaching it decodes the outer stream from its origin. So 0
+    # for a later target is no answer.
+    return resume > 0 or target == 0
 
 
 __all__ = [
     "ArchiveSource",
     "JoinedVolumes",
     "seek_is_expensive",
+    "seek_to_is_cheap",
     "seeks_to_end_are_cheap",
 ]
