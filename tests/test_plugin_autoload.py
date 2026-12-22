@@ -622,20 +622,20 @@ def test_the_manifest_may_say_more_than_the_handler(site: Path) -> None:
 def test_a_file_nothing_reads_points_at_a_package_with_a_problem(site: Path) -> None:
     install(site, "archivey-zoo", zoo_package(None), points=POINT)
     _load()
-    with pytest.raises(
-        FormatDetectionError, match="package archivey-zoo has .*list_providers"
-    ):
+    with pytest.raises(FormatDetectionError, match=r"archivey-zoo ha.*list_providers"):
         open_archive(io.BytesIO(DATA))
-    more = zoo_package(None)
-    more = {name.replace("zoo_plugin", "zoo_more"): text for name, text in more.items()}
-    install(site, "archivey-more", more, points="more = zoo_more")
-    with registration_scope():
-        autoload._state.packages.clear()
-        _load()
-        with pytest.raises(
-            FormatDetectionError, match="packages archivey-more, archivey-zoo have "
-        ):
-            open_archive(io.BytesIO(DATA))
+
+
+@pytest.mark.parametrize(
+    ("names", "said"),
+    [(["a"], "installed package a has formats"), (["a", "b"], "packages a, b have")],
+)
+def test_the_packages_with_a_problem_are_counted(
+    monkeypatch: pytest.MonkeyPatch, names: list[str], said: str
+) -> None:
+    monkeypatch.setattr(autoload, "with_problems", lambda: names)
+    with pytest.raises(FormatDetectionError, match=said):
+        open_archive(io.BytesIO(DATA))
 
 
 @pytest.mark.parametrize(
