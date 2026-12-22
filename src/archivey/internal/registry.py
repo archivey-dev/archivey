@@ -200,6 +200,43 @@ def _optional(name: str) -> ModuleType | None:
         return None
 
 
+_last_ordering: tuple[tuple[MagicSignature, ...], list[MagicSignature]] | None = None
+
+
+def _longer_signatures_first(entries: list[MagicSignature]) -> list[MagicSignature]:
+    """``entries`` in their order, except that each one moves ahead of the first
+    earlier one it refines: same offset, and its bytes start with that one's bytes.
+
+    Detection asks on every call with the same list, so the last answer is kept: the
+    comparison is quadratic, the equality check of the key is not.
+    """
+    global _last_ordering
+    key = tuple(entries)
+    last = _last_ordering
+    if last is not None and last[0] == key:
+        return list(last[1])
+    ordered = _order_longer_first(entries)
+    _last_ordering = (key, ordered)
+    return list(ordered)
+
+
+def _order_longer_first(entries: list[MagicSignature]) -> list[MagicSignature]:
+    ordered: list[MagicSignature] = []
+    for entry in entries:
+        at = next(
+            (
+                i
+                for i, held in enumerate(ordered)
+                if held.offset == entry.offset
+                and len(entry.magic) > len(held.magic)
+                and entry.magic.startswith(held.magic)
+            ),
+            len(ordered),
+        )
+        ordered.insert(at, entry)
+    return ordered
+
+
 class BackendRegistry:
     """Central registry mapping formats to their read backends."""
 
@@ -347,12 +384,21 @@ class BackendRegistry:
     # so a new standalone codec is detectable by adding one `StreamCodec` — no edits here.
 
     def magic_entries(self) -> list[MagicSignature]:
-        """All exact magic signals across registered backends and the stream codecs."""
-        entries: list[MagicSignature] = []
+        """All exact magic signals across registered backends and the stream codecs.
+
+        Detection takes the first one that matches. Among the built-in ones a
+        signature goes ahead of every shorter one at the same offset that it starts
+        with, so a refinement stated as a longer signature (deb's ``!<arch>\\n`` then
+        ``debian-binary``, over ar's ``!<arch>\\n``) wins whatever the table order.
+        A plugin's signatures come after all of them: a plugin cannot refine a
+        built-in format on its own word.
+        """
+        builtin: list[MagicSignature] = []
         for cls in self._reader_classes:
-            entries.extend(cls.MAGIC)
+            builtin.extend(cls.MAGIC)
         for codec in stream_codecs():
-            entries.extend(codec.magic)
+            builtin.extend(codec.magic)
+        entries = _longer_signatures_first(builtin)
         for cls in self._plugin_classes:
             entries.extend(cls.MAGIC)
         return entries
