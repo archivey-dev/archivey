@@ -1526,3 +1526,74 @@ def test_a_member_over_the_dictionary_limit_is_left_out_of_batches(
                 continue
             got[member.name] = stream.read()
     assert got == {k: v for k, v in expected.items() if k != "a*.txt"}
+
+
+class _Forward(BytesIO):
+    """A stream source that records how often a read goes back to an earlier offset."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self.end = 0
+        self.back = 0
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self.back += self.tell() < self.end
+        data = super().read(size)
+        self.end = self.tell()
+        return data
+
+    def readinto(self, buffer, /) -> int:  # type: ignore[no-untyped-def]
+        self.back += self.tell() < self.end
+        count = super().readinto(buffer)
+        self.end = self.tell()
+        return count
+
+
+@requires_unrar_cli()
+@pytest.mark.parametrize(
+    ("fixture", "in_pass"),
+    [
+        pytest.param("wildcard_names__.rar", True, id="batch"),
+        pytest.param("wildcard_names__rar4.rar", True, id="batch-rar4"),
+        pytest.param("basic_solid__.rar", False, id="solid"),
+        pytest.param("basic_solid__rar4.rar", False, id="solid-rar4"),
+    ],
+)
+def test_a_copy_reads_each_header_right_before_its_data(
+    fixture: str, in_pass: bool
+) -> None:
+    """The source is read forward once. Reading all the headers and then all the data
+    made a remote source fetch most of the archive twice: its read-ahead fetched the
+    data between the headers, and the copy fetched it again."""
+    source = _Forward((_FIXTURES / fixture).read_bytes())
+    with open_archive(source) as reader:
+        members = [m for m in reader.members() if m.is_file and m.size]
+        assert len(members) > 1
+        source.end = source.back = 0
+        if in_pass:
+            for _, stream in reader.stream_members():
+                if stream is not None:
+                    stream.read()
+        else:
+            reader.read(members[-1])
+    assert source.end > 0
+    assert source.back == 0
+
+
+@pytest.mark.parametrize("volumes", _fixture_params(), ids=lambda v: v[0].name)
+@pytest.mark.parametrize("position", [0, 12345])
+def test_the_charge_covers_what_a_member_takes(
+    volumes: list[Path], position: int
+) -> None:
+    """``member_size_bound`` is what a copy is charged before its header is read."""
+    with open_archive(
+        volumes if len(volumes) > 1 else volumes[0], password=_password(volumes[0])
+    ) as reader:
+        assert isinstance(reader, RarReader)
+        for raw in reader._archive.members:
+            if not rs.has_packed_data(raw):
+                continue
+            entry = reader._synthetic_entry("m", raw, position)
+            assert entry is not None
+            bound = rs.member_size_bound(raw, position)
+            assert entry.size <= bound
