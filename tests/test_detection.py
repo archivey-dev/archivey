@@ -794,7 +794,7 @@ def test_zstd_skippable_frame_larger_than_the_prefix_is_not_claimed() -> None:
 def test_zstd_skippable_walk_arithmetic() -> None:
     # The walk itself: exact arithmetic over the peeked bytes, no decoding. `None` is the
     # declined answer (a declared size past the prefix), distinct from offset 0.
-    from archivey.internal.streams.codecs.zstd_framing import skippable_prefix_end
+    from archivey.internal.streams.codecs.skippable_frames import skippable_prefix_end
 
     assert skippable_prefix_end(b"\x28\xb5\x2f\xfd" + b"\x00" * 32) == 0  # regular only
     assert skippable_prefix_end(b"\x00" * 64) == 0  # not a frame magic at all
@@ -809,6 +809,28 @@ def test_zstd_skippable_walk_arithmetic() -> None:
     assert (
         skippable_prefix_end(struct.pack("<II", _ZSTD_SKIPPABLE_MAGIC, 1 << 20)) is None
     )
+
+
+# One LZ4 frame and one legacy stream (``lz4 -l``) of ``b"lz4 payload\n"``,
+# as lz4 1.9.4 writes them.
+_LZ4_FRAME = bytes.fromhex(
+    "04224d186440a70c0000806c7a34207061796c6f61640a00000000a8f4cc1a"
+)
+_LZ4_LEGACY = bytes.fromhex("02214c180d000000c06c7a34207061796c6f61640a")
+
+
+@requires("lz4")
+@pytest.mark.parametrize("stream", [_LZ4_FRAME, _LZ4_LEGACY], ids=["frame", "legacy"])
+@pytest.mark.parametrize("skipped", [1, 3])
+def test_lz4_behind_skippable_frames(stream: bytes, skipped: int) -> None:
+    data = b"".join(_skippable_frame(b"s" * (5 + i)) for i in range(skipped)) + stream
+    info = detect_format(io.BytesIO(data))
+    assert info.format == ArchiveFormat.LZ4
+    assert info.detected_by == "magic"
+    assert info.confidence == DetectionConfidence.CERTAIN
+    with open_archive(io.BytesIO(data)) as reader:
+        (member,) = reader.members()
+        assert reader.read(member) == b"lz4 payload\n"
 
 
 @pytest.mark.parametrize("wbits", [9, 10, 11, 12, 13, 14, 15])
