@@ -16,6 +16,7 @@ from archivey.internal.format_table import (
     handler_entry,
     load,
 )
+from archivey.internal.streams.codecs.base import Codec
 from archivey.types import ArchiveFormat, CompressionAlgorithm
 
 _ENTRIES = [e for e in CORE_FORMATS if isinstance(e, HandlerEntry)]
@@ -91,6 +92,8 @@ def test_the_policy_s_tables_agree_with_the_codec_entries() -> None:
     too."""
     from archivey.format_policy import _DECODES_WITH, _STREAM_METHODS
 
+    # The policy has no stream method for an uncompressed file (STORED), and the
+    # encodings (uu, base64) compress nothing (``method=None``).
     streams = {
         e.stream: e.method
         for e in CORE_CODECS
@@ -102,3 +105,47 @@ def test_the_policy_s_tables_agree_with_the_codec_entries() -> None:
             continue
         expected = (entry.method, *entry.also_decodes)
         assert _DECODES_WITH.get(entry.method, (entry.method,)) == expected
+    # Every row the other way too. LZFSE is a DMG block codec, not a stream codec: its
+    # row (LZFSE data may hold LZVN blocks) moves with the DMG entry, not with these.
+    ran = {e.method for e in CORE_CODECS if e.method is not None}
+    assert set(_DECODES_WITH) - ran == {CompressionAlgorithm.LZFSE}
+
+
+def _method_codec_pairs() -> set[tuple[CompressionAlgorithm, Codec]]:
+    """Every (method, codec) pair core's readers already state: ZIP's method table,
+    7z's, the codecs a reader asks for by method (``ReaderContext.decompress``) and
+    the LZ4 block decoder those calls use for a block."""
+    from archivey.internal.backends.sevenzip.methods import _METHODS
+    from archivey.internal.backends.zip.methods import (
+        _ZIP_COMPRESSION_ALGOS,
+        _ZIP_METHOD_CODECS,
+    )
+    from archivey.internal.format_adapter import _PLUGIN_CODECS
+
+    pairs = {
+        (_ZIP_COMPRESSION_ALGOS[i], codec)
+        for i, codec in _ZIP_METHOD_CODECS.items()
+        if i in _ZIP_COMPRESSION_ALGOS
+    }
+    pairs |= {(m.algorithm, m.codec) for m in _METHODS if m.codec is not None}
+    pairs |= set(_PLUGIN_CODECS.items())
+    pairs.add((CompressionAlgorithm.LZ4, Codec.LZ4_BLOCK))
+    return pairs
+
+
+def test_a_codec_entry_runs_the_method_core_s_readers_name_it_for() -> None:
+    """The method on every entry, those with no stream facet too, is the one ZIP's and
+    7z's method tables and the readers' calls by method pair with its codec."""
+    by_codec = {e.codec: e for e in CORE_CODECS}
+    pairs = _method_codec_pairs()
+    checked = set()
+    for method, codec in pairs:
+        if codec in by_codec:
+            assert by_codec[codec].method == method, codec
+            checked.add(codec)
+    # Every entry that runs a method is named by one of those tables, except the
+    # stream codecs only a file format reaches; those the stream test holds.
+    unchecked = {
+        e.codec for e in CORE_CODECS if e.method is not None and e.stream is None
+    } - checked
+    assert unchecked == set()

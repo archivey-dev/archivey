@@ -287,7 +287,9 @@ class CodecEntry:
     data runs, the one a ``FormatPolicy`` ``exclude=`` entry refuses it by (``None``
     for an encoding that compresses nothing), and ``also_decodes`` the methods its data
     runs too (every xz stream holds LZMA2 data). The policy's tables are to read these in step 2;
-    ``tests/test_format_table.py`` holds each entry to its codec and to the policy.
+    ``tests/test_format_table.py`` holds each entry's stream facet to its codec, its
+    method to ZIP's and 7z's method tables and the readers' calls by method, and both
+    to the policy's tables.
     """
 
     codec: Codec
