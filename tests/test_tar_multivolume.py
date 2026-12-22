@@ -99,6 +99,11 @@ def _expected() -> dict[str, dict[str, bytes]]:
         },
         "link-chain": {"a.bin": rnd.randbytes(9216)},
         "zero-data": {"z.bin": bytes(9728)},
+        "link-chain-data": {
+            "a.bin": rnd.randbytes(9216),
+            "m" * 120: rnd.randbytes(3000),
+        },
+        "dir-long": {"a.bin": rnd.randbytes(9216), "e" * 120: rnd.randbytes(3000)},
     }
 
 
@@ -247,8 +252,8 @@ def test_an_offset_0_volume_inside_a_member_must_name_it(
 
 def test_a_volume_that_starts_inside_a_links_long_name_is_read() -> None:
     """``link-chain-2`` starts with the name block of the link's ``L`` record, whose
-    header ends ``link-chain-1``: no member with data follows, so GNU tar writes no
-    ``M`` header."""
+    header ends ``link-chain-1``: GNU tar writes no ``M`` header among the headers of
+    a member with no data."""
     assert _list(_volumes("link-chain")) == ["a.bin", "l" * 120]
 
 
@@ -295,11 +300,24 @@ def test_zero_data_at_the_start_of_a_split_part_is_not_an_end_marker(
 
 
 def test_a_volume_that_starts_with_a_member_after_a_boundary_is_read() -> None:
-    """GNU tar writes no ``M`` header when nothing with data follows: ``links-2``
-    starts with a symbolic link's own header."""
+    """GNU tar writes no ``M`` header among the headers of a member with no data:
+    ``links-2`` starts with a symbolic link's own header."""
     with open_archive(_volumes("links")) as archive:
         names = [member.name for member in archive.members()]
     assert names == ["a.bin", "l1", "l2"]
+
+
+@pytest.mark.parametrize("name", ["link-chain-data", "dir-long"])
+def test_a_volume_with_no_continuation_before_a_member_with_data_is_read(
+    name: str,
+) -> None:
+    """GNU tar writes no ``M`` header until it has started a member with data:
+    ``link-chain-data-2`` opens inside a link's long name and ``dir-long-2`` with the
+    long-name record of a member with data, after a directory, and both hold a member
+    with data after it."""
+    files = _files(_volumes(name))
+    assert files == EXPECTED[name]
+    assert any(len(path) == 120 for path in files)
 
 
 def _refused_when_listed(parts: list[io.BytesIO] | list[Path]) -> None:
@@ -532,12 +550,12 @@ def _split_list_without_second_part(tmp_path: Path, inner_size: int) -> list[Pat
     return parts
 
 
-def test_a_member_with_data_after_a_volume_with_no_continuation_is_refused(
+def test_a_volume_with_no_continuation_at_a_header_with_data_is_refused(
     tmp_path: Path,
 ) -> None:
     """The third part starts with an inner header of ``t.tar``, on a boundary after
-    ``a.bin``, with no ``M`` header. GNU tar writes a volume with no ``M`` header only
-    once no member with data is left, so a file with data after one is a gap."""
+    ``a.bin``, with no ``M`` header. GNU tar writes one where a volume opens at the
+    header of a member with data, so this is a gap."""
     with pytest.raises(UnsupportedFeatureError, match="does not support multi-volume"):
         _list(_split_list_without_second_part(tmp_path, 512))
 

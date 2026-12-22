@@ -6,10 +6,14 @@ KiB. Every volume after the first opens with headers that are not part of the
 archive: an optional ``V`` volume label (``-V``), then an ``M`` continuation header.
 The ``M`` header names the member whose data runs on in this volume, how many of its
 bytes the earlier volumes hold (``offset``, at byte 369) and how many are left
-(``size``). Its data follows at once. When a volume starts on a member boundary, the
-``M`` header still comes, with offset 0, and the member's own header follows it.
-When no member with data is left, GNU tar writes no ``M`` header: the volume starts
-with a member's own header (a link, say) or with the end of the archive.
+(``size``). Its data follows at once. When a volume starts on the boundary before a
+member with data, the ``M`` header still comes, with offset 0, and the member's own
+header follows it. A volume that opens at the header of a member with data, or inside
+its data, always has an ``M`` header. One that opens among the headers of a member with
+no data, or among the long-name records before the header of one with data, may have
+none (GNU tar writes one only once it has started a member with data, which depends on
+where the record it writes ends), and neither has one that holds only the end of the
+archive.
 
 Dropping those headers leaves the archive GNU tar wrote, which the TAR reader reads
 as one file. Each later volume is kept as a join (:class:`VolumeJoin`): where its
@@ -19,24 +23,21 @@ reader checks each member it walks against the joins inside it
 header names it (cut to 100 bytes, as GNU tar checks), and in its data offset plus
 size is the member's size and size is the bytes left from the join; among its
 headers the offset is 0. A volume missing from the middle, or volumes in the wrong
-order, fail that check, except a missing volume that both started and ended on a
-member boundary, which neither archivey nor GNU tar can see, and one that started
-inside the header chain of a member with no data (a link or a directory with a long
-name), where the ``M`` header names a later member and nothing can be compared, and
-one after which only members with no data follow. A member with data at or after a
-volume with no ``M`` header is a gap too: GNU tar writes one only once no member with
-data is left. In a
-set written with ``-V``, each label numbers its volume ("LABEL Volume N"), and a
-number out of place is refused. The last volume must end with the end-of-archive
-marker: its tail is checked here, and the TAR reader raises when its walk of the
-joined set ends without one. Without it, the volumes after it are missing, as GNU tar
-would ask for the next volume there.
+order, fail that check, except a missing volume that both started and ended between
+members or among the headers before a member's data (an ``M`` header there names a later
+member, if any, and nothing can be compared), which neither archivey nor GNU tar can
+see. A volume with no ``M`` header that opens at the header of a member with data, or
+inside its data, is a gap: GNU tar writes one there. In a set written with ``-V``, each
+label numbers its volume ("LABEL Volume N"), and a number out of place is refused. The
+last volume must end with the end-of-archive marker: its tail is checked here, and the
+TAR reader raises when its walk of the joined set ends without one. Without it, the
+volumes after it are missing, as GNU tar would ask for the next volume there.
 
 At a member boundary an ``M`` header names the next member with data, after a
 directory or a link, so it is not checked there; GNU tar does not check it either,
 and with ``-V`` sometimes writes one there with a non-zero offset. Without an ``M``
-header (GNU writes none once no member with data is left), a volume may start at a
-member's header or inside the header chain of a member with no data. For a sparse
+header, a volume starts inside the header chain of a member with no data, or among
+the long-name records of one with data. For a sparse
 member the offset counts logical bytes and the size stored bytes, so offset plus size
 is still the member's size.
 
@@ -93,8 +94,8 @@ class VolumeJoin(NamedTuple):
 
     at: int  # where the volume's kept bytes start in the joined archive
     # The ``M`` header's offset (member bytes earlier volumes hold) and size (member
-    # bytes stored from here on). A volume that starts with a member's own header,
-    # as GNU tar writes when no member with data follows, has offset 0 and size
+    # bytes stored from here on). A volume with no ``M`` header, as GNU tar may write
+    # one that opens among headers before any member's data, has offset 0 and size
     # ``None``; one that holds only the end of the archive continues nothing, and
     # has both ``None``.
     offset: int | None
@@ -115,9 +116,6 @@ class StitchedTar:
     # Whether any volume has an ``M`` header or a ``V`` label. A set with neither may
     # be no GNU set at all, such as a plain TAR cut by ``split`` under other names.
     marked: bool = True
-    # The first volume with no ``M`` header that a member's own header or a header
-    # chain starts: GNU tar writes one only once no member with data is left.
-    no_continuation: VolumeJoin | None = None
     # Where the first volume ends, when it ends in two zero blocks and the second
     # has no ``M`` header: those blocks may be its end-of-archive marker (two whole
     # archives) or a member's data (a set). ``None`` when the probe could tell.
@@ -162,20 +160,11 @@ class StitchedTar:
     def check_member(self, entry: TarEntry) -> None:
         """Raise :class:`TruncatedError` when a join inside ``entry`` does not
         continue it (a volume before the join is missing, or the volumes are out of
-        order), or when ``entry`` has data and starts at or after a volume GNU tar
-        would have opened with an ``M`` header. In a list with no ``M`` header and no
+        order), as when a volume with no ``M`` header opens at its header or inside
+        its data while it has data. In a list with no ``M`` header and no
         label, raise :class:`UnsupportedFeatureError` instead."""
         start = entry.header_offset
         end = entry.data_offset + entry.stored_size
-        bare = self.no_continuation
-        if bare is not None and entry.stored_size > 0 and bare.at <= start:
-            # A member with data after a volume GNU tar would have opened with an
-            # ``M`` header: the volumes in between are missing.
-            self._refuse(
-                bare,
-                f"but {quoted(_shown(entry.name))}, which has data, comes after it, "
-                "and GNU tar writes one there",
-            )
         index = bisect_left(self.joins, start, key=lambda join: join.at)
         while index < len(self.joins) and self.joins[index].at < end:
             join = self.joins[index]
@@ -310,6 +299,14 @@ def _continues(join: VolumeJoin, entry: TarEntry) -> bool:
     if offset is None:
         # The end of the archive: no member runs on into it.
         return False
+    if size is None:
+        # No ``M`` header: GNU tar writes none when a volume opens among the headers
+        # of a member with no data, or among the long-name records before the header
+        # of one with data; it writes one from that header on. A sparse member's map
+        # sits between its header and its data, so there only its data is sure.
+        if entry.stored_size == 0 or entry.sparse_format is not None:
+            return join.at < entry.data_offset
+        return join.at < entry.data_offset - BLOCKSIZE
     if join.at == entry.header_offset:
         # A volume that starts on a member boundary. Its ``M`` header, if any, names
         # the next member with data, which need not be this one, so only its offset
@@ -323,7 +320,7 @@ def _continues(join: VolumeJoin, entry: TarEntry) -> bool:
         # Inside the header chain of a member with no data: an ``M`` header names the
         # next member with data, if there is one, so there is nothing to compare.
         return offset == 0
-    if size is None or join.name != entry.name[:_NAME_LENGTH]:
+    if join.name != entry.name[:_NAME_LENGTH]:
         # Inside a member with data, an ``M`` header names it, cut to 100 bytes, as
         # GNU tar checks ("is not continued on this volume").
         return False
@@ -359,13 +356,13 @@ def stitch_volumes(
     volume's ``(start, size)`` there and ``names`` its name for messages. The set is
     one when its first volume starts with a TAR header and its second with an ``M``
     header, after a ``V`` label if it has one, or with anything else when the first
-    ends without the end-of-archive marker (GNU tar writes no ``M`` header where no
-    member with data is left). When the first ends in zero blocks, which may be its
-    marker or a member's data, the TAR reader's walk tells which (``unsure_end``).
-    With ``needs_continuation`` (volumes named as the parts of one cut file), a set
-    with no ``M`` header and no label is left to the caller, which reads the same
-    bytes as one file. Anything else is left to the caller. A set that is one but
-    does not hold together raises: :class:`TruncatedError` when a volume is missing,
+    ends without the end-of-archive marker (GNU tar may write no ``M`` header where a
+    volume opens among a member's headers). When the first ends in zero blocks, which
+    may be its marker or a member's data, the TAR reader's walk tells which
+    (``unsure_end``). With ``needs_continuation`` (volumes named as the parts of one cut
+    file), a set with no ``M`` header and no label is left to the caller, which reads
+    the same bytes as one file. Anything else is left to the caller. A set that is one
+    but does not hold together raises: :class:`TruncatedError` when a volume is missing,
     :class:`CorruptionError` when an ``M`` header's offset field is not a number, and
     :class:`UnsupportedFeatureError` for a POSIX-format set. A set with no ``M``
     header and no label anywhere that does not hold together raises
@@ -522,12 +519,7 @@ def stitch_volumes(
             source_format=ArchiveFormat.TAR,
             archive_name=names[last],
         )
-    no_continuation = next(
-        (join for join in joins if join.offset == 0 and join.size is None), None
-    )
-    return StitchedTar(
-        tuple(skips), tuple(joins), tuple(names), marked, no_continuation, unsure_end
-    )
+    return StitchedTar(tuple(skips), tuple(joins), tuple(names), marked, unsure_end)
 
 
 def _check_label_number(number: int | None, index: int, names: Sequence[str]) -> None:
