@@ -843,8 +843,9 @@ Detection takes the first signature that matches. Among the built-in signatures 
 formats and the stream codecs), a signature SHALL be tried before every shorter one at
 the same offset that its bytes start with, so a refinement stated as a longer signature
 wins whatever order the table lists the two formats in: a `.deb` (`!<arch>\n` then
-`debian-binary`) is DEB, not AR. A plugin's signatures SHALL be tried after every
-built-in one, so a plugin cannot refine a built-in format on its own word.
+`debian-binary`) is DEB, not AR. A plugin's signatures, a plugin codec's included,
+SHALL be tried after every built-in one and SHALL take no part in that reordering, so
+a plugin cannot refine a built-in format on its own word.
 
 `detect_format()` and `open_archive()` SHALL agree on the format of the same bytes under
 the same name, and detection SHALL stay inside its read budget.
@@ -861,6 +862,7 @@ the same name, and detection SHALL stay inside its read budget.
 | A deb or an ar archive on a forward-only source with `pipe=True` | The same format as from a file |
 | A pkg or a xar on a forward-only source with `pipe=True` | `StreamNotSeekableError` |
 | ar listed before deb in core's table | A `.deb` is still DEB |
+| A plugin codec whose magic starts with ZIP's | ZIP's signature is still tried first |
 | Each case above | The cost receipt is within `BALANCED_BUDGET` |
 
 ### Requirement: Detection never consumes or discards bytes
