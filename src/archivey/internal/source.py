@@ -301,6 +301,27 @@ class _ArrivedView(ReadOnlyIOStream):
             return self._source.read(-1)
         return self._source.read_arrived(n)
 
+    def read_ahead(self, need: int, n: int, /) -> bytes:
+        """At least ``need`` bytes, up to ``n``, of what has arrived; fewer only at the
+        end. A read that raises after an earlier one took bytes puts them back, so the
+        retry returns them."""
+        self._checkClosed()
+        data = self._source.read_arrived(n)
+        if len(data) >= need or not data:
+            return data
+        parts = [data]
+        got = len(data)
+        try:
+            while got < need and (part := self._source.read_arrived(n - got)):
+                parts.append(part)
+                got += len(part)
+        except BaseException:
+            self._source._put_back(b"".join(parts))
+            # The frame's own list goes first: the raise's traceback keeps it.
+            parts.clear()
+            raise
+        return b"".join(parts)
+
 
 class PipeView(ReadOnlyIOStream):
     """A forward-only view of a stream, for ``open_archive(pipe=True)``:
@@ -1186,8 +1207,9 @@ class ArchiveSource(ReadOnlyIOStream):
         return data
 
     def _put_back(self, taken: bytes) -> None:
-        """Undo :meth:`_take_replayed` for ``taken``, when the source read after it
-        raised: a read that raises returns nothing, so the retry starts with them."""
+        """Undo :meth:`_take_replayed`, or :meth:`read_arrived`, for ``taken``, when the
+        source read after it raised: a read that raises returns nothing, so the retry
+        starts with them."""
         replay = self._replay
         assert replay is not None
         replay[:0] = taken
@@ -1445,12 +1467,13 @@ class ArchiveSource(ReadOnlyIOStream):
             raise
 
     def arrived_view(self) -> io.RawIOBase:
-        """A raw stream over :meth:`read_arrived`, for a ``BufferedReader`` to fill from.
+        """A raw stream over :meth:`read_arrived`, for a buffer to fill from.
 
         Non-seekable only. The view does not own this source: closing it leaves
-        the source open. A ``BufferedReader`` over it keeps its full-count
-        ``read(n)``, because the buffer gathers until it has ``n`` bytes or reaches
-        the end. Only its fills stop waiting for bytes nobody asked for yet.
+        the source open. A buffer over it (``ReadAheadStream`` with ``fill_arrived``)
+        keeps its full-count ``read(n)``, because :meth:`_ArrivedView.read_ahead`
+        gathers until it has ``n`` bytes or reaches the end. Only its fills stop
+        waiting for bytes nobody asked for yet.
         """
         if self._replay is None:
             raise io.UnsupportedOperation("arrived_view: the source is seekable")

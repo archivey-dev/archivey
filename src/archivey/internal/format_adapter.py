@@ -163,7 +163,6 @@ from archivey.internal.streams.streamtools import (
     SharedSource,
     SlicingStream,
     check_read_size,
-    ensure_bufferedio,
     is_seekable,
     read_arrived,
     read_exact,
@@ -2536,8 +2535,7 @@ class _ForwardInput(ReadOnlyIOStream):
 
     def __init__(self, stream: BinaryIO) -> None:
         super().__init__()
-        # The walk's buffer: archivey's ReadAheadStream (over a codec, or a parent
-        # layer) or a BufferedReader over the source's arrived view.
+        # The walk's buffer: archivey's ReadAheadStream, or a parent layer.
         self._stream = stream
 
     @override
@@ -2876,14 +2874,9 @@ class SequentialReaderAdapter(_PluginAdapter):
                 )
             return
         if self._streaming:
-            # On a pipe, the buffer fills from what has arrived, so a short archive
-            # whose writer keeps the pipe open opens at once (TAR's rule).
-            raw = source if source.seekable() else cast(BinaryIO, source.arrived_view())
             if source.seekable():
                 self._walk_start = source.tell()
-            self._owned_stream = cast(
-                BinaryIO, ensure_bufferedio(self._track_source_seeks(raw))
-            )
+            self._owned_stream = self._buffered_forward_source(source, _WALK_BUFFER)
         else:
             self._shared = SharedSource(source, wrap_handle=self._seek_handle_wrapper())
 
@@ -2951,7 +2944,10 @@ class SequentialReaderAdapter(_PluginAdapter):
         # would decode the tail again; and a skip reads through it, which is what a
         # seek of the decoder would do, and finds where the data ends.
         view = ReadAheadStream(
-            shared.view(0, None), _WALK_BUFFER, rewind_oversize=not compressed
+            shared.view(0, None),
+            _WALK_BUFFER,
+            rewind_oversize=not compressed,
+            holds_errors=compressed,
         )
         walk.views.append(view)
         # A codec under ``shared`` draws from the budget: an outer one

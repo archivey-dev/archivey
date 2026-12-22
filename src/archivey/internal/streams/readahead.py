@@ -16,6 +16,11 @@ With ``fill_arrived``, each fill is the inner's ``read_ahead`` instead, for a co
 stream over a source that cannot seek. It asks for the bytes the caller still wants
 and takes what the decoder's last feed gave past them, up to ``buffer_size``. So it
 does not wait for bytes nobody asked for yet. Errors are as above.
+
+With ``holds_errors=False``, for a buffer over the archive's own bytes, no error waits:
+the read that meets it raises, and the bytes held stay buffered for the retry. Nothing
+there is a decoder's recoverable prefix, and a short read of a header would pass for the
+end of the archive.
 """
 
 from __future__ import annotations
@@ -77,8 +82,9 @@ class ReadAheadStream(DelegatingStream):
     returns nothing.
 
     A fill that raises behind buffered bytes returns them and holds the error for
-    the next read, except on a read to the end or an interrupt: those raise at once
-    and keep the bytes buffered for the retry (``_hold_behind``).
+    the next read, except on a read to the end, an interrupt, or with
+    ``holds_errors=False``: those raise at once and keep the bytes buffered for the
+    retry (``_hold_behind``).
     """
 
     readinto_passthrough = False
@@ -90,6 +96,7 @@ class ReadAheadStream(DelegatingStream):
         *,
         rewind_oversize: bool = False,
         fill_arrived: bool = False,
+        holds_errors: bool = True,
     ) -> None:
         # The buffered bytes are ``_buffer[_offset:]``: a read moves the offset and
         # copies only what it returns.
@@ -107,7 +114,9 @@ class ReadAheadStream(DelegatingStream):
         self._stop: KeptError | None = None
         self._buffer_size = buffer_size
         self._rewind_oversize = rewind_oversize
-        # The inner's ``read_ahead`` (an ArchiveStream's) when ``fill_arrived``.
+        self._holds_errors = holds_errors
+        # The inner's ``read_ahead`` (an ArchiveStream's, or an arrived view's) when
+        # ``fill_arrived``.
         self._read_ahead: Callable[[int, int], bytes] | None = (
             cast("_ReadsAhead", inner).read_ahead if fill_arrived else None
         )
@@ -185,9 +194,10 @@ class ReadAheadStream(DelegatingStream):
         byte from that one call, and ``readall()`` drops the bytes of a read the
         next one raises after. It raises now for an interrupt too, which is not an
         error about the data. The bytes stay buffered, so the retry returns them
-        first; the inner is already just past them.
+        first; the inner is already just past them. With ``holds_errors=False`` it
+        always raises now.
         """
-        if n < 0 or not isinstance(err, Exception):
+        if n < 0 or not self._holds_errors or not isinstance(err, Exception):
             self._buffer = held
             self._offset = 0
             raise err
