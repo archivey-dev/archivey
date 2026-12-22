@@ -48,9 +48,9 @@ from archivey.internal import autoload, discovery, format_table
 from archivey.internal.format_adapter import register_hint, registration_scope
 from archivey.internal.format_table import HandlerEntry
 from archivey.internal.registry import get_registry
-from archivey.types import FormatSupport
+from archivey.types import FormatSupport, TrailerSignature
 from tests.plugin_packages import ZOO_MAGIC, ZOO_MANIFEST, install, zoo_package
-from tests.test_codec_api import ToyHandler
+from tests.test_codec_api import ToyHandler, toy_compress
 
 ZOO = ArchiveFormat("zoo")
 ZOO_GZ = ArchiveFormat("zoo", StreamFormat.GZIP)
@@ -154,6 +154,61 @@ def test_the_packages_it_reads_with_are_known(site: Path) -> None:
 
 
 # -- the package is installed ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_a_plugin_s_stream_around_it_is_the_pair_under_every_policy(
+    site: Path, installed: bool
+) -> None:
+    register_hint(get_registry(), SEQUENTIAL)
+    register_codec(ToyHandler, provider="toy-dist")
+    if installed:
+        manifest = ZOO_MANIFEST + "sequential = true\n"
+        install(site, OWNER, zoo_package(manifest), points="zoo = zoo_plugin")
+        _load()
+    pair = ArchiveFormat("zoo", StreamFormat("toy"))
+    names = {"archivey", "toy-dist"}
+    for policy in (
+        FormatPolicy(),
+        FormatPolicy(providers={*names, OWNER} if installed else names),
+        FormatPolicy(providers=names),
+    ):
+        config = ArchiveyConfig(formats=policy)
+        data = toy_compress(DATA)
+        assert detect_format(io.BytesIO(data), config=config).format == pair
+        if policy.providers == names:
+            with pytest.raises(UnsupportedFeatureError, match="does not list 'archiv"):
+                open_archive(io.BytesIO(data), config=config)
+    assert "zoo_plugin" not in sys.modules
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_every_signal_of_the_table_counts_with_the_package_too(
+    site: Path, installed: bool
+) -> None:
+    """A trailer, one that outranks a stream's signature, and a signature behind an
+    executable stub: a manifest holds none of these."""
+    trailers = (
+        TrailerSignature(16, b"zoo ends", ZOO),
+        TrailerSignature(16, b"zoo wins", ZOO, preempts=(ArchiveFormat.GZ,)),
+    )
+    hint = dataclasses.replace(
+        HINT, trailers=trailers, behind_stub=True, stub_parser_scans=True
+    )
+    register_hint(get_registry(), hint)
+    if installed:
+        install(site, OWNER, zoo_package(), points="zoo = zoo_plugin")
+        _load()
+
+    def found(data: bytes) -> ArchiveFormat | None:
+        return detect_format(io.BytesIO(data)).format
+
+    gz = gzip.compress(b"a block")
+    assert found(b"?" * 100 + b"zoo ends" + bytes(8)) == ZOO
+    assert found(gz + b"zoo wins" + bytes(8)) == ZOO
+    assert found(b"MZ" + bytes(500) + DATA + bytes(100)) == ZOO
+    backend = get_registry().registered_reader(ZOO)
+    assert backend is not None and backend.SFX_PARSER_SCANS
 
 
 @pytest.mark.usefixtures("hint")
@@ -308,8 +363,14 @@ def test_an_installed_package_that_was_not_loaded_says_so(
     monkeypatch.setattr(autoload._state, "listed", False)
     disable_autoload()
     _load()
-    with pytest.raises(PackageNotInstalledError, match=r"load_provider\('archivey-zoo"):
+    with pytest.raises(
+        PackageNotInstalledError,
+        match=r"archivey-zoo 1\.\S+ is .*load_provider\('archiv",
+    ) as info:
         open_archive(io.BytesIO(DATA))
+    # Installing it again is no way out.
+    assert [m.install_hint for m in info.value.missing] == [""]
+    assert format_availability(ZOO).missing == info.value.missing
     load_provider(OWNER)
     with open_archive(io.BytesIO(DATA)) as archive:
         assert archive.read("a") == b"hello"

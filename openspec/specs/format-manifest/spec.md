@@ -95,9 +95,9 @@ A plugin SHALL add and never take over:
 
 `ARCHIVEY_PLUGIN_AUTOLOAD=0` and `archivey.formats.disable_autoload()` SHALL turn the
 search off for the process. Any value of the variable but an empty one, `1`, `true`,
-`yes` and `on` turns it off. The registry's first use decides for the process, and a first
-use that was interrupted decides nothing. `archivey.formats.load_provider(name)` SHALL then register
-one package under the same checks.
+`yes` and `on` turns it off. With the search off, `archivey.formats.load_provider(name)`
+SHALL register one package under the same checks. The registry's first use decides for
+the process, and a first use that was interrupted decides nothing.
 
 #### Scenario: which calls run a package's code
 
@@ -143,10 +143,11 @@ distribution in place of the dotted paths. The table reserves the format's name,
 `format=` spellings, its signatures and its extensions for that distribution, whether
 or not it is installed.
 
-Detection SHALL use the table's signatures and extensions as core's own, under every
-policy. So a file is the same format on every install, and is read by its package or
-refused. An open SHALL apply the policy first, then raise `PackageNotInstalledError`
-with the distribution's name and what to do.
+Detection SHALL use the table's signatures, trailers, stub scan and extensions as core's
+own, under every policy, and SHALL keep them when the package fills the place. So a file
+is the same format on every install, and is read by its package or refused. An open
+SHALL apply the policy first, then raise `PackageNotInstalledError` with the
+distribution's name and what to do.
 
 Only the distribution the table names SHALL fill the place, unless the caller chooses a
 replacement (`FormatPolicy(replace=)`) for a format the table marks as replaceable. A
@@ -159,8 +160,9 @@ and reported.
 | --- | --- |
 | The package is missing | `detect_format()` names the format; `format_availability()` is `NONE`; the open names `pip install <distribution>` |
 | The package is missing, and the file is a sequential format inside gzip | The pair, never a plain `.gz` |
-| The package is installed and incompatible, unreadable, refused, not loaded, or lacks the format | The open says which, with the package's version |
+| The package is installed and incompatible, unreadable, refused, not loaded, or lacks the format | The open says which, with the package's version. For one that is not loaded it names `load_provider()`, and `install_hint` is empty |
 | `providers=` leaves the package out | The format is detected by the table's signatures and extensions; the policy's refusal comes first; no code of the package runs |
+| The same, and an allowed plugin codec compresses the file | The pair, refused; never the bare stream |
 | `only=` or `exclude=` refuses the format | The format is detected as under any policy, so the package's content probe may run; the policy's refusal comes before its reader is imported |
 | The package has a content probe that accepts a stream archivey's own probe recognises (zlib) | archivey's format |
 | A policy lists the format or a library it reads with, and the package is missing | Accepted |
