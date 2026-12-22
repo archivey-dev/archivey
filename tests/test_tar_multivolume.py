@@ -616,7 +616,9 @@ def test_a_foreign_tar_after_a_gnu_volume_is_refused() -> None:
     volumes = [io.BytesIO(first.read_bytes()), io.BytesIO(second.read_bytes())]
     volumes.append(io.BytesIO(plain.getvalue()))
     with pytest.raises(
-        TruncatedError, match="part 3 starts with no continuation header"
+        TruncatedError,
+        match="part 3 starts with no continuation header, at the header of 'z.bin', "
+        "which has data",
     ):
         _list(volumes)  # type: ignore[arg-type]
 

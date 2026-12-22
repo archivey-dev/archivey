@@ -172,12 +172,20 @@ class StitchedTar:
         while index < len(self.joins) and self.joins[index].at < end:
             join = self.joins[index]
             index += 1
-            if not _continues(join, entry):
+            if _continues(join, entry):
+                continue
+            name = quoted(_shown(entry.name))
+            if join.size is not None or join.offset is None:
                 self._refuse(
-                    join,
-                    "but the volumes before it end elsewhere, inside "
-                    f"{quoted(_shown(entry.name))}",
+                    join, f"but the volumes before it end elsewhere, inside {name}"
                 )
+            # Refused with no ``M`` header only at the header or in the data.
+            where = "inside" if join.at >= entry.data_offset else "at the header of"
+            self._refuse(
+                join,
+                f"{where} {name}, which has data, where GNU tar writes one; the volumes "
+                "before it end elsewhere",
+            )
 
     def _refuse(self, join: VolumeJoin, why: str) -> None:
         if not self.marked:
