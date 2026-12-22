@@ -957,6 +957,31 @@ def _span_window(inner: BinaryIO) -> io.IOBase:
     return _SpanWindow(forward, span, "archive")
 
 
+def _walk_buffer(inner: BinaryIO) -> io.IOBase:
+    """The buffer of a walk over an uncompressed file."""
+    return ReadAheadStream(
+        SharedView(
+            cast("BinaryIO", _draining_seekable_source(inner)), lock=threading.Lock()
+        ),
+        16,
+        rewind_oversize=True,
+        holds_errors=False,
+    )
+
+
+def _pipe_walk_buffer(inner: BinaryIO) -> io.IOBase:
+    """The buffer of a walk over an uncompressed archive on a pipe."""
+    from archivey.internal.source import ArchiveSource
+
+    source = ArchiveSource.for_stream(cast("BinaryIO", _Unseekable(inner)))
+    return ReadAheadStream(
+        cast("BinaryIO", source.arrived_view()),
+        16,
+        fill_arrived=True,
+        holds_errors=False,
+    )
+
+
 # Builds the readall rows add to the matrix's: each reaches a read-to-the-end loop
 # that the matrix's own build of the class does not.
 _RETRY_ONLY: dict[str, Factory] = {
@@ -965,6 +990,8 @@ _RETRY_ONLY: dict[str, Factory] = {
     "ArchiveSource-drain": _draining_source,
     "ArchiveSource-seekable-drain": _draining_seekable_source,
     "BudgetDrawStream": _budget_draws,
+    "ReadAheadStream-walk": _walk_buffer,
+    "ReadAheadStream-pipe-walk": _pipe_walk_buffer,
     "_DecodedWindow": _decoded_window,
     "_SpanWindow": _span_window,
     "_UnconfirmedZipCryptoStream-confirm": lambda inner: _UnconfirmedZipCryptoStream(
@@ -1725,3 +1752,15 @@ def test_a_relative_seek_keeps_the_caller_stream_s_own_rules() -> None:
         source.read(4096)
     assert source.seek(-5000, io.SEEK_CUR) == 0
     assert source.read(10) == data[:10]
+
+
+def test_a_pipe_walk_buffer_gives_back_the_short_reads_before_a_failure() -> None:
+    """A sized read of the walk's buffer may take several arrived pieces from a pipe.
+    When a later one raises, the read raises at once and the retry returns them all."""
+    inner = _ShortFailsOnceMidway(DATA, at=300)
+    stream = _pipe_walk_buffer(inner)
+    assert stream.read(10) == DATA[:10]
+    with pytest.raises(OSError, match="transient"):
+        stream.read(500)
+    assert stream.read(500) == DATA[10:510]
+    assert stream.read() == DATA[510:]
