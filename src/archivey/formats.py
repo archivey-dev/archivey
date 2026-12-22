@@ -941,6 +941,8 @@ class ForwardStream:
         start = self._offset - unread
         if self._owed or start < 0:
             return None
+        # The source must hold all n bytes. Checked before the stream moves, so that
+        # None leaves it where it was.
         whole = view_fn(start, n)
         if whole is None:
             return None

@@ -97,9 +97,10 @@ than archivey does: §4, first row.
 
 On a seekable source, a payload that is neither base64 nor encrypted is a `take()` of
 the file's own bytes, stepping back over what the header read took of it. `open_nested`
-gives the TAR reader a seekable view of them, so a member opened out of order is reached
-through the compression's restart points (`_DataWalk`), and a salvage search can go
-back.
+gives the TAR reader a seekable view of them, so a salvage search can go back, and a
+member opened out of order is reached through the compression's restart points
+(`_DataWalk`). The first open after a listing still decodes up to its member, as in a
+`.deb` ([deb.md](deb.md) says why).
 
 Otherwise a payload is a `_Payload` stream (left-over header bytes, then
 `ForwardStream.take`), which feeds the digests as it is read, base64-decoded by
