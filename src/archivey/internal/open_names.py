@@ -255,9 +255,21 @@ def _spellings(cls: type[_Named]) -> Mapping[str, Any]:
     )
 
 
-def coerce_name(value: object, cls: type[N], *, call: str, param: str) -> N:
+@functools.cache
+def _value_spellings(cls: type[_Named]) -> Mapping[str, Any]:
+    return MappingProxyType({normalize_spelling(c.value): c for c in core_names(cls)})
+
+
+def coerce_name(
+    value: object, cls: type[N], *, call: str, param: str, values_only: bool = False
+) -> N:
     """``value`` as a ``cls``: one as it is, and a string as the constant it spells in
-    any case (``"ZIP"``, ``"SEVEN_Z"``), else as the name written."""
+    any case (``"ZIP"``, ``"SEVEN_Z"``), else as the name written.
+
+    With ``values_only``, a string spells a constant by its value and not by the
+    constant's name, for a type whose names something outside archivey gives: ``bzip3``
+    is another import name than ``bz3``, which :attr:`OptionalLibrary.BZIP3` holds.
+    """
     if isinstance(value, cls):
         return value
     # An ``Enum`` member or another open name may be a string too, and is a mix-up.
@@ -266,5 +278,6 @@ def coerce_name(value: object, cls: type[N], *, call: str, param: str) -> N:
             f"{call} takes a {cls.__name__} (or its name as a string) for {param}, but "
             f"got {value!r} ({type(value).__name__})."
         )
-    constant = core_spellings(cls).get(normalize_spelling(value))
+    spellings = _value_spellings(cls) if values_only else core_spellings(cls)
+    constant = spellings.get(normalize_spelling(value))
     return constant if constant is not None else cls._resolve(value)

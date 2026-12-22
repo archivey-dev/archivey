@@ -601,7 +601,9 @@ by every value but `None`. A barred provider's code SHALL NOT run in the call: n
 detection (`format-detection`, *Magic-first detection*), not for the outer file and not
 inside an archive. `FormatPolicy(plugins=)` SHALL be a deprecated spelling, with a
 `DeprecationWarning`: `False` for `providers={"archivey"}`, `True` for `None`; given
-with a different `providers=` it SHALL be refused.
+with a different `providers=` it SHALL be refused. In
+`dataclasses.replace(policy, plugins=...)` the new value SHALL win over the providers the
+policy holds, which it keeps when they already mean that value.
 
 #### Scenario: providers
 

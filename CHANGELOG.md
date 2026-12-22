@@ -169,7 +169,9 @@ line. How to write the entry: see
   them.
 - **Breaking:** A misspelled package in `exclude_libraries=` or `only_libraries=` is
   refused by the call that uses the policy, not when the policy is built, still with
-  `ArchiveyUsageError`.
+  `ArchiveyUsageError`. A string there is an import name: `"bzip3"`, `"backports_zstd"`
+  and `"compression_zstd"`, the names of constants, are refused with the constant to use
+  (`OptionalLibrary.BZIP3`, imported as `bz3`).
 - `archivey.core.list_known_libraries()` lists the packages archivey and the registered
   plugins may decode with, and `ArchiveFormat.outer_stream` is the compression around a
   whole file (`GZIP` for a `.tar.gz`), or `None`.

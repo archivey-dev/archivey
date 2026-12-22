@@ -524,9 +524,11 @@ The `PackageNotInstalledError` for an excluded package SHALL list it in `missing
 policy as its `reason`.
 
 `exclude_libraries` SHALL take `OptionalLibrary` values or import names as strings, and
-store `frozenset[OptionalLibrary]`. A string that spells one of archivey's constants in
-any case, or with `-` for `_`, SHALL give that constant; any other SHALL be kept as
-written, since an import name may have capitals. Construction SHALL refuse with
+store `frozenset[OptionalLibrary]`. A string that spells the import name of one of
+archivey's constants in any case, or with `-` for `_`, SHALL give that constant; any
+other SHALL be kept as written, since an import name may have capitals. The name of a
+constant whose import name is another (`BZIP3`, imported as `bz3`) SHALL NOT give the
+constant, since a plugin's package may go by it. Construction SHALL refuse with
 `ArchiveyUsageError` an entry that is not a well-formed name, and `zlib`, `bz2` and
 `lzma`. Every call that takes the policy SHALL refuse with `ArchiveyUsageError`, before
 it reads anything, a name that is not known: a misspelled name SHALL NOT be accepted and
@@ -536,6 +538,8 @@ plugin or a `replace=` handler declares it or a module inside it (`requires`,
 standard library that nothing declares, since a plugin may use one; `exclude_libraries`
 SHALL refuse it, since excluding it would turn nothing off.
 A module inside a known package (`lz4.block`) SHALL be refused with the package's name.
+A standard library module SHALL be refused, `compression` included, which only holds the
+constant `compression.zstd`.
 `archivey.core.list_known_libraries()` SHALL list the constants and the packages that
 registered plugins declare. A policy that names a plugin (in `replace=`, or a plugin
 container in `only=`) whose `requires` holds an excluded package SHALL be refused at

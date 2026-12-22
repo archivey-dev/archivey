@@ -311,6 +311,16 @@ def test_open_stream_refuses_a_stream_name_nothing_goes_by() -> None:
         (FormatPolicy(exclude_libraries={"unrar"}), "OptionalLibrary('unrar')"),
         (FormatPolicy(exclude_libraries={"json"}), "a standard library module"),
         (FormatPolicy(exclude_libraries={"lz4.block"}), "inside OptionalLibrary.LZ4"),
+        (FormatPolicy(exclude_libraries={"compression"}), "a standard library module"),
+        (FormatPolicy(only_libraries={"compression"}), "a standard library module"),
+        (FormatPolicy(only_libraries={"_pytest.config"}), "a module inside '_pytest'"),
+        (FormatPolicy(exclude_libraries={"_pytest.config"}), "would turn nothing off"),
+        (FormatPolicy(exclude_libraries={"bzip3"}), "mean OptionalLibrary.BZIP3?"),
+        (FormatPolicy(only_libraries={"BZIP3"}), "mean OptionalLibrary.BZIP3?"),
+        (
+            FormatPolicy(exclude_libraries={"backports-zstd"}),
+            "mean OptionalLibrary.BACKPORTS_ZSTD?",
+        ),
         (FormatPolicy(exclude={ContainerFormat("ZIP")}), "mean ContainerFormat.ZIP?"),
         (FormatPolicy(exclude={ContainerFormat("seven_z")}), "ContainerFormat.SEVEN_Z"),
     ],
@@ -335,6 +345,23 @@ def test_a_policy_with_such_a_name_is_refused_when_a_call_starts(
         policy.allows_library("lz4")
 
 
+@pytest.mark.parametrize(
+    ("fmt", "message"),
+    [
+        (ArchiveFormat("zoo"), "ContainerFormat('zoo')"),
+        (ArchiveFormat("tar", "zoo"), "StreamFormat('zoo')"),
+        (ArchiveFormat("ZIPP"), "ContainerFormat('ZIPP')"),
+    ],
+)
+def test_allows_refuses_a_format_nothing_goes_by(
+    fmt: ArchiveFormat, message: str
+) -> None:
+    """As the calls that take ``format=`` do, whatever the policy lists."""
+    for policy in (FormatPolicy(), FormatPolicy(only={ContainerFormat.ZIP})):
+        with pytest.raises(ArchiveyUsageError, match=re.escape(message)):
+            policy.allows(fmt)
+
+
 def test_a_name_read_before_its_plugin_registers_works_after() -> None:
     fmt = ArchiveFormat("toys")
     policy = FormatPolicy(only={fmt.container, StreamFormat("toy"), StreamFormat.GZIP})
@@ -345,6 +372,31 @@ def test_a_name_read_before_its_plugin_registers_works_after() -> None:
         assert format_availability(fmt, config=config).format == ToysHandler.format
         assert policy.allows(ToysHandler.format)
         assert not policy.allows(ArchiveFormat.ZIP)
+
+
+class _NeedsConstantNames(ToyCodec):
+    requires = tuple(
+        lib.name.lower()
+        for lib in core_names(OptionalLibrary)
+        if lib.name.lower() != lib.value
+    )
+
+
+def test_a_plugins_package_named_as_a_constant_is_not_the_constants_package() -> None:
+    """``BZIP3`` is the package imported as ``bz3``, so the string ``"bzip3"`` is a
+    plugin's package of that import name, and not archivey's."""
+    assert "bzip3" in _NeedsConstantNames.requires
+    with registration_scope():
+        register_codec(_NeedsConstantNames)
+        for name in _NeedsConstantNames.requires:
+            constant = OptionalLibrary.__dict__[name.upper()]
+            assert OptionalLibrary(name) in archivey.core.list_known_libraries()
+            excluding = FormatPolicy(exclude_libraries={name})
+            assert not excluding.allows_library(name)
+            assert excluding.allows_library(constant)
+            only = FormatPolicy(only_libraries={name})
+            assert only.allows_library(name)
+            assert not only.allows_library(constant)
 
 
 class _NeedsLibraries(ToyCodec):
@@ -393,6 +445,24 @@ def test_a_message_calls_an_open_name_what_it_is() -> None:
         format_availability("zip", config=itself)
     with pytest.raises(ArchiveyUsageError, match=r"got CompressionAlgorithm\.XZ\. "):
         archivey.open_archive("x.zip", format=CompressionAlgorithm.XZ)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("library", core_names(OptionalLibrary))
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda fmt: open_archive(_Unread(), format=fmt),
+        lambda fmt: open_stream(_Unread(), format=fmt),
+        format_availability,
+    ],
+)
+def test_a_library_is_no_spelling_of_a_format(
+    call: Callable[[Any], object], library: OptionalLibrary
+) -> None:
+    """``OptionalLibrary.LZ4`` is a string, and ``"lz4"`` spells a format."""
+    with pytest.raises(ArchiveyUsageError, match="got OptionalLibrary") as info:
+        call(library)
+    assert isinstance(info.value, TypeError)
 
 
 def test_known_libraries_are_archiveys_and_the_registered_plugins() -> None:

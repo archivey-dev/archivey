@@ -133,9 +133,10 @@ def _coerce_libraries(
 ) -> frozenset[OptionalLibrary]:
     """``exclude_libraries=`` or ``only_libraries=`` as a frozenset of names.
 
-    A string that spells one of archivey's own packages in any case, or with ``-`` for
-    ``_``, gives its constant; any other is an import name as written, which
-    :meth:`FormatPolicy._check_names` looks up when a call starts.
+    A string that spells the import name of one of archivey's own packages in any case,
+    or with ``-`` for ``_``, gives its constant. A constant's name (``"BZIP3"``) does
+    not: it may be another package's import name. Any other string is kept as written,
+    for :meth:`FormatPolicy._check_names` to look up when a call starts.
     """
     if isinstance(values, (str, bytes)) or not isinstance(values, Iterable):
         raise _UsageTypeError(
@@ -144,7 +145,8 @@ def _coerce_libraries(
             "{OptionalLibrary.PYPPMD}."
         )
     libraries = frozenset(
-        coerce_name(value, OptionalLibrary, call=_CALL, param=param) for value in values
+        coerce_name(value, OptionalLibrary, call=_CALL, param=param, values_only=True)
+        for value in values
     )
     stdlib = sorted(lib.value for lib in libraries if lib.lower() in _STDLIB_CODECS)
     if stdlib:
@@ -155,6 +157,21 @@ def _coerce_libraries(
             "carry them with only= or exclude= instead."
         )
     return libraries
+
+
+class _PolicyProviders(frozenset[str]):
+    """The set a policy holds, so that the constructor knows it from a caller's own.
+
+    ``dataclasses.replace(policy, plugins=True)`` passes ``policy.providers`` on beside
+    the ``plugins`` the caller wrote, which is no conflict. The type tells the two
+    apart, and survives ``pickle`` and ``copy``. Goes with ``plugins=``.
+    """
+
+    __slots__ = ()
+
+    @override
+    def __repr__(self) -> str:
+        return repr(frozenset(self))
 
 
 def _coerce_providers(values: object) -> frozenset[str]:
@@ -506,6 +523,11 @@ class FormatPolicy:
             meant = None if plugins else frozenset({CORE_PROVIDER})
             if providers_parsed is None:
                 providers_parsed = meant
+            elif isinstance(providers, _PolicyProviders):
+                # From ``dataclasses.replace(policy, plugins=...)``. A list of plugins'
+                # providers already means ``plugins=True``, so it stays.
+                if plugins is (providers_parsed == {CORE_PROVIDER}):
+                    providers_parsed = meant
             elif providers_parsed != meant:
                 raise _UsageValueError(
                     f"{_CALL} got plugins={plugins} and a different providers=. Drop "
@@ -563,7 +585,8 @@ class FormatPolicy:
         object.__setattr__(self, "_libraries_off", libraries_off)
         object.__setattr__(self, "only", only_parsed)
         object.__setattr__(self, "exclude", exclude_parsed)
-        object.__setattr__(self, "providers", providers_parsed)
+        held = None if providers_parsed is None else _PolicyProviders(providers_parsed)
+        object.__setattr__(self, "providers", held)
         listed = (
             *(only_parsed or ()),
             *exclude_parsed,
@@ -663,10 +686,15 @@ class FormatPolicy:
         """Whether ``fmt`` may open under this policy.
 
         Raises:
-            ArchiveyUsageError: The policy lists a name that no format goes by, as
-                opening an archive with it does.
+            ArchiveyUsageError: ``fmt`` or the policy has a name that no format goes
+                by, as when an archive is opened with it.
         """
-        self._check_names("FormatPolicy.allows()")
+        # Imported here: the arguments' module reads the registry's tables.
+        from archivey.internal.format_args import checked_names
+
+        call = "FormatPolicy.allows()"
+        self._check_names(call)
+        checked_names(fmt, call=call)
         return self._refusal(fmt) is None
 
     def allows_library(self, module: OptionalLibrary | str) -> bool:
