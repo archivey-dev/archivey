@@ -631,7 +631,10 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.lowest != 'false' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # 30, as in `test`: on 2026-12-22 installing p7zip took 3 minutes and the tests
+    # ran slowly, so a 20-minute limit cut the main test step off at 93%, with no
+    # failure up to there. The runs before took 14 to 19 minutes.
+    timeout-minutes: 30
     env: *test-env
     strategy:
       fail-fast: false
@@ -687,8 +690,10 @@ jobs:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ${{ matrix.os }}
-    # Windows timeout: see `test`; macOS: see `test-queue`.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 30 || matrix.os == 'macos-latest' && 35 || 20 }}
+    # macOS: see `test-queue`. Windows and Linux had grown close to their old limits in
+    # the daily runs of 2026-12-20 to 22: Windows 3.11 took 21 to 29m36s of 30 minutes,
+    # and Linux up to 18m55s of 20.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || matrix.os == 'macos-latest' && 35 || 30 }}
     env: *test-env
     strategy:
       fail-fast: false
