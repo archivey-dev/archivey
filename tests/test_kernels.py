@@ -1398,16 +1398,40 @@ def test_ppmd_needs_pyppmd_where_the_kernel_cannot_run(
     assert built == []
 
 
+@pytest.mark.parametrize(
+    "pyppmd_there", [False, pytest.param(True, marks=requires("pyppmd"))]
+)
 def test_ppmd_with_no_child_for_the_kernel_is_a_shortage(
-    monkeypatch: pytest.MonkeyPatch,
+    pyppmd_there: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Not a missing package: pyppmd would need a child too."""
+    """Not a missing package, and no advice to run pyppmd in this process: the kernel
+    decodes here under ``KNOWN_CRASHES``."""
+    from archivey.internal.streams.codecs import ppmd_codec, ppmd_decoder
+
     built = _fake_ppmd(monkeypatch)
     _child_kernels(monkeypatch, None)
-    _absent_pyppmd(monkeypatch)
+    if not pyppmd_there:
+        _absent_pyppmd(monkeypatch)
+    for module in (ppmd_codec, ppmd_decoder):
+        monkeypatch.setattr(module, "ppmd_child_unavailable_reason", lambda: "no child")
     config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
-    with pytest.raises(ResourceUnavailableError, match="process_isolation"):
+    with pytest.raises(
+        ResourceUnavailableError,
+        match="process_isolation=NATIVE_DECODERS.*KNOWN_CRASHES",
+    ):
         _read_bytes(_ppmd_zip(_PPMD8, _PPMD_DATA), config)
+    assert built == []
+
+
+@requires("pyppmd")
+def test_ppmd_falls_back_to_a_pyppmd_child_when_the_kernel_has_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built = _fake_ppmd(monkeypatch)
+    _child_kernels(monkeypatch, None)
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    read = _read_bytes(_ppmd_zip(_PPMD8, _PPMD_DATA), config)
+    assert list(read.values()) == [_PPMD_DATA]
     assert built == []
 
 
