@@ -109,6 +109,7 @@ from archivey.internal.backends.sevenzip.salvage_walk import (
     ContentStream,
     DecoderCap,
     ReadAt,
+    check_stream_count,
     content_archive,
     walk_packed_area,
 )
@@ -1253,7 +1254,12 @@ class SevenZipReader(BaseArchiveReader):
                 self._try_salvage_load(view, signature, find, outcome)
         elif start_header_is_zero(signature):
             # The default's rule for a zeroed start header failed; R4 looks further.
-            for start, data in zeroed_start_candidates(read_at, file_size, budget):
+            for start, data in zeroed_start_candidates(
+                read_at,
+                file_size,
+                budget,
+                max_members=self._config.listing_limits.max_members,
+            ):
                 find = EndHeaderFind(start, data, "R4", crc_checked=False)
                 if self._try_salvage_load(view, signature, find, outcome):
                     break
@@ -1329,8 +1335,15 @@ class SevenZipReader(BaseArchiveReader):
         if max_metadata is not None:
             max_header = min(max_header, max_metadata)
         cap = DecoderCap(self._config.decoder_limits, self._usage)
+        max_members = self._config.listing_limits.max_members
         walk = walk_packed_area(
-            read_at, end, search=search, claim=claim, cap=cap, max_header=max_header
+            read_at,
+            end,
+            search=search,
+            claim=claim,
+            cap=cap,
+            max_members=max_members,
+            max_header=max_header,
         )
         outcome.limit_reached = state.limit_reached
         if walk.work_cut is not None:
@@ -1344,6 +1357,7 @@ class SevenZipReader(BaseArchiveReader):
                 return
         if not walk.streams:
             return
+        check_stream_count(len(walk.streams), max_members)
         outcome.content = walk.streams
         outcome.archive = content_archive(
             walk.streams,
@@ -1353,8 +1367,8 @@ class SevenZipReader(BaseArchiveReader):
             end_offset=end,
         )
 
-    @staticmethod
     def _reused_next_header(
+        self,
         fields: SignatureHeaderFields,
         read_at: Callable[[int, int], bytes],
         file_size: int,
@@ -1370,7 +1384,9 @@ class SevenZipReader(BaseArchiveReader):
         data = read_at(start, min(size, file_size - start))
         if len(data) == size and zlib.crc32(data) == fields.next_header_crc:
             return None
-        consumed = header_parses_to_end(data)
+        consumed = header_parses_to_end(
+            data, max_members=self._config.listing_limits.max_members
+        )
         if consumed is None:
             return None
         return EndHeaderFind(start, data[:consumed], "next_header", crc_checked=False)

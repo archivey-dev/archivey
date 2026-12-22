@@ -37,6 +37,7 @@ from archivey.internal.backends.sevenzip import (
     reader as sevenzip_reader,
 )
 from archivey.internal.backends.sevenzip.parser import (
+    _MAX_SECTION_PROPERTIES,
     MAGIC_7Z,
     PlainHeader,
     SevenZipArchive,
@@ -957,6 +958,30 @@ def test_a_repeated_header_section_is_refused_as_in_7zip(
         else:
             with raises_corruption_not_truncation(match="repeats its"):
                 open_archive(archive)
+
+
+@pytest.mark.parametrize(
+    ("section", "before", "after"),
+    [
+        ("FILES_INFO", b"\x05\x00", b"\x00"),
+        ("ARCHIVE_PROPERTIES", b"\x02", b"\x00"),
+        ("PACK_INFO", b"\x04\x06\x00\x00", b"\x00\x00"),
+        ("UNPACK_INFO", b"\x04\x07", b"\x0b\x00\x00\x0c\x00\x00"),
+        ("SUBSTREAMS_INFO", b"\x04\x07\x0b\x00\x00\x0c\x00\x08", b"\x00\x00"),
+    ],
+)
+def test_a_section_of_very_many_properties_is_refused(
+    section: str, before: bytes, after: bytes
+) -> None:
+    """Two bytes each, they compress to nothing: 5 KB held 2**24 of them, 20 s of
+    parsing."""
+
+    def header(properties: int) -> bytes:
+        return b"\x01" + before + b"\x30\x00" * properties + after + b"\x00"
+
+    parse_header_block(header(_MAX_SECTION_PROPERTIES))
+    with raises_corruption_not_truncation(match=f"{section} holds more than"):
+        parse_header_block(header(_MAX_SECTION_PROPERTIES + 1))
 
 
 # ---------------------------------------------------------------------------

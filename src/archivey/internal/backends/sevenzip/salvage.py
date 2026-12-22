@@ -29,13 +29,13 @@ from typing import Literal
 
 from archivey.exceptions import (
     CorruptionError,
-    ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
 )
 from archivey.internal.backends.sevenzip.parser import (
     MAX_NEXT_HEADER_SIZE,
     SIGNATURE_HEADER_SIZE,
+    ParseWork,
     parse_header_prefix,
 )
 from archivey.internal.salvage import ARCHIVE_LAYER, SalvageState
@@ -53,6 +53,14 @@ ZERO_RUN_ENDS = 64 << 10
 # counts this many bytes, for the call itself. A real end header needs one pass.
 R3_WORK_FACTOR = 16
 _R3_CALL_COST = 64
+# R4 parses its candidates until they cost this many times the tail. The bytes a parse
+# skips by a stored size do not count, so ordinary data, whose candidates fail after a
+# few fields, stays far below it. A real end header costs about its own size once.
+R4_WORK_FACTOR = 8
+# How many of the candidates that parse to the file's end R4 gives to the caller, who
+# decodes each encoded one (up to 64 MiB, or a key derivation). In a real archive the
+# first is the end header.
+R4_MAX_CANDIDATES = 8
 # The first two bytes of a plain or encoded next header R3c tries: kEncodedHeader
 # then kPackInfo, and kHeader then kArchiveProperties, kMainStreamsInfo or kFilesInfo.
 _R3C_STARTS = re.compile(rb"(?=\x17\x06|\x01[\x02\x04\x05])")
@@ -445,42 +453,48 @@ def _starts_from_end(
     return found
 
 
-def header_parses_to_end(data: bytes) -> int | None:
+def header_parses_to_end(
+    data: bytes | memoryview, *, max_members: int | None, work: ParseWork | None = None
+) -> int | None:
     """The length of the header block that starts ``data`` when it parses to its
-    final ``kEnd``, or ``None``. Only the structure is checked: no limit applies
-    here (the header's own size bounds every count), and the caller loads what
-    passes under the reader's limits."""
+    final ``kEnd``, or ``None``. A header that names more than ``max_members`` files or
+    folders raises ``ResourceLimitError``, before its records are built. ``work`` is
+    charged for the parse."""
     try:
-        _, consumed = parse_header_prefix(data, max_members=None)
-    except (
-        CorruptionError,
-        TruncatedError,
-        UnsupportedFeatureError,
-        ResourceLimitError,
-    ):
+        _, consumed = parse_header_prefix(data, max_members=max_members, work=work)
+    except (CorruptionError, TruncatedError, UnsupportedFeatureError):
         return None
     return consumed
 
 
 def zeroed_start_candidates(
-    read_at: ReadAt, file_size: int, budget: TailBudget
+    read_at: ReadAt, file_size: int, budget: TailBudget, *, max_members: int | None
 ) -> Iterator[tuple[int, bytes]]:
     """R4's candidates, nearest the end first: each header in the last
     :data:`TAIL_SEARCH` bytes that starts with ``17 06`` or ``01 04`` and parses to
     its ``kEnd`` with only zero bytes after it, as ``(start, header bytes)``. The
-    caller decodes an encoded one and keeps the first that passes."""
+    caller decodes an encoded one and keeps the first that passes. At most
+    :data:`R4_MAX_CANDIDATES` are given, and none once the parses cost
+    :data:`R4_WORK_FACTOR` times the tail."""
     lo = budget.claim(file_size - TAIL_SEARCH, file_size)
     if lo >= file_size:
         return
     tail = read_at(lo, file_size - lo)
+    view = memoryview(tail)
+    last_nonzero = len(tail.rstrip(b"\x00"))
+    work = ParseWork(R4_WORK_FACTOR * len(tail))
+    given = 0
     for start in _starts_from_end(_R4_STARTS, tail, 0, lo):
+        if work.left <= 0 or given == R4_MAX_CANDIDATES:
+            return
         index = start - lo
-        consumed = header_parses_to_end(tail[index:])
-        if consumed is None:
+        consumed = header_parses_to_end(
+            view[index:], max_members=max_members, work=work
+        )
+        if consumed is None or index + consumed < last_nonzero:
             continue
-        if any(tail[index + consumed :]):
-            continue
-        yield lo + index, tail[index : index + consumed]
+        given += 1
+        yield start, tail[index : index + consumed]
 
 
 __all__ = [

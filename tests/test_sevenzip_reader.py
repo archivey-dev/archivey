@@ -1800,6 +1800,7 @@ def test_member_scaled_counts_respect_max_members() -> None:
     parse_header_block(pack, max_members=100)
 
     folders = b"\x01" + pad + bytes.fromhex("04070b") + _sevenzip_uint64(200)
+    folders += b"\x00"  # not external
     with pytest.raises(ResourceLimitError, match="max_members"):
         parse_header_block(folders, max_members=100)
 

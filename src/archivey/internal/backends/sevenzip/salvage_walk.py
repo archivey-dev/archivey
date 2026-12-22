@@ -49,6 +49,7 @@ from archivey.exceptions import (
 from archivey.internal.backends.sevenzip.parser import (
     MAX_NEXT_HEADER_SIZE,
     SIGNATURE_HEADER_SIZE,
+    ParseWork,
     PlainHeader,
     SevenZipArchive,
     SevenZipCoder,
@@ -103,6 +104,14 @@ _STREAM_HEADER_SPAN = 1 << 18
 #: C1: 160 KB of 4-byte chunks took 13 s). Random bytes decode about 24 times the
 #: window.
 LEAD_WORK_FACTOR = 64
+#: How many times their bytes the walk's tries of a plain header copy may cost to parse
+#: (``ParseWork``). An LZMA2 stream of 513 to 1536 bytes that do not compress starts as
+#: a plain header does, and each such try fails after a few fields.
+PLAIN_WORK_FACTOR = 8
+#: The walk keeps at most this many streams per member the listing may hold. A BCJ2
+#: folder has four packed streams, so an area of this many may still end in a header
+#: copy that names fewer members.
+STREAMS_PER_MEMBER = 4
 
 
 def _valid_props_class() -> bytes:
@@ -613,9 +622,10 @@ def stream_from_chain(
             chain.start, chain.end, "lzma2", chain.unpacked, chain.unpacked, confirmed
         )
     end = area_end if chain.status == "cut" else chain.end
-    return ContentStream(
-        chain.start, end, "lzma2", None, max(chain.declared, 1), confirmed
-    )
+    # At least one byte more than its whole chunks give, so that its read asks for what
+    # the damage took and raises, instead of ending there as a complete stream does.
+    read_size = max(chain.declared, chain.unpacked + 1)
+    return ContentStream(chain.start, end, "lzma2", None, read_size, confirmed)
 
 
 def layout_agrees(
@@ -652,24 +662,25 @@ def layout_agrees(
 
 
 def _check_copy(
-    start: int, data: bytes, streams: list[ContentStream]
+    start: int,
+    data: bytes | memoryview,
+    streams: list[ContentStream],
+    *,
+    max_members: int | None,
+    work: ParseWork | None = None,
 ) -> HeaderCopy | None:
     """``data`` as a header copy at ``start``: a plain header with at least one file
-    that parses to its ``kEnd`` and whose layout agrees with ``streams``."""
+    that parses to its ``kEnd`` and whose layout agrees with ``streams``. One that
+    names more than ``max_members`` files or folders raises ``ResourceLimitError``."""
     try:
-        header, consumed = parse_header_prefix(data, max_members=None)
-    except (
-        CorruptionError,
-        TruncatedError,
-        UnsupportedFeatureError,
-        ResourceLimitError,
-    ):
+        header, consumed = parse_header_prefix(data, max_members=max_members, work=work)
+    except (CorruptionError, TruncatedError, UnsupportedFeatureError):
         return None
     if not isinstance(header, PlainHeader) or not header.files:
         return None
     if not layout_agrees(header, start, streams):
         return None
-    return HeaderCopy(start, data[:consumed])
+    return HeaderCopy(start, bytes(data[:consumed]))
 
 
 def _lzma2_decoder(dict_size: int) -> lzma.LZMADecompressor:
@@ -761,14 +772,36 @@ def decode_lzma1_prefix(
 class HeaderBudget:
     """What one walk's header copies may cost: ``cap`` bytes for each copy, and
     ``cap`` bytes decoded across all its LZMA1 candidates together, so that a tail
-    of many candidates that each decode far costs one cap, not one each."""
+    of many candidates that each decode far costs one cap, not one each. The plain
+    ones share one read of the area's end and one bound on their parses
+    (:data:`PLAIN_WORK_FACTOR`). A copy names at most ``max_members`` members."""
 
     cap: int
     left: int = -1
+    max_members: int | None = field(kw_only=True)
+    _tail: bytes | None = field(default=None, init=False, repr=False)
+    _tail_start: int = field(default=0, init=False, repr=False)
+    plain_work: ParseWork = field(
+        default_factory=lambda: ParseWork(0), init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         if self.left < 0:
             self.left = self.cap
+
+    def plain_bytes(self, read_at: ReadAt, pos: int, end: int) -> memoryview | None:
+        """The area from ``pos`` to its ``end``, for a plain copy: read once, at the
+        first position tried, as the walk only goes forward. ``None`` when it is more
+        than ``cap`` bytes, or the parses are spent."""
+        if end - pos > self.cap:
+            return None
+        if self._tail is None or pos < self._tail_start:
+            self._tail = read_at(pos, end - pos)
+            self._tail_start = pos
+            self.plain_work.left = PLAIN_WORK_FACTOR * len(self._tail)
+        if self.plain_work.left <= 0:
+            return None
+        return memoryview(self._tail)[pos - self._tail_start :]
 
 
 def _input_for(max_header: int) -> int:
@@ -791,7 +824,7 @@ def _lzma1_copy(
     data = read_at(pos, min(span, _input_for(max_out)))
     decoded = decode_lzma1_prefix(data, max_out, cap)
     header.left -= len(decoded)
-    return _check_copy(pos, decoded, streams)
+    return _check_copy(pos, decoded, streams, max_members=header.max_members)
 
 
 def copy_at(
@@ -805,18 +838,22 @@ def copy_at(
     """The header copy at walk position ``pos``, when one starts there: a plain
     header, or after offset 32 an LZMA1 stream that decodes to one (LZMA1 is tried
     nowhere else after offset 32: its decode cannot tell content from wrong bytes).
-    Each is held to ``header``: its cap, and what is left of the walk's decoding."""
+    Each is held to ``header``: its cap, and what is left of the walk's decoding and
+    parsing."""
     span = end - pos
     head = read_at(pos, min(span, 64))
-    if (
-        len(head) >= 2
-        and head[0] == 0x01
-        and head[1] in _HEADER_SECOND
-        and span <= header.cap
-    ):
-        copy = _check_copy(pos, read_at(pos, span), streams)
-        if copy is not None:
-            return copy
+    if len(head) >= 2 and head[0] == 0x01 and head[1] in _HEADER_SECOND:
+        data = header.plain_bytes(read_at, pos, end)
+        if data is not None:
+            copy = _check_copy(
+                pos,
+                data,
+                streams,
+                max_members=header.max_members,
+                work=header.plain_work,
+            )
+            if copy is not None:
+                return copy
     cap = cap or DecoderCap()
     if pos > SIGNATURE_HEADER_SIZE and _lzma1_header_start(head, cap):
         return _lzma1_copy(read_at, pos, span, streams, header, cap)
@@ -1017,6 +1054,25 @@ class StreamFinder:
         self.work_cut = (low, high)
 
 
+def check_stream_count(count: int, max_members: int | None) -> None:
+    """Hold the content members salvage lists to ``ListingLimits.max_members``."""
+    if max_members is not None and count > max_members:
+        raise ResourceLimitError(
+            f"Listing limit reached: max_members={max_members} "
+            f"(7z salvage found {count} streams and no end header)"
+        )
+
+
+def _add_stream(
+    result: WalkResult, stream: ContentStream, max_members: int | None
+) -> None:
+    result.streams.append(stream)
+    if max_members is not None:
+        count = len(result.streams)
+        if count > STREAMS_PER_MEMBER * max_members:
+            check_stream_count(count, max_members)
+
+
 def _cut_in_first_plain_chunk(reader: ChunkReader, chain: Chain) -> bool:
     """Whether the cut ends ``chain`` inside its first chunk, an uncompressed one.
     Its plain bytes have nothing to check, so only the chunk header's ``01`` says a
@@ -1062,7 +1118,7 @@ def _walk_from(
         ):
             # A chain that breaks is listed only when an LZMA chunk in it decodes:
             # random or encrypted bytes pass a first chunk header often enough.
-            result.streams.append(stream_from_chain(chain, end))
+            _add_stream(result, stream_from_chain(chain, end), header.max_members)
             if chain.status == "cut":
                 return None
             if chain.status == "broken":
@@ -1073,9 +1129,10 @@ def _walk_from(
         if pos == SIGNATURE_HEADER_SIZE and lzma1_starts_at(read_at, pos, end, cap):
             # Unconfirmed: only its position says it is a stream (LZMA1 has no end
             # marker and no chunk headers to check).
-            result.streams.append(
-                ContentStream(pos, end, "lzma", None, UNKNOWN_SIZE, confirmed=False)
+            stream = ContentStream(
+                pos, end, "lzma", None, UNKNOWN_SIZE, confirmed=False
             )
+            _add_stream(result, stream, header.max_members)
             return pos + 1
         return pos
     return None
@@ -1088,6 +1145,7 @@ def walk_packed_area(
     search: SearchFn,
     claim: ClaimFn,
     cap: DecoderCap,
+    max_members: int | None,
     max_header: int = MAX_NEXT_HEADER_SIZE,
 ) -> WalkResult:
     """Walk the packed area from offset 32 to ``end``: the streams at walk positions
@@ -1095,10 +1153,13 @@ def walk_packed_area(
     area's tail, then the streams the search finds. A header copy is held to
     ``max_header`` bytes, decoded or plain, and so is the sum of the bytes decoded
     across all the walk's LZMA1 candidates (:class:`HeaderBudget`). Its trial
-    decodes are held to ``cap``."""
+    decodes are held to ``cap``. A copy that names more than ``max_members`` members
+    raises ``ResourceLimitError``, and so do more than :data:`STREAMS_PER_MEMBER`
+    streams for each of them; the caller holds the streams it lists to
+    ``max_members`` (:func:`check_stream_count`)."""
     reader = CachedReader(read_at, end)
     result = WalkResult()
-    header = HeaderBudget(max_header)
+    header = HeaderBudget(max_header, max_members=max_members)
     resume = _walk_from(
         reader, read_at, SIGNATURE_HEADER_SIZE, end, result, header, cap
     )
@@ -1121,10 +1182,12 @@ def walk_packed_area(
             result.streams[0] = replace(first, end=found)
         if chain.status == "cut":
             # Unconfirmed: it does not claim its range, so the search goes on in it.
-            result.streams.append(stream_from_chain(chain, end, confirmed=False))
+            _add_stream(
+                result, stream_from_chain(chain, end, confirmed=False), max_members
+            )
             resume = found + 1
             continue
-        result.streams.append(stream_from_chain(chain, end))
+        _add_stream(result, stream_from_chain(chain, end), max_members)
         resume = _walk_from(reader, read_at, chain.end, end, result, header, cap)
     result.work_cut = finder.work_cut
     return result
@@ -1231,6 +1294,8 @@ def content_archive(
 
 __all__ = [
     "LEAD_WORK_FACTOR",
+    "PLAIN_WORK_FACTOR",
+    "STREAMS_PER_MEMBER",
     "TAIL_COPY_SEARCH",
     "UNKNOWN_SIZE",
     "BytesReader",
@@ -1246,6 +1311,7 @@ __all__ = [
     "SearchFn",
     "StreamFinder",
     "WalkResult",
+    "check_stream_count",
     "content_archive",
     "content_name",
     "copy_at",
