@@ -993,7 +993,7 @@ def _store(entries: dict[int, rpm._Entry], data: bytes) -> rpm.Header:
     return rpm.Header(entries, data, "header")
 
 
-_CHAR, _INT8, _INT64, _I18NSTRING = 1, 2, 5, 9
+_CHAR, _I18NSTRING = 1, 9
 
 
 @pytest.mark.parametrize(

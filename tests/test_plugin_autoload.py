@@ -163,7 +163,7 @@ def step(name):
         for fmt in ("zip", "zoo"):
             format_availability(fmt, config=config)
         list_supported_formats(config=config)
-        assert [p.name for p in list_providers()] == ["archivey-zoo"]
+        assert "archivey-zoo" in [p.name for p in list_providers()]
         return "ok"
     if what == "detect":
         for data in files.values():

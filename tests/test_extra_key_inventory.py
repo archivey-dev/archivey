@@ -45,6 +45,8 @@ from archivey.types import (
 )
 
 REPO_SRC = Path(__file__).resolve().parents[1] / "src" / "archivey"
+PACKAGES_SRC = REPO_SRC.parents[1] / "packages" / "archivey-package-formats" / "src"
+"""The formats that archivey's own packages read, whose keys core declares."""
 REPO_TESTS = Path(__file__).resolve().parents[0]
 
 _CONST_KEYS = {
@@ -382,11 +384,11 @@ def _written_keys_from_source(
     return _written_keys_from_tree(ast.parse(source), path)
 
 
-def _written_keys(root: Path) -> tuple[set[str], set[str], set[str]]:
+def _written_keys(*roots: Path) -> tuple[set[str], set[str], set[str]]:
     member: set[str] = set()
     info: set[str] = set()
     either: set[str] = set()
-    for path in root.rglob("*.py"):
+    for path in (path for root in roots for path in root.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         written_member, written_info, written_either = _written_keys_from_tree(
             tree, path
@@ -411,18 +413,18 @@ def _assert_overloads_match_writes(
 
 
 def test_member_extra_overloads_match_src_writers() -> None:
-    written, _, either = _written_keys(REPO_SRC)
+    written, _, either = _written_keys(REPO_SRC, PACKAGES_SRC)
     _assert_overloads_match_writes(MemberExtra, written, either)
 
 
 def test_archive_info_extra_overloads_match_src_writers() -> None:
-    _, written, either = _written_keys(REPO_SRC)
+    _, written, either = _written_keys(REPO_SRC, PACKAGES_SRC)
     _assert_overloads_match_writes(ArchiveInfoExtra, written, either)
 
 
 def test_unannotated_extra_keys_are_in_some_register() -> None:
     declared = _literal_keys(MemberExtra) | _literal_keys(ArchiveInfoExtra)
-    _, _, either = _written_keys(REPO_SRC)
+    _, _, either = _written_keys(REPO_SRC, PACKAGES_SRC)
     unknown = either - declared
     assert not unknown, f"unknown - declared {sorted(unknown)}"
 
