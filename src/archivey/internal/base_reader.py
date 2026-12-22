@@ -98,6 +98,7 @@ from weakref import WeakMethod, ref
 
 from archivey.internal.caller_stop import (
     CallerStop,
+    ProviderStop,
     as_raised_to_caller,
     combined,
     raise_collected,
@@ -3144,7 +3145,7 @@ class BaseArchiveReader(ArchiveReader):
     def _abandon_walk(self, exc: BaseException) -> None:
         """A pull failed without terminal damage: discard the walk, or poison it."""
         self._close_walk()
-        if isinstance(exc, CallerStop):
+        if isinstance(exc, CallerStop) and not isinstance(exc, ProviderStop):
             # The caller's answer to a finding the walk delivered: it holds for every
             # later pull, in random access too. A walk started over would replay the
             # logged diagnostic without delivering it, and so list past the stop.

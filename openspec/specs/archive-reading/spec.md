@@ -1215,6 +1215,12 @@ the provider SHALL be treated as having no more answers, the same as `None`. A n
 answer resets that count. Exhaustion (or provider `None`) →
 `EncryptionError`. No per-call password on `open()`/`read()`.
 
+An exception the provider raises SHALL end the public call that needed the password
+and reach the caller unchanged, whatever its type, `EncryptionError` included. It
+SHALL NOT count as archive damage, as one member's failure or as an unreadable link
+target, also when extraction continues past a failed member. A random-access reader
+stays usable, and a later call that needs the password asks the provider again.
+
 **Concurrent use (observable):** After materialization, workers MAY open
 differently encrypted members concurrently; known-good promotions are shared;
 provider callbacks are serialized, and a worker that needs the provider while
@@ -1235,6 +1241,7 @@ helper thread gets, is in `reader-concurrency`.
 | Provider re-types each wrong answer once (`a, a, b, b, c, c, right`) | Repeats never reach three in a row; each wrong answer decrypted once; unit opens |
 | Provider returns the same wrong answer on every call | Four calls, one decrypt; then treated as `None`: `EncryptionError` for that unit |
 | Provider returns `None` | `EncryptionError` for that unit |
+| Provider raises (`EOFError` from a cancelled prompt, its own `CorruptionError`), in any of listing, `open`/`read`, a streaming pass, `verify_all`, `extract_all` that continues past failures | The call raises that exception itself; no member is reported damaged, failed or unreadable |
 | Header-encrypted archive, provider only | Request with `member is None` |
 | Concurrent opens of different encrypted units (post-materialization) | Each decrypts correctly; promotions shared without races |
 | Two workers need the provider at once | Second waits for the first call; neither raises |
@@ -1986,7 +1993,7 @@ the header (ZIP, 7z, RAR3/4), in both access modes.
 
 | Case | Expected |
 | --- | --- |
-| ZIP with an encrypted symlink, default config, no password, provider supplied | Provider consulted; on failure `link_target` unset with `SYMLINK_TARGET_UNAVAILABLE` |
+| ZIP with an encrypted symlink, default config, no password, provider supplied | Provider consulted; when it has no right password, `link_target` unset with `SYMLINK_TARGET_UNAVAILABLE` |
 | Same archive, `read_link_targets=False`, `members()` | No member data read; provider not consulted; `link_target` unset; no diagnostic |
 | Same archive, `read_link_targets=False`, password supplied, `extract_all()` | The filter sees the link with `link_target=None`, then the target is read, the filter sees the link again with its target, and the link is written |
 | Same archive, `read_link_targets=False`, filter rejects members with `link_target is None` | The target is never read; provider not consulted; the link is not written |
