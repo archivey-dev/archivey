@@ -33,7 +33,7 @@ from typing import (
 )
 
 import archivey
-from archivey import ArchiveyConfig, ExtractionPolicy, FormatDetectionError
+from archivey import ArchiveyConfig, ExtractionPolicy
 from archivey.cli import sources
 from archivey.cli.cat_cmd import run_cat
 from archivey.cli.choices import cli_choices
@@ -50,6 +50,7 @@ from archivey.cli.extract_cmd import run_extract
 from archivey.cli.format import (
     escape_member_name,
     format_error_detail,
+    probe_content_hint,
 )
 from archivey.cli.info_cmd import run_info
 from archivey.cli.list_cmd import run_list
@@ -961,9 +962,9 @@ def _parse_and_dispatch(
         return exc.code
     except ArchiveyError as exc:
         print(f"archivey: {format_error_detail(exc)}", file=err)
-        if isinstance(exc, FormatDetectionError) and "always_probe_content" in str(exc):
-            # The library's message names the config field; say what the CLI spells it.
-            print("archivey: on the command line, pass --probe-content", file=err)
+        hint = probe_content_hint(exc)
+        if hint is not None:
+            print(hint, file=err)
         return EXIT_FAIL
     except BrokenPipeError:
         # BrokenPipeError ⊂ OSError — must precede the OSError handler, which

@@ -8,6 +8,7 @@ import os
 import stat
 import sys
 import tarfile
+import threading
 import time
 import zipfile
 from collections.abc import Callable, Generator
@@ -5394,6 +5395,26 @@ def test_without_probe_content_the_refusal_names_the_flag(
     src = _raw_lzma(tmp_path / "data.bi5", b"payload")
     assert main(["list", str(src)]) == EXIT_FAIL
     assert "on the command line, pass --probe-content" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+@pytest.mark.parametrize("verb", ["list", "test", "info", "cat"])
+def test_the_refusal_of_a_piped_raw_stream_names_the_flag(
+    tmp_path: Path, verb: str
+) -> None:
+    fifo = tmp_path / "pipe.bi5"
+    os.mkfifo(fifo)
+    data = _raw_lzma(tmp_path / "data.bi5", b"payload").read_bytes()
+    writer = threading.Thread(target=fifo.write_bytes, args=(data,), daemon=True)
+    writer.start()
+    err = io.StringIO()
+    out = io.TextIOWrapper(io.BytesIO())
+    assert main([verb, str(fifo)], out=out, err=err) == EXIT_FAIL
+    writer.join(10)
+    assert "always_probe_content" in err.getvalue()
+    assert err.getvalue().endswith(
+        "archivey: on the command line, pass --probe-content\n"
+    )
 
 
 def test_info_prints_prefixed_and_payload_end(
