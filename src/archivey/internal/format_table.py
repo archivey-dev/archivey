@@ -28,7 +28,9 @@ first (``registry.BackendRegistry.magic_entries``), so deb's wins over ar's, whi
 
 from __future__ import annotations
 
+import functools
 import importlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -36,6 +38,7 @@ from archivey.internal.streams.codecs.base import Codec
 from archivey.types import (
     ArchiveFormat,
     CompressionAlgorithm,
+    ContainerFormat,
     MagicSignature,
     StreamFormat,
     TrailerSignature,
@@ -83,6 +86,14 @@ class HandlerEntry:
     ``salvage`` says the reader searches past damage when opened in salvage mode
     (``ReadBackend.SUPPORTS_SALVAGE``); a reader without it reads as the default and
     records ``SALVAGE_UNAVAILABLE``.
+
+    ``replaceable`` says a plugin may replace the reader (``FormatPolicy(replace=)``):
+    an indexed plugin can read the format. ``speedup_codecs`` are the codecs with a
+    speed-up package (``StreamCodec.missing_speedups``) that the reader decodes its
+    members or payload with, for ``FormatAvailability.faster_with``: list one when the
+    reader can hand data in it to the codec layer. ``also_decodes`` is for a method the
+    reader decodes itself, with no :class:`CodecEntry`: ``(method, methods its data may
+    hold too)`` pairs.
     """
 
     handler: str
@@ -103,14 +114,24 @@ class HandlerEntry:
     stub_validator: str | None = None
     stub_parser_scans: bool = False
     salvage: bool = False
+    replaceable: bool = False
+    speedup_codecs: tuple[Codec, ...] = ()
+    also_decodes: tuple[
+        tuple[CompressionAlgorithm, tuple[CompressionAlgorithm, ...]], ...
+    ] = ()
 
 
 @dataclass(frozen=True)
 class ModuleEntry:
     """A reader written against ``BaseArchiveReader``: ``backend`` is the
-    ``"module:Class"`` path of its ``ReadBackend``, which the registry registers."""
+    ``"module:Class"`` path of its ``ReadBackend``, which the registry registers.
+    ``format`` is the one format it reads, set when ``replaceable`` or
+    ``speedup_codecs`` (as on :class:`HandlerEntry`) says something about it."""
 
     backend: str
+    format: ArchiveFormat | None = None
+    replaceable: bool = False
+    speedup_codecs: tuple[Codec, ...] = ()
 
 
 CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
@@ -122,6 +143,8 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         magic=((0, b"!<arch>\ndebian-binary   "), (0, b"!<arch>\ndebian-binary/  ")),
         sequential=True,
         salvage=True,
+        # The compressed data tar.
+        speedup_codecs=(Codec.GZIP, Codec.BZIP2),
     ),
     HandlerEntry(
         f"{_BACKENDS}.ar_reader:ArHandler",
@@ -143,6 +166,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         behind_stub=True,
         stub_validator=f"{_BACKENDS}.arj_reader:validate_stub_hit",
         stub_parser_scans=True,
+        replaceable=True,
     ),
     HandlerEntry(
         f"{_BACKENDS}.cab_reader:CabHandler",
@@ -151,6 +175,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         non_seekable_reason="its file table points at folders anywhere in the file",
         extensions=(".cab",),
         magic=((0, b"MSCF\0\0\0\0"),),
+        replaceable=True,
     ),
     HandlerEntry(
         f"{_BACKENDS}.cpio_reader:CpioHandler",
@@ -181,6 +206,9 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
             ),
             TrailerSignature(len(_ENCRYPTED_V1), _ENCRYPTED_V1, ArchiveFormat.DMG),
         ),
+        replaceable=True,
+        # An LZFSE stream may hold LZVN blocks, so turning LZVN off turns LZFSE off too.
+        also_decodes=((CompressionAlgorithm.LZFSE, (CompressionAlgorithm.LZVN,)),),
     ),
     HandlerEntry(
         f"{_BACKENDS}.iso_reader:IsoHandler",
@@ -197,6 +225,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
             (0, b"\0" + b"\xff" * 10 + b"\0"),
         ),
         before_open=f"{_BACKENDS}.iso_reader:check_raw_sectors",
+        replaceable=True,
     ),
     HandlerEntry(
         f"{_BACKENDS}.lha_reader:LhaHandler",
@@ -228,6 +257,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         behind_stub=True,
         stub_validator=f"{_BACKENDS}.lha_reader:validate_stub_hit",
         stub_parser_scans=True,
+        replaceable=True,
     ),
     HandlerEntry(
         f"{_BACKENDS}.makeself_reader:MakeselfHandler",
@@ -236,6 +266,8 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         magic=((0, MAKESELF_MAGIC),),
         supports_password=True,
         sequential=True,
+        # The compressed payload.
+        speedup_codecs=(Codec.GZIP, Codec.BZIP2, Codec.LZOP),
     ),
     # pkg before xar would change nothing: a refinement is looked up by its base.
     HandlerEntry(
@@ -245,6 +277,9 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         non_seekable_reason="its files' data sit anywhere in the heap after the index",
         extensions=(".xar",),
         magic=((0, b"xar!\0"),),
+        replaceable=True,
+        # Members encoded application/x-gzip (zlib) or application/x-bzip2.
+        speedup_codecs=(Codec.ZLIB, Codec.BZIP2),
     ),
     HandlerEntry(
         f"{_BACKENDS}.pkg_reader:PkgHandler",
@@ -253,8 +288,12 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         non_seekable_reason="its files' data sit anywhere in the heap after the index",
         extensions=(".pkg", ".mpkg", ".xip"),
         refines=((ArchiveFormat.XAR, f"{_BACKENDS}.pkg_reader:is_package"),),
+        # XAR's members, plus the gzip CPIO Payload and Scripts.
+        speedup_codecs=(Codec.ZLIB, Codec.BZIP2, Codec.GZIP),
     ),
-    ModuleEntry(f"{_BACKENDS}.rar.reader:RarReadBackend"),
+    ModuleEntry(
+        f"{_BACKENDS}.rar.reader:RarReadBackend", ArchiveFormat.RAR, replaceable=True
+    ),
     HandlerEntry(
         f"{_BACKENDS}.rpm_reader:RpmHandler",
         ArchiveFormat.RPM,
@@ -262,8 +301,15 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         extensions=(".rpm",),
         magic=((0, b"\xed\xab\xee\xdb"),),
         sequential=True,
+        # The compressed payload.
+        speedup_codecs=(Codec.GZIP, Codec.BZIP2),
     ),
-    ModuleEntry(f"{_BACKENDS}.sevenzip.reader:SevenZipReadBackend"),
+    ModuleEntry(
+        f"{_BACKENDS}.sevenzip.reader:SevenZipReadBackend",
+        ArchiveFormat.SEVEN_Z,
+        replaceable=True,
+        speedup_codecs=(Codec.DEFLATE, Codec.BZIP2),
+    ),
     ModuleEntry(f"{_BACKENDS}.single_file_reader:SingleFileBackend"),
     HandlerEntry(
         f"{_BACKENDS}.squashfs_reader:SquashfsHandler",
@@ -272,9 +318,18 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         non_seekable_reason="its directory and inode tables come after the file data",
         extensions=(".squashfs", ".sqfs", ".snap"),
         magic=((0, b"hsqs"), (0, b"sqsh")),
+        replaceable=True,
+        # LZO blocks only. gzip blocks are at most 1 MiB and passed with no decoded
+        # size, far below rapidgzip's AUTO gate, so zlib is not listed.
+        speedup_codecs=(Codec.LZO,),
     ),
     ModuleEntry(f"{_BACKENDS}.tar.reader:TarReadBackend"),
-    ModuleEntry(f"{_BACKENDS}.zip.reader:ZipReadBackend"),
+    ModuleEntry(
+        f"{_BACKENDS}.zip.reader:ZipReadBackend",
+        ArchiveFormat.ZIP,
+        replaceable=True,
+        speedup_codecs=(Codec.DEFLATE, Codec.BZIP2),
+    ),
 )
 
 
@@ -288,10 +343,11 @@ class CodecEntry:
     ``magic`` as ``(offset, bytes)`` pairs. ``method`` is the compression method its
     data runs, the one a ``FormatPolicy`` ``exclude=`` entry refuses it by (``None``
     for an encoding that compresses nothing), and ``also_decodes`` the methods its data
-    runs too (every xz stream holds LZMA2 data). The policy's tables are to read these in step 2;
+    runs too (every xz stream holds LZMA2 data). The policy reads the last two
+    (:func:`stream_methods`, :func:`decodes_with`);
     ``tests/test_format_table.py`` holds each entry's stream facet to its codec, its
-    method to ZIP's and 7z's method tables and the readers' calls by method, and both
-    to the policy's tables.
+    method to ZIP's and 7z's method tables and the readers' calls by method, and
+    pins what the policy reads.
     """
 
     codec: Codec
@@ -359,6 +415,76 @@ CORE_CODECS: tuple[CodecEntry, ...] = (
     CodecEntry(Codec.UU, None, _S.UU, extensions=(".uue",)),
     CodecEntry(Codec.BASE64, None, _S.BASE64, extensions=(".base64",)),
 )
+
+
+@functools.cache
+def stream_methods() -> Mapping[StreamFormat, CompressionAlgorithm]:
+    """The method each whole-file compression decodes with, so a method in
+    ``FormatPolicy(exclude=)`` refuses a file compressed with it as a whole too. The
+    single-file reader lists the same method in its member's ``compression``. The
+    encodings (uuencode, base64) compress nothing and an uncompressed file runs no
+    decoder: neither has a row."""
+    return {
+        entry.stream: entry.method
+        for entry in CORE_CODECS
+        if entry.stream is not None
+        and entry.method is not None
+        and entry.method is not CompressionAlgorithm.STORED
+    }
+
+
+@functools.cache
+def _decodes_with() -> Mapping[CompressionAlgorithm, tuple[CompressionAlgorithm, ...]]:
+    table: dict[CompressionAlgorithm, tuple[CompressionAlgorithm, ...]] = {}
+    for codec in CORE_CODECS:
+        if codec.method is not None and codec.also_decodes:
+            table[codec.method] = (codec.method, *codec.also_decodes)
+    for entry in CORE_FORMATS:
+        if isinstance(entry, HandlerEntry):
+            for method, others in entry.also_decodes:
+                table[method] = (method, *others)
+    return table
+
+
+def decodes_with(method: CompressionAlgorithm) -> tuple[CompressionAlgorithm, ...]:
+    """``method`` and the methods its data runs too: every xz stream holds LZMA2 data,
+    so turning LZMA2 off turns xz off. Not the reverse: 7z's LZMA2 has no xz container
+    around it."""
+    return _decodes_with().get(method, (method,))
+
+
+@functools.cache
+def replaceable_containers() -> frozenset[ContainerFormat]:
+    """The built-in containers a plugin can replace (``FormatPolicy(replace=)``): the
+    ones an indexed plugin can read. TAR, ar, CPIO and RAW_STREAM read in one pass, and
+    DIRECTORY is not a file."""
+    return frozenset(
+        _core_container(entry.format)
+        for entry in CORE_FORMATS
+        if entry.replaceable and entry.format is not None
+    )
+
+
+@functools.cache
+def _speedup_codecs() -> Mapping[ContainerFormat, tuple[Codec, ...]]:
+    return {
+        _core_container(entry.format): entry.speedup_codecs
+        for entry in CORE_FORMATS
+        if entry.speedup_codecs and entry.format is not None
+    }
+
+
+def container_speedup_codecs(container: object) -> tuple[Codec, ...]:
+    """The ``speedup_codecs`` of the entry that reads ``container``. The format's own
+    stream codec (``tar.gz``'s gzip) is not among them."""
+    if not isinstance(container, ContainerFormat):
+        return ()
+    return _speedup_codecs().get(container, ())
+
+
+def _core_container(fmt: ArchiveFormat) -> ContainerFormat:
+    assert isinstance(fmt.container, ContainerFormat)
+    return fmt.container
 
 
 def load(path: str) -> object:
