@@ -283,6 +283,23 @@ def test_a_policy_with_such_a_name_is_refused_when_a_call_starts(
         policy.allows(ArchiveFormat.ZIP)
 
 
+@pytest.mark.parametrize(
+    ("fmt", "message"),
+    [
+        (ArchiveFormat("zoo"), "ContainerFormat('zoo')"),
+        (ArchiveFormat("tar", "zoo"), "StreamFormat('zoo')"),
+        (ArchiveFormat("ZIPP"), "ContainerFormat('ZIPP')"),
+    ],
+)
+def test_allows_refuses_a_format_nothing_goes_by(
+    fmt: ArchiveFormat, message: str
+) -> None:
+    """As the calls that take ``format=`` do, whatever the policy lists."""
+    for policy in (FormatPolicy(), FormatPolicy(only={ContainerFormat.ZIP})):
+        with pytest.raises(ArchiveyUsageError, match=re.escape(message)):
+            policy.allows(fmt)
+
+
 def test_a_name_read_before_its_plugin_registers_works_after() -> None:
     fmt = ArchiveFormat("toys")
     policy = FormatPolicy(only={fmt.container, StreamFormat("toy"), StreamFormat.GZIP})

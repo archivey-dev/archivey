@@ -162,7 +162,7 @@ def unknown_name(name: ContainerFormat | StreamFormat) -> str | None:
     )
 
 
-def _checked_names(fmt: ArchiveFormat, *, call: str) -> ArchiveFormat:
+def checked_names(fmt: ArchiveFormat, *, call: str) -> ArchiveFormat:
     """``fmt``, once both its names are known to belong to a format."""
     for name in (fmt.container, fmt.stream):
         problem = unknown_name(name)
@@ -301,7 +301,7 @@ def coerce_archive_format(
     if value is None and allow_none:
         return None
     if isinstance(value, ArchiveFormat):
-        return _checked_names(value, call=call)
+        return checked_names(value, call=call)
     # Before the string branch, and this ordering is the point: the two name types are
     # strings, and so are the members of several of our enums, whose value is often
     # exactly an extension spelling. Read as a string, ``ContainerFormat.TAR`` would
@@ -338,7 +338,7 @@ def coerce_stream_or_archive_format(
     if value is None:
         return None
     if isinstance(value, ArchiveFormat):
-        return _checked_names(value, call=call)
+        return checked_names(value, call=call)
     if isinstance(value, StreamFormat):
         problem = unknown_name(value)
         if problem is not None:
