@@ -63,6 +63,7 @@ from archivey.internal.excluded_libraries import (
 )
 from archivey.internal.format_args import coerce_archive_format
 from archivey.internal.format_table import container_speedup_codecs
+from archivey.internal.native_codec import module_installed
 from archivey.internal.open_names import (
     OpenName,
     core_names,
@@ -726,9 +727,18 @@ class BackendRegistry:
         self, backend_cls: type[ReadBackend], excluded: LibrariesOff
     ) -> str | None:
         """The first module the backend needs that does not import, or that
-        ``excluded`` turns off, else ``None``. An excluded one is not imported."""
+        ``excluded`` turns off, else ``None``. An excluded one is not imported.
+
+        Nor is any that an installed package's backend needs: it may be the package's
+        own, and the call may bar the package. One that is there and does not import is
+        reported by the open (``_PluginBackend.handler_for_open``)."""
         for name in self._needed_modules(backend_cls):
-            if is_excluded_module(name, excluded) or _optional(name) is None:
+            if is_excluded_module(name, excluded):
+                return name
+            if backend_cls.PROVIDER is not None:
+                if not module_installed(name):
+                    return name
+            elif _optional(name) is None:
                 return name
         return None
 

@@ -51,6 +51,8 @@ class _State:
     """The registry's first use has passed: the packages are registered, or the listing
     was off and skipped."""
     packages: dict[str, tuple[FoundPlugin, ProviderInfo]] = field(default_factory=dict)
+    left_out: dict[tuple[str, str], str] = field(default_factory=dict)
+    """Why archivey did not take a format, by its provider and its name."""
 
 
 _state = _State()
@@ -119,6 +121,7 @@ def _register(registry: BackendRegistry, found: FoundPlugin) -> ProviderInfo:
                 )
             except ArchiveyUsageError as exc:
                 problems.append(str(exc))
+                _state.left_out[found.provider, entry.format.container] = str(exc)
             else:
                 formats.append(entry.format)
         status = ProviderStatus.LOADED if formats else ProviderStatus.REFUSED
@@ -186,7 +189,16 @@ def _not_loaded(provider: str) -> str:
     )
 
 
-def _component(info: ProviderInfo) -> MissingComponent:
+def _component(info: ProviderInfo, name: str | None = None) -> MissingComponent:
+    """What keeps the package from being used, or, when it is in use, its format
+    ``name``."""
+    if info.status is ProviderStatus.LOADED and name is not None:
+        why = _state.left_out[info.name, name]
+        return MissingComponent(
+            info.name,
+            "",
+            reason=f"{info.name} {info.version} is loaded without this format: {why}",
+        )
     return MissingComponent(
         info.name,
         f"pip install {info.name}",
@@ -208,7 +220,7 @@ def why_unusable(name: str) -> tuple[str, MissingComponent] | None:
     for found, info in _state.packages.values():
         written = has(found)
         if written is not None:
-            return written, _component(info)
+            return written, _component(info, written)
     if is_off():
         for found in find_plugins():
             written = has(found)
@@ -223,17 +235,25 @@ def why_unusable(name: str) -> tuple[str, MissingComponent] | None:
 
 def is_installed_provider(name: str) -> bool:
     """Whether an installed plugin package goes by the (normalized) ``name``."""
+    if not _state.listed:
+        # A registration may be the process's first use of the registry.
+        from archivey.internal.registry import get_registry
+
+        get_registry()
     return name in _state.packages or (is_off() and bool(find_plugins(name)))
 
 
 def save() -> Callable[[], None]:
     """Save what the process knows of the packages; the result restores it. For tests
     and for a first registration that fails."""
-    saved = _State(_state.disabled, _state.listed, dict(_state.packages))
+    saved = replace(
+        _state, packages=dict(_state.packages), left_out=dict(_state.left_out)
+    )
 
     def restore() -> None:
         _state.disabled = saved.disabled
         _state.listed = saved.listed
         _state.packages = dict(saved.packages)
+        _state.left_out = dict(saved.left_out)
 
     return restore

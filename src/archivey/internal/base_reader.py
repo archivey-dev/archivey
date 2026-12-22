@@ -838,6 +838,8 @@ class ReadBackend(ABC):
     # Human-readable install hint surfaced when the dependency is absent
     # (e.g. "pip install archivey[recommended]").
     INSTALL_HINT: str | None = None
+    # The installed package whose manifest the backend comes from, or None.
+    PROVIDER: ClassVar[str | None] = None
 
     @classmethod
     def missing_programs(cls, config: ArchiveyConfig) -> tuple[MissingComponent, ...]:

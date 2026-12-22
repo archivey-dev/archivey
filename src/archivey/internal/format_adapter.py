@@ -4391,9 +4391,6 @@ class _PluginBackend(ReadBackend):
     """What imports ``HANDLER``: an installed package's own loader, which runs only that
     package's files."""
 
-    PROVIDER: ClassVar[str | None] = None
-    """The installed package whose manifest the entry comes from, or ``None``."""
-
     @classmethod
     def handler(cls) -> type[FormatHandler]:
         """The handler this backend reads with, imported now if it was not yet."""

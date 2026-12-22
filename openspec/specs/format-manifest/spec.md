@@ -103,7 +103,7 @@ one package under the same checks.
 
 | Case | Expected |
 | --- | --- |
-| `format_availability()`, `list_supported_formats()`, `list_providers()`, or building a `FormatPolicy` that lists its format | None of its modules is imported |
+| `format_availability()`, `list_supported_formats()`, `list_providers()`, or building a `FormatPolicy` that lists its format | None of its modules is imported, nor one its entry requires |
 | Any call under `providers={"archivey"}` or `FormatPolicy.COMMON`, in any order with others | None |
 | A ZIP opened under the default policy | None |
 | Its own format opened under a policy that allows it | The handler's module and its parents |
@@ -128,6 +128,7 @@ in `missing` and the reason in its `reason`. A `FormatPolicy` MAY list the name.
 | The package is installed and the search is off | The error names `load_provider()`, not an install command |
 | Another distribution has the same top-level package | The open is refused, naming it; `list_providers()` says `REFUSED` |
 | The handler's module fails to import something, or is not what the manifest says | `PackageNotInstalledError` with the reason |
+| The package is in use, and archivey did not take this one of its formats | `PackageNotInstalledError` that says so, with the reason for this format alone and no install command |
 | A name in no manifest | `ArchiveyUsageError` |
 
 ### Requirement: A package's manifest is a data file, read without running the package

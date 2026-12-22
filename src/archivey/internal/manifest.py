@@ -229,9 +229,6 @@ def _format(
         raise ManifestError(f"format {name!r}: {exc}") from exc
     sequential = fields.take("sequential", _bool, False)
     requires = fields.take("requires", _modules, ())
-    if any(module.partition(".")[0] == package for module in requires):
-        # Asking whether a required module is there imports it.
-        raise fields.error("requires", "names the package itself")
     entry = HandlerEntry(
         handler,
         fmt,
