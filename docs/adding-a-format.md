@@ -943,10 +943,12 @@ When a plugin breaks the interface itself, archivey raises
 your package, and its `plugin` and `provider` attributes hold the two names. It is
 neither an `ArchiveyError` nor an `ArchiveyUsageError`, so a program that skips damaged
 archives does not skip your bug, and `translate_exception()` is never asked about it.
-Where this guide says that something is a plugin bug, this is the error. Two mistakes
-raise other errors: a class that `register_format()` or `register_codec()` refuses raises
-`ArchiveyUsageError`, and a `StoredMetadata` with a value it cannot hold raises
-`ValueError`, since that value may come from a damaged file.
+Where this guide says that something is a plugin bug, this is the error. Three
+mistakes raise other errors. A class that `register_format()` or `register_codec()`
+refuses raises `ArchiveyUsageError`. A `StoredMetadata` with a value it cannot hold, and a
+negative size given to the stream's `read()`, `skip()` or `take()`, raise `ValueError`,
+since the value may come from a damaged file, and `translate_exception()` is asked about
+it.
 
 Once the reader is torn down, a `ReaderContext` call that does work (`decompress`,
 `open_nested`, `report`, the `charge_` and `check_` calls, the timestamp setters and

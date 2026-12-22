@@ -107,8 +107,11 @@ codec's handler, also when a format plugin's member uses that codec. No
 These SHALL keep their own errors: a class refused at registration
 (`ArchiveyUsageError`), a call on a context archivey did not build or after the reader
 was torn down (`ArchiveyUsageError`), a stream that returns more than it was asked for
-(`ValueError`, since it may be the caller's own source), and an exception the plugin's
-code raises itself (that exception, or what `translate_exception` makes of it).
+(`ValueError`, since it may be the caller's own source), a negative size given to
+`ForwardStream.read`, `skip` or `take` and a value `StoredMetadata` cannot hold
+(`ValueError`, which `translate_exception` may map, since either may come from a damaged
+file), and an exception the plugin's code raises itself (that exception, or what
+`translate_exception` makes of it).
 
 #### Scenario: plugin errors
 

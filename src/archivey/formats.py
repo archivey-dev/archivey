@@ -370,7 +370,7 @@ class MemberDigest(NamedTuple):
     """Makes a fresh hasher: ``hashlib.sha1``, or a class of the plugin's own. Needed
     for a name archivey does not compute; for a ``HashAlgorithm`` name archivey uses
     its own hasher and does not call it. A refused digest (a repeated name, or no
-    hasher for one archivey does not compute) raises ``ValueError`` when the member is
+    hasher for one archivey does not compute) raises ``PluginError`` when the member is
     opened."""
 
 
@@ -447,7 +447,7 @@ class MemberSpan(NamedTuple):
     """How many bytes after the header, from where the stream is when the span is
     yielded, are the member's data, stored as they are. archivey reads them or skips
     them; the walk resumes after them. For a ``FILE``, a ``size`` other than this
-    raises ``ValueError``. A symlink's target, when
+    raises ``PluginError``. A symlink's target, when
     :attr:`SequentialReader.link_target_in_data` says it is the data, is read from
     these bytes."""
 
@@ -798,6 +798,8 @@ class ForwardStream:
 
     def read(self, n: int) -> bytes:
         """Up to ``n`` bytes; fewer only at the end of the archive."""
+        # A ValueError, here and in skip() and take(), not a PluginError: the size may
+        # come from a damaged file, so the plugin's translate_exception() may map it.
         if n < 0:
             raise ValueError(f"ForwardStream.read() takes a size of 0 or more, got {n}")
         self._check_not_handed_off()
@@ -908,9 +910,9 @@ class ForwardStream:
         format whose method it lists (``StreamFormat.XZ`` under
         ``exclude={CompressionAlgorithm.XZ}``) raises ``UnsupportedFeatureError``.
 
-        Raises ``ValueError`` for a format that is not a compression stream
-        (``UNCOMPRESSED``), ``PluginError`` when this stream has already handed off,
-        and ``ArchiveyUsageError`` when it was not built by archivey.
+        Raises ``PluginError`` for a format that is not a compression stream
+        (``UNCOMPRESSED``) or when this stream has already handed off, and
+        ``ArchiveyUsageError`` when it was not built by archivey.
         """
         self._check_not_handed_off()
         self._end_take()

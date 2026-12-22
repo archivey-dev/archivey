@@ -30,6 +30,7 @@ from archivey.formats import (
     CodecHandler,
     ForwardStream,
     Magic,
+    MemberDigest,
     MemberSpan,
     ReaderContext,
     SequentialFormatHandler,
@@ -266,3 +267,95 @@ def test_the_cli_prints_the_error(tmp_path: Path, command: str) -> None:
     assert code == 1
     assert "(a bug in the plugin ToyHandler from toy-pkg)" in err.getvalue()
     assert "Traceback" not in err.getvalue()
+
+
+_HOSTILE = "evil\x1b[2KOK"
+
+
+def _bad_size(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
+    stream.read(4)
+    member = ArchiveMember(name=_HOSTILE, type=MemberType.FILE, size=5)
+    yield MemberSpan(member, data_length=3)
+
+
+def _bad_length(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
+    stream.read(4)
+    member = ArchiveMember(name=_HOSTILE, type=MemberType.FILE)
+    yield MemberSpan(member, data_length=-1)
+
+
+def _data_and_length(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
+    stream.read(4)
+    member = ArchiveMember(name=_HOSTILE, type=MemberType.FILE)
+    yield MemberSpan(member, data=io.BytesIO(b"x"), data_length=3)
+
+
+def _checked_without_data(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
+    stream.read(4)
+    member = ArchiveMember(name=_HOSTILE, type=MemberType.FILE)
+    yield MemberSpan(member, data_length=3, checked=True)
+
+
+def _same_object_twice(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
+    stream.read(4)
+    member = ArchiveMember(name=_HOSTILE, type=MemberType.FILE)
+    yield MemberSpan(member, data_length=3)
+    yield MemberSpan(member, data_length=3)
+
+
+def _refused_digest(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
+    stream.read(4)
+    member = ArchiveMember(name="a", type=MemberType.FILE)
+    yield MemberSpan(member, data_length=3, digests=(MemberDigest(_HOSTILE, b"x"),))
+
+
+@pytest.mark.parametrize(
+    "walk",
+    [
+        _bad_size,
+        _bad_length,
+        _data_and_length,
+        _checked_without_data,
+        _same_object_twice,
+        _refused_digest,
+    ],
+)
+def test_a_name_from_the_archive_is_escaped_once(walk: Walk) -> None:
+    with registration_scope():
+        register_format(_handler(walk))
+        with (
+            pytest.raises(PluginError) as caught,
+            open_archive(io.BytesIO(_DATA), format=_FORMAT) as archive,
+        ):
+            archive.read(archive.members()[0])
+    assert r"evil\x1b[2KOK" in str(caught.value)
+    assert r"\\x1b" not in str(caught.value)
+    assert _HOSTILE in caught.value.raw_message
+
+
+@pytest.mark.parametrize("change", ["name", "digests", "checked"])
+def test_a_changed_walk_names_the_member_escaped_once(change: str) -> None:
+    walks = 0
+
+    def walk(reader: _Reader, stream: ForwardStream) -> Iterator[Any]:
+        nonlocal walks
+        walks += 1
+        again = walks > 1
+        stream.read(4)
+        name = _HOSTILE + ("2" if again and change == "name" else "")
+        digests = (MemberDigest("crc32", b"abcd"),)
+        yield MemberSpan(
+            ArchiveMember(name=name, type=MemberType.FILE),
+            data=io.BytesIO(b"x"),
+            digests=digests if again and change == "digests" else (),
+            checked=again and change == "checked",
+        )
+
+    with registration_scope():
+        register_format(_handler(walk))
+        with open_archive(io.BytesIO(_DATA), format=_FORMAT) as archive:
+            member = archive.members()[0]
+            with pytest.raises(PluginError) as caught:
+                archive.read(member)
+    assert r"evil\x1b[2KOK" in str(caught.value)
+    assert r"\\x1b" not in str(caught.value)

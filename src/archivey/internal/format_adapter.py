@@ -980,7 +980,7 @@ class _PluginAdapter(BaseArchiveReader):
             # pulls the same object onto the same place, which is fine.
             raise self._plugin_error(
                 f"{type(self._reader).__name__} listed the same ArchiveMember "
-                f"object twice ({member.name!r}, at {member._member_id} and "
+                f"object twice ({quoted(member.name)}, at {member._member_id} and "
                 f"{index}); each member needs an object of its own"
             )
         presented = member.name
@@ -1564,7 +1564,7 @@ class _PluginAdapter(BaseArchiveReader):
     ) -> NoReturn:
         raise self._plugin_error(
             f"{type(self._reader).__name__}.{method}() returned a digest "
-            f"named {digest.name!r}, {reason}"
+            f"named {quoted(digest.name)}, {reason}"
         )
 
     @override
@@ -3558,18 +3558,18 @@ class SequentialReaderAdapter(_PluginAdapter):
         length = span.data_length
         if not isinstance(length, int) or length < 0:
             raise self._plugin_error(
-                f"{name}.walk() yielded {member.name!r} with data_length {length!r}, "
+                f"{name}.walk() yielded {quoted(member.name)} with data_length {length!r}, "
                 "not a whole number of bytes"
             )
         data = span.data
         if data is not None and length:
             raise self._plugin_error(
-                f"{name}.walk() yielded {member.name!r} with both data and "
+                f"{name}.walk() yielded {quoted(member.name)} with both data and "
                 f"data_length {length}: decoded data has no stored bytes to skip"
             )
         if data is None and span.checked:
             raise self._plugin_error(
-                f"{name}.walk() yielded {member.name!r} with checked=True and no "
+                f"{name}.walk() yielded {quoted(member.name)} with checked=True and no "
                 "data: stored bytes are checked against the span's digests"
             )
         # A directory's data is its declared size too: it stays a DIRECTORY, a read
@@ -3585,7 +3585,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 member.size = length
             elif member.size != length:
                 raise self._plugin_error(
-                    f"{name}.walk() yielded {member.name!r} with size {member.size} "
+                    f"{name}.walk() yielded {quoted(member.name)} with size {member.size} "
                     f"and data_length {length}: a member's data is stored as it is"
                 )
         self._name_member(member, index)
@@ -3998,13 +3998,13 @@ class SequentialReaderAdapter(_PluginAdapter):
         found = _listed_name(span)
         if found != decoded.name:
             raise self._plugin_error(
-                f"{type(self._reader).__name__}.walk() yielded {found!r} as member "
-                f"{decoded.index} when walked again, not {decoded.name!r}: a walk must "
+                f"{type(self._reader).__name__}.walk() yielded {quoted(found)} as member "
+                f"{decoded.index} when walked again, not {quoted(decoded.name)}: a walk must "
                 "yield the same members in the same order each time"
             )
         if _digest_values(span.digests) != decoded.digests:
             raise self._plugin_error(
-                f"{type(self._reader).__name__}.walk() yielded {found!r} with "
+                f"{type(self._reader).__name__}.walk() yielded {quoted(found)} with "
                 "different digests when walked again: a walk must describe each "
                 "member's data the same way each time"
             )
@@ -4012,7 +4012,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             # The verifier over the caller's stream was built from the first walk's
             # word, and a replacement must deliver what it checks.
             raise self._plugin_error(
-                f"{type(self._reader).__name__}.walk() yielded {found!r} with "
+                f"{type(self._reader).__name__}.walk() yielded {quoted(found)} with "
                 f"checked={span.checked!r} when walked again, not "
                 f"{decoded.checked!r}: a walk must describe each member's data the "
                 "same way each time"

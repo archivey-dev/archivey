@@ -593,8 +593,8 @@ def for_plugin(
     """The kernel ``name`` for a plugin, or ``None`` when its Python decoder must run:
     archivey-speedups is missing, too old for it, or excluded, or no decoder child can
     run it under ``isolated``. A :class:`~archivey.exceptions.PluginError` for a name
-    that
-    is not a :data:`~archivey.speedups.SpeedupName`: a codec's with ``codec``."""
+    that is not a :data:`~archivey.speedups.SpeedupName`, marked as the codec's own when
+    ``codec`` is true."""
     if name not in get_args(SpeedupName):
         from archivey.exceptions import PluginError
         from archivey.internal.plugin_errors import codec_plugin_error
