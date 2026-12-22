@@ -17,6 +17,7 @@ from archivey import (
     ArchiveFormat,
     ArchiveyConfig,
     ArchiveyError,
+    ArchiveyUsageError,
     CorruptionError,
     DiagnosticCode,
     DiagnosticPolicy,
@@ -1895,3 +1896,44 @@ def test_lzx_a_block_header_fed_byte_by_byte_is_read_once() -> None:
     whole, by_byte = counts
     # Each stall reads at most the one symbol it stopped in again.
     assert by_byte < 2 * whole, counts
+
+
+def test_a_read_after_an_interrupted_lzx_decode_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The interrupt stops the Python decoder with its state half written back, and a
+    cabinet has no checksum over the decoded data to catch what comes after."""
+    rng = random.Random(1)
+    words = [rng.randbytes(rng.randint(3, 9)) for _ in range(300)]
+    data = b"".join(rng.choice(words) for _ in range(20_000))[:90_000]
+    raw = write_cab([CabFile("a.bin", data)], [CabFolder("lzx", window_bits=16)])
+    use_python_twin(monkeypatch, "lzx")
+
+    real = lzx_decoder.LzxDecoder._slow_fill
+    calls = 0
+
+    def interrupted(
+        self: lzx_decoder.LzxDecoder, bits: int, nbits: int, buf: bytearray, pos: int
+    ) -> tuple[int, int, bytearray, int]:
+        # The signal arrives while the hot loop refills its bits.
+        nonlocal calls
+        calls += 1
+        filled = real(self, bits, nbits, buf, pos)
+        if calls == 1:
+            raise KeyboardInterrupt
+        return filled
+
+    with (
+        open_archive(io.BytesIO(raw), seekable_members=True) as archive,
+        archive.open("a.bin") as stream,
+    ):
+        assert stream.read(1000) == data[:1000]
+        monkeypatch.setattr(lzx_decoder.LzxDecoder, "_slow_fill", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            stream.read()
+        for n in (20_000, -1):
+            with pytest.raises(ArchiveyUsageError, match="interrupted"):
+                stream.read(n)
+        # A seek back opens the folder again, with a new decoder.
+        stream.seek(0)
+        assert stream.read() == data
