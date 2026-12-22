@@ -540,9 +540,9 @@ jobs:
   # library paths changed are a format package's alone. A third answer, `lowest`, says
   # whether the diff changes the dependencies or CI (`DEPS` in that script); in the
   # merge queue `lowest=false` skips `test-lowest`. The daily run and a dispatch skip
-  # this job and run everything. A skipped or failed scope, and a diff the compare API cut
-  # off, mean the full run. The jobs that wait on it start a few seconds plus a runner
-  # wait later.
+  # this job and run everything. A skipped or failed scope, and a diff the compare API
+  # cut off, mean the full run. The jobs that wait on it start a few seconds plus a
+  # runner wait later.
   scope:
     name: Scope
     if: github.event_name == 'merge_group' || github.event_name == 'pull_request'

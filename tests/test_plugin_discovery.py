@@ -303,8 +303,13 @@ def test_a_parent_that_moves_its_path_does_not_change_the_child(
     assert ran == ["zoo_a"]
 
 
+@pytest.mark.parametrize("imports_it", [False, True])
 def test_a_parent_that_adds_a_finder_does_not_change_the_child(
-    site: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ran: list[str]
+    site: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ran: list[str],
+    imports_it: bool,
 ) -> None:
     monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
     elsewhere = tmp_path / "elsewhere"
@@ -326,11 +331,13 @@ class Finder:
 
 sys.meta_path.insert(0, Finder())
 """
+        + ("from . import reader\n" if imports_it else "")
     )
     install(site, "zoo-alpha", files, points="a = zoo_a")
     with pytest.raises(PluginRefusedError, match="elsewhere"):
         _load("zoo-alpha", "zoo_a.reader:Handler")
-    assert ran == ["zoo_a"]
+    # What the initializer runs itself is beyond archivey's check, which comes after.
+    assert ran == (["zoo_a", "zoo_a.reader"] if imports_it else ["zoo_a"])
 
 
 def test_an_imported_module_from_elsewhere_is_refused(
