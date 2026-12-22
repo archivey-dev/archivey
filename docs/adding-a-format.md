@@ -1056,9 +1056,9 @@ with the limit and keeps nothing.
 - `charge_listing_decoded(n)` counts bytes decoded to list the archive (a compressed
   catalog block) toward `max_decoded_bytes`. Your reader charges its listing work
   whatever decodes it: your own code, a speedup, `decompress()` or
-  `decompress_block()`, none of which draws this budget itself. What `open()` charges
-  counts with the first listing. During a member read it
-  does nothing: the member's limits hold there.
+  `decompress_block()`, none of which draws this budget itself. What the handler's
+  `open()` or `open_sequential()` charges counts with the first listing. During a member
+  read it does nothing: the member's limits hold there.
 - `check_compression_allowed(method)` refuses, with `UnsupportedFeatureError`, a
   compression method `ArchiveyConfig.formats` turns off, and, with
   `PackageNotInstalledError`, one whose library is missing or turned off. Ask it at
