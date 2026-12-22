@@ -321,6 +321,7 @@ def test_an_extra_key_is_its_string() -> None:
     assert MemberExtra({key: 8})["zip.compress_type"] == 8
     assert MemberExtra().get(key) is None
     assert json.dumps({key: 8}) == '{"zip.compress_type": 8}'
-    again = pickle.loads(pickle.dumps(key))
-    assert again == key
-    assert type(again) is ExtraKey
+    # Not a subclass: ``orjson`` and ``yaml.safe_dump`` refuse one as a key.
+    assert type(key) is str
+    assert type(ExtraKey[int]("zoo.generation")) is str
+    assert pickle.loads(pickle.dumps(key)) == key

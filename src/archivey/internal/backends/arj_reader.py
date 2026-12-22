@@ -533,8 +533,8 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             if has_data
             else {},
         )
-        member.extra["arj.method"] = method
-        member.extra["arj.file_type"] = file_type
+        member.extra[ArjExtra.METHOD] = method
+        member.extra[ArjExtra.FILE_TYPE] = file_type
         if special is not None:
             member.extra["special_file_type"] = special
         times: tuple[tuple[_TimeField, int], ...] = (

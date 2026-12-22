@@ -1006,9 +1006,18 @@ class ExtraKey(str, Generic[_V]):
 
     and lists them in its handler's ``extra_keys``. The type is for the type checker:
     archivey does not check the value.
+
+    At run time ``ExtraKey[int]("zoo.generation")`` is the plain string. The readers use
+    these constants as dictionary keys, and some serializers (``orjson``, ``PyYAML``'s
+    ``safe_dump``) refuse a key that is a subclass of ``str``.
     """
 
     __slots__ = ()
+
+    if not TYPE_CHECKING:
+
+        def __new__(cls, key: str) -> str:
+            return key
 
 
 EXTRA_IS_JUNCTION: Final = ExtraKey[bool]("is_junction")

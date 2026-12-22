@@ -358,10 +358,12 @@ member preserve source identity (`member in reader`), convenience properties are
 derived, and `replace()` creates an edited copy. `hashes`, `diagnostics`, and
 `extra` SHALL be excluded from equality.
 `extra` SHALL be a `MemberExtra`, a `dict[str, object]` subclass, and
-`ArchiveInfo.extra` an `ArchiveInfoExtra` of the same shape. `ExtraKey[T]` is a
-`str` subclass that carries the type of the value under its key: to a type checker, a
-subscript with an `ExtraKey[T]` reads as `T`, `.get()` as `T | None`, and `.get()` with
-a default of type `D` as `T | D`. A plain string with the same spelling SHALL find the
+`ArchiveInfo.extra` an `ArchiveInfoExtra` of the same shape. `ExtraKey[T]` is, to a type
+checker, a `str` subclass that carries the type of the value under its key: a subscript
+with an `ExtraKey[T]` reads as `T`, `.get()` as `T | None`, and `.get()` with a default
+of type `D` as `T | D`. At run time `ExtraKey[T]("...")` SHALL be the plain `str`, so
+that a serializer that takes no subclass of `str` as a key takes the dictionary. A plain
+string with the same spelling SHALL find the
 same value and reads as `object`, for a known key too. Every key archivey sets SHALL
 have one constant: `EXTRA_*` for a key several formats share, else an attribute of the
 format's class in `archivey.types` (`ZipExtra.COMPRESS_TYPE` for `zip.compress_type`).

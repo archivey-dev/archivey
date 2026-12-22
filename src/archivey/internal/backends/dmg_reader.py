@@ -882,19 +882,19 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
             filesystem = "APFS" if isinstance(self._parts[0], _Container) else "HFS+"
         extra = ArchiveInfoExtra(
             {
-                "dmg.filesystem": filesystem,
-                "dmg.partition_scheme": self._scheme,
-                "dmg.run_codecs": sorted(self._image.run_codecs),
-                "dmg.volumes": labels,
-                "dmg.code_signature": self._image.code_signature,
+                DmgExtra.FILESYSTEM: filesystem,
+                DmgExtra.PARTITION_SCHEME: self._scheme,
+                DmgExtra.RUN_CODECS: sorted(self._image.run_codecs),
+                DmgExtra.VOLUMES: labels,
+                DmgExtra.CODE_SIGNATURE: self._image.code_signature,
             }
         )
         if apfs_names:
-            extra["dmg.apfs_volumes"] = apfs_names
+            extra[DmgExtra.APFS_VOLUMES] = apfs_names
         if self._encryption is not None:
-            extra["dmg.encryption"] = self._encryption
+            extra[DmgExtra.ENCRYPTION] = self._encryption
         if len(labels) == 1:
-            extra["dmg.volume_name"] = labels[0]
+            extra[DmgExtra.VOLUME_NAME] = labels[0]
         return ReaderArchiveInfo(
             format_version="UDIF 4",  # the koly signature holds version 4
             is_encrypted=self._encrypted,
@@ -1247,7 +1247,7 @@ class _VolumeWalk:
             member.size = hfsplus.data_fork(entry.record).size
             rsrc = hfsplus.resource_fork(entry.record).size
             if rsrc:
-                member.extra["dmg.resource_fork_size"] = rsrc
+                member.extra[DmgExtra.RESOURCE_FORK_SIZE] = rsrc
             return FileData(self._index, entry.cnid, entry.record, None)
         attribute = self._attrs.get(entry.cnid, {}).get(hfsplus.DECMPFS)
         problem = None
@@ -1340,7 +1340,7 @@ class _VolumeWalk:
                 if value is not None and len(value) > hfsplus.XATTR_VALUE_MAX:
                     xattrs[name] = None
             if xattrs:
-                member.extra["dmg.xattrs"] = xattrs
+                member.extra[DmgExtra.XATTRS] = xattrs
 
 
 _S_IFMT = 0o170000
@@ -1573,7 +1573,7 @@ class _ApfsWalk:
             member.size = inode.size
             rsrc = tree.xattrs.get(oid, {}).get(apfs.RESOURCE_FORK_XATTR)
             if rsrc is not None and rsrc.size:
-                member.extra["dmg.resource_fork_size"] = rsrc.size
+                member.extra[DmgExtra.RESOURCE_FORK_SIZE] = rsrc.size
             try:
                 _, sparse = apfs.stream_reader(
                     self._volume, tree, inode.stream, inode.size, what
@@ -1708,7 +1708,7 @@ class _ApfsWalk:
             if name not in hidden
         }
         if xattrs:
-            member.extra["dmg.xattrs"] = xattrs
+            member.extra[DmgExtra.XATTRS] = xattrs
 
 
 class _Orphan:

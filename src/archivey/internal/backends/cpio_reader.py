@@ -352,7 +352,7 @@ class CpioReader(SequentialReader):
         variant = self._variant
         extra = ArchiveInfoExtra({})
         if variant is not None:
-            extra["cpio.variant"] = variant.value
+            extra[CpioExtra.VARIANT] = variant.value
         # A header variant is not a version: like TAR's, it is not in format_version.
         return ReaderArchiveInfo(extra=extra)
 

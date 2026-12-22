@@ -1741,7 +1741,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         member_type = self._member_type(entry, rr, raw_mode, special)
         name, version = self._member_name(ns_path, member_type, superseded)
         extra = (
-            MemberExtra({"iso.version": version})
+            MemberExtra({IsoExtra.VERSION: version})
             if version is not None
             else MemberExtra()
         )
@@ -2271,7 +2271,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             return ReaderArchiveInfo(
                 format_version=None,
                 comment=self._udf.volume_identifier or None,
-                extra=ArchiveInfoExtra({"iso.namespace": self._namespace}),
+                extra=ArchiveInfoExtra({IsoExtra.NAMESPACE: self._namespace}),
             )
         assert self._volume is not None
         # The standard allows d-characters only, but writers store the -V text as it
@@ -2287,7 +2287,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             # ISO 9660 stores no interchange level.
             format_version=None,
             comment=volume_id or None,
-            extra=ArchiveInfoExtra({"iso.namespace": self._namespace}),
+            extra=ArchiveInfoExtra({IsoExtra.NAMESPACE: self._namespace}),
         )
 
     def _release_archive_handles(self) -> None:

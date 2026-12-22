@@ -857,10 +857,10 @@ class LhaReader(_Headers, IndexedReader[_Location]):
                 else _CREATE_SYSTEMS.get(header.os_id, CreateSystem.UNKNOWN)
             ),
         )
-        member.extra["lha.method"] = method
-        member.extra["lha.header_level"] = header.level
+        member.extra[LhaExtra.METHOD] = method
+        member.extra[LhaExtra.HEADER_LEVEL] = header.level
         if header.os_id is not None:
-            member.extra["lha.os_id"] = chr(header.os_id)
+            member.extra[LhaExtra.OS_ID] = chr(header.os_id)
         if special is not None:
             member.extra["special_file_type"] = special
         self._set_times(member, header)
@@ -903,8 +903,8 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             return locator
         fork, mac_type, creator = wrapper
         member.size = fork
-        member.extra["lha.mac_type"] = mac_type
-        member.extra["lha.mac_creator"] = creator
+        member.extra[LhaExtra.MAC_TYPE] = mac_type
+        member.extra[LhaExtra.MAC_CREATOR] = creator
         return locator._replace(fork=fork)
 
     def _set_times(self, member: ArchiveMember, header: _Header) -> None:

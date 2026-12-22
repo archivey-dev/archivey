@@ -45,7 +45,7 @@ from archivey.internal.format_table import (
     load,
 )
 from archivey.internal.streams.codecs import lzop_codec
-from archivey.types import ArchiveInfoExtra, ExtraKey, MemberExtra, TarExtra
+from archivey.types import ArchiveInfoExtra, MemberExtra, TarExtra
 from tests.iso_minimal import minimal_iso
 from tests.lzop_build import make_lzop
 from tests.test_pkg import _PRODUCT
@@ -57,13 +57,13 @@ REPO_TESTS = Path(__file__).resolve().parents[0]
 _CONST_KEYS: dict[str, str] = {
     name: str(value)
     for name, value in vars(archivey_types).items()
-    if isinstance(value, ExtraKey)
+    if name.startswith("EXTRA_")
 } | {
     f"{owner.__name__}.{name}": str(value)
     for owner in vars(archivey_types).values()
-    if isinstance(owner, type)
+    if isinstance(owner, type) and owner.__name__.endswith("Extra")
     for name, value in vars(owner).items()
-    if isinstance(value, ExtraKey)
+    if name.isupper()
 }
 
 # Written by tests, not by the library. See tests/test_codec_descriptor.py
@@ -424,6 +424,21 @@ def test_tests_do_not_invent_undeclared_extra_keys() -> None:
     )
 
 
+def test_the_readers_name_each_key_by_its_constant() -> None:
+    """A key's text is written once, in ``types.py``: a literal elsewhere would keep its
+    spelling when the constant's changes."""
+    keys = {key for key in _CONST_KEYS.values() if "." in key}
+    assert "zip.compress_type" in keys
+    literals = [
+        f"{path.relative_to(REPO_SRC)}:{node.lineno}: {node.value}"
+        for path in sorted(REPO_SRC.rglob("*.py"))
+        if path.name != "types.py"
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Constant) and node.value in keys
+    ]
+    assert not literals
+
+
 def test_a_key_constant_is_final() -> None:
     """A key is a public constant: ``Final`` has a checker refuse assigning to it."""
     source = (REPO_SRC / "types.py").read_text(encoding="utf-8")
@@ -519,7 +534,7 @@ def test_every_archive_reads_with_only_the_keys_its_handler_declares() -> None:
         read.add(handler.format)
         allowed = shared | set(handler.extra_keys)
         if handler.format in of_a_tar:
-            allowed |= {str(k) for k in vars(TarExtra).values() if type(k) is ExtraKey}
+            allowed |= {k for name, k in vars(TarExtra).items() if name.isupper()}
         if not keys <= allowed:
             undeclared.setdefault(fmt.display_name, set()).update(keys - allowed)
     assert not undeclared

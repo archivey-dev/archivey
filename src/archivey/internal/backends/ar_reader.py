@@ -204,9 +204,9 @@ class ArReader(SequentialReader):
 
     @override
     def archive_info(self) -> ReaderArchiveInfo:
-        extra = ArchiveInfoExtra({"ar.symbol_table": self._symbol_table})
+        extra = ArchiveInfoExtra({ArExtra.SYMBOL_TABLE: self._symbol_table})
         if self._dialect is not None:
-            extra["ar.dialect"] = self._dialect
+            extra[ArExtra.DIALECT] = self._dialect
         # A dialect is not a version: like TAR's, it is not in format_version.
         return ReaderArchiveInfo(extra=extra)
 

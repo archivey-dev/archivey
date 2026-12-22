@@ -1066,8 +1066,8 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
             format_version="4.0",
             extra=ArchiveInfoExtra(
                 {
-                    "squashfs.compressor": self._compressor,
-                    "squashfs.block_size": self._sb.block_size,
+                    SquashfsExtra.COMPRESSOR: self._compressor,
+                    SquashfsExtra.BLOCK_SIZE: self._sb.block_size,
                 }
             ),
         )

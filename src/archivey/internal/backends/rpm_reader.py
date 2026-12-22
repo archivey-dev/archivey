@@ -533,20 +533,20 @@ class RpmReader(SequentialReader):
             return None if value is None else value.decode("utf-8", "replace")
 
         if (name := text(TAG_NAME)) is not None:
-            extra["rpm.name"] = name
+            extra[RpmExtra.NAME] = name
         if (version := text(TAG_VERSION)) is not None:
-            extra["rpm.version"] = version
+            extra[RpmExtra.VERSION] = version
         if (release := text(TAG_RELEASE)) is not None:
-            extra["rpm.release"] = release
+            extra[RpmExtra.RELEASE] = release
         if (arch := text(TAG_ARCH)) is not None:
-            extra["rpm.arch"] = arch
+            extra[RpmExtra.ARCH] = arch
         epoch = header.number(TAG_EPOCH)
         if epoch is not None:
-            extra["rpm.epoch"] = epoch
+            extra[RpmExtra.EPOCH] = epoch
         # A source package has no SOURCERPM; the lead's type field says so too.
-        extra["rpm.source"] = TAG_SOURCERPM not in header
-        extra["rpm.signed"] = any(tag in signature for tag in _SIGNATURE_TAGS)
-        extra["rpm.payload_compressor"] = (
+        extra[RpmExtra.SOURCE] = TAG_SOURCERPM not in header
+        extra[RpmExtra.SIGNED] = any(tag in signature for tag in _SIGNATURE_TAGS)
+        extra[RpmExtra.PAYLOAD_COMPRESSOR] = (
             "none" if compressor is None else compressor.decode("ascii", "replace")
         )
         self._extra = extra
