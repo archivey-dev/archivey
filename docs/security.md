@@ -50,7 +50,9 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
         access to the decoder's memory is checked, so damaged data ends in an error, not a crash.
 
 - **Running out of memory raises `MemoryError`, not an `ArchiveyError`,** so it's never mistaken for
-  a damaged archive. `DecoderLimits` caps the memory an archive can ask one decoder for, 2 GiB by
+  a damaged archive. PPMd is the exception: an archive declares how much memory each PPMd member's
+  model takes, and when the system can't allocate it, the read raises `ResourceUnavailableError`,
+  which says so. `DecoderLimits` caps the memory an archive can ask one decoder for, 2 GiB by
   default. Everything else needs memory on top of that: the rest of your program, archivey itself,
   other archives open at the same time, and other members read at once, each with its own decoder.
   If memory is tight, such as in a container or on a server that opens many archives, a lower limit

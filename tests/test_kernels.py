@@ -7,6 +7,7 @@ installed. The read tests use the real package and skip without it.
 from __future__ import annotations
 
 import base64
+import dataclasses
 import gc
 import inspect
 import io
@@ -1380,24 +1381,35 @@ def test_ppmd_reads_through_the_kernel_without_pyppmd(
     ]
 
 
-@pytest.mark.parametrize(
-    "case", ["switched off", "an old kernel", "isolated with no child"]
-)
+@pytest.mark.parametrize("case", ["switched off", "an old kernel"])
+@pytest.mark.parametrize("isolated", [False, True])
 def test_ppmd_needs_pyppmd_where_the_kernel_cannot_run(
-    case: str, monkeypatch: pytest.MonkeyPatch
+    case: str, isolated: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     raw = _ppmd_zip(_PPMD8, _PPMD_DATA)
     built = _fake_ppmd(monkeypatch, revision=0 if case == "an old kernel" else 1)
+    _child_kernels(monkeypatch, None)
     _absent_pyppmd(monkeypatch)
-    config = {
-        "switched off": OFF,
-        "an old kernel": None,
-        "isolated with no child": ArchiveyConfig(
-            process_isolation=ProcessIsolation.NATIVE_DECODERS
-        ),
-    }[case]
+    config = OFF if case == "switched off" else ArchiveyConfig()
+    if isolated:
+        config = dataclasses.replace(
+            config, process_isolation=ProcessIsolation.NATIVE_DECODERS
+        )
     with pytest.raises(PackageNotInstalledError, match="pyppmd"):
         _read_bytes(raw, config)
+    assert built == []
+
+
+def test_ppmd_with_no_child_for_the_kernel_is_a_shortage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not a missing package: pyppmd would need a child too."""
+    built = _fake_ppmd(monkeypatch)
+    _child_kernels(monkeypatch, None)
+    _absent_pyppmd(monkeypatch)
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    with pytest.raises(ResourceUnavailableError, match="process_isolation"):
+        _read_bytes(_ppmd_zip(_PPMD8, _PPMD_DATA), config)
     assert built == []
 
 
@@ -1543,6 +1555,25 @@ def test_brotli_kernel_faults(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_brotli(monkeypatch, MemoryError("cannot allocate the window"))
     with pytest.raises(ResourceUnavailableError, match="could not allocate its window"):
         _read_brotli(_BROTLI)
+
+
+@requires("pyppmd")
+@pytest.mark.parametrize("stored", [_PPMD7_1M, _PPMD8], ids=["ppmd7", "ppmd8"])
+def test_a_model_pyppmd_cannot_allocate_in_this_process_is_a_shortage(
+    stored: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under ``ProcessIsolation.NONE``, as in its child and with the kernel."""
+    import pyppmd
+
+    def refuse(*args: object) -> None:
+        raise MemoryError
+
+    monkeypatch.setattr(pyppmd, "Ppmd7Decoder", refuse)
+    monkeypatch.setattr(pyppmd, "Ppmd8Decoder", refuse)
+    variant = 7 if stored is _PPMD7_1M else 8
+    got, error, message = _ppmd_outcome(variant, stored, len(_PPMD_DATA), _PPMD_LIBRARY)
+    assert (got, error) == (b"", ResourceUnavailableError)
+    assert "mem_size=1048576" in message
 
 
 # ── The real package ──────────────────────────────────────────────────────────────────
@@ -2781,6 +2812,18 @@ def test_ppmd_kernel_agrees_with_pyppmd(variant: int) -> None:
             assert error is None or issubclass(error, CorruptionError), (case, name)
     # About one in ten of the flips, most of them in a stream's last bytes.
     assert refused_by_the_kernel_only < 60
+
+
+@needs_speedups
+@requires("pyppmd")
+def test_an_empty_ppmd8_member_with_no_data_is_refused() -> None:
+    """The kernel misses the end mark, and pyppmd the start of the stream. 7-Zip stores
+    an empty file, so only another writer makes one."""
+    raw = _ppmd_zip(b"", b"")
+    with pytest.raises(CorruptionError, match="no end mark"):
+        _read_bytes(raw)
+    with pytest.raises(TruncatedError):
+        _read_bytes(raw, OFF)
 
 
 @needs_speedups

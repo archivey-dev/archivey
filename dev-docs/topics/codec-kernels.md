@@ -256,6 +256,11 @@ cannot:
 | A symbol the model has no room for | Stops: `TruncatedError` | `CorruptionError` |
 | PPMd7 whose declared size cuts a few symbols | Reads clean when they need no more input | Input after the end, unless the range code is zero |
 | Damage inside PPMd8's end mark | Reads clean | `CorruptionError`: no end mark |
+| A PPMd8 member of size 0 with no data after its header | `TruncatedError` | `CorruptionError`: no end mark |
+
+A model the system refuses to allocate is `ResourceUnavailableError` with both. Without
+pyppmd, and with no child for the kernel under `NATIVE_DECODERS`, so is every PPMd
+member: installing pyppmd would not help, as it needs a child too.
 
 `packages/archivey-speedups/vendor/ppmd-rust` holds the crate with one patch, so that a
 tiny member declaring a large model does not write all of it (`ARCHIVEY.md` there).

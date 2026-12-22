@@ -398,13 +398,12 @@ class PpmdDecompressor(_EndInputDecompressor):
             return super().decompress(data, max_length)
         except MemoryError as exc:
             # The first call allocates the model the archive declares.
-            raise ResourceUnavailableError(
-                "The PPMd decoder could not allocate this member's model "
-                f"(mem_size={self._mem_size} bytes). A memory limit on this process (a "
-                "container limit, RLIMIT_AS) is the likely cause. Run with more memory, "
-                "or lower DecoderLimits.max_decoder_memory to refuse such members up "
-                "front."
-            ) from exc
+            from archivey.internal.streams.codecs.ppmd_child import (
+                model_allocation_message,
+            )
+
+            message = model_allocation_message(self._mem_size)
+            raise ResourceUnavailableError(message) from exc
 
 
 # ── LZH ───────────────────────────────────────────────────────────────────────────────
