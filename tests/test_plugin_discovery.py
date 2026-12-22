@@ -19,6 +19,7 @@ from archivey.internal import discovery
 from archivey.internal.discovery import FoundPlugin, PluginRefusedError, find_plugins
 
 RAN = "_archivey_test_ran"
+RUNNING, GO_ON = "_archivey_test_running", "_archivey_test_go_on"
 RECORD_RUN = f"import builtins\nbuiltins.{RAN}.append(__name__)\n"
 MANIFEST = """
 api = "1.0"
@@ -163,6 +164,52 @@ def test_threads_that_load_together_get_one_class(site: Path, ran: list[str]) ->
     assert ran == ["zoo_a", "zoo_a.reader"]
 
 
+@pytest.mark.parametrize("module", ["zoo_a", "zoo_a.reader"])
+@pytest.mark.parametrize("program_first", [True, False])
+def test_an_import_in_another_thread_shares_the_module(
+    site: Path, ran: list[str], module: str, program_first: bool
+) -> None:
+    """The one that comes second meets ``module`` half made, and waits for it."""
+    files = _package("zoo_a")
+    file = {"zoo_a": "zoo_a/__init__.py", "zoo_a.reader": "zoo_a/reader.py"}[module]
+    files[file] = (
+        RECORD_RUN + f"builtins.{RUNNING}.set()\nbuiltins.{GO_ON}.wait(30)\n"
+        "class Handler: pass\n"
+    )
+    _install(site, "zoo-alpha", files, points="a = zoo_a")
+    package = _found("zoo-alpha").package
+    assert package is not None
+    running, go_on = threading.Event(), threading.Event()
+    setattr(builtins, RUNNING, running)
+    setattr(builtins, GO_ON, go_on)
+    seen: dict[str, object] = {}
+
+    def program() -> None:
+        # Python itself imports a child while another thread still runs the parent.
+        importlib.import_module(module)
+        seen["program"] = importlib.import_module("zoo_a.reader").Handler
+
+    def ours() -> None:
+        seen["ours"] = package.load("zoo_a.reader:Handler")
+
+    order = [program, ours] if program_first else [ours, program]
+    first, second = (threading.Thread(target=each, daemon=True) for each in order)
+    try:
+        first.start()
+        assert running.wait(30)
+        second.start()
+        second.join(0.2)
+        assert seen == {}
+    finally:
+        go_on.set()
+    first.join(30)
+    second.join(30)
+    delattr(builtins, RUNNING)
+    delattr(builtins, GO_ON)
+    assert seen["program"] is seen["ours"]
+    assert ran == ["zoo_a", "zoo_a.reader"]
+
+
 def test_a_module_that_fails_can_be_loaded_again(site: Path, ran: list[str]) -> None:
     files = _package("zoo_a")
     files["zoo_a/reader.py"] = (
@@ -198,11 +245,29 @@ def test_two_plugins_with_one_import_name_are_both_refused(
         assert found.status == "refused"
         assert rival in (found.reason or "")
         assert found.package is None
+        assert _found(name) == found
+    # A rival whose manifest is wrong is a rival still.
+    _install(other, "zoo-beta", _package("zoo_a", manifest="api ="), points="a = zoo_a")
+    assert _found("zoo-alpha").status == "refused"
+    assert _found("zoo-beta").status == "refused"
+    # One that only names the package, and does not have it, is not.
+    _install(other, "zoo-beta", {}, points="a = zoo_a")
+    assert _found("zoo-alpha").status == "found"
     assert ran == []
 
 
 @pytest.mark.parametrize("rival_first", [True, False])
-@pytest.mark.parametrize("shape", ["zoo_a/__init__.py", "zoo_a.py"])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "zoo_a/__init__.py",
+        "zoo_a.py",
+        "zoo_a.pyd",
+        "zoo_a.so",
+        "zoo_a.cpython-311-x86_64-linux-gnu.so",
+        "zoo_a.cp311-win_amd64.pyd",
+    ],
+)
 def test_a_package_another_distribution_has_too_does_not_run(
     site: Path,
     tmp_path: Path,
@@ -319,6 +384,32 @@ def test_a_wrong_or_missing_manifest_is_reported_and_the_others_stay(
     assert _found("zoo-beta").status == "unreadable"
     assert "archivey-manifest.toml" in (_found("zoo-beta").reason or "")
     assert _found("zoo-gamma").status == "found"
+
+
+def test_metadata_without_a_name_or_version_does_not_stop_the_others(
+    site: Path,
+) -> None:
+    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    _install(
+        site,
+        "zoo-beta",
+        _package("zoo_b"),
+        points="b = zoo_b",
+        metadata={"METADATA": "Metadata-Version: 2.1\nVersion: 1.2\n"},
+    )
+    _install(
+        site,
+        "zoo-gamma",
+        _package("zoo_c"),
+        points="c = zoo_c",
+        metadata={"METADATA": "Metadata-Version: 2.1\nName: zoo-gamma\n"},
+    )
+    ours = [p for p in find_plugins() if p.provider.startswith("zoo-")]
+    assert [(p.provider, p.version, p.status) for p in ours] == [
+        ("zoo-alpha", "1.2", "found"),
+        ("zoo-gamma", "unknown", "found"),
+    ]
+    assert isinstance(_load("zoo-alpha", "zoo_a.reader:Handler"), type)
 
 
 def test_an_incompatible_plugin_names_both_versions_and_its_formats(

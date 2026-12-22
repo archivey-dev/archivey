@@ -10,19 +10,22 @@ import system finds a module by name on ``sys.path`` and knows nothing of
 distributions, so a policy that allows ``archivey-zoo`` would also run whatever else
 answers to its module names. ``load`` therefore ties each module it executes to a file
 of that distribution: one distribution alone may expose the top-level name, and each
-part of a dotted path is executed from a spec whose origin is the listed file.
+part of a dotted path is executed from a spec whose origin is the listed file. The
+import system runs that spec (:class:`_OwnFilesOnly`), so its lock for each module
+holds against a thread that imports the plugin by name meanwhile.
 """
 
 from __future__ import annotations
 
+import contextlib
 import functools
-import importlib.util
+import importlib
 import json
 import os
 import re
 import sys
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Generator, Iterable, Sequence
 from dataclasses import dataclass, field
 from importlib import metadata
 from importlib.machinery import ModuleSpec
@@ -103,12 +106,14 @@ class PluginPackage:
         """The object that ``target`` (``"module:name"``) names in this package.
 
         Raises:
-            PluginRefusedError: A part of the path is not the distribution's own file.
+            PluginRefusedError: A part of the path is not the distribution's own file, or
+                the module has no such name.
+            Exception: Whatever a module raises while it runs, unchanged. Nothing is kept
+                then, so a later call tries again.
         """
-        with _loading:
-            if target not in self._loaded:
-                self._loaded[target] = self._load(target)
-            return self._loaded[target]
+        if target not in self._loaded:
+            self._loaded.setdefault(target, self._load(target))
+        return self._loaded[target]
 
     def _load(self, target: str) -> Any:
         dotted, _, attribute = target.partition(":")
@@ -129,37 +134,19 @@ class PluginPackage:
                 f"{', '.join(others)}, so its name does not say whose code would run"
             )
         loaded: ModuleType | None = None
-        for module in modules:
-            loaded = self._module(module, parent=loaded)
+        with _own_files_only(self, modules) as checked:
+            # One part at a time: a part that the program imported from elsewhere is
+            # refused before the next one runs.
+            for module in modules:
+                loaded = importlib.import_module(module)
+                if module not in checked:
+                    self._check_origin(module, getattr(loaded, "__spec__", None))
         try:
             return getattr(loaded, attribute)
         except AttributeError:
             raise PluginRefusedError(
                 f"{self.provider} names {target!r}, and the module has no {attribute!r}"
             ) from None
-
-    def _module(self, module: str, *, parent: ModuleType | None) -> ModuleType:
-        """Import one part of a dotted path, its parent being imported already."""
-        present = sys.modules.get(module)
-        if present is not None:
-            self._check_origin(module, getattr(present, "__spec__", None))
-            return present
-        spec = _find_spec(module, None if parent is None else parent.__path__)
-        self._check_origin(module, spec)
-        assert spec is not None and spec.loader is not None
-        # This spec, and not the name again: a second lookup could find another file.
-        made = importlib.util.module_from_spec(spec)
-        sys.modules[module] = made
-        try:
-            spec.loader.exec_module(made)
-        except BaseException:
-            sys.modules.pop(module, None)
-            raise
-        # A module may put another object in its place, as ``import`` allows.
-        made = sys.modules.get(module, made)
-        if parent is not None:
-            setattr(parent, module.rpartition(".")[2], made)
-        return made
 
     def _check_origin(self, module: str, spec: object) -> None:
         origin = getattr(spec, "origin", None)
@@ -175,22 +162,67 @@ class PluginPackage:
         )
 
 
-# One plugin module at a time. Python's own lock for a module is not public, so a thread
-# that imports the same module by name meanwhile may see it half made, as with any use
-# of ``module_from_spec``.
-_loading = threading.RLock()
+class _OwnFilesOnly:
+    """A finder in front of the others, which gives a plugin's module its spec only when
+    the spec's origin is the plugin's own file.
+
+    It answers in a thread that is inside :func:`_own_files_only`, and for the modules
+    named there, and finds nothing otherwise. The import system asks it while it holds
+    its lock for the module, and runs the very spec it gets."""
+
+    def __init__(self) -> None:
+        self._thread = threading.local()
+
+    @contextlib.contextmanager
+    def loading(
+        self, package: PluginPackage, modules: list[str]
+    ) -> Generator[set[str], None, None]:
+        outer = getattr(self._thread, "asked", None)
+        checked: set[str] = set()
+        self._thread.asked = (package, modules, checked)
+        try:
+            yield checked
+        finally:
+            self._thread.asked = outer
+
+    def find_spec(
+        self,
+        fullname: str,
+        path: Sequence[str] | None = None,
+        target: ModuleType | None = None,
+    ) -> ModuleSpec | None:
+        asked = getattr(self._thread, "asked", None)
+        if asked is None or fullname not in asked[1]:
+            return None
+        package, _, checked = asked
+        spec = None
+        for finder in tuple(sys.meta_path):
+            find = None if finder is self else getattr(finder, "find_spec", None)
+            if find is not None and (spec := find(fullname, path, target)) is not None:
+                break
+        package._check_origin(fullname, spec)
+        checked.add(fullname)
+        return spec
 
 
-def _find_spec(module: str, path: Any) -> ModuleSpec | None:
-    """Where the import system finds ``module``, without running anything: ``path`` is
-    its parent's ``__path__``, or ``None`` for a top-level name. This is the search of
-    ``import`` itself. ``importlib.util.find_spec`` imports the parents of a dotted name
-    first."""
-    for finder in tuple(sys.meta_path):
-        find = getattr(finder, "find_spec", None)
-        if find is not None and (spec := find(module, path, None)) is not None:
-            return spec
-    return None
+_finder = _OwnFilesOnly()
+_placing = threading.Lock()
+
+
+@contextlib.contextmanager
+def _own_files_only(
+    package: PluginPackage, modules: list[str]
+) -> Generator[set[str], None, None]:
+    """Within this, an import of ``modules`` in this thread runs files of ``package`` or
+    raises :class:`PluginRefusedError`. Gives the set of those found that way: a module
+    imported before is not in it."""
+    # The finder stays in place. Another thread may be going through the list for an
+    # import of its own, and would skip a finder if this one were taken out.
+    with _placing:
+        if not sys.meta_path or sys.meta_path[0] is not _finder:
+            sys.meta_path.insert(0, _finder)
+    with _finder.loading(package, modules) as checked:
+        yield checked
 
 
 def _same_file(one: str, other: str) -> bool:
@@ -208,24 +240,37 @@ def _normalized(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def _field(dist: metadata.Distribution, field: str) -> str | None:
+    """A field of the distribution's ``METADATA``, or ``None`` when a broken or
+    hand-made one lacks it. ``dist.name`` and ``dist.version`` give ``None`` or raise
+    then, by Python version."""
+    try:
+        if field not in dist.metadata:
+            return None
+        value: object = dist.metadata[field]
+    except (KeyError, OSError, ValueError):
+        return None
+    return value if isinstance(value, str) else None
+
+
 def find_plugins(only: str | None = None) -> tuple[FoundPlugin, ...]:
     """Every distribution with an ``archivey.plugins`` entry point, in the order of
-    their names, or the one named ``only``. Reads the disk on every call."""
+    their names, or the one named ``only``. Reads the disk on every call.
+
+    One whose metadata has no name is left out: ``providers=`` could not name it."""
     points: dict[str, list[metadata.EntryPoint]] = {}
     for point in metadata.entry_points(group=ENTRY_POINT_GROUP):
-        dist = point.dist
-        if dist is None:
-            continue
-        points.setdefault(_normalized(dist.name), []).append(point)
+        name = None if point.dist is None else _field(point.dist, "Name")
+        if name is not None:
+            points.setdefault(_normalized(name), []).append(point)
     names = sorted(points) if only is None else [n for n in points if n == only]
-    found = [_read(name, points[name]) for name in names]
-    return tuple(_one_owner(found))
+    return tuple(_one_owner(_read(name, points[name]), points) for name in names)
 
 
 def _read(provider: str, points: list[metadata.EntryPoint]) -> FoundPlugin:
     dist = points[0].dist
     assert dist is not None
-    version = str(dist.version)
+    version = _field(dist, "Version") or "unknown"
 
     def bad(
         status: PluginStatus, reason: str, manifest: Manifest | None = None
@@ -265,23 +310,35 @@ def _read(provider: str, points: list[metadata.EntryPoint]) -> FoundPlugin:
     return FoundPlugin(provider, version, "found", None, package, manifest)
 
 
-def _one_owner(found: list[FoundPlugin]) -> Iterator[FoundPlugin]:
-    """Refuse every plugin whose top-level package another plugin has too."""
-    owners: dict[str, list[str]] = {}
-    for each in found:
-        if each.package is not None:
-            owners.setdefault(each.package.name, []).append(each.provider)
-    for each in found:
-        if each.package is not None and len(owners[each.package.name]) > 1:
-            others = [p for p in owners[each.package.name] if p != each.provider]
-            yield FoundPlugin(
-                each.provider,
-                each.version,
-                "refused",
-                f"{', '.join(others)} has a package {each.package.name!r} too",
-            )
-        else:
-            yield each
+def _one_owner(
+    found: FoundPlugin, points: dict[str, list[metadata.EntryPoint]]
+) -> FoundPlugin:
+    """``found``, refused when another plugin has its top-level package too.
+
+    ``points`` are those of every plugin, so the outcome is the same when the caller
+    asks for one, and when the other's manifest is wrong."""
+    if found.status == "refused":
+        return found
+    name = points[found.provider][0].value.strip()
+    others = [
+        provider
+        for provider, theirs in sorted(points.items())
+        if provider != found.provider
+        and any(
+            re.split(r"[.:\s]", each.value.strip(), maxsplit=1)[0] == name
+            and each.dist is not None
+            and _exposes(each.dist, name)
+            for each in theirs
+        )
+    ]
+    if not others:
+        return found
+    return FoundPlugin(
+        found.provider,
+        found.version,
+        "refused",
+        f"{', '.join(others)} has a package {name!r} too",
+    )
 
 
 def _package(dist: metadata.Distribution, provider: str, name: str) -> PluginPackage:
@@ -351,28 +408,29 @@ def _exposing(package: str) -> tuple[str, ...]:
 
     This reads the file list of everything installed, so it waits until a plugin's code
     is about to run, and is asked once for each package."""
-    # In the text of ``RECORD``, which is a fraction of the time ``files`` takes.
-    line = re.compile(
-        rf'^"?{re.escape(package)}(?:/|\.py[cdw]?\b|\.so\b|\.[^/,]*\.(?:so|pyd)\b)',
-        re.MULTILINE,
-    )
     owners: dict[str, None] = {}
     for dist in metadata.distributions():
-        name = dist.metadata["Name"]
-        if not isinstance(name, str):
-            continue
-        record = dist.read_text("RECORD")
-        if record is None:
-            # An older layout, which lists its top-level names.
-            names: Iterable[str] = (dist.read_text("top_level.txt") or "").split()
-            exposes = package in names
-        else:
-            exposes = line.search(record) is not None
-            if not exposes and ".pth," in record:
-                exposes = _exposes_by_pth(dist, package)
-        if exposes:
+        name = _field(dist, "Name")
+        if name is not None and _exposes(dist, package):
             owners[_normalized(name)] = None
     return tuple(owners)
+
+
+def _exposes(dist: metadata.Distribution, package: str) -> bool:
+    """Whether ``dist`` installs a top-level module or package ``package``.
+
+    An editable install that runs an import hook lists no directory, so it does not
+    count here. The check of each module's origin covers it."""
+    record = dist.read_text("RECORD")
+    if record is None:
+        # An older layout, which lists its top-level names.
+        names: Iterable[str] = (dist.read_text("top_level.txt") or "").split()
+        return package in names
+    # In the text of ``RECORD``, which is a fraction of the time ``files`` takes.
+    line = rf'^"?{re.escape(package)}(?:/|\.py[cdw]?\b|\.so\b|\.[^/,]*\.(?:so|pyd)\b)'
+    if re.search(line, record, re.MULTILINE):
+        return True
+    return ".pth," in record and _exposes_by_pth(dist, package)
 
 
 def _exposes_by_pth(dist: metadata.Distribution, package: str) -> bool:
