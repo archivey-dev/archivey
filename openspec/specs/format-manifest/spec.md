@@ -96,7 +96,8 @@ A plugin SHALL add and never take over:
 
 `ARCHIVEY_PLUGIN_AUTOLOAD=0` and `archivey.formats.disable_autoload()` SHALL turn the
 search off for the process. Any value of the variable but an empty one, `1`, `true`,
-`yes` and `on` turns it off. `archivey.formats.load_provider(name)` SHALL then register
+`yes` and `on` turns it off. The registry's first use decides for the process, and a first
+use that was interrupted decides nothing. `archivey.formats.load_provider(name)` SHALL then register
 one package under the same checks.
 
 #### Scenario: which calls run a package's code
