@@ -57,11 +57,13 @@ from archivey.internal.excluded_libraries import (
     is_excluded_module,
 )
 from archivey.internal.format_args import coerce_archive_format
-from archivey.internal.format_table import container_speedup_codecs
+from archivey.internal.format_table import (
+    container_optional_codecs,
+    container_speedup_codecs,
+)
 from archivey.internal.probe_verdict import ProbeVerdict
 from archivey.internal.sfx import HitValidator
 from archivey.internal.streams.codecs import (
-    Codec,
     CodecId,
     StreamCodec,
     codec_for_stream_format,
@@ -80,7 +82,6 @@ from archivey.types import (
     MagicSignature,
     MissingComponent,
     OptionalLibrary,
-    PluginContainer,
     PluginStream,
     StreamFormat,
     TrailerSignature,
@@ -131,25 +132,6 @@ __all__ = [
     "list_known_formats",
     "list_supported_formats",
 ]
-
-
-# Optional member-codecs each container can use, beyond the always-present stdlib codecs.
-# A format is FULL when all of these are available, PARTIAL when some are missing (a
-# multi-codec container still opens and lists). Single-codec formats (bare RAW_STREAM
-# compressors and compressed tars) are handled separately: their sole stream codec
-# missing makes them NONE, not PARTIAL.
-_CONTAINER_OPTIONAL_CODECS: dict[
-    ContainerFormat | PluginContainer, tuple[Codec, ...]
-] = {
-    ContainerFormat.SEVEN_Z: (
-        Codec.PPMD,
-        Codec.DEFLATE64,
-        Codec.ZSTD,
-        Codec.BROTLI,
-        Codec.LZ4,
-    ),
-    ContainerFormat.ZIP: (Codec.DEFLATE64, Codec.ZSTD, Codec.PPMD),
-}
 
 
 @functools.cache
@@ -740,9 +722,7 @@ class BackendRegistry:
         # Backend + stream codec usable; fold in the optional *member* codecs the
         # container can use. A multi-codec container missing some still opens -> PARTIAL.
         missing: list[MissingComponent] = []
-        for codec in (
-            _CONTAINER_OPTIONAL_CODECS.get(fmt.container, ()) if member_codecs else ()
-        ):
+        for codec in container_optional_codecs(fmt.container) if member_codecs else ():
             if not is_codec_available(codec, excluded):
                 requirement = codec_requirement(codec, excluded)
                 assert requirement is not None  # an optional codec always declares one

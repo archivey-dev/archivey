@@ -685,8 +685,8 @@ class FormatSupport(Enum):
     FULL = "full"
     """The format can be read, with every optional codec and program it can use."""
     PARTIAL = "partial"
-    """Archives open and list, and members in the common methods read, but an optional
-    codec or program is missing."""
+    """Archives in the common methods open, list and read, but an optional codec or
+    program is missing."""
     NONE = "none"
     """The format cannot be read: its reader is missing, or for a single-file format,
     its only codec."""
