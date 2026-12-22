@@ -693,6 +693,9 @@ class XzStreamDecompressor:
     :meth:`archivey.formats.CodecCall.core_decompressor` gives it: liblzma under
     ``max_decoder_memory`` (:func:`new_capped_decompressor`), noting the dictionary
     the first block declares, with liblzma's errors raised as archivey's own.
+    ``filters_off`` is as for :class:`_XzState`: a block that runs one of them is
+    refused once the blocks before it are out. ``on_check`` is given the check ID of the
+    stream's header before any of its data is decoded, and may raise.
 
     Its decoder child goes back when the stream ends, as plain xz gives back each
     stream's (``release_decoder`` at a stream's end): a codec that drops this object
@@ -701,15 +704,36 @@ class XzStreamDecompressor:
     the member stream closes. ``__slots__`` hides the child from
     ``release_decoder_children``, so those two are the only ways back."""
 
-    __slots__ = ("__weakref__", "_ended", "_inner", "_limits", "_unused")
+    __slots__ = (
+        "__weakref__",
+        "_ended",
+        "_filters_off",
+        "_guard",
+        "_head",
+        "_inner",
+        "_limits",
+        "_on_check",
+        "_stopped",
+        "_unused",
+    )
 
     def __init__(
         self,
         limits: DecoderLimits,
         natives: Natives,
         usage: ResourceUsageRecorder | None,
+        filters_off: frozenset[int] = frozenset(),
+        on_check: Callable[[int], None] | None = None,
     ) -> None:
         self._limits = limits
+        self._filters_off = filters_off
+        self._on_check = on_check
+        # The stream header as it arrives; ``None`` once it was read.
+        self._head: bytearray | None = bytearray()
+        self._guard: _XzFilterGuard | None = None
+        # What the guard stopped the stream on, raised once ``_inner`` has given what
+        # comes before it.
+        self._stopped: ArchiveyError | None = None
         # ``None`` once the decoder went back: at the stream's end (``_ended``), or
         # at ``close()``.
         self._inner: Decompressor | None = noting(
@@ -729,18 +753,53 @@ class XzStreamDecompressor:
                 raise ValueError("decompress() on a closed xz stream decoder")
             # As liblzma's decoder: any call after the end raises, empty input too.
             raise EOFError("Already at end of stream")
+        if self._stopped is not None:
+            data = b""
+        elif data and (self._head is not None or self._guard is not None):
+            data = self._checked(data)
         try:
             out = inner.decompress(data, max_length)
         except lzma.LZMAError as exc:
             raise lzma_error_to_archivey(
                 exc, "Error reading xz stream", self._limits
             ) from exc
+        if self._stopped is not None and not out and inner.needs_input:
+            raise self._stopped
         if inner.eof:
             self._ended = True
             self._unused = inner.unused_data
             self._inner = None
             release_decoder(inner)
         return out
+
+    def _checked(self, data: bytes) -> bytes:
+        """``data``, up to a block the policy refuses; reads the stream header."""
+        after = 0  # of ``data``, the bytes of the stream header
+        head = self._head
+        if head is not None:
+            after = min(STREAM_HEADER_SIZE - len(head), len(data))
+            head += data[:after]
+            if len(head) < STREAM_HEADER_SIZE:
+                return data
+            self._head = None
+            try:
+                check = _parse_xz_header(bytes(head))
+            except CorruptionError:
+                return data  # liblzma refuses it too, with its own error
+            if self._filters_off:
+                self._guard = _XzFilterGuard(
+                    self._filters_off, check, pos=STREAM_HEADER_SIZE
+                )
+            if self._on_check is not None:
+                self._on_check(check)
+        guard = self._guard
+        if guard is None:
+            return data
+        allowed = guard.feed(data[after:])
+        if guard.error is not None:
+            self._stopped = guard.error
+            return data[: after + allowed]
+        return data
 
     @property
     def eof(self) -> bool:
@@ -754,7 +813,9 @@ class XzStreamDecompressor:
     @property
     def needs_input(self) -> bool:
         inner = self._inner
-        return False if inner is None else inner.needs_input
+        if inner is None or self._stopped is not None:
+            return False  # a stopped stream has output or its error to give
+        return inner.needs_input
 
     def close(self) -> None:
         inner, self._inner = self._inner, None
@@ -769,7 +830,7 @@ def _stream_dictionary(head: bytes) -> int | None:
     return first_block_dictionary(head[STREAM_HEADER_SIZE:])[1]
 
 
-def _report_unverifiable_check(
+def report_unverifiable_check(
     check: int, reported: set[int], collector: DiagnosticCollector | None
 ) -> None:
     """Emit ``DIGEST_UNVERIFIABLE`` for a stream whose check liblzma cannot compute.
@@ -807,7 +868,7 @@ _CHECK_WALK_SLACK = 64
 
 def _runs_check(check: int) -> bool:
     """Whether liblzma runs a stream's check: not ``CHECK_NONE``, and one it implements
-    (an unknown ID is decoded without it, ``_report_unverifiable_check``)."""
+    (an unknown ID is decoded without it, ``report_unverifiable_check``)."""
     return check != lzma.CHECK_NONE and lzma.is_check_supported(check)
 
 
@@ -1118,8 +1179,8 @@ class _BlockwiseDecompressor:
     behind the block when it has that input, and raises when it is damaged; the binding
     then drops the byte. Here the input stops at each block's end until liblzma has
     handed out all of the block, so damage behind an intact block costs none of it. For
-    the second decode up to an error (``Decoder.stop_at_units``) only: an ordinary decode
-    does not pay for a second walk and a call per block.
+    the second decode up to an error (``Decoder.stop_at_units``) only: an ordinary
+    decode does not pay for a second walk and a call per block.
 
     ``inner`` has taken the stream's header, and ``check`` is the check it names. When
     the walk gives up on tiny chunks (``checks_only``), the input goes on uncut."""
@@ -2498,7 +2559,7 @@ class XzDecoder(BaseDecoder):
         segment_start: XzBlockStart | None = None,
     ) -> XzDecoder:
         """``reported_checks`` is shared by every decoder of one file (see
-        :func:`_report_unverifiable_check`). ``walk_blocks``: make block points from
+        :func:`report_unverifiable_check`). ``walk_blocks``: make block points from
         the blocks a decode passes (:class:`_XzBlockWalker`), for a stream that keeps
         restart points but does not read the file's index. ``usage`` is noted each
         stream's dictionary (:meth:`_XzState._note_block_head`); a block resume notes
@@ -2519,7 +2580,7 @@ class XzDecoder(BaseDecoder):
 
         def on_check(check: int) -> None:
             _note_check(check, frame_checks)
-            _report_unverifiable_check(check, reported_checks, collector)
+            report_unverifiable_check(check, reported_checks, collector)
 
         handoff: SeekPoint | None = None
         engine: _XzState | _XzBlockResume | _XzSegmentResume
@@ -2665,7 +2726,7 @@ class XzDecoder(BaseDecoder):
 
         def on_check(check: int) -> None:
             _note_check(check, frame_checks)
-            _report_unverifiable_check(check, self._reported_checks, self._collector)
+            report_unverifiable_check(check, self._reported_checks, self._collector)
 
         self._engine = _XzState(
             self._limits,

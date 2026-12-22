@@ -2687,7 +2687,9 @@ class CodecCall:
         ``unused_data``. It runs under this call's :attr:`limits`, refusing a
         dictionary over ``max_decoder_memory`` before it allocates it, and under the
         caller's process isolation, and the dictionary each stream declares is
-        counted in the caller's resource usage, as for a ``.xz`` file. It raises
+        counted in the caller's resource usage, as for a ``.xz`` file. It refuses a
+        block that runs a filter the caller's ``FormatPolicy`` excludes, and reports a
+        check liblzma cannot compute as ``DIGEST_UNVERIFIABLE``. It raises
         archivey's own exceptions (``CorruptionError``, ``ResourceLimitError``,
         ``UnsupportedFeatureError``), so :meth:`CodecHandler.translate_exception`
         need not know the library behind it. It gives back its decoder child when

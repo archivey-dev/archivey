@@ -2057,11 +2057,10 @@ class DecompressorStream(ReadOnlyIOStream):
         It hands back what came before the error: the bytes a decode that asked for
         one output byte per call would give (and an intact xz block's last byte, which
         such a decode can lose: :meth:`BaseDecoder.stop_at_units`), given that a decoder
-        call raises if and
-        only if it asks past the failing byte, whatever sizes the calls before it asked
-        for (``test_probes_find_the_byte_one_byte_calls_find`` checks that for each
-        codec family). A decoder whose failing byte moved with the call sizes would
-        break it. The new decoder replaces the one that
+        call raises if and only if it asks past the failing byte, whatever sizes the
+        calls before it asked for (``test_probes_find_the_byte_one_byte_calls_find``
+        checks that for each codec family). A decoder whose failing byte moved with the
+        call sizes would break it. The new decoder replaces the one that
         raised; the stream is spent either way, and a seek restarts it.
 
         Only on a source that can seek back, not in a probe's stream
