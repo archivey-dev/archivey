@@ -6,8 +6,7 @@ Core describes every format it reads as data: one entry per format in a table in
 `archivey`, in the shape a plugin package's manifest will have. The registry and
 detection read the entries without importing the readers, so `import archivey` loads
 no reader and a format's reader loads when that format is first needed. The plan is
-`openspec/changes/plugin-platform` (design.md §1 and §3). The
-hint table for formats whose package is missing comes in a later step.
+`openspec/changes/plugin-platform` (design.md §1, §3 and §4).
 
 ## Related specs
 
@@ -130,6 +129,34 @@ in `missing` and the reason in its `reason`. A `FormatPolicy` MAY list the name.
 | The handler's module fails to import something, or is not what the manifest says | `PackageNotInstalledError` with the reason |
 | A name in no manifest | `ArchiveyUsageError` |
 
+### Requirement: A format that has left core stays known
+
+Core SHALL keep a hint table (`format_table.HINTED_FORMATS`): for each format that a
+package of its own reads, the same entry data as in core's table, with the name of the
+distribution in place of the dotted paths. The table reserves the format's name, its
+`format=` spellings, its signatures and its extensions for that distribution, whether
+or not it is installed.
+
+Detection SHALL use the table's signatures and extensions as core's own, under every
+policy. So a file is the same format on every install, and is read by its package or
+refused. An open SHALL apply the policy first, then raise `PackageNotInstalledError`
+with the distribution's name and what to do.
+
+Only the distribution the table names SHALL fill the place. A signature or an extension
+that its manifest has and the table does not SHALL be left out and reported.
+
+#### Scenario: a hinted format
+
+| Case | Expected |
+| --- | --- |
+| The package is missing | `detect_format()` names the format; `format_availability()` is `NONE`; the open names `pip install <distribution>` |
+| The package is missing, and the file is a sequential format inside gzip | The pair, never a plain `.gz` |
+| The package is installed and incompatible, unreadable, refused, not loaded, or lacks the format | The open says which, with the package's version |
+| The policy bars the package or the format | The format is detected; the policy's refusal comes first; no code of the package runs |
+| A policy lists the format or a library it reads with, and the package is missing | Accepted |
+| Another distribution or `register_format()` claims its name or signature | Refused, installed or not, naming the owner |
+| Another distribution claims its extension | The extension is left out and the format kept |
+
 ### Requirement: A package's manifest is a data file, read without running the package
 
 `internal/discovery.py` SHALL find plugin packages from the `archivey.plugins` entry
@@ -165,9 +192,9 @@ is the distribution's own, and SHALL refuse the path otherwise:
 
 - every part of the path is a file the distribution lists, checked before any part runs;
 - no other installed distribution, a plugin or not, exposes the top-level name;
-- each part is loaded after its parent, from a spec whose origin is the listed file. That
-  same spec SHALL be executed, by the import system, under its lock for the module. A
-  dotted name SHALL NOT be given to `importlib.util.find_spec`, which runs the parent.
+- each part is loaded after its parent, from a spec whose origin is the listed file.
+  That same spec SHALL be executed, by the import system, under its lock for the module.
+  A dotted name SHALL NOT be given to `importlib.util.find_spec`, which runs the parent.
 
 An editable install that exposes a name through an import hook lists no directory, so
 the second check does not see it. The third one SHALL refuse its files.

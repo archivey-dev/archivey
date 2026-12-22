@@ -344,6 +344,19 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
 )
 
 
+HINTED_FORMATS: tuple[HandlerEntry, ...] = ()
+"""The formats whose readers left archivey for a package of their own (the hint table,
+design.md §4). ``handler`` holds the name of that distribution, and no other field holds
+a dotted path: this is data only.
+
+Core keeps the format's name, its signatures, its extensions and the packages it reads
+with, so the file is recognised on every install. Where the package is missing,
+turned off or cannot be used, the open says so, and the file is never read as another
+format. The names, signatures and extensions are the package's: no other plugin
+gets them (``format_adapter.register_hint``). A test in each of these packages holds
+its manifest to the entry here."""
+
+
 @dataclass(frozen=True)
 class CodecEntry:
     """A stream codec of core's, as data (plugin plan task 1.1a, design.md §6).
@@ -450,7 +463,7 @@ def _decodes_with() -> Mapping[CompressionAlgorithm, tuple[CompressionAlgorithm,
     for codec in CORE_CODECS:
         if codec.method is not None and codec.also_decodes:
             table[codec.method] = (codec.method, *codec.also_decodes)
-    for entry in CORE_FORMATS:
+    for entry in (*CORE_FORMATS, *HINTED_FORMATS):
         if isinstance(entry, HandlerEntry):
             for method, others in entry.also_decodes:
                 table[method] = (method, *others)
@@ -480,7 +493,7 @@ def replaceable_containers() -> frozenset[ContainerFormat]:
 def _speedup_codecs() -> Mapping[ContainerFormat, tuple[Codec, ...]]:
     return {
         entry.format.container: entry.speedup_codecs
-        for entry in CORE_FORMATS
+        for entry in (*CORE_FORMATS, *HINTED_FORMATS)
         if entry.speedup_codecs and entry.format is not None
     }
 
@@ -507,7 +520,8 @@ def handler_entry(fmt: ArchiveFormat) -> HandlerEntry | None:
 
 
 def register_core_backends(registry: BackendRegistry) -> None:
-    """Register every format of :data:`CORE_FORMATS` in ``registry``, in table order.
+    """Register every format of :data:`CORE_FORMATS` in ``registry``, in table order,
+    then the places :data:`HINTED_FORMATS` keeps.
 
     The registry calls it on its first use (``registry.get_registry``). It imports the
     modules of the ``BaseArchiveReader`` formats (ZIP, TAR, 7z, RAR, single-file,
@@ -524,7 +538,7 @@ def register_core_backends(registry: BackendRegistry) -> None:
         "core registers in the shared registry"
     )
     from archivey.internal.base_reader import ReadBackend
-    from archivey.internal.format_adapter import register_entry
+    from archivey.internal.format_adapter import register_entry, register_hint
     from archivey.internal.providers import CORE_PROVIDER
 
     for entry in CORE_FORMATS:
@@ -534,3 +548,5 @@ def register_core_backends(registry: BackendRegistry) -> None:
             registry.register_reader(backend)
             continue
         register_entry(registry, entry, provider=CORE_PROVIDER)
+    for entry in HINTED_FORMATS:
+        register_hint(registry, entry)

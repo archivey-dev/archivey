@@ -4682,6 +4682,8 @@ def register_found(
     is left out alone. A name or a signature that is taken refuses the format.
     """
     who = f"the format {entry.format.container.value!r} of {provider}"
+    if registry.hinted_package(entry.format.container) == provider:
+        return _register_hinted(registry, who, entry, provider=provider, load=load)
     _check_entry(who, entry)
     taken = {(sig.offset, sig.magic): sig.format for sig in registry.magic_entries()}
     for offset, data in entry.magic:
@@ -4706,6 +4708,65 @@ def register_found(
         f"{who}: its extension {ext!r} is {owner.display_name}'s, so it is not used"
         for ext, owner in left_out.items()
     ]
+
+
+def register_hint(registry: BackendRegistry, entry: HandlerEntry) -> None:
+    """Keep the place of a format that a package of its own reads
+    (``format_table.HINTED_FORMATS``): its name, signatures and extensions, with a
+    stand-in for the reader."""
+    assert isinstance(entry.handler, str)
+    backend = _backend_class(entry, provider=entry.handler)
+    backend.READS_FOR = entry.handler
+    registry.register_hinted(backend)
+    registry.set_provider(entry.format.container, entry.handler)
+    for each in _spelled(entry):
+        add_plugin_spellings(each)
+
+
+def _register_hinted(
+    registry: BackendRegistry,
+    who: str,
+    entry: HandlerEntry,
+    *,
+    provider: str,
+    load: Callable[[str], object],
+) -> list[str]:
+    """Register a format in the place archivey keeps for ``provider``.
+
+    Detection goes by archivey's own signatures and extensions, so a file is the same
+    format whether or not the package is installed. One that only the package lists is
+    left out and reported: the package is newer than archivey's table.
+    """
+    kept = registry.registered_reader(entry.format)
+    if kept is None or kept.READS_FOR is None:
+        raise ArchiveyUsageError(f"{who}: it is registered already")
+    if entry.sequential != kept.STREAM_PAIRS:
+        raise ArchiveyUsageError(
+            f"{who}: archivey knows it as a format that is "
+            f"{'' if kept.STREAM_PAIRS else 'not '}read in one pass"
+        )
+    magic = tuple((sig.offset, sig.magic) for sig in kept.MAGIC)
+    extensions = tuple(kept.EXTENSIONS)
+    unknown = [
+        *(
+            f"signature 0x{d.hex()} at offset {o}"
+            for o, d in entry.magic
+            if (o, d) not in magic
+        ),
+        *(f"extension {ext!r}" for ext in entry.extensions if ext not in extensions),
+    ]
+    entry = replace(entry, magic=magic, extensions=extensions)
+    registry.register_hinted(_backend_class(entry, provider=provider, load=load))
+    return [
+        f"{who}: this archivey does not know its {each}, so it is not used"
+        for each in unknown
+    ]
+
+
+def _spelled(entry: HandlerEntry) -> tuple[ArchiveFormat, ...]:
+    """What a plugin's format is called by: itself, and its compressed pairs."""
+    pairs = compressed_formats(entry.format) if entry.sequential else ()
+    return (entry.format, *pairs)
 
 
 def check_requires(name: str, requires: object) -> None:
@@ -4931,7 +4992,7 @@ def register_entry(
     else:
         registry.register_plugin_backend(backend)
         registry.set_provider(entry.format.container, provider)
-        spelled = (entry.format, *pairs)
+        spelled = _spelled(entry)
     for each in spelled:
         add_plugin_spellings(each)
 

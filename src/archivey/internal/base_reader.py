@@ -838,6 +838,9 @@ class ReadBackend(ABC):
     # Human-readable install hint surfaced when the dependency is absent
     # (e.g. "pip install archivey[recommended]").
     INSTALL_HINT: str | None = None
+    # The distribution that has the reader, when this class only stands in for it: the
+    # format is recognised and not read (``format_table.HINTED_FORMATS``).
+    READS_FOR: str | None = None
 
     @classmethod
     def missing_programs(cls, config: ArchiveyConfig) -> tuple[MissingComponent, ...]:

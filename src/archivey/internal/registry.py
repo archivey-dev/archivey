@@ -19,7 +19,10 @@ Who writes it:
   the backend class and registers it the same way;
 * ``format_adapter.register_plugin`` (``archivey.formats.register_format``) makes
   an entry of the handler and passes it to the same function, which registers a
-  plugin's backend with :meth:`BackendRegistry.register_plugin_backend`, after them.
+  plugin's backend with :meth:`BackendRegistry.register_plugin_backend`, after them;
+* ``format_adapter.register_hint`` puts a stand-in for each format that a package of
+  its own reads, and that package's backend later takes its place
+  (:meth:`BackendRegistry.register_hinted`).
 
 Who reads it: ``detection`` builds its tables from the detection methods (magic,
 extensions, content probes), and ``open_archive`` asks
@@ -238,6 +241,10 @@ class BackendRegistry:
         # ``magic_entries``). Detection also tries a plugin format's signatures in a
         # later tier of its own, so a built-in signal wins either way.
         self._plugin_classes: list[type[ReadBackend]] = []
+        # The backend of each container in ``format_table.HINTED_FORMATS``: a stand-in
+        # that reads nothing, until the package the table names registers its own.
+        # Either one is in ``_reader_classes``, so its signals count as archivey's.
+        self._hinted: dict[ContainerFormat, type[ReadBackend]] = {}
         # A plugin container or stream name to its ``provider=``; one namespace.
         self._providers: dict[str, str | None] = {}
         self._plugin_magic_cache: list[MagicSignature] | None = None
@@ -259,6 +266,37 @@ class BackendRegistry:
         if backend_cls.RAW_STREAMS:
             self._raw_stream_backend = backend_cls
         self._extension_map_cache = None
+
+    def register_hinted(self, backend_cls: type[ReadBackend]) -> None:
+        """Register the backend of a hinted format: the stand-in first, and the
+        package's own in its place."""
+        (fmt,) = backend_cls.FORMATS
+        held = self._hinted.get(fmt.container)
+        if held is not None:
+            self._reader_classes[self._reader_classes.index(held)] = backend_cls
+        self._hinted[fmt.container] = backend_cls
+        self.register_reader(backend_cls)
+
+    def hinted_package(self, name: ContainerFormat | StreamFormat) -> str | None:
+        """The distribution archivey keeps the container ``name`` for
+        (``format_table.HINTED_FORMATS``), or ``None``. Its signatures and extensions
+        are archivey's own data, whatever is installed."""
+        if not isinstance(name, ContainerFormat) or name not in self._hinted:
+            return None
+        return self._providers[name]
+
+    def _missing_package(
+        self, backend_cls: type[ReadBackend]
+    ) -> MissingComponent | None:
+        """What to install, or what is wrong with it, when ``backend_cls`` is the
+        stand-in of a hinted format."""
+        if backend_cls.READS_FOR is None:
+            return None
+        from archivey.internal import autoload
+
+        return autoload.missing_package(
+            backend_cls.READS_FOR, backend_cls.FORMATS[0].container
+        )
 
     def codecs_changed(self) -> None:
         """Drop what is cached from the codec list: a codec was registered."""
@@ -372,7 +410,7 @@ class BackendRegistry:
         ``speedups``."""
         from archivey.internal.codec_adapter import PluginCodec
 
-        names = [n for cls in self._plugin_classes for n in cls.REQUIRED_MODULES]
+        names = [n for cls in self.plugin_backends() for n in cls.REQUIRED_MODULES]
         for codec in stream_codecs():
             # archivey's own codecs of this shape too: their packages have constants.
             if isinstance(codec, PluginCodec):
@@ -388,6 +426,12 @@ class BackendRegistry:
         ``ArchiveFormat()`` (``open_names.coerce_name``).
         """
         key = normalize_spelling(new)
+        for kept in self._hinted:
+            if normalize_spelling(kept) == key:
+                raise ArchiveyUsageError(
+                    f"{handler}: archivey keeps the name {kept.value!r} for the package "
+                    f"{self._providers[kept]}"
+                )
         for role in (ContainerFormat, StreamFormat):
             other = core_spellings(role).get(key)
             if other is not None:
@@ -434,18 +478,23 @@ class BackendRegistry:
         self._plugin_magic_cache = None
 
     def plugin_backends(self) -> tuple[type[ReadBackend], ...]:
-        """The backends :meth:`register_plugin_backend` registered, in that order."""
-        return tuple(self._plugin_classes)
+        """The backends of the formats archivey does not read itself: the hinted ones,
+        a stand-in included, then those :meth:`register_plugin_backend` registered."""
+        return (*self._hinted.values(), *self._plugin_classes)
 
     def save_plugin_state(self) -> Callable[[], None]:
-        """Save what :meth:`register_plugin_backend` writes; the result restores it, as
-        many times as it is called."""
+        """Save what :meth:`register_plugin_backend` and :meth:`register_hinted` write;
+        the result restores it, as many times as it is called."""
         readers = dict(self._readers)
+        reader_classes = list(self._reader_classes)
+        hinted = dict(self._hinted)
         plugin_classes = list(self._plugin_classes)
         providers = dict(self._providers)
 
         def restore() -> None:
             self._readers = dict(readers)
+            self._reader_classes = list(reader_classes)
+            self._hinted = dict(hinted)
             self._plugin_classes = list(plugin_classes)
             self._providers = dict(providers)
             self._extension_map_cache = None
@@ -820,6 +869,12 @@ class BackendRegistry:
             # before the seekability check. ``required_source`` is still the
             # flag, which is what the spool recipe branches on.
             return FormatAvailability(fmt, FormatSupport.NONE, (), required_source)
+
+        package = self._missing_package(backend_cls)
+        if package is not None:
+            return FormatAvailability(
+                fmt, FormatSupport.NONE, (package,), required_source
+            )
 
         dep = self._missing_dependency(backend_cls, excluded)
         if dep is not None:

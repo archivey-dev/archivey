@@ -376,8 +376,16 @@ def _match_trailer(
 
 
 def _is_plugin_format(fmt: ArchiveFormat) -> bool:
-    """Whether a plugin reads or decodes ``fmt``: its container or its stream is one."""
-    return is_plugin_name(fmt.container) or is_plugin_name(fmt.stream)
+    """Whether ``fmt`` is a plugin's: its container or its stream is one.
+
+    Not for a container that a package reads and archivey's own table knows
+    (``format_table.HINTED_FORMATS``). Its signatures and extensions are archivey's
+    data, so they count whatever the policy says of the package: the file is recognised
+    and then refused."""
+    return is_plugin_name(fmt.stream) or (
+        is_plugin_name(fmt.container)
+        and get_registry().hinted_package(fmt.container) is None
+    )
 
 
 def _provider_off(formats: FormatPolicy | None, fmt: ArchiveFormat) -> bool:
@@ -696,7 +704,12 @@ def _inner_candidates(
         for f, p in registry.content_probes()
         if f.container is not ContainerFormat.RAW_STREAM and f in pair_bases
     ]
-    kept_magic = [sig for sig in inner_magic if kept(sig.format.container)]
+    kept_magic = [
+        sig
+        for sig in inner_magic
+        if kept(sig.format.container)
+        or not _is_plugin_format(ArchiveFormat(sig.format.container, stream_format))
+    ]
     kept_checks = [(f, c) for f, c in header_checks if kept(f.container)]
     kept_probes = [(f, p) for f, p in probes if kept(f.container)]
     if workspace is not None and (
@@ -2066,9 +2079,12 @@ def _candidate_tables(
             off_names.update(name.name for name in barred)
             return bool(barred)
 
+        def signals_off(fmt: ArchiveFormat) -> bool:
+            return _is_plugin_format(fmt) and is_off(fmt)
+
         kept_magic: list[MagicSignature] = []
         for e in magic_entries:
-            if not is_off(e.format):
+            if not signals_off(e.format):
                 kept_magic.append(e)
             elif e.offset + len(e.magic) <= DETECTION_LIMIT:
                 off_near = True
@@ -2076,7 +2092,7 @@ def _candidate_tables(
                 off_far = True
         magic_entries = kept_magic
         kept_extensions = {
-            ext: fmt for ext, fmt in extension_map.items() if not is_off(fmt)
+            ext: fmt for ext, fmt in extension_map.items() if not signals_off(fmt)
         }
         off_extension = len(kept_extensions) < len(extension_map)
         extension_map = kept_extensions

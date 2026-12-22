@@ -40,6 +40,7 @@ src/archivey/
     ├── manifest.py      a plugin package's archivey-manifest.toml, as format entries
     ├── discovery.py     finds plugin packages without running them; loads their code
     │                    only from their own files
+    ├── autoload.py      puts the installed packages' formats in the registry
     ├── reader_state.py  operation ownership, live-stream gate, lifecycle leases
     ├── backends/        one reader module per format (core's table: format_table.py)
     ├── external/        format-agnostic external decompressor programs (unar)

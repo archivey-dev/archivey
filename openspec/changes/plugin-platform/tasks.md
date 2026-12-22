@@ -196,10 +196,10 @@
   `CompressionAlgorithm` as an open non-string type, with core's constants;
   construction checks spelling only and touches no registry; membership is checked
   when a call resolves the name, before I/O
-- [ ] 2.1a Tests: a known name whose package is missing, a typo at resolution, and a
+- [x] 2.1a Tests: a known name whose package is missing, a typo at resolution, and a
   value built from a stored string before any discovery
-  (done: the typo and the stored string, in `tests/test_open_names.py`; the missing
-  package needs the hint table of step 3)
+  (the typo and the stored string in `tests/test_open_names.py`, the missing package in
+  `tests/test_hinted_formats.py`)
 - [x] 2.1f Role and display name without enums (review AG8): `ArchiveFormat` refuses
   a typed name in the wrong position at construction; `ArchiveFormat("gz")` and
   `FormatPolicy(exclude={ContainerFormat("xz")})` raise `ArchiveyUsageError` at
@@ -299,6 +299,9 @@
 - [ ] 3.6 The hint table, and the test that keeps it equal to the packages' manifests;
   it reserves a name for both roles (R10) and lists the libraries and methods of the
   moved formats, so a policy that names one stays valid without the package
+  (the table and its rules are in, empty: `format_table.HINTED_FORMATS`; 3.7 adds the
+  first line, with the test against the manifest. Method slots come with the first
+  package that has a codec)
 - [ ] 3.7 `packages/archivey-package-formats` with rpm alone (cpio waits for pkg,
   which opens it nested; a test lists every `open_nested` target of a core reader
   and fails when one is not a core format), exporting a constant for every library

@@ -1732,9 +1732,11 @@ file has to be identified by it, and neither in a call whose `providers=` leaves
 The name to list there is the package's own.
 
 A plugin adds formats and takes nothing over. A format whose name or signature another format has is
-refused, and an extension another format has is dropped. `archivey.formats.list_providers()` lists
-the packages found, with what was refused and why, and `archivey --version -v` prints it. When two
-installed packages contain the same top-level package, neither one's code runs.
+refused, and an extension another format has is dropped. The same holds for a format that archivey
+knows and a package of its own reads, even where that package isn't installed.
+`archivey.formats.list_providers()` lists the packages found, with what was refused and why, and
+`archivey --version -v` prints it. When two installed packages contain the same top-level package,
+neither one's code runs.
 
 To load only the packages your program names, set `ARCHIVEY_PLUGIN_AUTOLOAD=0` in the environment or
 call `archivey.formats.disable_autoload()` before anything else, then

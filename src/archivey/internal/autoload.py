@@ -27,7 +27,7 @@ from archivey.formats import ProviderInfo, ProviderStatus
 from archivey.internal.discovery import FoundPlugin, PluginRefusedError, find_plugins
 from archivey.internal.enum_args import normalize_spelling
 from archivey.internal.providers import provider_name
-from archivey.types import ArchiveFormat, MissingComponent
+from archivey.types import ArchiveFormat, ContainerFormat, MissingComponent
 
 if TYPE_CHECKING:
     from archivey.internal.registry import BackendRegistry
@@ -193,6 +193,30 @@ def _component(info: ProviderInfo) -> MissingComponent:
         reason=f"the package {info.name} {info.version} cannot be used: "
         + "; ".join(info.problems),
     )
+
+
+def missing_package(provider: str, container: ContainerFormat) -> MissingComponent:
+    """What a caller lacks to read ``container``, a format archivey knows and
+    ``provider`` reads (``format_table.HINTED_FORMATS``), when that package did not
+    register it."""
+    advice = f"pip install {provider}"
+    known = _state.packages.get(provider)
+    if known is not None:
+        found, info = known
+        if info.problems:
+            return _component(info)
+        return MissingComponent(
+            provider,
+            f"pip install --upgrade {provider}",
+            reason=f"the package {provider} {found.version} has no format "
+            f"{container.value!r}: another version may have it",
+        )
+    if is_off():
+        for found in find_plugins(provider):
+            return MissingComponent(
+                provider, advice, reason=found.reason or _not_loaded(provider)
+            )
+    return MissingComponent(provider, advice)
 
 
 def why_unusable(name: str) -> tuple[str, MissingComponent] | None:
