@@ -492,6 +492,26 @@ def test_reserved_verbs(sample_zip: Path) -> None:
     assert main(["convert", str(sample_zip)]) == EXIT_USAGE
 
 
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["create", "out.zip", "a.txt", "b.txt"], "archive creation is not"),
+        (["create", "-9", "out.zip", "a.txt"], "archive creation is not"),
+        (["create", "out.zip", "--", "-a.txt"], "archive creation is not"),
+        (["convert", "a.zip", "b.7z"], "archive conversion is not"),
+        (["hash", "a.zip", "b.zip", "--sha256"], "hash emission is not"),
+        (["hash"], "hash emission is not"),
+    ],
+)
+def test_a_reserved_verb_with_any_arguments_says_it_is_not_there_yet(
+    argv: list[str], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(argv) == EXIT_USAGE
+    err = capsys.readouterr().err
+    assert message in err
+    assert "unrecognized" not in err
+
+
 def test_top_level_errors_share_one_prefix(
     sample_zip: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

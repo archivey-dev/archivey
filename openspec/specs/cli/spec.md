@@ -464,7 +464,7 @@ forthcoming without implementing them.
 | Case | Expected |
 | --- | --- |
 | `t` | Means `test` (integrity), not create |
-| Unknown verb `hash` / `create` / `convert` before implementation | Usage error naming the verb as unavailable (not a silent fallthrough to `list`) |
+| Unknown verb `hash` / `create` / `convert` before implementation, with any arguments | Usage error naming the verb as unavailable (not a silent fallthrough to `list`) |
 
 ### Requirement: exit codes are argparse-aligned with a policy-refusal code
 

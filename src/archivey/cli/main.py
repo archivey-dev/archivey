@@ -813,6 +813,10 @@ def _parse_cli_args(
             setattr(args, name, stand_ins[value])
         elif isinstance(value, list):
             setattr(args, name, [stand_ins.get(v, v) for v in value])
+    if hasattr(args, "_reserved_message"):
+        # The verb is refused as not there yet (``_refuse_reserved``), whatever follows
+        # it: "unrecognized arguments" would send the user looking for its syntax.
+        return args
     # A ``--`` left in ``rest`` is the one passed above; tail tokens are positionals.
     rest = [tok for tok in rest if tok != "--"]
     unknown_opts = [
