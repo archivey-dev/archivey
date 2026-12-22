@@ -982,8 +982,10 @@ format packages SHALL run them on their readers.
 | Reads differently from a pipe or in short reads | `pipe`, `short_reads` | `AssertionError` |
 | Refuses a pipe at the open with `StreamNotSeekableError` | `pipe` | Passes |
 | Has a probe and no signature, and the probe refuses the format's own archive | `detection` | `AssertionError` |
-| Is detected, while the sample says `detected=False` | `detection` | `AssertionError` |
+| Is detected as its own format, while the sample says `detected=False` | `detection` | `AssertionError` |
+| Known by its extension only, and its bytes are detected as another format; the sample says `detected=False` | `detection` | Passes |
 | Raises when it is closed with a file open | `early_close` | `AssertionError` |
 | Any reader that works, on an archive with no members | every check | Passes |
 | Has a probe that takes a text file | `check_not_detected()` | `AssertionError` naming the kind of file |
-| Writes a file by itself outside the destination | `check_extraction_stays_inside()` | `AssertionError` with the path |
+| Any, given by a name no format goes by | `check_not_detected()` | `ArchiveyUsageError` |
+| Writes a file by itself outside the destination, by an absolute name in the temporary directory or a relative one | `check_extraction_stays_inside()` | `AssertionError` with the path |
