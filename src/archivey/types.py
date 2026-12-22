@@ -566,8 +566,8 @@ class MissingComponent:
     install_hint: str
     """For a package, the command that installs it, such as
     ``"pip install archivey[recommended]"``. For a program such as ``unrar``, the whole
-    message a read raises without it. Empty for a plugin package that is in use without
-    the format asked for."""
+    message a read raises without it. Empty for a plugin package that is
+    installed and not loaded, or in use without the format asked for."""
 
     unlocks: tuple[str, ...] = ()
     """The codecs or features it enables, such as ``("ppmd",)``."""
