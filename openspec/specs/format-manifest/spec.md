@@ -143,8 +143,10 @@ policy. So a file is the same format on every install, and is read by its packag
 refused. An open SHALL apply the policy first, then raise `PackageNotInstalledError`
 with the distribution's name and what to do.
 
-Only the distribution the table names SHALL fill the place. A signature or an extension
-that its manifest has and the table does not SHALL be left out and reported.
+Only the distribution the table names SHALL fill the place, unless the caller chooses a
+replacement (`FormatPolicy(replace=)`) for a format the table marks as replaceable. A
+signature or an extension that its manifest has and the table does not SHALL be left out
+and reported.
 
 #### Scenario: a hinted format
 
@@ -155,7 +157,10 @@ that its manifest has and the table does not SHALL be left out and reported.
 | The package is installed and incompatible, unreadable, refused, not loaded, or lacks the format | The open says which, with the package's version |
 | The policy bars the package or the format | The format is detected; the policy's refusal comes first; no code of the package runs |
 | A policy lists the format or a library it reads with, and the package is missing | Accepted |
-| Another distribution or `register_format()` claims its name or signature | Refused, installed or not, naming the owner |
+| Another distribution claims its name or signature | Refused, installed or not, naming the owner |
+| `register_format()` claims its name | Refused, installed or not, naming the owner |
+| `register_format()` claims its signature under another name | Accepted; detection still names the hinted format, as it does for a core format's signature |
+| `FormatPolicy(replace=)` gives a replaceable format a handler, and the package is missing | The handler reads it |
 | Another distribution claims its extension | The extension is left out and the format kept |
 
 ### Requirement: A package's manifest is a data file, read without running the package
