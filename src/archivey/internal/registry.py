@@ -1216,7 +1216,7 @@ def _register_core_formats() -> None:
                         # In this order: the first writes ``_readers`` whole too.
                         _registry.save_plugin_state(),
                         _registry.save_builtin_state(),
-                        autoload.save(),
+                        autoload.save(switch=False),
                     ),
                     dict(format_args._plugin_spellings),
                 )

@@ -622,6 +622,10 @@ the plugin's reader. Detection SHALL stay the built-in's, `reader.format` SHALL 
 built-in format, and `format_info.provider` SHALL stay `"archivey"`. `providers=` SHALL
 NOT bar the replacement: the caller named it.
 
+A replaceable format that a package of its own reads (`format-manifest`, a hinted format)
+is the exception to the last two: `format_info.provider` SHALL be that package's name,
+and `providers=` SHALL have to list it.
+
 The replacement SHALL NOT be given a multi-volume set or an archive found behind an SFX
 stub; each SHALL raise `UnsupportedFeatureError` that names the replacement. A read-once
 source SHALL raise `StreamNotSeekableError`, as it does for any indexed plugin. A raw CD
