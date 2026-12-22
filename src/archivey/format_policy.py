@@ -577,10 +577,15 @@ class FormatPolicy:
         """Whether ``fmt`` may open under this policy.
 
         Raises:
-            ArchiveyUsageError: The policy lists a name that no format goes by, as
-                opening an archive with it does.
+            ArchiveyUsageError: ``fmt`` or the policy has a name that no format goes
+                by, as when an archive is opened with it.
         """
-        self._check_names("FormatPolicy.allows()")
+        # Imported here: the arguments' module reads the registry's tables.
+        from archivey.internal.format_args import checked_names
+
+        call = "FormatPolicy.allows()"
+        self._check_names(call)
+        checked_names(fmt, call=call)
         return self._refusal(fmt) is None
 
     def allows_library(self, module: OptionalLibrary | str) -> bool:
