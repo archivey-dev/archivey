@@ -14,6 +14,7 @@ import pytest
 
 from archivey import ArchiveyUsageError
 from archivey.config import _OPTIONS_CLASSES, RarDecompressor, RarOptions
+from archivey.internal import named_options
 from archivey.internal.format_table import CORE_FORMATS, load
 from archivey.internal.named_options import (
     check_options_class,
@@ -102,6 +103,57 @@ class _CheckerOnly:
     when: datetime.date | None = None
 
 
+class _Level(enum.Enum):
+    LOW = 1
+    HIGH = 2
+
+
+@dataclasses.dataclass(frozen=True)
+class _Shapes:
+    level: _Level | bool = False
+    count: int | None = None
+    ratio: float = 1.0
+    text: str = ""
+    named: RarDecompressor | None = None
+    root: pathlib.Path | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class _ChoiceOrText:
+    named: RarDecompressor | str = ""
+
+
+@dataclasses.dataclass(frozen=True)
+class _ChoiceOrNumber:
+    level: _Level | int = 0
+
+
+@dataclasses.dataclass(frozen=True)
+class _ChoiceOrPath:
+    named: RarDecompressor | pathlib.Path = RarDecompressor.AUTO
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        _Shapes(),
+        _Shapes(level=True),
+        _Shapes(level=_Level.LOW, count=1, ratio=0.5),
+        _Shapes(text="unar", named=RarDecompressor.UNAR, root=pathlib.Path("a/b")),
+    ],
+)
+def test_each_shape_a_field_may_have_reads_back_equal(
+    options: _Shapes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(named_options, "_options_classes", lambda: {"toy": "toy"})
+    monkeypatch.setattr(named_options, "load", lambda path: _Shapes)
+    name, values = options_to_plain(options)
+    built = options_from_plain(name, values)
+    assert built == options
+    # ``True == 1``, so equality alone would not tell a number from a boolean.
+    assert repr(built) == repr(options)
+
+
 def test_an_options_class_declares_plain_fields() -> None:
     assert check_options_class(_Plain) is _Plain
 
@@ -111,6 +163,9 @@ def test_an_options_class_declares_plain_fields() -> None:
     [
         (_Callback, "_Callback.on_start"),
         (_Group, "_Group.names"),
+        (_ChoiceOrText, "_ChoiceOrText.named .* could not be told"),
+        (_ChoiceOrNumber, "_ChoiceOrNumber.level .* could not be told"),
+        (_ChoiceOrPath, "_ChoiceOrPath.named .* could not be told"),
         (_EnumOfTuples, "_EnumOfTuples.pair"),
         (_CheckerOnly, "_CheckerOnly declares .*datetime.*TYPE_CHECKING"),
         (_NoDefault, "no default"),

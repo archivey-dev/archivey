@@ -48,10 +48,38 @@ def _is_plain(hint: object) -> bool:
     )
 
 
+def _is_enum(hint: object) -> bool:
+    return isinstance(hint, type) and issubclass(hint, Enum)
+
+
+def _written_types(hint: object) -> set[type]:
+    """The types a value declared as ``hint`` has once written: an enum's are its
+    members' values', and a path is text."""
+    if _is_enum(hint):
+        return {type(member.value) for member in cast("type[Enum]", hint)}
+    if hint is os.PathLike or issubclass(cast("type", hint), pathlib.PurePath):
+        return {str}
+    return {cast("type", hint)}
+
+
+def _is_ambiguous(hint: object) -> bool:
+    """Whether a written value may stand for an enum member or for something else."""
+    each = list(dict.fromkeys(_alternatives(hint)))
+    return any(
+        _written_types(one) & _written_types(other)
+        for one in filter(_is_enum, each)
+        for other in each
+        if other is not one
+    )
+
+
 def check_options_class(cls: object) -> type[Any]:
     """``cls``, or ``ArchiveyUsageError`` unless it is a frozen dataclass whose fields
     are all declared to hold plain values and have defaults, so that any object of it
-    can be written as text."""
+    can be written as text and read back.
+
+    A field declared to take text or a path has to store text, as ``RarOptions`` does:
+    the types cannot show that it does, and text is what is read back."""
     if (
         not isinstance(cls, type)
         or not dataclasses.is_dataclass(cls)
@@ -70,6 +98,11 @@ def check_options_class(cls: object) -> type[Any]:
             raise _UsageTypeError(
                 f"{cls.__name__}.{field.name} is declared as {field.type}; an options "
                 "field holds text, a number, a boolean, a named choice or a path."
+            )
+        if _is_ambiguous(hints[field.name]):
+            raise _UsageTypeError(
+                f"{cls.__name__}.{field.name} is declared as {field.type}; the value of "
+                "a named choice could not be told from the other type it takes."
             )
         if (
             field.default is dataclasses.MISSING
@@ -102,18 +135,23 @@ def options_from_plain(called: str, values: Mapping[str, object]) -> object:
             raise _UsageValueError(
                 f"The {called!r} options have no field {key!r}; the fields are {fields}."
             )
-        given[key] = _enum_member(hints[key], value)
+        given[key] = _from_plain(hints[key], value)
     return cls(**given)
 
 
-def _enum_member(hint: object, value: object) -> object:
-    """``value`` as the enum member ``hint`` allows it to name, or as it is: the class
-    checks its own values."""
-    for each in _alternatives(hint):
-        if not (isinstance(each, type) and issubclass(each, Enum)):
-            continue
-        if value in [member.value for member in each]:
-            return each(value)
+def _from_plain(hint: object, value: object) -> object:
+    """``value`` as the enum member, or the path, that ``hint`` says it stands for, or
+    as it is: the class checks its own values."""
+    each = list(_alternatives(hint))
+    for cls in filter(_is_enum, each):
+        for member in cast("type[Enum]", cls):
+            # By type too: ``True == 1``.
+            if type(value) is type(member.value) and value == member.value:
+                return member
+    if type(value) is str and str not in each:
+        for cls in each:
+            if isinstance(cls, type) and issubclass(cls, pathlib.PurePath):
+                return cls(value)
     return value
 
 
