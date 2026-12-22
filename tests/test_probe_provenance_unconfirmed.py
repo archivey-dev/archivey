@@ -33,9 +33,11 @@ from archivey.exceptions import (
     ResourceLimitError,
     ResourceUnavailableError,
 )
+from archivey.formats import CodecCall, CodecHandler, register_codec
 from archivey.internal.detection import _extension_corroborates
+from archivey.internal.format_adapter import registration_scope
 from archivey.internal.streams.codecs.brotli_framing import BrotliBlock, parse_metablock
-from archivey.types import ContainerFormat, StreamFormat
+from archivey.types import ContainerFormat, PluginStream, StreamFormat
 from tests.conftest import requires
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.streams_util import truncated_brotli
@@ -475,6 +477,57 @@ def test_strict_extension_only_failure_keeps_typed_error(tmp_path: Path) -> None
         _open_and_read(path, config=cfg)
     assert not isinstance(caught.value, DiagnosticRaisedError)
     assert caught.value.format_unconfirmed is True
+
+
+class _PlainStream(PluginStream):
+    CODED = "codedfailure"
+
+
+class _CodeError(CorruptionError):
+    """A plugin's own error, built from its library's error code."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(f"library error {code}")
+        self.code = code
+
+
+class _FailingDecompressor:
+    eof = False
+    needs_input = True
+    unused_data = b""
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        raise _CodeError(7)
+
+
+class _CodedFailureHandler(CodecHandler):
+    stream_format = _PlainStream.CODED
+
+    def decompressor(self, call: CodecCall) -> _FailingDecompressor:
+        return _FailingDecompressor()
+
+
+@pytest.mark.parametrize(
+    "policy", ["DEFAULT", "STRICT", "PEDANTIC"], ids=["default", "strict", "pedantic"]
+)
+def test_a_plugin_s_own_error_arrives_with_the_mark(
+    policy: str, tmp_path: Path
+) -> None:
+    config = ArchiveyConfig()
+    if policy != "DEFAULT":
+        config = ArchiveyConfig(diagnostic_policy=getattr(DiagnosticPolicy, policy))
+    path = tmp_path / "data.codedfailure"
+    path.write_bytes(b"not a known format " * 20)
+    with registration_scope():
+        register_codec(_CodedFailureHandler)
+        with (
+            pytest.raises(_CodeError) as caught,
+            open_archive(path, config=config) as reader,
+        ):
+            reader.read(reader.members()[0])
+    assert caught.value.code == 7
+    assert caught.value.format_unconfirmed is True
+    assert "library error 7" in str(caught.value)
 
 
 def test_magic_confirmed_failure_is_not_stamped_as_extension_only(

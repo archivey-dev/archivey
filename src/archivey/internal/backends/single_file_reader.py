@@ -153,8 +153,7 @@ class _IndexReportRecorder(DiagnosticCollector):
         member: ArchiveMember | None = None,
         attach_to_member: bool = False,
         logger: logging.Logger | None = None,
-        escalate_as: type[BaseException] | None = None,
-        escalate_message: str | None = None,
+        escalate_as: Callable[..., BaseException] | None = None,
         escalate_kwargs: dict[str, object] | None = None,
         checkpoint: Callable[[], None] | None = None,
     ) -> Diagnostic:
@@ -167,7 +166,6 @@ class _IndexReportRecorder(DiagnosticCollector):
                 attach_to_member=attach_to_member,
                 logger=logger,
                 escalate_as=escalate_as,
-                escalate_message=escalate_message,
                 escalate_kwargs=escalate_kwargs,
                 checkpoint=checkpoint,
             )
