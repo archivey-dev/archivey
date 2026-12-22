@@ -30,6 +30,7 @@ The file reads top to bottom as:
 from __future__ import annotations
 
 import bisect
+import bz2
 import io
 import lzma
 import math
@@ -3034,13 +3035,16 @@ def release_decoder_children(holder: object, depth: int = 3) -> None:
     child proxy (``holds_decoder_child``, codecs/isolated.py). An archive reader can
     sit in a reference cycle, and without this its decoders' child processes would
     stay leased until the cycle collector ran. It also ends the in-process liblzma
-    decoders it finds, which matters on PyPy only (``native_memory.end_lzma_decoder``).
+    decoders it finds, and lets go of the ``bz2`` ones, which nothing can end. Both
+    matter on PyPy only (``native_memory``).
     """
-    for value in list(getattr(holder, "__dict__", {}).values()):
+    for name, value in list(getattr(holder, "__dict__", {}).items()):
         if getattr(type(value), "holds_decoder_child", False):
             value.close()
         elif type(value) is lzma.LZMADecompressor:
             end_lzma_decoder(value)
+        elif type(value) is bz2.BZ2Decompressor:
+            setattr(holder, name, None)
         elif (
             depth > 0
             and type(value).__module__.startswith(_CODECS_PACKAGE)

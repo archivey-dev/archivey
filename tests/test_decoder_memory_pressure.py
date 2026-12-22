@@ -8,19 +8,25 @@ with ``ENOMEM`` against the grown process heap.
 
 from __future__ import annotations
 
+import bz2
+import io
 import lzma
 import os
 import random
 import subprocess
 import sys
+import tarfile
 import types
+import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from archivey import MemberType, open_archive
 from archivey.internal.streams import decompressor_stream, native_memory
 from archivey.internal.streams.codecs import deps, isolated
+from archivey.internal.streams.codecs.bzip2_blocks import Bzip2BlockDecompressor
 from archivey.internal.streams.codecs.isolated import IN_PROCESS
 from archivey.internal.streams.decompressor_stream import release_decoder_children
 from tests.conftest import requires_binary, run_7z
@@ -171,6 +177,53 @@ def test_closing_an_archive_member_ends_its_liblzma_decoder(
 ) -> None:
     ended = _ended_at_close(_by_7z(tmp_path, kind), monkeypatch)
     assert any(type(d) is lzma.LZMADecompressor for d in ended), kind
+
+
+def _bzip2_archive(kind: str) -> bytes:
+    data = _payload()
+    if kind == "bz2":
+        return bz2.compress(data)
+    if kind == "bz2-streams":
+        return bz2.compress(data[:1000]) + bz2.compress(data[1000:])
+    out = io.BytesIO()
+    if kind == "zip":
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_BZIP2) as archive:
+            archive.writestr("a.bin", data)
+    else:
+        with tarfile.open(fileobj=out, mode="w:bz2") as tar:
+            info = tarfile.TarInfo("a.bin")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("seekable", [False, True])
+@pytest.mark.parametrize("kind", ["bz2", "bz2-streams", "zip", "tar"])
+def test_closing_drops_the_bz2_decoder(
+    kind: str, seekable: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``bz2`` cannot end a decoder, so a close lets go of it. PyPy frees a chain of
+    objects with finalizers one link per collection, and a decoder at the bottom of a
+    closed ``tar.bz2``'s streams, with its 3.5 MB, stayed for 12 collections."""
+    made: list[Bzip2BlockDecompressor] = []
+    init = Bzip2BlockDecompressor.__init__
+
+    def record(self: Bzip2BlockDecompressor, *args: Any, **kwargs: Any) -> None:
+        init(self, *args, **kwargs)
+        made.append(self)
+
+    monkeypatch.setattr(Bzip2BlockDecompressor, "__init__", record)
+    raw = io.BytesIO(_bzip2_archive(kind))
+    with open_archive(raw, seekable_members=seekable) as archive:
+        (member,) = (m for m in archive.members() if m.type is MemberType.FILE)
+        with archive.open(member) as stream:
+            assert stream.read(2000) == _payload()[:2000]
+            assert any(_holds_bz2(d) for d in made)
+    assert not any(_holds_bz2(d) for d in made)
+
+
+def _holds_bz2(holder: object) -> bool:
+    return any(type(v) is bz2.BZ2Decompressor for v in vars(holder).values())
 
 
 # With the accounting, dropped decoders pile up only until PyPy's next major collection
