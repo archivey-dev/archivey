@@ -133,6 +133,17 @@ def uses_no_dictionary(info: RarMemberInfo) -> bool:
     return _carries_no_data(info) or info.is_stored
 
 
+def restarts_decoder(info: RarMemberInfo) -> bool:
+    """Whether a solid decode starts fresh at this entry, so that no member from it on
+    needs one before it: compressed data with a clear solid flag.
+
+    An entry that uses no dictionary restarts nothing, whatever its flag is. ``rar``
+    leaves the flag of a stored file clear after compressed ones (``rar a -se
+    -ms<ext>``), and a compressed member after it may still continue the stream.
+    """
+    return not info.file_solid and not uses_no_dictionary(info)
+
+
 def unar_emitted_size(info: RarMemberInfo) -> int:
     """Bytes ``unar -o -`` writes for this entry in an all-entries run."""
     if _carries_no_data(info):

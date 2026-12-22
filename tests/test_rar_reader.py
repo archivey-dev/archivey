@@ -1538,6 +1538,126 @@ def test_solid_pass_stays_linear_after_a_member_of_unknown_size(
     assert len(spawns) == 2
 
 
+def _solid_rar5_of(*members: dict[str, object]) -> bytes:
+    """A solid RAR5 archive of ``members``, each the header fields and data that
+    differ from ``basic_solid__.rar``'s second file (compressed, solid)."""
+    from tests.test_audit_rar_iso_dir import (
+        _rar5_build,
+        _rar5_file_blocks,
+        _rar5_parse,
+    )
+
+    blocks = _rar5_parse(_fixture("basic_solid__.rar").read_bytes())
+    files = _rar5_file_blocks(blocks)
+    at = blocks.index(files[0])
+    for block in files:
+        blocks.remove(block)
+    blocks[at:at] = [{**files[1], "extra": b"", "flags": 2, **m} for m in members]
+    return _rar5_build(blocks)
+
+
+def _stored_rar5(name: bytes, data: bytes) -> dict[str, object]:
+    return {
+        "name": name,
+        "unpacked": len(data),
+        "crc": struct.pack("<I", zlib.crc32(data)),
+        "cinfo": 0,
+        "data": data,
+    }
+
+
+def _pass_outcomes(
+    source: Path | io.BytesIO,
+) -> dict[str, bytes | type[ArchiveyError]]:
+    out: dict[str, bytes | type[ArchiveyError]] = {}
+    with open_archive(source) as archive:
+        for member, stream in archive.stream_members():
+            if stream is not None:
+                try:
+                    out[member.name] = stream.read()
+                except ArchiveyError as exc:
+                    out[member.name] = type(exc)
+    return out
+
+
+@requires_binary("unrar")
+@pytest.mark.parametrize("declared", [15, 25], ids=["fewer", "more"])
+@pytest.mark.parametrize("digest", [True, False], ids=["crc32", "no-digest"])
+def test_solid_pass_refuses_a_stored_member_whose_sizes_differ(
+    tmp_path: Path, declared: int, digest: bool
+) -> None:
+    """``unrar`` writes the smaller of its two sizes, so the member after it is read
+    from there; the member itself is refused, as ``open()`` refuses it."""
+    short = {**_stored_rar5(b"short", b"s" * 20), "unpacked": declared}
+    if not digest:
+        short["crc"] = None
+    after = b"other member's data"
+    path = tmp_path / "solid.rar"
+    path.write_bytes(_solid_rar5_of(short, _stored_rar5(b"after", after)))
+    with open_archive(path) as archive:
+        assert archive.info.is_solid
+        with pytest.raises(CorruptionError):
+            archive.read("short")
+    assert _pass_outcomes(path) == {"short": CorruptionError, "after": after}
+
+
+def _rar5_file_fields(fixture: str) -> list[dict[str, object]]:
+    from tests.test_audit_rar_iso_dir import _rar5_file_blocks, _rar5_parse
+
+    return _rar5_file_blocks(_rar5_parse(_fixture(fixture).read_bytes()))
+
+
+@requires_binary("unrar")
+@pytest.mark.parametrize("packed", [True, False], ids=["decodes-short", "no-data"])
+def test_solid_pass_gives_a_member_with_no_digest_no_later_members_bytes(
+    tmp_path: Path, packed: bool
+) -> None:
+    """A member that decodes to fewer bytes than its header says, with no digest that
+    would show it, is cut short, as ``open()`` says, and not filled up with the bytes
+    of the member after it. With no packed data at all, it takes no room in the
+    output, and the member after it reads."""
+    short = _rar5_file_fields("hostile_argv__.rar")[0]
+    holds = short["unpacked"]
+    assert isinstance(holds, int)
+    short.update(name=b"short", unpacked=holds + 5, crc=None)
+    if not packed:
+        short.update(data=b"", flags=0)
+    after = b"other member's data"
+    path = tmp_path / "solid.rar"
+    path.write_bytes(_solid_rar5_of(short, _stored_rar5(b"after", after)))
+    with open_archive(path) as archive, pytest.raises(TruncatedError):
+        archive.read("short")
+    got = _pass_outcomes(path)
+    assert got["short"] is TruncatedError
+    if not packed:
+        assert got["after"] == after
+
+
+@requires_binary("unrar")
+def test_solid_pass_reads_a_whole_member_with_no_digest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It gets a run of its own, which cannot hold another member's bytes, and the
+    members after it keep their place in the pass's one run."""
+    spawns: list[object] = []
+    real = rar_reader.open_unrar_p
+
+    def counted(*args: object, **kwargs: object) -> object:
+        spawns.append(args)
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(rar_reader, "open_unrar_p", counted)
+    empty, first, second, third = _rar5_file_fields("basic_solid__.rar")[:4]
+    data = _solid_rar5_of(empty, first, {**second, "crc": None}, third)
+    assert _pass_outcomes(io.BytesIO(data)) == {
+        "empty_file.txt": b"",
+        "file1.txt": b"Hello, world!",
+        "subdir/file2.txt": b"Hello, universe!",
+        "implicit_subdir/file3.txt": b"Hello there!",
+    }
+    assert len(spawns) == 2
+
+
 def test_unar_pass_places_members_after_one_of_unknown_size() -> None:
     """An all-entries ``unar`` run is split by sizes too: a member of unknown size
     gets no offset, and the members after it are placed once its size is read."""

@@ -423,7 +423,11 @@ shared verification stage. This path MUST process the archive once, not spawn
 one subprocess per member. The one exception is a RAR5 member whose size no header
 part gives (below): the pipe has no length to skip its bytes by, so the pass reads
 that member with its own subprocess, once, and places the later members with the
-size that read fills in.
+size that read fills in. A member with packed data and no digest SHALL get a read of its
+own too, when the caller reads it: nothing would show that its slice of the pipe holds
+bytes of the member after it. A stored member whose two sizes differ SHALL be refused as
+`open()` refuses it, and SHALL take the smaller size in the pipe. A member with no
+packed data takes none.
 
 #### Scenario: solid streaming matrix
 
@@ -1695,7 +1699,8 @@ first read.
 | RAR5 data encryption, several candidates | The candidate the first listed member's PswCheck accepts when `unrar` starts; an encrypted member it does not fit raises `UnsupportedFeatureError` on its first read |
 | RAR 1.5-4 data encryption, several candidates | Each encrypted member raises `UnsupportedFeatureError` on its first read |
 | A member whose output does not line up (cut short, wrong password, no size, RAR 1.5-4 past 4 GiB, unknown version in a solid archive) | That member raises; every later member with data raises too |
-| A member that fails its digest | That member raises; the later members read as from a seekable source. After a compressed or encrypted one, whose output may have another length, each later member with output is first checked against its CRC32 (an empty member is read unchecked); the first that does not match, or that has none, raises `UnsupportedFeatureError`, and so does every later member with data. A member the caller does not read is not checked, so its failure is not seen, and a later member may then raise the error of a member read from the wrong place |
+| A member that fails its digest | That member raises; the later members read as from a seekable source. After a compressed or encrypted one, whose output may have another length, each later member with output is first checked against its CRC32 (an empty member is read unchecked); the first that does not match, or that has a digest but no CRC32, raises `UnsupportedFeatureError`, and so does every later member with data. A member the caller does not read is not checked, so its failure is not seen, and a later member may then raise the error of a member read from the wrong place |
+| A RAR5 member with no digest | Its bytes, as from a seekable source. `TruncatedError` when its output, or that of an earlier member nobody read, is shorter than the header says; every later member with data then raises `UnsupportedFeatureError` |
 | A stored member whose two sizes differ | `CorruptionError`, as from a seekable source; the later members read as from a seekable source |
 | A member cut short past the 4 MiB the source reads ahead | `TruncatedError` once the source cut is known; earlier reads may return the member's real leading bytes |
 | A member that fits in one rolling volume | Not split: it starts the next volume, and is listed after the walk reads the header after it |
@@ -1704,7 +1709,7 @@ first read.
 | `unar`, no `unrar` 7.00 or later | `StreamNotSeekableError` at open |
 | Listing only (`members_report()`) | No volume written |
 | RAR5 file copy | Its stream raises `UnsupportedFeatureError` on its first read |
-| Hard link, symlink, directory | As in the seekable pass |
+| Hard link, symlink, directory | As in the seekable pass. The RAR 1.5-4 symlink targets kept from the stream count toward `max_metadata_bytes` |
 | Quick-open record | Not read |
 | `members()`, `open()`, a second pass | Raise as for any streaming reader |
 
@@ -1722,7 +1727,9 @@ made by archivey.
 | Read | Members in the synthetic file |
 | --- | --- |
 | A member of a nonsolid archive | The member |
-| A member of a solid archive | Every header with packed data from the last member at or before it whose own solid flag is clear, up to the member |
+| A compressed member of a solid archive | Every header with packed data from the last compressed member at or before it whose own solid flag is clear, up to the member. A stored member or an entry with no data does not start the stream, whatever its flag is |
+| A stored member of a solid archive with a clear solid flag | The member |
+| A member with no packed data | No synthetic file and no program: the output is empty |
 | A member split across volumes | One member: the parts' data joined in order |
 | Solid archive written with `rar -s<N>`, a member in a later group | Only that group's members up to it |
 | Solid archive, its first member | The first member only; `unrar` exits after it |

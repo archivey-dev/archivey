@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import io
 import os
 import re
 import subprocess
@@ -164,6 +165,7 @@ from archivey.internal.backends.rar.synthetic import (
     placeholder_name,
     read_stored_header,
     solid_chain,
+    solid_run_starts,
 )
 from archivey.internal.backends.rar.synthetic_files import (
     RarSyntheticFiles,
@@ -174,6 +176,7 @@ from archivey.internal.backends.rar.unar import (
     REFUSE_NON_ASCII_PASSWORD,
     UNAR_PURPOSE,
     UnarRarPolicy,
+    restarts_decoder,
     solid_after_unknown_compression,
     solid_after_unknown_compression_reason,
     unar_dictionary_costs,
@@ -465,14 +468,13 @@ _UNAR_MAX_OLD_STYLE_VOLUMES = 901
 
 def _restarts_decoder(info: RarMemberInfo) -> bool:
     """Whether a solid decode surely starts fresh at this member, for the password:
-    a file with its own solid flag clear, whose header passed its CRC. A directory has
-    no data and restarts nothing. A damaged header (``damaged_header``) counts as no
+    compressed data with a clear solid flag (:func:`restarts_decoder`), in a member
+    whose header passed its CRC. A damaged header (``damaged_header``) counts as no
     restart here, the cautious side for a password (one the read did not need at
-    worst): its flag may be the damaged byte. The parser's walk marks members by the
-    same rule (``rar.headers._restarts_solid``); a RAR 1.3-1.5 member's flag is
+    worst): its flag may be the damaged byte. A RAR 1.3-1.5 member's flag is
     already settled here (``_settle_rar15_solid``). :meth:`RarReader._lost_chain_error`
     asks where the decoder restarts and reads a damaged header's flag as written."""
-    return not info.file_solid and not info.is_directory and info.damaged_header is None
+    return restarts_decoder(info) and info.damaged_header is None
 
 
 def _data_is_in_one_place(info: RarMemberInfo) -> bool:
@@ -803,6 +805,12 @@ def _copy_source(member: ArchiveMember) -> ArchiveMember | None:
     return None if source._raw.is_file_copy() else source
 
 
+def has_stored_digest(raw: RarMemberInfo) -> bool:
+    """Whether the header holds a digest of the member's data. RARLAB writers always
+    store one for a file."""
+    return raw.crc32 is not None or raw.blake2sp_hash is not None
+
+
 def _unchecked_after_damage(raw: RarMemberInfo) -> bool:
     """Whether ``raw`` is a payload with no digest after a damaged header the walk
     followed in a solid archive (``RarMemberInfo.after_damaged_header``)."""
@@ -810,8 +818,7 @@ def _unchecked_after_damage(raw: RarMemberInfo) -> bool:
         raw.after_damaged_header is not None
         and raw.is_payload_file()
         and raw.file_size != 0
-        and raw.crc32 is None
-        and raw.blake2sp_hash is None
+        and not has_stored_digest(raw)
     )
 
 
@@ -3249,8 +3256,8 @@ class RarReader(BaseArchiveReader):
         flags, which the decoder follows whatever the main header says. A stored
         plaintext or stored encrypted member is read by archivey itself before this is
         asked. From the member back, the first member that restarts the decoder ends the
-        stream: one with its own solid flag clear that is not a directory (which has no
-        data, so restarts nothing). A damaged header's flag ends it too: ``unrar``
+        stream (:func:`restarts_decoder`). A stored member with a clear flag, asked for
+        itself, needs none before it. A damaged header's flag ends it too: ``unrar``
         decodes from the header as read, and that member's data is still checked by its
         own CRC and the walk's damage mark. Lost bytes before any member up to that one,
         that one excluded, break the stream. An unconfirmed member claims nothing, so
@@ -3261,9 +3268,11 @@ class RarReader(BaseArchiveReader):
             return None
         members = self._archive.members
         position = self._member_position(member)
+        if info.is_stored and not info.file_solid:
+            return None
         while True:
             current = members[position]
-            if not current.file_solid and not current.is_directory:
+            if restarts_decoder(current):
                 return None
             lost = current.after_lost
             if lost is not None:
@@ -3576,6 +3585,7 @@ class RarReader(BaseArchiveReader):
         def _plan(
             member: ArchiveMember, raw: RarMemberInfo, size: int | None, _: bool
         ) -> int | Callable[[], BinaryIO] | None:
+            # ``None`` serves the member as ``open()`` does, outside the pipe.
             if raw.found is not None:
                 # Salvage found it past damage: the pipe over the original archive
                 # holds no bytes for it, and the found pipe may.
@@ -3615,8 +3625,9 @@ class RarReader(BaseArchiveReader):
             if pipe_offset is None:
                 return None
             member_offset = pipe_offset
-            pipe_offset += size
-            return member_offset
+            room, sliced = self._output_room(member, raw, size)
+            pipe_offset += room
+            return member_offset if sliced else None
 
         try:
             yield from self._drive_solid_pass(
@@ -3628,6 +3639,28 @@ class RarReader(BaseArchiveReader):
         finally:
             if found_block is not None:
                 found_block.close()
+
+    def _output_room(
+        self, member: ArchiveMember, info: RarMemberInfo, size: int
+    ) -> tuple[int, bool]:
+        """How many bytes of a solid pass's output are this payload member's, by its
+        header, and whether the pass may read the member from them; ``open()``'s way
+        serves it otherwise.
+
+        A member with no digest is not read from them: if it decodes to fewer bytes
+        than its header says, its place in the output runs into the next member's
+        bytes, and nothing would show it. Its own run ends where its output does.
+        """
+        if not has_packed_data(info):
+            # ``unrar`` writes nothing for it, whatever size it declares.
+            return 0, False
+        if (
+            self._can_direct_read(info)
+            and self._stored_sizes_error(member, info) is not None
+        ):
+            # ``open()`` refuses it. ``unrar`` writes the smaller of the two sizes.
+            return min(info.compress_size, info.file_size), False
+        return size, has_stored_digest(info)
 
     def _stream_pass_costs(self, runs: list[_PassRun]) -> dict[int, _DictionaryCost]:
         """:meth:`_pass_dictionary_costs` when each run of solid streams gets its
@@ -3904,6 +3937,7 @@ class RarReader(BaseArchiveReader):
             id(info) in self._solid_after_unknown for info in walked_members(members)
         ):
             return None
+        starts = solid_run_starts(info for info in members if info.found is None)
         groups: list[_PassRun] = []
         stream_start = -1
         group_start = -2
@@ -3914,7 +3948,7 @@ class RarReader(BaseArchiveReader):
                 continue
             if info.unknown_compression_version() is not None:
                 return None
-            if not info.file_solid or stream_start < 0:
+            if id(info) in starts or stream_start < 0:
                 stream_start = index
             if not has_packed_data(info):
                 continue
@@ -3951,22 +3985,23 @@ class RarReader(BaseArchiveReader):
         one ``unrar`` per member decoded each stream once for each member in it.
         Here each found stream is decoded once: runs of whole streams, as for a
         stream source (:meth:`_solid_pass_runs`). A stream qualifies when it starts
-        at a found member that restarts the decoder, and every member in it is one
-        the run can carry and its own read would decode: known size, data in reach,
-        a known compression version, no lost bytes in its chain. A stream that does
-        not qualify is read member by member, as ``open()`` reads it.
+        at a found member a run may start at (:func:`solid_run_starts`), and every
+        member in it is one the run can carry and its own read would decode: known
+        size, data in reach, a known compression version, no lost bytes in its chain.
+        A stream that does not qualify is read member by member, as ``open()`` reads it.
         """
         if self._unar_policy is not None:
             return None
         members = self._archive.members
         listed = self._members
+        starts = solid_run_starts(members)
         streams: list[list[int]] = []
         current: list[int] | None = None
         for index, info in enumerate(members):
             if info.found is None:
                 current = None
                 continue
-            if not info.file_solid:
+            if id(info) in starts:
                 current = []
                 streams.append(current)
             elif current is None:
@@ -3996,9 +4031,11 @@ class RarReader(BaseArchiveReader):
                 peak = _larger_cost(peak, self._dictionary_costs[id(member)])
                 if info.is_payload_file() and member.is_file:
                     assert member.size is not None
-                    offsets[id(info)] = cursor
-                    costs[id(member)] = peak
-                    cursor += member.size
+                    room, sliced = self._output_room(member, info, member.size)
+                    if sliced:
+                        offsets[id(info)] = cursor
+                        costs[id(member)] = peak
+                    cursor += room
         if not runs:
             return None
         return _FoundPass(runs, offsets, costs)
@@ -4867,6 +4904,8 @@ class RarReader(BaseArchiveReader):
         ):
             return None
         if self._unar_policy is None:
+            if not has_packed_data(raw):
+                return None  # read without a program (_open_member_with_program)
             return SolidRun(None, self._solid_prefix(member), _known_size_floor(member))
         if uses_no_dictionary(raw):
             return None
@@ -5249,6 +5288,12 @@ class RarReader(BaseArchiveReader):
             picked = True
         except UnsupportedFeatureError:
             pass
+        if not has_packed_data(raw) and (
+            early_password is not None or not raw.is_encrypted
+        ):
+            # ``rar -s`` packs nothing for an empty file. ``unrar`` would write
+            # nothing either; the size and digest checks judge that as any output.
+            return self._payload_parts(io.BytesIO(), member)
         synthetic = self._synthetic_file(member, raw)
         if synthetic is not None:
             assert picked, "the probe reads through a synthetic archive too"

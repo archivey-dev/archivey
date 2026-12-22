@@ -1050,6 +1050,13 @@ why a stored member read through `unrar` is charged the window ahead of it (§7,
 "A stored member of a solid archive"). `stored_solid_member__.rar` is that shape: a
 compressed `first.txt`, then a stored `second.bin` with the flag set.
 
+The flag of a stored member may also be clear with the stream going on past it: `rar`
+7.00 writes `a.txt` compressed, `g.bin` stored and clear, `b.txt` compressed and clear
+for `rar a -se -msbin`, and after `rar d` of `b.txt` the `c.txt` behind it continues
+`a.txt`. So only a compressed member with a clear flag restarts the decoder
+(`restarts_decoder`). A named argument (`unrar x a.rar c.txt`) makes `unrar` 7.00 start
+at the stored member and fail `c.txt`; a mask does not, and archivey uses masks only.
+
 **The argv is constructed defensively, because the member name is attacker-controlled.**
 `unrar p -inul -cfg- [-ver] (-p | -p-) [-n./<member>] -- <archive>`:
 
@@ -1324,7 +1331,10 @@ the seekable reader's member building, verification and solid-pass demultiplexin
   the wrong place. A stored member whose two sizes differ is refused as the seekable
   reader refuses it, and its output is placed by the smaller size, which is what `unrar`
   copies. A stored member's failed digest leaves no doubt: its output is a copy of its
-  packed bytes. A member cut short is refused as `TruncatedError` when the source ends
+  packed bytes. A RAR5 member with no digest gets a marker behind it: a stored member of
+  16 random bytes in the volumes. Its last bytes are given out only when the marker
+  follows them in the output, so it never ends in the next member's bytes unnoticed. A
+  member cut short is refused as `TruncatedError` when the source ends
   inside the 4 MiB the forward source reads ahead. A longer one is padded with zeros to
   the end of the volume being written, so the members before it in that volume still
   decode. The next volume is not written: the feeder stops `unrar`, and the listing
@@ -1341,8 +1351,9 @@ the seekable reader's member building, verification and solid-pass demultiplexin
   holds the source's own lock, so the caller's close of a buffered source waits for it
   too; the user docs say how to bound that wait. An `OSError` reading the source reaches
   the caller as it is (`SourceReadError` carries it out of the volume write).
-- **A RAR 1.5-4 symlink's target** is its data: up to 64 KiB of it is kept as the walk
-  passes it, for `_ensure_link_target`.
+- **A RAR 1.5-4 symlink's target** is its data. One of at most 4096 bytes is kept as
+  the walk passes it, for `_ensure_link_target`, and counts toward `max_metadata_bytes`;
+  a longer one is only reported.
 
 ### 2.7 Salvage mode
 
@@ -1555,8 +1566,9 @@ RAR-specific only. General extraction and name hazards are §2.4.
   wrong for RAR5; the only correct predictor is `unrar`'s own semantic rule — print
   regular-file data, skip directories, links and copies — which `is_payload_file()`
   re-implements. Per-member digest verification is the backstop, so a desync surfaces as a
-  checksum failure rather than as silent wrong data. The `__rar4`
-  archive is RAR3-family (`-ma4`); only its stored link members declare extract
+  checksum failure rather than as silent wrong data; a member with no digest is not read
+  from the pipe but on its own (`_output_room`; §2.6 for a non-seekable source). The
+  `__rar4` archive is RAR3-family (`-ma4`); only its stored link members declare extract
   version 20 (RAR 2.0). The RARLAB writer stores those targets M0 — it does not
   produce a compressed (LZ-data) RAR3 symlink target, which is why that case is
   not in the fixtures. `FILE_COPY` (RAR5 redirect type 5) is pinned with

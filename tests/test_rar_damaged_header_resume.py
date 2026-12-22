@@ -1138,6 +1138,9 @@ def test_a_damaged_header_that_restarts_ends_a_found_members_stream() -> None:
     data = _damage_name(data[:at] + bytes(37) + data[at:], "d.txt")
     with open_archive(io.BytesIO(data), config=SALVAGE) as reader:
         members = {m.name: m for m in reader.members_report().members}
+        for member in members.values():
+            # A stored member never restarts the decoder.
+            member._raw.compress_type = 0x33  # type: ignore[union-attr]
         refused = {
             name: reader._lost_chain_error(member, member._raw) is not None  # type: ignore[attr-defined]
             for name, member in members.items()
@@ -1170,8 +1173,8 @@ def test_a_new_solid_group_is_not_behind_an_earlier_groups_encryption() -> None:
     """A solid decode restarts at a file with its own solid flag clear, so a
     member at or after that restart does not decode through an encrypted member
     of an earlier group, and a read of it needs no password for that member. A
-    directory restarts nothing, and neither does a damaged header: its flag may be
-    the damaged byte."""
+    directory or a stored file restarts nothing, and neither does a damaged header:
+    its flag may be the damaged byte."""
     from types import SimpleNamespace
 
     from archivey.internal.backends.rar.reader import RarReader
@@ -1182,12 +1185,16 @@ def test_a_new_solid_group_is_not_behind_an_earlier_groups_encryption() -> None:
         encrypted: bool = False,
         directory: bool = False,
         damaged: bool = False,
+        stored: bool = False,
     ) -> SimpleNamespace:
         return SimpleNamespace(
             file_solid=solid,
             is_directory=directory,
             is_encrypted=encrypted,
             encryption_unknown=False,
+            is_stored=stored,
+            file_redir=None,
+            is_hardlink_or_copy=False,
             damaged_header=(0, 100) if damaged else None,
         )
 
@@ -1195,6 +1202,7 @@ def test_a_new_solid_group_is_not_behind_an_earlier_groups_encryption() -> None:
     after_secret = member(solid=True)
     folder = member(solid=False, directory=True)
     still_after = member(solid=True)
+    stored = member(solid=False, stored=True)
     damaged = member(solid=False, damaged=True)
     restart = member(solid=False)
     in_new_group = member(solid=True)
@@ -1206,10 +1214,13 @@ def test_a_new_solid_group_is_not_behind_an_earlier_groups_encryption() -> None:
             after_secret,
             folder,
             still_after,
+            stored,
             damaged,
             restart,
             in_new_group,
         ],
     )
     behind = reader._members_behind_encryption()
-    assert behind == {id(after_secret), id(folder), id(still_after), id(damaged)}
+    assert behind == {
+        id(m) for m in (after_secret, folder, still_after, stored, damaged)
+    }

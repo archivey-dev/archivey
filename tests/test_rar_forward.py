@@ -24,11 +24,12 @@ from archivey import (
     TruncatedError,
     open_archive,
 )
-from archivey.config import RarOptions, SpoolLimits
+from archivey.config import ListingLimits, RarOptions, SpoolLimits
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
     PackageNotInstalledError,
+    ResourceLimitError,
     StreamNotSeekableError,
     UnsupportedFeatureError,
 )
@@ -49,6 +50,7 @@ from tests.conftest import (
     requires_unrar_cli,
     unrar_reads_from_pipes,
 )
+from tests.rar_util import _rar3_block
 from tests.streams_util import open_mode
 from tests.test_audit_rar_iso_dir import (
     _rar3_build,
@@ -1056,6 +1058,194 @@ def test_members_after_one_that_fails_its_digest_still_read_when_they_line_up() 
     ]
     assert all(isinstance(entry[1], (str, type(None))) for entry in expected[1:-1])  # type: ignore[index]
     assert _pass(_pipe(raw), None, config=_config(None)) == expected
+
+
+def _with_no_digest(
+    fixture: str, *, extra: int = 0, packed: bool = True
+) -> tuple[bytes, list[str]]:
+    """``fixture`` with no digest on its first compressed member that has bytes. It
+    declares ``extra`` bytes more than it holds, or holds no packed data. Returns the
+    archive, and the names of that member and the files after it."""
+    blocks = _rar5_parse((_FIXTURES / fixture).read_bytes())
+    files = [
+        b for b in _rar5_file_blocks(blocks) if b["unpacked"] and b["cinfo"] & 0x380
+    ]
+    files[0].update(crc=None, extra=b"", unpacked=files[0]["unpacked"] + extra)
+    if not packed:
+        files[0].update(data=b"", flags=0)
+    return _rar5_build(blocks), [b["name"].decode() for b in files]
+
+
+@requires_unrar_cli()
+@pytest.mark.usefixtures("rolling_unrar")
+@pytest.mark.parametrize("limit", [None, 4000], ids=["one-volume", "many-volumes"])
+@pytest.mark.parametrize("fixture", ["basic_solid__.rar", "hostile_argv__.rar"])
+@pytest.mark.parametrize("extra", [0, 1, 40], ids=["whole", "short", "very-short"])
+def test_a_member_with_no_digest_gets_no_later_members_bytes_from_a_pipe(
+    fixture: str, extra: int, limit: int | None
+) -> None:
+    """Whole, it reads, and so do the members after it. When it decodes to fewer bytes
+    than its header says, it is cut short, as from a seekable source, and not filled
+    up with the bytes of the member after it."""
+    raw, names = _with_no_digest(fixture, extra=extra)
+    expected = {
+        e[0][0]: e[1]  # type: ignore[index]
+        for e in _pass(io.BytesIO((_FIXTURES / fixture).read_bytes()), None)[:-1]
+    }
+    got = {e[0][0]: e[1] for e in _pass(_pipe(raw), None, config=_config(limit))[:-1]}  # type: ignore[index]
+    assert len(names) == 3
+    if extra == 0:
+        assert got == expected
+    else:
+        assert got[names[0]] == ("raises", "TruncatedError")
+        assert [got[name] for name in names[1:]] == [
+            ("raises", "UnsupportedFeatureError")
+        ] * 2
+
+
+@requires_unrar_cli()
+@pytest.mark.usefixtures("rolling_unrar")
+def test_a_member_with_no_digest_read_in_small_pieces_from_a_pipe() -> None:
+    raw, names = _with_no_digest("basic_solid__.rar")
+    with open_archive(_pipe(raw), pipe=True, config=_config(None)) as reader:
+        for member, stream in reader.stream_members():
+            if member.name == names[0]:
+                assert stream is not None
+                pieces = [stream.read(4) for _ in range(6)]
+                assert b"".join(pieces) == b"Hello, world!"
+                assert pieces[-1] == b""
+
+
+@requires_unrar_cli()
+@pytest.mark.usefixtures("rolling_unrar")
+@pytest.mark.parametrize("short", [False, True])
+def test_a_split_member_with_no_digest_from_a_pipe(
+    short: bool, volumes_made: list[rl.RollingVolumes]
+) -> None:
+    """A member larger than a volume is listed before its last volume is written."""
+    data = os.urandom(100_000)
+    blocks = _rar5_parse((_FIXTURES / "hostile_argv__.rar").read_bytes())
+    first, second, _ = _rar5_file_blocks(blocks)
+    if short:
+        second["unpacked"] += 3
+    first.update(crc=None, extra=b"", cinfo=0, data=data, unpacked=len(data))
+    raw = _rar5_build(blocks)
+    expected = _pass(io.BytesIO(raw), None)
+    assert expected[0][1] == hashlib.sha256(data).hexdigest()  # type: ignore[index]
+    got = _pass(_pipe(raw), None, config=_config())
+    assert volumes_made[0].count > 2
+    assert got[:2] == expected[:2]
+    if not short:
+        assert got == expected
+
+
+@requires_unrar_cli()
+@pytest.mark.usefixtures("rolling_unrar")
+@pytest.mark.parametrize("short", [False, True])
+def test_a_member_with_no_digest_behind_a_short_one_nobody_read(short: bool) -> None:
+    """The skipped member's failure is not seen, but the later one's place in the
+    output is off, and it is not served the wrong bytes."""
+    blocks = _rar5_parse((_FIXTURES / "hostile_argv__.rar").read_bytes())
+    skipped, plain, _ = _rar5_file_blocks(blocks)
+    if short:
+        skipped["unpacked"] += 3
+    plain.update(crc=None, extra=b"", cinfo=0, data=b"bytes", unpacked=5)
+    with open_archive(
+        _pipe(_rar5_build(blocks)), pipe=True, config=_config(None)
+    ) as reader:
+        for member, stream in reader.stream_members():
+            if member.raw_name != plain["name"]:
+                continue
+            assert stream is not None
+            if short:
+                with pytest.raises(TruncatedError, match="or of one before it"):
+                    stream.read()
+            else:
+                assert stream.read() == b"bytes"
+
+
+@requires_unrar_cli()
+@pytest.mark.usefixtures("rolling_unrar")
+@pytest.mark.parametrize("fixture", ["basic_solid__.rar", "hostile_argv__.rar"])
+def test_a_member_with_no_packed_data_takes_no_room_in_a_pipe_pass(
+    fixture: str,
+) -> None:
+    """``unrar`` writes nothing for it, so it is cut short and the members after it
+    are read from where it stands."""
+    raw, names = _with_no_digest(fixture, packed=False)
+    got = {e[0][0]: e[1] for e in _pass(_pipe(raw), None, config=_config(None))[:-1]}  # type: ignore[index]
+    assert got[names[0]] == ("raises", "TruncatedError")
+    if "hostile" in fixture:  # in a solid archive they need its data
+        assert all(isinstance(got[name], str) for name in names[1:])
+
+
+# --- Symlink targets of a RAR 1.5-4 archive ----------------------------------------
+
+
+def _rar4_links(count: int, size: int) -> bytes:
+    target = b"t" * size
+    links = [
+        _rar3_file_block(
+            b"l%04d" % index,
+            flags=0,
+            pack_lo=size,
+            unp_lo=size,
+            extract_version=29,
+            attributes=0o120777,
+            crc32=zlib.crc32(target),
+        )
+        + target
+        for index in range(count)
+    ]
+    end = _rar3_block(0x7B, 0x4000, b"")
+    return b"Rar!\x1a\x07\x00" + _rar3_block(0x73, 0, b"\0" * 6) + b"".join(links) + end
+
+
+@requires_unrar_cli()
+@pytest.mark.usefixtures("rolling_unrar")
+@pytest.mark.parametrize("streaming", [False, True], ids=["listing", "pass"])
+@pytest.mark.parametrize("read_link_targets", [True, False])
+def test_link_targets_kept_from_a_pipe_count_toward_the_metadata_limit(
+    streaming: bool, read_link_targets: bool
+) -> None:
+    """The target of a RAR 1.5-4 symlink is its data, which the reader keeps from the
+    pipe, whether or not the listing reads it."""
+    count, size = 40, 4096
+    raw = _rar4_links(count, size)
+
+    def targets(limit: int) -> list[str | None]:
+        config = ArchiveyConfig(
+            listing_limits=ListingLimits(max_metadata_bytes=limit),
+            format_options=[RarOptions(decompressor="unrar")],
+            read_link_targets=read_link_targets,
+        )
+        with open_archive(_pipe(raw), pipe=True, config=config) as reader:
+            if streaming:
+                return [m.link_target for m, _ in reader.stream_members()]
+            return [m.link_target for m in reader.members_report().members]
+
+    want = "t" * size if read_link_targets else None
+    assert targets(count * (size + 100)) == [want] * count
+    with pytest.raises(ResourceLimitError, match="max_metadata_bytes"):
+        targets(count * size // 2)
+
+
+@requires_unrar_cli()
+@pytest.mark.usefixtures("rolling_unrar")
+def test_a_link_target_over_the_cap_is_not_kept_from_a_pipe() -> None:
+    """Each link is listed as from a seekable source: with no target, and reported."""
+    raw = _rar4_links(3, 4097)
+    with open_archive(_pipe(raw), pipe=True, config=_config(None)) as reader:
+        assert isinstance(reader, rar_forward_reader.RarForwardReader)
+        members = [m for m, _ in reader.stream_members()]
+        assert reader._held_data == {}
+    with open_archive(io.BytesIO(raw)) as seekable:
+        expected = seekable.members()
+        assert [m.link_target for m in members] == [None] * 3
+        assert [[d.message for d in m.diagnostics] for m in members] == [
+            [d.message for d in m.diagnostics] for m in expected
+        ]
+        assert all(m.diagnostics for m in members)
 
 
 # --- Members built by hand: a late cut, extra-area padding ------------------------
