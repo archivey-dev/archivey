@@ -1271,7 +1271,8 @@ def _image_with_a_split_block_list(first: bytes, second: bytes) -> tuple[bytes, 
     of the file's block list, to lie half in each of the two metadata blocks.
     """
     packed = zlib.compress(second)
-    data = first + packed
+    # The zeros keep the inode table out of the read buffer that serves the data.
+    data = first + packed + bytes(256 * 1024)
     file = _inode(2, 3) + struct.pack("<IIII", 96, 0xFFFFFFFF, 0, 4 * 4096)
     file += struct.pack("<IIII", len(first) | 1 << 24, len(packed), 0, 0)
     target = 8192 - 2 - 4 - 32 - 24  # the list's second entry then starts at 8190

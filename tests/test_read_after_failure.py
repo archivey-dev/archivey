@@ -312,7 +312,7 @@ def test_a_pipe_refuses_to_read_on_after_an_interrupt(
 
 def test_a_pipe_reads_on_after_a_source_error() -> None:
     """A failed read of a pipe takes nothing from it, so the retry goes on."""
-    data = random.Random(5).randbytes(200_000)
+    data = random.Random(5).randbytes(800_000)  # past two read buffers
 
     class _Pipe(FailsAfter, NonSeekableBytesIO):
         pass

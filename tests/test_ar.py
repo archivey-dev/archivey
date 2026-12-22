@@ -834,7 +834,8 @@ def test_a_pass_read_that_raised_keeps_the_bytes_buffered_before_it(mode: str) -
 def test_a_source_error_inside_a_header_is_not_a_truncation(streaming: bool) -> None:
     """The walk's buffer ends inside the second header, and the source raises on the
     rest: the listing raises that error, not a cut found in the header's first part."""
-    buffer = 64 * 1024
+    # From Python 3.15 the buffer that detection reads through is the larger one.
+    buffer = max(64 * 1024, io.DEFAULT_BUFFER_SIZE)
     first = buffer - 8 - 60 - 20  # the magic, this header, 20 bytes of the next one
     source = FailsOnce(_ar((b"a", bytes(first)), (b"b", b"next")))
     with open_archive(source, streaming=streaming) as reader:

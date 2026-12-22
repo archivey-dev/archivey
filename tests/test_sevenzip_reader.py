@@ -3244,7 +3244,7 @@ def test_a_seek_in_an_encrypted_member_that_raised_leaves_the_right_bytes_at_tel
 ):
     """A seek moves the ciphertext source, then reads the block before the target. When
     that read raises, the cipher and the position are still the old ones."""
-    payload = random.Random(82).randbytes(20_000)
+    payload = random.Random(82).randbytes(400_000)  # past one read buffer
     packed = _aes_encrypt(payload, "secret")
     source = FailsOnce(
         _archive(
@@ -3265,6 +3265,6 @@ def test_a_seek_in_an_encrypted_member_that_raised_leaves_the_right_bytes_at_tel
             assert stream.read(100) == payload[:100]
             source.arm()
             with pytest.raises(OSError, match="failed once"):
-                stream.seek(9_600)
+                stream.seek(300_000)
             at = stream.tell()
             assert stream.read(300) == payload[at : at + 300]
