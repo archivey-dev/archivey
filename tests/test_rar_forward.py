@@ -368,6 +368,7 @@ def _owner_archive(
                 pack_lo=len(comment),
                 unp_lo=len(comment),
                 block_type=0x7A,
+                crc32=zlib.crc32(comment),
             )
             blocks.append({"type": 0x7A, "header": bytearray(cmt), "data": comment})
     blocks.append(end)

@@ -12,7 +12,9 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import struct
 import subprocess
+import zlib
 from pathlib import Path
 
 import pytest
@@ -27,8 +29,9 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.backends.rar import reader as rar_reader, unrar as rar_unrar
+from archivey.internal.backends.rar.crypto import _rar3_key_iv, _rar3_s2k
 from tests.conftest import requires, requires_binary, requires_unrar_cli
-from tests.rar_util import replace_password_checks
+from tests.rar_util import _rar3_block, replace_password_checks
 
 _RAR = Path(__file__).parent / "fixtures" / "rar"
 _RAR5 = _RAR / "encryption_stored_sizes__.rar"
@@ -378,3 +381,56 @@ def test_encrypted_rar4_symlinks_extract(tmp_path: Path) -> None:
         archive.extract_all(tmp_path)
     assert (tmp_path / "symlink_to_file1.txt").read_bytes() == b"Hello, world!"
     assert os.readlink(tmp_path / "subdir_link") == "subdir"
+
+
+def _rar4_stored(name: bytes, data: bytes, key: bytes, iv: bytes, salt: bytes) -> bytes:
+    """A stored RAR 2.9-4 member encrypted under ``key`` and ``iv``."""
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    encryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+    packed = encryptor.update(data + bytes(-len(data) % 16)) + encryptor.finalize()
+    fixed = struct.pack(
+        "<LLBLLBBHL",
+        len(packed),
+        len(data),
+        3,  # Unix
+        zlib.crc32(data),
+        1 << 21 | 1 << 16,
+        29,
+        0x30,  # stored
+        len(name),
+        0o100644,
+    )
+    flags = 0x8000 | 0x0004 | 0x0400  # LONG_BLOCK, PASSWORD, SALT
+    return _rar3_block(0x74, flags, fixed + name + salt) + packed
+
+
+@requires("cryptography")
+@pytest.mark.parametrize("candidates", ["one", "list"])
+def test_a_rar4_password_with_an_emoji_reads_members_of_either_writer(
+    monkeypatch: pytest.MonkeyPatch, candidates: str
+) -> None:
+    """``rar`` for Linux hashes the low 16 bits of a character above U+FFFF; a program
+    with 16-bit characters hashes its two UTF-16 units. One archive can hold members
+    of both, here with an empty and a one-byte member, whose CRC32 proves little."""
+    _refuse_processes(monkeypatch)
+    password = "\U0001f600pw"
+    units = [ord(char) & 0xFFFF for char in password]
+    data = b"Rar!\x1a\x07\x00" + _rar3_block(0x73, 0, bytes(6))
+    expected = {}
+    contents = (b"", b"x", b"stored and encrypted\n", b"written elsewhere\n")
+    for index, content in enumerate(contents):
+        salt = bytes([index]) * 8
+        if index == 3:
+            key, iv = _rar3_s2k(password, salt)
+        else:
+            key, iv = _rar3_key_iv(struct.pack(f"<{len(units)}H", *units), salt)
+        data += _rar4_stored(b"%d.txt" % index, content, key, iv, salt)
+        expected[f"{index}.txt"] = content
+    data += _rar3_block(0x7B, 0x4000, b"")
+    given: PasswordInput = password if candidates == "one" else ["wrong", password]
+    with open_archive(io.BytesIO(data), config=_NONE, password=given) as archive:
+        for name, content in expected.items():
+            assert archive.read(name) == content
+        read = {m.name: s.read() for m, s in archive.stream_members() if s is not None}
+    assert read == expected

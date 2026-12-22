@@ -140,9 +140,13 @@ from archivey.internal.backends.rar.passwords import (
     _password_as_str,
     _undecodable_with_candidate,
 )
-from archivey.internal.backends.rar.rar3 import decode_rar3_cmt_text
+from archivey.internal.backends.rar.rar3 import (
+    RAR3_AES_EXTRACT_VERSION,
+    decode_rar3_cmt_text,
+)
 from archivey.internal.backends.rar.rar5 import (
     _RAR5_XENC_AES256,
+    RAR5_XENC_TWEAKED,
 )
 from archivey.internal.backends.rar.rolling import (
     RollingVolumes,
@@ -595,12 +599,7 @@ _RAR_HOST_OS_UNIX = 3
 # Listed, not derived from the map above: a host added there is not a birth-time host
 # until someone says so, since its slot would otherwise flow into ``created``.
 _RAR_BIRTH_TIME_HOSTS = frozenset({0, 1, _RAR_HOST_OS_WIN32, 4, 5})
-
-# The extract version of a RAR3/4 member whose data is AES-128 encrypted (RAR 2.9 and
-# later). Earlier versions used RAR 2.0's own cipher, which archivey does not decrypt.
-_RAR3_AES_EXTRACT_VERSION = 29
 _RAR_METHOD_MAX = 0x35  # RAR M5
-_RAR_ENCDATA_FLAG_TWEAKED_CHECKSUMS = 0x02
 _RAR5_XREDIR_WINDOWS_JUNCTION = 3
 
 
@@ -945,7 +944,7 @@ def _crc_is_tweaked(info: RarMemberInfo) -> bool:
     enc = info.file_encryption
     if enc is None:
         return False
-    return bool(enc.flags & _RAR_ENCDATA_FLAG_TWEAKED_CHECKSUMS)
+    return bool(enc.flags & RAR5_XENC_TWEAKED)
 
 
 def _member_hashes(info: RarMemberInfo) -> dict[HashAlgorithm, bytes]:
@@ -2689,7 +2688,7 @@ class RarReader(BaseArchiveReader):
         return (
             raw.rar3_salt is not None
             and raw.extract_version is not None
-            and raw.extract_version >= _RAR3_AES_EXTRACT_VERSION
+            and raw.extract_version >= RAR3_AES_EXTRACT_VERSION
         )
 
     def _decrypts_natively(self, raw: RarMemberInfo) -> bool:
@@ -2706,7 +2705,10 @@ class RarReader(BaseArchiveReader):
     def _stored_data_cipher(
         self, raw: RarMemberInfo, password: str | bytes
     ) -> AesParams:
-        """The AES key and IV for a :meth:`_natively_decryptable` member's data."""
+        """The AES key and IV for a :meth:`_natively_decryptable` member's data.
+
+        A RAR 2.9-4 password with a character above U+FFFF has two forms, and the
+        member's CRC32 over a decryption picks one (:meth:`RarKdfCache.rar3_for`)."""
         if self._archive.version == 5:
             enc = raw.file_encryption
             assert enc is not None and enc.iv is not None
@@ -2715,7 +2717,20 @@ class RarReader(BaseArchiveReader):
             )
             return AesParams(key=key, iv=enc.iv)
         assert raw.rar3_salt is not None
-        key, iv = self._passwords.kdf_cache.rar3(password, raw.rar3_salt)
+
+        def reads(key: bytes, iv: bytes) -> bool:
+            try:
+                crc = self._decrypted_digest(raw, AesParams(key=key, iv=iv))
+            except TruncatedError:
+                return False
+            return crc == raw.crc32
+
+        key, iv = self._passwords.kdf_cache.rar3_for(
+            password,
+            raw.rar3_salt,
+            reads,
+            proof=raw.file_size >= PASSWORD_CONFIRM_MIN_VERIFIED_BYTES,
+        )
         return AesParams(key=key, iv=iv)
 
     def _stored_natively_checkable(self, raw: RarMemberInfo) -> bool:
@@ -2753,14 +2768,29 @@ class RarReader(BaseArchiveReader):
         its BLAKE2sp when it records no CRC32; ``None`` when it records neither.
 
         A RAR5 digest the writer tweaked (``ConvertHashToMAC``) is compared after the
-        same transform under this password's HashKey. Memory is one chunk.
+        same transform under this password's HashKey.
         """
         if raw.crc32 is None and raw.blake2sp_hash is None:
             return None
+        digest = self._decrypted_digest(raw, self._stored_data_cipher(raw, password))
+        if _crc_is_tweaked(raw):
+            enc = raw.file_encryption
+            assert enc is not None
+            hash_key = rar5_hash_key(
+                password, enc.salt, enc.kdf_count, kdf_cache=self._passwords.kdf_cache
+            )
+            digest = (
+                convert_crc_to_mac(digest, hash_key)
+                if isinstance(digest, int)
+                else convert_blake2sp_to_mac(digest, hash_key)
+            )
+        return digest == (raw.blake2sp_hash if raw.crc32 is None else raw.crc32)
+
+    def _decrypted_digest(self, raw: RarMemberInfo, params: AesParams) -> int | bytes:
+        """The CRC32 of a stored member decrypted with ``params``, or its BLAKE2sp when
+        it records no CRC32. Memory is one chunk."""
         blake2sp = Blake2sp() if raw.crc32 is None else None
-        stage = open_aes_decrypt_stage(
-            self._stored_data_cipher(raw, password), excluded=self._excluded
-        )
+        stage = open_aes_decrypt_stage(params, excluded=self._excluded)
         note_crypto_use(self._usage)
         view = self._direct_view(raw, raw.compress_size)
         crc = 0
@@ -2780,22 +2810,7 @@ class RarReader(BaseArchiveReader):
                 remaining -= len(plain)
         finally:
             view.close()
-        hash_key: bytes | None = None
-        if _crc_is_tweaked(raw):
-            enc = raw.file_encryption
-            assert enc is not None
-            hash_key = rar5_hash_key(
-                password, enc.salt, enc.kdf_count, kdf_cache=self._passwords.kdf_cache
-            )
-        if blake2sp is not None:
-            digest = blake2sp.digest()
-            if hash_key is not None:
-                digest = convert_blake2sp_to_mac(digest, hash_key)
-            return digest == raw.blake2sp_hash
-        assert raw.crc32 is not None
-        if hash_key is not None:
-            crc = convert_crc_to_mac(crc, hash_key)
-        return crc == raw.crc32 & 0xFFFFFFFF
+        return crc if blake2sp is None else blake2sp.digest()
 
     def _unar_path_refusal(self) -> str | None:
         """Why ``unar`` cannot be handed this archive, or ``None`` when it can.

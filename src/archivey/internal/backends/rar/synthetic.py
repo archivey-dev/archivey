@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from archivey.exceptions import CorruptionError, TruncatedError
-from archivey.internal.backends.rar.crypto import RarKdfCache
+from archivey.internal.backends.rar.crypto import RarKdfCache, aes_cbc_decrypt
 from archivey.internal.backends.rar.headers import (
     RAR5_ID,
     RAR_ID,
@@ -44,7 +44,6 @@ from archivey.internal.backends.rar.rar3 import _parse_rar3_ext_time
 from archivey.internal.backends.rar.rar5 import load_vint
 from archivey.internal.backends.rar.unar import restarts_decoder, uses_no_dictionary
 from archivey.internal.excluded_libraries import OptionalLibrary
-from archivey.internal.streams.crypto import AesParams, open_aes_decrypt_stage
 
 # RAR 1.5-4 block types and flags (``arcread.cpp`` / ``headers.hpp``).
 _RAR3_MAIN = 0x73
@@ -163,14 +162,6 @@ class StoredHeader:
     split: bool
 
 
-def _decrypt(
-    ciphertext: bytes, key: bytes, iv: bytes, excluded: frozenset[OptionalLibrary]
-) -> bytes:
-    return open_aes_decrypt_stage(AesParams(key=key, iv=iv), excluded=excluded).update(
-        ciphertext
-    )
-
-
 def _read_exact(read_at: Callable[[int, int], bytes], offset: int, size: int) -> bytes:
     data = read_at(offset, size)
     if len(data) != size:
@@ -236,7 +227,8 @@ def read_stored_header(
         else:
             salt = _read_exact(read_at, offset - 8, 8)
             key, iv = header_keys.rar3(salt)
-        raw = _decrypt(_read_exact(read_at, offset, padded), key, iv, excluded)[:size]
+        ciphertext = _read_exact(read_at, offset, padded)
+        raw = aes_cbc_decrypt(ciphertext, key, iv, excluded)[:size]
     else:
         raw = _read_exact(read_at, offset, size)
     return parse_stored_header(archive.version, raw, offset=offset, damaged=damaged)

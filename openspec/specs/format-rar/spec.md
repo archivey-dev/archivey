@@ -255,7 +255,7 @@ it. It recomputes the total rather than reusing the walk's, which is kept per li
 | RAR4 or RAR5 archive under `max_members` whose stored names weigh more than `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` at parse (`open_archive`), including `stream_members()` / `streaming=True` |
 | Volume set whose members are split across volumes, `max_metadata_bytes` at exactly what registration weighs | Opens and lists: a split member's name is weighed once |
 | RAR 1.5-4 member whose stored `CMT` comment, attached after the member was weighed, takes the total past `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` from the header walk at parse (`open_archive`); at exactly the total, opens and lists the comment |
-| RAR 1.5-4 or RAR5 `CMT` comment the walk reads (its bytes in the file, within the 256 KiB compressed cap, not encrypted or split) whose packed bytes alone are over `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` at parse, before its bytes are read |
+| RAR 1.5-4 or RAR5 `CMT` comment the walk reads (its bytes in the file, within the 256 KiB compressed cap, not split, and plain or under encrypted headers) whose packed bytes alone are over `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` at parse, before its bytes are read |
 | Solid compressed `CMT` comments that each declare 1 byte over up to 256 KiB of packed data | Weighed by their packed bytes: `ResourceLimitError` naming `max_metadata_bytes` at parse once their sum passes it |
 
 ### Requirement: Expose RAR file-version history members
@@ -751,9 +751,10 @@ middle or at its end, SHALL list the members of the volumes present and then rai
 `TruncatedError` (the requirement below). A later volume is one whose RAR5 MAIN or RAR
 3.0+ end block records a volume number above 0, or whose first member continues an
 earlier volume; a RAR 1.5 / 2.x volume records neither, so one whose first member starts
-on its boundary reads as volume 1, as in `unrar`. A RAR5 part whose file flags say its
-unpacked size is unknown (`0x0008`; `rar a -v -si` sets it on every part of a member read
-from stdin but the last) SHALL NOT give the member's `size` when another source does:
+on its boundary reads as volume 1, as in `unrar`. A part whose unpacked size is unknown
+(`rar a -v -si` writes it on every part of a member read from stdin but the last: the
+RAR5 file flag `0x0008`, or a RAR 1.5-4 size of all ones, 32 bits or with
+`FILE_LARGE` 64) SHALL NOT give the member's `size` when another source does:
 the size comes from a later part that knows it, and a plaintext stored member that no
 part sizes SHALL take its whole packed size in place of the declared value, as `unrar`
 reads such a member to the end of its packed data. A member no part sizes that is
@@ -776,7 +777,7 @@ ends, and `unrar` 7.00 then prints the padding and fails the CRC, as the read do
 | Open explicit ordered stream volumes | Metadata parses in order; data reads materialize volumes for `unrar` if needed |
 | Out-of-order volume | Error instead of partial or garbled output |
 | Missing volume (first, middle or last) | Members of the volumes present listed, then `TruncatedError` |
-| `rar a -v -si` set, stored or compressed | One member whose `size` is the last part's; reads, streams and extracts whole |
+| `rar a -v -si` set, RAR5 or RAR 2.9-4, stored or compressed | One member whose `size` is the last part's; reads, streams and extracts whole |
 | Compressed member with the size-unknown flag on every part | Lists `size=None`, `member_state_final` false; a full read returns the data and fills `size` |
 | Same, in a solid archive read by `stream_members()` | Every member reads whole; one extra `unrar` run for that member, none for the members after it |
 
@@ -1069,13 +1070,13 @@ itself silent. Counting them against the listing bound instead is rejected: that
 archive `unrar` lists, over headers that are optional metadata.
 
 The gates that slice a SERVICE payload out of the archive — the stored-comment gate and the
-quick-open gate — SHALL refuse a header that stopped before it could rule encryption out,
-as they already refuse one known to be encrypted. The comment is decoded as text and the
-quick-open payload is parsed as a member table, so slicing unsettled bytes would put
-ciphertext in `ArchiveInfo.comment` or parse a member list out of it. Losing the comment, or
-falling back to the header walk, is a missing answer; the alternative is a wrong one.
-A stored comment SHALL be read only from the span the walk skips after its header, so no
-byte is read both as comment data and as a header.
+quick-open gate — SHALL refuse a header that stopped before it could rule encryption
+out. The quick-open gate SHALL refuse one known to be encrypted too. The comment is
+decoded as text and the quick-open payload is parsed as a member table, so slicing
+unsettled bytes would put ciphertext in `ArchiveInfo.comment` or parse a member list out
+of it. Losing the comment, or falling back to the header walk, is a missing answer; the
+alternative is a wrong one. A stored comment SHALL be read only from the span the walk
+skips after its header, so no byte is read both as comment data and as a header.
 
 #### Scenario: A cut-short comment header is refused and reported
 
@@ -1186,6 +1187,12 @@ only when its stored CRC matches (the CRC16 of a COMMENT subblock, the full CRC3
 `None`, as it is with `unrar`. A compressed `CMT` that declares more than 256 KiB, the
 most `rar` writes, SHALL be `None` and SHALL NOT be weighed or decoded.
 
+A stored comment SHALL be checked against the digest its header holds, and SHALL be
+`None` when it does not match, as `unrar` shows none. An encrypted `CMT`, RAR5 or
+RAR 2.9-4 (`rar a -hp -z` writes one), SHALL be decrypted with the header password, then
+read and checked as a plain one. In an archive whose headers are plain it SHALL be
+`None`: a comment SHALL NOT make the reader ask for a password.
+
 #### Scenario: unar selection matrix
 
 | Case | Expected |
@@ -1215,6 +1222,8 @@ most `rar` writes, SHALL be `None` and SHALL NOT be weighed or decoded.
 | `unar` selected, solid pass with a refused member and more than 4000 readable members | Members past the 4000th refused in the pass; each still opens on its own |
 | `unar` selected, compressed RAR 1.5 archive comment | Decoded by `unar` and checked against its CRC16 |
 | `unrar` present, RAR 2.9-4 archive comment in a compressed `CMT` SERVICE header | Decoded, checked against its CRC32, and UTF-16LE when `SUBHEAD_FLAGS_CMT_UNICODE` is set |
+| Stored RAR 2.9-4 or RAR5 comment with a changed byte | `None`; the archive opens |
+| `rar a -hp -z` archive, right password | The comment, as `unrar l` prints it |
 
 ### Requirement: Count the RAR dictionary against the decoder memory cap
 

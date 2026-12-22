@@ -2362,6 +2362,7 @@ def test_rar3_service_comment_maps_to_member_comment() -> None:
         pack_lo=len(comment),
         unp_lo=len(comment),
         block_type=0x7A,
+        crc32=zlib.crc32(comment),
     )
 
     with open_archive(
@@ -2387,6 +2388,7 @@ def test_rar3_service_comment_is_weighed_by_the_walk_as_it_attaches() -> None:
         pack_lo=len(comment),
         unp_lo=len(comment),
         block_type=0x7A,
+        crc32=zlib.crc32(comment),
     )
     blob = RAR_ID + main_hdr + file_hdr + service_hdr + comment + end_hdr
 
@@ -2449,6 +2451,7 @@ def test_rar3_service_comment_text_encoding(
         pack_lo=len(stored),
         unp_lo=len(stored),
         block_type=0x7A,
+        crc32=zlib.crc32(stored),
         attributes=attributes,
     )
     with open_archive(
@@ -2534,6 +2537,7 @@ def test_rar3_comments_decode_with_explicit_encoding(
                 pack_lo=len(stored),
                 unp_lo=len(stored),
                 block_type=0x7A,
+                crc32=zlib.crc32(stored),
             )
             + stored
         )
@@ -2553,6 +2557,7 @@ def test_rar3_comments_decode_with_explicit_encoding(
         pack_lo=len(stored),
         unp_lo=len(stored),
         block_type=0x7A,
+        crc32=zlib.crc32(stored),
     )
     data = (
         RAR_ID
@@ -2632,7 +2637,12 @@ def test_rar3_and_zip_comments_agree_on_an_undecodable_byte() -> None:
     stored = b"a\x98b"
     main_hdr, end_hdr = _rar3_main_and_end()
     archive_cmt = _rar3_file_block(
-        b"CMT", flags=0, pack_lo=len(stored), unp_lo=len(stored), block_type=0x7A
+        b"CMT",
+        flags=0,
+        pack_lo=len(stored),
+        unp_lo=len(stored),
+        block_type=0x7A,
+        crc32=zlib.crc32(stored),
     )
     rar_data = RAR_ID + main_hdr + archive_cmt + stored + end_hdr
     zip_buf = io.BytesIO()
