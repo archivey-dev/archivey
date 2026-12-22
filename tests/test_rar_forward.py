@@ -943,14 +943,16 @@ def _rar5_block(body: bytes) -> bytes:
     return struct.pack("<I", zlib.crc32(framed)) + framed
 
 
-def _rar5_stored(name: str, data: bytes, *, size: int, packed: int) -> bytes:
+def _rar5_stored(
+    name: str, data: bytes, *, size: int, packed: int, digest: bool = True
+) -> bytes:
     """A stored RAR5 FILE header that declares ``size`` unpacked and ``packed``
     packed bytes, then ``data``, which may be shorter than ``packed``."""
     fields = (
-        _rar5_vint(4)  # file flags: CRC32
+        _rar5_vint(4 if digest else 0)  # file flags: CRC32
         + _rar5_vint(size)
         + _rar5_vint(0o100644)
-        + struct.pack("<I", zlib.crc32(data))
+        + (struct.pack("<I", zlib.crc32(data)) if digest else b"")
         + _rar5_vint(0)  # stored
         + _rar5_vint(1)  # Unix
         + _rar5_vint(len(name))
@@ -971,15 +973,16 @@ def _rar5_archive(*files: bytes, end: bool = True) -> bytes:
 @requires_unrar_cli()
 @pytest.mark.usefixtures("rolling_unrar")
 @pytest.mark.parametrize("declared", [5_978 + 22, 5_978 - 22], ids=["more", "fewer"])
+@pytest.mark.parametrize("digest", [True, False], ids=["crc32", "no-digest"])
 def test_a_stored_member_whose_sizes_differ_does_not_shift_the_next(
-    declared: int,
+    declared: int, digest: bool
 ) -> None:
     """A stored member whose unpacked size is not its packed size is refused, as the
     seekable reader refuses it, and ``unrar`` writes its packed bytes: the member
     after it is placed after those and reads intact."""
     after = os.urandom(30_000)
     raw = _rar5_archive(
-        _rar5_stored("short", b"s" * 5_978, size=declared, packed=5_978),
+        _rar5_stored("short", b"s" * 5_978, size=declared, packed=5_978, digest=digest),
         _rar5_stored("after", after, size=len(after), packed=len(after)),
     )
     expected = _pass(io.BytesIO(raw), None)

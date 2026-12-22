@@ -1148,15 +1148,17 @@ class RarForwardReader(RarReader):
                 )
             )
         offset = self._pipe_end
+        marker = self._markers.get(id(raw))
         if self._can_direct_read(raw):
             mismatch = self._stored_sizes_error(member, raw)
             if mismatch is not None:
                 # Refused as the seekable reader refuses it. ``unrar`` copies a
                 # stored member up to the smaller of its two sizes, so the output
-                # after it starts there.
+                # after it, its marker first, starts there.
                 self._pipe_end = offset + min(raw.compress_size, raw.file_size)
+                if marker is not None:
+                    self._pipe_end += len(marker)
                 return refuse(mismatch)
-        marker = self._markers.get(id(raw))
         if marker is not None:
             assert size is not None
             at = offset + size

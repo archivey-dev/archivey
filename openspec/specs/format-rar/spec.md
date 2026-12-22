@@ -1738,7 +1738,7 @@ made by archivey.
 | A member of a nonsolid archive | The member |
 | A compressed member of a solid archive | Every header with packed data from the last compressed member at or before it whose own solid flag is clear, up to the member. A stored member or an entry with no data does not start the stream, whatever its flag is |
 | A stored member of a solid archive with a clear solid flag | The member |
-| A member with no packed data | No synthetic file and no program: the output is empty |
+| A member with no packed data, plain or with its password | No synthetic file and no program: the output is empty |
 | A member split across volumes | One member: the parts' data joined in order |
 | Solid archive written with `rar -s<N>`, a member in a later group | Only that group's members up to it |
 | Solid archive, its first member | The first member only; `unrar` exits after it |

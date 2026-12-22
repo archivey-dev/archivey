@@ -4191,19 +4191,19 @@ class RarReader(BaseArchiveReader):
         ``spawn`` starts the process and returns its output stream. ``plan`` gets each
         payload member, its stream size and whether its read checks a digest, and
         returns the member's offset in that output, an ``open_fn`` that serves it
-        some other way, or ``None`` to serve it exactly as ``open()`` does (a member
-        the output does not hold). A plain ``int | Callable | None`` is enough for
-        that answer; no slot type is needed.
+        some other way, or ``None`` to serve it exactly as ``open()`` does: a member
+        the output does not hold, or one it holds but the pass may not read from
+        there (no digest to check it by). A plain ``int | Callable | None`` is enough
+        for that answer; no slot type is needed.
 
         ``plan`` may keep a running cursor (the ``unrar`` pass does). This driver
         calls it once for every payload member that gets past the earlier branches,
         in listing order. It never calls it for a file copy, a non-payload member,
         or a member that runs into a missing volume (only the last member present
         can, so skipping it shifts no later offset). The rule a cursor-keeping
-        ``plan`` must keep is that it advances the cursor only for a member the
-        output carries, and answers ``None`` (or an ``open_fn``) without advancing
-        it for one the output does not; advancing it for such a member would shift
-        every later offset.
+        ``plan`` must keep is that it advances the cursor past every member the
+        output carries, whatever it answers, and never for one the output does not
+        carry; either mistake would shift every later offset.
         """
         solid: SolidBlockReader | None = None
         sources = self._file_copy_sources(copies)
@@ -4926,7 +4926,9 @@ class RarReader(BaseArchiveReader):
             return None
         if self._unar_policy is None:
             if not has_packed_data(raw):
-                return None  # read without a program (_open_member_with_program)
+                # Read without a program, or refused for its password before a decode
+                # (_open_member_with_program).
+                return None
             return SolidRun(None, self._solid_prefix(member), _known_size_floor(member))
         if uses_no_dictionary(raw):
             return None
