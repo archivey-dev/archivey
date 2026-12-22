@@ -210,9 +210,10 @@ class StitchedTar:
         ``pending``, and is refused at the next member with data unless it names that
         one, or one with no data before it (a sparse file that is all hole).
 
-        A member with data that an ``M`` header named before is like one with no data
-        up to its data: a volume that opens among its headers may have no ``M`` header,
-        or one that names a member after it."""
+        A member with data that an ``M`` header named before, or named among the
+        member's own headers, is like one with no data up to its data: a later volume
+        that opens among its headers may have no ``M`` header, or one that names a member
+        after it."""
         if pending.joins:
             left = [join for join in pending.joins if not _names(join, entry)]
             pending.joins = left if entry.stored_size == 0 else []
@@ -234,6 +235,7 @@ class StitchedTar:
             in_headers = join.at < entry.data_offset
             if in_headers and join.size is not None:
                 pending.announced.append(join)
+                named = named or _names(join, entry)
             if _continues(join, entry):
                 continue
             if named and in_headers and join.offset == 0:

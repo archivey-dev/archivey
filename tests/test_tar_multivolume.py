@@ -47,6 +47,7 @@ def _sparse(rnd: random.Random) -> bytes:
 def _expected() -> dict[str, dict[str, bytes]]:
     """What each fixture set holds, rebuilt the way the README says it was made."""
     rnd, later = random.Random(20261218), random.Random(20261222)
+    in_name = random.Random(20261223)
     long_name = "d/" + "long-name-" * 12 + "end.bin"
     basic = {
         "a.txt": b"first member\n" * 60,
@@ -131,6 +132,10 @@ def _expected() -> dict[str, dict[str, bytes]]:
             "a.bin": later.randbytes(8192),
             "s" * 120: bytes(131072) + later.randbytes(9216),
             "z.txt": b"after sparse\n" * 20,
+        },
+        "named-in-long-name": {
+            "a.bin": in_name.randbytes(500),
+            "n" * 200 + "/end.bin": in_name.randbytes(1),
         },
     }
 
