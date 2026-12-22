@@ -273,12 +273,35 @@ def find_plugins(only: str | None = None) -> tuple[FoundPlugin, ...]:
 
     One whose metadata has no name is left out: ``providers=`` could not name it."""
     points: dict[str, list[metadata.EntryPoint]] = {}
-    for point in metadata.entry_points(group=ENTRY_POINT_GROUP):
+    for point in _entry_points():
         name = None if point.dist is None else _field(point.dist, "Name")
         if name is not None:
             points.setdefault(_normalized(name), []).append(point)
-    names = sorted(points) if only is None else [n for n in points if n == only]
+    names = (
+        sorted(points)
+        if only is None
+        else [n for n in points if n == _normalized(only)]
+    )
     return tuple(_one_owner(_read(name, points[name]), points) for name in names)
+
+
+def _entry_points() -> Iterable[metadata.EntryPoint]:
+    # Any installed package's ``entry_points.txt`` can raise there, with whatever its
+    # parser meets, and hide everyone's. They are read one by one then, which is slower:
+    # it reads each package's name too.
+    with contextlib.suppress(Exception):
+        return metadata.entry_points(group=ENTRY_POINT_GROUP)
+    points: list[metadata.EntryPoint] = []
+    seen: set[str] = set()
+    for dist in metadata.distributions():
+        name = _field(dist, "Name")
+        # The first on ``sys.path`` hides a later one, as it does in ``entry_points``.
+        if name is None or _normalized(name) in seen:
+            continue
+        seen.add(_normalized(name))
+        with contextlib.suppress(Exception):
+            points += [p for p in dist.entry_points if p.group == ENTRY_POINT_GROUP]
+    return points
 
 
 def _read(provider: str, points: list[metadata.EntryPoint]) -> FoundPlugin:
@@ -305,10 +328,15 @@ def _read(provider: str, points: list[metadata.EntryPoint]) -> FoundPlugin:
         return bad("refused", f"the package {name!r} is not its own")
     try:
         package = _package(dist, provider, name)
-        data = _manifest_bytes(dist, package)
     except PluginRefusedError as exc:
         return bad("refused", str(exc))
-    except OSError as exc:
+    except Exception as exc:  # noqa: BLE001 - one package's damage is its own
+        # ``dist.files`` parses the list as it is asked, and a damaged one raises
+        # whatever the parser meets: ValueError, TypeError, csv.Error.
+        return bad("unreadable", f"its list of installed files is damaged: {exc}")
+    try:
+        data = _manifest_bytes(dist, package)
+    except Exception as exc:  # noqa: BLE001 - one package's damage is its own
         return bad("unreadable", f"its {MANIFEST_NAME} could not be read: {exc}")
     try:
         manifest = read_manifest(data, package=name)
@@ -377,7 +405,7 @@ def _editable_directories(dist: metadata.Distribution) -> list[str]:
     """The directories an editable install puts on ``sys.path``: the lines of its
     ``.pth`` file. None for another install."""
     try:
-        editable = json.loads(dist.read_text("direct_url.json") or "{}")
+        editable = json.loads(_text(dist, "direct_url.json") or "{}")
         if editable["dir_info"]["editable"] is not True:
             return []
     except (ValueError, KeyError, TypeError):
@@ -430,15 +458,28 @@ def _exposing(package: str) -> tuple[str, ...]:
     return tuple(owners)
 
 
+def _text(dist: metadata.Distribution, name: str) -> str | None:
+    """A file of ``dist``'s metadata, with a replacement character for each byte that is
+    not UTF-8, or ``None`` when it is missing or cannot be read."""
+    try:
+        return dist.read_text(name)
+    except UnicodeDecodeError as exc:
+        # It holds the bytes read, which nothing public gives otherwise.
+        return exc.object.decode("utf-8", "replace")
+    except (OSError, ValueError):
+        return None
+
+
 def _exposes(dist: metadata.Distribution, package: str) -> bool:
     """Whether ``dist`` installs a top-level module or package ``package``.
 
     An editable install that runs an import hook lists no directory, so it does not
-    count here. The check of each module's origin covers it."""
-    record = dist.read_text("RECORD")
+    count here, nor does a list that cannot be read: one package's damage stops no
+    other's plugin. The check of each module's origin covers both."""
+    record = _text(dist, "RECORD")
     if record is None:
         # An older layout, which lists its top-level names.
-        names: Iterable[str] = (dist.read_text("top_level.txt") or "").split()
+        names: Iterable[str] = (_text(dist, "top_level.txt") or "").split()
         return package in names
     # In the text of ``RECORD``, which is a fraction of the time ``files`` takes.
     line = rf'^"?{re.escape(package)}(?:/|\.py[cdw]?\b|\.so\b|\.[^/,]*\.(?:so|pyd)\b)'
@@ -450,7 +491,8 @@ def _exposes(dist: metadata.Distribution, package: str) -> bool:
 def _exposes_by_pth(dist: metadata.Distribution, package: str) -> bool:
     try:
         directories = _editable_directories(dist)
-    except PluginRefusedError:
+    except Exception:  # noqa: BLE001 - one package's damage is its own
+        # Refused for its import hook, or its list does not parse.
         return False
     return any(
         os.path.isdir(os.path.join(directory, package))
