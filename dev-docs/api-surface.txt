@@ -257,6 +257,7 @@ value archivey.DiagnosticCode.MEMBER_FOUND_BY_SCAN = 'member_found_by_scan'
 value archivey.DiagnosticCode.ARCHIVE_REGION_SKIPPED = 'archive_region_skipped'
 value archivey.DiagnosticCode.SALVAGE_UNAVAILABLE = 'salvage_unavailable'
 value archivey.DiagnosticCode.MEMBER_NAME_UNKNOWN = 'member_name_unknown'
+value archivey.DiagnosticCode.MEMBER_HIDDEN = 'member_hidden'
 property archivey.DiagnosticCode.group: DiagnosticGroup
 class archivey.DiagnosticPolicy()
 init archivey.DiagnosticPolicy(*, ignore: Iterable[DiagnosticCode | DiagnosticCodeStr] | None = None, raise_on: Iterable[DiagnosticCode | DiagnosticCodeStr] | None = None) -> None
@@ -921,6 +922,8 @@ code-literal archivey.diagnostics.DiagnosticCodeStr 'salvage_unavailable'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'salvage-unavailable'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member_name_unknown'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member-name-unknown'
+code-literal archivey.diagnostics.DiagnosticCodeStr 'member_hidden'
+code-literal archivey.diagnostics.DiagnosticCodeStr 'member-hidden'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'scan_directory_vanished'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'scan-directory-vanished'
 code-literal archivey.diagnostics.DiagnosticCodeStr 'member_local_name_differs'
@@ -1146,7 +1149,7 @@ field archivey.diagnostics.RegionSkippedContext.segment: int | None = None
 field archivey.diagnostics.RegionSkippedContext.volume_index: int | None = None
 method archivey.diagnostics.RegionSkippedContext.to_dict(self) -> dict[str, object]
 class archivey.diagnostics.SalvageScanContext(_JsonSafeContext)
-init archivey.diagnostics.SalvageScanContext(kind: Literal['salvage_scan'] = 'salvage_scan', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, format: str = '', method: Literal['header_search', 'held_link', 'header_repair', 'content', 'next_volume', 'stream_segment'] = 'header_search', offset: int = 0, confirmed: bool = False, unchecked: tuple[str, ...] = ('position',), volume_index: int | None = None, segment: int | None = None, decoded_offset_known: bool = True) -> None
+init archivey.diagnostics.SalvageScanContext(kind: Literal['salvage_scan'] = 'salvage_scan', archive_name: str | None = None, member_name: str = '', member_id: int | None = None, format: str = '', method: Literal['header_search', 'held_link', 'header_repair', 'content', 'next_volume', 'stream_segment', 'unlisted_header'] = 'header_search', offset: int = 0, confirmed: bool = False, unchecked: tuple[str, ...] = ('position',), volume_index: int | None = None, segment: int | None = None, decoded_offset_known: bool = True) -> None
 field archivey.diagnostics.SalvageScanContext.archive_name: str | None = None
 field archivey.diagnostics.SalvageScanContext.confirmed: bool = False
 field archivey.diagnostics.SalvageScanContext.decoded_offset_known: bool = True
@@ -1154,7 +1157,7 @@ field archivey.diagnostics.SalvageScanContext.format: str = ''
 field archivey.diagnostics.SalvageScanContext.kind: Literal['salvage_scan'] = 'salvage_scan'
 field archivey.diagnostics.SalvageScanContext.member_id: int | None = None
 field archivey.diagnostics.SalvageScanContext.member_name: str = ''
-field archivey.diagnostics.SalvageScanContext.method: Literal['header_search', 'held_link', 'header_repair', 'content', 'next_volume', 'stream_segment'] = 'header_search'
+field archivey.diagnostics.SalvageScanContext.method: Literal['header_search', 'held_link', 'header_repair', 'content', 'next_volume', 'stream_segment', 'unlisted_header'] = 'header_search'
 field archivey.diagnostics.SalvageScanContext.offset: int = 0
 field archivey.diagnostics.SalvageScanContext.segment: int | None = None
 field archivey.diagnostics.SalvageScanContext.unchecked: tuple[str, ...] = ('position',)

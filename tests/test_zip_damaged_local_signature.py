@@ -104,6 +104,33 @@ def test_a_damaged_local_signature_fails_that_member_only(
             assert content == _CONTENTS[index]
 
 
+def test_a_file_with_no_directory_lists_past_a_damaged_signature_as_a_pipe_does() -> (
+    None
+):
+    """With the directory cut off, a file read walks the local headers as a pipe does,
+    and lists the members after the damaged header too."""
+    data, offsets = _build(_CONTENTS)
+    cut = _flip(data, offsets[2] + 1)[: data.index(b"PK\x01\x02")]
+    listings = []
+    for access in ("random", "pipe"):
+        seen: list[tuple[str, bytes | str]] = []
+        source = io.BytesIO(cut) if access == "random" else _Pipe(cut)
+        with (
+            open_archive(source, pipe=access == "pipe") as archive,
+            pytest.raises(CorruptionError),
+        ):
+            for member, stream in archive.stream_members():
+                assert stream is not None
+                try:
+                    seen.append((member.name, stream.read()))
+                except CorruptionError as exc:
+                    seen.append((member.name, exc.raw_message))
+        listings.append(seen)
+    assert listings[0] == listings[1]
+    assert [name for name, _ in listings[0]] == [f"dir/file{i}.txt" for i in range(5)]
+    assert "Bad magic number for file header" in listings[0][2][1]
+
+
 def test_the_pipe_hold_is_the_rar_one() -> None:
     assert zip_local_walk._DAMAGED_HEADER_HOLD == KEEP_BYTES
 

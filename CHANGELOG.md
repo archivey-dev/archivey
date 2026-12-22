@@ -15,6 +15,11 @@ line. How to write the entry: see
 
 ### Added
 
+- Salvage mode (`ArchiveyConfig(salvage=SalvageLimits())`, `--salvage`) reads ZIP. It
+  lists the members past damage in a ZIP with no usable index, and in an undamaged ZIP
+  the members its index leaves out, such as those of an archive another one was appended
+  to. These carry the new `DiagnosticCode.MEMBER_HIDDEN`, and nothing is raised for
+  them.
 - `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
   (the totals of `parent=`), with no `seekable_members` at any level and no copy up
   front. When the inner archive seeks back in a member that has to be decoded (a

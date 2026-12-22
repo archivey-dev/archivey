@@ -1103,6 +1103,32 @@ streaming write via data descriptors and no longer does — the requirement went
 than edited around. The format-level fact it rested on survives in §1: a ZIP records late
 sizes in a DD, which is why bit 3 exists at all.
 
+### 2.6 Salvage mode
+
+With `ArchiveyConfig(salvage=SalvageLimits())` the reader works out which bytes the
+listed members, the directory and the end records take, and searches the rest for local
+headers (`zip/salvage.py`; the claims are `ZipReader._entry_claim` and
+`_walked_claims`). The default already lists what the directory holds, and with no
+usable directory what a walk over the local headers reaches (§2.2), so the search adds
+only:
+
+- members past the place where that walk stops: a destroyed local header, a last member
+  whose damaged size stepped over others, a start lost further than the walk scans;
+- members the directory of an intact archive leaves out: an archive with another one
+  appended, an entry deleted from the directory alone, members after the end record.
+
+The first kind carries `MEMBER_FOUND_BY_SCAN`, the second `MEMBER_HIDDEN`. An archive
+with an entry whose local header cannot be read counts as damaged. Bytes searched with
+no header in them are reported (`ARCHIVE_REGION_SKIPPED`) in an intact archive too, so
+an APK's signing block gives one.
+
+A local header has no checksum. What follows the data confirms it: a ZIP record, the end
+of the searched bytes, or for stored data its CRC-32. Only stored data is worth a CRC
+pass: an inner ZIP's headers are visible in it, and would be listed as members. A bit-3
+member's end is found by its descriptor, whose compressed size must be the distance from
+the data's start with a ZIP record after it. So a member whose descriptor or next header
+is destroyed is listed with no size and does not read.
+
 ## 3. In the wild
 
 **ZIP is the container other formats are built on.** JARs, wheels, APKs, zipapps, OOXML
@@ -1471,7 +1497,7 @@ move.
 ./scripts/test.sh tests/test_zip.py tests/test_zip_aes.py \
     tests/test_zip_native_codecs.py tests/test_zip_multipassword.py \
     tests/test_volumes.py tests/test_volume_missing_part.py \
-    tests/test_zip_extra_fields.py
+    tests/test_zip_extra_fields.py tests/test_zip_salvage.py
 ```
 
 | Claim |
@@ -1488,6 +1514,7 @@ move.
 | Spanned set with a part missing names it; its last part alone, an explicit list of the wrong length or out of order (the archive starting inside the join, or the end record not in the last part), and an unjoinable segment are `TruncatedError`; the message for parts out of order says so |
 | A numbered part that is not on disk is `FileNotFoundError`, not an incomplete set |
 | Split checks do not fire on single-volume archives |
+| Salvage: intact archives read the same, hidden and past-damage members are listed and read, random damage only adds members, the limits hold (`tests/test_zip_salvage.py`) |
 | `7z -v` set joined, read across a part boundary, opened from any part |
 | Numbered-part discovery, ordering and gap rejection, `.zNN` left alone |
 | Joiner caches a few Path handles, cursor on sequential read |
