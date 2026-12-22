@@ -2720,9 +2720,10 @@ class TarReader(BaseArchiveReader):
         A zero block ends the members. An ``x`` or ``L`` header right before it is
         left unused, as GNU tar 1.35 lists such an archive, with no diagnostic. Only
         the *second* marker block is checked: reading two here would demand a third
-        block of trailing zeros and wrongly flag a minimal ``tar -b1`` trailer. A short
-        or empty read is a truncated or absent trailer, reported as
-        ``ARCHIVE_EOF_MARKER_MISSING`` under the ordinary diagnostic policy.
+        block of trailing zeros and wrongly flag a minimal ``tar -b1`` trailer. A stream
+        that ends inside or before that block is a truncated or absent trailer, reported
+        as ``ARCHIVE_EOF_MARKER_MISSING`` under the ordinary diagnostic policy; a codec
+        that fails there raises its own error.
 
         A non-null block there, after a zero block with members listed, means the
         end-of-archive marker itself is damaged: every member before it is listed and
@@ -2764,7 +2765,15 @@ class TarReader(BaseArchiveReader):
             # streaming reader is (task 2.5). No member read runs here: the pass
             # closed its last stream (``_move_on``) before this end check.
             stream = walker.stream_after_end()
-            chunk = stream.read(BLOCKSIZE)
+            # A codec stream hands back the bytes before damage and raises on the next
+            # read (ADR 0014), so a short block is the archive's end only once a read
+            # returns nothing. Taking the first short read for the end would drop a
+            # failed checksum over the members already read.
+            chunk = b""
+            while len(chunk) < BLOCKSIZE and (
+                more := stream.read(BLOCKSIZE - len(chunk))
+            ):
+                chunk += more
         if len(chunk) == BLOCKSIZE and chunk == bytes(BLOCKSIZE):
             self._verify_nothing_but_zeros_to_eof(stream)
             return

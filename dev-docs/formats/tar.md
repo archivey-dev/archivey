@@ -226,7 +226,9 @@ the number is converted, so a value of thousands of digits is that same refusal.
   2. A stream that ran out where a header should start, or inside one, emits
      `ARCHIVE_EOF_MARKER_MISSING` under the ordinary policy, a warning by default. After
      a zero block the check reads the next block, the second trailer block. A null
-     block is a good trailer, and a short or empty read is reported as above. A
+     block is a good trailer, and a stream that ends inside or before it is reported as
+     above. A codec that fails there (a checksum over the members, reached at the end of
+     a TAR with no record padding) raises its own error. A
      non-null block after a zero block, with at least one member listed, means the
      listing is whole and only the end-of-archive marker is damaged, so it is
      `ARCHIVE_EOF_MARKER_MISSING` (`expected_marker="second_zero_block"`,
