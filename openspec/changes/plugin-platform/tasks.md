@@ -186,6 +186,8 @@
   "has an outer stream" property in place of the CLI's container list, the speed-up
   codecs and "may be replaced" as entry fields; a test that core's source names no
   moved format outside the hint table
+  (done: the policy's two tables, the speed-up codecs and "may be replaced", all read
+  from `format_table`; left: the two public queries and the source test)
 - [ ] 2.1 `ContainerFormat`, `StreamFormat`, `OptionalLibrary` as open string types and
   `CompressionAlgorithm` as an open non-string type, with core's constants;
   construction checks spelling only and touches no registry; membership is checked

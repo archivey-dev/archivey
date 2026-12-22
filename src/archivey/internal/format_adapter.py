@@ -106,7 +106,7 @@ from archivey.internal.format_args import (
     add_plugin_spellings,
     plugin_spelling_clash,
 )
-from archivey.internal.format_table import HandlerEntry, load
+from archivey.internal.format_table import HandlerEntry, load, replaceable_containers
 from archivey.internal.logs import detection as detection_logger
 from archivey.internal.naming import emit_member_name_normalized, normalize_member_name
 from archivey.internal.nesting import MAX_NESTED_DEPTH, reading_inside
@@ -4650,25 +4650,6 @@ def _extensions(
     return extensions
 
 
-# The built-in containers a plugin can replace (``FormatPolicy(replace=)``): the ones an
-# indexed plugin can read. TAR, ar, CPIO and RAW_STREAM read in one pass, and DIRECTORY
-# is not a file.
-REPLACEABLE_CONTAINERS = frozenset(
-    {
-        ContainerFormat.ZIP,
-        ContainerFormat.SEVEN_Z,
-        ContainerFormat.RAR,
-        ContainerFormat.ISO,
-        ContainerFormat.SQUASHFS,
-        ContainerFormat.XAR,
-        ContainerFormat.CAB,
-        ContainerFormat.LHA,
-        ContainerFormat.ARJ,
-        ContainerFormat.DMG,
-    }
-)
-
-
 def check_replacement(container: object, plugin: object) -> None:
     """Refuse a ``FormatPolicy(replace={container: plugin})`` entry that cannot be used.
 
@@ -4680,9 +4661,9 @@ def check_replacement(container: object, plugin: object) -> None:
             f"{call} takes ContainerFormat keys, got {container!r} "
             f"({type(container).__name__})."
         )
-    if container not in REPLACEABLE_CONTAINERS:
+    if container not in replaceable_containers():
         names = ", ".join(
-            sorted(f"ContainerFormat.{c.name}" for c in REPLACEABLE_CONTAINERS)
+            sorted(f"ContainerFormat.{c.name}" for c in replaceable_containers())
         )
         raise _UsageValueError(
             f"{call} cannot replace ContainerFormat.{container.name}; it takes {names}."
