@@ -491,13 +491,22 @@ this step supports, the driver starts with the codec's finder at offset 0. Segme
 then holds no bytes and has no member; `ARCHIVE_REGION_SKIPPED` covers the bytes before
 the first unit found. A single-file stream lists `.segment-0002` onwards; a compressed
 TAR walks every segment with an unknown offset. When nothing is found, the open raises
-as it does today. `detect_format()` does not change.
+as it does today.
 
 **A damaged first unit with its magic intact.** Detection finds the codec, and the
 damage shows at the open probe (§6) or at the TAR walk's first step over the codec.
 Under salvage neither raises: segment 1 holds the bytes the default hands out before the
 damage (none, when the probe fails first), and the segment search starts after the
 failed unit's start, as at any later damage. Without salvage, both raise as today.
+
+Detection cannot see the TAR, CPIO or ar archive inside a first unit that does not
+decode, and answers with the bare codec. A single-file reader would then list the rest
+as one blob, where the same file with its start *gone* lists members. So in salvage
+mode, when the detection probe of the decoded head meets damage and the extension names
+one of those containers over the codec found, detection answers with that format
+(`GUESS`, `detected_by="extension"`). A head that decodes, or that is cut short, keeps
+today's answer. `detect_format(config=)` with the same config agrees; without salvage
+`detect_format()` does not change.
 
 ### 11. Accelerators, isolation, limits
 

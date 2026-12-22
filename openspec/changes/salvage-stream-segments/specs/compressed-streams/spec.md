@@ -151,7 +151,9 @@ unit is found, the open SHALL raise as it does without salvage.
 When detection finds the codec but its first unit is damaged, the open probe and the
 first step of a container walk SHALL NOT raise in salvage mode: segment 1 SHALL hold
 what the default hands out before the damage, and the segment search SHALL start after
-the failed unit's start.
+the failed unit's start. When that damage hides what the stream holds from detection,
+and the extension names a TAR, CPIO or ar archive over the codec found, detection SHALL
+answer, in salvage mode only, with the format the extension names.
 
 #### Scenario: lost start of a compressed stream
 
@@ -161,4 +163,5 @@ the failed unit's start.
 | `.xz` with its first 4 KiB deleted | `data.segment-0002` and later members |
 | Same file renamed `.bin`, no `format=` | Raises as today |
 | `.bz2` whose first block is damaged, magic intact | Opens; `data` holds no bytes; `data.segment-0002` from the next block |
+| `.tar.bz2` whose first block is damaged, no `format=` | TAR members of the later blocks |
 | The same, salvage off | Raises at open as today |

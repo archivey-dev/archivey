@@ -260,6 +260,10 @@ listing ends in the default member's error.
   and the format came from `format=` or the file's extension, there is no default
   member, and the first one found is `.segment-0002`. When nothing is found, the open
   raises as usual.
+- A first unit that does not decode also hides a TAR, CPIO or ar archive from detection,
+  which answers with the bare codec. In salvage mode a name such as `x.tar.bz2` then
+  decides (`detection._resolve_single_file_or_tar`), so the file lists its members and
+  not one segment of archive bytes. A stream with no name still lists the segment.
 - The other codecs read as the default and record `SALVAGE_UNAVAILABLE`.
 
 ### 2.3 Member data
