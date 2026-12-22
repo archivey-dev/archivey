@@ -736,11 +736,11 @@ def test_detection_from_mid_positioned_stream() -> None:
 # ---------------------------------------------------------------------------
 
 
-_ZSTD_SKIPPABLE_MAGIC = 0x184D2A50
+_SKIPPABLE_MAGIC = 0x184D2A50
 
 
-def _skippable_frame(payload: bytes, *, magic: int = _ZSTD_SKIPPABLE_MAGIC) -> bytes:
-    """One zstd skippable frame: magic, little-endian uint32 size, then the payload."""
+def _skippable_frame(payload: bytes, *, magic: int = _SKIPPABLE_MAGIC) -> bytes:
+    """One skippable frame (zstd and LZ4 share them): magic, little-endian size, payload."""
     return struct.pack("<II", magic, len(payload)) + payload
 
 
@@ -786,12 +786,12 @@ def test_zstd_skippable_frames_alone_are_not_a_zstd_claim() -> None:
 def test_zstd_skippable_frame_larger_than_the_prefix_is_not_claimed() -> None:
     # A legal 1 MiB skippable frame: the walk cannot reach the frame behind it inside the
     # peeked prefix, and must decline rather than extend the read.
-    data = struct.pack("<II", _ZSTD_SKIPPABLE_MAGIC, 1 << 20) + _zstd_frame()
+    data = struct.pack("<II", _SKIPPABLE_MAGIC, 1 << 20) + _zstd_frame()
     with pytest.raises(FormatDetectionError):
         detect_format(io.BytesIO(data))
 
 
-def test_zstd_skippable_walk_arithmetic() -> None:
+def test_skippable_walk_arithmetic() -> None:
     # The walk itself: exact arithmetic over the peeked bytes, no decoding. `None` is the
     # declined answer (a declared size past the prefix), distinct from offset 0.
     from archivey.internal.streams.codecs.skippable_frames import skippable_prefix_end
@@ -806,9 +806,7 @@ def test_zstd_skippable_walk_arithmetic() -> None:
     )
     assert skippable_prefix_end(chained + b"tail") == 49
     assert skippable_prefix_end(chained) == 49  # skippable-only: an offset, not a claim
-    assert (
-        skippable_prefix_end(struct.pack("<II", _ZSTD_SKIPPABLE_MAGIC, 1 << 20)) is None
-    )
+    assert skippable_prefix_end(struct.pack("<II", _SKIPPABLE_MAGIC, 1 << 20)) is None
 
 
 # One LZ4 frame and one legacy stream (``lz4 -l``) of ``b"lz4 payload\n"``,
