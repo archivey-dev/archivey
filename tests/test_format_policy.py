@@ -52,7 +52,8 @@ from archivey.formats import (
     register_format,
 )
 from archivey.internal.detection import probe_config
-from archivey.internal.format_adapter import REPLACEABLE_CONTAINERS, registration_scope
+from archivey.internal.format_adapter import registration_scope
+from archivey.internal.format_table import replaceable_containers
 from archivey.types import OptionalLibrary
 from tests.test_codec_api import TAR_TOY, TOY, ToyHandler, ToyStream, toy_compress
 from tests.test_format_api import _ENTRIES, _MAGIC, _plugin_with, build_toya
@@ -712,7 +713,7 @@ def test_a_replacement_is_not_given_a_raw_sector_image(tmp_path: Path) -> None:
 
 def test_the_containers_a_plugin_can_replace() -> None:
     """The set ``FormatPolicy.replace`` and the plugin guide name, and no more."""
-    assert REPLACEABLE_CONTAINERS == {
+    assert replaceable_containers() == {
         C.ZIP,
         C.SEVEN_Z,
         C.RAR,

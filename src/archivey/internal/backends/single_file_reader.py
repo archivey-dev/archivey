@@ -38,7 +38,6 @@ from archivey.cost import (
 )
 from archivey.diagnostics import Diagnostic, DiagnosticCode, DiagnosticContext
 from archivey.exceptions import ArchiveyError, StreamNotSeekableError
-from archivey.format_policy import _STREAM_METHODS
 from archivey.internal.base_reader import (
     BaseArchiveReader,
     ReadBackend,
@@ -52,6 +51,7 @@ from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
     new_occurrence_id,
 )
+from archivey.internal.format_table import stream_methods
 from archivey.internal.naming import (
     COMPRESSED_TAR_SHORT_SUFFIXES,
     infer_member_name_from_archive,
@@ -191,7 +191,7 @@ def _stream_compression(
     same way lists. Empty for a stream no ``CompressionAlgorithm`` member names
     (uu, base64, a plugin codec): ``UNKNOWN`` means a method archivey
     cannot decode, and these decode."""
-    method = _STREAM_METHODS.get(stream) if isinstance(stream, StreamFormat) else None
+    method = stream_methods().get(stream) if isinstance(stream, StreamFormat) else None
     return () if method is None else (CompressionMethod(method),)
 
 
