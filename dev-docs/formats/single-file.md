@@ -107,13 +107,13 @@ Seven codecs have magic at offset 0, declared on their codec descriptor in
 `internal/streams/codecs/` and aggregated by the detector: gzip `1f 8b`, bzip2 `BZh`,
 xz `fd 37 7a 58 5a 00`, lzip `LZIP`, zstd `28 b5 2f fd`, LZ4 `04 22 4d 18` (and its legacy
 stream `02 21 4c 18`), `.Z` `1f 9d`.
-zstd also matches behind a run of skippable frames ([`zstd-lz4.md`](zstd-lz4.md) §2.1).
-The other three have none that is safe to trust, and are found by a **content probe**
-that decodes a bounded sample: LZMA Alone, then zlib, then Brotli, in that order. The
-steps run strongest signal first — near magic, the SFX scan, far magic, content probes,
-extension — so a probe only sees what nothing stronger claimed. By default a probe runs
-only when the source's extension names its format; `always_probe_content=True` and
-`open_stream` run them all
+zstd and LZ4 (frame or legacy stream) also match behind a run of skippable frames
+([`zstd-lz4.md`](zstd-lz4.md) §2.1). The other three have none that is safe to trust,
+and are found by a **content probe** that decodes a bounded sample: LZMA Alone, then
+zlib, then Brotli, in that order. The steps run strongest signal first — near magic, the
+SFX scan, far magic, content probes, extension — so a probe only sees what nothing
+stronger claimed. By default a probe runs only when the source's extension names its
+format; `always_probe_content=True` and `open_stream` run them all
 ([`topics/detection.md`](../topics/detection.md) §2.6).
 [`topics/detection.md`](../topics/detection.md) has the order and why.
 
@@ -343,10 +343,10 @@ trailer, zlib's Adler-32, the end of an xz stream, lzip member or LZMA Alone pay
 and the end the bzip2, zstd and LZ4 libraries report for one stream. For bzip2, LZMA
 Alone, zstd and LZ4, `FramedDecoder` in `internal/streams/codecs/framed_decoder.py` runs one
 library decompressor per stream and starts another only when the next bytes are that
-codec's magic (a zstd skippable frame counts), so a concatenated file still reads as one
-payload. LZMA Alone has no magic; the next bytes start a stream when the header's
-properties byte is one liblzma decodes and byte 13, the range coder's first byte, is
-zero, which every LZMA encoder writes and text almost never has. That is how
+codec's magic (a skippable frame counts, for zstd and LZ4), so a concatenated file still
+reads as one payload. LZMA Alone has no magic; the next bytes start a stream when the
+header's properties byte is one liblzma decodes and byte 13, the range coder's first
+byte, is zero, which every LZMA encoder writes and text almost never has. That is how
 `lzma.LZMAFile` reads a concatenated `.lzma` too, and a second stream's dictionary is
 checked against `max_decoder_memory` like the first. Past the end, zero bytes are
 padding, as `tar` pads its records, only when they run to the end of the file; the first
