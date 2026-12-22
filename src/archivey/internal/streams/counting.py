@@ -317,12 +317,12 @@ class BudgetDrawStream(DelegatingStream):
     def _seek(self, offset: int, whence: int) -> int:
         budget = self._budget
         room = budget._bytes_room()
+        size = self.try_get_size()
         if whence == io.SEEK_SET:
             target: int | None = offset
         elif whence == io.SEEK_CUR:
             target = self._pos + offset
         else:
-            size = self.try_get_size()
             target = None if size is None else size + offset
             if target is None and room is not None:
                 # The end is not known without decoding to it: read there from the
@@ -332,14 +332,18 @@ class BudgetDrawStream(DelegatingStream):
                 self._pos = self._reach
                 while self.read(budget._step()):
                     pass
+        if target is not None and size is not None:
+            # Past the end there is nothing to decode.
+            target = min(target, size)
         if target is not None and room is not None and target - self._reach > room:
             # Refused before the decoder decodes the gap. Nothing was decoded, so
             # nothing is drawn: the room stays for other reads.
             budget._refuse_bytes(target - self._reach, "a seek")
         self._pos = self._inner.seek(offset, whence)
-        if self._pos > self._reach:
-            gap = self._pos - self._reach
-            self._reach = self._pos
+        reached = self._pos if size is None else min(self._pos, size)
+        if reached > self._reach:
+            gap = reached - self._reach
+            self._reach = reached
             budget._draw_bytes(gap)
         return self._pos
 

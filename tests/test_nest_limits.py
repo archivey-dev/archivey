@@ -1283,3 +1283,20 @@ def test_a_nested_member_drained_by_the_outer_walk_is_charged_once(size: int) ->
     # drained included.
     share = int(str(raised.value).split(", ")[1].split(" of them")[0])
     assert share == decoded // 2
+
+
+def test_a_seek_past_a_members_end_draws_only_its_bytes() -> None:
+    """The gap past the end is not decoded, so it leaves the budget for other reads and
+    is not refused."""
+    blob = _stored_zip({"a.bin": b"a" * 100, "b.bin": b"b" * 100})
+    config = ArchiveyConfig(decoder_limits=DecoderLimits(max_nest_decoded_bytes=1_000))
+    with archivey.open_archive(
+        io.BytesIO(blob), config=config, seekable_members=True
+    ) as reader:
+        with reader.open("a.bin") as stream:
+            assert stream.seek(950) == 950
+            assert stream.read() == b""
+            assert stream.seek(5_000) == 5_000
+            assert stream.seek(-10, io.SEEK_END) == 90
+            assert stream.read() == b"a" * 10
+        assert reader.read("b.bin") == b"b" * 100
