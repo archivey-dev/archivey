@@ -462,6 +462,10 @@ in-process reports its likely size with `__pypy__.add_memory_pressure`, as PyPy'
 
 A decoder's `close` also ends its liblzma decoders with `ffi.release` and cancels their
 pressure, because only the stream declares the real dictionary (up to 4 GiB uncapped).
+It lets go of its `bz2` decoder too, which has no way to be ended. PyPy frees a chain of
+objects with finalizers one link per collection, so the 3.5 MB decoder at the bottom of a
+closed `tar.bz2`'s streams stayed for 12 collections (PyPy 3.11.15), and now goes at the
+first. zstd and brotli decoders are not dropped this way, and nothing has measured them.
 Pinned by `tests/test_decoder_memory_pressure.py`: each estimate exactly, and 1,600 dropped
 xz decoders in a fresh interpreter, where the last 800 must add under 2 GiB through `/proc`.
 With the accounting, the growth levels off at whatever pressure PyPy lets build before a

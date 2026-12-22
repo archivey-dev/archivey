@@ -3,7 +3,7 @@
 ## Purpose
 
 The backend registry maps detected archive formats to stateless read backend
-factories. It knows core and optional formats at import time, reports
+factories. It knows core and optional formats from the first use on, reports
 availability with install hints, and keeps format detection separate from backend
 selection.
 
@@ -16,25 +16,24 @@ selection.
 | `archive-reading` | `open_archive()` calls detection then registry selection |
 | `error-handling` | `FormatDetectionError`, `PackageNotInstalledError`, `UnsupportedFeatureError` |
 | `packaging-and-extras` | Extras that satisfy optional dependencies |
+| `format-manifest` | Core's format table, which the registry registers on its first use |
 
 ## Requirements
 
-### Requirement: Backends self-register at import time
+### Requirement: Core's backends register from its format table on first use
 
-The system SHALL register all known core and optional backends when `archivey`
-imports. Optional library-backed backends (ZST, LZ4) and optional 7z writing
-SHALL be imported behind `try/except ImportError` guards and registered
-regardless of dependency availability. Missing dependencies make a format known
-but unavailable, not unknown, and import MUST NOT fail.
+The system SHALL register all known core and optional backends from core's format table
+(`format-manifest`) on the registry's first use, not when `archivey` imports. A missing
+optional dependency SHALL make a format known but unavailable, not unknown, and the
+import and the registration MUST NOT fail.
 
-Each backend SHALL declare dependency metadata as data. Availability SHALL be
-derived centrally from the module-or-`None` sentinel idiom (`_optional("lz4")`
-returns module or `None`), not per-backend booleans. 7z and RAR reading are
-native and known; RAR data reads additionally require the external `unrar` binary
-at read time. That binary SHALL be counted as an optional tool (see *Format support is
-tri-state and compositional*): RAR reports PARTIAL, with `unrar` in `missing`, when no
-usable RARLAB `unrar` or `rar` is on `PATH`, and a member read that needs it raises
-`PackageNotInstalledError`.
+Each backend SHALL declare dependency metadata as data. Availability SHALL be derived
+centrally from the module-or-`None` sentinel idiom (`_optional("lz4")` returns module
+or `None`), not per-backend booleans. 7z and RAR reading are native and known; RAR data
+reads additionally require the external `unrar` binary at read time. That binary SHALL
+be counted as an optional tool (see *Format support is tri-state and compositional*):
+RAR reports PARTIAL, with `unrar` in `missing`, when no usable RARLAB `unrar` or `rar`
+is on `PATH`, and a member read that needs it raises `PackageNotInstalledError`.
 
 ```python
 example = _optional("example")
@@ -49,18 +48,19 @@ class ExampleReadBackend(ReadBackend):
         assert example is not None
         ...
 
-register_reader(ExampleReadBackend)
+# core's table: ModuleEntry("archivey.internal.backends.example:ExampleReadBackend")
 ```
 
-The sentinel SHALL type-check cleanly under Pyrefly and ty because uses occur
-behind `is not None` or equivalent registry-selection guarantees.
+The sentinel SHALL type-check cleanly under Pyrefly and ty because uses occur behind
+`is not None` or equivalent registry-selection guarantees.
 
-#### Scenario: import registration matrix
+#### Scenario: registration matrix
 
 | Case | Expected |
 | --- | --- |
-| `import archivey` with no optional extras | Core formats plus native 7z/RAR register; supported formats show FULL/PARTIAL where applicable |
-| A backend's optional dependency absent at import | No `ImportError`; its format absent from supported formats but present in known formats with NONE support and install hint |
+| `import archivey` with no optional extras | No backend registers and no reader module is imported |
+| First use of the registry with no optional extras | Core formats plus native 7z/RAR register; supported formats show FULL/PARTIAL where applicable |
+| A backend's optional dependency absent at first use | No `ImportError`; its format absent from supported formats but present in known formats with NONE support and install hint |
 
 ### Requirement: Backend classes are stateless factories
 
