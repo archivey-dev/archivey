@@ -48,9 +48,10 @@ where its plugin is not registered. A call that uses a container or stream name 
 format goes by, in `format=` or in a `FormatPolicy`, SHALL raise `ArchiveyUsageError`
 before it reads the source, and so SHALL a stream's name used as a container and the
 reverse, with an error that names the format meant. `FormatPolicy.allows()` and
-`allows_library()` SHALL raise it too, never answer from a policy that a call refuses.
-Iterating over either type, `len()`, `X["NAME"]` and `X.__members__`, which the enums
-had, SHALL work with a `DeprecationWarning` until the minor release after 0.7.
+`allows_library()` SHALL raise it too, for the policy's own names and for the format
+`allows()` is asked about, never answer for a format or from a policy that a call
+refuses. Iterating over either type, `len()`, `X["NAME"]` and `X.__members__`, which the
+enums had, SHALL work with a `DeprecationWarning` until the minor release after 0.7.
 
 Constructing `ArchiveFormat` SHALL convert plain strings to the two name types: a
 constant's value or name, in any case and with `-` and `_` interchangeable, gives the

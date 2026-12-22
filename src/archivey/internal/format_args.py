@@ -65,6 +65,7 @@ from archivey.internal.enum_args import normalize_spelling, spelling_table
 from archivey.internal.excluded_libraries import is_stdlib
 from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
 from archivey.internal.open_names import (
+    OpenName,
     _Named,
     core_names,
     core_spellings,
@@ -194,19 +195,26 @@ def unknown_library(
         *get_registry().plugin_libraries(),
         *(module for handler in replacements for module in handler.requires),
     ]
-    if any(module == name or module.startswith(f"{name}.") for module in known):
-        return None
+    # First: ``compression`` holds ``compression.zstd``, and is not a package itself.
     if is_stdlib(name):
         what = "archivey itself" if name == "archivey" else "a standard library module"
         return f"{name!r}, {what}, which cannot be turned off."
+    if any(module == name or module.startswith(f"{name}.") for module in known):
+        return None
     for module in known:
         if name.startswith(f"{module}."):
             return f"{name!r}, a module inside {module!r}: list the package."
         if module.lower() == name.lower():
             return f"{name!r}, which nothing decodes with; did you mean {module!r}?"
-    installed = "." not in name and module_installed(name)
+    package = name.partition(".")[0]
+    installed = module_installed(package)
     if installed and not excluded:
-        return None
+        if package == name:
+            return None
+        return f"{name!r}, a module inside {package!r}: list the package."
+    constant = core_spellings(OptionalLibrary).get(normalize_spelling(name))
+    if constant is not None:
+        return f"{name!r}, which nothing decodes with; did you mean {constant!r}?"
     accepted = ", ".join(repr(lib.value) for lib in core_names(OptionalLibrary))
     advice = (
         "excluding it would turn nothing off. To keep a plugin from a package it does "
@@ -231,7 +239,7 @@ def unknown_method(name: CompressionAlgorithm) -> str | None:
     return f"{name!r}, a method no decoder of archivey's or a plugin's goes by."
 
 
-def _checked_names(fmt: ArchiveFormat, *, call: str) -> ArchiveFormat:
+def checked_names(fmt: ArchiveFormat, *, call: str) -> ArchiveFormat:
     """``fmt``, once both its names are known to belong to a format."""
     for name in (fmt.container, fmt.stream):
         problem = unknown_name(name)
@@ -370,8 +378,8 @@ def coerce_archive_format(
     if value is None and allow_none:
         return None
     if isinstance(value, ArchiveFormat):
-        return _checked_names(value, call=call)
-    # Before the string branch, and this ordering is the point: the two name types are
+        return checked_names(value, call=call)
+    # Before the string branch, and this ordering is the point: the open name types are
     # strings, and so are the members of several of our enums, whose value is often
     # exactly an extension spelling. Read as a string, ``ContainerFormat.TAR`` would
     # coerce to ``ArchiveFormat.TAR``: the caller's half-specified assertion silently
@@ -383,7 +391,7 @@ def coerce_archive_format(
     if isinstance(value, StreamFormat):
         # Earns its own message: it is half of the pair, so naming the pairs ends it.
         _reject_stream_format(value, call=call)
-    if isinstance(value, (Enum, ContainerFormat)):
+    if isinstance(value, (Enum, OpenName)):
         _reject_wrong_type(value, call=call, expected="an ArchiveFormat")
     if isinstance(value, str):
         key = normalize_spelling(value)
@@ -407,7 +415,7 @@ def coerce_stream_or_archive_format(
     if value is None:
         return None
     if isinstance(value, ArchiveFormat):
-        return _checked_names(value, call=call)
+        return checked_names(value, call=call)
     if isinstance(value, StreamFormat):
         problem = unknown_name(value)
         if problem is not None:
@@ -417,7 +425,7 @@ def coerce_stream_or_archive_format(
     # as a spelling. ``ContainerFormat.ZIP`` would then coerce to
     # ``ArchiveFormat.ZIP``, refused only later by ``_resolve_stream_format``, for an
     # unrelated reason and with an unrelated message.
-    if isinstance(value, (Enum, ContainerFormat)):
+    if isinstance(value, (Enum, OpenName)):
         _reject_wrong_type(
             value, call=call, expected="a StreamFormat or an ArchiveFormat"
         )
@@ -446,10 +454,8 @@ def _usage_error_for(value: object) -> type[ArchiveyUsageError]:
     return _UsageValueError if isinstance(value, str) else _UsageTypeError
 
 
-def _reject_wrong_type(
-    value: Enum | ContainerFormat, *, call: str, expected: str
-) -> NoReturn:
-    """Refuse a container name or an enum member as a *type* error.
+def _reject_wrong_type(value: Enum | OpenName, *, call: str, expected: str) -> NoReturn:
+    """Refuse an enum member, or an open name of another type, as a *type* error.
 
     Reported as the wrong type rather than as an unrecognised spelling, which is what it
     is: ``ContainerFormat.TAR`` is not a misspelling of anything, it is half of the pair

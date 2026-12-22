@@ -133,9 +133,10 @@ def _coerce_libraries(
 ) -> frozenset[OptionalLibrary]:
     """``exclude_libraries=`` or ``only_libraries=`` as a frozenset of names.
 
-    A string that spells one of archivey's own packages in any case, or with ``-`` for
-    ``_``, gives its constant; any other is an import name as written, which
-    :meth:`FormatPolicy._check_names` looks up when a call starts.
+    A string that spells the import name of one of archivey's own packages in any case,
+    or with ``-`` for ``_``, gives its constant. A constant's name (``"BZIP3"``) does
+    not: it may be another package's import name. Any other string is kept as written,
+    for :meth:`FormatPolicy._check_names` to look up when a call starts.
     """
     if isinstance(values, (str, bytes)) or not isinstance(values, Iterable):
         raise _UsageTypeError(
@@ -144,7 +145,8 @@ def _coerce_libraries(
             "{OptionalLibrary.PYPPMD}."
         )
     libraries = frozenset(
-        coerce_name(value, OptionalLibrary, call=_CALL, param=param) for value in values
+        coerce_name(value, OptionalLibrary, call=_CALL, param=param, values_only=True)
+        for value in values
     )
     stdlib = sorted(lib.value for lib in libraries if lib.lower() in _STDLIB_CODECS)
     if stdlib:
@@ -663,10 +665,15 @@ class FormatPolicy:
         """Whether ``fmt`` may open under this policy.
 
         Raises:
-            ArchiveyUsageError: The policy lists a name that no format goes by, as
-                opening an archive with it does.
+            ArchiveyUsageError: ``fmt`` or the policy has a name that no format goes
+                by, as when an archive is opened with it.
         """
-        self._check_names("FormatPolicy.allows()")
+        # Imported here: the arguments' module reads the registry's tables.
+        from archivey.internal.format_args import checked_names
+
+        call = "FormatPolicy.allows()"
+        self._check_names(call)
+        checked_names(fmt, call=call)
         return self._refusal(fmt) is None
 
     def allows_library(self, module: OptionalLibrary | str) -> bool:
