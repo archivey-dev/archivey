@@ -258,6 +258,21 @@ def test_a_package_another_distribution_has_too_does_not_run(
     assert ran == []
 
 
+@pytest.mark.parametrize("name", ["zoo_a.py.bak", "zoo_a.so.1", "zoo_a.abi3.so.old"])
+def test_a_file_that_is_no_module_makes_no_second_owner(site: Path, name: str) -> None:
+    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    _install(site, "rival", {name: ""})
+    assert isinstance(_load("zoo-alpha", "zoo_a.reader:Handler"), type)
+
+
+def test_a_quoted_path_in_the_list_makes_a_second_owner(site: Path) -> None:
+    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    _install(site, "rival", {"other.txt": ""})
+    _append(site, "rival", "RECORD", b'"zoo_a.py",,\n')
+    with pytest.raises(PluginRefusedError, match="rival"):
+        _load("zoo-alpha", "zoo_a.reader:Handler")
+
+
 def test_a_package_no_distribution_lists_does_not_run_in_its_place(
     site: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ran: list[str]
 ) -> None:
@@ -458,6 +473,23 @@ def test_a_damaged_list_still_names_a_second_owner(site: Path, ran: list[str]) -
     with pytest.raises(PluginRefusedError, match="rival"):
         _load("zoo-alpha", "zoo_a.reader:Handler")
     assert ran == []
+
+
+@pytest.mark.parametrize("number", ["9" * 5000, "0x" + "f" * 5000], ids=["dec", "hex"])
+@pytest.mark.parametrize(
+    "line", ["api = {}", 'api = "1.0"\n[[format]]\nname = {}'], ids=["api", "name"]
+)
+def test_a_number_past_pythons_digit_limit_stops_only_its_own_plugin(
+    site: Path, line: str, number: str
+) -> None:
+    _install(site, "zoo-alpha", _package("zoo_a"), points="a = zoo_a")
+    files = _package("zoo_b") | {"zoo_b/archivey-manifest.toml": line.format(number)}
+    _install(site, "zoo-beta", files, points="b = zoo_b")
+    ours = [p for p in find_plugins() if p.provider.startswith("zoo-")]
+    assert [(p.provider, p.status) for p in ours] == [
+        ("zoo-alpha", "found"),
+        ("zoo-beta", "unreadable"),
+    ]
 
 
 @pytest.mark.parametrize("name", ["zoo-alpha", "Zoo_Alpha", "zoo.alpha"])
