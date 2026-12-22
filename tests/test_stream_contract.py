@@ -27,8 +27,9 @@ import inspect
 import io
 import textwrap
 import threading
+import zlib
 from collections.abc import Callable, Mapping, Set as AbstractSet
-from typing import TYPE_CHECKING, BinaryIO, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 import pytest
 from _pytest.mark import ParameterSet
@@ -38,7 +39,11 @@ from archivey.internal.backends.rar.copy_sources import _TeeBlock
 from archivey.internal.backends.rar.forward import ForwardSource
 from archivey.internal.backends.rar.forward_reader import _ForwardMemberStream
 from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
-from archivey.internal.backends.sevenzip.reader import _FolderEndCheck, _ReadAheadStream
+from archivey.internal.backends.sevenzip.reader import (
+    _FolderChecks,
+    _FolderEndCheck,
+    _ReadAheadStream,
+)
 from archivey.internal.backends.tar.reader import _DecodeThroughSkips
 from archivey.internal.backends.zip.forward_reader import _Replay, _SpoolView
 from archivey.internal.backends.zip.local_walk import _HeldBytes
@@ -58,6 +63,7 @@ from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.blocks import BlockStream
 from archivey.internal.streams.codecs.rapidgzip_select import _StdlibSeekContract
 from archivey.internal.streams.codecs.segmented import SegmentedStream
+from archivey.internal.streams.codecs.zlib_codec import _ZlibAdlerCheckStream
 from archivey.internal.streams.counting import (
     CountingReader,
     OutputCountingStream,
@@ -1049,11 +1055,20 @@ def _member_ratio_check(inner: BinaryIO) -> io.IOBase:
     return cast("io.IOBase", check)
 
 
+def _zlib_adler_check(inner: BinaryIO) -> io.IOBase:
+    # The trailer matches, so only bytes summed at the wrong offsets ask for the views,
+    # and there are none.
+    return _ZlibAdlerCheckStream(
+        cast("Any", inner), views=cast("Any", None), trailer=zlib.adler32(DATA)
+    )
+
+
 # An inner of this kind that the class never meets.
 _RETRY_INNER_NOT_MET: dict[tuple[type, str], str] = {
     (ZipCryptoDecryptStream, "seek-moves"): (
         "it reads a view of the archive, whose seek moves nothing before the next read"
     ),
+    (_ZlibAdlerCheckStream, "forward-only"): "rapidgzip's stream seeks",
 }
 
 
@@ -1062,6 +1077,9 @@ def _every_failure_params() -> list[ParameterSet]:
         *_retry_params(),
         pytest.param(None, _aes, id="AesDecryptStream", marks=requires("cryptography")),
         pytest.param(None, _member_ratio_check, id="MemberRatioCheck"),
+        pytest.param(
+            _ZlibAdlerCheckStream, _zlib_adler_check, id="_ZlibAdlerCheckStream"
+        ),
     ]
 
 
@@ -1092,6 +1110,36 @@ def test_every_failed_read_or_seek_can_be_retried(
     assert check_every_failure_can_be_retried(
         inner, seekable=seekable, seek_moves=mode == "seek-moves"
     )
+
+
+def test_a_failed_seek_that_moved_does_not_fail_the_folder_checksum() -> None:
+    """The folder hash is told nothing of where a failed seek left the decoder. Bytes
+    hashed on from the old offset would end at the folder's size with a wrong CRC."""
+    data = bytes(range(256)) * 40
+    inner = FailsOnceAtCall(data, 0, seekable=True, seek_moves=True)
+    wrong: list[int] = []
+
+    def mismatch(crc: int, _tail: bool | None) -> None:
+        wrong.append(crc)
+
+    stream = _FolderChecks(
+        inner,
+        size=len(data),
+        folder_crc=zlib.crc32(data),
+        anchors=(),
+        on_folder_match=lambda: None,
+        on_folder_mismatch=mismatch,
+        on_key_proved=lambda: None,
+    )
+    assert stream.read(1000) == data[:1000]
+    inner.fail_at_call(1)
+    with pytest.raises(OSError, match="failed once"):
+        stream.seek(0)
+    at = stream.tell()
+    assert at == 500  # the inner moved half way
+    # Up to where the old offset would reach the folder's size.
+    assert stream.read(len(data) - 1000) == data[at : at + len(data) - 1000]
+    assert not wrong
 
 
 def _check_readall_retry(
