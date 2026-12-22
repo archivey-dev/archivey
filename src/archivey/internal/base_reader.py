@@ -269,6 +269,8 @@ from archivey.internal.streams.streamtools import (
 from archivey.internal.streams.streamtools.binaryio import ask_resume_offset
 from archivey.internal.streams.verification import (
     SpanningCheckError,
+    ask_verification_proofs,
+    drop_spanning_ceiling,
     raise_member_level,
 )
 from archivey.internal.streams.verify import CustomDigests
@@ -1393,6 +1395,9 @@ class BaseArchiveReader(ArchiveReader):
         # later ``verify_all()`` must still return the members they cover. A check
         # that passes later takes its entry out (``_spanning_check_ran``).
         self._spanning_unreachable: dict[object, SpanningCheckError] = {}
+        # Where the outer codec stood when a walk ended with no damage and without its
+        # checksum (``_raise_members_the_codec_checked``); ``None`` otherwise.
+        self._codec_unchecked_to: int | None = None
 
         # --- Solid runs (``_solid_run``) -----------------------------------------
         # How far open() has decoded each solid run. The first open that decodes again
@@ -5939,6 +5944,8 @@ class BaseArchiveReader(ArchiveReader):
         self, parent: OperationToken
     ) -> tuple[tuple[ArchiveMember, ArchiveyError], ...]:
         """Read every member that has something left to prove; the ones that failed."""
+        if not self._streaming:
+            self._run_outer_codec_check(parent)
         failures: list[tuple[ArchiveMember, ArchiveyError]] = []
         spanning: list[SpanningCheckError] = []
         retry_next: set[int] = set()
@@ -6051,6 +6058,96 @@ class BaseArchiveReader(ArchiveReader):
         ``failed`` holds the ids of the members whose read failed. Each check passes
         (``_spanning_check_ran``) or keeps its failure for every later call
         (``_spanning_unreachable``). The default has none."""
+
+    def _outer_codec(self) -> BinaryIO | None:
+        """The codec stream the whole archive is read from (a ``.tar.gz``'s), or
+        ``None``. A backend that returns one calls
+        :meth:`_raise_members_the_codec_checked` at the end of its walk and overrides
+        :meth:`_codec_covers`."""
+        return None
+
+    def _codec_covers(self, member: ArchiveMember) -> bool:
+        """Whether ``member`` is a file whose data is a slice of the outer codec's
+        decoded bytes, which that codec's whole-stream checksum covers."""
+        raise NotImplementedError
+
+    def _raise_members_the_codec_checked(self) -> None:
+        """Raise every listed file to ``CHECKSUM`` when the outer codec's checksum
+        covered it.
+
+        Runs when a walk has ended, at the codec's end, where its whole-stream checksum
+        (a gzip trailer, a bzip2 stream CRC) is checked. When the codec stream proves it
+        matched over a decode from its start with no gap, every member's bytes passed
+        it, read or not (``verification-level-redesign``, the spanning checks). A walk
+        cut short raises nothing. When the walk ended without that proof because a frame
+        has no check, the members marked as covered fall to what their own reads reach
+        (``drop_spanning_ceiling``). When the check exists and did not cover this
+        decode, the archive ends early or a pass went back for a member behind the walk
+        (:meth:`_open_member_in_walk`). Both are treated as damage: the members keep the
+        ceiling and are failures of every later ``verify_all()``
+        (``_note_spanning_unreachable``), which first decodes the stream once more to
+        tell the two apart (:meth:`_run_outer_codec_check`).
+        """
+        codec = self._outer_codec()
+        if codec is None:
+            return
+        self._codec_unchecked_to = None
+        proofs = ask_verification_proofs(codec)
+        if not (proofs.ended and proofs.content):
+            if proofs.frame_unchecked or not proofs.content_possible:
+                # A frame with no check: no read of this archive can check every
+                # byte. That is the format, not damage.
+                for member in self._listed:
+                    drop_spanning_ceiling(member, Verification.LENGTH)
+            else:
+                self._codec_unchecked_to = codec.tell()
+                self._note_spanning_unreachable("codec", self._listed, None)
+            return
+        self._spanning_check_ran("codec")
+        for member in self._listed:
+            if self._codec_covers(member):
+                raise_member_level(member, Verification.CHECKSUM, Verification.CHECKSUM)
+
+    def _run_outer_codec_check(self, parent: OperationToken) -> None:
+        """Let the outer codec's checksum run before ``verify_all()`` reads a member.
+
+        It counts only over one decode from start to end. A pass that starts while the
+        walk is part-way (the caller left an earlier pass) goes back for the members
+        behind the walk, which breaks that decode. So:
+
+        - A walk that is part-way is finished first, forward from where it stands.
+        - A walk that ended after such a pass has the codec decode its stream again, as
+          far as the walk read it.
+
+        Either way the members the checksum then proves have nothing left to read, so
+        this replaces the decode their reads would take. A decode that fails, or that
+        ends without the check, leaves the members as failures.
+        """
+        codec = self._outer_codec()
+        if codec is None or not ask_verification_proofs(codec).content_possible:
+            return
+        if self._listed and not self._walk_done:
+            self._members_report(parent=parent)
+        left = self._codec_unchecked_to
+        if left is None:
+            return
+        try:
+            with self._translated_errors():
+                codec.seek(0)
+                while left:
+                    self._state.check_open("verify_all()")
+                    chunk = codec.read(min(left, _VERIFY_ALL_CHUNK))
+                    if not chunk:
+                        return
+                    left -= len(chunk)
+                # The codec's end checks run on the read that finds nothing more.
+                codec.read(1)
+        except CorruptionError as exc:
+            if from_source_callback(exc):
+                raise
+            self._note_spanning_unreachable("codec", self._listed, exc)
+            return
+        self._raise_members_the_codec_checked()
 
     def _awaiting_spanning_checks(self) -> set[int]:
         """The ids of the members of each check that spans members and has not passed.

@@ -166,7 +166,6 @@ from archivey.internal.streams.streamtools import (
 from archivey.internal.streams.streamtools.binaryio import read_blocking, source_name
 from archivey.internal.streams.verification import (
     ask_verification_proofs,
-    drop_spanning_ceiling,
     mark_spanning_checksum,
     raise_member_level,
 )
@@ -611,8 +610,8 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
     restart point past where it is, that seek decodes every byte in between anyway,
     but a seek clears the stream's "read from the start with no gap" proof, so the
     codec's whole-stream checksum (a gzip trailer) could no longer count for the
-    members (``TarReader._raise_members_the_codec_checked``). This handle reads those
-    bytes instead, at the same decoding cost, and keeps the proof. A skip that a
+    members (``BaseArchiveReader._raise_members_the_codec_checked``). This handle reads
+    those bytes instead, at the same decoding cost, and keeps the proof. A skip that a
     restart point can jump (an indexed codec: bgzip, Seekable Zstandard) still seeks,
     since its bytes are never decoded. A restart point of rapidgzip's index does not
     count: rapidgzip indexes only output its prefetch has decoded, so that seek would
@@ -2627,43 +2626,14 @@ class TarReader(BaseArchiveReader):
         del walker.followed[followed:]
         return not isinstance(entry, TarEntry)
 
-    def _raise_members_the_codec_checked(self) -> None:
-        """Raise every listed file to ``CHECKSUM`` when the codec's checksum covered it.
+    @override
+    def _outer_codec(self) -> BinaryIO | None:
+        return self._owned_codec_stream
 
-        Runs when a walk has ended. On a compressed tar the end-of-archive checks read
-        on to the codec's end, where its whole-stream checksum (a gzip trailer, a
-        bzip2 stream CRC) is checked. When the codec stream proves it matched over a
-        decode from its start with no gap, every member's bytes passed it, read or not
-        (``verification-level-redesign``, the spanning checks). A sparse member's holes
-        are not stored bytes, so it is left to its own reads. A walk cut short raises
-        nothing. When the walk ended without that proof because a frame has no
-        check, the members marked as covered fall to what their own reads reach
-        (``drop_spanning_ceiling``). When the check exists and the walk did not reach
-        it, most likely because the archive ends early, that is treated as damage:
-        they keep the ceiling and are failures of every later ``verify_all()``
-        (``_note_spanning_unreachable``).
-        """
-        codec = self._owned_codec_stream
-        if codec is None:
-            return
-        proofs = ask_verification_proofs(codec)
-        if not (proofs.ended and proofs.content):
-            if proofs.frame_unchecked or not proofs.content_possible:
-                # A frame with no check: no read of this archive can check every
-                # byte, so the members marked as covered fall to what their own
-                # reads reach. That is the format, not damage.
-                for member in self._listed:
-                    drop_spanning_ceiling(member, Verification.LENGTH)
-            else:
-                # The check exists but this walk did not reach it, most likely
-                # because the archive ends early. Treated as damage: the ceiling
-                # stays and the covered members are failures of verify_all().
-                self._note_spanning_unreachable("codec", self._listed, None)
-            return
-        self._spanning_check_ran("codec")
-        for member in self._listed:
-            if member.is_file and self._member_data_is_stream_bytes(member):
-                raise_member_level(member, Verification.CHECKSUM, Verification.CHECKSUM)
+    @override
+    def _codec_covers(self, member: ArchiveMember) -> bool:
+        # A sparse member's holes are not stored bytes, so it is left to its own reads.
+        return member.is_file and self._member_data_is_stream_bytes(member)
 
     @override
     def _pass_reads_through_walk(self) -> bool:
