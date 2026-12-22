@@ -550,6 +550,25 @@ def test_a_name_does_not_make_a_container_of_a_whole_first_block(
         assert detect_format(path, config=SALVAGE).format == ArchiveFormat.BZ2
 
 
+def test_a_damaged_head_that_decodes_keeps_the_bare_codec(tmp_path: Path) -> None:
+    """A known limit (review K4): the first block hands out wrong bytes and fails its
+    check only at its end, past the bytes detection decodes. ``format=`` names the
+    container."""
+    from tests.test_salvage_segments_xz import _stream
+
+    tar = _tar()
+    raw = bytearray(tar.raw)
+    raw[257:262] = b"wrong"
+    blob, starts = _stream(bytes(raw), block=100_000)
+    data = bytearray(blob)
+    data[starts[1][0] - 1] ^= 0xFF
+    path = tmp_path / "z.tar.xz"
+    path.write_bytes(data)
+    assert detect_format(path, config=SALVAGE).format == ArchiveFormat.XZ
+    names, _error = _listing(bytes(data), salvage=True, format=ArchiveFormat.TAR_XZ)
+    assert tar.names[-1] in names
+
+
 def _header_damaged_tar() -> tuple[bytes, str]:
     """The fixture's tar with one member header in what becomes segment 2 damaged
     (its checksum fails), compressed, then block 3 damaged: the member's name."""

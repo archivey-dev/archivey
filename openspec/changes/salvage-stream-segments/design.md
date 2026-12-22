@@ -505,7 +505,9 @@ as one blob, where the same file with its start *gone* lists members. So in salv
 mode, when the detection probe of the decoded head meets damage and the extension names
 one of those containers over the codec found, detection answers with that format
 (`GUESS`, `detected_by="extension"`). A head that decodes, or that is cut short, keeps
-today's answer. `detect_format(config=)` with the same config agrees; without salvage
+today's answer. Damage that a unit's check finds only at its end can give a head of
+wrong bytes that decodes; detection then keeps the bare codec, and `format=` names the
+container. `detect_format(config=)` with the same config agrees; without salvage
 `detect_format()` does not change.
 
 ### 11. Accelerators, isolation, limits

@@ -264,6 +264,8 @@ listing ends in the default member's error.
   which answers with the bare codec. In salvage mode a name such as `x.tar.bz2` then
   decides (`detection._resolve_single_file_or_tar`), so the file lists its members and
   not one segment of archive bytes. A stream with no name still lists the segment.
+  Damage that a unit's check finds only at its end can give a head of wrong bytes that
+  decodes; detection then keeps the bare codec, and `format=` names the container.
 - The other codecs read as the default and record `SALVAGE_UNAVAILABLE`.
 
 ### 2.3 Member data
