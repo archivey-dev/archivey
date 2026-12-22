@@ -1328,20 +1328,6 @@ def _solid_damage_after(
     return current if service else "member"
 
 
-def _restarts_solid(member: RarMemberInfo, *, damaged: bool) -> bool:
-    """Whether the decoder restarts at ``member``: a file with its own solid flag
-    clear. Nothing before it reaches its data or the data after it, so the walk's
-    solid-damage mark ends there and nothing before it marks its group. A directory
-    has no data and restarts nothing. A RAR 1.3-1.5 member (``UNP_VER`` 15 or lower)
-    never sets the flag (:func:`_settle_rar15_solid`), so it never restarts here.
-    A ``damaged`` header (one that failed its CRC) never restarts: its flag may be
-    the damaged byte."""
-    if damaged or member.file_solid or member.is_directory:
-        return False
-    version = member.extract_version
-    return version is None or version > 15
-
-
 def _forward_hold_note(source: BinaryIO) -> str:
     """What to add to a damaged-header stop on a pipe whose held bytes ran out.
 

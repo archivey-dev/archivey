@@ -367,7 +367,10 @@ skipped, as `unrar` and `lsar` skip it, and reported as a damaged service header
 with no digest after the damage has nothing to check its bytes: after a skipped SERVICE
 header with data the solid state is known to be wrong (`unrar p` does not decode that
 data), so its read raises `CorruptionError`; after a listed damaged member it reads
-with `DIGEST_UNVERIFIABLE` (`reason="after_damaged_header"`). A synthetic archive for
+with `DIGEST_UNVERIFIABLE` (`reason="after_damaged_header"`). That ends at the first
+compressed member with a clear solid flag, which restarts the decoder. A stored member
+with a clear flag is itself in no doubt, but restarts nothing (`walk_solid_start`), so
+the members after it stay marked. A synthetic archive for
 `unrar` writes a damaged member's stored fields under a fresh CRC
 (`read_stored_header(damaged=True)`), so `unrar` decodes it as from the original.
 

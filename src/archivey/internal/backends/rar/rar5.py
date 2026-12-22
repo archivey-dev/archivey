@@ -90,7 +90,6 @@ from archivey.internal.backends.rar.headers import (
     _read_comment,
     _Readable,
     _require_exact,
-    _restarts_solid,
     _salvaged_damage,
     _scan_after_end_block,
     _seek_after_packed,
@@ -100,6 +99,7 @@ from archivey.internal.backends.rar.headers import (
     _solid_damage_after,
     _span_in_file,
 )
+from archivey.internal.backends.rar.unar import walk_solid_start
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.password import wrong_password_error
 from archivey.internal.streams.streamtools import read_exact
@@ -1476,12 +1476,12 @@ class _Rar5Walk:
         """
         source = self.source
         member = self._parse_file_block(block)
-        restarts = block.block_type == _RAR5_FILE and _restarts_solid(
-            member, damaged=damaged
-        )
+        starts = restarts = False
+        if block.block_type == _RAR5_FILE:
+            starts, restarts = walk_solid_start(member, damaged=damaged)
         if restarts:
             self.solid_damage = None
-        member.after_damaged_header = self.solid_damage
+        member.after_damaged_header = None if starts else self.solid_damage
         if damaged:
             member.damaged_header = (self.volume_index, block.header_offset)
             if self._may_be_solid:

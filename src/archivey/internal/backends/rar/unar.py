@@ -144,6 +144,28 @@ def restarts_decoder(info: RarMemberInfo) -> bool:
     return not info.file_solid and not uses_no_dictionary(info)
 
 
+def walk_solid_start(info: RarMemberInfo, *, damaged: bool) -> tuple[bool, bool]:
+    """``(starts, restarts)`` for a file the header walk reads after damage in a solid
+    archive (``RarMemberInfo.after_damaged_header``).
+
+    ``starts``: its own solid flag is clear, so nothing before it reaches its data.
+    ``restarts``: it restarts the decoder too (:func:`restarts_decoder`), so nothing
+    before it reaches the members after it, and the walk's mark ends there. Both are
+    false for a directory, for a RAR 1.3-1.5 member (``UNP_VER`` 15 or lower), which
+    never sets the flag (``rar.parser._settle_rar15_solid``), and for a ``damaged``
+    header (one that failed its CRC): its flag may be the damaged byte.
+    """
+    version = info.extract_version
+    if (
+        damaged
+        or info.file_solid
+        or info.is_directory
+        or (version is not None and version <= 15)
+    ):
+        return False, False
+    return True, restarts_decoder(info)
+
+
 def unar_emitted_size(info: RarMemberInfo) -> int:
     """Bytes ``unar -o -`` writes for this entry in an all-entries run."""
     if _carries_no_data(info):

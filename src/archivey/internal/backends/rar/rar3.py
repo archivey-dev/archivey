@@ -72,7 +72,6 @@ from archivey.internal.backends.rar.headers import (
     _read_comment,
     _Readable,
     _require_exact,
-    _restarts_solid,
     _salvaged_damage,
     _scan_after_end_block,
     _seek_after_packed,
@@ -83,6 +82,7 @@ from archivey.internal.backends.rar.headers import (
     _span_in_file,
     comment_metadata_bytes,
 )
+from archivey.internal.backends.rar.unar import walk_solid_start
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.listing_limits import text_bytes
 from archivey.internal.password import wrong_password_error
@@ -1348,12 +1348,12 @@ class _Rar3Walk:
         its sizes. A ``FILE`` is listed flagged; a ``SUB`` is reported as a damaged
         service header and nothing in it is read, as ``unrar`` skips it.
         """
-        restarts = block.block_type == _RAR3_FILE and _restarts_solid(
-            member, damaged=damaged
-        )
+        starts = restarts = False
+        if block.block_type == _RAR3_FILE:
+            starts, restarts = walk_solid_start(member, damaged=damaged)
         if restarts:
             self.solid_damage = None
-        member.after_damaged_header = self.solid_damage
+        member.after_damaged_header = None if starts else self.solid_damage
         self.resume_from = block.data_offset
         if damaged:
             member.damaged_header = (self.volume_index, block.start)
