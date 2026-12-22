@@ -149,17 +149,17 @@ change that touches no path on `FULL` in `scripts/ci/ci_scope.py` (the library, 
 library tests and the files they read, the benchmarks, the dependencies, the CI, and
 every script outside the folders its `NOT_FULL` lists,
 [`scripts/README.md`](scripts/README.md)) runs only the pull request
-set plus the free-threaded 3.15t leg there. So does a change whose paths on `FULL` all
-belong to a format package (`FORMAT_PACKAGES` in the same script). On a pull request
-push, such a change runs the lint job alone (it runs the script tests); the library
-legs wait for the queue. `ci.yml` does not
-run again after the merge; a daily run tests `main` with every job. To run the whole set
-before queueing, dispatch `ci.yml` on your branch. The note at the top of `ci.yml` lists
-which job runs where. Repo `.python-version` pins the default local env to 3.11, so a
-matrix job must pin its Python on every `uv sync` / `uv run`, or newer-version legs
-silently re-test 3.11. Today the `ci.yml` test matrix sets `UV_PYTHON` and passes
-`--python`; the free-threaded job and the stress workflows pin each call with `--python`
-or `UV_PYTHON`. Keep that when you add a step.
+set plus the free-threaded 3.15t leg there. On a pull request push, such a change runs
+the lint job alone (it runs the script tests); the library legs wait for the queue. A
+change whose paths on `FULL` all belong to a format package (`FORMAT_PACKAGES` in the
+same script) runs the whole pull request set on each push, and skips the same extra jobs
+in the queue. `ci.yml` does not run again after the merge; a daily run tests `main` with
+every job. To run the whole set before queueing, dispatch `ci.yml` on your branch. The
+note at the top of `ci.yml` lists which job runs where. Repo `.python-version` pins the
+default local env to 3.11, so a matrix job must pin its Python on every `uv sync` /
+`uv run`, or newer-version legs silently re-test 3.11. Today the `ci.yml` test matrix
+sets `UV_PYTHON` and passes `--python`; the free-threaded job and the stress workflows
+pin each call with `--python` or `UV_PYTHON`. Keep that when you add a step.
 
 > **`--resolution lowest-direct` rewrites `uv.lock`**, and every later `uv sync --frozen`
 > / `uv run --no-sync` keeps the downgraded set. `./scripts/test.sh --all-configs`

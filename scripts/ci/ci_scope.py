@@ -18,8 +18,8 @@ uses that one answer in two ways:
 ``core=false`` (every path of `FULL` in the diff belongs to a format package, on
 `FORMAT_PACKAGES`) skips the same queue-only jobs and nothing of the pull request set,
 which runs core's tests and the packages' own. It is also false whenever ``full`` is, so
-the queue-only jobs ask for it alone. A format package is pure Python that reads files through
-archivey's public API, so what macOS or PyPy would add is left to the daily run.
+the queue-only jobs ask for it alone. A format package is pure Python that reads files
+through archivey's public API, so what macOS or PyPy would add is left to the daily run.
 
 ``lowest=false`` (the diff changes none of `DEPS`: the dependency files and CI) skips
 the minimum-versions leg, `test-lowest`, in the merge queue. A dependency floor matters
@@ -114,7 +114,8 @@ def needs_core(paths: list[str], *, truncated: bool = False) -> bool:
     list is empty or cut off). ``False`` whenever `needs_full` is."""
     if truncated or not paths:
         return True
-    return needs_full([p for p in paths if not _covers(FORMAT_PACKAGES, p)] or ["-"])
+    rest = [p for p in paths if not _covers(FORMAT_PACKAGES, p)]
+    return bool(rest) and needs_full(rest)
 
 
 def needs_lowest(paths: list[str], *, truncated: bool = False) -> bool:

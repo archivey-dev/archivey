@@ -325,12 +325,12 @@
   (R19), run from the package's own tests against an installed core wheel
   (`archivey.testing`; no port made the helper of 0.9a, so both tasks came at once)
 - [x] 3.9b Timing: cold import and first successful operation, on a core-only, a
-  recommended and a crowded environment
-  (2026-12-22, medians of 10 new processes, Python 3.11. Import: 220 ms in each, since
-  it looks for no package. First open and listing of a ZIP: 84 ms core-only, 86 ms
-  recommended, 106 ms with 400 more distributions installed, 19 ms of it the search,
-  once in a process. First RPM: 100 ms, and 178 ms in the crowded one, where the check
-  that no other distribution has the package's name reads every file list)
+  recommended and a crowded environment (2026-12-22, medians of 10 new processes, Python
+  3.11. Import: 220 ms in each, since it looks for no package. First open and listing of
+  a ZIP: 84 ms core-only, 86 ms recommended, 106 ms with 400 more distributions
+  installed, 19 ms of it the search, once in a process. First RPM: 100 ms, and 178 ms in
+  the crowded one, where the check that no other distribution has the package's name
+  reads every file list)
 - [ ] 3.9c (part) The CI rule of R18: which jobs a core change and a package change run,
   with the edges read from the manifests' `speedups` lists and each package's test
   dependency group; a package's tests run with core, the package and that group
