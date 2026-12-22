@@ -27,6 +27,7 @@ ROOT_NAMES = frozenset(
     {
         "__version__",
         "open_archive",
+        "open_pipe",
         "open_stream",
         "detect_format",
         "format_availability",

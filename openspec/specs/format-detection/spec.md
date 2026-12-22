@@ -861,8 +861,8 @@ the same name, and detection SHALL stay inside its read budget.
 | A product package named `.xar` | XAR, the extension's reading (unchanged) |
 | A plain xar named `.pkg` | PKG, the extension's reading (unchanged) |
 | A package or a plain xar with no telling extension | PKG or XAR, by the table of contents |
-| A deb or an ar archive on a forward-only source with `pipe=True` | The same format as from a file |
-| A pkg or a xar on a forward-only source with `pipe=True` | `StreamNotSeekableError` |
+| A deb or an ar archive on a forward-only source with `open_pipe()` | The same format as from a file |
+| A pkg or a xar on a forward-only source with `open_pipe()` | `StreamNotSeekableError` |
 | ar listed before deb in core's table | A `.deb` is still DEB |
 | A plugin codec whose magic starts with ZIP's | ZIP's signature is still tried first |
 | Each case above | The cost receipt is within `BALANCED_BUDGET` |

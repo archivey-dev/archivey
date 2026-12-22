@@ -20,8 +20,8 @@ bend.
 members, open any of them, in any order, as often as you like. That needs a source that
 can seek. `streaming=True` is the caller's promise to read once, front to back, through
 `stream_members()`, iteration or `extract_all()`. It still needs a source that can seek;
-a pipe takes `pipe=True` (below). `members()`, `get()`, `open()` and `read()` raise on a
-streaming reader, uniformly, for every format. Even the types say so:
+a pipe takes `open_pipe()` (below). `members()`, `get()`, `open()` and `read()` raise on
+a streaming reader, uniformly, for every format. Even the types say so:
 `open_archive(..., streaming=True)` is annotated to return a `ForwardArchiveReader`,
 which lacks those methods.
 
@@ -29,18 +29,26 @@ An earlier design had an `Intent` enum (`AUTO`, `SEQUENTIAL`, `RANDOM`). It was 
 `AUTO` never chose anything by itself, so there were really two modes, and a bool says
 that (ADR [0004](../decisions/0004-streaming-bool-not-intent-enum.md)).
 
-### `pipe` (maintainer, 2026-11-21)
+### `open_pipe()` (maintainer, 2026-11-21 and 2026-12-22)
 
-`open_archive(source, pipe=True)` reads the source once, front to back, as a pipe is
-read, whatever the object can do, and implies `streaming=True`. It is the only mode that
-reads a source that cannot seek: without it, such a source raises
-`StreamNotSeekableError` at open in both other modes. Reading a pipe differs from a
+`open_pipe(source)` reads the source once, front to back, as a pipe is
+read, whatever the object can do, with the rules of `streaming=True`. Nothing else reads
+a source that cannot seek: `open_archive()` raises `StreamNotSeekableError` at open for
+one, in both of its modes. Reading a pipe differs from a
 one-pass read of a file for some formats (a ZIP's modes and symlinks arrive with its
 index at the end), so the caller chooses it rather than getting it because the object
-they passed happened not to seek. A seekable source under `pipe=True` is wrapped as a
+they passed happened not to seek. A seekable source with `open_pipe()` is wrapped as a
 forward-only view before anything measures it (`PipeView`,
 `ArchiveSource.read_as_pipe`), so the same call gives the same result on a pipe and on a
 file carrying the same bytes and name, and nothing seeks the caller's object.
+
+In 0.6 this was the flag `open_archive(pipe=True)`. The maintainer moved it to a
+function of its own on 2026-12-22, when asked whether archivey should copy a pipe to
+disk for the formats that need to seek. The function takes only the arguments one
+forward read can use, and its docstring can open with how a pipe's members differ. An
+option to copy the pipe first could go there later; the maintainer ranked it less
+important, so nothing copies a pipe today. The flag still works in 0.7 with a
+`DeprecationWarning` (DR-12a) and goes in 0.8.0.
 
 ### `seekable_members` and `concurrent_operations` (ADR 0003)
 
@@ -68,10 +76,10 @@ cannot fan out.
 
 ### No silent buffering (ADR 0010)
 
-Without `pipe=True`, a pipe is refused at open. With it, a format that needs to seek is
-refused. Archivey does not quietly copy the pipe to memory or a temp file "to make ZIP
+`open_archive()` refuses a pipe at open. `open_pipe()` refuses a format that needs to
+seek. Archivey does not quietly copy the pipe to memory or a temp file "to make ZIP
 work". That copy has no bound, and a caller who thought they were streaming would never
-see it. The error says what to do: open with `pipe=True`, or buffer it yourself (ADR
+see it. The error says what to do: open with `open_pipe()`, or buffer it yourself (ADR
 [0010](../decisions/0010-no-silent-buffer-nonseekable.md)). The one place archivey does
 copy a source to disk is RAR's `unrar`, which can only read files, and that copy is
 bounded by `SpoolLimits` and declared ([below](#rar-an-external-program-that-wants-a-file)).
@@ -81,7 +89,7 @@ bounded by `SpoolLimits` and declared ([below](#rar-an-external-program-that-wan
 The backend declares it (`SUPPORTS_STREAMING_NON_SEEKABLE` and `NON_SEEKABLE_REASON` on
 the `ReadBackend`; `non_seekable_reason` on an indexed handler):
 
-| Format | From a pipe (`pipe=True`) | Why |
+| Format | From a pipe (`open_pipe()`) | Why |
 | --- | --- | --- |
 | TAR, `.tar.gz` and every compressed TAR | Yes | Header, data, header, data: made for tapes |
 | CPIO, ar, RPM, deb | Yes | The same shape (sequential readers) |

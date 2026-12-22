@@ -1275,8 +1275,8 @@ class ArchiveyConfig:
     archive, so never use salvage to decide what an archive holds or whether it is safe.
 
     Salvage needs a seekable source: :func:`~archivey.open_archive` refuses it with
-    ``streaming=True`` or ``pipe=True``, also when it comes from the config a
-    ``parent=`` reader passes on; open that child with
+    ``streaming=True``, and so does ``open_pipe()``, also when it comes from the config
+    a ``parent=`` reader passes on; open that child with
     ``dataclasses.replace(config, salvage=None)`` to keep the other settings. A format
     with no salvage search reads as usual and records ``SALVAGE_UNAVAILABLE``. Only
     :func:`~archivey.open_archive`, and what opens through it such as

@@ -13,7 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
 
-from archivey import detect_format, open_archive
+from archivey import detect_format, open_archive, open_pipe
 from archivey.cli.errors import CliError
 from archivey.cli.exit_codes import EXIT_USAGE
 from archivey.cli.format import format_format_label
@@ -210,7 +210,7 @@ def open_for_cli(
     """Open an archive, optionally wrapping the call in measurement for ``--track-io``.
 
     A path that can be read only once (see :func:`is_read_once`) opens in pipe mode
-    (``pipe=True``): the user cannot choose the mode, so the CLI chooses the one that
+    (``open_pipe()``): the user cannot choose the mode, so the CLI chooses the one that
     can work. Each verb then reads the archive in one forward pass. A verb that reads
     ``-`` from stdin passes the stream as ``stdin``, which opens in pipe mode as well
     when it cannot seek; for every other verb ``-`` is refused. ``format`` skips
@@ -286,11 +286,19 @@ def _open(
     on_diagnostic: OnDiagnostic | None = None,
 ) -> ForwardArchiveReader:
     try:
+        if pipe:
+            return open_pipe(
+                archive,
+                format=format,
+                password=password,
+                config=config,
+                on_source_read=on_source_read,
+                on_diagnostic=on_diagnostic,
+            )
         return open_archive(
             archive,
             format=format,
             password=password,
-            pipe=pipe,
             streaming=streaming,
             config=config,
             on_source_read=on_source_read,

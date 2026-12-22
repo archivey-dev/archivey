@@ -42,9 +42,9 @@ What each call returns, and the errors you're most likely to meet. The
   `with` block. `source` is a path, a binary file object, a folder, or a remote file from
   `fsspec.open(url)` ([Remote archives](remote.md)). A missing file raises
   `FileNotFoundError`, and a file in no format archivey reads raises `FormatDetectionError`. A
-  file object that can't seek, such as a pipe, raises `StreamNotSeekableError` unless you pass
-  `pipe=True`, which reads TAR, ZIP, cpio, ar, deb, RPM, makeself and single compressed files
-  from one. [Opening an archive](opening.md)
+  file object that can't seek, such as a pipe, raises `StreamNotSeekableError`: open it with
+  `archivey.open_pipe(source)`, which reads TAR, ZIP, cpio, ar, deb, RPM, makeself and single
+  compressed files from one. [Opening an archive](opening.md)
 - **`for member in archive`** and **`archive.members()`** give
   [`ArchiveMember`][archivey.ArchiveMember] objects. A directory's name ends with `/` in every
   format.
@@ -76,7 +76,7 @@ What each call returns, and the errors you're most likely to meet. The
 no `members()`, `get()`, `read()` or `open()`: they raise `ArchiveyUsageError`. [Reading
 once](reading.md#reading-once)
 
-`open_archive(source, pipe=True)` reads a pipe, a socket or an HTTP response the same way, and gives
+`open_pipe(source)` reads a pipe, a socket or an HTTP response the same way, and gives
 what a pipe gives, which isn't always what a file gives. [Reading from a
 pipe](formats.md#reading-from-a-pipe)
 

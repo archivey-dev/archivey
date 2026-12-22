@@ -36,7 +36,7 @@ The ZIP backend SHALL expose these properties for every opened ZIP archive:
 | Listing cost | `ListingCost.INDEXED` — end record read at open, central directory walked as members are listed; the local header of a file or link (not WinZip AE-2) whose central CRC-32 is 0 over data is read too (`dev-docs/formats/zip.md` §5) |
 | Access cost | `AccessCost.DIRECT` — independent local file offsets |
 | Stream capability | `StreamCapability.SEEKABLE`; `FORWARD_ONLY` for a non-seekable source |
-| Read source | Seekable in both access modes; non-seekable under `pipe=True` only; no implicit buffering/spooling |
+| Read source | Seekable in both access modes; non-seekable with `open_pipe()` only; no implicit buffering/spooling |
 | Write support | No — writing is not shipped for any format (`dev-docs/investigations/archive-writing-design.md`) |
 
 `reader.get()` and other name lookups SHALL use the central-directory-derived
@@ -219,10 +219,10 @@ SHALL raise `UnsupportedFeatureError` naming Strong Encryption rather than
 
 ### Requirement: Read a non-seekable ZIP source in one forward pass
 
-A ZIP read from a non-seekable source SHALL be read under `pipe=True` in one forward
+A ZIP read from a non-seekable source SHALL be read with `open_pipe()` in one forward
 pass over the local headers, with the central directory read after the last member.
-Without `pipe=True` (under `streaming=False` or `streaming=True`) it SHALL raise
-`StreamNotSeekableError` at open, naming `pipe=True`. Under `pipe=True` a seekable
+With `open_archive()` (under `streaming=False` or `streaming=True`) it SHALL raise
+`StreamNotSeekableError` at open, naming `open_pipe()`. With `open_pipe()` a seekable
 source SHALL be read the same way, by its local headers (`access-mode-and-cost`). The
 library MUST NOT buffer, spool, or copy the source into seekable storage. The member
 data `extract_all` stages in the destination (`safe-extraction`) is
@@ -354,8 +354,8 @@ re-type it. The archive comment SHALL be weighed against
 
 | Case | Expected |
 | --- | --- |
-| Non-seekable ZIP with default `streaming=False` | `StreamNotSeekableError` at open, naming `pipe=True`; no reader |
-| Non-seekable ZIP with `pipe=True` | Opens; `stream_members()` and `extract_all()` read every member in one pass; after the pass the members equal the file read's |
+| Non-seekable ZIP with default `streaming=False` | `StreamNotSeekableError` at open, naming `open_pipe()`; no reader |
+| Non-seekable ZIP with `open_pipe()` | Opens; `stream_members()` and `extract_all()` read every member in one pass; after the pass the members equal the file read's |
 | Implementation lacks seekable source | No implicit seekable-copy, temp-file, or spool fallback of the source; the member data `extract_all` stages is not one |
 | `stream_members()` from a pipe, a Unix symlink member | Yielded as `FILE`, `member_state_final` false; after the pass `SYMLINK` with its target |
 | Same, pass left (or reader closed) before the central directory | Stays `FILE` with `member_state_final` false, also after its data was read to the end |
@@ -873,8 +873,8 @@ end record nothing is corrected.
 | The same without the `UX` fields | The stored sizes stay and the last member's read fails, as in the previous requirement |
 | A deflated member of 2³² + 100 zero bytes, about 4 MiB compressed | `size` is `None` and `extra["size_mod_2_32"]` 100 at listing; `DiagnosticPolicy.STRICT` lists it; a read to the end yields 2³² + 100 bytes and fills in `size`, and the key stays |
 | A deflated member of 100 bytes padded with empty stored blocks to about 10 MB, stored size 100 | `size` is `None`, not 2³² + 100, and `member_state_final` `False`; a read yields 100 bytes and fills in `size`, and the flag reads `True`; with no read, it still reads `False` after the reader closes |
-| The same, one pass | After the pass, from a pipe (`pipe=True`), the member reads `True` with the size the pass counted; from a seekable source under `streaming=True` the caller did not read, `False` with `size` `None` |
-| The same with 5000 bytes, past the symlink target cap, `pipe=True` from a pipe, not read | After the pass the member reads `False` with `size` `None`, as from a file: the pass decoded it only to the byte past the cap |
+| The same, one pass | After the pass, from a pipe (`open_pipe()`), the member reads `True` with the size the pass counted; from a seekable source under `streaming=True` the caller did not read, `False` with `size` `None` |
+| The same with 5000 bytes, past the symlink target cap, `open_pipe()` from a pipe, not read | After the pass the member reads `False` with `size` `None`, as from a file: the pass decoded it only to the byte past the cap |
 | A deflated member whose stored size is over 1032 times its compressed size | The stored size stays; the read raises `TruncatedError` |
 | A stream decoding to 101 bytes against a stored 100 | `size` is `None`; the read raises `CorruptionError` and `size` stays `None` |
 | A stream of unknown size with a wrong CRC-32 | The read raises `CorruptionError` and `size` stays `None` |
@@ -909,7 +909,7 @@ fields and comments against `max_metadata_bytes` as they arrive, raising
 | Three entries, end record declares 3 | `ResourceLimitError` at open |
 | Three entries, end record declares 1 | Opens; the listing, iteration or `stream_members()` raises `ResourceLimitError` at the third entry |
 | The same, `streaming=True`, each stream read as `stream_members()` yields it | The first two members read in full, then `ResourceLimitError` |
-| Three entries from a non-seekable source, `pipe=True` | The first two members yielded, then `ResourceLimitError` at the third local header |
+| Three entries from a non-seekable source, `open_pipe()` | The first two members yielded, then `ResourceLimitError` at the third local header |
 | Three entries from a file, then 1 MiB of other bytes (the end record past the search window) | Opens without reading the third member's data or the tail; the listing raises `ResourceLimitError`, as at the third directory entry |
 
 ### Requirement: Confirm multi-candidate ZipCrypto passwords

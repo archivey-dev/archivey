@@ -579,8 +579,8 @@ class _ForwardUnrarStream(_RollingUnrarStream):
 class RarForwardReader(RarReader):
     """Reads a single-volume RAR front to back from a source that cannot seek.
 
-    Only ``pipe=True`` reaches it (``open_archive`` refuses such a source in every other
-    mode). The module docstring describes the pass.
+    Only ``open_pipe()`` reaches it (``open_archive`` refuses such a source in every
+    other mode). The module docstring describes the pass.
     """
 
     # The member list exists only once the walk has passed every member.
@@ -676,7 +676,7 @@ class RarForwardReader(RarReader):
             raise StreamNotSeekableError(
                 "A RAR volume set cannot be read as a pipe: a pipe carries one "
                 "stream, and the set's other volumes are separate files. Open the "
-                "first volume by its path, without pipe=True.",
+                "first volume by its path, with open_archive().",
                 archive_name=self._archive_name,
                 source_format=ArchiveFormat.RAR,
             )

@@ -6,7 +6,7 @@ import os
 import sys
 from typing import TextIO
 
-from archivey import detect_format, open_archive
+from archivey import ForwardArchiveReader, detect_format, open_archive, open_pipe
 from archivey.cli.common import (
     is_read_once,
     read_once_refusal,
@@ -132,13 +132,21 @@ def run_info(
         err = progress.guard(err)
     try:
         try:
-            opened = open_archive(
-                source,
-                password=pwd,
-                pipe=pipe,
-                config=config,
-                on_source_read=source_read(progress),
-            )
+            opened: ForwardArchiveReader
+            if pipe:
+                opened = open_pipe(
+                    source,
+                    password=pwd,
+                    config=config,
+                    on_source_read=source_read(progress),
+                )
+            else:
+                opened = open_archive(
+                    source,
+                    password=pwd,
+                    config=config,
+                    on_source_read=source_read(progress),
+                )
         except BaseException:
             # Cleared before the error is printed.
             if progress is not None:

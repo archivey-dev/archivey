@@ -698,7 +698,7 @@ filter runs before a link target is read (PR 404). The same field decides whethe
 7z link targets are read at listing (2026-10-06). Checksum checks run on possibly
 encrypted stored members before any byte is served. A seekable ZIP opened with
 `streaming=True` reads the central directory first, so every member is complete when
-yielded; only pipe mode (`pipe=True`, ruled 2026-11-21) walks local headers and
+yielded; only pipe mode (`open_pipe()`, ruled 2026-11-21) walks local headers and
 completes members at the end of the pass (davi, 2026-10-10, native ZIP reader design).
 The reasons given with the question: the tail read costs one seek, and a member that is
 complete when yielded needs no fixing later. Reopen if a seekable source where the tail

@@ -1,9 +1,9 @@
 """Access-cost types: the `CostReceipt` and its enums.
 
-Access *mode* is not modelled here — it is the plain ``streaming: bool`` and
-``pipe: bool`` parameters of ``open_archive`` (``streaming=False`` = random access;
-``streaming=True`` = forward-only, single pass; ``pipe=True`` = a single pass read as a
-pipe is read, the only mode that takes a non-seekable source). This module is only the
+Access *mode* is not modelled here: it is the ``streaming: bool`` parameter of
+``open_archive``, and ``open_pipe()`` (``streaming=False`` = random access;
+``streaming=True`` = forward-only, single pass; ``open_pipe()`` = a single pass read as
+a pipe is read, the only mode that takes a non-seekable source). This module is only the
 cost half of the ``access-mode-and-cost`` capability.
 """
 

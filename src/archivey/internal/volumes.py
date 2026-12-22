@@ -1873,7 +1873,7 @@ def resolve_source(
     planner (:mod:`archivey.internal.remote`), whose read-through distance is
     ``max_read_through`` (``ArchiveyConfig.max_read_through``).
 
-    ``pipe`` (``open_archive(pipe=True)``) reads a caller's stream, or fsspec's
+    ``pipe`` (``open_pipe()``) reads a caller's stream, or fsspec's
     decompressing file, through a :class:`~archivey.internal.source.PipeView`, so
     resolving it never seeks it or measures it by decoding. ``open_archive`` refuses a
     list of parts under ``pipe`` before calling this.

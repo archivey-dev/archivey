@@ -26,3 +26,11 @@ The maintainer made reading a non-seekable source opt-in: only `open_archive(pip
 reads one, and without it such a source raises `StreamNotSeekableError` at open in both
 `streaming=False` and `streaming=True`. `pipe=True` also reads a seekable source the way
 a pipe is read. The decision above still holds: nothing buffers a pipe to make it work.
+
+## Update (2026-12-22)
+
+The maintainer moved pipe reading to a function of its own, `open_pipe()`, when asked whether
+archivey should copy a pipe to disk so that 7z, ISO and the other formats that need to
+seek could be read from one. An option for that copy may be added to `open_pipe()` if
+callers need it; it is less important than the move, and nothing copies a pipe until
+then. `open_archive(pipe=)` is deprecated in 0.7.0 and goes in 0.8.0.

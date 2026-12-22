@@ -15,6 +15,9 @@ line. How to write the entry: see
 
 ### Added
 
+- `open_pipe(source)` reads an archive from a pipe, a socket or an HTTP response, in one
+  pass. It does what `open_archive(source, pipe=True)` did in 0.6; `pipe=` still works
+  in 0.7, with a `DeprecationWarning`, and 0.8.0 removes it.
 - `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
   (the totals of `parent=`), with no `seekable_members` at any level and no copy up
   front. When the inner archive seeks back in a member that has to be decoded (a
