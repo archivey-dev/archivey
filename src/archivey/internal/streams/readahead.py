@@ -89,7 +89,10 @@ class ReadAheadStream(DelegatingStream):
     A fill that raises behind buffered bytes returns them and holds the error for
     the next read, except on a read to the end, an interrupt, or with
     ``holds_errors=False``: those raise at once and keep the bytes buffered for the
-    retry (``_hold_behind``).
+    retry (``_hold_behind``). Such a buffer is over the archive's own bytes, so a
+    read that needs between one buffer and ``_FILL_PAST`` also asks for one buffer
+    more and keeps it: one read of the source then brings a member and the header
+    after it.
     """
 
     readinto_passthrough = False

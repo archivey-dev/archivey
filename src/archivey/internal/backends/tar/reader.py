@@ -1154,8 +1154,9 @@ class TarReader(BaseArchiveReader):
                 source_seekable=self._source.seekable(),
                 owner=self._nest.refusal_stamp,
             )
-        # Plain file: a read larger than the buffer rewinds the prefetched tail and
-        # returns the file's own buffer. Joining the tail on would copy the member.
+        # Plain file: with bytes buffered, a read larger than the buffer rewinds over
+        # them and returns the file's own bytes, so the member is not copied to join
+        # them. With none buffered, a read up to 64 KiB brings the next header too.
         # A codec keeps the join: rewinding it would decode the tail again.
         handle: BinaryIO = self._stream
         restarts: _DecodeThroughSkips | None = None
