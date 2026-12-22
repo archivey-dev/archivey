@@ -396,6 +396,22 @@ def _provider_off(formats: FormatPolicy | None, fmt: ArchiveFormat) -> bool:
     return formats is not None and not formats._allows_provider(fmt)
 
 
+def _signals_off(formats: FormatPolicy | None, fmt: ArchiveFormat) -> bool:
+    """Whether ``formats`` turns off the signals of ``fmt`` that are data and run no code:
+    a signature or an extension. A half whose signals are archivey's own data
+    (``format_table.HINTED_FORMATS``) turns none off, whoever reads it."""
+    return _is_plugin_format(fmt) and bool(_barred_owners(formats, fmt))
+
+
+def _barred_owners(
+    formats: FormatPolicy | None, fmt: ArchiveFormat
+) -> list[ContainerFormat | StreamFormat]:
+    """The halves of ``fmt`` whose signals are the data of a provider ``formats`` bars."""
+    registry = get_registry()
+    barred = formats._barred_names(fmt) if formats is not None else ()
+    return [name for name in barred if registry.hinted_package(name) is None]
+
+
 def _match_magic(
     data: bytes,
     magic_entries: list[MagicSignature],
@@ -707,8 +723,7 @@ def _inner_candidates(
     kept_magic = [
         sig
         for sig in inner_magic
-        if kept(sig.format.container)
-        or not _is_plugin_format(ArchiveFormat(sig.format.container, stream_format))
+        if not _signals_off(formats, ArchiveFormat(sig.format.container, stream_format))
     ]
     kept_checks = [(f, c) for f, c in header_checks if kept(f.container)]
     kept_probes = [(f, p) for f, p in probes if kept(f.container)]
@@ -2074,19 +2089,16 @@ def _candidate_tables(
     off_names: set[str] = set()
     if formats.providers is not None:
 
-        def is_off(fmt: ArchiveFormat, *, data_only: bool = False) -> bool:
-            """``data_only`` is for a signal that runs no code: a half whose signals
-            are archivey's own data does not turn it off."""
-            barred = [
-                name.name
-                for name in formats._barred_names(fmt)
-                if not data_only or registry.hinted_package(name) is None
-            ]
-            off_names.update(barred)
-            return bool(barred)
-
         def signals_off(fmt: ArchiveFormat) -> bool:
-            return _is_plugin_format(fmt) and is_off(fmt, data_only=True)
+            off = _signals_off(formats, fmt)
+            if off:
+                off_names.update(name.name for name in _barred_owners(formats, fmt))
+            return off
+
+        def is_off(fmt: ArchiveFormat) -> bool:
+            barred = formats._barred_names(fmt)
+            off_names.update(name.name for name in barred)
+            return bool(barred)
 
         kept_magic: list[MagicSignature] = []
         for e in magic_entries:

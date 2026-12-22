@@ -158,11 +158,7 @@ def installed() -> tuple[ProviderInfo, ...]:
                     if found.status == "found"
                     else _STATUS[found.status],
                     (),
-                    (
-                        _not_loaded(found.provider)
-                        if found.reason is None
-                        else found.reason,
-                    ),
+                    (_not_loaded(found) if found.reason is None else found.reason,),
                 )
             )
             continue
@@ -189,11 +185,26 @@ def _everything() -> Iterable[FoundPlugin]:
     return [found[name] for name in sorted(found)]
 
 
-def _not_loaded(provider: str) -> str:
+def _not_loaded(found: FoundPlugin) -> str:
     return (
-        f"the package {provider} is installed, and this process does not load installed "
-        f"packages by itself ({SWITCH} or disable_autoload()): call "
-        f"archivey.formats.load_provider({provider!r}) first"
+        f"the package {found.provider} {found.version} is installed, and this process "
+        f"does not load installed packages by itself ({SWITCH} or disable_autoload()): "
+        f"call archivey.formats.load_provider({found.provider!r}) first"
+    )
+
+
+def _left_out_by_the_switch(found: FoundPlugin) -> MissingComponent:
+    """What keeps a package that this process did not load from being used."""
+    if found.reason is not None:
+        return _unusable(found.provider, found.version, found.reason)
+    return MissingComponent(found.provider, "", reason=_not_loaded(found))
+
+
+def _unusable(name: str, version: str, why: str) -> MissingComponent:
+    return MissingComponent(
+        name,
+        f"pip install {name}",
+        reason=f"the package {name} {version} cannot be used: {why}",
     )
 
 
@@ -207,19 +218,13 @@ def _component(info: ProviderInfo, name: str | None = None) -> MissingComponent:
             "",
             reason=f"{info.name} {info.version} is loaded without this format: {why}",
         )
-    return MissingComponent(
-        info.name,
-        f"pip install {info.name}",
-        reason=f"the package {info.name} {info.version} cannot be used: "
-        + "; ".join(info.problems),
-    )
+    return _unusable(info.name, info.version, "; ".join(info.problems))
 
 
 def missing_package(provider: str, container: ContainerFormat) -> MissingComponent:
     """What a caller lacks to read ``container``, a format archivey knows and
     ``provider`` reads (``format_table.HINTED_FORMATS``), when that package did not
     register it."""
-    advice = f"pip install {provider}"
     known = _state.packages.get(provider)
     if known is not None:
         found, info = known
@@ -235,10 +240,8 @@ def missing_package(provider: str, container: ContainerFormat) -> MissingCompone
         )
     if is_off():
         for found in find_plugins(provider):
-            return MissingComponent(
-                provider, advice, reason=found.reason or _not_loaded(provider)
-            )
-    return MissingComponent(provider, advice)
+            return _left_out_by_the_switch(found)
+    return MissingComponent(provider, f"pip install {provider}")
 
 
 def why_unusable(name: str) -> tuple[str, MissingComponent] | None:
@@ -263,11 +266,7 @@ def why_unusable(name: str) -> tuple[str, MissingComponent] | None:
         for found in find_plugins():
             written = has(found)
             if written is not None and found.provider not in _state.packages:
-                return written, MissingComponent(
-                    found.provider,
-                    f"pip install {found.provider}",
-                    reason=found.reason or _not_loaded(found.provider),
-                )
+                return written, _left_out_by_the_switch(found)
     return None
 
 
