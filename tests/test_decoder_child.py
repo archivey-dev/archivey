@@ -20,7 +20,8 @@ from pathlib import Path
 
 import pytest
 
-from archivey import ArchiveyConfig, ProcessIsolation, open_stream
+from archivey import ArchiveyConfig, open_stream
+from archivey.config import ProcessIsolation
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
