@@ -79,7 +79,7 @@ from archivey.internal.streams.streamtools.binaryio import resolve_seek
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
 
-    from archivey.internal._http_range import RangeRequest
+    from archivey.internal._http_range import RangeRequest, Validator
     from archivey.internal.diagnostics_collector import DiagnosticCollector
     from archivey.internal.read_progress import SourceReadReporter
     from archivey.internal.source import ArchiveSource
@@ -674,6 +674,11 @@ SHORT_RANGE_FLOOR = 4096
 SHORT_RANGE_REQUESTS = 8
 
 
+# Addresses a source remembers the version of: a server that redirects each request to
+# a new one must not grow the record without end.
+MAX_ADDRESSES = 32
+
+
 MAX_PENDING_HINTS = 8
 """Hints a range source keeps at once: one per member stream read side by side, for
 up to this many streams. A hint lost past it costs only the fetch it would have saved."""
@@ -717,6 +722,13 @@ class RangeSource(io.RawIOBase):
         from archivey.internal._http_range import bounded_http_cat
 
         self._bounded_cat: RangeRequest | None = bounded_http_cat(fs)
+        # The version each address first answered with, over HTTP. More than one
+        # address when a URL redirects to one of several mirrors, which name versions
+        # each their own way.
+        self._validators: dict[str, Validator] = {}
+        # Whether the answer read at open named a version, so a replacement of the
+        # same length is noticed.
+        self.names_versions = False
         # What :meth:`fetch` has asked the file system for: one per request (a
         # request sent again counts again), and the bytes the file system returned.
         # Read by ``--track-io`` (``IoStats``).
@@ -746,15 +758,23 @@ class RangeSource(io.RawIOBase):
                 f"fsspec OpenFile compression={compression!r} is not supported in a "
                 f"volume list: open each part without compression="
             )
+        # Lazy: the HTTP adapter imports this module for ``display_url``.
+        from archivey.internal._http_range import bounded_http_cat
+
         fs = of.fs
         path = of.path
-        size = fs.size(path)
+        # fsspec's HTTP file system answers both from the same one request.
+        info = None if bounded_http_cat(fs) is None else fs.info(path)
+        size = fs.size(path) if info is None else info.get("size")
         if not isinstance(size, int) or size < 0:
             raise OSError(
                 f"fsspec file system gave no size for {display_url(str(path))!r}: "
                 f"{size!r}"
             )
-        return cls(fs, path, size=size, pool=pool, max_read_through=max_read_through)
+        source = cls(fs, path, size=size, pool=pool, max_read_through=max_read_through)
+        if info is not None:
+            source._version_at_open(info)
+        return source
 
     @property
     def name(self) -> str:
@@ -832,9 +852,11 @@ class RangeSource(io.RawIOBase):
         :class:`~archivey.exceptions.SourceChangedError` rather than hand on bytes of another
         object. Over HTTP an answer that names the object's size (a ``206`` or ``416``
         in ``Content-Range``, a whole answer in ``Content-Length``) is also checked
-        against the size at open, so a longer replacement raises it too. A replacement
-        of the same length returns the full range and is not detected without a pinned
-        version (not implemented yet), nor is a longer one on a file system whose
+        against the size at open, so a longer replacement raises it too, and the
+        ``ETag`` and ``Last-Modified`` of each answer are checked against the first
+        one's (:class:`~archivey.internal._http_range.Validator`), so one of the same
+        length does. Without those a replacement of the same length returns the full
+        range and is not detected, nor is a longer one on a file system whose
         answers name no size; ``SOURCE_CHANGE_UNDETECTABLE`` says so at open.
         The change is kept (:attr:`change`): this source raises it again from then on.
         """
@@ -958,6 +980,7 @@ class RangeSource(io.RawIOBase):
                     f"gave its size as {answer.total} bytes, {self.size} at open"
                 )
                 self._raise_if_changed()
+            self._check_validator(answer.validator)
             pieces.append(answer.data)
             pos += len(answer.data)
             if answer.kind == "whole":
@@ -980,6 +1003,37 @@ class RangeSource(io.RawIOBase):
                         f"bytes each and reached only {pos}"
                     )
         return start, b"".join(pieces), False
+
+    def _version_at_open(self, info: dict[str, Any]) -> None:
+        """Keep the version that fsspec's HTTP ``info`` names."""
+        etag, modified = info.get("ETag"), info.get("Last-Modified")
+        self.names_versions = etag is not None or modified is not None
+        # Older fsspec releases leave ``Last-Modified`` out, and an ``ETag`` alone is
+        # not held against an answer that has both: the first range answer is kept then.
+        from archivey.internal._http_range import validator_of
+
+        if modified is not None and isinstance(address := info.get("url"), str):
+            self._check_validator(validator_of(address, etag, modified))
+
+    def _check_validator(self, validator: Validator | None) -> None:
+        """Hold an answer to the version its address gave first, or keep it as that."""
+        if validator is None:
+            return
+        first = self._validators.get(validator.address)
+        if first is None:
+            if len(self._validators) < MAX_ADDRESSES:
+                self._validators[validator.address] = validator
+        elif validator.differs(first):
+            self.change = (
+                f"{self.url}: the object changed while it was read: the server names "
+                f"another version of it (ETag or Last-Modified) than at first"
+            )
+            self._raise_if_changed()
+
+    @property
+    def over_http(self) -> bool:
+        """Whether requests go through archivey's HTTP adapter."""
+        return self._bounded_cat is not None
 
     def _raise_if_changed(self) -> None:
         # A new exception each time: one instance raised from several places would
@@ -1107,25 +1161,29 @@ def emit_source_change_undetectable(
 ) -> None:
     """Record ``SOURCE_CHANGE_UNDETECTABLE`` once for a remote ``source``.
 
-    Read by range (``remote_sources``): archivey pins no object version and sends no
-    ``If-Match`` yet (design D7, tiers 1 and 2), so every file system gets tier 3, and
-    a fetch catches a change of length only. Read through fsspec's decompressing file
+    Read by range (``remote_sources``): over HTTP each answer's ``ETag`` and
+    ``Last-Modified`` are compared, so nothing is recorded when every part has given
+    one. archivey pins no object version yet (design D7, tier 1), so elsewhere a fetch
+    catches a change of length only. Read through fsspec's decompressing file
     (``fsspec_decompressed``): archivey checks nothing, because every read goes through
     fsspec's file and its cache, never through a fetch it can compare with the size
     seen at open. A local source records nothing.
     """
     ranges = source.remote_sources
     decompressed = source.fsspec_decompressed
-    if ranges:
-        protocol = protocol_of(ranges[0].fs)
+    unguarded = next((r for r in ranges if not r.names_versions), None)
+    if unguarded is not None:
+        protocol = protocol_of(unguarded.fs)
         message = (
-            f"{archive_name or ranges[0].url} is read by range requests over "
-            f"{protocol or 'fsspec'}, and archivey cannot pin one version of the "
-            f"object: a replacement of the same length while it is read would not "
+            f"{archive_name or unguarded.url} is read by range requests over "
+            f"{protocol or 'fsspec'}, and archivey cannot tell one version of the "
+            f"object from another: a replacement of the same length while it is read would not "
             f"be detected"
         )
         reason = (
-            "archivey implements no version pinning or If-Match for this file system"
+            "the server gave no ETag or Last-Modified to compare"
+            if unguarded.over_http
+            else "archivey implements no version check for this file system"
         )
     elif decompressed is not None:
         protocol = decompressed.protocol

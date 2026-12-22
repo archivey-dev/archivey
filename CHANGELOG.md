@@ -117,6 +117,10 @@ line. How to write the entry: see
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
+- A file replaced on an HTTP server while archivey reads it raises `SourceChangedError`
+  when the new one has the same length too, if the server sends an `ETag` or
+  `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at
+  open.
 
 ### Removed
 
