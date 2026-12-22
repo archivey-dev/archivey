@@ -152,7 +152,8 @@ package's fault SHALL NOT change another's outcome, nor raise.
 | Case | Expected |
 | --- | --- |
 | A wheel, a package in a zip file on `sys.path`, or an editable install whose `.pth` file holds directory lines only | `found` |
-| Two packages with an entry point expose one top-level name | `refused`, both |
+| Two packages with an entry point expose one top-level name | `refused`, both, also when one manifest is wrong or the caller asks for one package only |
+| A package whose metadata has no name | Left out |
 | An editable install whose `.pth` file has an `import` line, or a file list without the package | `refused` |
 | No manifest, not TOML, over 1 MiB, or a value of the wrong shape | `unreadable` |
 | `api` of another major, or a higher minor | `incompatible`, with both versions and the names of its formats |
@@ -164,9 +165,12 @@ is the distribution's own, and SHALL refuse the path otherwise:
 
 - every part of the path is a file the distribution lists, checked before any part runs;
 - no other installed distribution, a plugin or not, exposes the top-level name;
-- each part is loaded after its parent, from a spec whose origin is the listed file.
-  That same spec SHALL be executed. A dotted name SHALL NOT be given to
-  `importlib.util.find_spec`, which runs the parent.
+- each part is loaded after its parent, from a spec whose origin is the listed file. That
+  same spec SHALL be executed, by the import system, under its lock for the module. A
+  dotted name SHALL NOT be given to `importlib.util.find_spec`, which runs the parent.
+
+An editable install that exposes a name through an import hook lists no directory, so
+the second check does not see it. The third one SHALL refuse its files.
 
 A module already in `sys.modules` SHALL be used only when its origin is the listed file.
 
@@ -179,3 +183,4 @@ A module already in `sys.modules` SHALL be used only when its origin is the list
 | The path names a module the distribution does not list | Refused; the package's initializer does not run |
 | The initializer puts another directory in front in its `__path__`, with a module of the same name | Refused; the other module does not run |
 | The program imported the module itself, from the listed file | That module is used, and nothing runs again |
+| Another thread is importing the module | archivey waits for it; the module runs once |
