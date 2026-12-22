@@ -143,6 +143,21 @@ def test_evidence_stops_after_a_cap() -> None:
     assert guess.decode(clear) is None
 
 
+def test_only_the_start_of_a_huge_name_is_scored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(name_encoding, "_MAX_BYTES", 64)
+    clear = "日本語の資料フォルダ と "
+    evidence = name_encoding._Evidence()
+    evidence.add((clear * 50).encode("cp932"))
+    start = name_encoding._Evidence()
+    start.add((clear * 50).encode("cp932")[:64])
+    assert evidence.words == start.words
+    # The whole name is still decoded.
+    guess = NameEncodingGuess()
+    assert guess.decode((clear * 50).encode("cp932")) == (clear * 50, "cp932")
+
+
 def test_a_word_repeated_in_many_names_counts_once() -> None:
     # Seen in a real archive: thirty names with one German word each time said a
     # little for cp1250 over cp437, and the sum looked like proof.

@@ -230,6 +230,8 @@ class _Evidence:
         ambiguous letter, repeated, decide the codec."""
         self.names += 1
         self.size += len(name)
+        # A PAX record can hold a name of many megabytes; its start says enough.
+        name = name[:_MAX_BYTES]
         new = [w for w in _WORDS.findall(name) if not w.isascii()]
         new = [w for w in dict.fromkeys(new) if w not in self.words]
         if not new:
