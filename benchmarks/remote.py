@@ -57,7 +57,6 @@ import gzip
 import io
 import json
 import random
-import shutil
 import sys
 import tarfile
 import tempfile
@@ -442,7 +441,7 @@ def _build_7z_solid(path: Path, members: list[tuple[str, bytes]]) -> bool:
     return True
 
 
-def _fixture_paths(root: Path, scale: str) -> dict[str, Path]:
+def fixture_paths(root: Path, scale: str) -> dict[str, Path]:
     members = _member_payloads(REMOTE_SCALES[scale])
     paths = {
         "zip_stored": root / "stored.zip",
@@ -459,22 +458,25 @@ def _fixture_paths(root: Path, scale: str) -> dict[str, Path]:
     return paths
 
 
-def run_case(
-    fmt: str, path: Path, operation: str, cache: str, work: Path
-) -> RemoteCaseResult:
+def run_operation(
+    fs: AbstractFileSystem, path: str, operation: str, cache: str, work: Path
+) -> None:
+    """Open ``path`` on ``fs`` as ``cache`` says and run ``operation`` on it. What it
+    extracts goes under ``work`` and is removed."""
     open_kwargs, op = OPERATIONS[operation]
-    fs = CountingFileSystem()
-    dest = work / f"{fmt}-{operation}-{cache}"
-    with ExitStack() as stack:
+    with (
+        tempfile.TemporaryDirectory(dir=work) as dest,
+        ExitStack() as stack,
+    ):
         # The source: the planner over an OpenFile, or a caller-opened fsspec file.
         source: Any
         config: ArchiveyConfig | None
         if cache == PLANNER_MODE:
             stack.enter_context(planner_constants(PLANNER_TEST_CONSTANTS))
-            source = OpenFile(fs, str(path), mode="rb")
+            source = OpenFile(fs, path, mode="rb")
             config = PLANNER_TEST_CONFIG
         else:
-            source = stack.enter_context(fs.open(str(path), "rb", **CACHE_MODES[cache]))
+            source = stack.enter_context(fs.open(path, "rb", **CACHE_MODES[cache]))
             config = None
         # The target: a reader, or an archivey:// file system over the source.
         target: Any
@@ -486,8 +488,14 @@ def run_case(
             target = stack.enter_context(
                 open_archive(source, config=config, **open_kwargs)
             )
-        op(target, dest)
-    shutil.rmtree(dest, ignore_errors=True)
+        op(target, Path(dest))
+
+
+def run_case(
+    fmt: str, path: Path, operation: str, cache: str, work: Path
+) -> RemoteCaseResult:
+    fs = CountingFileSystem()
+    run_operation(fs, str(path), operation, cache, work)
     return RemoteCaseResult(
         case=f"{fmt}_{operation}_{cache}",
         format=fmt,
@@ -506,7 +514,7 @@ def run_cases(scale: str = "ci") -> list[RemoteCaseResult]:
         work = Path(work_dir)
         fixtures = work / "fixtures"
         fixtures.mkdir()
-        for fmt, path in _fixture_paths(fixtures, scale).items():
+        for fmt, path in fixture_paths(fixtures, scale).items():
             for operation in OPERATIONS:
                 if (
                     operation in MULTI_STREAM_OPERATIONS
