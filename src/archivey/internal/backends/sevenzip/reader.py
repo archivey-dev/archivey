@@ -964,6 +964,7 @@ class _LentFolder(DelegatingStream):
     stands. Closing it gives ``inner`` back through ``give_back`` with the position
     reached, unless a read raised or met the decode's end: that decoder is spent, and
     is closed, so the next open decodes the folder afresh and raises what this one did.
+    ``on_stop`` gets that position first, either way.
     """
 
     # Changes no byte, so the verification level looks through it.
@@ -976,9 +977,11 @@ class _LentFolder(DelegatingStream):
         inner: BinaryIO,
         position: int,
         give_back: Callable[[BinaryIO, int], None],
+        on_stop: Callable[[int], None],
     ) -> None:
         self._position = position
         self._give_back = give_back
+        self._on_stop = on_stop
         self._spent = False
         super().__init__(inner)
 
@@ -1011,6 +1014,7 @@ class _LentFolder(DelegatingStream):
         if self.closed:
             return
         try:
+            self._on_stop(self._position)
             if self._spent:
                 self._inner.close()
             else:
@@ -2345,10 +2349,15 @@ class SevenZipReader(BaseArchiveReader):
             stream = self._open_folder_stream(folder_index, member, track_output=True)
             position = 0
 
+        end = self._member_prefix(member) + _member_stream_size(member)
+
         def give_back(stream: BinaryIO, position: int) -> None:
             self._keep_folder(_KeptFolder(folder_index, stream, position))
 
-        return _LentFolder(stream, position, give_back)
+        def on_stop(position: int) -> None:
+            self._solid_open_stopped(folder_index, end, position)
+
+        return _LentFolder(stream, position, give_back, on_stop)
 
     def _take_kept_folder(self, folder_index: int, prefix: int) -> _KeptFolder | None:
         with self._kept_folder_lock:
@@ -2857,17 +2866,22 @@ class SevenZipReader(BaseArchiveReader):
             return None
         kept = self._kept_folder
         start = 0
+        lends = self._keeps_folders()  # ``_open_member`` asks the same
         if (
-            kept is not None
+            lends
+            and kept is not None
             and kept.index == raw.folder_index
             and kept.position <= raw.folder_prefix
-            and self._keeps_folders()
         ):
             # Another thread's open can take the decoder before this one does. This
             # open then decodes from the folder's start unreported: a lost advisory.
             start = kept.position
         return SolidRun(
-            raw.folder_index, raw.folder_prefix, _member_stream_size(member), start
+            raw.folder_index,
+            raw.folder_prefix,
+            _member_stream_size(member),
+            start,
+            reports_stop=lends,
         )
 
     def _member_prefix(self, member: ArchiveMember) -> int:

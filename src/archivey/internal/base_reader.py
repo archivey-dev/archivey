@@ -567,13 +567,16 @@ class SolidRun(NamedTuple):
     ``key`` names the run (a 7z folder, a solid RAR archive). ``offset`` is the member's
     first byte in the run's decoded output, ``size`` its length. ``start`` is where this
     open's decode begins: 0, the run's start, unless the backend goes on from where an
-    earlier open left its decoder.
+    earlier open left its decoder. ``reports_stop``: the backend calls
+    :meth:`BaseArchiveReader._solid_open_stopped` when the open's stream closes, with
+    how far it decoded.
     """
 
     key: Hashable
     offset: int
     size: int
     start: int = 0
+    reports_stop: bool = False
 
 
 class _SolidDecoded(NamedTuple):
@@ -1438,6 +1441,10 @@ class BaseArchiveReader(ArchiveReader):
         # ``_note_solid_open`` adds it, ``_settle_solid_open`` moves it into
         # ``_solid_decoded`` once the open succeeded, or drops it when it failed.
         self._solid_inflight: dict[Hashable, list[SolidRun]] = {}
+        # Per run, where the member of each stream still open ends, for a backend that
+        # reports where a stream stopped (``SolidRun.reports_stop``): it may read that
+        # far, so another open counts it as decoded until ``_solid_open_stopped``.
+        self._solid_claims: dict[Hashable, list[int]] = {}
         self._solid_redecode_reported = False
         self._solid_decoded_lock = threading.Lock()
 
@@ -5457,7 +5464,8 @@ class BaseArchiveReader(ArchiveReader):
                     opened=opened,
                     before_open=before_open,
                 )
-                # The open succeeded: its run is now decoded through the member's end.
+                # The open succeeded: its run counts as decoded through the member's
+                # end, or until the stream closes and says how far it got.
                 if judged:
                     self._settle_solid_open(judged[0], decoded=True)
                     judged.clear()
@@ -5735,7 +5743,29 @@ class BaseArchiveReader(ArchiveReader):
                 del self._solid_inflight[run.key]
             if decoded:
                 known = self._solid_decoded.get(run.key, _SolidDecoded())
+                if run.reports_stop:
+                    # The member's own bytes are not decoded yet, and may never be.
+                    end = run.offset + run.size
+                    self._solid_claims.setdefault(run.key, []).append(end)
+                    run = run._replace(size=0)
                 self._solid_decoded[run.key] = known.after(run)
+
+    def _solid_open_stopped(self, key: Hashable, end: int, position: int) -> None:
+        """A stream of the member that ends at ``end`` in the run ``key`` closed, with
+        the run decoded through ``position``.
+
+        Does nothing for a stream whose open was not settled as decoded: it failed, or
+        nothing judged it.
+        """
+        with self._solid_decoded_lock:
+            claims = self._solid_claims.get(key)
+            if claims is None or end not in claims:
+                return
+            claims.remove(end)
+            if not claims:
+                del self._solid_claims[key]
+            known = self._solid_decoded[key]
+            self._solid_decoded[key] = known._replace(end=max(known.end, position))
 
     def _note_solid_open(self, member: ArchiveMember, run: SolidRun) -> None:
         """Report when an ``open()`` decodes again what an earlier open decoded.
@@ -5755,7 +5785,8 @@ class BaseArchiveReader(ArchiveReader):
         (``escalate_only``), so ``raise_on`` stops each such open. Called before the
         member is opened, so a refused open decodes nothing.
 
-        The judgement counts the opens still in flight on the run as decoded, and
+        The judgement counts the opens still in flight on the run, and the members of
+        streams still open (``_solid_claims``), as decoded to the member's end, and
         puts this one among them in the same locked step, so two opens judged while
         neither has finished see each other, as they would see a finished one. The
         caller then settles it with :meth:`_settle_solid_open`: into the run's record
@@ -5764,6 +5795,8 @@ class BaseArchiveReader(ArchiveReader):
         """
         with self._solid_decoded_lock:
             known = self._solid_decoded.get(run.key, _SolidDecoded())
+            claims = self._solid_claims.get(run.key, ())
+            known = known._replace(end=max(known.end, *claims, 0))
             inflight = self._solid_inflight.setdefault(run.key, [])
             for other in inflight:
                 known = known.after(other)

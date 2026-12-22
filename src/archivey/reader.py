@@ -1065,7 +1065,9 @@ class ArchiveReader(ForwardArchiveReader):
         every member before it. Doing that for each member in turn is quadratic in the
         archive size, except in archive order on a 7z reader without
         ``seekable_members=True``: it keeps the last decoder, and goes on from it for a
-        member further on in the same solid block. On a 7z or RAR reader, a call that
+        member further on in the same solid block. That decoder's memory (for LZMA, the
+        dictionary, often 16 to 64 MiB) is held until another block is read or the
+        reader closes. On a 7z or RAR reader, a call that
         decodes again what an earlier one decoded reports ``SOLID_OPEN_REDECOMPRESSES``
         (recorded once per reader, logged at INFO, raised on every such call if the
         policy raises on it), and a compressed tar's backward seeks report

@@ -12,10 +12,18 @@ from typing import cast
 
 import pytest
 
-from archivey import ArchiveyConfig, ArchiveyError, open_archive
+from archivey import (
+    ArchiveyConfig,
+    ArchiveyError,
+    DiagnosticCode,
+    DiagnosticPolicy,
+    open_archive,
+)
 from archivey.config import DecoderLimits, ListingLimits
-from archivey.exceptions import CorruptionError
+from archivey.diagnostics import SolidReopenContext
+from archivey.exceptions import CorruptionError, DiagnosticRaisedError
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
+from archivey.internal.base_reader import _SolidDecoded
 from tests.conftest import requires
 
 pytestmark = requires("py7zr")
@@ -264,3 +272,72 @@ def test_a_reader_closed_first_closes_the_kept_decoder(tmp_path: Path) -> None:
     reader.close()
     assert kept.stream.closed
     assert _kept(reader) is None
+
+
+_RAISES = ArchiveyConfig(
+    diagnostic_policy=DiagnosticPolicy(
+        raise_on={DiagnosticCode.SOLID_OPEN_REDECOMPRESSES}
+    )
+)
+
+
+@pytest.mark.parametrize("read", [None, 0, 7, 19_999, 20_000])
+def test_a_member_left_early_is_not_reported_as_decoded(read: int | None) -> None:
+    """The next open goes on from where the decoder stopped, so nothing is decoded
+    again, and a policy that raises on that lets it through."""
+    with open_archive(io.BytesIO(_archive()), config=_RAISES) as reader:
+        with reader.open(_NAMES[1]) as stream:
+            if read is not None:
+                stream.read(read)
+        assert reader.read(_NAMES[2]) == _data(_NAMES[2])
+        assert reader.diagnostics.counts == {}
+
+
+def test_a_stream_still_open_counts_to_its_members_end() -> None:
+    """It may read that far. Once it closes, only what it read counts."""
+    size = len(_data(_NAMES[1]))
+    with open_archive(
+        io.BytesIO(_archive()), config=_RAISES, concurrent_operations=True
+    ) as reader:
+        with reader.open(_NAMES[1]), pytest.raises(DiagnosticRaisedError) as raised:
+            reader.read(_NAMES[2])
+        context = raised.value.diagnostic.context
+        assert cast(SolidReopenContext, context).bytes_again == 2 * size
+        assert reader.read(_NAMES[2]) == _data(_NAMES[2])
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_the_report_counts_the_bytes_decoded_before(seed: int) -> None:
+    """Against a model: every decode starts at 0 or goes on from the kept decoder, so
+    the bytes decoded so far are always the folder's first ``end``."""
+    rng = random.Random(seed)
+    size = len(_data(_NAMES[0]))
+    end = kept = 0
+    skipped = set[int]()
+    with open_archive(io.BytesIO(_archive())) as reader:
+        real = cast(SevenZipReader, reader)
+        for _ in range(12):
+            index = rng.randrange(_COUNT)
+            offset = index * size
+            member = reader.get(_NAMES[index])
+            assert member is not None
+            run = real._solid_run(member)
+            assert run is not None
+            start = kept if kept <= offset else 0
+            assert run.start == start
+            again = real._solid_decoded.get(run.key, _SolidDecoded()).bytes_again(run)
+            own = size if index in skipped else 0
+            assert again >= max(0, min(offset, end) - start) + own
+            if not skipped:
+                assert again == max(0, min(offset, end) - start)
+            wanted = rng.choice((0, 5, size - 1, size))
+            with reader.open(_NAMES[index]) as stream:
+                assert stream.read(wanted) == _data(_NAMES[index])[:wanted]
+            skipped.update(range(-(-start // size), index))
+            kept = offset + wanted
+            end = max(end, kept)
+            record = real._solid_decoded[run.key]
+            assert record.end == end
+            assert real._solid_claims == {}
+            if kept > (_COUNT - 1) * size:
+                kept = 0  # nothing further on: the decoder is closed

@@ -755,8 +755,10 @@ folder, one does unless it goes on from the decoder an earlier `open()` left
 would decode again bytes an earlier `open()` on the same reader decoded. `bytes_again`
 SHALL be the part of the member's prefix this open decodes that an earlier open decoded,
 plus the part of the member's own bytes that another open decoded and discarded; reading
-the same member again does not count its own bytes. A compressed TAR, a `DIRECT` reader
-and `stream_members()` SHALL NOT emit it.
+the same member again does not count its own bytes. On a 7z folder whose decoder is
+kept, an earlier open counts to the point its reads reached, and to its member's end
+while its stream is open. A compressed TAR, a `DIRECT` reader and `stream_members()`
+SHALL NOT emit it.
 
 The check SHALL run before the member is opened, so an open that the policy refuses
 decodes nothing and is not counted as having decoded. The first occurrence on a reader
@@ -771,6 +773,8 @@ concern; escalation is not).
 | `read("a")`, then `read("b")` on a solid RAR | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
 | `read("a")`, `read("b")`, `read("c")` on a solid 7z | None: each goes on from the last |
 | `read("b")`, then `read("a")` on a solid 7z | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
+| Solid 7z: `open("a")` read halfway and closed, then `read("b")` | None: `b` goes on from the middle of `a` |
+| Solid 7z: `open("a")` still open, then `read("b")` | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
 | A third out-of-order read | Not recorded again; passed to the policy |
 | `raise_on={SOLID_OPEN_REDECOMPRESSES}`, solid 7z: `read("b")`, `read("a")`, `read("c")` | `read("a")` raises before decoding; the later `read("c")` goes on from `b` |
 
