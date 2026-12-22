@@ -3035,8 +3035,9 @@ def release_decoder_children(holder: object, depth: int = 3) -> None:
     child proxy (``holds_decoder_child``, codecs/isolated.py). An archive reader can
     sit in a reference cycle, and without this its decoders' child processes would
     stay leased until the cycle collector ran. It also ends the in-process liblzma
-    decoders it finds, and lets go of the ``bz2`` ones, which nothing can end. Both
-    matter on PyPy only (``native_memory``).
+    decoders it finds, and lets go of the ``bz2`` ones, which nothing can end, by
+    setting the attribute that holds them to ``None``. Both matter on PyPy only
+    (``native_memory``). So ``holder`` must not decode after this.
     """
     for name, value in list(getattr(holder, "__dict__", {}).items()):
         if getattr(type(value), "holds_decoder_child", False):
