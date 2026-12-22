@@ -327,7 +327,7 @@ class Finder:
 sys.meta_path.insert(0, Finder())
 """
     )
-    _install(site, "zoo-alpha", files, points="a = zoo_a")
+    install(site, "zoo-alpha", files, points="a = zoo_a")
     with pytest.raises(PluginRefusedError, match="elsewhere"):
         _load("zoo-alpha", "zoo_a.reader:Handler")
     assert ran == ["zoo_a"]
