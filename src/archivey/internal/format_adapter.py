@@ -123,7 +123,7 @@ from archivey.internal.plugin_passwords import (
     resolve_request,
 )
 from archivey.internal.probe_verdict import PROBE_REJECTED, PROBE_VERDICTS, ProbeVerdict
-from archivey.internal.providers import CORE_PROVIDER, check_new_provider
+from archivey.internal.providers import CORE_PROVIDER, check_new_provider, provider_name
 from archivey.internal.registry import BackendRegistry, ContentProbe, get_registry
 from archivey.internal.remote import MAX_PENDING_HINTS
 from archivey.internal.resource_usage import handler_name
@@ -4391,9 +4391,6 @@ class _PluginBackend(ReadBackend):
     """What imports ``HANDLER``: an installed package's own loader, which runs only that
     package's files."""
 
-    PROVIDER: ClassVar[str | None] = None
-    """The installed package whose manifest the entry comes from, or ``None``."""
-
     @classmethod
     def handler(cls) -> type[FormatHandler]:
         """The handler this backend reads with, imported now if it was not yet."""
@@ -4715,6 +4712,8 @@ def register_hint(registry: BackendRegistry, entry: HandlerEntry) -> None:
     (``format_table.HINTED_FORMATS``): its name, signatures and extensions, with a
     stand-in for the reader."""
     assert isinstance(entry.handler, str)
+    # Compared with the installed packages' names, which are in this form.
+    assert entry.handler == provider_name(entry.handler, call="", param="")
     backend = _backend_class(entry, provider=entry.handler)
     backend.READS_FOR = entry.handler
     registry.register_hinted(backend)

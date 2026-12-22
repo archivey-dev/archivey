@@ -353,9 +353,11 @@ a dotted path: this is data only.
 Core keeps the format's name, its signatures, its extensions and the packages it reads
 with, so the file is recognised on every install. Where the package is missing,
 turned off or cannot be used, the open says so, and the file is never read as another
-format. The names, signatures and extensions are the package's: no other plugin
-gets them (``format_adapter.register_hint``). A test in each of these packages holds
-its manifest to the entry here."""
+format. The names, signatures and extensions are the package's: no other distribution
+gets them (``format_adapter.register_hint``). A program that registers a format of its
+own gets the name of none, and one with a hinted signature is accepted but asked last,
+as with a signature of a core format. ``FormatPolicy(replace=)`` takes the ones that are
+``replaceable``. Each line needs a test that holds the package's manifest to it."""
 
 
 @dataclass(frozen=True)
@@ -480,12 +482,12 @@ def decodes_with(method: CompressionAlgorithm) -> tuple[CompressionAlgorithm, ..
 
 @functools.cache
 def replaceable_containers() -> frozenset[ContainerFormat]:
-    """The built-in containers a plugin can replace (``FormatPolicy(replace=)``): the
-    ones an indexed plugin can read. TAR, ar, CPIO and RAW_STREAM read in one pass, and
-    DIRECTORY is not a file."""
+    """The containers of archivey's own a plugin can replace (``FormatPolicy(replace=)``):
+    the ones an indexed plugin can read. TAR, ar, CPIO and RAW_STREAM read in one pass,
+    and DIRECTORY is not a file."""
     return frozenset(
         entry.format.container
-        for entry in CORE_FORMATS
+        for entry in (*CORE_FORMATS, *HINTED_FORMATS)
         if entry.replaceable and entry.format is not None
     )
 

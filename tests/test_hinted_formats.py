@@ -4,7 +4,9 @@ package or refused with what to do."""
 
 from __future__ import annotations
 
+import dataclasses
 import gzip
+import importlib
 import io
 import sys
 from collections.abc import Iterator
@@ -39,7 +41,7 @@ from archivey.formats import (
     load_provider,
     register_format,
 )
-from archivey.internal import autoload, discovery
+from archivey.internal import autoload, discovery, format_table
 from archivey.internal.format_adapter import register_hint, registration_scope
 from archivey.internal.format_table import HandlerEntry
 from archivey.internal.registry import get_registry
@@ -303,3 +305,43 @@ def test_a_program_does_not_get_its_name_either(name: str) -> None:
 
     with pytest.raises(ArchiveyUsageError, match="keeps the name 'zoo'"):
         register_format(Handler)
+
+
+@pytest.mark.usefixtures("hint")
+def test_a_program_that_has_its_signature_does_not_change_what_a_file_is() -> None:
+    class Handler(IndexedFormatHandler):
+        format = ArchiveFormat("menagerie")
+        extensions = (".men",)
+        magic = (Magic(0, ZOO_MAGIC),)
+
+    register_format(Handler)
+    assert detect_format(io.BytesIO(DATA)).format == ZOO
+
+
+def test_a_replaceable_one_is_read_by_the_handler_the_caller_chose(
+    site: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = dataclasses.replace(HINT, replaceable=True)
+    monkeypatch.setattr(format_table, "HINTED_FORMATS", (entry,))
+    format_table.replaceable_containers.cache_clear()
+    register_hint(get_registry(), entry)
+    install(site, "another-zoo", zoo_package(None))
+    base = importlib.import_module("zoo_plugin.reader").ZooHandler
+    handler = type("Chosen", (base,), {"extensions": (), "magic": ()})
+    policy = FormatPolicy(replace={ZOO.container: handler})
+    try:
+        with open_archive(
+            io.BytesIO(DATA), config=ArchiveyConfig(formats=policy)
+        ) as archive:
+            assert archive.format == ZOO
+            assert archive.read("a") == b"hello"
+        with pytest.raises(PackageNotInstalledError):
+            open_archive(io.BytesIO(DATA))
+    finally:
+        monkeypatch.undo()
+        format_table.replaceable_containers.cache_clear()
+
+
+def test_a_hint_names_the_package_as_installed_ones_are_named(site: Path) -> None:
+    with pytest.raises(AssertionError):
+        register_hint(get_registry(), dataclasses.replace(HINT, handler="Archivey_Zoo"))

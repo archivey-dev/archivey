@@ -352,8 +352,8 @@ class FormatPolicy:
       either. Each entry is a deliberate choice, and a release changes one only with a
       changelog line. To add a format, build on it, which keeps every other setting::
 
-          common = FormatPolicy.COMMON dataclasses.replace(common, only=common.only |
-          {S.LZ4})
+          common = FormatPolicy.COMMON
+          dataclasses.replace(common, only=common.only | {S.LZ4})
 
       For a plugin's format, add its provider to ``providers`` too. ``COMMON`` bounds
       which code runs, not how long it runs: a 7z member's BCJ2 filter and ZipCrypto
