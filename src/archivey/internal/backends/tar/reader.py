@@ -666,11 +666,19 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
         """The restart point a seek to ``target`` would resume from, when it lies
         past where the stream stands: a point the decoder found, or one of the
         file's own index when seeking was declared (``seekable_members``)."""
-        if not self._restarts_skip_decoding:
+        if not self._restarts_skip_decoding and not self._in_later_segment(target):
             return None
         resume = ask_resume_offset(self._inner, target)
         here = self._inner.tell()
         return resume if resume is not None and resume > here else None
+
+    def _in_later_segment(self, target: int) -> bool:
+        """Whether ``target`` lies in a later stream segment of a salvage walk
+        (``codecs.segmented``). The standard library decodes those, so their restart
+        points skip decoding whatever read segment 1, and reading on through segment 1
+        would only meet the damage that ended it again."""
+        inner = self._inner
+        return isinstance(inner, SegmentedStream) and inner.segment_at(target) > 1
 
     def _read_to(self, here: int, offset: int) -> int:
         """Read the stream from ``here`` to ``offset``, or to its end if that comes

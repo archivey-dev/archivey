@@ -129,6 +129,8 @@ line. How to write the entry: see
 
 ### Fixed
 
+- Listing a damaged `.tar.bz2` in salvage mode with rapidgzip in use (by default for a
+  file of 1 MiB or more on Linux and macOS) no longer runs forever.
 - A `.cue` sheet opened through fsspec or from a stream raises `UnsupportedFeatureError`
   saying a sheet is read only from a local path (its track files are found beside it),
   where it was read as an ISO image and failed as cut short.

@@ -27,7 +27,7 @@ from typing import Any
 import pytest
 
 from archivey import ArchiveFormat, ArchiveyConfig, DiagnosticCode, open_archive
-from archivey.config import ListingLimits, SalvageLimits
+from archivey.config import AcceleratorMode, ListingLimits, SalvageLimits
 from archivey.diagnostics import Diagnostic, RegionSkippedContext, SalvageScanContext
 from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
 from archivey.internal.backends.tar.parser import BLOCKSIZE
@@ -184,6 +184,25 @@ def test_members_past_a_damaged_block_are_listed() -> None:
     assert len(names) > len(default)
     assert set(past) <= set(names)
     assert isinstance(error, CorruptionError)
+
+
+def test_a_walk_that_starts_on_the_accelerator_goes_on_in_the_next_segment(
+    tmp_path: Path,
+) -> None:
+    """rapidgzip reads segment 1 until the damage, then the standard library takes
+    over. The walk's handle kept taking its restart points for ones that skip no
+    decoding, so it read segment 1 on to reach segment 2, met the damage again, and
+    looped without an end."""
+    pytest.importorskip("rapidgzip")
+    path = tmp_path / "damaged.tar.bz2"
+    path.write_bytes(_damaged(3))
+    config = ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON, salvage=SalvageLimits())
+    with open_archive(path, config=config) as reader:
+        report = reader.members_report()
+        names = [m.name for m in report.members]
+    expected, _ = _listing(_damaged(3), salvage=True)
+    assert names == expected
+    assert isinstance(report.error, CorruptionError)
 
 
 def test_the_default_listing_is_a_prefix_of_the_salvage_listing() -> None:
