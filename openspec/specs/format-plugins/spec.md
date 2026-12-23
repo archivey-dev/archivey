@@ -51,6 +51,11 @@ chain of more than nine archives, the outermost included and readers opened with
 `open_archive(..., parent=)` counted too (`MAX_NESTED_DEPTH` is 8 levels below the
 outermost), SHALL be refused with `UnsupportedFeatureError`.
 
+When `data` is a `take` stream over a seekable source and random access, the inner
+reader SHALL read it with random access. A member opened after the listing SHALL then
+be reached without starting the outer walk again, when an idle walk is still inside
+that member's inner archive.
+
 #### Scenario: nested reads
 
 - **WHEN** a call is made as each row says
@@ -60,6 +65,7 @@ outermost), SHALL be refused with `UnsupportedFeatureError`.
 | --- | --- |
 | A walk yields the spans of a `.tar` and a `.tar.xz`, renamed, read from a pipe | The renamed members, their bytes, no diagnostics |
 | The same with random access, members opened out of order | The same bytes |
+| A `.deb` or makeself file, gzip inside, its files opened in a random order after the listing | The files' bytes; one walk after the listing's; each jump back reads what it reads in the `.tar.gz` alone |
 | An inner TAR header with an unknown type, third member listed | One `MEMBER_TYPE_UNKNOWN`, `member_id` 2, attached to that member |
 | The same name twice across two inner archives | One `MEMBER_NAME_DUPLICATE` |
 | An inner archive shorter than its `take` | The walk resumes after the taken bytes |
