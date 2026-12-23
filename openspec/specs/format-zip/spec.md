@@ -646,8 +646,12 @@ the declared comment are the comment, whatever they hold: an end record inside t
 comment of an earlier end record that names a directory SHALL NOT be taken as the
 archive's. When both could be read, the reader SHALL report
 `ARCHIVE_STRUCTURE_INCONSISTENT` with `format="zip"`, `structure="end_record"` and
-`offset` the one not used. A comment-less end record at the end of the file whose
-archive fills the file is taken without that check. The end record is searched for
+`offset` the one not used. An end record inside a member's data SHALL NOT decide which
+one is taken. A comment-less end record at the end of the file whose archive fills the
+file is taken without that check. The search SHALL spend at most 32 reads on checking
+earlier records against the directories they name (a structural bound, not policy: the
+archive is still read past it), and then find the end record from the members, as when a
+longer tail hides it. The end record is searched for
 in the last 65 558 bytes before the payload end (`archive-reading`, *Honour detection
 payload_offset at open*), which is the end of the file when there is none. A forced
 `format=ZIP` is passed the same end (`archive-reading`), so it searches the same span and
@@ -672,6 +676,8 @@ records it is passed over only when that size counts it.
 | --- | --- |
 | Ends at its end record, with or without a comment | No diagnostic |
 | A comment that holds an end record, or a whole ZIP | The outer archive's members; one `ARCHIVE_STRUCTURE_INCONSISTENT`; `STRICT` refuses |
+| The same, with a stored member that holds end records declaring the rest of the file as their comment, or with 500 records in the comment | Same |
+| Those records in the member, and a comment that holds none | The archive's members; no diagnostic |
 | A comment that holds `PK\x05\x06` in a text | The members; no diagnostic |
 | A digital signature record before the end record | The members; no diagnostic |
 | 4096 zero bytes after the end record | No diagnostic; `STRICT` opens it |

@@ -619,8 +619,13 @@ unzip and stdlib take the last one, so a comment holding 22 bytes of an empty en
 hides every member from them. When both records can be read, the file has two readings,
 and the one not used is reported as `ARCHIVE_STRUCTURE_INCONSISTENT`
 (`structure="end_record"`), so `STRICT` refuses. A signature in a comment's text that
-names no directory is not reported. An earlier record inside the span of the last
-one's archive (crafted into a member's data) does not replace it, and is reported.
+names no directory is not reported. The search goes back from the last signature, one
+covering record at a time, and passes over the span of the archive it holds, so a record
+in a member's data (a stored ZIP, or one crafted to declare the rest of the file as its
+comment) is never looked at and never reported. Checking a record against the directory
+it names can cost a read, so the search spends at most 32 (`_MAX_RECORD_CHECK_READS`).
+Past that, which only a crafted comment or stub reaches, the end record is found by
+going over the members and the directory from the front, as when a long tail hides it.
 
 **A digital signature record is passed over.** APPNOTE 4.3.13 puts it (`PK\x05\x05`, a
 length and the data) between the directory's headers and the end records. The

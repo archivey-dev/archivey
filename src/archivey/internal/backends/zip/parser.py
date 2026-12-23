@@ -447,10 +447,12 @@ class ClassicRecord(NamedTuple):
     other_offset: int | None = None
 
 
-#: How many end records :func:`_enclosing_record` checks against the directory they
-#: name, each a read outside the search window at most: a bound on what a crafted
-#: tail full of records costs. A real comment has one record in front of it.
-_MAX_ENCLOSING_CHECKS = 16
+#: How many reads :func:`locate_classic_record` spends on checking earlier end records
+#: against the directories they name, counting those outside the search window and those
+#: of a possible signature record: a bound on what a crafted tail full of records costs.
+#: It is structural, not policy: past it the archive is still read, from its front. A
+#: real comment has one record in front of it.
+_MAX_RECORD_CHECK_READS = 32
 
 
 def locate_classic_record(read_at: ReadAt, file_size: int) -> ClassicRecord | None:
@@ -458,11 +460,16 @@ def locate_classic_record(read_at: ReadAt, file_size: int) -> ClassicRecord | No
 
     The last signature in the search window is the record, as in stdlib ``zipfile``,
     unless it lies inside the comment of an earlier record that names a directory
-    (:func:`_enclosing_record`): then the earlier one is the archive's, as 7-Zip reads
-    it, and the bytes after it are its comment, whatever they hold. When the last
-    record is usable too, it is a second reading of the file, and ``other_offset``
-    says so. An archive whose own span holds the earlier record (one crafted into a
-    member's data) keeps its last record, and ``other_offset`` is the earlier one.
+    (:func:`_archive_start`): then the earlier one is the archive's, as 7-Zip reads it,
+    and the bytes after it are its comment, whatever they hold. The search goes back
+    from the last signature this way, one covering record at a time, and passes over the
+    span of the archive it holds: a record there is part of a member's data, whatever
+    comment it declares. When the last usable record is not the one taken, it is a
+    second reading of the file, and ``other_offset`` says so.
+
+    ``None`` also when :data:`_MAX_RECORD_CHECK_READS` runs out. The callers then go
+    from the members to the end record behind them (:func:`step_over_directory`), which
+    no record in a comment or in a member can mislead.
 
     A comment-less record at the end of the file whose directory ends right before it
     and whose offsets count from byte 0 is taken without reading the window: it closes
@@ -489,11 +496,23 @@ def locate_classic_record(read_at: ReadAt, file_size: int) -> ClassicRecord | No
     if last < 0:
         return None
 
+    reads = 0
+
     def read(offset: int, n: int) -> bytes:
-        if offset >= window_start:
-            at = offset - window_start
-            return window[at : at + n]
-        return read_at(offset, n)
+        nonlocal reads
+        if offset < window_start or n > ZIP64_EOCD_SIZE:
+            reads += 1
+        if offset < window_start:
+            return read_at(offset, n)
+        at = offset - window_start
+        return window[at : at + n]
+
+    def start_of(at: int) -> int | None:
+        record = window[at : at + EOCD_SIZE]
+        if len(record) < EOCD_SIZE:
+            return None
+        start = _archive_start(read, window_start + at, record)
+        return None if start is None else start - window_start
 
     def record_at(at: int, other: int | None = None) -> ClassicRecord:
         record = window[at : at + EOCD_SIZE]
@@ -502,41 +521,31 @@ def locate_classic_record(read_at: ReadAt, file_size: int) -> ClassicRecord | No
         other_offset = None if other is None else window_start + other
         return ClassicRecord(window_start + at, record, comment, other_offset)
 
-    last_whole = last + EOCD_SIZE <= len(window)
-    enclosing = _enclosing_record(read, window, window_start, last)
-    if enclosing is None:
-        return record_at(last) if last_whole else None
-    last_start = (
-        _archive_start(read, window_start + last, window[last : last + EOCD_SIZE])
-        if last_whole
-        else None
-    )
-    if last_start is None:
-        return record_at(enclosing)
-    if last_start <= window_start + enclosing:
-        return record_at(last, enclosing)
-    return record_at(enclosing, last)
-
-
-def _enclosing_record(
-    read_at: ReadAt, window: bytes, window_start: int, last: int
-) -> int | None:
-    """Where in ``window`` the first end record starts whose declared comment holds
-    the signature at ``last`` and ends within the file, and which names a directory
-    (:func:`_archive_start`), or ``None``."""
-    checks = 0
-    at = window.find(EOCD_SIGNATURE, 0, last)
-    while 0 <= at <= last - EOCD_SIZE:
+    taken, taken_start = last, start_of(last)
+    other: int | None = None
+    at = last
+    while True:
+        # Past the span of the archive held, whose members may hold anything.
+        end = at if taken_start is None else min(at, taken_start)
+        at = window.rfind(EOCD_SIGNATURE, 0, max(end, 0))
+        if at < 0:
+            break
+        if at + EOCD_SIZE > taken:
+            continue
         (declared,) = struct.unpack_from("<H", window, at + 20)
-        if last + 4 <= at + EOCD_SIZE + declared <= len(window):
-            record = window[at : at + EOCD_SIZE]
-            if _archive_start(read_at, window_start + at, record) is not None:
-                return at
-            checks += 1
-            if checks == _MAX_ENCLOSING_CHECKS:
-                return None
-        at = window.find(EOCD_SIGNATURE, at + 1, last)
-    return None
+        if not taken + 4 <= at + EOCD_SIZE + declared <= len(window):
+            continue
+        if reads >= _MAX_RECORD_CHECK_READS:
+            return None
+        start = start_of(at)
+        if start is None:
+            continue
+        if other is None and taken_start is not None:
+            other = taken
+        taken, taken_start = at, start
+    if taken + EOCD_SIZE > len(window):
+        return None
+    return record_at(taken, other)
 
 
 def _archive_start(read_at: ReadAt, eocd_offset: int, record: bytes) -> int | None:
@@ -728,6 +737,13 @@ def step_over_directory(
                 return None, pos
             (comment_declared,) = struct.unpack_from("<H", record, 20)
             comment = read_at(pos + EOCD_SIZE, comment_declared)
+            # A usable record in the comment is a second reading, as in the search.
+            other = comment.rfind(EOCD_SIGNATURE)
+            if other >= 0 and other + EOCD_SIZE <= len(comment):
+                inner = comment[other : other + EOCD_SIZE]
+                other += pos + EOCD_SIZE
+                if _archive_start(read_at, other, inner) is not None:
+                    return ClassicRecord(pos, record, comment, other), pos
             return ClassicRecord(pos, record, comment), pos
     return None, pos
 

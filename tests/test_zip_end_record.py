@@ -276,22 +276,70 @@ def test_an_end_record_in_the_comment_before_trailing_data() -> None:
     assert [d.code for d in summary.retained] == [DiagnosticCode.ARCHIVE_TRAILING_DATA]
 
 
-def test_an_end_record_in_a_members_data_does_not_replace_the_archives() -> None:
-    """A crafted record inside a member claims the rest of the file, the archive's own
-    end included, as its comment. The archive that spans it keeps its record."""
-    other = _other_zip()
+def _zip_with_records_in_a_member(records: list[bytes], comment: bytes) -> bytes:
+    """A ZIP whose stored ``inner.bin`` holds ``records``, each declaring the rest of
+    the file, the archive's own end included, as its comment."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as zf:
         zf.writestr("a.txt", b"one")
-        zf.writestr("b.bin", other)
-        zf.comment = b"note"
-    data = buffer.getvalue()
-    record = data.index(_EOCD)
-    claimed = struct.pack("<H", len(data) - record - 22)
-    data = data[: record + 20] + claimed + data[record + 22 :]
-    names, reports = _names_and_reports(data)
-    assert names == ["a.txt", "b.bin"]
-    assert reports == [("end_record", record)]
+        zf.writestr("inner.bin", b"".join(records))
+        zf.comment = comment
+    data = bytearray(buffer.getvalue())
+    at = data.index(b"".join(records))
+    for record in records:
+        assert record[-22:].startswith(_EOCD)
+        at += len(record)
+        struct.pack_into("<H", data, at - 2, len(data) - at)
+    return bytes(data)
+
+
+_NO_DIRECTORY = struct.pack("<4s4H2LH", _EOCD, 0, 0, 1, 1, 5, 0, 0)
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize(
+    "records",
+    [
+        [_EOCD + bytes(18)],
+        [_other_zip()],
+        [_EOCD + bytes(18)] * 40,
+        [_NO_DIRECTORY] * 16,
+        [_NO_DIRECTORY] * 200,
+    ],
+    ids=["empty", "archive", "many-empty", "no-directory", "many-no-directory"],
+)
+def test_end_records_in_a_members_data_never_decide_the_listing(
+    records: list[bytes], pipe: bool
+) -> None:
+    """The archive that spans them keeps its record, and a record in its comment is
+    still the comment's and reported."""
+    for comment in (b"", b"note"):
+        data = _zip_with_records_in_a_member(records, comment)
+        assert _names_and_reports(data, pipe=pipe) == (["a.txt", "inner.bin"], [])
+    decoy = _EOCD + bytes(18)
+    data = _zip_with_records_in_a_member(records, decoy)
+    names, reports = _names_and_reports(data, pipe=pipe)
+    assert names == ["a.txt", "inner.bin"]
+    assert reports == [("end_record", data.rindex(_EOCD))]
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize("count", [1, 20, 500])
+@pytest.mark.parametrize(
+    "record", [_EOCD + bytes(18), _NO_DIRECTORY], ids=["empty", "no"]
+)
+def test_a_comment_full_of_end_records_does_not_hide_the_members(
+    record: bytes, count: int, pipe: bool
+) -> None:
+    """Past the bound on checks the end record is found from the members instead."""
+    size = 22 * (count + 1)
+    comment = b"".join(
+        record[:-2] + struct.pack("<H", size - 22 * (n + 1)) for n in range(count)
+    )
+    data = bytes(_zip(comment=comment + _EOCD + bytes(18)))
+    names, reports = _names_and_reports(data, pipe=pipe)
+    assert names == ["a.txt", "b.txt", "c.txt"]
+    assert reports == [("end_record", data.rindex(_EOCD))]
 
 
 def test_a_zip_stored_in_a_zip_reports_nothing() -> None:
