@@ -788,6 +788,9 @@ class ForwardStream:
         # or a decoded layer) and that source holds them (``_view_of_taken``).
         # ``None`` when the source ends first.
         self._view_fn: Callable[[int, int], BinaryIO | None] | None = None
+        # Internal, set with ``_view_fn``: moves what the stream reads to an offset
+        # (``take_watched``).
+        self._seek_fn: Callable[[int], object] | None = None
 
     @property
     def offset(self) -> int:
@@ -933,6 +936,50 @@ class ForwardStream:
         seek(offset)
         self._offset = offset
 
+    def _take_watched(
+        self, n: int, update: Callable[[bytes], object], *, unread: int
+    ) -> tuple[BinaryIO, Callable[[], None]] | None:
+        """:func:`archivey.internal.watched_take.take_watched`, which says what it
+        does."""
+        self._check_not_handed_off()
+        # Before the offset is read: the last take()'s bytes are behind it only now.
+        self._end_take()
+        view_fn, seek = self._view_fn, self._seek_fn
+        if view_fn is None or seek is None:
+            return None
+        start = self._offset - unread
+        if self._owed or start < 0:
+            return None
+        # The source must hold all n bytes. Checked before the stream moves, so that
+        # None leaves it where it was.
+        whole = view_fn(start, n)
+        if whole is None:
+            return None
+        whole.close()
+        if unread:
+            self._move_to(start, seek)
+        data = self.take(n)
+        taken = cast("_TakenBytes", data)
+        watch = taken.watch = _TakeWatch(update, start)
+
+        def finish() -> None:
+            left = start + n - watch.seen
+            if not left:
+                return
+            view = view_fn(watch.seen, left)
+            if view is not None:
+                with view:
+                    while chunk := view.read(min(left, _WATCH_READ)):
+                        watch.saw(watch.seen, chunk)
+                        left -= len(chunk)
+            if left:
+                raise TruncatedError(
+                    f"the archive ends {left} bytes before offset {start + n}, "
+                    f"inside the {n} bytes at offset {start}"
+                )
+
+        return data, finish
+
     def _skip_later(self, n: int) -> None:
         """Count ``n`` bytes as skipped, and skip them only before the next read,
         skip, take or decompress. Internal (salvage: archivey moving past the data of
@@ -959,6 +1006,29 @@ class ForwardStream:
             )
 
 
+# One read of ``_take_watched``'s ``finish``.
+_WATCH_READ = 256 * 1024
+
+
+class _TakeWatch:
+    """Gives ``update`` every byte of a taken range once, in order, as reads reach
+    it (``ForwardStream._take_watched``). ``seen`` is the offset it is up to. A read
+    past it leaves a gap, which waits for a later read or for ``finish``."""
+
+    __slots__ = ("_update", "seen")
+
+    def __init__(self, update: Callable[[bytes], object], start: int) -> None:
+        self._update = update
+        self.seen = start
+
+    def saw(self, offset: int, data: bytes) -> None:
+        """A read returned ``data`` from ``offset``."""
+        new = offset + len(data) - self.seen
+        if offset <= self.seen and new > 0:
+            self.seen += new
+            self._update(data if new == len(data) else data[-new:])
+
+
 class _TakenBytes(io.RawIOBase):
     """What :meth:`ForwardStream.take` reads: the next bytes of its stream, up to
     ``end``. A read fills what it asks for, up to ``end``, as a buffered stream's
@@ -970,6 +1040,8 @@ class _TakenBytes(io.RawIOBase):
         self.end = forward.offset + n
         # Set once the walk moved past these bytes: a read then is a plugin bug.
         self.ended = False
+        # What follows the reads of these bytes (``ForwardStream._take_watched``).
+        self.watch: _TakeWatch | None = None
 
     @override
     def readable(self) -> bool:
@@ -992,6 +1064,8 @@ class _TakenBytes(io.RawIOBase):
                     f"the archive ends at offset {forward._offset}, inside the "
                     f"{self.end - forward._offset} bytes up to offset {self.end}"
                 )
+            if self.watch is not None:
+                self.watch.saw(forward._offset, data)
             forward._offset += len(data)
             buffer[got : got + len(data)] = data
             got += len(data)
@@ -1010,8 +1084,13 @@ class _TakenView(io.BufferedIOBase):
     # What close() reads, set before __init__ runs.
     _view: BinaryIO | None = None
 
-    def __init__(self, view: BinaryIO, end: int, size: int) -> None:
+    def __init__(
+        self, view: BinaryIO, end: int, size: int, watch: _TakeWatch | None = None
+    ) -> None:
         self._view = view
+        # What follows the reads (``ForwardStream._take_watched``), told each one's
+        # offset in the walk's stream.
+        self._watch = watch
         self.end = end
         # The view's length, which ``_view_fn`` checked the source holds: the
         # inner reader's source takes it as a fact (``ArchiveSource.for_stream``),
@@ -1038,9 +1117,7 @@ class _TakenView(io.BufferedIOBase):
 
     @override
     def readinto(self, buffer: Any) -> int:
-        self._check()
-        assert self._view is not None
-        data = self._view.read(len(buffer))
+        data = self.read(len(buffer))
         buffer[: len(data)] = data
         return len(data)
 
@@ -1048,7 +1125,14 @@ class _TakenView(io.BufferedIOBase):
     def read(self, size: int | None = -1, /) -> bytes:
         self._check()
         assert self._view is not None
-        return self._view.read(-1 if size is None else size)
+        wanted = -1 if size is None else size
+        watch = self._watch
+        if watch is None:
+            return self._view.read(wanted)
+        at = self.end - self.size + self._view.tell()
+        data = self._view.read(wanted)
+        watch.saw(at, data)
+        return data
 
     @override
     def read1(self, size: int = -1, /) -> bytes:
@@ -1094,7 +1178,9 @@ def _view_of_taken(data: BinaryIO) -> BinaryIO:
     if view is None:
         return data
     data.ended = True
-    taken = forward._taken = _TakenView(view, data.end, data.end - data.start)
+    taken = forward._taken = _TakenView(
+        view, data.end, data.end - data.start, data.watch
+    )
     return cast(BinaryIO, taken)
 
 
@@ -1841,7 +1927,7 @@ class ReaderContext:
         while skipped < n:
             want = n - skipped
             if nest is not None:
-                want = nest._read_cap(want)
+                want = nest._read_cap(min(want, nest._step()))
             got = len(read(want))
             if not got:
                 break
