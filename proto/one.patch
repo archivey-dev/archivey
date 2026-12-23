@@ -1,5 +1,5 @@
 diff --git a/src/archivey/internal/extraction.py b/src/archivey/internal/extraction.py
-index 48e9b89..a8f08ae 100644
+index 48e9b89..15a7bfc 100644
 --- a/src/archivey/internal/extraction.py
 +++ b/src/archivey/internal/extraction.py
 @@ -489,6 +489,19 @@ def _is_entry_at(path: Path, landed: Path) -> bool:
@@ -31,15 +31,19 @@ index 48e9b89..a8f08ae 100644
      # The entries this run has written under ``dest``.
      written_paths: set[Path] = field(default_factory=set)
      # O2 collision claims (``Placements``): which result owns each non-directory
-@@ -2873,6 +2888,7 @@ def _write_member(
+@@ -2871,8 +2886,10 @@ def _write_member(
+         requested = self._state.dest / transformed.name
+         self._current.requested_path = requested
          target = self._follow_renamed_dirs(
-             requested, is_dir=transformed.type == MemberType.DIRECTORY
+-            requested, is_dir=transformed.type == MemberType.DIRECTORY
++            self._as_the_disk_joins(requested),
++            is_dir=transformed.type == MemberType.DIRECTORY
          )
 +        target = self._as_the_disk_joins(target)
          self._refuse_through_run_link(transformed, target)
  
          if original.is_anti:
-@@ -2923,6 +2939,33 @@ def _write_member(
+@@ -2923,6 +2940,33 @@ def _write_member(
              result_index=result_index,
          )
  

@@ -3,27 +3,37 @@ on: push
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - name: Make a case-ignoring disk
         run: |
-          uname -r
           truncate -s 6G /tmp/ci.img
           mkfs.ext4 -q -O casefold -E encoding=utf8 /tmp/ci.img
           sudo mkdir /mnt/ci && sudo mount -o loop /tmp/ci.img /mnt/ci
           sudo mkdir /mnt/ci/t && sudo chattr +F /mnt/ci/t && sudo chown "$USER" /mnt/ci/t
-          touch /mnt/ci/t/a && ls /mnt/ci/t/A
-      - run: sudo apt-get install -y p7zip-full unrar >/dev/null; uv sync --python 3.13 --group dev --extra all
-      - name: Extraction tests as on main
-        if: always()
-        env: { TMPDIR: /mnt/ci/t }
-        run: uv run --no-sync pytest tests/test_extraction*.py tests/test_*link*.py tests/test_cross_os_extraction.py tests/test_audit_extraction*.py tests/test_cli*.py -q -n auto --no-cov --tb=line > /tmp/o 2>&1 || true; grep -E "^FAILED|^ERROR|passed" /tmp/o | cut -c1-220
+          for s in 1 2 3 4; do mkdir /mnt/ci/t/d$s; touch /mnt/ci/t/d$s/a; ls /mnt/ci/t/d$s/A; rm /mnt/ci/t/d$s/a; done
+      - run: uv sync --python 3.13 --group dev
       - name: Prototype on top of PR 2248
-        if: always()
         run: |
           git fetch -q origin "$(cat proto/base)" && git worktree add -q --detach /tmp/wp "$(cat proto/base)" && git -C /tmp/wp apply "$PWD/proto/one.patch"
-      - name: Case fuzz of the prototype
-        if: always()
-        run: mkdir /tmp/cs; PYTHONPATH=/tmp/wp/src uv run --no-sync python -c "import archivey; print(archivey.__file__)"; PYTHONPATH=/tmp/wp/src uv run --no-sync python probe/casefuzz.py /tmp/cs /mnt/ci/t 12000 1
+      - name: Case fuzz, four seeds at once
+        run: |
+          for s in 1 2 3 4; do mkdir /tmp/cs$s; PYTHONPATH=/tmp/wp/src uv run --no-sync python probe/casefuzz.py /tmp/cs$s /mnt/ci/t/d$s 12000 $s > /tmp/o$s 2>&1 & done; wait
+          for s in 1 2 3 4; do echo "seed $s"; cat /tmp/o$s; done
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --python 3.13 --group dev
+      - name: Prototype on top of PR 2248
+        run: |
+          git fetch -q origin "$(cat proto/base)" && git worktree add -q --detach /tmp/wp "$(cat proto/base)" && git -C /tmp/wp apply "$PWD/proto/one.patch"
+      - name: Case fuzz
+        run: |
+          hdiutil create -size 2g -fs "Case-sensitive APFS" -volname cs /tmp/cs.dmg && hdiutil attach /tmp/cs.dmg
+          for s in 1 2; do mkdir -p /Volumes/cs/t$s /tmp/cit$s; PYTHONPATH=/tmp/wp/src uv run --no-sync python probe/casefuzz.py /Volumes/cs/t$s /tmp/cit$s 3000 $s > /tmp/o$s 2>&1 & done; wait
+          for s in 1 2; do echo "seed $s"; cat /tmp/o$s; done
