@@ -30,7 +30,7 @@ from archivey.exceptions import ArchiveyUsageError
 from archivey.formats import register_codec, register_format
 from archivey.internal.enum_args import normalize_spelling
 from archivey.internal.format_adapter import registration_scope
-from archivey.internal.open_names import core_names
+from archivey.internal.open_names import core_names, is_core_name
 from archivey.types import CompressionAlgorithm, HashAlgorithm, OptionalLibrary
 from tests.test_codec_api import ToyHandler as ToyCodec
 from tests.test_format_api_sequential import ToysHandler
@@ -57,6 +57,26 @@ def test_a_constant_is_the_one_object_of_its_value(cls: type, name: Any) -> None
     for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
         assert pickle.loads(pickle.dumps(name, protocol)) is name
     assert repr(name) == f"{cls.__name__}.{name.name}"
+
+
+@pytest.mark.parametrize(
+    ("cls", "constant"),
+    [(cls, constant) for cls in _TYPES for constant in cls._moved],
+    ids=lambda v: v.__name__ if isinstance(v, type) else v,
+)
+def test_a_moved_constant_is_the_one_object_of_its_value_too(
+    cls: type, constant: str
+) -> None:
+    """Callers compare with ``is`` while archivey keeps the constant, and detection
+    builds the name from its text. It is a plugin's name all the same."""
+    with pytest.warns(DeprecationWarning, match=f"{cls.__name__}.{constant} moved to"):
+        name = getattr(cls, constant)
+    assert cls(name.value) is name
+    assert copy.deepcopy(name) is name
+    assert pickle.loads(pickle.dumps(name)) is name
+    assert not is_core_name(name)
+    if cls is ContainerFormat:
+        assert ArchiveFormat(name.value).container is name
 
 
 @pytest.mark.parametrize(
