@@ -198,9 +198,10 @@ class _Location(NamedTuple):
     """The parts of a split member after this one, in later volumes."""
     missing: bool = False
     """A part of the member is not in these volumes."""
-    damaged_header: int | None = None
-    """The file offset of this part's header when that header failed its own check and
-    the walk went on past it; ``None`` for a header that checked."""
+    damaged_header: tuple[int | None, int] | None = None
+    """Where this part's header is when that header failed its own check and the walk
+    went on past it: the volume's 0-based position (``None`` for an archive in one
+    file) and the offset in that file. ``None`` for a header that checked."""
 
 
 class _Split:
@@ -293,8 +294,8 @@ class _Header:
         self.damage: str | None = None
         """Why the header failed its own check (its CRC-32, or an extended header's),
         when the caller keeps such a header; ``None`` for a header that checked."""
-        self.damaged_at: int | None = None
-        """The header's file offset, once the walk went on past its damage."""
+        self.damaged_at: tuple[int | None, int] | None = None
+        """``_Location.damaged_header``, once the walk went on past its damage."""
 
 
 def _location(header: _Header) -> _Location:
@@ -514,6 +515,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         pos = self._first_member
         # The current volume's main header.
         volume = self._main
+        volume_index = volume_start = 0
         split: _Split | None = None
         starts_volume = True
         # A part or a volume the set needs is not here: said after the whole listing,
@@ -535,30 +537,41 @@ class ArjReader(_Headers, IndexedReader[_Location]):
                     before, number = number, _volume_number(follows)
                     if before is not None and number is not None:
                         missing = missing or number != before + 1
+                    volume_index += 1
+                    volume_start = self._envelope_end(volume, pos + 4)
                     volume, pos, starts_volume = follows, follows.end, True
                     continue
                 if split is not None:
                     yield self._split_record(split, missing=True)
+                damage = ""
                 if went_on is not None:
-                    damage, after = went_on
-                    raise CorruptionError(
-                        f"{damage}; the listing went on at offset {after}, where its "
-                        "size points, since a header that checks or the end header is "
-                        "there"
+                    damage = (
+                        f"{went_on[0]}; the listing went on at offset {went_on[1]}, "
+                        "where its size points, since a header that checks or the end "
+                        "header is there"
                     )
                 if missing or split is not None or volume.flags & _FLAG_VOLUME:
+                    # Ahead of the damage: the caller can get the volume.
                     raise TruncatedError(
+                        f"{damage}{'; also, ' if damage else ''}"
                         "the ARJ archive is one of a set of volumes, and a volume "
                         "before or after the ones read is missing; open it with "
                         "every volume (.arj, .a01, ...) in one folder, or as a list "
                         "in order"
                     )
+                if damage:
+                    raise CorruptionError(damage)
                 return
             if header.damage is not None:
                 after = header.end + header.stored
                 if not self._confirms(after):
                     raise CorruptionError(header.damage)
-                header.damaged_at = self._at(pos)
+                in_set = volume_index > 0 or bool(volume.flags & _FLAG_VOLUME)
+                header.damaged_at = (
+                    volume_index if in_set else None,
+                    # A self-extracting stub can come only before the first volume.
+                    pos - volume_start if volume_index else self._at(pos),
+                )
                 if went_on is None:
                     went_on = (header.damage, self._at(after))
             if split is not None:
@@ -787,19 +800,26 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             return self._garbled(member, locator)
         return self._member_data(member, locator, None)
 
-    def _report_damaged(self, member: ArchiveMember, offset: int) -> None:
-        """Report a read of a member listed from the damaged header at ``offset``."""
+    def _report_damaged(
+        self, member: ArchiveMember, damaged: tuple[int | None, int]
+    ) -> None:
+        """Report a read of a member listed from the damaged header at ``damaged``
+        (``_Location.damaged_header``)."""
+        volume, offset = damaged
+        where = f"offset {offset}"
+        if volume is not None:
+            where += f" of volume {volume + 1}"
         self._context.report(
             DiagnosticCode.MEMBER_HEADER_DAMAGED,
             f"ARJ member {quoted(member.name)} is listed from a header that failed its "
-            f"own check (at offset {offset}); the header or end header its size points "
+            f"own check (at {where}); the header or end header its size points "
             "at confirmed the size, and the data is still checked against the CRC-32 the header "
             "stores, but its name, type, mode and times are checked by nothing and may "
             "be wrong.",
             MemberHeaderDamageContext(
                 member_name=member.name,
                 format="ARJ",
-                volume_index=None,
+                volume_index=volume,
                 header_offset=offset,
             ),
             member=member,

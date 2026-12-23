@@ -24,7 +24,7 @@ from archivey import (
     open_archive,
 )
 from archivey.diagnostics import DiagnosticCode, MemberHeaderDamageContext
-from archivey.exceptions import CorruptionError, DiagnosticRaisedError
+from archivey.exceptions import CorruptionError, DiagnosticRaisedError, TruncatedError
 from tests.streams_util import ShortReadBytesIO
 from tests.test_arj import _FIXTURES, _archive, _header
 
@@ -252,4 +252,19 @@ def test_a_damaged_header_of_a_split_members_part(volume: int) -> None:
         assert type(report.error) is CorruptionError
         assert "went on" in str(report.error)
         assert reader.read(member) == b"".join(data)
-        assert len(_damage_codes(reader)) == 1
+        (context,) = _damage_codes(reader)
+        # The offset is in the volume's own file.
+        assert (context.volume_index, context.header_offset) == (volume, at)
+
+
+def test_a_missing_volume_outranks_a_damaged_header() -> None:
+    """The caller can get the missing volume, so the error stays ``TruncatedError``; it
+    names the damage too."""
+    streams, _ = _volumes()
+    raw = streams[0].getvalue()
+    at = raw.index(b"\x60\xea", 2)
+    with open_archive(io.BytesIO(_flip(raw, at + _TIME))) as reader:
+        report = reader.members_report()
+    assert isinstance(report.error, TruncatedError)
+    assert "fails its CRC" in str(report.error)
+    assert "missing" in str(report.error)

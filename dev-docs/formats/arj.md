@@ -84,7 +84,7 @@ repeated here. The tests in the files §7 names explore each row's cases.
 | Guarantee | Why |
 | --- | --- |
 | A volume set (`.arj`, `.a01`, `.a02` …) opens as one archive, from the path of any one volume when they are in one folder, or from a list of them in order. A member split across volumes is one member, and reads whole. [Volume rules](#volume-rules) say which files are in the set and how the parts are joined | The caller has one archive that was cut to fit its disks, and should not have to join it |
-| With volumes missing, the members of the volumes that are there are listed and those with all their parts read. Then `members()` raises `TruncatedError`, and so does reading a member with a part missing. [Volume rules](#volume-rules) name the one gap that nothing shows | The caller gets everything the volumes hold and still learns that something is missing (DR-2) |
+| With volumes missing, the members of the volumes that are there are listed and those with all their parts read. Then `members()` raises `TruncatedError` (also when a header was damaged too), and so does reading a member with a part missing. [Volume rules](#volume-rules) name the one gap that nothing shows | The caller gets everything the volumes hold and still learns that something is missing (DR-2) |
 
 **Garbled members**
 

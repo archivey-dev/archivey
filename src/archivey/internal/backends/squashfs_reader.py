@@ -980,7 +980,11 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
         """What the listing raises at its end for ``error``, the first damage it went on
         past, at ``entry``. A cut stays a cut."""
         kind = TruncatedError if isinstance(error, TruncatedError) else CorruptionError
-        name = _shown(self._raw_name(entries, entry))
+        name = (
+            "the root directory"
+            if entry.parent < 0 and not entry.name
+            else _shown(self._raw_name(entries, entry))
+        )
         left_out = kind(
             f"{error} (at {name}); the listing went on without what the damage took"
         )

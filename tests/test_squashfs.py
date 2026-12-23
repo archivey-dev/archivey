@@ -1026,6 +1026,14 @@ def test_a_damaged_directory_listing_ends_there_only(tmp_path: Path) -> None:
         assert "is named" in str(report.error)
 
 
+def test_damage_in_the_root_listing_names_the_root(tmp_path: Path) -> None:
+    image = _flat_image(_metadata(_bad_inode(2)), [(b"b/c", 2, 0, 0)])
+    with open_archive(_image(tmp_path, image)) as archive:
+        report = archive.members_report()
+    assert not report.members
+    assert "(at the root directory)" in str(report.error)
+
+
 def test_directories_left_out_count_toward_max_members(tmp_path: Path) -> None:
     """A tree of nothing but damaged directories is still refused past the limit."""
     entries = [(b"d%03d" % i, 1, 0, 0) for i in range(50)]
