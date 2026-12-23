@@ -2937,7 +2937,9 @@ def test_brotli_kernel_agrees_with_the_brotli_package(child_builds: list[str]) -
             rng.choice((b"the quick ", b"brown fox\n", rng.randbytes(9)))
             for _ in range(rng.choice((0, 1, 5, 300, 9000)))
         )
-        stored = brotli.compress(data, quality=rng.choice((0, 2, 5, 9)))
+        stored = brotli.compress(
+            data, quality=rng.choice((0, 2, 5, 9)), lgwin=rng.choice((10, 16, 22, 24))
+        )
         flipped = bytearray(stored)
         flipped[rng.randrange(len(stored))] ^= 1 << rng.randrange(8)
         for name, given in (
