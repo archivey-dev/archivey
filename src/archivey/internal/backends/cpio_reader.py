@@ -828,9 +828,8 @@ class CpioReader(SequentialReader):
     def _digests(
         self, header: Header, member: ArchiveMember
     ) -> tuple[MemberDigest, ...]:
-        # Only a FILE's data goes through the member stream that checks digests; a
-        # symlink's target is read while walking, so a digest declared for it would be
-        # a check that never runs.
+        # Only a FILE's sum is declared: GNU cpio stores none for a symlink (0 in the
+        # field), so checking one would refuse good archives.
         if header.variant is not Variant.CRC or member.type is not MemberType.FILE:
             return ()
         return (MemberDigest("cpio-crc", header.check.to_bytes(4, "big"), Sum32),)
