@@ -31,6 +31,7 @@ from archivey.diagnostics import (
     MemberTimestampContext,
     UnknownMemberTypeContext,
 )
+from archivey.exceptions import DiagnosticRaisedError
 from archivey.types import CompressionAlgorithm, HashAlgorithm, Verification
 from tests.conftest import requires
 from tests.memory_util import traced_peak
@@ -428,7 +429,7 @@ def test_bytes_after_the_heap_are_reported() -> None:
     assert _trailing(raw + bytes(600)) == []
     assert _trailing(raw + bytes(600) + b"JUNK") == [600]
     strict = ArchiveyConfig(diagnostic_policy=archivey.DiagnosticPolicy.STRICT)
-    with pytest.raises(archivey.DiagnosticRaisedError):
+    with pytest.raises(DiagnosticRaisedError):
         _open(raw + b"JUNK", config=strict)
 
 
