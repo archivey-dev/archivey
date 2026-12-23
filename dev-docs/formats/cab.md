@@ -313,7 +313,9 @@ against 7-Zip's):
 
 Detection's stub scan finds it (`cab_reader.validate_stub_hit`, [prefixed
 archives](../topics/prefixed-archives.md)), and the reader runs the same scan for a
-forced `format=`. No checksum covers a cabinet's header, so the check is on its fields:
+forced `format=`. When that finds none and the file starts with `MSCF`, a forced open
+reads from byte 0: a cabinet whose reserved field is not zero, which detection does not
+take. No checksum covers a cabinet's header, so the check is on its fields:
 version 1.3, a folder and a file at least, the first record of each inside the size the
 header gives, and a file name. A cabinet cut after the name of its first
 file is taken, since its table comes first and lists; one cut before that is not found

@@ -1529,15 +1529,14 @@ def validate_stub_hit(
 def _payload(source: ReaderSource) -> ReaderSource:
     """``source`` from its cabinet: byte 0, or inside a program, found as detection
     finds it (the same needle, validator and window), so a forced ``format=`` reads the
-    cabinet detection would."""
+    cabinet detection would. When there is none and the file starts with ``MSCF``, byte
+    0 it is: a cabinet whose reserved field is not zero, which detection does not take."""
     head = source.read_at(0, len(MAGIC))
     if MAGIC.startswith(head):  # or a file cut inside the signature
         return source
     scan = scan_reader_source(source, _SFX_NEEDLES, validate_stub_hit)
     if scan.hit is None:
         if head.startswith(MAGIC[:4]):
-            # The signature without the zeros after it, a reserved field: a damaged
-            # cabinet, which detection does not take. Forced, it is read.
             return source
         raise scan_miss_error("a CAB", scan)
     return rebased_source(source, scan.hit.candidate_origin)
