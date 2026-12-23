@@ -1895,8 +1895,8 @@ at their defaults. If it does set one, the manifest has to say it too: archivey 
 file otherwise, and the error names the key. A key archivey doesn't know is an error, so a typo
 doesn't go unnoticed. Don't call `register_format()` for the same format too: it is taken by then.
 
-A [codec](#adding-a-codec), a type of compressed file, goes in a `[[codec]]` table, and a manifest
-may have both kinds:
+A [codec](#adding-a-compression-format), a type of compressed file, goes in a `[[codec]]` table, and
+a manifest may have both kinds:
 
 ```toml
 [[codec]]

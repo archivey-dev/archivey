@@ -58,10 +58,11 @@ class PolicyLibraries(Container[str]):
     only: frozenset[OptionalLibrary] | None = None
     providers: frozenset[str] | None = None
     """``FormatPolicy.providers``, for a codec that an installed plugin package decodes
-    inside a container of archivey's own (:func:`bars_provider`)."""
+    inside a container of archivey's own (:func:`bars_provider`). It turns no library
+    off, so it does not count for the truth value."""
 
     def __bool__(self) -> bool:
-        return bool(self.exclude) or self.only is not None or self.providers is not None
+        return bool(self.exclude) or self.only is not None
 
     @override
     def __contains__(self, module: object) -> bool:
