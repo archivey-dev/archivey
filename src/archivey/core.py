@@ -1257,8 +1257,8 @@ def _refuse_unopenable_format(
 
     # ZIP is here for 7-Zip's ``-v`` byte slices, which rejoin into an ordinary ZIP,
     # and for Info-ZIP's ``zip -s`` spanned sets, whose parts are joined the same way
-    # and whose (disk, offset) pairs the ZIP parser moves into the join. ARJ's reader
-    # goes from one volume of the join to the next. A set named
+    # and whose (disk, offset) pairs the ZIP parser moves into the join. ARJ's
+    # and CAB's readers go from one volume of the join to the next. A set named
     # as byte slices of one file (``x.tar.gz.part01`` …) is that file once joined,
     # so it is read whatever its format; so is a GNU ``tar -M`` set once the headers
     # between its volumes are dropped (``volumes._stitched_tar_volumes``).
@@ -1271,6 +1271,7 @@ def _refuse_unopenable_format(
             ContainerFormat.RAR,
             ContainerFormat.ZIP,
             ContainerFormat.ARJ,
+            ContainerFormat.CAB,
         )
     ):
         raise UnsupportedFeatureError(

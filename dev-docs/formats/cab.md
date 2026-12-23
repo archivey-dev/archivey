@@ -19,7 +19,8 @@ SquashFS and ar are.
 | Encryption | None in the format |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format. The `_A_NAME_IS_UTF` attribute adds nothing: valid UTF-8 already wins |
 | Checksums | A 32-bit XOR checksum per data block, over its stored bytes, two size fields and reserve area; 0 means none |
-| Refuses | Cabinet sets (a `PREV`/`NEXT` flag) at open; Quantum folders and unknown methods when a member is read; a pipe, with `StreamNotSeekableError` |
+| Volumes | A set split over several cabinets reads as one archive, from any one path of it or from a list ([Set rules](#set-rules)) |
+| Refuses | Quantum folders and unknown methods when a member is read; a pipe, with `StreamNotSeekableError` |
 | Contract | [Guarantees](#guarantees) below, with the tests in §3. No OpenSpec spec |
 
 Not here, though a reader might look for it: the header reserve area (where Authenticode
@@ -31,14 +32,14 @@ searched for.
 
 What callers may rely on, as the smallest statement of each rule, with why it is worth
 keeping. The contract is these rows and the exact rules a row links to by name: [Member
-order rules](#member-order-rules) and [File layout rules](#file-layout-rules). A link to
-a section for its reasoning does not make that section binding, so the rest of §2 and
-§6, which hold the longer reasoning and the rejected alternatives, describe how the
-reader behaves today and may change, as does anything else on this page. Rows also
-promised in the public docs (`docs/formats.md`, CAB) change only together with that
-page. Behaviour every reader shares (the reader API, `format=` spellings, detection,
-limits, invalid timestamps, how `verifiable` settles, extraction rules) is not repeated
-here. The tests in the file §3 names explore each row's cases.
+order rules](#member-order-rules), [File layout rules](#file-layout-rules) and [Set
+rules](#set-rules). A link to a section for its reasoning does not make that section
+binding, so the rest of §2 and §6, which hold the longer reasoning and the rejected
+alternatives, describe how the reader behaves today and may change, as does anything
+else on this page. Rows also promised in the public docs (`docs/formats.md`, CAB) change
+only together with that page. Behaviour every reader shares (the reader API, `format=`
+spellings, detection, limits, invalid timestamps, how `verifiable` settles, extraction
+rules) is not repeated here. The tests in the file §3 names explore each row's cases.
 
 **Reading a cabinet**
 
@@ -47,7 +48,8 @@ here. The tests in the file §3 names explore each row's cases.
 | Every listed member is a `FILE`, one for each file record. Its name is the stored name decoded, then with `\` turned into `/`, so a name in a double-byte code page such as cp932 stays whole | A cabinet stores paths, not folders, and has no directory or link entry, so extraction never makes one the cabinet chose. Turning `\` into `/` before decoding would split cp932 characters whose second byte is `0x5C` |
 | A cabinet needs a source that can seek. A pipe raises `StreamNotSeekableError` at the open | The file table points at folders anywhere in the file (§1), so no forward-only pass exists. The caller learns at once that a copy to a file or a `BytesIO` is the fix |
 | Stored, MSZIP and LZX folders (LZX windows 2^15 to 2^21 bytes) read with no optional dependency | These are the methods `makecab` and `gcab` write. Windows updates and installer payloads are read by tools that should not need an extra install |
-| A cabinet that is part of a set (header flag `PREV` or `NEXT`) raises `UnsupportedFeatureError` at the open. A Quantum member, or one of a method archivey does not know, is listed, and reading it raises `UnsupportedFeatureError` | A valid feature archivey cannot decode is not damage (DR-4). Listing the Quantum member lets a caller see what the cabinet holds and read the members of its other folders |
+| A set of cabinets reads as one archive, each member once, as the [Set rules](#set-rules) say. With a cabinet missing, the members of the ones there are listed, then the listing raises `TruncatedError` naming the missing one | `makecab` splits its output for disks and downloads, and a file cut between two cabinets is in neither alone. 7-Zip and cabextract join them too (DR-6). What is there stays readable (DR-2) |
+| A Quantum member, or one of a method archivey does not know, is listed, and reading it raises `UnsupportedFeatureError` | A valid feature archivey cannot decode is not damage (DR-4). Listing the Quantum member lets a caller see what the cabinet holds and read the members of its other folders |
 | `ArchiveInfo.is_solid` is true and the access cost is `SOLID` when any folder is compressed; otherwise the access cost is `DIRECT`. The listing comes from the file table | Reaching a member of a compressed folder decodes the folder from its start, so a caller who reads many members should read them in listed order. Callers choose between a pass and lookups by these values |
 | `windows_attrs` is the record's attribute word without the cabinet-only bits `0x40` (`_A_EXEC`) and `0x80` (`_A_NAME_IS_UTF`) | In a Windows attribute mask those two bits mean `FILE_ATTRIBUTE_DEVICE` and `FILE_ATTRIBUTE_NORMAL`, so passing them on would give a wrong value (DR-1) |
 | `ArchiveInfo.format_version` is `"major.minor"` from the header (`"1.3"` for every cabinet the known writers make) | It is the format's own version field, so a caller can report it |
@@ -95,9 +97,11 @@ From the Microsoft Cabinet Format specification (MS-CAB) and libmspack's `cabd.c
   the data reserve, then the stored bytes. The checksum covers all of it from the stored
   size on, as MS-CAB says and 7-Zip, libarchive and Wine do; libmspack leaves the
   reserve out, so it refuses a cabinet whose reserve bytes are not zero. A decoded size
-  of 0 marks a block split across cabinets; libmspack fails it when there is no next
-  cabinet. archivey refuses cabinet sets, so it raises `CorruptionError` for such a
-  block, and for one over the size limits. As in libmspack, which reads each header only
+  of 0 marks a block split across cabinets: the first data block of the folder in the
+  next cabinet holds the rest of its stored bytes and the decoded size of the whole.
+  Each piece has its own checksum. archivey raises `CorruptionError` for such a block
+  anywhere but at the end of a folder that goes on in another cabinet, and for one over
+  the size limits. As in libmspack, which reads each header only
   when it needs that block, the error comes when a read reaches the block: the members
   before it still read.
 
@@ -120,8 +124,9 @@ extension is `.cab`.
 
 ### 2.2 Open and list
 
-`CabReader.__init__` reads the header, refuses a set, skips the reserve area and reads the
-folder records. `iter_members` then reads the file table from `coffFiles`, 64 KiB at a
+`CabReader.__init__` reads the header, skips the reserve area and reads the folder
+records, and does the same for each further cabinet of a set ([Set rules](#set-rules)).
+`iter_members` then reads the file table from `coffFiles`, 64 KiB at a
 time: each record, then a name that must end within 256 bytes and not be empty, as
 `cabd.c`'s `cabd_read_string` requires. A folder index past the folders, or one of the
 "continued" values in a cabinet that is not in a set, is `CorruptionError`. The name's
@@ -141,6 +146,36 @@ data order, and then the others, in data order, which meets rule 3 and keeps eac
 to two decodes; §6 says why. A damaged table yields
 the members before the damage, sorted by the same rules, then the error: one
 bad record at the end of a crafted table does not turn the sort off.
+
+#### Set rules
+
+**This subsection is part of the guarantee** on sets ([Guarantees](#guarantees)): each
+numbered rule is a promise, and a change to one needs the decision a Guarantees row
+needs. This is the one place that lists the conditions.
+
+1. A path ending in `.cab` whose header has the `PREV` or `NEXT` flag finds its set in
+   its own folder. Each header gives the file name of the next cabinet and of an earlier
+   one. Only the last component of such a name is used, whatever its case, and the file
+   counts when it is a cabinet with the same set id, in the place its header claims.
+   A file found this way that is a symbolic link raises `OpenError`, as for every volume
+   set. `ArchiveyConfig(discover_volumes=False)` turns the search off.
+2. Cabinets whose files were renamed are not found, and are read from a list, in order.
+   So is a remote set. A list out of order, or with a cabinet of another set, raises
+   `CorruptionError` at the open. Zeros between two cabinets are passed over.
+3. The last folder of a cabinet goes on as the first folder of the next one when a file
+   of either is marked as crossing over. A file that crosses is in the table of each
+   cabinet it touches and is listed once, where it first comes.
+4. With cabinets missing, every file in the tables there is listed, then the listing
+   raises `TruncatedError` naming the cabinet next to the gap. A file whose folder
+   starts in a missing cabinet raises `TruncatedError` when read, and so does one whose
+   data runs into a missing cabinet. A file with all of its folder's blocks up to its
+   end there reads.
+
+`volumes.py`'s `_cab_set` finds the files and the reader gets them back to back, as for
+ARJ. `CabReader._join` then makes one `_Folder` of the parts, and the block table makes
+one block of a split block's pieces. The name of the earlier cabinet is of the one where
+the file continued into this cabinet starts, which can be several back (MS-CAB,
+`szCabinetPrev`), so `_cab_set` goes back by it and then forward again.
 
 #### Member order rules
 
@@ -264,7 +299,8 @@ the same code.
 
 ## 3. Tests
 
-`tests/test_cab.py`. Cabinets are written at test time by `tests/cab_util.py`, which holds
+`tests/test_cab.py`, and `tests/test_cab_sets.py` for sets, which `7z` reads too.
+Cabinets are written at test time by `tests/cab_util.py`, which holds
 the only LZX encoder available here (no Linux tool writes LZX): greedy matching, the
 repeated offsets, all three block types, the E8 translation, and code-length runs.
 `cabextract` reads every cabinet the tests write (checked whenever it is installed), so the
@@ -322,6 +358,14 @@ are added.)
   `wsusscn2.cab`), and the signature follows `cbCabinet`. The reader skips exactly that
   span, so bytes before or after the signature are still reported. Rejected: skipping
   everything after a signed cabinet, which would hide what is appended to one.
+- **A set is found by the names in its headers.** The maintainer's call to read sets is
+  of 2026-12-23. Until then a cabinet of a set was refused at the open. `makecab` lets
+  the author name each cabinet freely, so no pattern in the names finds the others, and
+  the headers do. The names come from the archive, so they pick only among the files of
+  the same folder, and only a cabinet of the same set. Rejected: guessing from numbers
+  in the names when the header's name is not there, since the set id cannot tell the
+  parts of two builds apart (`makecab` authors often leave it at one value); a list says
+  it.
 - **A name listed twice is reported as unexpected, and `STRICT` refuses it.** The
   maintainer's call (davi, 2026-11-11). A cabinet has no append, update or file
   versions, so no writer lists a name twice, unlike TAR (`tar -r`) or cabal sdists,
