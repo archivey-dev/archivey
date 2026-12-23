@@ -78,9 +78,10 @@ fn bytes_at<const N: usize>(data: &[u8], at: usize) -> Option<[u8; N]> {
 /// Copy `N` bytes inside `data` from `from` to `to`; the two may overlap.
 #[inline(always)]
 fn copy_piece<const N: usize>(data: &mut [u8], from: usize, to: usize) {
-    if let Some(piece) = bytes_at::<N>(data, from) {
-        data[to..to + N].copy_from_slice(&piece);
-    }
+    // A range outside `data` panics, so a wrong bound here can't give wrong output.
+    let mut piece = [0u8; N];
+    piece.copy_from_slice(&data[from..from + N]);
+    data[to..to + N].copy_from_slice(&piece);
 }
 
 /// Copy the `n` bytes that start `offset` before `at` to `at`, repeating them when
