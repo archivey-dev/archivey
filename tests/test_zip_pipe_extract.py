@@ -28,8 +28,10 @@ from archivey.exceptions import (
     CorruptionError,
     ExtractionError,
     FilterRejectionError,
+    ResourceLimitError,
 )
 from archivey.internal.bomb_tracker import BombTracker
+from archivey.internal.extraction import _CHUNK
 from archivey.types import (
     AbortOn,
     ArchiveMember,
@@ -1379,6 +1381,71 @@ def test_a_member_staged_and_not_placed_stops_counting_toward_max_entries(
     )
     assert [name for name, _, _ in results] == ["d/"]
     assert sorted(tree) == ["d"]
+
+
+@pytest.mark.parametrize("overwrite", ["skip", "error"])
+@pytest.mark.parametrize("held", ["a.txt", "d", "w/x"])
+def test_a_member_an_existing_entry_keeps_out_counts_no_entry_while_staged(
+    tmp_path: Path, held: str, overwrite: str
+) -> None:
+    """A second extraction into the same folder writes only what is missing, so only
+    that counts, as from a file. The file ``d`` keeps the members below it out, and
+    ``w\\x`` is ``w/x`` only once the directory names a DOS host."""
+    names = {"a.txt": ["a.txt", "a.txt "], "d": ["d/x", "d/y", "d/e/z"]}.get(
+        held, ["w\\x", "w\\x "]
+    )
+    data = _zip([(_entry(name, host=0), b"1") for name in [*names, "new"]])
+    for where in ("file", "pipe"):
+        _seed(tmp_path / where, {held: b"MINE"})
+    results, tree = _both(
+        data,
+        tmp_path,
+        policy="strict",
+        overwrite=overwrite,
+        limits=ExtractionLimits(max_entries=1),
+        on_problem="continue",
+    )
+    kept_out = "not_overwritten" if overwrite == "skip" else "failed"
+    assert [status for _, status, _ in results] == [kept_out] * len(names) + [
+        "extracted"
+    ]
+    assert sorted(tree.keys() - {"w"}) == sorted([held, "new"])
+
+
+def test_a_member_staged_for_a_name_that_was_taken_still_counts_when_placed(
+    tmp_path: Path,
+) -> None:
+    """The local names are taken and count nothing while staged; a filter gives the
+    members free names, so the second one is past the limit, as from a file."""
+    data = _zip([(_entry("a"), b"1"), (_entry("b"), b"2")])
+    for where, piped in (("file", False), ("pipe", True)):
+        _seed(tmp_path / where, {"a": b"MINE", "b": b"MINE"})
+        with pytest.raises(ResourceLimitError, match="max_entries=1"):
+            _extract(
+                data,
+                tmp_path / where,
+                piped=piped,
+                overwrite="skip",
+                filter=lambda m: m.replace(name="new-" + m.name),
+                limits=ExtractionLimits(max_entries=1),
+            )
+        assert sorted(p.name for p in (tmp_path / where).iterdir()) == [
+            "a",
+            "b",
+            "new-a",
+        ]
+
+
+def test_a_streamed_member_is_said_to_be_written_once(tmp_path: Path) -> None:
+    """Its size comes only after its data, so the size cannot tell the pass that a
+    full chunk was the last."""
+    size = 2 * _CHUNK
+    data = _streamed(_zip([(_entry("a"), bytes(size)), (_entry("b"), b"b")]))
+    seen: list[archivey.types.ExtractionProgress] = []
+    _piped_report(data, tmp_path, on_progress=seen.append)
+    assert [(p.member.name, p.member_bytes_written, p.members_done) for p in seen][
+        :3
+    ] == [("a", _CHUNK, 0), ("a", size, 1), ("b", 1, 2)]
 
 
 def test_progress_reports_each_member_while_staged_then_the_tallies(

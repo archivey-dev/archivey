@@ -921,11 +921,12 @@ class _Staging:
 
     ``final``: the member was final when yielded, so the walk's selection already
     took it. ``staged``: its data in the staging directory, and ``staged_bytes`` what
-    the bomb limits counted for it. ``error``: the failure that stopped its staging,
-    or the failure of reading a FILE the pass did not stage (``_verify_unstaged``).
-    ``refused``: its local header's name was refused, so nothing was staged.
-    ``reported``: the pass reported it to ``on_progress``. ``reversed``: it is the
-    current copy of its name, though the stream holds another copy after it.
+    the bomb limits counted for it. ``counted``: it counts as an entry
+    (``_stage_member``, or ``_count_entry`` at placement). ``error``: the failure that
+    stopped its staging, or the failure of reading a FILE the pass did not stage
+    (``_verify_unstaged``). ``refused``: its local header's name was refused, so nothing
+    was staged. ``reported``: the pass reported it to ``on_progress``. ``reversed``: it
+    is the current copy of its name, though the stream holds another copy after it.
     ``partial``: under ``OnError.KEEP_PARTIAL``, the bytes staged before ``error``,
     which placement writes before it raises ``error`` again. ``held_data``: the
     stream held data for a FILE the walk did not stage (``_verify_unstaged``).
@@ -935,6 +936,7 @@ class _Staging:
     final: bool
     staged: Path | None = None
     staged_bytes: int = 0
+    counted: bool = False
     error: ArchiveyError | OSError | None = None
     partial: Path | None = None
     refused: bool = False
@@ -1220,9 +1222,9 @@ class _MemberState:
     # from it lands by renaming or linking it (``_write_file_atomic``), and its bytes
     # were counted when it was staged.
     staged: Path | None = None
-    # The member's bytes and entry were counted when the pass staged them, and its
-    # data is the partial file ``OnError.KEEP_PARTIAL`` kept then: the write copies it
-    # without counting it again (``_place_member``).
+    # The member's bytes were counted when the pass staged them, and its data is the
+    # partial file ``OnError.KEEP_PARTIAL`` kept then: the write copies it without
+    # counting it again (``_place_member``).
     precounted: bool = False
     # A streaming pass's earlier copies of this member's name, left in place while it
     # is handled so it can replace one atomically: path -> index of the superseded
@@ -1701,6 +1703,7 @@ class ExtractionCoordinator:
         members_done: int,
         staged: Path | None = None,
         precounted: bool = False,
+        entry_counted: bool = False,
         fail_with: ArchiveyError | OSError | None = None,
         report: bool = True,
     ) -> int | None:
@@ -1712,9 +1715,10 @@ class ExtractionCoordinator:
         name (``_run_pass``), or ``None`` where every member's ``is_current`` is final,
         so no earlier copy is ever taken back (``_park_earlier_copies``).
         ``members_done`` is the number of members handled before this one. ``staged``
-        is the member's data as a pass staged it (``_stage_then_place``): its bytes and
-        its entry were counted then, so they are not counted again. ``precounted`` says
-        the same of a partial file kept while staging, which ``stream`` reads.
+        is the member's data as a pass staged it (``_stage_then_place``): its bytes were
+        counted then, so they are not counted again. ``precounted`` says the same of a
+        partial file kept while staging, which ``stream`` reads. ``entry_counted`` says
+        that the member was counted as an entry while it was staged.
         ``fail_with`` fails a member the pass knows is bad, once the filter and the
         checks have let it through, for a type that reads no ``stream``.
         ``report=False`` makes no progress report for it.
@@ -1772,12 +1776,12 @@ class ExtractionCoordinator:
                     current_by_name[original.name] = result_index
                 if fail_with is not None and transformed.type is not MemberType.FILE:
                     raise fail_with
+                # Counted as an entry only once the overwrite policy lets it in
+                # (``_count_entry``): a member skipped or rejected before that does
+                # not count toward max_entries.
+                current.entry_due = not original.is_anti and not entry_counted
                 if not original.is_anti and staged is None and not precounted:
-                    # Counted as an entry only once the overwrite policy lets it in
-                    # (``_count_entry``): a member skipped or rejected before that
-                    # does not count toward max_entries.
                     tracker.start_member(original, entry=False)
-                    current.entry_due = True
                     member_started = True
                     if report:
                         current.emit_progress = self._intra_member_progress(
@@ -1819,18 +1823,14 @@ class ExtractionCoordinator:
         ``None`` when the caller asked for no progress. ``members_done`` is the number
         of members handled before this one.
 
-        Silent at the member's exact size: only the report made once the member is
-        done says that all of it is written. Data past a wrong size is still
-        reported, so the callback keeps running while such a member is written. The
-        outcome tallies are read live: they change only when a member completes,
+        The outcome tallies are read live: they change only when a member completes,
         except that this member's REPLACE can revise an earlier result first."""
         if self._on_progress is None:
             return None
         tracker = self._state.tracker
 
         def emit() -> None:
-            if tracker.member_bytes != member.size:
-                self._report_progress(member, members_done, tracker.member_bytes)
+            self._report_progress(member, members_done, tracker.member_bytes)
 
         return emit
 
@@ -1960,6 +1960,7 @@ class ExtractionCoordinator:
                 members_done=members_done,
                 staged=entry.staged if stream is None else None,
                 precounted=entry.partial is not None,
+                entry_counted=entry.counted,
                 fail_with=fail_with,
                 report=False,
             )
@@ -1969,6 +1970,7 @@ class ExtractionCoordinator:
                 results[index].status is ExtractionStatus.OVERWRITTEN
                 or _wrote_at_path(results[index])
             )
+            entry.counted = entry.counted or self._current.entry_counted
             self._unstage(entry, placed=placed)
 
     def _stage_member(
@@ -1987,7 +1989,9 @@ class ExtractionCoordinator:
         staged; the refusal stops the run at once where ``abort_on`` or ``OnError.STOP``
         stops on it, and waits for placement otherwise. A FILE with data, or whose size
         the local header does not give, is then written to the staging directory,
-        counted toward the bomb limits as any write is. A failure while it is written
+        counted toward the bomb limits as any write is, but not as an entry where the
+        overwrite policy looks set to keep it out (``_looks_kept_out``): placement
+        counts that one if it writes it after all. A failure while it is written
         stops an ``OnError.STOP`` run at once, and is otherwise kept for placement, as
         is a refusal. A directory stages nothing. A FILE the walk does not stage,
         refused or empty, may still be placed as empty, and an empty file's data still
@@ -2026,7 +2030,8 @@ class ExtractionCoordinator:
                 and original.size != 0
                 and not original.is_anti
             ):
-                tracker.start_member(original)
+                counted = not self._looks_kept_out(original)
+                tracker.start_member(original, entry=counted)
                 started = True
                 emit = self._intra_member_progress(original, members_done)
                 kept: _PartialKept | None = None
@@ -2035,8 +2040,9 @@ class ExtractionCoordinator:
                 except _PartialKept as partial:
                     kept = partial
                 except BaseException:
-                    tracker.refund(tracker.member_bytes)
+                    tracker.refund(tracker.member_bytes, entry=counted)
                     raise
+                entry.counted = counted
                 if kept is not None:
                     # Counted now, as a staged file is: placement copies the kept
                     # bytes without counting them again, and ``_unstage`` refunds
@@ -2091,16 +2097,9 @@ class ExtractionCoordinator:
         separator (a DOS host), so a member is refused only when every name it can end
         with is refused, and aborted on for a rewrite only when every such name is
         rewritten. The caller's filter does not run: it runs once, at placement."""
-        names = [original.name]
-        separated = original.name.replace("\\", "/")
-        if separated != original.name:
-            names.append(separated)
         refusal: ExtractionError | None = None
         rewrite: NameRewrittenError | None = None
-        for name in names:
-            candidate = (
-                original if name == original.name else original.replace(name=name)
-            )
+        for candidate in self._names_it_can_get(original):
             try:
                 found = self._local_name_rewrite(candidate)
             except ExtractionError as exc:
@@ -2113,6 +2112,15 @@ class ExtractionCoordinator:
             raise _AbortExtraction(rewrite)
         assert refusal is not None
         raise refusal
+
+    @staticmethod
+    def _names_it_can_get(original: ArchiveMember) -> list[ArchiveMember]:
+        """``original`` under each name the directory can still give it: the local
+        header's, and that with each ``\\`` as a separator."""
+        separated = original.name.replace("\\", "/")
+        if separated == original.name:
+            return [original]
+        return [original, original.replace(name=separated)]
 
     def _local_name_rewrite(self, member: ArchiveMember) -> NameRewrittenError | None:
         """The checks of ``_check_local_name`` on one name: raise its refusal, or
@@ -2134,6 +2142,39 @@ class ExtractionCoordinator:
         if portable.name != transformed.name:
             return _portable_error(transformed.name, portable.name, member.name)
         return None
+
+    def _looks_kept_out(self, original: ArchiveMember) -> bool:
+        """Whether ``SKIP`` or ``ERROR`` would keep ``original`` out, by what the
+        destination holds at the name its local header gives (``_make_room``): an entry
+        there, or a parent that is no directory. So a second extraction into the same
+        folder counts only the files it is missing, as one from a file does. Only
+        ``max_entries`` waits on the answer, for a file staged and then removed, so the
+        name the directory gives may differ: placement decides and counts for good. One
+        of the names the directory can still give it is enough."""
+        if self._overwrite not in (OverwritePolicy.SKIP, OverwritePolicy.ERROR):
+            return False
+        for candidate in self._names_it_can_get(original):
+            try:
+                named = apply_name_policy(
+                    policy_transform(candidate, self._policy)[0], self._policy
+                )
+            except ExtractionError:
+                continue
+            if self._name_is_taken(self._state.dest / named.name):
+                return True
+        return False
+
+    def _name_is_taken(self, path: Path) -> bool:
+        """Whether an entry stands at ``path`` in the destination, or a parent of it is
+        no directory."""
+        if self._occupied(path):
+            return True
+        for parent in path.parents:
+            if parent == self._state.dest:
+                break
+            if self._occupied(parent):
+                return not os.path.isdir(long_path(parent))
+        return False
 
     def _write_staged(
         self,
@@ -2282,15 +2323,16 @@ class ExtractionCoordinator:
 
     def _unstage(self, entry: _Staging, *, placed: bool) -> None:
         """Remove ``entry``'s staged file if it is still there, and stop counting what
-        the bomb limits counted for it: its bytes, and its entry too unless its member
-        was ``placed`` (a link placed without its data). The archive-wide ratio keeps
-        its bytes: they were decoded. A partial file ``OnError.KEEP_PARTIAL`` kept
-        while staging is removed too, as placement copied it; its bytes and entry are
+        the bomb limits counted for it: its bytes, and its entry too if it was
+        ``counted`` and its member was not ``placed`` (a link is placed without its
+        data). The archive-wide ratio keeps its bytes: they were decoded. A partial file
+        ``OnError.KEEP_PARTIAL`` kept while staging is removed too, as placement copied
+        it; its bytes and entry are
         refunded unless the member was ``placed`` (its partial file landed)."""
         partial, entry.partial = entry.partial, None
         if partial is not None:
             if not placed:
-                self._state.tracker.refund(entry.staged_bytes, entry=True)
+                self._state.tracker.refund(entry.staged_bytes, entry=entry.counted)
             with contextlib.suppress(OSError):
                 os.unlink(long_path(partial))
         staged = entry.staged
@@ -2300,7 +2342,9 @@ class ExtractionCoordinator:
         if not os.path.lexists(long_path(staged)):
             # Landed: it is the member's file now.
             return
-        self._state.tracker.refund(entry.staged_bytes, entry=not placed)
+        self._state.tracker.refund(
+            entry.staged_bytes, entry=entry.counted and not placed
+        )
         with contextlib.suppress(OSError):
             os.chmod(long_path(staged), stat.S_IREAD | stat.S_IWRITE)
         with contextlib.suppress(OSError):
@@ -5858,10 +5902,11 @@ class ExtractionCoordinator:
         """Copy ``stream`` into the already-open ``dst`` in chunks, counting each toward the
         bomb tracker. Cleanup of a partial ``dst`` on failure is the caller's job.
 
-        When ``emit_progress`` is set, it is invoked after each full ``_CHUNK`` so callers
-        can report intra-member progress (~1 callback/MiB). Short final chunks are left to
-        the coordinator's terminal per-member report so sub-chunk members keep a single
-        callback. Pass ``None`` (the default) for the zero-cost path.
+        When ``emit_progress`` is set, it is invoked after each full ``_CHUNK`` that
+        more data follows, so callers can report intra-member progress (~1
+        callback/MiB). The last chunk is left to the coordinator's terminal per-member
+        report, so only that one says that all of the member is written. Pass ``None``
+        (the default) for the zero-cost path.
         """
         if stream is None:
             # A backend bug, not an empty file: a zero-byte FILE still has a stream.
@@ -5870,17 +5915,20 @@ class ExtractionCoordinator:
             raise ExtractionError(
                 "FILE member has no data stream to extract (backend returned stream=None)"
             )
+        # The chunk before this one was full, and is still to be reported: the read
+        # after it tells whether it was the last. The tracker counts only that far until
+        # then.
+        report_due = False
         while True:
             chunk = stream.read(_CHUNK)
             if not chunk:
                 break
+            if report_due and emit_progress is not None:
+                emit_progress()
             if tracker is not None:
                 tracker.count(len(chunk))
             dst.write(chunk)
-            # Full chunks only: the terminal report covers the final (possibly short) chunk
-            # so a sub-chunk member still gets exactly one callback.
-            if emit_progress is not None and len(chunk) == _CHUNK:
-                emit_progress()
+            report_due = len(chunk) == _CHUNK
 
     def _place_link(
         self, source_id: int, new_path: Path, member: ArchiveMember
