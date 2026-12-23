@@ -32,6 +32,7 @@ from archivey.diagnostics import Diagnostic, RegionSkippedContext, SalvageScanCo
 from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
 from archivey.internal.backends.tar.parser import BLOCKSIZE
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
+from tests.conftest import requires
 from tests.salvage_util import SALVAGE, salvage_kwargs
 
 
@@ -432,6 +433,7 @@ def test_an_intact_stream_lists_the_same_in_salvage_mode() -> None:
     assert error is None
 
 
+@requires("archivey_package_formats")
 def test_a_deb_data_tar_bz2_on_a_file_runs_segments() -> None:
     """A deb on a seekable source reads its ``data.tar.bz2`` through a seekable view
     of the member, so segments run there too (design §7, nested readers)."""

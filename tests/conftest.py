@@ -168,6 +168,23 @@ def requires(*packages: str) -> pytest.MarkDecorator:
     return pytest.mark.skipif(bool(reasons), reason="; ".join(reasons))
 
 
+def requires_for(package: str, *names: str) -> pytest.MarkDecorator:
+    """:func:`requires` for some parameters of a test: skip those with one of ``names``
+    in their id, a whole word between ``-`` and ``/`` (``deb`` is in ``small-deb-xz``
+    and in ``deb/hello-xz.deb``), where ``package`` is not importable."""
+    return pytest.mark.requires_for(package, names)
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    for item in items:
+        callspec = getattr(item, "callspec", None)
+        for mark in item.iter_markers("requires_for"):
+            package, names = mark.args
+            assert callspec is not None, f"{item.nodeid} has no parameters"
+            if not set(names).isdisjoint(re.split("[-/]", callspec.id)):
+                item.add_marker(requires(package))
+
+
 def unar_refusal() -> str | None:
     """Why archivey will not use the ``unar`` on ``PATH``, or ``None`` when it will.
 

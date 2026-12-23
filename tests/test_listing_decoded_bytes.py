@@ -170,6 +170,7 @@ def test_the_first_header_read_at_open_counts(streaming: bool) -> None:
         assert reader._listing_decode.drawn >= 8192  # type: ignore[attr-defined]
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("streaming", [False, True])
 def test_a_compressed_cpio_open_fill_counts(streaming: bool) -> None:
     """A format adapter's first walk step at open fills a 64 KiB buffer, which can

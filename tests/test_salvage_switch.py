@@ -34,6 +34,7 @@ from archivey.exceptions import ArchiveyUsageError
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.salvage import SalvageState, emit_salvage_unavailable
+from tests.conftest import requires, requires_for
 from tests.salvage_util import SALVAGE, salvage_kwargs, with_salvage
 
 _RAR_FIXTURE = Path(__file__).parent / "fixtures" / "rar" / "basic_nonsolid__.rar"
@@ -132,6 +133,7 @@ def test_config_salvage_takes_salvage_limits_or_none(value: object) -> None:
         ArchiveyConfig(salvage=value)  # type: ignore[arg-type]
 
 
+@requires_for("archivey_package_formats", "deb", "cpio", "ar")
 @pytest.mark.parametrize(
     ("make", "suffix"), [(_zip, "zip"), *_SALVAGING], ids=["zip", *_SALVAGING_IDS]
 )
@@ -168,6 +170,7 @@ def test_a_format_without_salvage_records_unavailable_once(
         assert not reader._salvage_mode.enabled
 
 
+@requires_for("archivey_package_formats", "deb", "cpio", "ar")
 @pytest.mark.parametrize(("make", "suffix"), _SALVAGING, ids=_SALVAGING_IDS)
 def test_a_salvage_format_salvages_and_records_no_unavailable(
     make, suffix: str, tmp_path: Path
@@ -181,6 +184,7 @@ def test_a_salvage_format_salvages_and_records_no_unavailable(
         assert reader._salvage_mode.enabled
 
 
+@requires_for("archivey_package_formats", "deb", "cpio", "ar")
 @pytest.mark.parametrize(
     ("make", "suffix"), [(_zip, "zip"), *_SALVAGING], ids=["zip", *_SALVAGING_IDS]
 )
@@ -416,6 +420,7 @@ def test_scan_context_defaults_hold_position_unchecked() -> None:
     assert context.to_dict()["unchecked"] == ["position"]
 
 
+@requires("archivey_package_formats")
 def test_a_nested_reader_archivey_opens_inherits_the_flag() -> None:
     """A ``.deb``'s control and data tars are read by readers archivey opens itself
     (``ReaderContext.open_nested``): they are asked to salvage when the package is.

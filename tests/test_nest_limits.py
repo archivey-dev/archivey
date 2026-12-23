@@ -29,7 +29,7 @@ from archivey import (
 )
 from archivey.config import DecoderLimits, ListingLimits
 from archivey.internal.nesting import MAX_NESTED_DEPTH, NestAccount, NestDraws
-from tests.conftest import requires, requires_binary
+from tests.conftest import requires, requires_binary, requires_for
 
 _MEMBER = 100_000
 
@@ -607,6 +607,7 @@ def test_a_plugin_layer_draws_the_members_it_decodes_past(
     assert 3 * _MEMBER <= budget.decoded_bytes < 4 * _MEMBER
 
 
+@requires("archivey_package_formats")
 def test_an_outer_compressed_cpio_draws_the_members_it_decodes_past() -> None:
     from tests.cpio_samples import newc as _newc
 
@@ -651,6 +652,7 @@ def test_a_tar_gz_on_a_pipe_stops_one_byte_past_the_budget(pipe: bool) -> None:
     assert budget.decoded_bytes == 20_001
 
 
+@requires("archivey_package_formats")
 def test_members_held_before_they_are_listed_draw_as_they_are_held() -> None:
     """A newc archive holds each hard-link placeholder until the trailer: the nest
     refuses the one past its cap when it is held, not after all are. The child's own
@@ -1019,6 +1021,7 @@ def test_rereads_add_nothing_to_the_nest_ratio() -> None:
         assert parent._nest._mark == mark  # type: ignore[attr-defined]
 
 
+@requires("archivey_package_formats")
 def test_a_deb_inner_tar_adds_nothing_to_the_nest_ratio() -> None:
     from tests.deb_samples import deb as _deb
 
@@ -1132,6 +1135,7 @@ def _decode_capped(cap: int) -> ArchiveyConfig:
     return ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=cap))
 
 
+@requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize(
     "data",
     [
@@ -1154,6 +1158,7 @@ def test_one_listing_charges_what_its_nested_readers_decode(data: bytes) -> None
         r.members()
 
 
+@requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize(
     ("data", "names"),
     [
@@ -1182,6 +1187,7 @@ def test_reading_members_again_after_the_listing_does_not_charge_it(
                 assert reader.read(name) == bytes(400_000)
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("size", [1_000, 400_000], ids=["small", "large"])
 def test_a_nested_member_drained_by_the_outer_walk_is_charged_once(size: int) -> None:
     """A ``.deb``'s tars decode their files' data once: inside the inner listing step

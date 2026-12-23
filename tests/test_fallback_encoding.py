@@ -20,7 +20,7 @@ import archivey
 from archivey import ArchiveyConfig, ArchiveyUsageError
 from archivey.exceptions import DiagnosticRaisedError
 from archivey.types import ContainerFormat
-from tests.conftest import requires, requires_unrar_cli
+from tests.conftest import requires, requires_for, requires_unrar_cli
 
 
 def _zip_with_name(raw: bytes) -> bytes:
@@ -240,6 +240,7 @@ def _fallbacks(data: bytes, **kwargs: object) -> list[str]:
         ]
 
 
+@requires_for("archivey_package_formats", "ar")
 @pytest.mark.parametrize(
     ("build", "own"),
     [
@@ -462,6 +463,7 @@ def test_an_rpm_name_matches_its_own_payload(raw: bytes) -> None:
     assert rpm[1] == rpm[2][0]
 
 
+@requires_for("archivey_package_formats", "ar")
 @pytest.mark.parametrize(
     "build", [_zip_with_name, _tar_with_name, _ar_with_name], ids=["zip", "tar", "ar"]
 )

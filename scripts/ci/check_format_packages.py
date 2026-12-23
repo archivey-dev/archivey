@@ -151,7 +151,7 @@ def _listed(archivey: Any, data: bytes, config: Any) -> int:
         with archivey.open_archive(io.BytesIO(data), config=config) as reader:
             for _ in reader:
                 count += 1
-    except archivey.ReadError:
+    except archivey.exceptions.ReadError:
         pass
     return count
 

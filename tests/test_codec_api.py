@@ -57,6 +57,7 @@ from archivey.formats import (
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
 from archivey.internal.format_adapter import registration_scope
 from archivey.types import FormatSupport, Verification
+from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 from tests.test_format_api import _compressed_archive, _compressed_plugin
 from tests.test_format_api_sequential import (
@@ -678,6 +679,7 @@ def test_the_tar_pair_has_its_extension(toy: ArchiveFormat, tmp_path: Path) -> N
         assert [m.name for m, _ in reader.stream_members()] == ["a.txt"]
 
 
+@requires("archivey_package_formats")
 def test_a_built_in_sequential_format_is_spelled_with_a_later_codec(
     toy: ArchiveFormat, tmp_path: Path
 ) -> None:

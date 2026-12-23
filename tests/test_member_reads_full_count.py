@@ -34,7 +34,7 @@ import pytest
 
 import archivey
 from tests.cab_util import CabFile, CabFolder, write_cab
-from tests.conftest import requires
+from tests.conftest import requires, requires_for
 from tests.xar_util import XarFile, write_xar
 
 _FIXTURES = Path(__file__).parent / "fixtures"
@@ -165,6 +165,7 @@ def _built_params() -> list[object]:
     ]
 
 
+@requires_for("archivey_package_formats", "cpio", "ar")
 @pytest.mark.parametrize("seekable_members", [False, True], ids=["plain", "seekable"])
 @pytest.mark.parametrize("key", _built_params())
 def test_a_large_member_reads_in_full_counts(key: str, seekable_members: bool) -> None:

@@ -34,7 +34,7 @@ from archivey import (
 from archivey.format_policy import excluded_method_refusal
 from archivey.internal.streams.codecs import lzma_codec, xz_decoder, zip_legacy_codec
 from archivey.types import CompressionAlgorithm, CompressionMethod
-from tests.conftest import requires
+from tests.conftest import requires, requires_for
 from tests.streams_util import NonSeekableBytesIO
 from tests.zip_legacy_build import (
     LegacyEntry,
@@ -401,6 +401,7 @@ def test_a_compressed_rar3_comment_is_not_decoded_when_rar_is_excluded(
         assert reader.info.comment is None
 
 
+@requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize(
     ("fixture", "method"),
     [
@@ -629,6 +630,7 @@ def test_an_xz_zip_member_with_an_excluded_filter_is_refused() -> None:
             reader.read("x.bin")
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("method", [A.BCJ, A.DELTA])
 def test_a_tar_xz_or_deb_with_an_excluded_filter_is_refused(
     method: CompressionAlgorithm,

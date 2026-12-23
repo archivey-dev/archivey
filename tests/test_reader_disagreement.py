@@ -28,6 +28,7 @@ from archivey import (
 )
 from archivey.diagnostics import NameDuplicateContext, ReaderDisagreementContext
 from archivey.exceptions import DiagnosticRaisedError
+from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 from tests.tar_build import END, block, data, field, octal, pax
 
@@ -332,6 +333,7 @@ def test_a_nul_in_a_zip_name_is_reported(streaming: bool) -> None:
     ]
 
 
+@requires("archivey_package_formats")
 def test_a_nul_in_a_cpio_name_is_reported() -> None:
     archive = _newc(b"a\x00b.txt", b"one") + _newc(b"TRAILER!!!", b"", 0, 0)
     assert _reported(archive) == [("a\x00b.txt", _DISAGREE, "nul_in_name")]
