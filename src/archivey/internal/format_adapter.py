@@ -2764,8 +2764,8 @@ class SequentialReaderAdapter(_PluginAdapter):
         # bytes only.
         self._codec_stream: BinaryIO | None = None
         # Salvage over a damaged outer codec stream's segments (design §5 of
-        # ``openspec/changes/salvage-stream-segments``): the walk's layer reads the
-        # decoded stream through them (``internal.salvage_segments``).
+        # ``openspec/changes/archive/2026-12-23-salvage-stream-segments``): the walk's
+        # layer reads the decoded stream through them (``internal.salvage_segments``).
         self._salvage_segments: SalvageSegments | None = None
         # The files whose data is in a later segment of a damaged stream, by data
         # offset: their disjoint ranges, members, and whether that segment's block

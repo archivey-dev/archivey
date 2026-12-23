@@ -1,4 +1,5 @@
-"""Hinted decoded offsets (design §4 of ``openspec/changes/salvage-stream-segments``):
+"""Hinted decoded offsets (design §4 of
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``):
 the sizes BGZF, mgzip, lzip, zstd and LZ4 units store say where the next stream segment
 starts in the decoded stream, but no check covers them. The offset is known only once
 the headers of the archive inside bear it out.

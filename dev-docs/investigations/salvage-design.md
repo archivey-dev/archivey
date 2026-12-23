@@ -805,7 +805,7 @@ the next step needs.
 | 3 | The switch, `SalvageLimits`, the diagnostics, CLI `--salvage`, the shared header-resync driver; TAR, CPIO, ar | salvage | 2 | medium-large | Built (#1756, #1767, #1768, #1774); change `salvage-mode` |
 | 4 | RAR CRC search, lost start, later volumes | salvage | 1, 3 | medium | Built (#1769, #1871); change `salvage-rar-search` |
 | 5 | 7z: start-header repair, cut or lost end header as unnamed content | salvage | 3 | medium | Built (#1770, #1880, #1882); change `salvage-7z` |
-| 6 | Stream segments: bzip2, xz, multi-member gzip/BGZF, lzip, zstd, lz4; unaligned TAR on segments | salvage | 3 | large | Planned: change `salvage-stream-segments` (design PR #1758) |
+| 6 | Stream segments: bzip2, xz, multi-member gzip/BGZF, lzip, zstd, lz4; unaligned TAR on segments | salvage | 3 | large | Done: `archive/2026-12-23-salvage-stream-segments` |
 | 7 | `OnError.KEEP_PARTIAL` | both | | small | Done: `archive/2026-11-21-keep-partial-on-error` (#1715) |
 | 8 | ISO second tree and path tables; RPM digests on salvaged payloads | salvage | 3, 6 | medium | Not started |
 | 9 | 7z LZMA2 reset parts; CAB block skip; SquashFS inode walk; XAR heap | salvage | 3, 6 | medium each | Not started |

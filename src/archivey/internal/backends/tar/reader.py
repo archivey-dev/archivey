@@ -1037,9 +1037,9 @@ class TarReader(BaseArchiveReader):
         # (TarWalker.open_data, ``quiet_end``).
         self._trusted_spans: set[int] = set()
         # Salvage over a damaged compressed stream's segments (design §5 of
-        # ``openspec/changes/salvage-stream-segments``): the segment search and the
-        # streams it mounts (``internal.salvage_segments``), the decoded stream's
-        # segments in one offset space, and per later segment the phase of its
+        # ``openspec/changes/archive/2026-12-23-salvage-stream-segments``): the segment
+        # search and the streams it mounts (``internal.salvage_segments``), the decoded
+        # stream's segments in one offset space, and per later segment the phase of its
         # 512-byte blocks once a header there proves it.
         self._salvage_segments: SalvageSegments | None = None
         self._segments: SegmentedStream | None = None

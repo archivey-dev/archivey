@@ -7,11 +7,11 @@ The blocks of a frame share its window, so a decode can start only at a frame.
 ``zstd`` tool writes one, and such a file gains nothing. Skippable frames hold no data
 and are passed over.
 
-**The structure step** (design §3 of ``openspec/changes/salvage-stream-segments``): a
-seek table at the end of the file (:mod:`.zstd_seek_table`) says where the frame after
-the failed one starts. The table has no checksum of its own, so a decoded size it gives
-counts
-as known only where the lost frame's own header declares the same one (design §4)."""
+**The structure step** (design §3 of
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``): a seek table at the
+end of the file (:mod:`.zstd_seek_table`) says where the frame after the failed one
+starts. The table has no checksum of its own, so a decoded size it gives counts as known
+only where the lost frame's own header declares the same one (design §4)."""
 
 from __future__ import annotations
 

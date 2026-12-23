@@ -1091,14 +1091,15 @@ class WalkSalvage:
         On a layer read over the segments of a damaged compressed stream
         (``internal.salvage_segments``), codec damage the search meets ends the
         segment: the search goes on in the next segment the codec's segment search
-        finds (design §5 of ``openspec/changes/salvage-stream-segments``). A segment
-        whose decoded start is not known counts its records from its first byte and
-        is searched at every byte (``HeaderSearch.unaligned``); a header found there
-        realigns the walk for the chain it starts, since the walk reads on from it.
-        One whose decoded start is known counts in the decoded stream's offsets and is
-        searched at the step from ``base``. There, when this search starts at a
-        header the walk expected and that header lies past the lost bytes, the walk
-        goes on at it, without a search, when it passes (:meth:`_go_on_at`).
+        finds (design §5 of
+        ``openspec/changes/archive/2026-12-23-salvage-stream-segments``). A segment
+        whose decoded start is not known counts its records from its first byte and is
+        searched at every byte (``HeaderSearch.unaligned``); a header found there
+        realigns the walk for the chain it starts, since the walk reads on from it. One
+        whose decoded start is known counts in the decoded stream's offsets and is
+        searched at the step from ``base``. There, when this search starts at a header
+        the walk expected and that header lies past the lost bytes, the walk goes on at
+        it, without a search, when it passes (:meth:`_go_on_at`).
 
         On a layer whose codec may hand out a wrong count of bytes before its check
         fails (``counts_exactly``), every search runs at every byte."""

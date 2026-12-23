@@ -1,5 +1,5 @@
 """The later stream segments of a salvage walk over a damaged compressed archive
-(salvage step 6, ``openspec/changes/salvage-stream-segments``).
+(salvage step 6, ``openspec/changes/archive/2026-12-23-salvage-stream-segments``).
 
 A random-access walk over an archive inside a compression stream (a ``.tar.bz2``, a
 ``.cpio.xz``) reads the decoded stream through a :class:`SegmentedStream`: segment 1
@@ -88,7 +88,7 @@ def counts_exactly(stream_format: object) -> bool:
     """Whether every byte ``stream_format``'s decoder hands out stands at its own
     offset in the decoded stream, whatever the damage. Where it does not, a container's
     headers after damage may lie at any offset, so a salvage walk searches every byte
-    (design §5 of ``openspec/changes/salvage-stream-segments``, "the phase")."""
+    (design §5 of ``openspec/changes/archive/2026-12-23-salvage-stream-segments``, "the phase")."""
     return stream_format not in _INEXACT_COUNTS
 
 

@@ -12,10 +12,11 @@ decode. The trial decodes the member to its end, where zlib checks its CRC-32 an
 A member that decodes to nothing, such as the end marker of a BGZF file, starts no
 segment: it holds nothing to recover, and would be listed as an empty member.
 
-**The structure step** (design §3 of ``openspec/changes/salvage-stream-segments``): a
-BGZF member names its own size and an mgzip one the size of its DEFLATE data
-(:mod:`.bgzf_index`). When the failed member's size lands on a member header, that
-member is tried before anything is searched.
+**The structure step** (design §3 of
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``): a BGZF member names
+its own size and an mgzip one the size of its DEFLATE data (:mod:`.bgzf_index`). When
+the failed member's size lands on a member header, that member is tried before anything
+is searched.
 
 A damaged member's ISIZE is a field no check covers, so a later segment's place in the
 decoded stream is not known (design §4).

@@ -1,6 +1,6 @@
 """The later stream segments of a damaged single-file stream, listed as members in
 salvage mode (salvage step 6, design §6 and §10 of
-``openspec/changes/salvage-stream-segments``).
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``).
 
 A damaged ``data.txt.bz2`` decodes up to its first damaged block. In salvage mode the
 single-file reader lists its one default member first, unchanged, and then one member

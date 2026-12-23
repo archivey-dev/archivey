@@ -1,6 +1,6 @@
 """A damaged compressed stream's segments in one offset space, for a container walk in
 salvage mode (salvage step 6, design §5 of
-``openspec/changes/salvage-stream-segments``).
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``).
 
 :class:`SegmentedStream` reads segment 1 (the default decode) at its own offsets, and
 each later segment from an origin of its own, :data:`SEGMENT_SPAN` bytes past the one

@@ -201,4 +201,4 @@ treated as unknown until PR 2b.
   mode.
 - [x] 9.3 Fuzz harness: a salvage entry point per codec
   (`tests/atheris_fuzz/salvage.py`).
-- [ ] 9.4 Sync specs, archive the change.
+- [x] 9.4 Sync specs, archive the change.

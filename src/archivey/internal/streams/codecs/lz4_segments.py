@@ -2,13 +2,14 @@
 by their header (the magic, version 01, the header checksum byte), and the blocks inside
 a frame whose blocks are independent.
 
-**Inside a frame** (design §3 of ``openspec/changes/salvage-stream-segments``). Each
-block is stored behind its size, so the block after a failed one starts where that size
-says. When the frame's flags set block independence (the ``lz4`` tool's default), it
-decodes on its own. ``liblz4`` decodes only from a frame's start, so such a block is
-decoded behind a made-up frame header, with the frame's block size and block checksums:
-the library then checks each block as it does in the whole file. The content checksum
-and content size cover the whole frame, and are left out.
+**Inside a frame** (design §3 of
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``). Each block is stored
+behind its size, so the block after a failed one starts where that size says. When the
+frame's flags set block independence (the ``lz4`` tool's default), it decodes on its
+own. ``liblz4`` decodes only from a frame's start, so such a block is decoded behind a
+made-up frame header, with the frame's block size and block checksums: the library then
+checks each block as it does in the whole file. The content checksum and content size
+cover the whole frame, and are left out.
 
 The library does not say which block failed. The blocks before the one that holds the
 last byte the frame gave are passed over by their sizes, and the ones after are decoded

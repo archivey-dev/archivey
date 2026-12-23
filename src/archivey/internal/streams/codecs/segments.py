@@ -9,16 +9,16 @@ and :func:`open_segment` reads the segment that starts there through a stream of
 own, whose offsets count from the segment's first byte.
 
 **Finding the next segment** (design §2 of
-``openspec/changes/salvage-stream-segments``). The search starts one bit after the start
-of the unit that failed (``after_bit``, from ``DecompressorStream.damaged_unit_bit``).
-The codec's finder gives each position where a unit header passes its check (for bzip2,
-the 48-bit block magic at any bit). Each candidate is then **trial-decoded** to the end
-of its first unit: when the unit passes its check, it starts the next segment; when it
-fails, the candidate claims nothing and the search goes on after it, since an end
-computed from damaged data could step over a real unit. The compressed bytes from the
-failed unit to the next segment are one ``ARCHIVE_REGION_SKIPPED`` with
-``reason="undecodable"``, in the layer of the codec's input; when no unit passes before
-the input ends, that record runs to the end.
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``). The search starts one
+bit after the start of the unit that failed (``after_bit``, from
+``DecompressorStream.damaged_unit_bit``). The codec's finder gives each position where a
+unit header passes its check (for bzip2, the 48-bit block magic at any bit). Each
+candidate is then **trial-decoded** to the end of its first unit: when the unit passes
+its check, it starts the next segment; when it fails, the candidate claims nothing and
+the search goes on after it, since an end computed from damaged data could step over a
+real unit. The compressed bytes from the failed unit to the next segment are one
+``ARCHIVE_REGION_SKIPPED`` with ``reason="undecodable"``, in the layer of the codec's
+input; when no unit passes before the input ends, that record runs to the end.
 
 **What it costs** (design §7). The codec's input is searched once per layer, forward
 only: the search position of the input's layer is ``SalvageState``'s, so a second search

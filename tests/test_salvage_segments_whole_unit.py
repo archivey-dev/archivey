@@ -1,6 +1,7 @@
 """The segments of the codecs whose unit is a whole member or frame that starts a fresh
-decoder (salvage step 6, PRs 6 to 8 of ``openspec/changes/salvage-stream-segments``):
-what lzip shares with those after it. gzip, which also stores its members' sizes, has
+decoder (salvage step 6, PRs 6 to 8 of
+``openspec/changes/archive/2026-12-23-salvage-stream-segments``): what lzip shares with
+those after it. gzip, which also stores its members' sizes, has
 ``test_salvage_segments_gzip.py``.
 """
 
