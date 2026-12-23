@@ -528,6 +528,37 @@ jobs:
           pytest tests/test_property_safety.py -q -n auto
           ${{ matrix.coverage && '--cov-report=term-missing' || '--no-cov' }}
 
+      # The tests that write to disk, again on a disk where `README` and `readme` are one
+      # entry, as on a Mac by default. Otherwise such a disk is met first in the merge
+      # queue's macOS leg (the Windows leg differs: NTFS renames the entry to the new
+      # spelling, Linux keeps the old one). A step here and not a job of its own, so it
+      # takes no extra runner. It took 84 s on 4 cores (2026-12-23). The rows without the
+      # `case_ignoring_disk` key skip it. The directory flag (`chattr +F`) can only be set
+      # on an empty directory, and new directories inside inherit it. The `test` line
+      # fails the step if the disk keeps the two spellings apart.
+      - name: Make a case-ignoring disk (Linux)
+        if: matrix.case_ignoring_disk
+        run: |
+          truncate -s 6G "$RUNNER_TEMP/case-ignoring.img"
+          mkfs.ext4 -q -O casefold -E encoding=utf8 "$RUNNER_TEMP/case-ignoring.img"
+          sudo mkdir /mnt/case-ignoring
+          sudo mount -o loop "$RUNNER_TEMP/case-ignoring.img" /mnt/case-ignoring
+          sudo mkdir /mnt/case-ignoring/tmp
+          sudo chattr +F /mnt/case-ignoring/tmp
+          sudo chown "$USER" /mnt/case-ignoring/tmp
+          mkdir /mnt/case-ignoring/tmp/probe
+          touch /mnt/case-ignoring/tmp/probe/readme
+          test -e /mnt/case-ignoring/tmp/probe/README
+      - name: Run the extraction, link and CLI tests on the case-ignoring disk (Linux)
+        if: matrix.case_ignoring_disk
+        env:
+          TMPDIR: /mnt/case-ignoring/tmp
+        run: >
+          uv run --python ${{ matrix.python-version }} --no-sync
+          pytest tests/test_extraction*.py tests/test_audit_extraction*.py
+          tests/test_cross_os_extraction.py tests/test_*link*.py tests/test_cli*.py
+          -q -n auto --no-cov
+
   # Whether a run needs the library's tests. A diff that changes none of the paths in
   # `scripts/ci/ci_scope.py` (the library, the plugin packages, the library tests, the
   # dependencies, this CI, and every script outside the folders its NOT_FULL lists)
@@ -597,7 +628,7 @@ jobs:
           # Windows on the max Python because it differs most from Linux. The rest are in
           # `test-queue`, `test-lowest` and `test-daily`.
           - { os: ubuntu-latest, python-version: "3.11", install: core-only }
-          - { os: ubuntu-24.04, python-version: "3.11", install: all }
+          - { os: ubuntu-24.04, python-version: "3.11", install: all, case_ignoring_disk: true }
           - { os: windows-latest, python-version: "3.15", install: all }
     steps: *test-steps
 

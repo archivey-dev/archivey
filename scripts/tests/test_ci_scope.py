@@ -448,6 +448,7 @@ def test_the_newest_releases_legs_run_on_the_daily_run_and_a_dispatch_only() -> 
     # steps listed only 'all' and 'all-lowest' would install and stay green.
     runs = [s for s in steps if s.get("name", "").startswith("Run ")]
     runs = [s for s in runs if "core-only" not in s["name"]]
+    runs = [s for s in runs if s["if"] != "matrix.case_ignoring_disk"]
     assert len(runs) == 4, [s["name"] for s in runs]
     assert all(s["if"] == "startsWith(matrix.install, 'all')" for s in runs)
     # It runs releases nobody reviewed yet, so it saves no cache other jobs restore
@@ -459,6 +460,26 @@ def test_the_newest_releases_legs_run_on_the_daily_run_and_a_dispatch_only() -> 
     linux = [s for s in caches if "runner.os == 'Linux'" in s["if"]]
     assert linux and all("matrix.install != 'all-newest'" in s["if"] for s in linux)
     assert all(row["os"].startswith("ubuntu") for row in rows)
+
+
+def test_one_pull_request_leg_tests_a_case_ignoring_disk() -> None:
+    """The steps run on the row that sets `case_ignoring_disk`. A step whose condition is
+    false passes, so a renamed or dropped key would stop these tests with nothing red."""
+    yaml = pytest.importorskip("yaml")
+    jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
+    rows = [
+        (name, row["os"], row["install"])
+        for name in ("test", "test-main", "test-queue", "test-lowest", "test-daily")
+        for row in jobs[name]["strategy"]["matrix"]["include"]
+        if row.get("case_ignoring_disk")
+    ]
+    assert rows == [("test-main", "ubuntu-24.04", "all")]
+    make, run = (
+        s for s in jobs["test-main"]["steps"] if "case-ignoring" in s.get("name", "")
+    )
+    assert make["if"] == run["if"] == "matrix.case_ignoring_disk"
+    assert run["env"]["TMPDIR"] in make["run"]
+    assert "tests/test_extraction*.py" in run["run"]
 
 
 def test_two_linux_legs_stay_on_the_older_lts_image() -> None:
