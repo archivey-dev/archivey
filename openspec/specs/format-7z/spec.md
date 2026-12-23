@@ -580,7 +580,7 @@ A decoder whose read raised, or met the end of its data, SHALL NOT be kept. Nor 
 one opened under `seekable_members=True`, for listing work, or in a folder whose digest
 spans members or whose password no checksum has confirmed. Under `concurrent_operations`
 an `open()` that finds the decoder taken SHALL decode from the folder's start and not
-wait.
+wait, and the kept decoder MAY exist beside one decoder for each stream still open.
 
 #### Scenario: kept decoder matrix
 

@@ -143,8 +143,10 @@ line. How to write the entry: see
   format, or earlier when detection first needs one of its probes or checks.
 - Reading the members of a solid 7z archive in order through `open()` or `read()`
   decompresses each solid block once, as `stream_members()` does, and no longer once per
-  member. The archive keeps one decompressor in memory between those reads.
-  `SOLID_OPEN_REDECOMPRESSES` now reports only a 7z read that does start a block over.
+  member. The archive keeps one decompressor in memory between those reads. This does
+  not apply with `seekable_members=True`, or to a block whose files share one checksum
+  or whose password no checksum confirmed. `SOLID_OPEN_REDECOMPRESSES` now reports only
+  a 7z read that does start a block over.
 - With archivey-speedups installed, LHA and ARJ members of every compressed method
   archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
   old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,

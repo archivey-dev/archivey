@@ -23,7 +23,7 @@ from archivey.config import DecoderLimits, ListingLimits
 from archivey.diagnostics import SolidReopenContext
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
-from archivey.internal.base_reader import _SolidDecoded
+from archivey.internal.base_reader import SolidRun, _SolidDecoded
 from tests.conftest import requires
 
 pytestmark = requires("py7zr")
@@ -335,6 +335,59 @@ def test_an_open_starts_where_it_was_judged_to(
         assert reported == lent
 
 
+def test_a_member_read_between_two_skipped_ones_is_not_counted_as_skipped() -> None:
+    size = len(_data(_NAMES[0]))
+    with open_archive(io.BytesIO(_archive())) as reader:
+        for index in (0, 2, 3, 5):  # skips 1 and 4
+            reader.read(_NAMES[index])
+        assert reader.diagnostics.counts == {}
+        reader.read(_NAMES[3])
+        (diagnostic,) = reader.diagnostics.retained
+        context = cast(SolidReopenContext, diagnostic.context)
+        assert context.bytes_again == 3 * size
+
+
+@pytest.mark.parametrize("seed", range(100))
+def test_skipped_ranges_match_a_byte_map(seed: int) -> None:
+    """With opens in flight too, and ranges that touch, overlap and nest."""
+    rng = random.Random(seed)
+    length = 60
+
+    def run() -> SolidRun:
+        start, offset, end = sorted(rng.randrange(length) for _ in range(3))
+        return SolidRun("k", offset, end - offset, start)
+
+    record = _SolidDecoded()
+    skipped = bytearray(length)
+    end = 0
+    for _ in range(12):
+        others = [run() for _ in range(rng.randrange(3))]
+        claims = [rng.randrange(length) for _ in range(rng.randrange(2))]
+        asked = run()
+        seen = bytearray(skipped)
+        for other in others:
+            seen[other.start : other.offset] = b"\1" * (other.offset - other.start)
+        reach = max(end, *claims, *(o.offset + o.size for o in others), 0)
+        own = seen.count(1, asked.offset, asked.offset + asked.size)
+        assert record.bytes_again(asked, others, claims) == own + max(
+            0, min(asked.offset, reach) - asked.start
+        )
+        done = run()
+        record.add(done)
+        skipped[done.start : done.offset] = b"\1" * (done.offset - done.start)
+        end = max(end, done.offset + done.size)
+
+
+def test_a_folder_of_one_member_keeps_no_decoder() -> None:
+    with open_archive(io.BytesIO(_archive(_NAMES[:1]))) as reader:
+        for wanted in (0, 5, 20_000):
+            with reader.open(_NAMES[0]) as stream:
+                stream.read(wanted)
+            assert _kept(reader) is None
+        reader.open(_NAMES[0]).close()
+        assert _kept(reader) is None
+
+
 @pytest.mark.parametrize("seed", range(40))
 def test_the_report_counts_the_bytes_decoded_before(seed: int) -> None:
     """Against a model: every decode starts at 0 or goes on from the kept decoder, so
@@ -342,7 +395,7 @@ def test_the_report_counts_the_bytes_decoded_before(seed: int) -> None:
     rng = random.Random(seed)
     size = len(_data(_NAMES[0]))
     end = kept = 0
-    skipped = set[int]()
+    skipped = bytearray(size * _COUNT)
     with open_archive(io.BytesIO(_archive())) as reader:
         real = cast(SevenZipReader, reader)
         for _ in range(12):
@@ -355,14 +408,12 @@ def test_the_report_counts_the_bytes_decoded_before(seed: int) -> None:
             start = kept if kept <= offset else 0
             assert run.start == start
             again = real._solid_decoded.get(run.key, _SolidDecoded()).bytes_again(run)
-            own = size if index in skipped else 0
-            assert again >= max(0, min(offset, end) - start) + own
-            if not skipped:
-                assert again == max(0, min(offset, end) - start)
+            own = skipped.count(1, offset, offset + size)
+            assert again == max(0, min(offset, end) - start) + own
             wanted = rng.choice((0, 5, size - 1, size))
             with reader.open(_NAMES[index]) as stream:
                 assert stream.read(wanted) == _data(_NAMES[index])[:wanted]
-            skipped.update(range(-(-start // size), index))
+            skipped[start:offset] = b"\1" * (offset - start)
             kept = offset + wanted
             end = max(end, kept)
             record = real._solid_decoded[run.key]

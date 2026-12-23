@@ -67,6 +67,7 @@ import uuid
 import warnings
 import weakref
 from abc import ABC, abstractmethod
+from bisect import bisect_left, bisect_right
 from collections.abc import (
     Callable,
     Collection,
@@ -579,36 +580,62 @@ class SolidRun(NamedTuple):
     reports_stop: bool = False
 
 
-class _SolidDecoded(NamedTuple):
-    """What opens have decoded of one solid run: up to ``end``, and of that the span
-    they decoded only to skip, ``skipped_from`` to ``skipped_to`` (the hull, when there
-    are several)."""
+class _SolidDecoded:
+    """What opens have decoded of one solid run: up to ``end``, and of that the ranges
+    they decoded only to skip. Those are kept apart, sorted and disjoint: a member
+    between two of them was read, not skipped."""
 
-    end: int = 0
-    skipped_from: int = 0
-    skipped_to: int = 0
+    __slots__ = ("_starts", "_stops", "end")
 
-    def after(self, run: SolidRun) -> _SolidDecoded:
-        """This record once an open has decoded ``run``."""
-        end = max(self.end, run.offset + run.size)
-        if run.start >= run.offset:
-            return self._replace(end=end)
-        if self.skipped_from >= self.skipped_to:
-            return _SolidDecoded(end, run.start, run.offset)
-        return _SolidDecoded(
-            end,
-            min(self.skipped_from, run.start),
-            max(self.skipped_to, run.offset),
-        )
+    def __init__(self) -> None:
+        self.end = 0
+        self._starts: list[int] = []
+        self._stops: list[int] = []
 
-    def bytes_again(self, run: SolidRun) -> int:
-        """How many of the bytes ``run`` would decode were decoded before. The member's
+    def add(self, run: SolidRun) -> None:
+        """Record an open that has decoded ``run``."""
+        self.end = max(self.end, run.offset + run.size)
+        start, stop = run.start, run.offset
+        if start >= stop:
+            return
+        # The ranges that touch the new one, which joins them.
+        first = bisect_left(self._stops, start)
+        last = bisect_right(self._starts, stop)
+        if first < last:
+            start = min(start, self._starts[first])
+            stop = max(stop, self._stops[last - 1])
+        self._starts[first:last] = [start]
+        self._stops[first:last] = [stop]
+
+    def _skipped(self, start: int, stop: int) -> Iterator[tuple[int, int]]:
+        """The skipped ranges inside ``start`` to ``stop``, in order."""
+        for i in range(bisect_right(self._stops, start), len(self._starts)):
+            if self._starts[i] >= stop:
+                return
+            yield max(start, self._starts[i]), min(stop, self._stops[i])
+
+    def bytes_again(
+        self,
+        run: SolidRun,
+        others: Iterable[SolidRun] = (),
+        claims: Iterable[int] = (),
+    ) -> int:
+        """How many of the bytes ``run`` would decode were decoded before, counting
+        ``others`` as decoded too, and the run through each of ``claims``. The member's
         own count only where they were skipped: a read of the same member again pays
         for them in an archive that is not solid too."""
-        end = run.offset + run.size
-        return max(0, min(run.offset, self.end) - run.start) + max(
-            0, min(end, self.skipped_to) - max(run.offset, self.skipped_from)
-        )
+        others = tuple(others)
+        stop = run.offset + run.size
+        end = max(self.end, *claims, *(o.offset + o.size for o in others), 0)
+        skipped = list(self._skipped(run.offset, stop))
+        skipped += [
+            (max(run.offset, other.start), min(stop, other.offset)) for other in others
+        ]
+        own, at = 0, run.offset
+        for low, high in sorted(skipped):
+            own += max(0, high - max(low, at))
+            at = max(at, high)
+        return max(0, min(run.offset, end) - run.start) + own
 
 
 @dataclass(frozen=True)
@@ -5742,13 +5769,12 @@ class BaseArchiveReader(ArchiveReader):
             if not entries:
                 del self._solid_inflight[run.key]
             if decoded:
-                known = self._solid_decoded.get(run.key, _SolidDecoded())
                 if run.reports_stop:
                     # The member's own bytes are not decoded yet, and may never be.
                     end = run.offset + run.size
                     self._solid_claims.setdefault(run.key, []).append(end)
                     run = run._replace(size=0)
-                self._solid_decoded[run.key] = known.after(run)
+                self._solid_decoded.setdefault(run.key, _SolidDecoded()).add(run)
 
     def _solid_starts(self, key: Hashable, offset: int) -> set[int]:
         """Where the opens in flight of the member at ``offset`` in the run ``key`` were
@@ -5772,7 +5798,7 @@ class BaseArchiveReader(ArchiveReader):
             if not claims:
                 del self._solid_claims[key]
             known = self._solid_decoded[key]
-            self._solid_decoded[key] = known._replace(end=max(known.end, position))
+            known.end = max(known.end, position)
 
     def _note_solid_open(self, member: ArchiveMember, run: SolidRun) -> None:
         """Report when an ``open()`` decodes again what an earlier open decoded.
@@ -5801,14 +5827,11 @@ class BaseArchiveReader(ArchiveReader):
         refuses it.
         """
         with self._solid_decoded_lock:
-            known = self._solid_decoded.get(run.key, _SolidDecoded())
-            claims = self._solid_claims.get(run.key, ())
-            known = known._replace(end=max(known.end, *claims, 0))
+            known = self._solid_decoded.get(run.key) or _SolidDecoded()
             inflight = self._solid_inflight.setdefault(run.key, [])
-            for other in inflight:
-                known = known.after(other)
+            claims = self._solid_claims.get(run.key, ())
+            again = known.bytes_again(run, inflight, claims)
             inflight.append(run)
-            again = known.bytes_again(run)
             if again <= 0:
                 return
             first = not self._solid_redecode_reported

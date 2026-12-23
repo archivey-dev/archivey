@@ -2380,7 +2380,7 @@ class SevenZipReader(BaseArchiveReader):
         done: _KeptFolder | None = folder
         with self._kept_folder_lock:
             if (
-                members
+                len(members) > 1
                 and folder.position <= self._member_prefix(members[-1])
                 # The checks that span members hash one decode from its first byte,
                 # and report against the member being read when they settle.
