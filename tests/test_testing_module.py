@@ -259,16 +259,16 @@ def test_a_file_listed_twice_is_found(check: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("failing_close", "message"),
+    ("first_failure", "message"),
     [
         (1, "with a file open raised RuntimeError"),
         (2, "during a pass raised RuntimeError"),
     ],
 )
 def test_a_reader_that_fails_to_close_with_a_stream_open_is_found(
-    failing_close: int, message: str
+    first_failure: int, message: str
 ) -> None:
-    closes = itertools.count(1)  # the check closes one archive in each way
+    closes = itertools.count(1)  # of an archive with a stream still open
 
     class Reader(ToyReader):
         def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
@@ -284,7 +284,7 @@ def test_a_reader_that_fails_to_close_with_a_stream_open_is_found(
 
         def close(self) -> None:
             is_open = any(stream() is not None for stream in self.streams)
-            if next(closes) == failing_close and is_open:
+            if is_open and next(closes) >= first_failure:
                 raise RuntimeError("a stream is open")
 
     _fails("early_close", message, Reader)
