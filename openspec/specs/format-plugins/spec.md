@@ -984,7 +984,8 @@ format packages SHALL run them on their readers.
 | Has a probe and no signature, and the probe refuses the format's own archive | `detection` | `AssertionError` |
 | Is detected as its own format, while the sample says `detected=False` | `detection` | `AssertionError` |
 | Known by its extension only, and its bytes are detected as another format; the sample says `detected=False` | `detection` | Passes |
-| Raises when it is closed with a file open | `early_close` | `AssertionError` |
+| Raises when it is closed with a file open, or with a pass suspended | `early_close` | `AssertionError` |
+| Lists or passes a file twice | `reads`, `short_reads`, `pipe` | `AssertionError` |
 | Any reader that works, on an archive with no members | every check | Passes |
 | Has a probe that takes a text file | `check_not_detected()` | `AssertionError` naming the kind of file |
 | Any, given by a name no format goes by | `check_not_detected()` | `ArchiveyUsageError` |
