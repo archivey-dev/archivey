@@ -13,7 +13,7 @@ used by archivey's own readers and detector, not by callers.
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable, Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
 from enum import Enum, Flag, IntEnum, StrEnum, auto
 from pathlib import Path
@@ -1838,13 +1838,16 @@ class ArchiveMember:
     reads it. Not part of the public contract."""
 
     @override
-    def __getstate__(self) -> tuple[None, dict[str, object]]:
-        """The state of a pickle or a copy: every field but ``_raw``, which belongs to
-        the open reader and may hold its locks and closures. The reader gives it back
-        when the copy is opened."""
-        state = {f.name: getattr(self, f.name) for f in fields(self)}
-        state["_raw"] = None
-        return None, state
+    def __getstate__(self) -> tuple[dict[str, object] | None, dict[str, object]]:
+        """The state of a pickle or a copy: the default one, a subclass's own
+        attributes included, but for ``_raw``, which belongs to the open reader and may
+        hold its locks and closures. The reader gives it back when the copy is
+        opened."""
+        attributes, slots = cast(
+            "tuple[dict[str, object] | None, dict[str, object]]",
+            object.__getstate__(self),
+        )
+        return attributes, {**slots, "_raw": None}
 
     # Mutable members are intentionally unhashable. ``@dataclass`` (``eq=True``, not
     # frozen) sets ``__hash__ = None``, which is what makes ``isinstance(m, Hashable)``
