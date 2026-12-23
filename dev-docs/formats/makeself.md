@@ -126,9 +126,18 @@ walk passes the check. An encrypted payload's files are covered with
 
 With random access the TAR reader may read the stored bytes in any order, or not all of
 them. `internal/watched_take.py` gives the digests each byte once, in order, as reads
-reach it, and reads what is left once the TAR is listed. So a listing still reads the
-payload once, which matters for a remote file. It is internal because a public
-`take()` that reports its reads would be a new API.
+reach it, and reads what is left once the TAR is listed. Each byte reaches the digests
+once, but the source can be read more than once:
+
+- **Compressed payload, read front to back:** the listing reads it about once.
+- **Stored TAR:** the listing skips file data, so what it read past the first skipped file
+  is read again for the digests. Measured: 1.9 times the payload with 1 KB files, 1.4
+  with 20 KB, 1.01 with 1 MB.
+- **rapidgzip:** it reads in its own order. Measured: 1.6 times a 17 MB payload.
+
+Reading the skipped data in passing would avoid the second case, but every later jump to
+a member would then read all the data before it. It is internal because a public `take()`
+that reports its reads would be a new API.
 
 ## 4. Sharp edges
 

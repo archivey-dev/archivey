@@ -284,6 +284,17 @@ def test_a_makeself_listing_reads_its_payload_once() -> None:
     assert source.total < len(data) * 1.2
 
 
+def test_a_stored_makeself_listing_reads_its_payload_at_most_twice() -> None:
+    """The TAR listing skips file data, so the digests read what follows the first skip
+    again. Many small files are the worst case: almost every byte is near a header."""
+    files = {f"f{i}": _RANDOM.randbytes(1000) for i in range(1000)}
+    data = _with_payload("nocomp-2.7.1.run", _tar(_members(files)))
+    source = CountingBytesIO(data)
+    with open_archive(source, format=archivey.ArchiveFormat.MAKESELF) as reader:
+        assert reader.members()[-1].verified is archivey.types.Verification.CHECKSUM
+    assert source.total < len(data) * 2.1
+
+
 def test_bytes_after_the_tar_in_a_payload_count_in_its_digests(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
