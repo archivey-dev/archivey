@@ -39,7 +39,12 @@ from archivey.internal.excluded_libraries import (
     bars_provider,
     is_excluded_module,
 )
-from archivey.internal.format_adapter import check_requires, prefix_probe
+from archivey.internal.format_adapter import (
+    check_requires,
+    prefix_probe,
+    source_errors_out,
+    source_read,
+)
 from archivey.internal.format_args import (
     PAIR_SPELLED_CONTAINERS,
     add_plugin_spellings,
@@ -998,6 +1003,13 @@ def handler_content_probe(
     ) -> DetectionConfidence:
         if not with_context:
             return check(prefix)
+        if isinstance(read_at, ProbeReadAccess):
+            read_at = ProbeReadAccess(
+                source_read(read_at.read_at),
+                None if read_at.available is None else source_read(read_at.available),
+            )
+        elif read_at is not None:
+            read_at = source_read(read_at)
         context = probe_context(
             self,
             prefix,
@@ -1007,7 +1019,8 @@ def handler_content_probe(
             isolation=isolation,
             decoder_limits=decoder_limits,
         )
-        return check(prefix, context=context)
+        with source_errors_out():
+            return check(prefix, context=context)
 
     return content_probe
 

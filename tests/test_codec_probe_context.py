@@ -31,7 +31,7 @@ from archivey.formats import (
 from archivey.internal.codec_adapter import takes_context
 from archivey.internal.format_adapter import registration_scope
 from archivey.types import StreamFormat
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import NonSeekableBytesIO, SourceStop, StoppingSource
 from tests.test_codec_api import (
     _PROBED_MAGIC,
     _TEXT,
@@ -378,6 +378,31 @@ def test_a_pickled_call_reads_no_reopen_input() -> None:
     assert copy.deepcopy(call).reopen_input() is None
     # A shallow copy stays in this process, so it keeps the reader.
     assert copy.copy(call).reopen_input() is not None
+
+
+def _far_probe(prefix: bytes, *, context: ProbeContext) -> DetectionConfidence:
+    context.read_at(100_000, 4)
+    return DetectionConfidence.REJECTED
+
+
+class FarHandler(CodecHandler):
+    stream_format = StreamFormat("toyfar")
+    probe = staticmethod(_far_probe)
+
+    def decompressor(self, call: CodecCall) -> ProbedDecompressor:
+        return ProbedDecompressor()
+
+
+def test_what_the_source_raises_in_a_probe_ends_the_detection(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A probe that raises is no match, but the caller's source stopping the probe's
+    read is no failure of the probe."""
+    with registration_scope():
+        register_codec(FarHandler)
+        with pytest.raises(SourceStop):
+            detect_format(StoppingSource(bytes(300_000), 90_000), config=_PROBE_ALL)
+    assert not caplog.records
 
 
 def _greedy_probe(prefix: bytes, *, context: ProbeContext) -> DetectionConfidence:
