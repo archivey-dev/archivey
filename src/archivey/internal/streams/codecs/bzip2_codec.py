@@ -770,8 +770,9 @@ class _Bzip2Layout:
                         self._last_bit = bit
                         self.covered = offsets[bit]
                         continue
-                    # Under single_stream only a stream at byte 0 may start: one after
-                    # empty streams is a further stream too.
+                    # Under single_stream the first entry must be the first block of a
+                    # stream at byte 0, at bit 32 after its header. A first block
+                    # anywhere else follows empty streams, and is a further stream too.
                     if (
                         self._single_stream and bit != _BZIP2_HEADER_LEN * 8
                     ) or not _bzip2_stream_starts(view, self._next_stream, bit):

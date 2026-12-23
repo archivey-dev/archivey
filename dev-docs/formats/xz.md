@@ -366,6 +366,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | More than 1 MiB after the last stream loses `size` and seeks | **archivey** | The index search is bounded (§2.2) |
 | `size` is `None` on a pipe | **format** | The index is at the end |
 | An `xz` block with a filter this liblzma lacks raises `UnsupportedFeatureError` | **library** | Not damage (§2.3) |
+| A damaged `.xz` can read one byte short of the last good byte: a block whose own check is wrong lacks its last byte, and so does a good block before the damage when its LZMA2 chunks average under 4 KiB | **archivey** | [`known-issues.md`](../known-issues.md) |
 | `ResourceLimitError` naming `max_decoder_memory` | **archivey** | The file declared a dictionary over the cap. Raise it if the file is trusted |
 | A `.lzma` file that fails reports `format_unconfirmed` | **format** | No magic; the probe's claim is uncorroborated |
 | `size=None` for `xz --format=lzma` output | **format** | liblzma writes the "unknown" marker |

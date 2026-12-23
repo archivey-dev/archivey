@@ -34,7 +34,9 @@ and goes on cannot lose the stop: it surfaces at the next read.
 
 from __future__ import annotations
 
+import contextlib
 import threading
+from collections import deque
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -90,7 +92,7 @@ class SourceReadReporter:
         # caller's thread, or :meth:`flush`, delivers it.
         self._deferred: SourceProgress | None = None
         # Reads that :meth:`read_later` left for the next :meth:`read`.
-        self._later: list[tuple[int, int]] = []
+        self._later: deque[tuple[int, int]] = deque()
 
     def report(self, position: int, n: int, *, at_end: bool = False) -> None:
         """:meth:`archivey.formats.ReadProgress.report`, for a file a format plugin
@@ -106,8 +108,11 @@ class SourceReadReporter:
         """
         self.raise_if_stopped()
         if self._later:
-            with self._lock:
-                later, self._later = self._later, []
+            # Emptied first, so that the reads below find it empty.
+            later: list[tuple[int, int]] = []
+            with contextlib.suppress(IndexError):
+                while True:
+                    later.append(self._later.popleft())
             for end, count in later:
                 self.read(end, count)
         position += self._offset
@@ -141,9 +146,11 @@ class SourceReadReporter:
 
     def read_later(self, position: int, n: int) -> None:
         """As :meth:`read`, but reported just before the next one: for bytes found to
-        have been read where no caller code may run (a stream's close)."""
-        with self._lock:
-            self._later.append((position, n))
+        have been read where no caller code may run (a stream's close).
+
+        Takes no lock: garbage collection can run that close inside an allocation this
+        reporter makes while it holds its own."""
+        self._later.append((position, n))
 
     def shift(self, by: int) -> None:
         """The source's offset 0 moved ``by`` bytes into the file (a rebase): later
