@@ -1362,8 +1362,9 @@ class BaseArchiveReader(ArchiveReader):
         self._failed_at_end: list[tuple[ArchiveMember, CorruptionError]] = []
         # What the listing work after the walk had emitted when a call raised out of it:
         # by member id for a data-stored link target, under ``None`` for an empty
-        # listing (``_record_once``).
-        self._refused_emits: dict[int | None, EmitLog] = {}
+        # listing; or the exception of the caller's callback that ended it
+        # (``_record_once``).
+        self._refused_emits: dict[int | None, EmitLog | KeptError] = {}
         # The published listing (``_publish_materialized``); ``None`` until then.
         self._materialized: _Materialized | None = None
         self._listing_tracker = ListingLimitTracker(
@@ -2639,18 +2640,23 @@ class BaseArchiveReader(ArchiveReader):
         target (``key`` is its id) and the empty-listing report (``None``). A policy
         that raises there refuses every later call too, from the log (the rule of
         ``DiagnosticCollector.replaying``, as in ``_pull_replayable`` for the walk).
-        After an exception out of the caller's own callback the log is dropped: a
-        replay would not raise it, so the next call has to deliver the finding again.
+        An exception out of the caller's own callback is kept and raised by every later
+        call, without the work, as ``_abandon_walk`` keeps one: a replay would not raise
+        it. A password provider's exception is not kept, so the next call asks again.
 
         Called under the walk lock. ``work`` must not come back here with the same key.
         """
-        log = self._refused_emits.pop(key, None) or EmitLog()
+        kept = self._refused_emits.pop(key, None) or EmitLog()
+        if isinstance(kept, KeptError):
+            self._refused_emits[key] = kept
+            kept.raise_again()
+        log = kept
         try:
             return self._diagnostics_collector.call_replaying(log, work)
-        except CallerStop:
-            raise
-        except BaseException:
-            if log.cases:
+        except BaseException as exc:
+            if isinstance(exc, CallerStop) and not isinstance(exc, ProviderStop):
+                self._refused_emits[key] = KeptError.of(exc)
+            elif log.cases:
                 self._refused_emits[key] = log
             raise
 

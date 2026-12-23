@@ -981,14 +981,49 @@ def test_an_empty_listing_refused_by_policy_is_reported_once(
 def test_a_callback_that_refuses_an_empty_listing_refuses_each_call() -> None:
     buf = io.BytesIO()
     zipfile.ZipFile(buf, "w").close()
+    seen: list[Diagnostic] = []
 
     def refuse(diagnostic: Diagnostic) -> None:
+        seen.append(diagnostic)
         raise KeyError("the caller's own")
 
     with open_archive(io.BytesIO(buf.getvalue()), on_diagnostic=refuse) as reader:
         for _ in range(3):
             with pytest.raises(KeyError, match="the caller's own"):
                 reader.members()
+        # One finding, delivered and counted once.
+        assert [d.code for d in seen] == [DiagnosticCode.EMPTY_ARCHIVE]
+        assert reader.diagnostics.counts[DiagnosticCode.EMPTY_ARCHIVE] == 1
+
+
+@pytest.mark.parametrize("ask", ["members", "open"])
+def test_a_callback_that_refuses_a_link_target_refuses_each_call(ask: str) -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        info = zipfile.ZipInfo("link")
+        info.create_system = 3
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        zf.writestr(info, "\u202etarget")
+        zf.writestr("file", b"data")
+    seen: list[Diagnostic] = []
+
+    def refuse(diagnostic: Diagnostic) -> None:
+        seen.append(diagnostic)
+        raise KeyError("the caller's own")
+
+    with open_archive(
+        io.BytesIO(buf.getvalue()),
+        config=ArchiveyConfig(read_link_targets=ask == "members"),
+        on_diagnostic=refuse,
+    ) as reader:
+        for _ in range(3):
+            with pytest.raises(KeyError, match="the caller's own"):
+                reader.members() if ask == "members" else reader.open("link")
+        code = DiagnosticCode.MEMBER_NAME_BIDI_CONTROL
+        assert [d.code for d in seen] == [code]
+        assert reader.diagnostics.counts[code] == 1
+        if ask == "open":
+            assert reader.read("file") == b"data"
 
 
 @pytest.mark.parametrize(
