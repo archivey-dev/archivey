@@ -106,8 +106,8 @@ KNOWN_MODELS = frozenset({"opus", "fable", *SECOND_MODELS})
 #: as its own app. A review by anyone else is not an approval, since anyone can post a
 #: COMMENT review on a public repository.
 TRUSTED_REVIEWERS = frozenset({MAINTAINER, "cursor", "cursor[bot]"})
-#: `pr-dashboard-signal.yml`'s job, which only starts this script and says nothing about
-#: the code; a newer one may still be running on the head when this run reads it.
+#: `pr-dashboard-signal.yml`'s job, always skipped: its run only starts this script and
+#: says nothing about the code. One still queued would show the row as pending.
 SIGNAL_CHECK = "Signal the PR dashboard"
 #: Conclusions that say nothing about the code: a cancelled run is usually superseded.
 NEUTRAL = frozenset({"CANCELLED", "SKIPPED", "NEUTRAL", "STALE"})

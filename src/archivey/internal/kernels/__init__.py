@@ -524,6 +524,7 @@ class CallSpeedups:
         "lease",
         "native",
         "reported_checks",
+        "stream",
         "usage",
     )
 
@@ -538,11 +539,15 @@ class CallSpeedups:
         excluded_methods: frozenset[CompressionAlgorithm] = frozenset(),
         collector: DiagnosticCollector | None = None,
         reported_checks: set[int] | None = None,
+        stream: object | None = None,
     ) -> None:
         self.excluded = excluded
         self.excluded_methods = excluded_methods
         self.collector = collector
         self.reported_checks = set() if reported_checks is None else reported_checks
+        # Stands for the stream whose units one decode's decompressors read, so their
+        # decoder children count them as one decoder (``DecoderChild``'s ``stream``).
+        self.stream = object() if stream is None else stream
         # The stream's name, what ``backends_used`` says a speed-up was used for.
         self.label = label
         self.usage = usage
@@ -565,6 +570,7 @@ class CallSpeedups:
             excluded_methods=self.excluded_methods,
             collector=self.collector,
             reported_checks=self.reported_checks,
+            stream=self.stream,
         )
 
     @override
