@@ -158,8 +158,8 @@ jobs:
     # The legs split into several jobs, `test` here (every run), `test-main` (not on
     # stacked pull requests), `test-queue` (not on pull requests), `test-lowest` (the
     # minimum versions), `test-daily` and `test-newest` (daily and dispatched runs only),
-    # which share these steps through the YAML anchors `test-env` and `test-steps`. Check
-    # names stay `os / pyX / install` in all of them.
+    # which share these steps through the YAML anchors `test-env` and `test-steps`
+    # (`test-queue` has its own env). Check names stay `os / pyX / install` in all of them.
     env: &test-env
       UV_PYTHON: ${{ matrix.python-version }}
     strategy:
@@ -609,17 +609,21 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.full != 'false' }}
     runs-on: ${{ matrix.os }}
-    # macOS gets 45. The only run measured on Intel took 25 minutes (2026-12-23, 18 of
-    # them in the main test step). On Apple silicon the same leg took 11 to 19 minutes,
-    # and a slow run on 2026-11-18 was heading for about 26. The same slowdown on Intel
-    # would come to about 39. Linux keeps 20.
-    timeout-minutes: ${{ startsWith(matrix.os, 'macos-') && 45 || 20 }}
+    # macOS gets 60. On 2026-12-23 its first five queue runs on Intel took 30 to 38
+    # minutes, and the three longest had stopped at a failed test with steps left to run.
+    # On Apple silicon the same leg took 11 to 19 minutes. Linux keeps 20.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos-') && 60 || 20 }}
     # Prerelease legs (matrix.prerelease) report but cannot fail the run: a CPython
     # release candidate, or a dependency with no wheel for it yet, is not a regression.
     # A row without the key compares null to true, which GitHub evaluates as false, so
     # every other row still fails the run. (`test` has no prerelease row.)
     continue-on-error: ${{ matrix.prerelease == true }}
-    env: *test-env
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+      # One test may take 120 seconds on the Intel macOS runner, not the 60 in
+      # pyproject.toml. A Brotli test needed 66 there and stopped three queue runs on
+      # 2026-12-23; 11 more took 30 to 40 seconds.
+      PYTEST_ADDOPTS: ${{ matrix.os == 'macos-15-intel' && '--timeout=120' || '' }}
     strategy:
       fail-fast: false
       matrix:
