@@ -21,7 +21,6 @@ from archivey.types import ArchiveFormat
 _HANDLER_MODULES = (
     "ar_reader",
     "arj_reader",
-    "cab_reader",
     "cpio_reader",
     "deb_reader",
     "dmg_reader",

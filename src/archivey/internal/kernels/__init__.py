@@ -45,8 +45,6 @@ from archivey.speedups import (
     LzhFactory,
     LzwDecompressor,
     LzwFactory,
-    LzxDecompressor,
-    LzxFactory,
     SpeedupName,
     ZipLegacyDecompressor,
     ZipLegacyFactory,
@@ -74,9 +72,6 @@ __all__ = [
     "Lzo1x",
     "LzwDecompressor",
     "LzwFactory",
-    "Lzx",
-    "LzxDecompressor",
-    "LzxFactory",
     "Readable",
     "ZipCrypto",
     "ZipCryptoDecryptor",
@@ -96,7 +91,6 @@ __all__ = [
     "lzo1x",
     "lzvn",
     "lzw",
-    "lzx",
     "panic_of",
     "zip_legacy",
     "zipcrypto",
@@ -243,14 +237,6 @@ class ZipLegacy:
 
 
 @dataclass(frozen=True, slots=True)
-class Lzx:
-    """``archivey_speedups.lzx``."""
-
-    Decompressor: LzxFactory
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
 class Bcj2:
     """``archivey_speedups.bcj2``."""
 
@@ -364,18 +350,6 @@ def lzh(excluded: LibrariesOff, *, isolated: bool) -> Lzh:
     from archivey.internal.kernels import rust
 
     return Lzh(Decompressor=_bind(rust.LzhDecompressor, module), library=_CODECS)
-
-
-def lzx(excluded: LibrariesOff, *, isolated: bool) -> Lzx:
-    """``lzx`` (CAB's LZX)."""
-    module = decoding_kernels("lzx", excluded, isolated=isolated)
-    if module is None:
-        from archivey.internal.kernels.python import lzx as twin
-
-        return Lzx(Decompressor=twin.Decompressor, library=None)
-    from archivey.internal.kernels import rust
-
-    return Lzx(Decompressor=_bind(rust.LzxDecompressor, module), library=_CODECS)
 
 
 def bcj2(excluded: LibrariesOff, *, isolated: bool) -> Bcj2:

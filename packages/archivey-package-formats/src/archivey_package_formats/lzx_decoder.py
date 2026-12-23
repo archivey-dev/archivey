@@ -52,7 +52,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from archivey.exceptions import ArchiveyError, CorruptionError, TruncatedError
-from archivey.internal.streams.codecs.huffman_table import (
+from archivey_package_formats.huffman_table import (
     MAX_CODE as _MAX_CODE,
     Tree,
     build_table,

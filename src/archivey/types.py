@@ -153,9 +153,12 @@ class ContainerFormat(OpenName):
     """Deprecated: the package ``archivey-package-formats`` reads macOS installer
     packages and has their constant, ``archivey_package_formats.PKG``. Write
     ``ContainerFormat("pkg")`` here."""
-    CAB: ClassVar[ContainerFormat] = core_name("cab")
-    """A Microsoft cabinet (``.cab``): Windows updates, drivers and installer
-    payloads. Stored, MSZIP and LZX folders are read; needs a source that can seek."""
+    CAB: ClassVar[ContainerFormat] = moved_name(
+        "cab", package="archivey-package-formats", instead='ContainerFormat("cab")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads Microsoft cabinets and
+    has their constant, ``archivey_package_formats.CAB``. Write
+    ``ContainerFormat("cab")`` here."""
     LHA: ClassVar[ContainerFormat] = core_name("lha")
     """An LHA archive (``.lzh``, ``.lha``), from DOS, the Amiga and Japanese PCs.
     Header levels 0 to 3 are read, with stored members (``-lh0-``, ``-lz4-``,
@@ -473,7 +476,12 @@ ArchiveFormat.PKG = moved_constant(
     package="archivey-package-formats",
     instead="archivey_package_formats.PKG",
 )
-ArchiveFormat.CAB = ArchiveFormat(ContainerFormat.CAB, StreamFormat.UNCOMPRESSED)
+ArchiveFormat.CAB = moved_constant(
+    "ArchiveFormat.CAB",
+    ArchiveFormat("cab"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.CAB",
+)
 ArchiveFormat.LHA = ArchiveFormat(ContainerFormat.LHA, StreamFormat.UNCOMPRESSED)
 ArchiveFormat.ARJ = ArchiveFormat(ContainerFormat.ARJ, StreamFormat.UNCOMPRESSED)
 ArchiveFormat.DMG = ArchiveFormat(ContainerFormat.DMG, StreamFormat.UNCOMPRESSED)

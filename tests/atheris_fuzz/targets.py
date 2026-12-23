@@ -323,7 +323,7 @@ def cab_open_one(data: bytes) -> None:
     table, then stored, MSZIP or LZX data and its checksums."""
     try:
         with open_archive(
-            io.BytesIO(data), format=ArchiveFormat.CAB, config=_FUZZ_CONFIG
+            io.BytesIO(data), format=ArchiveFormat("cab"), config=_FUZZ_CONFIG
         ) as arc:
             _sample_seekable(
                 arc, max_reads=_MAX_MEMBER_READS, max_bytes=_MAX_ZIP_READ_BYTES

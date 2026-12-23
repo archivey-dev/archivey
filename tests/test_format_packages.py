@@ -36,6 +36,7 @@ RPM = ArchiveFormat("rpm")
 MAKESELF = ArchiveFormat("makeself")
 XAR = ArchiveFormat("xar")
 PKG = ArchiveFormat("pkg")
+CAB = ArchiveFormat("cab")
 PBZX = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("pbzx"))
 
 
@@ -184,6 +185,8 @@ def test_an_rpm_without_the_package_is_refused_by_name(tmp_path: Path) -> None:
         (lambda: ContainerFormat.XAR, XAR.container, 'ContainerFormat("xar")'),
         (lambda: ArchiveFormat.PKG, PKG, "archivey_package_formats.PKG"),
         (lambda: ContainerFormat.PKG, PKG.container, 'ContainerFormat("pkg")'),
+        (lambda: ArchiveFormat.CAB, CAB, "archivey_package_formats.CAB"),
+        (lambda: ContainerFormat.CAB, CAB.container, 'ContainerFormat("cab")'),
         (lambda: ArchiveFormat.PBZX, PBZX, "archivey_package_formats.PBZX"),
         (lambda: StreamFormat.PBZX, PBZX.stream, 'StreamFormat("pbzx")'),
     ],

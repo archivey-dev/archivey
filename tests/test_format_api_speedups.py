@@ -836,16 +836,16 @@ def test_first_speedup_objects_made_at_once_are_all_given_back(
 
 
 def test_the_stateful_speedups_and_their_twins_have_close() -> None:
-    from archivey.internal.kernels.python import lzx as lzx_twin
     from archivey.internal.streams.codecs import unix_compress_decoder as lzw_twin
     from archivey.speedups import LzwDecompressor, LzxDecompressor
 
     assert "close" in LzwDecompressor.__dict__
     assert "close" in LzxDecompressor.__dict__
-    # A plugin's own twin needs no child, so its close does nothing.
-    for twin in (lzw_twin.Decompressor(), lzx_twin.Decompressor(16, output_size=1)):
-        twin.close()
-        twin.close()
+    # A plugin's own twin needs no child, so its close does nothing. (LZX's is in
+    # the package that reads CAB, whose tests close it.)
+    twin = lzw_twin.Decompressor()
+    twin.close()
+    twin.close()
 
 
 @_ISOLATION

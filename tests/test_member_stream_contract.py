@@ -1225,7 +1225,7 @@ _UNTESTED_FORMATS = {
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.BASE64): "base64",
     ArchiveFormat("xar"): "xar",
     ArchiveFormat("pkg"): "pkg",
-    ArchiveFormat.CAB: "cab",
+    ArchiveFormat("cab"): "cab",
     ArchiveFormat.LHA: "lha",
     ArchiveFormat.ARJ: "arj",
     **{ArchiveFormat("rpm", s): "rpm" for s in _STREAMS},

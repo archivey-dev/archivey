@@ -561,6 +561,7 @@ def _open_pipe(data: bytes, budget: _Nest) -> archivey.ArchiveReader:
     return budget.open(NonSeekableBytesIO(data), pipe=True)
 
 
+@requires("archivey_package_formats")
 def test_a_cab_folder_draws_the_members_it_decodes_past() -> None:
     from tests.cab_util import CabFile, CabFolder, write_cab
 

@@ -60,7 +60,7 @@ def _cuts(data: bytes) -> list[int]:
 @pytest.mark.parametrize(
     "make",
     [
-        seeds.cab_seeds,
+        pytest.param(seeds.cab_seeds, marks=requires("archivey_package_formats")),
         pytest.param(seeds.xar_seeds, marks=requires("archivey_package_formats")),
         seeds.squashfs_seeds,
     ],

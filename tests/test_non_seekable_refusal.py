@@ -38,7 +38,7 @@ _NEEDS_SEEK = (
     ArchiveFormat.ISO,
     ArchiveFormat.SEVEN_Z,
     # Its file table points at folders anywhere in the file.
-    ArchiveFormat.CAB,
+    ArchiveFormat("cab"),
 )
 
 # Read front to back, so a pipe is fine once the caller asks for pipe mode. The

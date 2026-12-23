@@ -276,7 +276,7 @@ def test_the_common_preset_is_pinned() -> None:
         (ArchiveFormat.RAR, True),
         (ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BZIP2), True),
         (ArchiveFormat.ISO, False),
-        (ArchiveFormat(ContainerFormat.CAB, StreamFormat.UNCOMPRESSED), False),
+        (ArchiveFormat("cab"), False),
         (ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.UNIX_COMPRESS), False),
         (ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZ4), False),
         (ArchiveFormat(ContainerFormat.DIRECTORY, StreamFormat.UNCOMPRESSED), False),

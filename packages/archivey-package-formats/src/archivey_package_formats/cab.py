@@ -9,7 +9,7 @@ their stored bytes, which the read checks (0 means none).
 
 A folder is stored, MSZIP (one raw deflate stream per block, each with the previous
 block's output as its dictionary), LZX (one bit stream over all the blocks, decoded by
-:mod:`~archivey.internal.streams.codecs.lzx_decoder`, or archivey-speedups' kernel when
+:mod:`.lzx_decoder`, or archivey-speedups' kernel when
 it can run) or Quantum, which archivey lists but does not read. A compressed folder is
 solid: a file is reached by decoding its folder from the start. The reader keeps the
 folder decoder the last member stream left behind, so members read in data order decode
@@ -54,12 +54,6 @@ from archivey.formats import (
     ReaderContext,
     ReaderSource,
 )
-from archivey.internal.streams.codecs.lzx_decoder import (
-    FRAME_SIZE,
-    MAX_WINDOW_BITS,
-    MIN_WINDOW_BITS,
-    Decompressor as PythonLzx,
-)
 from archivey.speedups import LzxDecompressor, LzxFactory
 from archivey.terminal import quoted
 from archivey.types import (
@@ -68,6 +62,12 @@ from archivey.types import (
     CompressionAlgorithm,
     CompressionMethod,
     MemberType,
+)
+from archivey_package_formats.lzx_decoder import (
+    FRAME_SIZE,
+    MAX_WINDOW_BITS,
+    MIN_WINDOW_BITS,
+    Decompressor as PythonLzx,
 )
 
 if TYPE_CHECKING:
@@ -1024,7 +1024,7 @@ class _MemberStream(io.RawIOBase):
 class CabHandler(IndexedFormatHandler):
     """Microsoft cabinets: ``.cab``."""
 
-    format = ArchiveFormat.CAB
+    format = ArchiveFormat("cab")
     extensions = (".cab",)
     magic = (Magic(0, MAGIC),)
     uses_encoding = True

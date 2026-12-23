@@ -129,7 +129,10 @@ def test_what_the_enums_did_still_works_and_warns() -> None:
             # The constants that moved to a package too, for the same one release.
             [
                 *core_names(ContainerFormat),
-                *(ContainerFormat(name) for name in ("rpm", "makeself", "xar", "pkg")),
+                *(
+                    ContainerFormat(name)
+                    for name in ("rpm", "makeself", "xar", "pkg", "cab")
+                ),
             ],
         ),
         "len(StreamFormat)": (

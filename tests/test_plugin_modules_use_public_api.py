@@ -36,9 +36,6 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.streams.codecs.lzh_decoder",
     "archivey.internal.streams.codecs.lharc_decoder",
     "archivey.internal.streams.codecs.arj_fast_decoder",
-    "archivey.internal.backends.cab_reader",
-    "archivey.internal.streams.codecs.lzx_decoder",
-    "archivey.internal.streams.codecs.huffman_table",
     "archivey.internal.streams.codecs.mozlz4_codec",
     "archivey.internal.streams.codecs.mozlz4_worker",
     "archivey.internal.streams.codecs.lz4_codec",
@@ -117,11 +114,6 @@ SAME_PACKAGE = (
         # ARJ's method 4: built by lzh_decoder's ``decompressor`` with LHA's methods.
         "archivey.internal.streams.codecs.arj_fast_decoder",
         "archivey.internal.backends.arj_reader",
-    ),
-    (
-        "archivey.internal.backends.cab_reader",
-        "archivey.internal.streams.codecs.lzx_decoder",
-        "archivey.internal.streams.codecs.huffman_table",
     ),
     (
         "archivey.internal.streams.codecs.mozlz4_codec",

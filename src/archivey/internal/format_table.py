@@ -176,15 +176,6 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         replaceable=True,
     ),
     HandlerEntry(
-        f"{_BACKENDS}.cab_reader:CabHandler",
-        ArchiveFormat.CAB,
-        uses_encoding=True,
-        non_seekable_reason="its file table points at folders anywhere in the file",
-        extensions=(".cab",),
-        magic=((0, b"MSCF\0\0\0\0"),),
-        replaceable=True,
-    ),
-    HandlerEntry(
         f"{_BACKENDS}.cpio_reader:CpioHandler",
         ArchiveFormat.CPIO,
         uses_encoding=True,
@@ -342,6 +333,15 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         refines=((ArchiveFormat("xar"), ""),),
         # XAR's members, plus the gzip CPIO Payload and Scripts.
         speedup_codecs=(Codec.ZLIB, Codec.BZIP2, Codec.GZIP),
+    ),
+    HandlerEntry(
+        "archivey-package-formats",
+        ArchiveFormat("cab"),
+        uses_encoding=True,
+        non_seekable_reason="its file table points at folders anywhere in the file",
+        extensions=(".cab",),
+        magic=((0, b"MSCF\0\0\0\0"),),
+        replaceable=True,
     ),
 )
 """The formats whose readers left archivey for a package of their own (the hint table,

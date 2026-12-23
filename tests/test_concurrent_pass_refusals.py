@@ -432,7 +432,7 @@ _PEEK_UPFRONT = [
     pytest.param(_zip, id="zip"),
     pytest.param(_fixture("sevenzip/links_mid_folder_solid.7z"), id="7z"),
     pytest.param(_gz, id="gz"),
-    pytest.param(_cab, id="cab"),
+    pytest.param(_cab, id="cab", marks=requires("archivey_package_formats")),
 ]
 
 
@@ -519,6 +519,7 @@ def _many_files_cab(count: int) -> io.BytesIO:
     return io.BytesIO(write_cab(files, [CabFolder("none")]))
 
 
+@requires("archivey_package_formats")
 def test_a_listing_limit_met_by_the_drain_at_pass_start() -> None:
     """A streaming pass over an upfront list drains it first. Past a listing limit the
     pass yields the members before it and raises the limit, and the peek in it and
@@ -535,6 +536,7 @@ def test_a_listing_limit_met_by_the_drain_at_pass_start() -> None:
         assert reader.members_report_if_available() is None
 
 
+@requires("archivey_package_formats")
 def test_a_peek_that_met_the_limit_refuses_the_next_pass() -> None:
     """A peek before the pass raises the limit; the pass then raises the ``ReadError``
     naming it before any member."""

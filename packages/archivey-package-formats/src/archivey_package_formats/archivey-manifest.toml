@@ -35,6 +35,14 @@ handler = "archivey_package_formats.pkg:PkgHandler"
 encoding = true
 non_seekable_reason = "its files' data sit anywhere in the heap after the index"
 
+[[format]]
+name = "cab"
+extensions = [".cab"]
+signatures = [{ offset = 0, hex = "4d53434600000000" }]
+handler = "archivey_package_formats.cab:CabHandler"
+encoding = true
+non_seekable_reason = "its file table points at folders anywhere in the file"
+
 [[codec]]
 name = "pbzx"
 signatures = [{ offset = 0, hex = "70627a78" }]

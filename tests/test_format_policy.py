@@ -932,7 +932,7 @@ def test_the_containers_a_plugin_can_replace() -> None:
         C.ISO,
         C.SQUASHFS,
         C("xar"),
-        C.CAB,
+        C("cab"),
         C.LHA,
         C.ARJ,
         C.DMG,

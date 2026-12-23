@@ -156,7 +156,8 @@ def _check(
 
 def _built_params() -> list[object]:
     # pycdlib, an optional package, builds the zisofs image.
-    needs = {"iso": "pycdlib", "xar": "archivey_package_formats"}
+    packaged = dict.fromkeys(("cab", "xar"), "archivey_package_formats")
+    needs = {"iso": "pycdlib", **packaged}
     return [
         pytest.param(key, marks=[requires(package)] if package else [])
         for key in _BUILT

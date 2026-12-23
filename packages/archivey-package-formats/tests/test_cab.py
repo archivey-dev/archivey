@@ -11,10 +11,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from archivey_package_formats import CAB, cab, huffman_table, lzx_decoder
+from archivey_package_formats.lzx_decoder import LzxDecoder
 
 import archivey
 from archivey import (
-    ArchiveFormat,
     ArchiveyConfig,
     ArchiveyError,
     CorruptionError,
@@ -31,9 +32,7 @@ from archivey.cost import AccessCost
 from archivey.diagnostics import UnexpectedNameDuplicateContext
 from archivey.exceptions import DiagnosticRaisedError
 from archivey.internal import kernels
-from archivey.internal.backends import cab_reader
-from archivey.internal.streams.codecs import deps, huffman_table, lzx_decoder
-from archivey.internal.streams.codecs.lzx_decoder import LzxDecoder
+from archivey.internal.streams.codecs import deps
 from archivey.types import (
     CompressionAlgorithm,
     ExtractionStatus,
@@ -55,7 +54,9 @@ from tests.cab_util import (
 )
 from tests.kernels_util import use_python_twin
 
-LIBARCHIVE = Path(__file__).parent / "fixtures" / "external" / "cab_libarchive"
+LIBARCHIVE = (
+    Path(__file__).parents[3] / "tests" / "fixtures" / "external" / "cab_libarchive"
+)
 _RNG = random.Random(7)
 TEXT = b"".join(
     b"line %d: %s\n" % (i, bytes(_RNG.choice(b"abcdefgh ") for _ in range(i % 40)))
@@ -146,7 +147,7 @@ def _lzx_unchecked() -> bytes:
 def test_every_method_lists_and_reads(case: str) -> None:
     raw = _case(case)
     with open_archive(io.BytesIO(raw)) as reader:
-        assert reader.format == ArchiveFormat.CAB
+        assert reader.format == CAB
         assert reader.info.format_version == "1.3"
         solid = case != "stored"
         assert reader.info.is_solid is solid
@@ -235,14 +236,14 @@ def test_members_read_in_order_decode_each_frame_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls = 0
-    real = cab_reader._FolderStream._lzx_frame
+    real = cab._FolderStream._lzx_frame
 
-    def counting(self: cab_reader._FolderStream, size: int) -> bytes:
+    def counting(self: cab._FolderStream, size: int) -> bytes:
         nonlocal calls
         calls += 1
         return real(self, size)
 
-    monkeypatch.setattr(cab_reader._FolderStream, "_lzx_frame", counting)
+    monkeypatch.setattr(cab._FolderStream, "_lzx_frame", counting)
     raw = _case("lzx-16")
     with open_archive(io.BytesIO(raw)) as reader:
         for name in NAMES:
@@ -255,13 +256,13 @@ def test_stored_blocks_before_a_member_are_not_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payloads: list[int] = []
-    real = cab_reader._FolderStream._payload
+    real = cab._FolderStream._payload
 
-    def recording(self: cab_reader._FolderStream, number: int) -> bytes:
+    def recording(self: cab._FolderStream, number: int) -> bytes:
         payloads.append(number)
         return real(self, number)
 
-    monkeypatch.setattr(cab_reader._FolderStream, "_payload", recording)
+    monkeypatch.setattr(cab._FolderStream, "_payload", recording)
     first = (len(TEXT) + len(BLOB)) // FRAME
     with open_archive(io.BytesIO(_case("stored"))) as reader:
         assert reader.read("bin/code.exe") == CODE
@@ -320,12 +321,12 @@ def test_every_member_is_a_file_even_when_its_name_ends_in_a_separator() -> None
 
 def test_detection() -> None:
     raw = _cab(CabFolder("none"))
-    assert detect_format(io.BytesIO(raw)).format == ArchiveFormat.CAB
+    assert detect_format(io.BytesIO(raw)).format == CAB
 
 
 def test_an_empty_cabinet_lists_nothing() -> None:
     raw = write_cab([], [])
-    with open_archive(io.BytesIO(raw), format=ArchiveFormat.CAB) as reader:
+    with open_archive(io.BytesIO(raw), format=CAB) as reader:
         assert reader.members() == []
 
 
@@ -400,13 +401,13 @@ def test_the_reader_checksum_matches_the_word_by_word_one() -> None:
     start = _data_start(raw)
     stored_checksum, stored, decoded = struct.unpack_from("<IHH", raw, start)
     payload = raw[start + 8 : start + 8 + stored]
-    assert cab_reader._block_checksum(payload, decoded) == stored_checksum
+    assert cab._block_checksum(payload, decoded) == stored_checksum
     rng = random.Random(11)
     for size in [*range(70), 255, 256, 257, 4095, 4096, 4097, 32767, 32768, 32771]:
         data = rng.randbytes(size)
         seed = rng.getrandbits(32)
-        assert cab_reader._checksum(data) == oracle_checksum(data)
-        assert cab_reader._checksum(data, seed) == oracle_checksum(data, seed)
+        assert cab._checksum(data) == oracle_checksum(data)
+        assert cab._checksum(data, seed) == oracle_checksum(data, seed)
 
 
 @pytest.mark.parametrize("flag", [1, 2])
@@ -511,14 +512,14 @@ def test_a_refused_block_fails_only_the_members_that_reach_it(
 
 def test_an_empty_member_decodes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = 0
-    real = cab_reader._FolderStream._lzx_frame
+    real = cab._FolderStream._lzx_frame
 
-    def counting(self: cab_reader._FolderStream, size: int) -> bytes:
+    def counting(self: cab._FolderStream, size: int) -> bytes:
         nonlocal calls
         calls += 1
         return real(self, size)
 
-    monkeypatch.setattr(cab_reader._FolderStream, "_lzx_frame", counting)
+    monkeypatch.setattr(cab._FolderStream, "_lzx_frame", counting)
     files = [CabFile("a", TEXT), CabFile("empty", b"")]
     with open_archive(io.BytesIO(_cab(CabFolder("lzx"), files))) as reader:
         assert reader.read("empty") == b""
@@ -698,7 +699,7 @@ def _shared_blocks(folders: int, blocks: int) -> bytes:
 
 def test_kept_block_tables_are_weighed_against_max_metadata_bytes() -> None:
     raw = _shared_blocks(4, 100)
-    weight = cab_reader._BLOCK_WEIGHT * 100
+    weight = cab._BLOCK_WEIGHT * 100
     config = archivey.ArchiveyConfig(
         listing_limits=archivey.config.ListingLimits(max_metadata_bytes=3 * weight)
     )
@@ -728,7 +729,7 @@ def test_folders_sharing_their_blocks_cannot_exhaust_memory() -> None:
         for member in reader.members():
             reader.read(member)
             read += 1
-    assert read == 64 * 2**20 // (cab_reader._BLOCK_WEIGHT * 20000)
+    assert read == 64 * 2**20 // (cab._BLOCK_WEIGHT * 20000)
 
 
 # ── LZX streams written bit by bit ─────────────────────────────────────────────
@@ -1086,13 +1087,13 @@ def _spans(folders: int, per_folder: int) -> list[CabFile]:
 def _count_block_reads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
     """Each (folder, block) whose stored bytes a member stream reads, as it reads them."""
     reads: list[tuple[int, int]] = []
-    real = cab_reader._FolderStream._payload
+    real = cab._FolderStream._payload
 
-    def recording(self: cab_reader._FolderStream, number: int) -> bytes:
+    def recording(self: cab._FolderStream, number: int) -> bytes:
         reads.append((self.index, number))
         return real(self, number)
 
-    monkeypatch.setattr(cab_reader._FolderStream, "_payload", recording)
+    monkeypatch.setattr(cab._FolderStream, "_payload", recording)
     return reads
 
 
@@ -1415,16 +1416,16 @@ def test_the_order_replay_goes_on_from_where_a_member_ends(
 ) -> None:
     # A member read to its end leaves the decoder there, so the next member goes on
     # from it only when it starts at or after that end.
-    folders = (cab_reader._Folder(0, 1, cab_reader._LZX, 16),)
+    folders = (cab._Folder(0, 1, cab._LZX, 16),)
     records = [
-        cab_reader._Record(9000, 0, 0, 0, 0, b"a"),
-        cab_reader._Record(9000, second, 0, 0, 0, b"b"),
+        cab._Record(9000, 0, 0, 0, 0, b"a"),
+        cab._Record(9000, second, 0, 0, 0, b"b"),
     ]
-    assert cab_reader._decodes_twice(folders, records, [0, 1]) is twice
+    assert cab._decodes_twice(folders, records, [0, 1]) is twice
 
 
 def test_format_is_listed() -> None:
-    assert ArchiveFormat.CAB in archivey.core.list_supported_formats()
+    assert CAB in archivey.core.list_supported_formats()
 
 
 @pytest.mark.parametrize("method", ["none", "mszip", "lzx"])
@@ -1895,3 +1896,11 @@ def test_lzx_a_block_header_fed_byte_by_byte_is_read_once() -> None:
     whole, by_byte = counts
     # Each stall reads at most the one symbol it stopped in again.
     assert by_byte < 2 * whole, counts
+
+
+def test_the_python_decoder_has_close() -> None:
+    """``LzxDecompressor.close``, which gives back a kernel's decoder child: this one
+    holds none, so it does nothing."""
+    twin = lzx_decoder.Decompressor(16, output_size=1)
+    twin.close()
+    twin.close()

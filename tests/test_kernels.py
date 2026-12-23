@@ -41,6 +41,7 @@ from archivey.config import ProcessIsolation
 from archivey.formats import CodecCall
 from archivey.internal import kernels
 from archivey.internal.backends.zip import zipcrypto
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.kernels import (
     CallSpeedups,
     _select,
@@ -1576,13 +1577,14 @@ def test_the_switch_gives_the_same_signature_on_both_sides() -> None:
         lambda e: kernels.filters(e, isolated=False).Arm64Decoder,
         lambda e: kernels.filters(e, isolated=False).RiscvDecoder,
         lambda e: kernels.lzw(e, isolated=False) or lzw_twin.Decompressor,
-        lambda e: kernels.lzx(e, isolated=False).Decompressor,
         lambda e: kernels.bcj2(e, isolated=False).Decompressor,
         lambda e: kernels.lzo1x(e, isolated=False).decompress,
     ):
         assert _params(build(frozenset())) == _params(build(EXCLUDED))
     with pytest.raises(TypeError):
-        kernels.lzx(frozenset(), isolated=False).Decompressor(15, out_size=3)
+        make = kernels.lzw(frozenset(), isolated=False)
+        assert make is not None
+        make(out_size=3)  # type: ignore[call-arg]
 
 
 @pytest.mark.parametrize("excluded", [frozenset(), EXCLUDED], ids=["rust", "python"])
@@ -1908,6 +1910,13 @@ def test_damaged_lzfse_runs_fail_the_same_way() -> None:
 # ── LZX (CAB) ─────────────────────────────────────────────────────────────────────────
 
 
+def _lzx(excluded: LibrariesOff, *, isolated: bool) -> object | None:
+    """archivey-speedups' LZX, as the CAB reader asks for it, or ``None``."""
+    return kernels.for_plugin(
+        "lzx", excluded, isolated=isolated, lease=kernels.KernelLease()
+    )
+
+
 def _cab_results(raw: bytes, config: ArchiveyConfig | None, order: list[str]) -> list:
     """Each member read in ``order``: its bytes, or the error it raised."""
     results: list = []
@@ -1951,13 +1960,14 @@ def _lzx_cabs() -> list[tuple[str, bytes, list[str]]]:
     return cabs
 
 
+@requires("archivey_package_formats")
 @needs_speedups
 def test_cab_lzx_uses_the_kernel_and_reads_the_same() -> None:
     """Every member of clean, damaged and cut cabinets gives the same bytes or the
     same error with the kernel as with the Python decoder, in order and backwards.
     A damaged block whose checksum fails raises from the frame that needs it, though
     the kernel was given that block earlier."""
-    assert kernels.lzx(frozenset(), isolated=False).library is not None
+    assert _lzx(frozenset(), isolated=False) is not None
     rng = random.Random(29)
     for _, raw, names in _lzx_cabs():
         start = raw.index(b"a.txt\0") + 32  # past the file table, into the blocks
@@ -1981,14 +1991,14 @@ def test_cab_lzx_kernel_is_not_used_when_switched_off_or_no_child(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     module = _fake(monkeypatch, lzx=2)
-    assert kernels.lzx(frozenset(), isolated=False).library is not None
-    assert kernels.lzx(EXCLUDED, isolated=False).library is None
+    assert _lzx(frozenset(), isolated=False) is not None
+    assert _lzx(EXCLUDED, isolated=False) is None
     _child_kernels(monkeypatch, None)
-    assert kernels.lzx(frozenset(), isolated=True).library is None
+    assert _lzx(frozenset(), isolated=True) is None
     _child_kernels(monkeypatch, module)
-    assert kernels.lzx(frozenset(), isolated=True).library is not None
+    assert _lzx(frozenset(), isolated=True) is not None
     _fake(monkeypatch, lzx=1)
-    assert kernels.lzx(frozenset(), isolated=False).library is None
+    assert _lzx(frozenset(), isolated=False) is None
 
 
 class _FakeLzx:
@@ -2008,6 +2018,7 @@ class _FakeLzx:
     flush = decompress
 
 
+@requires("archivey_package_formats")
 def test_a_panic_in_a_cab_lzx_read_is_corruption(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2040,6 +2051,7 @@ def _cab_blocks(raw: bytes) -> list[tuple[int, int]]:
     return blocks
 
 
+@requires("archivey_package_formats")
 @needs_speedups
 @pytest.mark.parametrize("window", [15, 21])
 def test_cab_lzx_unchecked_damage_before_a_failed_block_reads_the_same(
@@ -2333,6 +2345,7 @@ def test_z_in_the_child_reads_the_same(child_builds: list[str]) -> None:
     assert set(child_builds) == {"lzw.Decompressor"}
 
 
+@requires("archivey_package_formats")
 @needs_speedups
 def test_cab_lzx_in_the_child_reads_the_same(child_builds: list[str]) -> None:
     rng = random.Random(31)
@@ -2351,6 +2364,7 @@ def test_cab_lzx_in_the_child_reads_the_same(child_builds: list[str]) -> None:
     assert "lzx.Decompressor" in child_builds
 
 
+@requires("archivey_package_formats")
 @needs_speedups
 def test_cab_lzx_failed_block_in_the_child_reads_the_same(
     child_builds: list[str],
@@ -2606,6 +2620,7 @@ def test_the_packages_errors_have_the_module_the_child_matches() -> None:
         assert (kind.__module__, kind.__qualname__) in kernel_child._ERRORS
 
 
+@requires("archivey_package_formats")
 @needs_speedups
 def test_cab_members_open_at_once_give_their_children_back(
     child_builds: list[str],
@@ -2663,13 +2678,13 @@ def test_an_old_kernel_in_the_child_is_not_used(
     monkeypatch.setattr(kernel_child, "_table", [{"lzw": 0, "lzx": 2}])
     monkeypatch.setattr(_select, "_too_old_logged", set())
     assert kernels.lzw(frozenset(), isolated=True) is None
-    assert kernels.lzx(frozenset(), isolated=True).library is not None
+    assert _lzx(frozenset(), isolated=True) is not None
 
 
 def test_a_plugin_lookup_without_the_package_loads_no_python_decoder() -> None:
     """``for_plugin`` answers ``None`` without loading a Python twin: the twins of
-    ``crc16_arc``, ``lzw``, ``lzh`` and ``lzx`` leave core with their formats, so core
-    must not import them to learn that the package is off. (Today core still imports
+    ``crc16_arc``, ``lzw`` and ``lzh`` leave core with their formats, as ``lzx``'s did,
+    so core must not import them to learn that the package is off. (Today core still imports
     every reader at start-up, so the test counts what the lookups add.)"""
     script = """
 import sys
