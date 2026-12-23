@@ -416,11 +416,12 @@ def _same_calls(
     """Make each call on both streams and compare what it gives and where it leaves
     each stream.
 
-    ``checked`` is how far the caller has read the data from the start without a gap,
-    and ``jumped`` is set while the last seek went past it. The accelerator may have
-    jumped over that gap without checking it, so the checksum verdict the other decoder
-    gives, having read all of it, is no difference (DR-1: a caller who skips data gives
-    the checksum up). A seek that skips nothing keeps the verdict on both sides."""
+    ``checked`` is how far the caller has read the data from the start without a gap (a
+    seek to 0 starts the checksum again, so it forgets what was read), and ``jumped`` is
+    set while the last seek went past it. The accelerator may have jumped over that gap
+    without checking it, so the checksum verdict the other decoder gives, having read
+    all of it, is no difference (DR-1: a caller who skips data gives the checksum up). A
+    seek that skips nothing keeps the verdict on both sides."""
     checked = 0
     jumped = False
     done: list[object] = []
@@ -429,6 +430,8 @@ def _same_calls(
         done.append((name, number))
         if name != "read":
             landed = wanted if isinstance(got, Raised) else got
+            if landed == 0:
+                checked = 0
             jumped = isinstance(landed, Raised) or landed > checked
             if isinstance(got, Raised) != isinstance(wanted, Raised):
                 # One decoder reached the damage in the seek, the other reaches it in
@@ -444,7 +447,7 @@ def _same_calls(
                     assert isinstance(after, Raised), (done, error, after)
                     assert after.kind == error.kind, (done, error, after)
                 assert on.seek(0) == off.seek(0) == 0
-                jumped = False
+                checked, jumped = 0, False
                 continue
         if (
             jumped
@@ -453,7 +456,7 @@ def _same_calls(
             and not isinstance(got, Raised)
         ):
             assert on.seek(0) == off.seek(0) == 0
-            jumped = False
+            checked, jumped = 0, False
             continue
         same = (
             got.kind == wanted.kind
@@ -487,6 +490,11 @@ class _Checksummed(io.BytesIO):
         pytest.param([("read", 1), ("back", 0), ("read", -1)], False, id="no-op-seek"),
         pytest.param([("read", 9), ("seek", 4), ("read", -1)], False, id="seek-back"),
         pytest.param([("read", 1), ("seek", 4), ("read", -1)], True, id="data-skipped"),
+        pytest.param(
+            [("read", 9), ("seek", 0), ("seek", 4), ("read", -1)],
+            True,
+            id="data-skipped-after-a-restart",
+        ),
         pytest.param(
             [("seek", 4), ("read", -1), ("read", -1)], False, id="read-again-from-start"
         ),
