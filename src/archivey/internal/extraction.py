@@ -2799,7 +2799,9 @@ class ExtractionCoordinator:
         candidate, _ = policy_transform(member, self._policy)
         try:
             self._check_universal(candidate)
-            apply_name_policy(candidate, self._policy)
+            portable = apply_name_policy(candidate, self._policy)
+            if portable is not candidate:
+                self._check_universal(portable)
         except FilterRejectionError:
             return True
         except ExtractionError:

@@ -221,15 +221,57 @@ def test_check_universal_rejects_root_named_file(tmp_path: Path) -> None:
         check_universal(_member(""), tmp_path)
 
 
-@pytest.mark.parametrize("name", ["./.", ".\\.", ".\\", "././", ".//."])
+@pytest.mark.parametrize("name", ["./.", "././", ".//."])
 def test_check_universal_rejects_a_file_named_as_the_root_in_several_segments(
     tmp_path: Path, name: str
 ) -> None:
-    r"""``STANDARD`` writes a ``\`` as ``/``, so the TAR name ``.\.`` becomes ``./.``,
-    and Windows reads it so under every policy."""
     for kind in (MemberType.FILE, MemberType.SYMLINK, MemberType.HARDLINK):
         with pytest.raises(FilterRejectionError, match="extraction root"):
             check_universal(_member(name, type=kind, link_target="x"), tmp_path)
+
+
+@pytest.mark.parametrize("name", [".\\.", ".\\"])
+def test_a_backslash_name_is_the_root_only_where_a_backslash_separates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setattr(filters_module, "_BACKSLASH_SEPARATES", False)
+    check_universal(_member(name), tmp_path)
+    monkeypatch.setattr(filters_module, "_BACKSLASH_SEPARATES", True)
+    with pytest.raises(FilterRejectionError, match="extraction root"):
+        check_universal(_member(name), tmp_path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a backslash is a separator on Windows")
+@pytest.mark.parametrize("name", [".\\.", ".\\"])
+def test_trusted_writes_a_file_named_with_dots_and_a_backslash(
+    tmp_path: Path, name: str
+) -> None:
+    report = open_and_extract(
+        io.BytesIO(_tar_bytes([("file", name, b"x")])),
+        tmp_path,
+        policy=ExtractionPolicy.TRUSTED,
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.EXTRACTED]
+    assert (tmp_path / name).read_bytes() == b"x"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", [ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD])
+def test_a_hard_link_to_an_unselected_file_refused_as_the_root_is_refused(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """``.\\.`` is the root only once the policy writes its ``\\`` as ``/``, so the
+    source is refused on the rewritten name."""
+    report = open_and_extract(
+        io.BytesIO(_tar_bytes([("file", ".\\.", b"x"), ("hard", "h", ".\\.")])),
+        tmp_path,
+        policy=policy,
+        streaming=streaming,
+        members=["h"],
+    )
+    assert [r.status for r in report.results] == [ExtractionStatus.BLOCKED]
+    assert isinstance(report.results[0].error, FilterRejectionError)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_check_universal_rejects_a_file_win32_trims_to_the_root(
@@ -252,11 +294,13 @@ def test_a_file_never_takes_the_place_of_the_destination(
     tmp_path: Path, policy: ExtractionPolicy, overwrite: OverwritePolicy
 ) -> None:
     """The caller's empty destination was removed for the file ``.\\.`` under
-    ``REPLACE``, and ``RENAME`` aimed at ``out (1)`` beside it."""
+    ``REPLACE``, and ``RENAME`` aimed at ``out (1)`` beside it. ``TRUSTED`` on POSIX
+    writes that name as a file of its own, so there it is ``./.``."""
+    name = "./." if policy is ExtractionPolicy.TRUSTED else ".\\."
     dest = tmp_path / "out"
     dest.mkdir()
     report = open_and_extract(
-        io.BytesIO(_tar_bytes([("file", ".\\.", b"x")])),
+        io.BytesIO(_tar_bytes([("file", name, b"x")])),
         dest,
         policy=policy,
         overwrite=overwrite,

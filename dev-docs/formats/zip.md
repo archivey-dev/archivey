@@ -823,7 +823,8 @@ ordinary archive can reach:
   then not placed, a member the `filter` drops included, can still stop a run under
   `max_entries` or `max_extracted_bytes` that the file read completes. A member whose
   name the destination already holds under `SKIP` or `ERROR` is staged without an entry
-  counted, so extracting into the same folder again counts only what is missing.
+  counted, for at most `max_entries` such members. So extracting into the same folder
+  again counts only what is missing, unless the folder already holds more than that.
 - A run stopped before placement (`on_problem="stop"`, `abort_on`, a limit, a `STRICT`
   refusal at the directory) leaves nothing of its own in the destination, where the
   file read keeps every member it wrote before the stop, links made.

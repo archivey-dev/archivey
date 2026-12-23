@@ -481,13 +481,16 @@ def disk_spelled(member: ArchiveMember) -> ArchiveMember:
 
 def _names_root(name: str) -> bool:
     """Whether ``name``, which has no ``..`` segment, is the destination itself: empty,
-    or nothing but ``.`` segments. Split at ``\\`` too, on every OS, as for ``..``: it
-    is a separator on Windows, and ``STANDARD`` writes it as ``/`` everywhere. On
-    Windows a segment of only dots and spaces adds nothing either, as Win32 trims it:
-    ``out\\...`` is ``out``."""
+    or nothing but ``.`` segments. Split at ``\\`` only where it is a separator, unlike
+    ``..``: ``TRUSTED`` on POSIX writes ``.\\.`` as a file of that name. ``STANDARD``
+    writes a ``\\`` as ``/``, so its caller checks the rewritten name again. On Windows a
+    segment of only dots and spaces adds nothing either, as Win32 trims it: ``out\\...``
+    is ``out``."""
+    if _BACKSLASH_SEPARATES:
+        name = name.replace("\\", "/")
     return all(
         segment in ("", ".") or (_TRIMS_NAMES and not segment.strip(". "))
-        for segment in _SEP_SPLIT.split(name)
+        for segment in name.split("/")
     )
 
 
