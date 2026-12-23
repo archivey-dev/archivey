@@ -5,7 +5,8 @@
 A reader is tried on archives nobody made on purpose: cut short, damaged, read through a
 pipe or from a source that returns a few bytes at a time. These checks do that to an
 archive the author has, a :class:`FormatSample`, and raise :class:`AssertionError` with
-what went wrong. They need no test framework. With pytest, each check of
+what went wrong. An error the reader raises on the undamaged sample may also come out as
+it is. They need no test framework. With pytest, each check of
 :data:`SAMPLE_CHECKS` can be a test of its own::
 
     SAMPLE = FormatSample(DATA, "zoo", {"a.txt": b"hello"})
@@ -23,6 +24,7 @@ from the format's own tools, and tests of what they hold.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import random
 import tempfile
@@ -40,6 +42,7 @@ from archivey.exceptions import (
     ResourceLimitError,
     StreamNotSeekableError,
 )
+from archivey.internal.format_args import coerce_archive_format
 from archivey.internal.overrides import override
 from archivey.terminal import quoted
 from archivey.types import ArchiveFormat
@@ -83,9 +86,10 @@ class FormatSample:
     """The password, for an encrypted archive."""
 
     detected: bool = True
-    """Whether the bytes alone say what the format is: by a signature, or by a probe,
-    with every probe on. ``False`` for a format that only its file extension gives
-    away."""
+    """Whether the bytes alone say that they are ``format``: by a signature, or by a
+    probe, with every probe on. ``False`` for a format that only its file extension
+    gives away, also when the bytes are detected as another format, as a comic book in a
+    ZIP is."""
 
 
 class _PlainSource(io.RawIOBase):
@@ -179,8 +183,8 @@ def _check_reads(sample: FormatSample) -> None:
 
 
 def _check_detection(sample: FormatSample) -> None:
-    """The bytes alone are detected as the sample's format, or not at all when the
-    sample says so.
+    """The bytes alone are detected as the sample's format, or are not when the sample
+    says so.
 
     A probe runs on a file with no name only when the caller asks for every probe, so a
     sample not detected without that is tried with it."""
@@ -193,11 +197,15 @@ def _check_detection(sample: FormatSample) -> None:
             break
         except FormatDetectionError:
             pass
-    if found is None:
-        _expect(not sample.detected, f"the sample is not detected as {expected}")
+    name = expected.display_name
+    if not sample.detected:
+        _expect(found != expected, f"the sample says detected=False, and is {name}")
         return
-    _expect(found == expected, f"the sample is detected as {found}, not {expected}")
-    _expect(sample.detected, f"the sample says detected=False, and is {expected}")
+    _expect(found is not None, f"the sample is not detected as {name}")
+    _expect(
+        found == expected,
+        f"the sample is detected as {found and found.display_name}, not {name}",
+    )
 
 
 def _check_short_reads(sample: FormatSample) -> None:
@@ -392,18 +400,18 @@ def check_not_detected(format: ArchiveFormat | str) -> None:
 
     For a format with a probe above all: a probe that says yes too easily takes files
     from the caller, who then sees a broken archive in place of a text file. ``format``
-    is given as ``open_archive(format=)`` takes it, or as the format's object."""
-    wanted = format if isinstance(format, str) else format.display_name
+    is given as ``open_archive(format=)`` takes it, and a name no format goes by raises
+    :class:`~archivey.ArchiveyUsageError` as it does there."""
+    wanted = coerce_archive_format(
+        format, call="check_not_detected()", allow_none=False
+    )
     config = ArchiveyConfig(always_probe_content=True)
     for what, data in _not_archives():
         try:
             found = detect_format(io.BytesIO(data), config=config).format
         except FormatDetectionError:
             continue
-        _expect(
-            wanted.lower() not in (found.display_name.lower(), found.file_extension()),
-            f"{what} is detected as {found.display_name}",
-        )
+        _expect(found != wanted, f"{what} is detected as {found.display_name}")
 
 
 _NAMES = (
@@ -433,7 +441,9 @@ def check_extraction_stays_inside(
     ``build`` returns an archive of one file with the name it gets, or ``None`` when the
     format cannot hold the name. archivey checks the names a reader hands over; this
     finds a reader that writes files by itself, or hands over a name it made safe to
-    look at but not to use."""
+    look at but not to use. It looks in the temporary directory it extracts in, which
+    is also the working directory of the process while an archive is open, so a file
+    written by a relative name is found too."""
     built = 0
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -447,8 +457,13 @@ def check_extraction_stays_inside(
             place = root / str(number)
             dest = place / "parent" / "dest"
             dest.mkdir(parents=True)
+            working = place / "parent" / "working"
+            working.mkdir()
             try:
-                with open_archive(io.BytesIO(data), format=format) as archive:
+                with (
+                    contextlib.chdir(working),
+                    open_archive(io.BytesIO(data), format=format) as archive,
+                ):
                     archive.extract_all(dest, on_problem="continue")
             except ArchiveyError:
                 pass
@@ -461,7 +476,7 @@ def check_extraction_stays_inside(
                 path
                 for path in root.rglob("*")
                 if dest not in (path, *path.parents)
-                and path not in (place, place.parent, place / "parent")
+                and path not in (place, place.parent, place / "parent", working)
                 and not any(path.is_relative_to(root / str(n)) for n in range(number))
             ]
             _expect(not stray, f"a file named {quoted(name)} was written to {stray}")

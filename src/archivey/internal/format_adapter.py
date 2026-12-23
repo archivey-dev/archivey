@@ -4726,9 +4726,9 @@ def _register_hinted(
 ) -> list[str]:
     """Register a format in the place archivey keeps for ``provider``.
 
-    Detection goes by archivey's own signatures and extensions, so a file is the same
-    format whether or not the package is installed. One that only the package lists is
-    left out and reported: the package is newer than archivey's table.
+    Detection goes by archivey's own signatures, trailers and extensions, so a file is
+    the same format whether or not the package is installed. One that only the package
+    lists is left out and reported: the package is newer than archivey's table.
     """
     kept = registry.registered_reader(entry.format)
     if kept is None or kept.READS_FOR is None:
@@ -4748,7 +4748,15 @@ def _register_hinted(
         ),
         *(f"extension {ext!r}" for ext in entry.extensions if ext not in extensions),
     ]
-    entry = replace(entry, magic=magic, extensions=extensions)
+    # Every signal that is data stays the table's.
+    entry = replace(
+        entry,
+        magic=magic,
+        extensions=extensions,
+        trailers=kept.TRAILER,
+        behind_stub=bool(kept.SFX_MAGIC),
+        stub_parser_scans=kept.SFX_PARSER_SCANS,
+    )
     registry.register_hinted(_backend_class(entry, provider=provider, load=load))
     return [
         f"{who}: this archivey does not know its {each}, so it is not used"

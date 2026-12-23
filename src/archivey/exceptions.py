@@ -283,10 +283,11 @@ class SourceChangedError(ReadError):
     A fetch inside the size read at open came back short: the object is now shorter,
     so the bytes after that point belong to another object, or to none. Over HTTP an
     answer that names another size (a ``206`` or ``416`` ``Content-Range``, a whole
-    answer's ``Content-Length``) raises it too, for a longer object as well. It is not
+    answer's ``Content-Length``) raises it too, for a longer object as well, and so
+    does one that names another version (``ETag``, ``Last-Modified``). It is not
     damage, so it is not a :class:`CorruptionError`: reopen the archive and retry. A
-    replacement of the same length is not detected, nor a longer one on a store whose
-    answers name no size (``SOURCE_CHANGE_UNDETECTABLE``).
+    replacement of the same length is not detected where answers name no version, nor
+    a longer one where they name no size (``SOURCE_CHANGE_UNDETECTABLE``).
     """
 
 

@@ -665,7 +665,7 @@ class StreamCodec:
 
         A codec with ``restart_points`` must return a decompressor that reports its
         blocks, and one without must not, or its blocks would never be seek points:
-        either raises ``ArchiveyUsageError``, after releasing ``decompressor``. A
+        either raises ``PluginError``, after releasing ``decompressor``. A
         detection probe is exempt, since it keeps no seek points (bzip2 probes with
         the standard library's decompressor), and so is a bounded read that takes
         bytes before their check (``StreamConfig.bounded_unchecked_read``).
@@ -781,11 +781,11 @@ class StreamCodec:
         """Whether this codec's exact magic sits behind a structural prefix it defines.
 
         Default: this codec's magic, if it has one, starts at the offset the magic table
-        declares. zstd overrides this — a run of skippable frames may legally precede its
-        first regular frame, and their declared sizes make the walk exact arithmetic over
-        already-peeked bytes (see ``zstd_framing``). A hit is an exact magic match, so
-        detection reports it as one; it is not a magic-table entry because the structural
-        prefix alone must not be claimed as the format.
+        declares. zstd and LZ4 override this: a run of skippable frames may legally
+        precede their first real frame, and their declared sizes make the walk exact
+        arithmetic over already-peeked bytes (see ``skippable_frames``). A hit is an
+        exact magic match, so detection reports it as one; it is not a magic-table entry
+        because the structural prefix alone must not be claimed as the format.
         """
         return False
 
