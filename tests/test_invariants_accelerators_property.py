@@ -63,7 +63,7 @@ except ImportError:  # pragma: no cover - [core-only] leg
 
 from archivey import ArchiveFormat, ArchiveStream, ArchiveyConfig, open_archive
 from archivey.config import AcceleratorMode
-from archivey.exceptions import ArchiveyError, CorruptionError
+from archivey.exceptions import ArchiveyError, CorruptionError, StreamChecksumError
 from archivey.format_policy import FormatPolicy
 from archivey.internal.streams.codecs import deps
 from archivey.types import MemberType, OptionalLibrary
@@ -416,17 +416,20 @@ def _same_calls(
     """Make each call on both streams and compare what it gives and where it leaves
     each stream.
 
-    ``jumped`` is set by a seek to anywhere but the start, until one to the start. After
-    such a seek the accelerator may have jumped over data it did not check, so the
-    checksum verdict the other decoder gives, having read all of it, is no difference
-    (DR-1: a caller who seeks gives the checksum up)."""
+    ``checked`` is how far the caller has read the data from the start without a gap,
+    and ``jumped`` is set while the last seek went past it. The accelerator may have
+    jumped over that gap without checking it, so the checksum verdict the other decoder
+    gives, having read all of it, is no difference (DR-1: a caller who skips data gives
+    the checksum up). A seek that skips nothing keeps the verdict on both sides."""
+    checked = 0
     jumped = False
     done: list[object] = []
     for name, number in calls:
         got, wanted = _call(on, name, number), _call(off, name, number)
         done.append((name, number))
         if name != "read":
-            jumped = got != 0
+            landed = wanted if isinstance(got, Raised) else got
+            jumped = isinstance(landed, Raised) or landed > checked
             if isinstance(got, Raised) != isinstance(wanted, Raised):
                 # One decoder reached the damage in the seek, the other reaches it in
                 # the next read. Both start again after that.
@@ -436,7 +439,7 @@ def _same_calls(
                 again = _call(early, "read", 1)
                 assert isinstance(again, Raised), (done, error, again)
                 assert again.kind == error.kind, (done, error, again)
-                if not (late is on and error.checksum):
+                if not (jumped and late is on and error.checksum):
                     after = _call(late, "read", 1)
                     assert isinstance(after, Raised), (done, error, after)
                     assert after.kind == error.kind, (done, error, after)
@@ -449,7 +452,9 @@ def _same_calls(
             and wanted.checksum
             and not isinstance(got, Raised)
         ):
-            return
+            assert on.seek(0) == off.seek(0) == 0
+            jumped = False
+            continue
         same = (
             got.kind == wanted.kind
             if isinstance(got, Raised) and isinstance(wanted, Raised)
@@ -457,6 +462,48 @@ def _same_calls(
         )
         assert same, (done, *_short([(got, wanted)]))
         assert on.tell() == off.tell(), done
+        if not jumped:
+            checked = max(checked, on.tell())
+
+
+class _Checksummed(io.BytesIO):
+    """A stand-in for a member with a wrong checksum: the read that reaches the end
+    raises, if this decoder gives the verdict."""
+
+    def __init__(self, data: bytes, *, tells: bool) -> None:
+        super().__init__(data)
+        self._tells = tells
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        data = super().read(size)
+        if self._tells and self.tell() == len(self.getbuffer()):
+            raise StreamChecksumError("Wrong checksum")
+        return data
+
+
+@pytest.mark.parametrize(
+    ("calls", "waived"),
+    [
+        pytest.param([("read", 1), ("back", 0), ("read", -1)], False, id="no-op-seek"),
+        pytest.param([("read", 9), ("seek", 4), ("read", -1)], False, id="seek-back"),
+        pytest.param([("read", 1), ("seek", 4), ("read", -1)], True, id="data-skipped"),
+        pytest.param(
+            [("seek", 4), ("read", -1), ("read", -1)], False, id="read-again-from-start"
+        ),
+    ],
+)
+def test_only_skipped_data_waives_the_checksum(
+    calls: list[tuple[str, int]], waived: bool
+) -> None:
+    """The comparison must not hide a lost checksum verdict: only a seek past data
+    that nobody read gives it up, and only until the streams start again."""
+    on: Any = _Checksummed(b"0123456789", tells=False)
+    off: Any = _Checksummed(b"0123456789", tells=True)
+    if waived:
+        _same_calls(on, off, calls)
+        return
+    with pytest.raises(AssertionError):
+        _same_calls(on, off, calls)
 
 
 def _same_across_seeks(
