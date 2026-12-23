@@ -3095,16 +3095,36 @@ class ExtractionCoordinator:
         atomic: bool,
         swaps: bool = False,
     ) -> ExtractionResult | None:
-        """Apply the OverwritePolicy at ``dest_path`` and create its parents; the
-        result if the policy declines, else ``None``. A check that skips the member
-        comes first, so it cannot remove an entry under ``OverwritePolicy.REPLACE``.
-        A parent the caller holds as a non-directory is handled first, as an explicit
-        directory entry there would be (``_make_room_for_parents``). That keeps the
-        rule across both calls: the parent's own skip check runs before it removes
-        anything, and once it has replaced the parent nothing is left at
-        ``dest_path`` for ``_prepare_destination`` to skip. The member is counted as an
-        entry between the two (``_count_entry``)."""
+        """Apply the OverwritePolicy at ``dest_path`` (``_declined``), count the member
+        as an entry (``_count_entry``) and create its parents; the result if the policy
+        declines, else ``None``."""
         self._check_entry_room()
+        declined = self._declined(
+            original, transformed, dest_path, atomic=atomic, swaps=swaps
+        )
+        if declined is not None:
+            return declined
+        self._count_entry()
+        self._makedirs(self._parent(dest_path), transformed)
+        return None
+
+    def _declined(
+        self,
+        original: ArchiveMember,
+        transformed: ArchiveMember,
+        dest_path: Path,
+        *,
+        atomic: bool,
+        swaps: bool = False,
+    ) -> ExtractionResult | None:
+        """Apply the OverwritePolicy at ``dest_path``: the result if it declines, else
+        ``None``. A check that skips the member comes first, so it cannot remove an
+        entry under ``OverwritePolicy.REPLACE``. A parent the caller holds as a
+        non-directory is handled first, as an explicit directory entry there would be
+        (``_make_room_for_parents``). That keeps the rule across both calls: the
+        parent's own skip check runs before it removes anything, and once it has
+        replaced the parent nothing is left at ``dest_path`` for
+        ``_prepare_destination`` to skip."""
         if not self._make_room_for_parents(
             transformed, dest_path
         ) or not self._prepare_destination(
@@ -3113,8 +3133,6 @@ class ExtractionCoordinator:
             return ExtractionResult(
                 original, None, ExtractionStatus.NOT_OVERWRITTEN, None
             )
-        self._count_entry()
-        self._makedirs(self._parent(dest_path), transformed)
         return None
 
     def _check_entry_room(self) -> None:
@@ -4522,11 +4540,10 @@ class ExtractionCoordinator:
             # meets the name first, as for any member, so a link that random access
             # would skip or refuse at a taken name is skipped or refused here too.
             # REPLACE is left out: it could remove a directory there before the link
-            # fails, and the result is FAILED either way.
+            # fails, and the result is FAILED either way. The link writes nothing, so
+            # it is no entry for ``max_entries`` and gets no parents.
             if self._overwrite is not OverwritePolicy.REPLACE:
-                declined = self._make_room(
-                    original, transformed, dest_path, atomic=True
-                )
+                declined = self._declined(original, transformed, dest_path, atomic=True)
                 if declined is not None:
                     return declined
             raise ExtractionError(

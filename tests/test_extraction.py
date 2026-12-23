@@ -1987,6 +1987,31 @@ def test_a_member_an_existing_entry_keeps_out_does_not_count_toward_max_entries(
     assert (dest / "held").read_bytes() == b"kept"
 
 
+@pytest.mark.parametrize("overwrite", list(OverwritePolicy))
+def test_a_link_whose_source_streamed_past_does_not_count_toward_max_entries(
+    tmp_path: Path, overwrite: OverwritePolicy
+) -> None:
+    """A streaming pass cannot make a hard link to a member that was left out. The
+    link writes nothing, neither an entry nor its parent folder."""
+    dest = tmp_path / "out"
+    specs = [("file", "left-out", b"1"), ("hard", "d/h", "left-out")]
+    specs.append(("file", "ok", b"2"))
+    report = open_and_extract(
+        io.BytesIO(_tar_bytes(specs)),
+        dest,
+        streaming=True,
+        filter=lambda m: None if m.name == "left-out" else m,
+        overwrite=overwrite,
+        limits=ExtractionLimits(max_entries=1),
+        on_problem="continue",
+    )
+    assert {r.member.name: r.status for r in report.results} == {
+        "d/h": ExtractionStatus.FAILED,
+        "ok": ExtractionStatus.EXTRACTED,
+    }
+    assert [path.name for path in dest.iterdir()] == ["ok"]
+
+
 def test_a_skipped_copy_taken_back_gives_no_entry_back(tmp_path: Path) -> None:
     """The first ``a`` was skipped, so it never counted. Taking it back when the
     second ``a`` arrives must not lower the count, or each pair would let one more
