@@ -13,6 +13,7 @@ import gzip
 import io
 import itertools
 import random
+import struct
 import tarfile
 import zlib
 from collections.abc import Callable
@@ -36,7 +37,7 @@ from archivey.exceptions import (
 from archivey.internal.salvage import SalvageState
 from archivey.internal.streams.codecs import Codec
 from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStream
-from archivey.internal.streams.codecs.gzip_segments import GZIP_SEGMENTS
+from archivey.internal.streams.codecs.gzip_segments import GZIP_SEGMENTS, _stored_size
 from archivey.internal.streams.codecs.segments import (
     StructuredCodec,
     find_next_segment,
@@ -213,6 +214,38 @@ def test_a_wrong_stored_size_falls_back_to_the_search(kind: str) -> None:
     out[starts[3] + 16] ^= 0x15  # the stored size's low byte
     segment, _, _ = _search(bytes(out), starts[3])
     assert segment.compressed_start == starts[4]
+
+
+@pytest.mark.parametrize("extra", [None, 600], ids=["no-extra", "other-extra"])
+def test_a_member_that_stores_no_size_costs_only_its_header(extra: int | None) -> None:
+    """The structure step reads no further than the extra field, and takes no length
+    from the bytes after the header of a member that has none."""
+    flags, field = (0, b"\xff\xff") if extra is None else (4, struct.pack("<H", extra))
+    head = b"\x1f\x8b\x08" + bytes([flags]) + bytes(6) + field
+    if extra is not None:
+        head += b"XX" + struct.pack("<H", extra - 4) + bytes(extra - 4)
+    # 0xff starts no DEFLATE block, so this member fails.
+    failed = head + b"\xff" * 40
+    blob = failed + _plain(PARTS[0]) + bytes(200_000)
+    read = 0
+
+    def read_at(at: int, count: int) -> bytes:
+        nonlocal read
+        data = blob[at : at + count]
+        read += len(data)
+        return data
+
+    assert _stored_size(read_at, 0) is None
+    assert read <= max(512, len(head))
+    limit = len(failed) + len(_plain(PARTS[0])) + 2000
+    segment, _, _ = _search(blob, 0, limit=limit)
+    assert segment is not None and segment.compressed_start == len(failed)
+
+
+def test_an_mgzip_size_is_read_past_a_long_name() -> None:
+    first = make_mgzip_member(PARTS[0], name=b"n" * 2000)
+    blob = first + _mgzip(PARTS[1])
+    assert _stored_size(lambda at, n: blob[at : at + n], 0) == len(first)
 
 
 @pytest.mark.parametrize("kind", ["bgzf", "mgzip"])
