@@ -36,6 +36,7 @@ from archivey.types import (
     MagicSignature,
     MissingComponent,
 )
+from tests.conftest import requires
 from tests.sample_archives import (
     CORPUS,
     FORMAT_KEYS,
@@ -203,6 +204,7 @@ def test_zip_partial_when_optional_codecs_missing(
     assert ArchiveFormat.ZIP in list_supported_formats()
 
 
+@requires("archivey_legacy_formats")
 def test_zip_full_when_optional_codecs_present(monkeypatch: pytest.MonkeyPatch) -> None:
     # With the codec layer wired into ZIP member reads, ZIP reports FULL when every
     # optional member codec backend is installed (deflate64 / zstd / ppmd).
