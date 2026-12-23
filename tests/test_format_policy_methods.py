@@ -404,6 +404,7 @@ def test_a_compressed_rar3_comment_is_not_decoded_when_rar_is_excluded(
         assert reader.info.comment is None
 
 
+@requires_for("archivey_disk_images", "squashfs")
 @requires_for("archivey_package_formats", "deb")
 @pytest.mark.parametrize(
     ("fixture", "method"),
@@ -654,6 +655,7 @@ def test_a_tar_xz_or_deb_with_an_excluded_filter_is_refused(
             _read_all(data, config)
 
 
+@requires("archivey_disk_images")
 def test_squashfs_xz_blocks_are_checked_for_excluded_filters(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

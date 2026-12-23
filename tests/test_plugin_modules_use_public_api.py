@@ -37,21 +37,6 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.streams.codecs.lzop_worker",
     "archivey.internal.streams.codecs.lzo_decoder",
     "archivey.internal.streams.codecs.lzo_codec",
-    "archivey_disk_images.squashfs",
-    "archivey_dmg.dmg",
-    "archivey_dmg.encrypted_image",
-    "archivey_dmg.hfsplus",
-    "archivey_dmg.apfs",
-    "archivey_dmg.udif",
-    "archivey_dmg.disk_partitions",
-    "archivey_dmg.adc_decoder",
-    "archivey_dmg.lzfse_decoder",
-    "archivey_disk_images.iso",
-    "archivey_disk_images.iso9660",
-    "archivey_disk_images.udf",
-    "archivey_disk_images.cd_sectors",
-    "archivey_disk_images.cd_sessions",
-    "archivey_disk_images.cue_sheet",
     "archivey.internal.streams.codecs.lz4_block_codec",
     "archivey.internal.streams.codecs.brotli_codec",
     "archivey.internal.streams.codecs.brotli_framing",
@@ -62,29 +47,6 @@ PUBLIC_ONLY_MODULES = (
 # may use what the others of its package define, private names too, since they ship
 # and change together: deb's salvage reuses ar's header search and confirmation.
 SAME_PACKAGE = (
-    (
-        # archivey-dmg: DMG with HFS+, APFS and encryption.
-        "archivey_dmg.dmg",
-        "archivey_dmg.encrypted_image",
-        "archivey_dmg.hfsplus",
-        "archivey_dmg.apfs",
-        "archivey_dmg.udif",
-        "archivey_dmg.disk_partitions",
-        # The ADC, LZFSE and LZVN decoders, archivey-speedups' Python twins.
-        "archivey_dmg.adc_decoder",
-        "archivey_dmg.lzfse_decoder",
-    ),
-    (
-        # archivey-disk-images: ISO with its UDF, CD-sector and cue-sheet modules,
-        # and SquashFS.
-        "archivey_disk_images.squashfs",
-        "archivey_disk_images.iso",
-        "archivey_disk_images.iso9660",
-        "archivey_disk_images.udf",
-        "archivey_disk_images.cd_sectors",
-        "archivey_disk_images.cd_sessions",
-        "archivey_disk_images.cue_sheet",
-    ),
     (
         "archivey.internal.streams.codecs.mozlz4_codec",
         "archivey.internal.streams.codecs.mozlz4_worker",

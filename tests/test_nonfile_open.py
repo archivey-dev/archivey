@@ -67,6 +67,7 @@ def test_directory_backend_open_raises(tmp_path: Path) -> None:
     _assert_dir_open_raises(root)
 
 
+@requires("archivey_disk_images")
 @requires("pycdlib")
 def test_iso_directory_open_raises(tmp_path: Path) -> None:
     from tests.iso_util import build_iso as _build_iso

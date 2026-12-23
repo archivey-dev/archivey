@@ -417,6 +417,7 @@ def test_an_excluded_package_refuses_its_whole_format(tmp_path: Path) -> None:
     assert ArchiveFormat.BZIP3 not in list_supported_formats(config=config)
 
 
+@requires("archivey_disk_images")
 @_both_forms
 def test_iso_needs_no_package_to_exclude(tmp_path: Path) -> None:
     """ISO is parsed by archivey itself, so excluding every package leaves it read.

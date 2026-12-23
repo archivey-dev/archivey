@@ -29,6 +29,7 @@ from archivey.exceptions import (
     TruncatedError,
 )
 from archivey.types import ArchiveFormat
+from tests.conftest import requires_for
 
 try:
     import pycdlib
@@ -153,6 +154,7 @@ _ARCHIVE_LEVEL = [
 ]
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize("builder", _ARCHIVE_LEVEL)
 def test_archive_error_stamps_format_and_archive(
     tmp_path: Path,

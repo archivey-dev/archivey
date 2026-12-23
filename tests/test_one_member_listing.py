@@ -38,7 +38,7 @@ from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.measurement import enable_measurement
 from archivey.reader import ArchiveReader
 from archivey.types import ArchiveMember, ExtractionStatus, MemberType
-from tests.conftest import complete_listing, requires
+from tests.conftest import complete_listing, requires, requires_for
 
 _FIXTURES = Path(__file__).parent / "fixtures"
 _RAR5_SOLID = _FIXTURES / "rar" / "symlinks_solid__.rar"
@@ -165,6 +165,7 @@ def test_stream_members_registers_every_member(path: Path, streaming: bool) -> N
         assert _link_targets(members) == expected
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize("kind", _KINDS)
 def test_peek_twice_then_members_is_one_walk_of_one_set(
     kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -181,6 +182,7 @@ def test_peek_twice_then_members_is_one_walk_of_one_set(
         assert walks() == 1
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize("kind", _KINDS)
 @pytest.mark.parametrize("streaming", _MODES)
 def test_extract_all_walks_once(
@@ -224,6 +226,7 @@ def _dropped(reader: ArchiveReader, how: str) -> list[ArchiveMember]:
     return taken
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize("kind", _RESTART_KINDS)
 @pytest.mark.parametrize("how", ["iter", "stream_members"])
 def test_a_dropped_pass_restarted_hands_out_the_same_members(
@@ -244,6 +247,7 @@ def test_a_dropped_pass_restarted_hands_out_the_same_members(
         assert walks() == 1
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize("kind", _RESTART_KINDS)
 @pytest.mark.parametrize("how", ["iter", "stream_members"])
 def test_a_dropped_streaming_pass_is_finished_by_members_report(
@@ -352,6 +356,7 @@ def _normalizing(monkeypatch: pytest.MonkeyPatch, module: str) -> None:
     monkeypatch.setattr(backend, "normalize_member_name", renamed)
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize(
     ("kind", "module"),
     [

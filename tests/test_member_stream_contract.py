@@ -43,6 +43,7 @@ from archivey.types import (
 from tests.conftest import (
     assert_raised_again,
     requires,
+    requires_for,
     requires_zstd,
     unrar_reads_from_pipes,
 )
@@ -163,6 +164,7 @@ def member(request: pytest.FixtureRequest, tmp_path: Path) -> tuple[Path, str]:
 # ---------------------------------------------------------------------------
 
 
+@requires_for("archivey_disk_images", "iso")
 def test_read_more_than_available_returns_all(member: tuple[Path, str]) -> None:
     source, name = member
     with open_archive(source) as ar, ar.open(name) as f:
@@ -170,6 +172,7 @@ def test_read_more_than_available_returns_all(member: tuple[Path, str]) -> None:
         assert f.read(10_000) == CONTENT
 
 
+@requires_for("archivey_disk_images", "iso")
 def test_read_at_eof_returns_empty(member: tuple[Path, str]) -> None:
     source, name = member
     with open_archive(source) as ar, ar.open(name) as f:
@@ -178,6 +181,7 @@ def test_read_at_eof_returns_empty(member: tuple[Path, str]) -> None:
         assert f.read(64) == b""
 
 
+@requires_for("archivey_disk_images", "iso")
 def test_read_none_reads_to_eof(member: tuple[Path, str]) -> None:
     # ``None`` means "to EOF" on every ``io`` stream (S28-K3); it used to raise TypeError.
     source, name = member
@@ -520,6 +524,7 @@ def test_a_kept_verdict_does_not_keep_the_withheld_member_alive(
         stream.close()
 
 
+@requires_for("archivey_disk_images", "iso")
 def test_readinto_oversized_buffer_truncates_at_eof(member: tuple[Path, str]) -> None:
     # readinto into a buffer larger than the remaining data must return the actual byte
     # count (not the buffer size) and fill only those bytes — never reading into a
@@ -534,6 +539,7 @@ def test_readinto_oversized_buffer_truncates_at_eof(member: tuple[Path, str]) ->
         assert f.readinto(bytearray(64)) == 0
 
 
+@requires_for("archivey_disk_images", "iso")
 def test_piecewise_read_then_eof(member: tuple[Path, str]) -> None:
     source, name = member
     with open_archive(source) as ar, ar.open(name) as f:
@@ -548,6 +554,7 @@ def test_piecewise_read_then_eof(member: tuple[Path, str]) -> None:
 # ---------------------------------------------------------------------------
 
 
+@requires_for("archivey_disk_images", "iso")
 def test_default_open_is_not_seekable(member: tuple[Path, str]) -> None:
     # Without the SEEKABLE capability every backend hands out a forward-only stream.
     source, name = member
@@ -557,6 +564,7 @@ def test_default_open_is_not_seekable(member: tuple[Path, str]) -> None:
             f.seek(0)
 
 
+@requires_for("archivey_disk_images", "iso")
 def test_seekable_flag_enables_forward_and_backward_seek(
     member: tuple[Path, str],
 ) -> None:
@@ -573,6 +581,7 @@ def test_seekable_flag_enables_forward_and_backward_seek(
         assert f.tell() == len(CONTENT)
 
 
+@requires_for("archivey_disk_images", "iso")
 def test_seek_past_end_then_read_returns_empty(member: tuple[Path, str]) -> None:
     source, name = member
     with open_archive(source, seekable_members=True) as ar, ar.open(name) as f:
@@ -583,6 +592,7 @@ def test_seek_past_end_then_read_returns_empty(member: tuple[Path, str]) -> None
         assert f.read(64) == b""
 
 
+@requires_for("archivey_disk_images", "iso")
 def test_seek_to_start_rereads(member: tuple[Path, str]) -> None:
     source, name = member
     with open_archive(source, seekable_members=True) as ar, ar.open(name) as f:
@@ -593,6 +603,7 @@ def test_seek_to_start_rereads(member: tuple[Path, str]) -> None:
         assert f.read() == CONTENT
 
 
+@requires_for("archivey_disk_images", "iso")
 def test_seek_underflow_matches_bytesio(member: tuple[Path, str]) -> None:
     source, name = member
     with open_archive(source, seekable_members=True) as ar, ar.open(name) as f:
@@ -1301,6 +1312,7 @@ def test_corpus_reader_close_mid_read_closes_the_member_stream(
 # ---------------------------------------------------------------------------
 
 
+@requires_for("archivey_disk_images", "iso")
 def test_member_streams_are_archive_streams(member: tuple[Path, str]) -> None:
     # Every member handle the library hands out — from open() and from
     # stream_members() alike — is an ArchiveStream, regardless of backend (even the
@@ -1427,6 +1439,7 @@ def test_zip_member_fuses_verify_no_verifying_stream_layer(tmp_path: Path) -> No
         assert f.read() == b"hello-verify-fuse"
 
 
+@requires_for("archivey_disk_images", "iso")
 def test_member_stream_advertises_size(member: tuple[Path, str]) -> None:
     # The fsspec-style `size` attribute carries the decompressed length when the
     # archive metadata knows it (feeds nested-archive sizing and the bomb tracker).
