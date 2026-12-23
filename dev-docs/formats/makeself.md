@@ -232,3 +232,5 @@ digest checked; makeself 2.2.0 and later.
 - `tests/test_makeself.py`: `tests/fixtures/makeself` (`.run` files from makeself 2.2.0,
   2.4.0, 2.4.5 and 2.7.1: compressors, base64, `--append`, openssl), edited headers, and
   payloads built in the test.
+- `tests/test_nested_random_access.py`: members of a makeself archive opened out of order,
+  and what each open reads.
