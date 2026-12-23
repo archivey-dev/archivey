@@ -1738,8 +1738,10 @@ sample can also come out as it is. `check_sample()` runs all of `SAMPLE_CHECKS`:
 `check_not_detected()` shows files that are no archive to the format's probe, and
 `check_extraction_stays_inside()` extracts files with names like `../outside`. The second one
 changes the working directory of the process, so do not run it while other threads of the same
-process run tests. None of this says that the reader understands the format. For that, test it on archives from the format's own tools
-too.
+process run tests.
+
+None of this says that the reader understands the format. For that, test it on archives from the
+format's own tools too.
 
 ## Registration and trust
 
