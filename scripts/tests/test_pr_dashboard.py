@@ -418,6 +418,9 @@ def test_an_unknown_tier_is_not_approved() -> None:
     )
     assert row.next == "ci"
     assert not dash.auto_merge_owed(pr, row)
+    # A label set by hand with a typo names no tier either.
+    row = dash.summarize(node(labels=("ok:opus", "risk: Deep")))
+    assert not row.approved
     # Before Opus approves, the review is still the next step.
     row = dash.summarize(node(tiered=False))
     assert row.next == "opus"

@@ -164,8 +164,8 @@ NEXT_STEPS = {
     "codex": "Codex's cold read or recheck (`cold-review: codex`)",
     "antigravity": "Antigravity's cold read or recheck (`cold-review: antigravity`)",
     "fixes": "The implementer: fix findings, answer or resolve threads, or merge main",
-    "ci": "CI: pending or red, or no `risk:` label yet (rerun the Risk label workflow "
-    "if it was cancelled)",
+    "ci": "CI: pending or red, or no `risk:` label yet (rerun the Risk label workflow, "
+    "or set the label by hand on a fork's pull request)",
     "maintainer": "The maintainer: a decision, a review, spent rounds or the merge",
     "merge": "Approved and green: the dashboard queues it (`enable_owed_auto_merge`), "
     "or an agent enables auto-merge",
@@ -350,10 +350,10 @@ class Row:
 
     @property
     def tier_known(self) -> bool:
-        """A `risk:` label is on. Without one, `needed` holds only what every tier
-        needs, so a deep pull request would pass on Opus's approval alone (#2198 and
-        #2243 merged that way)."""
-        return self.tier != "?"
+        """A `risk:` label names one of the three tiers. Without one, `needed` holds
+        only what every tier needs, so a deep pull request would pass on Opus's
+        approval alone (#2198 and #2243 merged that way)."""
+        return self.tier in ("light", "standard", "deep")
 
     @property
     def approved(self) -> bool:
