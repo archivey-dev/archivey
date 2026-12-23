@@ -43,17 +43,20 @@ record rules](#extra-record-rules). The table covers no other topic yet: the
 on this page describes how the reader behaves today and may change. How a listing that
 ends in an error delivers its members is the same for every format and is not repeated
 here. The rows hold for RAR 1.5-4 and RAR5, in random access and in a streaming pass,
-and describe the default: salvage mode (§2.7) goes on past damage.
+and describe the default: salvage mode (§2.7) goes on past damage. With encrypted
+headers, each row holds once the header password is proven; before that, damage, or a
+cut past the first cipher block of a header, raises `EncryptionError` at open ([Cut
+rules](#cut-rules) 4 and 5).
 
 | Guarantee | Why |
 | --- | --- |
 | An archive that ends inside a header lists the members before that header, and then raises `TruncatedError` ([Cut rules](#cut-rules)) | They are whole (DR-2), and a listing that ended without an error would pass for the full one (DR-1). `unrar` does the same |
 | A RAR5 archive that ends right after a header or a member's data, with no end block, lists, and reports `ARCHIVE_EOF_MARKER_MISSING`. A RAR 1.5-4 archive lists with no report | Every RAR5 writer ends with that block. Old writers leave it out, so its absence proves nothing there |
 | A damaged end block takes nothing away: every member lists and reads, and `ARCHIVE_EOF_MARKER_MISSING` reports it after them. `STRICT` refuses the archive ([End block rules](#end-block-rules)) | The damage is after the last member. `unrar` tests every member of such an archive as good (DR-6) |
-| The first non-zero byte after the end block, up to 1 MiB past it, is reported as `ARCHIVE_TRAILING_DATA`, once for each volume, after the members. Zeros are silent, and so is the certificate of a signed Windows program. `STRICT` refuses the archive | The caller should know about data that nothing lists (DR-3). `rar` fills volumes up with zeros. The program's own header explains the certificate ([`7z.md`](7z.md) §6) |
-| A damaged header after the main header does not hide the members before it. When the headers after it confirm its sizes, a damaged file header lists too, each read of it reports `MEMBER_HEADER_DAMAGED`, and the members after it list. The pass always ends in `CorruptionError` ([Damaged header rules](#damaged-header-rules)) | One changed byte should not cost the rest of the archive (DR-2). `unrar` goes on in the same way, without the check |
+| The first non-zero byte after the end block, up to 1 MiB past it, is reported as `ARCHIVE_TRAILING_DATA`, once for each volume, after the members. Zeros are silent, and so are the padding of an encrypted end block and the certificate of a signed Windows program. In a set the message names the volume. `STRICT` refuses the archive | The caller should know about data that nothing lists (DR-3). `rar` fills volumes up with zeros. The program's own header explains the certificate ([`7z.md`](7z.md) §6) |
+| A damaged header after the main header does not hide the members before it. When the headers after it confirm its sizes, a damaged file header lists too, each read of it reports `MEMBER_HEADER_DAMAGED`, and the members after it list. The pass ends in `CorruptionError`, or in `TruncatedError` when a volume it needs is missing ([Damaged header rules](#damaged-header-rules)) | One changed byte should not cost the rest of the archive (DR-2). `unrar` goes on in the same way, without the check |
 | A damaged main header raises `CorruptionError` at open | Nothing comes before it, and what it says is needed to read everything after it |
-| A RAR5 member with a damaged optional record lists without the field that the record held, and reports `MEMBER_HEADER_RECORD_SKIPPED`. The field is absent, never wrong ([Extra record rules](#extra-record-rules)) | A missing checksum or time is no reason to refuse the member (DR-2). `STRICT` refuses the archive |
+| A RAR5 member with a damaged optional record lists without the field that the record held, and reports `MEMBER_HEADER_RECORD_SKIPPED`. The field is absent, never wrong. `STRICT` refuses the archive ([Extra record rules](#extra-record-rules)) | A missing checksum or time is no reason to refuse the member (DR-2) |
 | A RAR5 member whose encryption record cannot be parsed, or may be in a part of the header that was not read, is never presented as a plain one ([Extra record rules](#extra-record-rules) 5 to 7) | Its bytes would be handed out as the file's content (DR-1) |
 
 ## 1. Shape
@@ -203,9 +206,9 @@ numbered rule is a promise.
    proven: in RAR5 by the archive's password check value, in RAR 1.5-4 by an earlier
    encrypted header whose checksum matched.
 5. Without that proof the open raises `EncryptionError`, because a wrong password also
-   gives a size that runs past the end. When the file ended inside that header, the
-   message also names a cut or damage there as the cause if the password is right, and
-   in a volume set the volume.
+   gives a size that runs past the end. When the file ended inside that header, and only
+   then, the message also names a cut or damage there as the cause if the password is
+   right, and in a volume set the volume.
 
 #### How the cut rules are applied
 
@@ -265,9 +268,9 @@ RAR3 file listed silently. RAR5 differs only because its writers always close wi
 These rules are part of the guarantee about a damaged end block: each numbered rule is a
 promise.
 
-1. The report comes once for each volume whose end block is damaged, with
-   `observed_kind="nonzero"` and the block's offset in its volume in `observed_bytes`.
-   `members_report().error` is `None`.
+1. The report comes once for each volume whose end block is damaged. Its fields, and the
+   way it names the volume, are in the `diagnostics` spec. `members_report().error` is
+   `None`.
 2. A header that fails its checksum is taken for the end block only when its type says
    so, it has the shape of one, and nothing but zeros comes after it, as far as the 1
    MiB of the check for trailing data. Any other is a damaged header ([Damaged header
@@ -368,20 +371,23 @@ promise.
    and only when all its fields parse and its type is a file or a service record. The
    bytes are not searched for another header: that is what salvage mode does.
 4. That place counts only when it is confirmed. In RAR5 the header there must pass its
-   checksum and be of a type that can follow. In RAR 1.5-4, whose checksum is short, the
-   one after it must pass too, or be the clean end of the volume; a damaged one in that
-   place counts when its own sizes are confirmed in the same way.
+   checksum, its fields must parse, and its type must be one that can follow. In RAR
+   1.5-4, whose checksum is short, the one after it must pass too, or be the clean end
+   of the volume; a damaged one in that place counts when its own sizes are confirmed in
+   the same way.
 5. Up to 8 damaged headers in a row are followed, confirmed by the header after the last
    one. When they are not confirmed, the listing ends at the first of them.
 6. A damaged file header lists with the fields it holds. Listing it reports nothing;
    every read of it reports `MEMBER_HEADER_DAMAGED` before any of its bytes, so `STRICT`
    refuses that member and reads the others. Its data is still checked by the checksum
-   it holds.
-7. A damaged service header lists nothing and is reported as
+   it holds, and path safety, link and type rules apply to its fields as to any
+   member's.
+7. A damaged service header is not listed, and is reported as
    `MEMBER_HEADER_RECORD_SKIPPED`.
-8. In a solid stream, a member with no checksum of its own raises `CorruptionError` when
-   it comes after a damaged service header with data, and reports `DIGEST_UNVERIFIABLE`
-   when it comes after a damaged member.
+8. In a solid stream, a member with no checksum of its own raises `CorruptionError`,
+   naming the damaged header, when it comes after a damaged service header with data.
+   When it comes after a damaged member, it reports `DIGEST_UNVERIFIABLE` with
+   `reason="after_damaged_header"`.
 9. The set goes on to the next volume when a member with an intact header, or a listed
    damaged one, continues there, and the error comes after the members of all the
    volumes. When that volume is not there, the error is `TruncatedError`. Its message,
@@ -525,8 +531,8 @@ guarantees about a damaged record: each numbered rule is a promise.
 
 1. The area is the last bytes of the header, as many as the header says. Bytes between
    it and the fields before it are skipped and reported. A size as large as the whole
-   header raises `CorruptionError`. An area that would overlap those fields is not read,
-   and the member is treated as in rule 4.
+   header, its CRC and size field included, or larger, raises `CorruptionError`. An area
+   that would overlap those fields is not read, and the member is treated as in rule 4.
 2. A record of a type that archivey does not know is skipped with no report. One that it
    knows and cannot parse is dropped and reported, and the records after it are read.
 3. The number of dropped records is bounded for each member, so that a crafted area

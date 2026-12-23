@@ -825,8 +825,9 @@ volume 1 carries (the archive comment, an SFX stub) is absent when volume 1 is.
 ### Requirement: A cut-short SERVICE header SHALL be reported, and its payload SHALL NOT be sliced
 
 `CMT` and `QO` are SERVICE headers with the same extra area as a FILE header, so the same
-leniency applies to them. They are not members, so nothing lists them and no per-member
-diagnostic describes them.
+leniency applies to them (the Extra record rules in
+[`dev-docs/formats/rar.md`](../../../dev-docs/formats/rar.md#extra-record-rules)). They
+are not members, so nothing lists them and no per-member diagnostic describes them.
 
 A SERVICE header whose extra-area walk dropped a record or gave up SHALL emit the same
 diagnostics a member's header does, in every volume of a multi-volume set. The argument for
