@@ -1,4 +1,5 @@
-"""ISO 9660 backend on the v2 ABC: plain ISO 9660, Joliet, Rock Ridge and UDF, no optional package.
+"""ISO 9660 backend on the v2 ABC: plain ISO 9660, Joliet, Rock Ridge and UDF, with no
+third-party library.
 
 Image layout::
 
@@ -2397,7 +2398,7 @@ def _report_special_file_has_data(
 
 class IsoHandler(IndexedFormatHandler):
     """ISO 9660 images (plain, Joliet, Rock Ridge and UDF), read through
-    ``archivey.formats``; no optional package."""
+    ``archivey.formats``; it needs no third-party library."""
 
     format = ISO
     extra_keys = (

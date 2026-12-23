@@ -648,6 +648,12 @@ class LhaReader(_Headers, IndexedReader[_Location]):
                     "the first LHA header's size has a zero low byte and no pad, "
                     "so it reads as the end byte"
                 )
+            return
+        # A forced ``format=`` whose stub scan finds nothing still hands over the
+        # source, and a level-2 or 3 header has no sum to refuse other bytes by.
+        method = source.read_at(2, 5)
+        if method[:1] != b"-" or method[4:] != b"-":
+            raise CorruptionError(f"no LHA member header at offset {self._at(0)}")
 
     # ── Listing ──────────────────────────────────────────────────────────────────────
 

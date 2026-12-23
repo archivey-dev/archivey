@@ -925,6 +925,24 @@ def test_a_replacement_is_not_given_a_raw_sector_image(tmp_path: Path) -> None:
     assert _opened == []
 
 
+class _PlainIsoPlugin(IndexedFormatHandler):
+    format = ArchiveFormat("iso")
+
+    def open(self, source: ReaderSource, context: ReaderContext) -> _StdlibZipReader:
+        _opened.append(source.read_at(0, 5).decode())
+        raise UnsupportedFeatureError("reached")
+
+
+def test_a_replacement_reads_a_plain_image_from_its_start() -> None:
+    """The check for raw sectors reads the start of the source and goes back."""
+    source = io.BytesIO(b"before" + b"image" + bytes(4096))
+    source.seek(6)
+    config = ArchiveyConfig(formats=FormatPolicy(replace={C("iso"): _PlainIsoPlugin}))
+    with pytest.raises(UnsupportedFeatureError, match="reached"):
+        open_archive(source, format=ArchiveFormat("iso"), config=config)
+    assert _opened == ["image"]
+
+
 def test_the_containers_a_plugin_can_replace() -> None:
     """The set ``FormatPolicy.replace`` and the plugin guide name, and no more."""
     assert replaceable_containers() == {

@@ -1742,7 +1742,8 @@ class IndexedReaderAdapter(_PluginAdapter):
 
         Where nothing is found the reader still gets the source, since an empty archive
         may have no signature (an LHA one is a zero byte), with the error that
-        explains the miss if the reader refuses it."""
+        explains the miss if the reader refuses it. So the reader of such a format must
+        refuse bytes that do not start with its header."""
         if self._stub_scan is None:
             return source, None
         needles, validator = self._stub_scan
