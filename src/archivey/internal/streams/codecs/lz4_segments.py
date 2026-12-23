@@ -74,6 +74,7 @@ _FIELD = 4
 _END_MARK = bytes(_FIELD)
 # How many bytes of blocks each pass that looks for the failed block decodes per call.
 _RUN_SIZES = (TRIAL_CHUNK, 1 << 10, 1)
+_FIRST_RUN = 64
 # The most one of those calls hands out.
 _RUN_OUTPUT = 1 << 20
 
@@ -189,17 +190,20 @@ class _RestOfFrame:
 
 class _ReadAhead:
     """``read_at`` through a buffer: the walk reads a size field and a block at a time,
-    and each may be a few bytes."""
+    and each may be a few bytes. Each fill reads twice as much as the one before, for a
+    walk that ends early."""
 
     def __init__(self, read_at: Callable[[int, int], bytes]) -> None:
         self._read_at = read_at
         self._start = 0
         self._data = b""
+        self._fill = 4 * _FIRST_RUN
 
     def __call__(self, offset: int, size: int) -> bytes:
         at = offset - self._start
         if at < 0 or at + size > len(self._data):
-            self._data = self._read_at(offset, max(size, TRIAL_CHUNK))
+            self._data = self._read_at(offset, max(size, self._fill))
+            self._fill = min(2 * self._fill, TRIAL_CHUNK)
             self._start, at = offset, 0
         return self._data[at : at + size]
 
@@ -256,8 +260,8 @@ class _Lz4Segments(FrameSegments):
                 if not size:
                     return Trial(None, counted.used), None
                 at += size
-            # Not charged as a failed trial's work: a few decoders, over what the
-            # frame's reader just decoded, in about as many calls as the reader made.
+            # Not charged as a failed trial's work: a few decoders, over the bytes the
+            # frame's reader just decoded and at most about as many past them.
             failed = self._failed_block(counted, at, blocks, config)
             if failed is None:
                 return Trial(None, counted.used), None
@@ -292,11 +296,16 @@ class _Lz4Segments(FrameSegments):
         size is damaged or cut off; ``None`` when each decodes up to the end mark. Each
         pass gives one decoder runs of blocks, and the next pass goes through the run
         that failed in shorter ones, down to single blocks: a frame may hold a block
-        every 5 bytes, and each call is a round trip under ``process_isolation``."""
+        every 5 bytes, and each call is a round trip under ``process_isolation``. The
+        first pass starts with a short run and doubles it, so that what it reads past
+        the failed block is no more than what lies before it: a frame may also fail
+        every few bytes."""
         config = replace(config, seekable=False, usage=None)
         failed_run = None
-        for run_size in _RUN_SIZES:
-            if failed_run is not None and failed_run <= run_size:
+        growing = _FIRST_RUN
+        for longest in _RUN_SIZES:
+            run_size = min(growing, longest)
+            if failed_run is not None and failed_run <= longest:
                 continue  # that pass would fail on the same run
             unit = self.decode_unit(config)
             head = blocks.header()
@@ -320,11 +329,12 @@ class _Lz4Segments(FrameSegments):
                     if not size:
                         return at if size is None else None
                     head = b""
+                    run_size = min(2 * run_size, longest)
             finally:
                 unit.close()
             if len(run) == 1:
                 break
-            failed_run = held
+            failed_run = growing = held
         return at
 
     def _decodes(self, unit: UnitDecode, data: bytes, config: StreamConfig) -> bool:

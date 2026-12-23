@@ -205,6 +205,7 @@ def _search(
     draw: Callable[[int], None] | None = None,
     failed_decoded: int | None = None,
     failed_output: int = 0,
+    read_at: Callable[[int, int], bytes] | None = None,
 ) -> tuple[Any, SalvageState]:
     from archivey.internal.diagnostics_collector import DiagnosticCollector
 
@@ -219,7 +220,7 @@ def _search(
     segment = find_next_segment(
         state,
         kind.segments,
-        lambda at, n: blob[at : at + n],
+        read_at or (lambda at, n: blob[at : at + n]),
         after_bit=8 * after,
         number=2,
         config=config,
@@ -774,6 +775,29 @@ class TestLz4:
         segment, _ = _search(LZ4, blob, 0)
         assert segment.compressed_start == file.blocks[0] + 5 * 13_001
         assert calls < 700
+
+    @pytest.mark.parametrize("before", [1, 200, 13_000])
+    def test_the_walk_reads_little_past_the_failed_block(self, before: int) -> None:
+        """A frame may fail every few bytes: what each failure reads must not reach
+        far past it."""
+        file = _lz4_file()
+        good = b"\x01\0\0\x80x"
+        at = file.blocks[0]
+        blob = file.blob[:at] + good * before + b"\x01\0\0\0\xf0" + good * 30_000
+        failed = at + 5 * before
+        read = furthest = 0
+
+        def read_at(offset: int, size: int) -> bytes:
+            nonlocal read, furthest
+            data = blob[offset : offset + size]
+            read += len(data)
+            furthest = max(furthest, offset + len(data))
+            return data
+
+        segment, _ = _search(LZ4, blob, 0, read_at=read_at)
+        assert segment.compressed_start == failed + 5
+        assert furthest <= failed + 5 * before + 4096
+        assert read <= 8 * 5 * before + 8192
 
     def test_blocks_passed_over_count_as_examined_once(self) -> None:
         file = _lz4_file()
