@@ -33,7 +33,7 @@ class HoistResult:
     # :func:`maybe_hoist_single_root`, for its own closing line.
     target: Path
     # Terminal-safe summary destination when the hoist decided it; ``None`` leaves it
-    # to :func:`_summary_dest_label`.
+    # to :func:`archivey.cli.extract_report._summary_dest_label`.
     dest_label: str | None = None
     ok: bool = True  # False → collision/failure; caller exits nonzero
     renamed: int = 0
@@ -542,13 +542,14 @@ def maybe_hoist_single_root(
     :func:`_keep_reason` gives, and when it is a directory holding a symlink that
     would merge into an existing directory (:func:`_holds_a_symlink`).
 
-    Recovers unar-style single-root reuse (and filter-aware D1 for streaming) after an
-    always-wrap extract, without a pre-extract metadata pass. When the merge runs,
-    directories merge into existing ones, and under ``rename`` the final layout
-    matches extracting directly into the wrapper's parent (:func:`_merge_move`). The
-    hoist is a convenience, not a promise: it never replaces or deletes anything in the
-    cwd, so when the merge would meet a collision that ``rename`` does not settle (any
-    collision under ``error``, ``skip`` or ``replace``, :func:`_policy_resolves`),
+    An archive read without an index is always extracted into a wrapper, so its sole
+    root, counted among the members the patterns selected, is found here, with no
+    metadata pass before the extraction (``unar`` avoids the extra folder too). When the
+    merge runs, directories merge into existing ones, and under ``rename`` the final
+    layout matches extracting directly into the wrapper's parent (:func:`_merge_move`).
+    The hoist is a convenience, not a promise: it never replaces or deletes anything in
+    the cwd, so when the merge would meet a collision that ``rename`` does not settle
+    (any collision under ``error``, ``skip`` or ``replace``, :func:`_policy_resolves`),
     nothing is moved, a ``kept in`` line names the first such path, and the run still
     succeeds with the content in the wrapper. A destination that is the wrapper itself
     (``FILE`` in ``file/`` on a case-insensitive filesystem) is not a collision, because

@@ -167,8 +167,8 @@ def resolve_smart_dest(
       more than one member that holds a link, and one with a rooted member name
       (:func:`_is_rooted_name`).
     - No cheap index (tar, an archive read from a pipe, …) → always a new
-      ``./<stem>/``, then :func:`maybe_hoist_single_root` may lift a single
-      extracted top entry to cwd.
+      ``./<stem>/``, then :func:`archivey.cli.hoist.maybe_hoist_single_root` may lift
+      a single extracted top entry to cwd.
     """
     fmt = reader.format
     if fmt.container == ContainerFormat.RAW_STREAM:
@@ -200,14 +200,14 @@ def resolve_smart_dest(
         #
         # A rooted name (``C:/a``, ``\\host\share\a``) loses its root when a policy
         # other than STRICT extracts it, so its top-level name is not the one
-        # :func:`_top_level_names` sees, and several of them can land at the top of
-        # the cwd. A link is checked by the library against the destination, which
-        # here would be the cwd: ``top/up -> ..`` stays inside it and lets
+        # :func:`_top_level_names` sees, and several of them can land at the top of the
+        # cwd. A link is checked by the library against the destination, which here
+        # would be the cwd: ``top/up -> ..`` stays inside it and lets
         # ``top/up/.ssh/authorized_keys`` write into the operator's ``.ssh``. In the
         # wrapper the same link is judged by the hoist's walk
-        # (:func:`_links_stay_inside`), which keeps the tree in the wrapper. A lone
-        # link has no later member to write through it, and the library keeps its
-        # target inside the cwd, so it still extracts straight there.
+        # (:func:`archivey.cli.hoist._links_stay_inside`), which keeps the tree in the
+        # wrapper. A lone link has no later member to write through it, and the library
+        # keeps its target inside the cwd, so it still extracts straight there.
         return SmartDestPlan(_enclosing_dir(archive, format=fmt), may_hoist=True)
     return SmartDestPlan(target, may_hoist=False)
 
