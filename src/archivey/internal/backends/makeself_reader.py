@@ -122,16 +122,22 @@ _SHOWN = frozenset({b"label", b"script", b"targetdir"})
 # The text of a shell line outside quotes, up to a quote, the line's end, or what this
 # parse does not follow (a backtick, ``$(``, ``${``, ``$'``, ``<<``): matched up to and
 # including the line's newline, so a lookahead always has its byte. ``#`` starts a
-# comment, which runs to the line's end, only where a word could start.
+# comment, which runs to the line's end, only where a word could start: not after an
+# escaped byte. At the start of a joined line ``_read_rest`` decides it.
 _BARE = re.compile(
-    rb"""(?:[^\n"'`\\$<#]++|\\.|\$(?=[^({'])|<(?=[^<])"""
-    rb"""|(?<![ \t;&|()\n])\#|(?<=[ \t;&|()\n])\#[^\n]*+)*+""",
+    rb"""(?:[^\n"'`\\$<#]++|\\.\#*+|\$(?=[^({'])|<(?=[^<])"""
+    rb"""|(?<![ \t;&|()])\#|(?<=[ \t;&|()])\#[^\n]*+)*+""",
     re.DOTALL,
 )
+# What a word can start after, outside quotes.
+_WORD_START = b" \t;&|()"
 # What ends a word outside quotes. Most often a command follows, and the shell sets the
 # variable for that command alone. The variable is not kept then, nor in the rare case
 # where only blanks, a ``;`` or a comment follow, though the shell keeps it there.
 _WORD_END = re.compile(rb"[ \t;&|<>()]")
+# What may follow a value's closing quote on its line for the value to be the whole of
+# what the shell sets: blanks, then a ``;`` or a comment.
+_VALUE_ONLY = re.compile(rb"[ \t]*+(?:;.*|(?<=[ \t])\#.*)?", re.DOTALL)
 # A plain ``NAME=`` for a used variable where the parse does not read assignments:
 # indented, after a ``;`` or ``export``, unquoted. makeself writes each used variable
 # at the start of its own line, so this catches a header edited by hand or by a
@@ -597,8 +603,9 @@ class _VariableParser:
     2.4.0, the help header since 2.5.0, the label in every release), so a quoted word
     in one closes the value and opens it again. The rest of such a line is read as the
     shell reads it, bare and quoted parts, to the newline outside quotes
-    (``_read_rest``). A variable that says how to read the payloads may have no quote
-    after its value.
+    (``_read_rest``), as is that of a value a word goes on after or that a backslash
+    joins to the next line. A variable that says how to read the payloads may have only
+    a ``;`` or a comment after its value (``_VALUE_ONLY``), with no quote in it.
 
     ``feed`` goes on from where the last call stopped and reads each byte about once:
     a newline is looked for only past where the last search ended, a line is matched
@@ -674,10 +681,17 @@ class _VariableParser:
         name = self._name
         assert name is not None
         after = buffer[stop + 1 : eol]
+        found = None
         if any(quote in after for quote in (b'"', b"'", b"`")):
+            found = "a quote"
+        elif _joins_the_next(buffer, stop + 1, eol):
+            found = "a joined line"
+        elif name in _USED and _VALUE_ONLY.fullmatch(after) is None:
+            found = "text"
+        if found is not None:
             if name in _USED and name not in _SHOWN:
                 raise CorruptionError(
-                    f"makeself header: a quote after the value of {_shown(name)}"
+                    f"makeself header: {found} after the value of {_shown(name)}"
                 )
             self._rest = self._part = self._at = stop + 1
             self._quote = 0
@@ -718,13 +732,21 @@ class _VariableParser:
             eol = self._newline(buffer, self._at)
             if eol < 0:
                 return False
+            if buffer[self._at] == 0x23:
+                if _starts_a_word(buffer, self._at):
+                    self._at = eol  # a comment
+                    continue
+                if self._word is not None:
+                    self._word += b"#"
+                self._at += 1
+                continue
             # With the newline, which it takes only after a backslash.
             read = _BARE.match(buffer, self._at, eol + 1)
             assert read is not None  # it matches the empty string
             end = read.end()
             if self._word is not None:
                 part = buffer[self._at : end]
-                if _WORD_END.search(part):
+                if _WORD_END.search(re.sub(rb"\\.", b"", part, flags=re.DOTALL)):
                     self._word = None
                 else:
                     self._word += re.sub(
@@ -761,6 +783,29 @@ class _VariableParser:
         if name in self.variables:
             raise CorruptionError(f"makeself header assigns {_shown(name)} twice")
         self.variables[name] = value
+
+
+def _joins_the_next(buffer: bytearray, start: int, eol: int) -> bool:
+    """Whether a backslash joins the bare text ``buffer[start:eol]`` to the next line.
+    One that ends a comment does not. Text ``_BARE`` stops in counts as joined, which
+    ``_read_rest`` refuses for its syntax."""
+    if buffer[eol - 1] != 0x5C:
+        return False
+    read = _BARE.match(buffer, start, eol + 1)
+    return read is not None and read.end() != eol
+
+
+def _starts_a_word(buffer: bytearray, at: int) -> bool:
+    """Whether a word can start at ``at``, outside quotes, looking back over the
+    backslash-newlines that join its line to the ones before."""
+    while buffer[at - 2 : at] == b"\\\n":
+        at -= 2
+    if buffer[at - 1] not in _WORD_START:
+        return False
+    escapes = 0
+    while buffer[at - 2 - escapes] == 0x5C:
+        escapes += 1
+    return escapes % 2 == 0
 
 
 def _undone(raw: bytes | bytearray) -> bytes:

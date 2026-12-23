@@ -84,17 +84,17 @@ hostile header costs time linear in its length, and it keeps only the variables 
 `_USED`, so memory does not grow with it. Its patterns repeat possessively (`*+`), since
 a repeated alternation keeps about 150 bytes of backtracking state per byte of a value.
 A line whose value a quoted word closes is read on as the shell reads it, through quoted
-and bare parts, comments and escapes, to the newline outside quotes (`_read_rest`);
-command substitution, `${…}`, `$'…'` and `<<` between the quotes are `CorruptionError`,
-since a quote inside them follows other rules. `label`, `script` and `targetdir` get the
-value the shell gives them, or none where a blank, `;`, `&`, `|`, `<`, `>` or a
-parenthesis follows it (the shell then sets it for one command only, unless nothing but
-blanks, a `;` or a comment follows).
+and bare parts, comments, escapes and lines a backslash joins to it, to the newline
+outside quotes (`_read_rest`); command substitution, `${…}`, `$'…'` and `<<` between the
+quotes are `CorruptionError`, since a quote inside them follows other rules. `label`,
+`script` and `targetdir` get the value the shell gives them, or none where a blank, `;`,
+`&`, `|`, `<`, `>` or a parenthesis follows it (the shell then sets it for one command
+only, unless nothing but blanks, a `;` or a comment follows).
 
 A used variable assigned twice, or given a plain `NAME=` where the parse does not read
 assignments (an indented line, after a `;` or `export`, after another value on its
-line), a quote after a value the payloads' reading depends on, numbers that are not
-numbers or have over 40 digits, digests of the
+line), anything but a `;` or a comment after a value the payloads' reading depends on,
+numbers that are not numbers or have over 40 digits, digests of the
 wrong length or count, `totalsize` not the sum of `filesizes`, old offset lines
 that disagree, and payload commands that differ are `CorruptionError`. A command
 archivey does not know is `UnsupportedFeatureError` naming it. More payloads than

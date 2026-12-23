@@ -350,6 +350,58 @@ def test_quoted_words_in_the_label(label: bytes, shown: str | None) -> None:
         assert reader.info.extra.get("makeself.label") == shown
 
 
+@pytest.mark.parametrize("chunk", [1, 16 * 1024])
+@pytest.mark.parametrize(
+    ("line", "shown"),
+    [
+        pytest.param(b'"Label"\\\n" 2.7.1"', "Label 2.7.1", id="quoted"),
+        pytest.param(b'"Label"\\\n-2', "Label-2", id="bare"),
+        # The shell sets the label for the command ``true`` alone.
+        pytest.param(b'"Label" \\\ntrue', None, id="command"),
+        pytest.param(b'"Label"-2', "Label-2", id="on-the-same-line"),
+        pytest.param(b'"Label" true', None, id="command-on-the-same-line"),
+        pytest.param(b'"Label"; true', "Label", id="after-a-semicolon"),
+        pytest.param(b'"Label" # a note\\', "Label", id="comment-does-not-join"),
+        pytest.param(b"\"a\"'b'\\\n#'y'", "ab#y", id="number-sign-in-a-word"),
+        pytest.param(b"\"a\"'b'\\\n\\\n##'y'", "ab##y", id="joined-twice"),
+        pytest.param(b"\"a\"'b' \\\n#'y", None, id="comment-on-a-joined-line"),
+        pytest.param(b"\"a\"'b'\\ #'y'", "ab #y", id="after-an-escaped-blank"),
+    ],
+)
+def test_what_follows_the_label_on_its_line_is_read_as_the_shell_does(
+    line: bytes, shown: str | None, chunk: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shown label is the one the shell sets, or none (each checked in dash)."""
+    monkeypatch.setattr(makeself_reader, "_CHUNK", chunk)
+    with open_archive(
+        io.BytesIO(_edited(b'label="Label 2.7.1"', b"label=" + line))
+    ) as reader:
+        assert _contents(reader) == FILES
+        assert reader.info.extra.get("makeself.label") == shown
+
+
+@pytest.mark.parametrize("name", [b"skip", b"filesizes", b"CRCsum", b"decrypt_cmd"])
+@pytest.mark.parametrize(
+    ("rest", "found"),
+    [(b"\\\\\n0", "a joined line"), (b"0", "text"), (b" true", "text")],
+    ids=["joined-line", "same-word", "command"],
+)
+def test_more_after_a_value_the_payload_needs_is_damage(
+    name: bytes, rest: bytes, found: str
+) -> None:
+    """The shell reads ``skip="1"2`` as 12, and so with the ``2`` on a joined line; a
+    command after the value leaves the variable unset."""
+    header, payloads = _split((DATA / "gzip-2.7.1.run").read_bytes())
+    header, count = re.subn(
+        rb'^(%s="[^"]*")$' % name, rb"\g<1>" + rest, header, flags=re.MULTILINE
+    )
+    assert count == 1
+    with pytest.raises(
+        CorruptionError, match=f"{found} after the value of '{name.decode()}'"
+    ):
+        open_archive(io.BytesIO(header + payloads))
+
+
 def test_a_variable_set_twice_is_damage() -> None:
     data = _edited(b'totalsize="224"', b'totalsize="224"\nfilesizes="10"')
     with pytest.raises(CorruptionError, match="assigns 'filesizes' twice"):
