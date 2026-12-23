@@ -134,6 +134,13 @@ the design's S2:
    jump would have stepped over are searched like any other (they were not examined
    before, so this stays within Q7). The same structure may give a hint of the lost
    unit's decoded size (§4).
+   A size with no check (BSIZE, `MZ`, a zstd seek table entry) can be forged to land on
+   a later unit, and the intact units between are then not listed: the region record
+   covers them. That needs a size that lands exactly on a unit that decodes whole, so
+   damage alone does not do it, and whoever writes such a file can hide the units
+   anyway. Searching the bytes jumped over would catch it, but would also spend
+   `max_search_bytes` on every lost mgzip member (100 MB of input each by default) and
+   find less within a budget.
 2. **A search** (S2.3). The codec's finder scans forward from `u + 1` (the next bit for
    bzip2) for the first candidate whose header passes. The driver then trial-decodes
    the candidate's first unit to its end.
@@ -171,7 +178,7 @@ lost start, §10).
 | BGZF | member | as gzip, with `FEXTRA` and a `BC` subfield of SLEN 2 | CRC-32 and ISIZE | BSIZE of the failed member |
 | mgzip | member | as gzip, with an `MZ` subfield of SLEN 4 | CRC-32 and ISIZE | the `MZ` size of the failed member |
 | lzip | member | `LZIP`, version 1, a coded dictionary size of 2¹² to 2²⁹ | CRC-32, data size, member size | the failed member's trailer |
-| zstd | frame | magic `28 b5 2f fd`, reserved bit zero, a window within `max_decoder_memory`, a block chain that ends in a last block | XXH64 content checksum, when the frame has one | the seek table |
+| zstd | frame | magic `28 b5 2f fd`, reserved bit zero, a block chain that ends in a last block | XXH64 content checksum, when the frame has one | the seek table |
 | LZ4 | frame | magic `04 22 4d 18`, version `01`, the header checksum byte | block checksums, the content checksum, when the frame has them | none |
 | LZ4 | independent block | (inside a frame whose flags set block independence) | its block checksum, when the frame has them | the failed block's size field |
 

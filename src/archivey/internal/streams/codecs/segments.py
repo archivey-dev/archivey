@@ -294,10 +294,11 @@ class StructuredCodec(SegmentCodec, Protocol):
         unit handed out before it failed, as far as the caller knows (at least that
         many), for a unit made of smaller ones (an LZ4 frame's blocks).
 
-        A step that tries several units calls ``charge(work, start, end)`` after each that
-        failed, before it builds the next decoder: the trial's ``work``, and where the
-        unit it passed over starts and ends. ``False`` says the bound on failed trials' work
-        is spent, and the step stops. The ``work`` of the trial it returns is what it
+        A step that tries several units calls ``charge(work, start, end)`` after each
+        that failed, before it builds the next decoder: the trial's ``work``, and where
+        the unit it passed over starts and ends. ``False`` says the bound on failed
+        trials' work is spent, and the step stops. The ``work`` of the trial it returns
+        is what it
         has not charged."""
         ...
 

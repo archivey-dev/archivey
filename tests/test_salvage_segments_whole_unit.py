@@ -415,11 +415,12 @@ def test_an_lzip_trailer_that_does_not_pass(at: int) -> None:
     assert _fail(LZIP, bytes(blob), 1 << 16)[0] == 8 * starts[4]
 
 
-def test_an_lzip_dictionary_over_the_cap_starts_no_segment() -> None:
+def test_an_lzip_dictionary_over_the_cap_ends_the_search() -> None:
+    """The member is intact, and the caller's limit is what stops it."""
     parts = [make_lzip_member(p, bits) for p, bits in zip(PARTS, (20, 24, 20))]
     config = StreamConfig(decoder_limits=DecoderLimits(max_decoder_memory=4 << 20))
-    segment, _ = _search(LZIP, b"\0" + b"".join(parts[1:]), 0, config=config)
-    assert segment.compressed_start == 1 + len(parts[1])
+    with pytest.raises(ResourceLimitError, match="max_decoder_memory"):
+        _search(LZIP, b"\0" + b"".join(parts[1:]), 0, config=config)
 
 
 def test_an_lzip_version_0_member_ends_the_listing_as_without_salvage(
@@ -506,15 +507,15 @@ class TestZstd:
         frame[4] |= 0x08
         assert ZSTD.segments.candidates(bytes(frame), 0, 8 * len(frame)) == []
 
-    def test_a_window_over_the_cap_starts_no_segment(self) -> None:
+    def test_a_window_over_the_cap_ends_the_search(self) -> None:
         zstd = zstd_backend()
         flag = zstd.CompressionParameter
         wide = zstd.ZstdCompressor(options={flag.window_log: 24, flag.checksum_flag: 1})
         big = wide.compress(PARTS[0]) + wide.flush()
         blob = b"\0" + big + _zstd(PARTS[1])
         config = StreamConfig(decoder_limits=DecoderLimits(max_decoder_memory=4 << 20))
-        segment, _ = _search(ZSTD, blob, 0, config=config)
-        assert segment.compressed_start == 1 + len(big)
+        with pytest.raises(ResourceLimitError, match="max_decoder_memory"):
+            _search(ZSTD, blob, 0, config=config)
 
     def test_a_frame_that_needs_a_dictionary_starts_no_segment(self) -> None:
         frame = bytearray(_zstd(PARTS[0], size=False))

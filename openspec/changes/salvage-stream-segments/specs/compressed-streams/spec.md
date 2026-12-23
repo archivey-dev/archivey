@@ -66,7 +66,7 @@ The finders and checks SHALL be:
 | gzip | member | `1f 8b 08`, reserved flag bits zero, header CRC-16 when `FHCRC` is set | CRC-32 and ISIZE |
 | BGZF / mgzip | member | as gzip, with a `BC` (SLEN 2) / `MZ` (SLEN 4) subfield | CRC-32 and ISIZE |
 | lzip | member | `LZIP`, version 1, coded dictionary size 2¹² to 2²⁹ | CRC-32, data size, member size |
-| zstd | frame | magic, reserved bit zero, window within `max_decoder_memory`, a block chain ending in a last block | content checksum, when present |
+| zstd | frame | magic, reserved bit zero, a block chain ending in a last block | content checksum, when present |
 | LZ4 | frame | magic, version `01`, header checksum byte | block and content checksums, when present |
 | LZ4 | independent block | inside a frame with block independence | block checksum, when present |
 

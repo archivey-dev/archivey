@@ -1,5 +1,5 @@
 """The segments of a damaged zstd stream, for salvage (:mod:`.segments`): frames, found by
-their header (the magic, a clear reserved bit, a window within ``max_decoder_memory``)
+their header (the magic, a clear reserved bit)
 and decoded to their last block, with the content checksum when a frame has one.
 
 The blocks of a frame share its window, so a decode can start only at a frame.

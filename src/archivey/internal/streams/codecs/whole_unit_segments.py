@@ -11,7 +11,7 @@ from collections.abc import Callable, Hashable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, BinaryIO, Protocol
 
-from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
+from archivey.exceptions import ArchiveyError, CorruptionError
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs.segments import (
     READ_BUFFER,
@@ -74,11 +74,11 @@ class WholeUnitSegments(ABC):
 
     def refuses(self, exc: Exception, config: StreamConfig) -> bool:
         """Whether ``exc``, raised by a :meth:`decode_unit` decode under ``config``,
-        says the unit is damaged or cannot be decoded: a dictionary or window over the
-        caller's ``max_decoder_memory`` too, which the segment's own decode would
-        refuse.
+        says the unit is damaged or cannot be decoded. Never a ``ResourceLimitError``,
+        such as a dictionary over ``max_decoder_memory``: it says nothing of the data,
+        so it ends the search and the caller learns which limit to raise (design §11).
         """
-        return isinstance(exc, (CorruptionError, ResourceLimitError))
+        return isinstance(exc, CorruptionError)
 
     @abstractmethod
     def stream_codec(self) -> StreamCodec: ...
