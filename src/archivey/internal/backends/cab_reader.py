@@ -631,9 +631,9 @@ class CabReader(IndexedReader[_Location]):
         which entry is current: the one it lists last. Sorted, the entries a later
         record supersedes come first, in data order, then the others in data order,
         so the current entry still comes after the entries it supersedes, and each
-        block decodes at most twice. Each later entry of the name, by table
-        position, reports ``MEMBER_NAME_DUPLICATE_UNEXPECTED``: a cabinet has no way
-        to update a file, so a repeated name means nothing the format defines.
+        block decodes at most twice. An entry whose stored name an earlier one has,
+        byte for byte, reports ``MEMBER_NAME_DUPLICATE_UNEXPECTED``: a cabinet has no
+        way to update a file, so a repeated name means nothing the format defines.
 
         A damaged table yields the members before the damage, then the error, as when
         each record is read as it is reached; those members are sorted by the same
@@ -717,18 +717,25 @@ class CabReader(IndexedReader[_Location]):
         return self._context.decode_name(raw).replace("\\", "/")
 
     def _repeated_names(self, records: list[_Record]) -> tuple[set[int], set[int]]:
-        """The table positions of the records whose name, normalized as the listing
-        presents it, an earlier record has, and of those a later record has (the
-        superseded ones)."""
+        """The table positions of the records whose stored name an earlier record has,
+        byte for byte, and of those whose name, normalized as the listing presents it,
+        a later record has (the superseded ones).
+
+        The first set is narrower because a writer can list one file under two
+        spellings (``.\\a`` and ``.\\.\\a``: Microsoft's Visual C++ 2010 installer).
+        """
         context = self._context
         last: dict[str, int] = {}
+        stored: set[bytes] = set()
         repeated: set[int] = set()
         superseded: set[int] = set()
         for index, record in enumerate(records):
+            if record.raw in stored:
+                repeated.add(index)
+            stored.add(record.raw)
             name = context.normalize_name(self._slashed(record.raw), MemberType.FILE)
             earlier = last.get(name)
             if earlier is not None:
-                repeated.add(index)
                 superseded.add(earlier)
             last[name] = index
         return repeated, superseded

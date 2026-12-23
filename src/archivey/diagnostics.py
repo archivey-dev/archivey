@@ -1533,8 +1533,9 @@ class UnexpectedNameDuplicateContext(_JsonSafeContext):
     """A member has the name of an earlier member in a format whose layout gives no
     meaning to a repeated name (``MEMBER_NAME_DUPLICATE_UNEXPECTED``).
 
-    ``format`` names the format whose rule it breaks (``"cab"`` or ``"xar"``). Names are
-    compared after normalization, as the listing presents them. The member also reports
+    ``format`` names the format whose rule it breaks (``"cab"`` or ``"xar"``). A XAR's
+    names are compared after normalization, as the listing presents them, and a
+    cabinet's by their stored bytes. The member also reports
     ``MEMBER_NAME_DUPLICATE`` with :class:`NameDuplicateContext`, which names the
     earlier member; this code adds that the format allows no repeat, and
     ``DiagnosticPolicy.STRICT`` raises on it.
@@ -2023,7 +2024,7 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deli
   another tool will extract: ``DiagnosticPolicy(raise_on=...)`` with them, or
   ``DiagnosticPolicy.PEDANTIC``, refuses what other readers may read otherwise.
   Their sibling ``MEMBER_NAME_DUPLICATE_UNEXPECTED`` is **in** the set: it reports a
-  repeated name only in a format that gives one no meaning (CAB, XAR), where hardly a
+  repeated name only in a format that gives one no meaning (CAB, XAR), where no known
   writer makes the shape (maintainer, 2026-11-11).
 - ``MEMBER_FOUND_BY_SCAN``, ``MEMBER_NAME_UNKNOWN``, ``ARCHIVE_REGION_SKIPPED`` and
   ``SALVAGE_UNAVAILABLE`` — recorded only when the caller turned salvage on,

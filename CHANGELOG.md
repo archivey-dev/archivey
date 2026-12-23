@@ -93,6 +93,9 @@ line. How to write the entry: see
   counted.
 - A XAR that lists one name for two files reports `MEMBER_NAME_DUPLICATE_UNEXPECTED`, as
   a cabinet does, and `STRICT` refuses it.
+- `STRICT` reads a cabinet that lists one file under two spellings of its name, such as
+  `.\a` and `.\.\a`, as the Visual C++ 2010 installer does. That is now an ordinary
+  `MEMBER_NAME_DUPLICATE`; the same stored name twice is still refused.
 - In a binary or odc CPIO, a file that shares its inode number with an earlier one but
   has another size is listed as a file with its own data. It was listed as a hard link
   to the earlier file, whose data it then gave.

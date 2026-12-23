@@ -60,7 +60,7 @@ rules) is not repeated here. The tests in the file §3 names explore each row's 
 | Guarantee | Why |
 | --- | --- |
 | Members come in the order the [Member order rules](#member-order-rules) give: the table's order unless that order would decode a block twice. Reading the members in listed order, as `stream_members()` and `extract_all` do, decodes each block at most twice, and once when no name repeats | A table out of data order would otherwise make a pass decode a folder from its start for each member, a cost that grows with the square of the member count. Keeping table order whenever it costs nothing keeps the writer's order for every cabinet a known writer makes (§6) |
-| A name listed twice, compared after normalization, is reported with `MEMBER_NAME_DUPLICATE_UNEXPECTED` on each entry after the first in the table, and `DiagnosticPolicy.STRICT` refuses the cabinet. The entry the table lists last is the current one | A cabinet has no append or update, so a name listed twice has no meaning in the format, and is most often a sign of a crafted or damaged table. One known writer does it (§6). The last entry wins as it does in every format that can repeat a name (§6) |
+| A name stored twice, byte for byte, is reported with `MEMBER_NAME_DUPLICATE_UNEXPECTED` on each entry after the first in the table, and `DiagnosticPolicy.STRICT` refuses the cabinet. Two stored names that are one only after normalization (`.\a` and `.\.\a`) are an ordinary `MEMBER_NAME_DUPLICATE`. Either way, the entry the table lists last is the current one | A cabinet has no append or update, so a name listed twice has no meaning in the format, and is most often a sign of a crafted or damaged table. A known writer lists one file under two spellings (§6). The last entry wins as it does in every format that can repeat a name (§6) |
 
 **Checksums and the file table**
 
@@ -374,7 +374,9 @@ are added.)
   decision). Rejected: keeping table order (the cost above), plain data order (another
   entry becomes current), and marking the superseded entries not current in the reader
   (the generic `MEMBER_NAME_DUPLICATE` then stops, since it compares only current
-  members). Reopen if a real writer is found that repeats names in a cabinet.
+  members). The one known writer that repeats a name stores the same bytes under both
+  spellings, so either entry is right there. Reopen if a writer is found whose copies
+  differ.
 
 - **Bytes after the cabinet are reported, a signature is not.** The maintainer's call
   (davi, 2026-12-23), so that CAB follows DR-3 as ZIP, 7z, RAR, TAR and ISO do. A signed
@@ -390,12 +392,13 @@ are added.)
   the same folder, and only a cabinet of the same set. Rejected: guessing from numbers
   in the names when no file has the name in the header, since nothing then says which
   file is meant; the caller's list says it.
-- **A name listed twice is reported as unexpected, and `STRICT` refuses it.** The
-  maintainer's call (davi, 2026-11-11). A cabinet has no append, update or file
+- **A name stored twice is reported as unexpected, and `STRICT` refuses it.** The
+  maintainer's call (davi, 2026-11-11; narrowed to names stored with the same bytes on
+  2026-12-23). A cabinet has no append, update or file
   versions, so a repeat has no meaning in it, unlike TAR (`tar -r`) or cabal sdists,
   where the generic `MEMBER_NAME_DUPLICATE` stays advisory and out of `STRICT`. The
-  reader compares each name, normalized as the listing presents it, with the earlier
-  ones (`CabReader._repeated_names`) and reports `MEMBER_NAME_DUPLICATE_UNEXPECTED` on
+  reader compares the stored bytes of each name with the earlier ones
+  (`CabReader._repeated_names`) and reports `MEMBER_NAME_DUPLICATE_UNEXPECTED` on
   each later entry, as the **Member order and repeated names** rows of Guarantees say.
   That code is in `ARCHIVE_INTEGRITY_CODES`, which is how `STRICT` comes to refuse the
   cabinet; the default policy lists it. Each such entry also reports
@@ -404,7 +407,7 @@ are added.)
   `MEMBER_NAME_DUPLICATE_UNEXPECTED` is not CAB's own: XAR reports it too. Rejected:
   dropping the generic report for CAB (its spec says every format reports it), and
   putting `MEMBER_NAME_DUPLICATE` itself in `STRICT` (that refuses appended tarballs).
-  The ruling assumed that no writer repeats a name. One was found on 2026-12-23:
-  Microsoft's Visual C++ 2010 installer lists `.\.\.\UiInfo.xml` and
-  `.\.\.\.\UiInfo.xml`, two stored names that normalize to one, with the same bytes, so
-  `STRICT` refuses it. Whether to change the rule is open.
+  Until 2026-12-23 the names were compared after normalization, since no writer was
+  known to repeat one. Microsoft's Visual C++ 2010 installer does: it lists
+  `.\.\.\UiInfo.xml` and `.\.\.\.\UiInfo.xml`, with the same data, and `STRICT` refused
+  it. Such a pair still reports `MEMBER_NAME_DUPLICATE`.
