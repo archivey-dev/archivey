@@ -611,11 +611,11 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.full != 'false' }}
     runs-on: ${{ matrix.os }}
-    # macOS gets 35: on 2026-11-18 two queue runs of the 3.15 [all] job hit 20 minutes.
-    # One was cut off at 72% of the main test step after 17m40s (about 26 minutes
-    # projected for the whole job); the other passed that step in 17m00s and was cut
-    # off in the PPMd step. Passing runs that day took about 5 to 19 minutes. Linux keeps 20.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 35 || 20 }}
+    # macOS gets 45. The only run measured on Intel took 25 minutes (2026-12-23, 18 of
+    # them in the main test step). On Apple silicon the same leg took 11 to 19 minutes,
+    # and a slow run on 2026-11-18 was heading for about 26. The same slowdown on Intel
+    # would come to about 39. Linux keeps 20.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos-') && 45 || 20 }}
     # Prerelease legs (matrix.prerelease) report but cannot fail the run: a CPython
     # release candidate, or a dependency with no wheel for it yet, is not a regression.
     # A row without the key compares null to true, which GitHub evaluates as false, so
@@ -637,7 +637,12 @@ jobs:
           - { os: ubuntu-latest, python-version: "3.16", install: core-only, prerelease: true }
           # macOS on the max Python (cross-platform path/symlink/junction surface; `test-main`
           # has Windows on the max, `test-daily` both on the min).
-          - { os: macos-latest, python-version: "3.15", install: all }
+          # On Intel: on 2026-12-22 GitHub was short of Apple silicon (macos-latest)
+          # runners. 10 of the queue's 25 runs of this leg got none ("The job was not
+          # acquired by Runner of type hosted"). That held a group up for as long as 90
+          # minutes, and `CI gate` then passed without this leg. No Intel job went
+          # without a runner. `test-daily` keeps a leg on macos-latest.
+          - { os: macos-15-intel, python-version: "3.15", install: all }
     # These rows have no `coverage` key: it evaluates to null, so the steps pass
     # --no-cov. actionlint reports the key as undefined here; that is expected.
     steps: *test-steps
@@ -1166,8 +1171,10 @@ jobs:
           tests/test_lzop.py -q --no-cov -rs
 
   # The one required check of the merge queue (ruleset on main). It runs only for a
-  # merge_group and fails when any job above failed or was cancelled; a matrix leg with
-  # continue-on-error does not count. On a pull request it is skipped, and the
+  # merge_group and fails when the result of any job above is failure or cancelled. A
+  # matrix leg with continue-on-error does not count. Nor, it turned out, does a leg
+  # that never got a runner: on 2026-12-22 the macOS leg showed as cancelled and this
+  # job still passed (run 51176902044). On a pull request it is skipped, and the
   # always-run pr-gate.yml reports the same name as passed, so a docs-only pull request,
   # which never starts this workflow, can still join the queue. The queue run is the gate.
   gate:

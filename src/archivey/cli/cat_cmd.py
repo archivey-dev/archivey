@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
 from typing import Any, BinaryIO, TextIO
@@ -242,10 +243,28 @@ def _copy(stream: BinaryIO, sink: BinaryIO) -> None:
     # Not shutil.copyfileobj: a failed write must be told apart from a failed read.
     while chunk := stream.read(_CHUNK):
         try:
-            sink.write(chunk)
+            _write_whole(sink, chunk)
         except OSError as exc:
             raise _SinkWriteError(exc) from exc
     try:
         sink.flush()
     except OSError as exc:
         raise _SinkWriteError(exc) from exc
+
+
+def _write_whole(sink: BinaryIO, data: bytes) -> None:
+    """Write all of ``data``, or raise ``OSError``.
+
+    Under ``PYTHONUNBUFFERED=1`` or ``python -u``, stdout's ``buffer`` is a raw file,
+    whose ``write`` can take part of the data (a disk that fills up, a signal while a
+    pipe is full) and returns how much, or ``None`` for a non-blocking pipe that is
+    full.
+    """
+    rest: bytes | memoryview = data
+    while rest:
+        written = sink.write(rest)
+        if not written:
+            raise BlockingIOError(
+                errno.EAGAIN, "standard output took no more data", len(data) - len(rest)
+            )
+        rest = memoryview(rest)[written:]

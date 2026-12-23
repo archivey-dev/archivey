@@ -236,10 +236,10 @@ archive needs the members before the one read, as in any solid archive. The [RAR
 development docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/rar.md) say
 what each temporary file holds.
 
-`SpoolLimits.max_bytes` (default 1 GiB) caps each copy, and a remote archive has no way around
-it: an archive opened from a local path reads a large member in place, but a remote one can't.
-So a member whose packed bytes pass the limit, or in a solid archive the part of the stream up
-to that member, raises `ResourceLimitError`. Raising the limit lets archivey read it.
+`SpoolLimits.max_bytes` (default 1 GiB) caps each copy. With `unrar` 7.00 or later, a member that
+doesn't fit is written a piece at a time instead, so it still reads. With an older `unrar`, a member
+whose packed bytes pass the limit, or in a solid archive the part of the stream up to that member,
+raises `ResourceLimitError`, and raising the limit lets archivey read it.
 
 ## If the remote file changes
 
