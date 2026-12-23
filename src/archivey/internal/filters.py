@@ -238,7 +238,10 @@ def resolves_through_itself(path: Path) -> bool:
     one in ``out``, ``out/L`` where that is a link to ``out``, or a symlink to either.
     Such a spelling names another directory once that entry is replaced. An entry that
     does not exist counts too, so the answer is the same before and after ``path`` is
-    created. Raises ``OSError`` as :func:`resolve_or_raise_on_loop` does.
+    created. The one exception is a missing directory entered under another spelling of
+    its name (``OUT/a/../../out`` on a case-insensitive volume): only text can compare
+    those until it exists, so a dry run can spell such a path as given where the real
+    run resolves it. Raises ``OSError`` as :func:`resolve_or_raise_on_loop` does.
     """
     passed: list[str] = []
     if os.name == "nt":
