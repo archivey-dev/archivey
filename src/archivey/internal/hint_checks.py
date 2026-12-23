@@ -68,9 +68,11 @@ def binary_cpio(prefix: bytes) -> DetectionConfidence:
 # a walk to the end of the window from each costs time quadratic in the window.
 _LHA_WALK_MAX = 8
 _LHA_HEADER_MAX = 1 << 20  # as the reader's: no writer comes near it
-# A member of 4 GiB or more keeps its size in an extended header, which this never
-# reads.
-_LHA_WALK_SIZE_MAX = 0xFFFFFFFF
+# In a source past this size a member may keep its size in an extended header (0x42).
+# The check looks for it there alone, in this many of the header's records: a writer
+# makes a dozen at most.
+_LHA_SIZE_MAX = 0xFFFFFFFF
+_LHA_RECORDS_MAX = 32
 
 
 def lha_member(peek_more: Callable[[int], bytes], remaining: int | None) -> HitOutcome:
@@ -91,7 +93,7 @@ def lha_member(peek_more: Callable[[int], bytes], remaining: int | None) -> HitO
         return HitOutcome.DAMAGED
     if end is None:
         return HitOutcome.NOT_THIS_FORMAT
-    if remaining is None or remaining > _LHA_WALK_SIZE_MAX:
+    if remaining is None:
         return HitOutcome.VALID
     if end > remaining:
         return HitOutcome.DAMAGED
@@ -140,7 +142,13 @@ def _lha_member_end(source: PeekSource, at: int) -> int | None:
         raw = source.read_exact(at, base[0] + 2)
         if sum(raw[2:]) & 0xFF != raw[1]:
             return None
-        return at + base[0] + 2 + stored
+        end = at + base[0] + 2
+        if level == 1:
+            (first,) = struct.unpack_from("<H", raw, base[0])
+            long = _lha_long_end(source, end, 2, first, None)
+            if long is not None:
+                return long
+        return end + stored
     if level == 2:
         (length,) = struct.unpack_from("<H", base)
         if length < 26:
@@ -152,13 +160,42 @@ def _lha_member_end(source: PeekSource, at: int) -> int | None:
         (first,) = struct.unpack_from("<H", raw, 24)
         if first and not 3 <= first <= length - 26:
             return None
-        return at + length + stored
+        end = at + length
+        return _lha_long_end(source, at + 26, 2, first, end) or end + stored
     if level == 3 and base[:2] == b"\x04\0":
         (length,) = struct.unpack("<I", source.read_exact(at + 24, 4))
         if 32 <= length <= _LHA_HEADER_MAX:
-            source.read_exact(at, length)
-            return at + length + stored
+            raw = source.read_exact(at, length)
+            (first,) = struct.unpack_from("<I", raw, 28)
+            end = at + length
+            return _lha_long_end(source, at + 32, 4, first, end) or end + stored
     return None
+
+
+def _lha_long_end(
+    source: PeekSource, pos: int, field: int, length: int, data: int | None
+) -> int | None:
+    """Where a member's data ends by its 64-bit sizes record, or ``None`` without one.
+    The extended headers are at ``pos``, the first ``length`` bytes long, each ended by
+    the next one's length in ``field`` bytes. The data is at ``data``, or after them
+    (level 1)."""
+    if source.size is None or source.size <= _LHA_SIZE_MAX:
+        return None
+    stored = None
+    try:
+        for _ in range(_LHA_RECORDS_MAX):
+            if length <= field:
+                break
+            record = source.read_exact(pos, length)
+            if record[0] == 0x42 and length >= 17 + field:
+                (stored,) = struct.unpack_from("<Q", record, 1)
+            length = int.from_bytes(record[-field:], "little")
+            pos += len(record)
+    except (ShortPeek, TruncatedError):
+        return None
+    if stored is None:
+        return None
+    return (pos if data is None else data) + stored
 
 
 def arj_main_header(
