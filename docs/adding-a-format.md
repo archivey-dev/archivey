@@ -695,6 +695,9 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   first.
 - **Cost.** Inner members are decoded data, so the rules of the next section hold: a
   pass reads them once, and `open()` of one afterwards walks the archive again to it.
+  When `data` is what `stream.take()` returned and the source can seek, that walk is
+  kept, and an `open()` of a member it has passed goes back inside the inner archive
+  instead of walking again. Data you wrap or decode first is read forward only.
   Have `archive_info()` return `ReaderArchiveInfo(is_solid=True)`.
 
 ### Data a library decodes
