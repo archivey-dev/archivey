@@ -36,10 +36,9 @@ static TABLES: [[u32; 256]; 16] = tables();
 pub fn crc32c(data: &[u8], crc: u32) -> u32 {
     let t = &TABLES;
     let mut crc = !crc;
-    let mut steps = data.chunks_exact(16);
-    for step in &mut steps {
-        let mut b = [0u8; 16];
-        b.copy_from_slice(step);
+    let (steps, rest) = data.as_chunks::<16>();
+    for step in steps {
+        let mut b = *step;
         for (x, c) in b.iter_mut().zip(crc.to_le_bytes()) {
             *x ^= c;
         }
@@ -60,7 +59,7 @@ pub fn crc32c(data: &[u8], crc: u32) -> u32 {
             ^ t[1][b[14] as usize]
             ^ t[0][b[15] as usize];
     }
-    for &b in steps.remainder() {
+    for &b in rest {
         crc = (crc >> 8) ^ t[0][((crc ^ u32::from(b)) & 0xFF) as usize];
     }
     !crc
