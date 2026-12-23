@@ -162,9 +162,9 @@ needs. This is the one place that lists the conditions.
    set. `ArchiveyConfig(discover_volumes=False)` turns the search off.
 2. Cabinets whose files were renamed are not found, and are read from a list, in order.
    So is a remote set. A list out of order, or with a cabinet of another set, raises
-   `CorruptionError` at the open. Zeros between two cabinets are
-   passed over, and so is a cabinet's signature; other bytes before a signature are
-   reported as `ARCHIVE_TRAILING_DATA`.
+   `CorruptionError` at the open. Zeros between two cabinets are passed over, and so is
+   a cabinet's signature; other bytes before a signature are reported as
+   `ARCHIVE_TRAILING_DATA`.
 3. The last folder of a cabinet goes on as the first folder of the next one when a file
    of either is marked as crossing over. A file that crosses is in the table of each
    cabinet it touches and is listed once, where it first comes.
