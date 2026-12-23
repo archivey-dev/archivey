@@ -1433,7 +1433,6 @@ class _PluginAdapter(BaseArchiveReader):
                         member,
                         outer,
                         nest=random_access,
-                        repeat=repeat,
                     ),
                 )
         finally:
