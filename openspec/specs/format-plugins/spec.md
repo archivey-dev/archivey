@@ -306,32 +306,6 @@ the first non-zero byte at or after `start`, within `length` bytes
 | A local file | `max_read_hints == 0` |
 | A `.cue` sheet read with `on_source_read` | each track file's reads reported |
 
-### Requirement: A reader source joins spans, scans past the end and passes hints
-
-`ReaderSource.view_spans(spans)` SHALL return one seekable stream reading each
-`(offset, length)` span in turn, `length` zero bytes for an offset of `None`, and
-closing it SHALL close the views it made. A span that runs past the source's end SHALL
-end the stream there (on a source of unknown size, reading into it SHALL raise
-`TruncatedError` instead); no byte SHALL show at another span's place.
-`ReaderSource.first_nonzero(start, length)` SHALL return the position in the source of
-the first non-zero byte at or after `start`, within `length` bytes
-(`archivey.formats.DEFAULT_TRAILING_SCAN`, 1 MiB, by default), or `None`.
-`ReaderSource.max_read_hints` SHALL be 0 on a source that acts on no hint, and
-`will_read(start, end)` SHALL then do nothing. `read_progress(name, size)` SHALL return
-`None` when the caller passed no `on_source_read`.
-
-#### Scenario: source helpers
-
-| Case | Expected |
-| --- | --- |
-| `view_spans([(10, 4), (None, 3)])` | bytes 10 to 13, then 3 zero bytes |
-| `view_spans([])` | an empty stream |
-| `view_spans([(0, 3), (size - 4, 10), (0, 2)])`, size known | the first 3 bytes, then the last 4, then the end |
-| A view fails part-way | the views already made are closed |
-| `first_nonzero` over zeros to the end | `None` |
-| A local file | `max_read_hints == 0` |
-| A `.cue` sheet read with `on_source_read` | each track file's reads reported |
-
 ### Requirement: A block format decodes a block it holds whole
 
 `ReaderContext.decompress_block(data, method, max_size=, one_stream=False)` SHALL decode
