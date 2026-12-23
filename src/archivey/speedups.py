@@ -115,9 +115,10 @@ class BrotliDecompressor(Protocol):
 
     The stream marks its own end: ``eof`` is set there, and the bytes after it are
     ``unused_data``. A stream that ends early raises nothing, and ``eof`` stays false.
-    An error raises once all the output before it is handed out, and again from every
-    later call. Raises ``ResourceUnavailableError`` when the window, at most 16 MiB,
-    cannot be allocated.
+    An error raises once the output decoded before it is handed out, and again from
+    every later call. How much output that is can depend on how the input was split.
+    Raises ``ResourceUnavailableError`` when the window, at most 16 MiB, cannot be
+    allocated.
     """
 
     def decompress(

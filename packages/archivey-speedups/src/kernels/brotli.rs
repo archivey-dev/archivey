@@ -7,10 +7,9 @@
 //!   did not reach is kept for the next call.
 //! - An error is raised once all the output before it is handed out, and again by every
 //!   later call. The crate, like `brotli`, drops the output still in its window then;
-//!   this decoder takes it. How much a damaged stream gives does not depend on
-//!   `max_length`. It can depend on where the input was split, by up to 219 bytes in
-//!   4,000 damaged streams measured; the shorter output was always the start of the
-//!   longer.
+//!   this decoder takes it, up to the length the damaged meta-block declares. So what a
+//!   damaged stream gives does not depend on `max_length`. It can depend on where the
+//!   input was split: the crate does not always store its last bytes before it fails.
 //! - Large-window streams, which are not in the RFC, are refused, as `brotli` does.
 //!
 //! Allocation: the crate's window (16 MiB at most, grown as the output needs it) and
@@ -76,6 +75,8 @@ pub struct BrotliDecoder {
     full: bool,
     eof: bool,
     failed: Option<DecodeError>,
+    /// After an error, the output before it that is not handed out yet.
+    rest: Vec<u8>,
 }
 
 impl Default for BrotliDecoder {
@@ -93,6 +94,7 @@ impl BrotliDecoder {
             full: false,
             eof: false,
             failed: None,
+            rest: Vec::new(),
         }
     }
 
@@ -159,17 +161,26 @@ impl BrotliDecoder {
         Ok(used)
     }
 
-    /// Add up to `limit` bytes to `out` of what the window still holds after an error.
-    fn take_rest(&mut self, out: &mut Vec<u8>, limit: usize) {
-        while out.len() < limit {
-            // The size asked for: 0 would mean any.
-            let mut size = limit - out.len();
-            let rest = BrotliDecoderTakeOutput(&mut self.state, &mut size);
-            if rest.is_empty() || out.try_reserve(rest.len()).is_err() {
+    /// Take what the window still holds after an error, at most 16 MiB, into `rest`.
+    fn take_rest(&mut self) {
+        // The crate gives it only when no error is set and the meta-block is not overrun:
+        // a negative length is by how much the last command passed the end the meta-block
+        // declares. Those bytes are the damage, not data, so they are cut off. When it
+        // fails part-way through that command, a few good bytes go with them. Both
+        // fields are the crate's internals, so Cargo.toml pins its version; check this
+        // when it changes.
+        let over = self.state.meta_block_remaining_len.min(0).unsigned_abs() as usize;
+        self.state.error_code = Code::BROTLI_DECODER_NO_ERROR;
+        self.state.meta_block_remaining_len = 0;
+        loop {
+            let mut any = 0;
+            let piece = BrotliDecoderTakeOutput(&mut self.state, &mut any);
+            if piece.is_empty() || self.rest.try_reserve(piece.len()).is_err() {
                 break;
             }
-            out.extend_from_slice(rest);
+            self.rest.extend_from_slice(piece);
         }
+        self.rest.truncate(self.rest.len().saturating_sub(over));
     }
 
     pub fn decompress(&mut self, data: &[u8], max_length: i64) -> Result<Vec<u8>> {
@@ -204,17 +215,12 @@ impl BrotliDecoder {
                 return Ok(out);
             };
             self.failed = Some(err);
-            // The crate gives the rest of its output only when no error is set and the
-            // meta-block is not overrun. A negative length means that the last command
-            // wrote more than the meta-block declares. That is the damage itself, and the
-            // error follows, so the clamp lets out all that was decoded, the bytes past
-            // the declared length included: without it, good bytes still in the window
-            // would be lost. Both fields are the crate's internals, so Cargo.toml pins its
-            // version; check these two lines when it changes.
-            self.state.error_code = Code::BROTLI_DECODER_NO_ERROR;
-            self.state.meta_block_remaining_len = self.state.meta_block_remaining_len.max(0);
+            self.take_rest();
         }
-        self.take_rest(&mut out, limit);
+        if self.failed.is_some() {
+            let size = self.rest.len().min(limit - out.len());
+            out.extend(self.rest.drain(..size));
+        }
         match &self.failed {
             Some(err) if out.is_empty() && limit > 0 => Err(err.clone()),
             _ => Ok(out),
@@ -312,6 +318,23 @@ mod tests {
         assert!(matches!(end, Err(DecodeError::Corrupt(_))));
         assert!(d.decompress(b"", -1).is_err());
         assert!(!d.needs_input() && !d.eof());
+    }
+
+    #[test]
+    fn a_damaged_block_gives_no_more_than_it_declares() {
+        // One last meta-block of 50 bytes, with a bit flipped in its commands: a copy
+        // runs past the 50.
+        let input = [
+            0xa1, 0x88, 0x01, 0xc0, 0x3f, 0x0d, 0x10, 0x20, 0x30, 0xa0, 0x14, 0x01, 0x29, 0x46,
+            0xc8, 0xc9, 0xcd, 0xc6, 0x94, 0xf0, 0x24, 0x07, 0xcd, 0x5c, 0x54, 0x25, 0x41,
+        ];
+        for piece in [1, 7, 1 << 16] {
+            for max in [-1, 1, 13] {
+                let (_, out, end) = decode(&input, piece, max);
+                assert!(end.is_err() && out.len() <= 50, "{piece} {max}");
+                assert!(piece < 1 << 16 || out.len() == 50, "{piece} {max}");
+            }
+        }
     }
 
     #[test]

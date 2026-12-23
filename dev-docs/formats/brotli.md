@@ -135,9 +135,10 @@ and with the `brotli` package otherwise. Either is enough to read Brotli, and
 `unsafe` code in the build archivey uses. It runs at about the package's speed. What it
 adds is the end of the stream: the bytes after it are `unused_data`, so nothing below
 about the replay applies to it, and a pipe with bytes after its Brotli stream reads as a
-file does. On damaged data it raises where the package does. It may give more bytes
-before the error: the package drops what the failing call had decoded, and the kernel
-hands it out first.
+file does. On damaged data it raises where the package does. The bytes before the error
+are the same ones, but how many can differ: the package drops what the failing call had
+decoded, and the kernel hands it out first, up to the length the damaged meta-block
+declares. With both, the count also depends on how the input was split.
 
 **The `brotli` package.** `BrotliDecompressor`
 feeds `brotli.Decompressor` incrementally, built through `CodecCall.native`
