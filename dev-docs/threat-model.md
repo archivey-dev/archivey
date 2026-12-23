@@ -55,7 +55,7 @@ Older references use register ids (`O1` to `O22`, `C1` to `C4`). The
 | archivey to a terminal or log | Messages carrying archive-derived text | Escaped at construction ([terminal](#attacker-bytes-reaching-a-terminal-are-inert)) |
 | Directory source to other processes | The tree between listing and reading | No-follow opens and identity checks ([directory sources](#directory-sources-changed-concurrently)) |
 | Caller to fsspec, through `archivey://` | A `str` archive location given to `ArchiveyFileSystem`, which fsspec opens with whatever protocol it names; a URL chained on `::` | Not defended: the location is trusted caller input, unlike a `str` given to `open_archive`, which is only ever a local path. A member name belongs in the path given to `open()`, never formatted into a URL, where a `::` in it would name a protocol of its own (`ArchiveyFileSystem` docstring). The tree holds only paths extraction under the file system's policy writes |
-| Remote store to archivey | Bytes of an `OpenFile` read by range, one request each, from an object that can be replaced between requests | Partly: a replacement shorter than the size taken at open raises `SourceChangedError` when a range comes back short, and over HTTP so does an answer that names another size (a `206` or `416` `Content-Range`, a whole answer's `Content-Length`); one the same length is not detected, nor a longer one on a store whose answers name no size, and only member checksums catch changed member bytes. `SOURCE_CHANGE_UNDETECTABLE` says so at open. Pinning an object version is the caller's remedy (`docs/remote.md`, fsspec-integration design D7) |
+| Remote store to archivey | Bytes of an `OpenFile` read by range, one request each, from an object that can be replaced between requests | Partly: a replacement shorter than the size taken at open raises `SourceChangedError` when a range comes back short, and over HTTP so does an answer that names another size (a `206` or `416` `Content-Range`, a whole answer's `Content-Length`) or another version (`ETag`, `Last-Modified`); where answers name no version, one the same length is not detected, nor a longer one on a store whose answers name no size, and only member checksums catch changed member bytes. `SOURCE_CHANGE_UNDETECTABLE` says so at open. Pinning an object version is the caller's remedy (`docs/remote.md`, fsspec-integration design D7) |
 | Caller to archivey | Recursion into nested archives the caller opens, time budgets | Bounded when the caller links each level with `open_archive(parent=)`: the nest is held to one `max_members` total, `max_ratio` of the outermost archive's size (each reader's one-pass high-water mark, summed) and an optional `max_nest_decoded_bytes`, and each level keeps its own limits ([nested-archive amplification](#nested-archive-amplification)); not defended for archives the caller opens unlinked, nor for time |
 
 ## 3. Defended properties
@@ -1741,17 +1741,26 @@ bytes of another file. A fetch that comes back shorter than its range raises
 `SourceChangedError`, so a shorter replacement is caught. Over HTTP, an answer that
 names the object's size (a `206` or `416` `Content-Range`, a whole answer's
 `Content-Length`) is checked against the size at open, so a longer replacement is caught
-too. A replacement of the same length returns full ranges, and nothing in the requests
+too. The `ETag` and `Last-Modified` of each answer are checked against the first ones
+from the same address, after redirects: every one that both answers have must differ,
+because mirrors and servers behind one address can give one file different `ETag`
+values. So a replacement within the same second (one `Last-Modified`) is missed. So is
+one behind a server that redirects each request to a new address, whose first answer
+there has nothing to be compared with: the advisory below is recorded for any redirect.
+The advisory is decided from the answer that gives the size, before any data is read, so
+a server that names a version there, but whose range answers have no such header or are
+redirected, is neither checked in full nor reported. Without those headers, and on other
+stores, a replacement of the same length returns full ranges and nothing in the requests
 shows it, nor does a longer one on other stores: `cat_file` reports no total size, and a
 size request per fetch would double the request count. Member data with a checksum is
 checked when it is read to the end, so a change there most often raises
 `CorruptionError`; other bytes, such as an index, a TAR member or a partly read member,
 may come from the new file with no error. archivey records the advisory
-`SOURCE_CHANGE_UNDETECTABLE` at open, so silence never reads as "checked".
-Version pinning and `If-Match` would close this per file system; they are later work
-(`openspec/changes/fsspec-integration/design.md` §D7, tiers 1 and 2). Accepted by the
-maintainer (2026-10-25, design §Decisions by the maintainer, item 3). Public: [remote.md
-§If the remote file changes](../docs/remote.md#if-the-remote-file-changes).
+`SOURCE_CHANGE_UNDETECTABLE` at open, so but for that server silence means "checked".
+Version pinning would close this for the stores that have versions; it is later work
+(fsspec-integration design §D7, tier 1). Accepted by the maintainer (2026-10-25, design
+§Decisions by the maintainer, item 3). Public: [remote.md §If the remote file
+changes](../docs/remote.md#if-the-remote-file-changes).
 
 ### A file system's own error can carry a URL's credentials
 
