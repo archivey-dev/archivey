@@ -1205,8 +1205,10 @@ class _MemberState:
     # source, when ``_place_link`` takes the name over. So a failure before that leaves
     # the old content (``KEPT``), and a failure after one of the other two has taken it.
     old_entry: _OldEntry = _OldEntry.NONE
-    # Whether ``_prepare_destination`` removed an entry for this member, a parked copy
-    # included (``old_entry`` leaves those out).
+    # Whether an entry at this member's path was removed (``_old_entry_gone`` with
+    # ``REMOVED``), a parked copy included (``old_entry`` leaves those out).
+    # ``_make_room`` reads it to make the parent again after ``_prepare_destination``
+    # removed one.
     entry_removed: bool = False
     # Intra-member progress emit while copying a FILE (None when on_progress is unset
     # or the member has no streamed body).
