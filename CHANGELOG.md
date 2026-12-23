@@ -45,6 +45,9 @@ line. How to write the entry: see
   not see it either, in a set without `-V` labels: it both started and ended between
   files or among the headers before a file's data, or it ended inside a stored TAR and
   the next volume opens on a long name in it.
+- ARJ volume sets (`.arj`, `.a01`, `.a02` …) open from any one volume, or from a list of
+  them, as one archive, with the files split across volumes joined. One volume of a set
+  opened without the others now raises `TruncatedError` once its files are listed.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
@@ -76,6 +79,10 @@ line. How to write the entry: see
   `CodecHandler.probe` with a keyword-only `context` parameter gets an
   `archivey.formats.ProbeContext`. `CodecCall.reopen_input()` lets a decoder read its
   input a second time, from its first byte, when the data can be read twice.
+- `archivey.types.ExtraKey` and a constant for every key of `ArchiveMember.extra` and
+  `ArchiveInfo.extra`: `ZipExtra.COMPRESS_TYPE`, `DebExtra.PACKAGE` and so on in
+  `archivey.types`. A type checker knows the value's type from a subscript and, new,
+  from `.get()`. A plugin makes its own and lists them in its handler's `extra_keys`.
 
 ### Changed
 
@@ -126,6 +133,14 @@ line. How to write the entry: see
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
+- **Breaking:** For type checkers only, `extra["zip.compress_type"]` with a string
+  literal now reads as `object`. Use the key's constant for the value's type:
+  `extra[ZipExtra.COMPRESS_TYPE]` is an `int`. The dictionaries hold the same keys and
+  values as before.
+- A file replaced on an HTTP server while archivey reads it raises `SourceChangedError`
+  when the new one has the same length too, if the server sends an `ETag` or
+  `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at
+  open, unless the server redirects.
 
 ### Removed
 
@@ -142,6 +157,8 @@ line. How to write the entry: see
   it would replace and then fail. Its checks run before anything is removed, so a link
   refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will
   not create without Developer Mode leaves the old file there, still `EXTRACTED`.
+- `extract_all()` with a `members=` predicate on a solid RAR no longer keeps the data of
+  files whose copies the predicate did not select (since 0.6.2).
 
 ### Performance
 
@@ -154,6 +171,8 @@ line. How to write the entry: see
   archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
   old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,
   `speedup("zip_legacy")` and `speedup("adc")`.
+- A pass over a remote RAR whose members need `unrar`, and a read far into a remote
+  solid RAR, download the members once. They fetched most of the archive twice.
 
 ## [0.6.2] - 2026-12-15
 

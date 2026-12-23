@@ -29,6 +29,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import ListingLimits
+from archivey.cost import AccessCost, ListingCost
 from archivey.exceptions import StreamNotSeekableError
 from archivey.internal.backends import squashfs_reader
 from archivey.internal.backends.squashfs_reader import SquashfsReader
@@ -84,6 +85,17 @@ IMAGES = [
     "tail-ends",
 ]
 
+# The compressor the superblock names, for the images not made with gzip.
+COMPRESSORS = {
+    "xz": "xz",
+    "xz-bcj": "xz",
+    "lzma": "lzma",
+    "lz4": "lz4",
+    "zstd": "zstd",
+    "lzo": "lzo",
+    "lzo1x-1": "lzo",
+}
+
 
 def _image(tmp_path: Path, data: bytes, name: str = "t.sqfs") -> Path:
     path = tmp_path / name
@@ -113,6 +125,11 @@ def test_lists_and_reads_every_member(image: str) -> None:
         assert archive.info.format == SQUASHFS
         assert archive.info.format_version == "4.0"
         assert archive.info.extra["squashfs.block_size"] == 4096
+        assert archive.info.extra["squashfs.compressor"] == COMPRESSORS.get(
+            image, "gzip"
+        )
+        assert archive.info.cost.listing_cost is ListingCost.INDEXED
+        assert archive.info.cost.access_cost is AccessCost.DIRECT
 
 
 @pytest.fixture(
@@ -829,10 +846,12 @@ def test_a_directory_listed_inside_itself(tmp_path: Path) -> None:
         archive.members()
 
 
-def test_a_name_with_a_slash(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", [b"a/txt", b"..", b"."])
+def test_a_name_that_is_not_one_path_part(tmp_path: Path, name: bytes) -> None:
     data = _uncompressed()
     entry = _entry_offset(data, b"a.txt")
-    data[entry + 8 : entry + 13] = b"a/txt"
+    data[entry + 6 : entry + 8] = struct.pack("<H", len(name) - 1)
+    data[entry + 8 : entry + 8 + len(name)] = name
     with (
         open_archive(_image(tmp_path, bytes(data))) as archive,
         pytest.raises(CorruptionError, match="named"),
@@ -965,6 +984,17 @@ def test_a_fragment_past_the_table(tmp_path: Path) -> None:
     with (
         open_archive(_image(tmp_path, bytes(data))) as archive,
         pytest.raises(CorruptionError, match="fragment 1000"),
+    ):
+        archive.read("a.txt")
+
+
+def test_a_fragment_table_past_the_image_end(tmp_path: Path) -> None:
+    """A wrong offset, not a cut: every byte the image declares is there."""
+    data = _uncompressed()
+    data[80:88] = struct.pack("<Q", _superblock_field(data, 40, "<Q") + 4096)
+    with (
+        open_archive(_image(tmp_path, bytes(data))) as archive,
+        pytest.raises(CorruptionError, match="fragment table starts past"),
     ):
         archive.read("a.txt")
 

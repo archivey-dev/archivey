@@ -57,7 +57,7 @@ emit order: the first two report the caller's access pattern, not the archive,
 `SEEK_TABLE_THINNED` reports only a seek's cost on an intact index, the next two report
 shapes of ordinary archives that only a caller comparing readers asks for,
 `SOURCE_CHANGE_UNDETECTABLE` is recorded at every open of a remote archive whose store
-cannot pin a version (`fsspec-integration`), and `SALVAGE_UNAVAILABLE` says how the
+names no version (`fsspec-integration`), and `SALVAGE_UNAVAILABLE` says how the
 caller's salvage request was read, not what the archive holds. An INFO record is below
 the default level of `logging.basicConfig()` and of the CLI without `-v`, so such a code
 reaches a caller there only through `reader.diagnostics`, `on_diagnostic` or a handler

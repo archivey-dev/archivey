@@ -164,6 +164,7 @@ from archivey.types import (
     HashAlgorithm,
     MemberType,
     Verification,
+    ZipExtra,
 )
 
 # Read size when the pass reads through data nobody asked for.
@@ -3131,7 +3132,7 @@ class ZipForwardReader(ZipReader):
             is_encrypted=False,
             is_multivolume=self._volume_count > 1,
             cost=_ZIP_FORWARD_COST,
-            extra=ArchiveInfoExtra({"zip.volume_count": self._volume_count}),
+            extra=ArchiveInfoExtra({ZipExtra.VOLUME_COUNT: self._volume_count}),
         )
 
     @override
