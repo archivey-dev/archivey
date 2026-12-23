@@ -111,19 +111,24 @@ class ContainerFormat(OpenName):
     SEVEN_Z: ClassVar[ContainerFormat] = core_name("7z")
     ISO: ClassVar[ContainerFormat] = core_name("iso")
     """An ISO 9660 disc image."""
-    AR: ClassVar[ContainerFormat] = core_name("ar")
-    """A Unix ar archive: a static library (``.a``, ``.lib``) or the outer layer of a
-    ``.deb`` package. Read in one forward pass, so from a pipe and inside a compression
-    stream too."""
-    DEB: ClassVar[ContainerFormat] = core_name("deb")
-    """A Debian binary package (``.deb``): an ar archive holding a control tar and a
-    data tar. Listed as the files it installs, the control files under ``DEBIAN/``, as
-    ``dpkg-deb -R`` unpacks it; ``format=ArchiveFormat.AR`` reads the ar layer instead.
-    Read in one forward pass, so from a pipe too."""
-    CPIO: ClassVar[ContainerFormat] = core_name("cpio")
-    """A CPIO archive in any of its variants (binary, odc, newc, crc): an initramfs or
-    an RPM payload, for example. Read in one forward pass, so from a pipe and inside a
-    compression stream too."""
+    AR: ClassVar[ContainerFormat] = moved_name(
+        "ar", package="archivey-package-formats", instead='ContainerFormat("ar")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads ar archives and has
+    their constant, ``archivey_package_formats.AR``. Write ``ContainerFormat("ar")``
+    here."""
+    DEB: ClassVar[ContainerFormat] = moved_name(
+        "deb", package="archivey-package-formats", instead='ContainerFormat("deb")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads Debian packages and has
+    their constant, ``archivey_package_formats.DEB``. Write ``ContainerFormat("deb")``
+    here."""
+    CPIO: ClassVar[ContainerFormat] = moved_name(
+        "cpio", package="archivey-package-formats", instead='ContainerFormat("cpio")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads CPIO archives and has
+    their constant, ``archivey_package_formats.CPIO``. Write ``ContainerFormat("cpio")``
+    here."""
     RPM: ClassVar[ContainerFormat] = moved_name(
         "rpm", package="archivey-package-formats", instead='ContainerFormat("rpm")'
     )
@@ -446,9 +451,24 @@ ArchiveFormat.SEVEN_Z = ArchiveFormat(
 )
 ArchiveFormat.RAR = ArchiveFormat(ContainerFormat.RAR, StreamFormat.UNCOMPRESSED)
 ArchiveFormat.ISO = ArchiveFormat(ContainerFormat.ISO, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.AR = ArchiveFormat(ContainerFormat.AR, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.DEB = ArchiveFormat(ContainerFormat.DEB, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.CPIO = ArchiveFormat(ContainerFormat.CPIO, StreamFormat.UNCOMPRESSED)
+ArchiveFormat.AR = moved_constant(
+    "ArchiveFormat.AR",
+    ArchiveFormat("ar"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.AR",
+)
+ArchiveFormat.DEB = moved_constant(
+    "ArchiveFormat.DEB",
+    ArchiveFormat("deb"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.DEB",
+)
+ArchiveFormat.CPIO = moved_constant(
+    "ArchiveFormat.CPIO",
+    ArchiveFormat("cpio"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.CPIO",
+)
 ArchiveFormat.RPM = moved_constant(
     "ArchiveFormat.RPM",
     ArchiveFormat("rpm"),

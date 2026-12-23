@@ -371,9 +371,9 @@ class _NonSeekable(io.RawIOBase):
 # raw codecs read from a pipe.
 _FORWARD_ONLY_CONTAINERS = {
     ContainerFormat.TAR,
-    ContainerFormat.AR,
-    ContainerFormat.DEB,
-    ContainerFormat.CPIO,
+    ContainerFormat("ar"),
+    ContainerFormat("deb"),
+    ContainerFormat("cpio"),
     ContainerFormat("rpm"),
     ContainerFormat("makeself"),
     ContainerFormat.ZIP,

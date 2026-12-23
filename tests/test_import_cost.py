@@ -12,11 +12,13 @@ import os
 import subprocess
 import sys
 import threading
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
 from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
+from tests.iso_minimal import minimal_iso
 
 
 def _reader_modules() -> set[str]:
@@ -66,25 +68,15 @@ def test_the_registry_loads_only_core_s_own_readers_on_first_use() -> None:
     assert loaded & _handler_modules() == set()
 
 
-def test_opening_an_ar_archive_imports_the_ar_reader_only() -> None:
-    member = b"hello\n"
-    header = (
-        b"a.txt/".ljust(16)
-        + b"0".ljust(12)
-        + b"0".ljust(6)
-        + b"0".ljust(6)
-        + b"100644".ljust(8)
-        + str(len(member)).encode().ljust(10)
-        + b"`\n"
-    )
-    archive = b"!<arch>\n" + header + member
+def test_opening_an_iso_imports_the_iso_reader_only(tmp_path: Path) -> None:
+    path = tmp_path / "a.iso"
+    path.write_bytes(minimal_iso())
     loaded = _modules_after(
-        "import io\n"
         "from archivey import open_archive\n"
-        f"with open_archive(io.BytesIO({archive!r})) as reader:\n"
-        "    assert [m.name for m in reader] == ['a.txt']\n"
+        f"with open_archive({str(path)!r}) as reader:\n"
+        "    reader.members()\n"
     )
-    assert loaded & _handler_modules() == {"archivey.internal.backends.ar_reader"}
+    assert loaded & _handler_modules() == {"archivey.internal.backends.iso_reader"}
 
 
 def test_a_pair_spelling_loads_the_registry() -> None:

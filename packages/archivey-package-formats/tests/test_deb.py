@@ -4,19 +4,16 @@ file and from a pipe."""
 
 from __future__ import annotations
 
-import bz2
 import hashlib
 import io
-import lzma
-import tarfile
 import time
 from pathlib import Path
 
 import pytest
+from archivey_package_formats import AR, DEB
 
 import archivey
 from archivey import (
-    ArchiveFormat,
     CorruptionError,
     MemberType,
     ResourceLimitError,
@@ -28,11 +25,18 @@ from archivey import (
 from archivey.diagnostics import DiagnosticCode, DigestContext
 from archivey.types import HashAlgorithm, Verification
 from tests.conftest import requires_zstd
+from tests.deb_samples import (
+    CONTROL,
+    FILES,
+    ar as _ar,
+    deb as _deb,
+    md5sums as _md5sums,
+    tar_of as _tar,
+)
 from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO
 
-DEB = ArchiveFormat.DEB
-DATA = Path(__file__).parent / "fixtures" / "deb"
+DATA = Path(__file__).parents[3] / "tests" / "fixtures" / "deb"
 SCRIPT = b"#!/bin/sh\necho hello\n"
 BLOB = __import__("random").Random(1).randbytes(5001)
 
@@ -58,103 +62,6 @@ FIXTURES = [
     pytest.param("gzip", id="gzip"),
     pytest.param("zstd", id="zstd", marks=requires_zstd()),
 ]
-
-
-def _tar(members: list[tuple[str, bytes | None]], compress: str = "") -> bytes:
-    """A tar of (name, data) pairs, ``data`` None for a directory, compressed with
-    ``compress`` (``""``, ``gz``, ``xz``, ``bz2`` or ``lzma``). A name ending in
-    ``@link`` is a hard link and one ending in ``@symlink`` a symlink, ``data`` its
-    target."""
-    out = io.BytesIO()
-    with tarfile.open(fileobj=out, mode="w", format=tarfile.GNU_FORMAT) as tar:
-        for name, data in members:
-            info = tarfile.TarInfo(name)
-            info.mtime = 1_700_000_000
-            if data is None:
-                info.type = tarfile.DIRTYPE
-                tar.addfile(info)
-            elif name.endswith("@link"):
-                info.name = name.removesuffix("@link")
-                info.type = tarfile.LNKTYPE
-                info.linkname = data.decode()
-                tar.addfile(info)
-            elif name.endswith("@symlink"):
-                info.name = name.removesuffix("@symlink")
-                info.type = tarfile.SYMTYPE
-                info.linkname = data.decode()
-                tar.addfile(info)
-            else:
-                info.size = len(data)
-                tar.addfile(info, io.BytesIO(data))
-    raw = out.getvalue()
-    if compress == "gz":
-        import gzip
-
-        return gzip.compress(raw, mtime=0)
-    if compress == "xz":
-        return lzma.compress(raw)
-    if compress == "bz2":
-        return bz2.compress(raw)
-    if compress == "lzma":
-        return lzma.compress(raw, format=lzma.FORMAT_ALONE)
-    return raw
-
-
-def _ar(*members: tuple[bytes, bytes]) -> bytes:
-    out = bytearray(b"!<arch>\n")
-    for name, data in members:
-        out += name.ljust(16) + b"0".ljust(12) + b"0".ljust(6) + b"0".ljust(6)
-        out += b"100644".ljust(8) + str(len(data)).encode().ljust(10) + b"`\n" + data
-        out += b"\n" * (len(data) & 1)
-    return bytes(out)
-
-
-CONTROL = b"Package: tiny\nVersion: 2:1.0-3\nArchitecture: amd64\n"
-
-
-def _md5sums(files: dict[str, bytes]) -> bytes:
-    return b"".join(
-        hashlib.md5(data).hexdigest().encode() + b"  " + name.encode() + b"\n"
-        for name, data in files.items()
-    )
-
-
-FILES = {"usr/a": b"alpha", "usr/b": b"beta" * 1000}
-
-
-def _deb(
-    *,
-    version: bytes = b"2.0\n",
-    control: list[tuple[str, bytes | None]] | None = None,
-    data: list[tuple[str, bytes | None]] | None = None,
-    control_kind: str = "",
-    data_kind: str = "xz",
-    before: tuple[tuple[bytes, bytes], ...] = (),
-    between: tuple[tuple[bytes, bytes], ...] = (),
-    after: tuple[tuple[bytes, bytes], ...] = (),
-    version_name: bytes = b"debian-binary",
-) -> bytes:
-    if control is None:
-        control = [
-            ("./", None),
-            ("./control", CONTROL),
-            ("./md5sums", _md5sums(FILES)),
-        ]
-    if data is None:
-        data = [("./", None), ("./usr/", None)]
-        data += [(f"./{name}", content) for name, content in FILES.items()]
-    control_name = b"control.tar" + (
-        b"." + control_kind.encode() if control_kind else b""
-    )
-    data_name = b"data.tar" + (b"." + data_kind.encode() if data_kind else b"")
-    return _ar(
-        *before,
-        (version_name, version),
-        (control_name, _tar(control, control_kind)),
-        *between,
-        (data_name, _tar(data, data_kind)),
-        *after,
-    )
 
 
 def _source(data: bytes, pipe: bool) -> io.BytesIO:
@@ -221,7 +128,7 @@ def test_a_member_seeks_back_and_forth() -> None:
 def test_detection_and_the_raw_ar_view() -> None:
     path = DATA / "hello-xz.deb"
     assert detect_format(path).format == DEB
-    with open_archive(path, format=ArchiveFormat.AR) as reader:
+    with open_archive(path, format=AR) as reader:
         names = [m.name for m in reader.members()]
     assert names == ["debian-binary", "control.tar.xz", "data.tar.xz"]
 
@@ -421,9 +328,9 @@ def test_without_format_a_file_not_starting_with_the_version_member_reads_as_ar(
 ) -> None:
     """Detection knows a package by its first member's name, so the refusal in
     test_the_version_member_must_come_first needs ``format=``."""
-    assert detect_format(io.BytesIO(raw)).format == ArchiveFormat.AR
+    assert detect_format(io.BytesIO(raw)).format == AR
     with open_archive(io.BytesIO(raw)) as reader:
-        assert reader.info.format == ArchiveFormat.AR
+        assert reader.info.format == AR
         assert "data.tar.xz" in [m.name for m in reader.members()]
     with pytest.raises(CorruptionError, match="debian-binary"):
         open_archive(io.BytesIO(raw), format=DEB)
@@ -431,7 +338,7 @@ def test_without_format_a_file_not_starting_with_the_version_member_reads_as_ar(
 
 def test_the_raw_ar_view_lists_every_ar_member() -> None:
     raw = _deb(between=((b"_gpgorigin", b"sig"),), after=((b"trailing", b"t"),))
-    with open_archive(io.BytesIO(raw), format=ArchiveFormat.AR) as reader:
+    with open_archive(io.BytesIO(raw), format=AR) as reader:
         names = [m.name for m in reader.members()]
     assert names == [
         "debian-binary",
@@ -1309,7 +1216,7 @@ def test_reads_out_of_order_charge_the_control_files_once() -> None:
         # The figure the limit checks.
         listed = reader._resource_usage().listing_metadata_bytes
     # The digest map's entries, charged as the walk adds them.
-    from archivey.internal.backends.deb_reader import _MD5_ENTRY
+    from archivey_package_formats.deb import _MD5_ENTRY
 
     entries = sum(len(name) + _MD5_ENTRY for name in FILES)  # ASCII names
     held = 4 + len(CONTROL) + len(_md5sums(FILES)) + entries

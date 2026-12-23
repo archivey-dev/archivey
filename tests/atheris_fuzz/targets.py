@@ -363,13 +363,13 @@ def arj_open_one(data: bytes) -> None:
 def ar_open_one(data: bytes) -> None:
     """Walk an ar archive, plain or inside a compression stream, and read the first
     members' data."""
-    _sequential_open_one(data, ContainerFormat.AR)
+    _sequential_open_one(data, ContainerFormat("ar"))
 
 
 def cpio_open_one(data: bytes) -> None:
     """Walk a CPIO archive of any variant, plain or inside a compression stream, and
     read the first members' data, held hard links included."""
-    _sequential_open_one(data, ContainerFormat.CPIO)
+    _sequential_open_one(data, ContainerFormat("cpio"))
 
 
 def rpm_open_one(data: bytes) -> None:

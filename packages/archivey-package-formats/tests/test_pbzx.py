@@ -79,7 +79,7 @@ def test_a_cpio_inside_lists_as_a_cpio() -> None:
     payload = make_pbzx(odc_cpio([("./a", b"A" * 9000), ("./b", b"b")]), chunk=_CHUNK)
     with open_archive(io.BytesIO(payload)) as archive:
         assert archive.format == ArchiveFormat(
-            ContainerFormat.CPIO, StreamFormat("pbzx")
+            ContainerFormat("cpio"), StreamFormat("pbzx")
         )
         assert [m.name for m in archive.members()] == ["a", "b"]
         assert archive.read("a") == b"A" * 9000

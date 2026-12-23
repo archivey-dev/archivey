@@ -317,6 +317,7 @@ def _format(
         uses_encoding=fields.take("encoding", _bool, False),
         non_seekable_reason=fields.take("non_seekable_reason", _text, None),
         refines=fields.take("refines", fields.refinements, ()),
+        salvage=fields.take("salvage", _bool, False),
     )
     fields.done(api)
     if sequential and entry.non_seekable_reason is not None:

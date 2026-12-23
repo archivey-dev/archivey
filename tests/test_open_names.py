@@ -131,7 +131,16 @@ def test_what_the_enums_did_still_works_and_warns() -> None:
                 *core_names(ContainerFormat),
                 *(
                     ContainerFormat(name)
-                    for name in ("rpm", "makeself", "xar", "pkg", "cab")
+                    for name in (
+                        "ar",
+                        "deb",
+                        "cpio",
+                        "rpm",
+                        "makeself",
+                        "xar",
+                        "pkg",
+                        "cab",
+                    )
                 ),
             ],
         ),

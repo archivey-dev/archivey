@@ -23,7 +23,7 @@ from archivey import ArchiveFormat, ArchiveyUsageError, StreamFormat, open_archi
 from archivey.formats import ForwardStream, MemberDigest, MemberSpan, SequentialReader
 from archivey.internal.format_adapter import registration_scope
 from archivey.types import ArchiveMember, ContainerFormat, Verification
-from tests.test_ar import _ar
+from tests.ar_samples import ar as _ar
 from tests.test_format_api_sequential import (
     _DECODED_ENTRIES,
     _HEADER,

@@ -12,7 +12,7 @@ from archivey.internal.open_names import core_names
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.deps import LazyOptional
 from archivey.types import FormatSupport, OptionalLibrary
-from tests.conftest import has_package
+from tests.conftest import requires
 
 
 def _absent(monkeypatch: pytest.MonkeyPatch, *names: OptionalLibrary) -> None:
@@ -50,6 +50,7 @@ def test_absent_rapidgzip_slows_the_deflate_family_and_bzip2(
     assert _names(ArchiveFormat.TAR) == []
 
 
+@requires("archivey_package_formats")
 def test_payload_and_member_containers_report_rapidgzip(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -57,13 +58,9 @@ def test_payload_and_member_containers_report_rapidgzip(
     codecs, so they gain from rapidgzip too; makeself's lzop payload from
     compress-utils."""
     _absent(monkeypatch, OptionalLibrary.RAPIDGZIP, OptionalLibrary.COMPRESS_UTILS)
-    formats = [ArchiveFormat.DEB]
-    if has_package("archivey_package_formats"):
-        formats += [ArchiveFormat(name) for name in ("rpm", "xar", "pkg")]
-    for fmt in formats:
-        assert _names(fmt) == ["rapidgzip"], fmt
-    if has_package("archivey_package_formats"):
-        assert _names(ArchiveFormat("makeself")) == ["rapidgzip", "compress_utils"]
+    for name in ("deb", "rpm", "xar", "pkg"):
+        assert _names(ArchiveFormat(name)) == ["rapidgzip"], name
+    assert _names(ArchiveFormat("makeself")) == ["rapidgzip", "compress_utils"]
 
 
 @pytest.mark.parametrize(

@@ -68,21 +68,21 @@ def _rar(path: Path) -> Path:
 
 
 def _cpio(path: Path) -> Path:
-    from tests.test_salvage_cpio_ar import _cpio as build
+    from tests.cpio_samples import cpio as build
 
     path.write_bytes(build("newc")[0])
     return path
 
 
 def _ar(path: Path) -> Path:
-    from tests.test_salvage_cpio_ar import _gnu_ar
+    from tests.ar_samples import gnu_ar as _gnu_ar
 
     path.write_bytes(_gnu_ar()[0])
     return path
 
 
 def _deb(path: Path) -> Path:
-    from tests.test_deb import _deb as build
+    from tests.deb_samples import deb as build
 
     path.write_bytes(build())
     return path
@@ -424,7 +424,7 @@ def test_a_nested_reader_archivey_opens_inherits_the_flag() -> None:
     member data records none either.
     ``test_a_deb_with_a_damaged_data_tar_lists_past_the_damage``
     (``tests/test_tar_salvage.py``) shows the inner search runs."""
-    from tests.test_deb import _deb
+    from tests.deb_samples import deb as _deb
 
     seen: list[DiagnosticCode] = []
     config = ArchiveyConfig(on_diagnostic=lambda d: seen.append(d.code))

@@ -13,6 +13,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from archivey_package_formats import AR, DEB, ar as ar_module
+from archivey_package_formats.ar import ArReader
 
 import archivey
 from archivey import (
@@ -27,13 +29,11 @@ from archivey import (
     open_archive,
 )
 from archivey.formats import SequentialReader
-from archivey.internal.backends import ar_reader
-from archivey.internal.backends.ar_reader import ArReader
+from tests.ar_samples import ar as _ar
 from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO, ShortReadBytesIO, open_mode
 
-AR = archivey.ArchiveFormat.AR
-DATA = Path(__file__).parent / "fixtures" / "ar"
+DATA = Path(__file__).parents[3] / "tests" / "fixtures" / "ar"
 
 LONG = "a-file-name-longer-than-sixteen.txt"
 CONTENT = {
@@ -69,16 +69,6 @@ def _archive(tmp_path: Path, data: bytes, name: str = "t.a") -> Path:
     path = tmp_path / name
     path.write_bytes(data)
     return path
-
-
-def _ar(*members: tuple[bytes, bytes]) -> bytes:
-    """An ar archive of (name field, data) pairs, the name field written as given."""
-    out = bytearray(b"!<arch>\n")
-    for name, data in members:
-        out += name.ljust(16) + b"0".ljust(12) + b"0".ljust(6) + b"0".ljust(6)
-        out += b"644".ljust(8) + str(len(data)).encode().ljust(10) + b"`\n" + data
-        out += b"\n" * (len(data) & 1)
-    return bytes(out)
 
 
 @pytest.mark.parametrize("name", ARCHIVES)
@@ -172,7 +162,7 @@ def test_detection() -> None:
         info = detect_format(io.BytesIO((DATA / f"{name}.a").read_bytes()))
         assert info.format == AR, name
         assert info.detected_by == "magic"
-        assert info.provider == "archivey"
+        assert info.provider == "archivey-package-formats"
 
 
 @pytest.mark.parametrize(
@@ -380,7 +370,7 @@ def test_long_name_lookup_scans_only_its_entry(
     # lookup makes, by bytes method or by the module's pattern, is recorded.
     table = _ScanSpy(b"\0a.o\0" + b"x" * (1 << 20))
     table.scans = []
-    monkeypatch.setattr(ar_reader, "_NAME_END", _MatchSpy(ar_reader._NAME_END, table))
+    monkeypatch.setattr(ar_module, "_NAME_END", _MatchSpy(ar_module._NAME_END, table))
     assert ArReader._short_name(b"/1", table, 0) == (b"a.o", "gnu", True)
     assert table.scans, "the lookup made no search the test can see"
     assert all(scan <= 16 for scan in table.scans), table.scans
@@ -590,7 +580,7 @@ def _ar_header(name: bytes, size: int) -> bytes:
 
 @pytest.mark.parametrize(
     ("member", "fmt"),
-    [(b"//", AR), (b"debian-binary", archivey.ArchiveFormat.DEB)],
+    [(b"//", AR), (b"debian-binary", DEB)],
     ids=["long-name-table", "debian-binary"],
 )
 @pytest.mark.parametrize("pipe", [False, True], ids=["bytesio", "pipe"])
@@ -799,3 +789,19 @@ def test_a_symbol_table_alone_lists_nothing_but_names_the_dialect(
     with open_archive(_archive(tmp_path, _ar(table))) as reader:
         assert reader.members() == []
         assert reader.info.extra["ar.dialect"] == dialect
+
+
+def test_archive_text_in_a_refusal_is_escaped_once() -> None:
+    with pytest.raises(archivey.ArchiveyError) as info:
+        ar_module._field(b"\x1b[2K", 10, "size", 8)
+    message = info.value.message
+    assert "\x1b" not in message
+    assert "\\x1b" in message and "\\\\x1b" not in message, message
+
+
+def test_a_quote_in_a_header_field_does_not_hide_where_it_ends() -> None:
+    """``quoted()`` picks the delimiter, so a ``'`` in the field is not read as its
+    end, and a non-ASCII byte shows as its octet rather than as a letter."""
+    with pytest.raises(archivey.ArchiveyError) as info:
+        ar_module._field(b"1'x\xe9", 10, "size", 8)
+    assert '"1\'x\\xe9"' in info.value.message, info.value.message

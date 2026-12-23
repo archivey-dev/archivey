@@ -83,8 +83,8 @@ _PIPE = frozenset(
     {
         ContainerFormat.TAR,
         ContainerFormat.RAW_STREAM,
-        ContainerFormat.AR,
-        ContainerFormat.CPIO,
+        ContainerFormat("ar"),
+        ContainerFormat("cpio"),
         ContainerFormat("rpm"),
     }
 )

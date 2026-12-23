@@ -29,10 +29,9 @@ Symbol tables are the linker's index, not files: the walk skips them, and the ar
 info says one was there. A *thin* archive (``!<thin>\\n``) stores only the names of
 files kept outside it and is refused.
 
-The reader is written against ``archivey.formats`` and archivey's public names, as a
-format added from outside would be (``tests/test_plugin_modules_use_public_api.py``
-checks), apart from the salvage search's names (``internal.salvage``, which has no
-plugin hook yet); core's format table registers its handler. With
+The reader is written against ``archivey.formats`` and archivey's public names, apart
+from the salvage search's (``archivey.internal.salvage``), which has no public name yet
+(``tests/test_plugin_modules_use_public_api.py`` lists what it may use). With
 ``ArchiveyConfig(salvage=...)`` the walk searches past damage for the next header
 (``_search``). Handbook page:
 ``dev-docs/formats/ar.md``.
@@ -62,12 +61,12 @@ from archivey.formats import (
 from archivey.internal.salvage import HeaderSearch, WalkSalvage, walk_salvage
 from archivey.terminal import quoted
 from archivey.types import (
-    ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
     ArExtra,
     MemberType,
 )
+from archivey_package_formats import AR
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -565,7 +564,7 @@ class ArReader(SequentialReader):
 class ArHandler(SequentialFormatHandler):
     """ar archives in the GNU (System V) and BSD dialects: ``.a``, ``.ar``, ``.lib``."""
 
-    format = ArchiveFormat.AR
+    format = AR
     extra_keys = (
         ArExtra.SYMBOL_TABLE,
         ArExtra.DIALECT,

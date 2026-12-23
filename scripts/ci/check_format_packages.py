@@ -11,7 +11,11 @@ each form:
   wheel;
 - ``editable``: both from this tree with ``-e``;
 - ``zip``: nothing installed, the two wheels on ``PYTHONPATH`` as zip files;
-- ``absent``: archivey's wheel alone.
+- ``absent``: archivey's wheel alone;
+- ``oldest``: archivey's wheel with the first package of the same minor from PyPI, which
+  may be installed beside any later archivey of that minor and uses names of archivey
+  that are not public (``OUR_PACKAGES_USE`` in ``tests/public_names.py``). There is
+  nothing to try before that minor's first release.
 
 In each it runs this file again with ``--probe``, which imports nothing but archivey and
 the standard library. In ``extra`` it then runs the package's own tests, against the
@@ -23,11 +27,14 @@ the tree there.
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / "packages" / "archivey-package-formats"
@@ -41,9 +48,14 @@ EXTERNAL = ROOT / "tests" / "fixtures" / "external"
 OTHERS = {
     "xar": (EXTERNAL / "xar_bsdtar" / "gzip.xar", 6),
     "cab": (EXTERNAL / "cab_libarchive" / "test_read_format_cab_3.cab", 4),
+    "ar": (ROOT / "tests" / "fixtures" / "ar" / "gnu.a", 4),
+    "cpio": (ROOT / "tests" / "fixtures" / "cpio" / "gnu-newc.cpio", 13),
+    "deb": (ROOT / "tests" / "fixtures" / "deb" / "hello-xz.deb", 14),
     "makeself": (ROOT / "tests" / "fixtures" / "makeself" / "gzip-2.2.0.run", 6),
 }
-FORMS = ("extra", "editable", "zip", "absent")
+FORMS = ("extra", "editable", "zip", "absent", "oldest")
+# The first minor whose packages are on PyPI.
+FIRST_MINOR = (0, 7)
 
 
 def _run(*command: str | Path, env: dict[str, str] | None = None) -> None:
@@ -67,6 +79,16 @@ def _install(python: Path, *what: str | Path) -> None:
     _run("uv", "pip", "install", "--quiet", "--python", python, *what)
 
 
+def _oldest() -> str | None:
+    """The first release of the package that this archivey may be installed beside, or
+    ``None`` when there is none before this version."""
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    major, minor, patch = version["project"]["version"].split(".")[:3]
+    if (int(major), int(minor)) < FIRST_MINOR or patch == "0":
+        return None
+    return f"{PACKAGE.name}=={major}.{minor}.0"
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="format-packages-") as name:
         work = Path(name)
@@ -77,6 +99,10 @@ def main() -> int:
         [package] = wheels.glob(f"{MODULE}-*.whl")
         for form in FORMS:
             print(f"\n=== {form}", flush=True)
+            oldest = _oldest() if form == "oldest" else None
+            if form == "oldest" and oldest is None:
+                print("nothing older in this minor")
+                continue
             python = _environment(work / form)
             env = {}
             if form == "extra":
@@ -92,6 +118,8 @@ def main() -> int:
                 _install(python, "-e", ROOT, "-e", PACKAGE)
             elif form == "zip":
                 env["PYTHONPATH"] = os.pathsep.join(map(str, (core, package)))
+            elif oldest is not None:
+                _install(python, core, oldest)
             else:
                 _install(python, core)
             _run(python, Path(__file__).resolve(), "--probe", form, env=env)
@@ -116,9 +144,20 @@ def _expect(what: bool, message: object) -> None:
         raise SystemExit(f"FAILED: {message}")
 
 
+def _listed(archivey: Any, data: bytes, config: Any) -> int:
+    """How many members of a damaged archive are listed before its error."""
+    count = 0
+    try:
+        with archivey.open_archive(io.BytesIO(data), config=config) as reader:
+            for _ in reader:
+                count += 1
+    except archivey.ReadError:
+        pass
+    return count
+
+
 def probe(form: str) -> None:
     import importlib.metadata
-    import io
     import zipfile
 
     import archivey
@@ -154,7 +193,8 @@ def probe(form: str) -> None:
     with archivey.open_archive(archive) as reader:
         _expect(reader.read("a.txt") == b"a", "a ZIP reads")
     version = importlib.metadata.version("archivey-package-formats")
-    _expect(version == archivey.__version__, f"the package is {version}")
+    if form != "oldest":
+        _expect(version == archivey.__version__, f"the package is {version}")
     known = archivey.format_availability("rpm")
     _expect(archivey.detect_format(rpm).format == known.format, "an RPM is detected")
     _expect(_loaded() == [], f"archivey imported {_loaded()} without an RPM to read")
@@ -185,6 +225,23 @@ def probe(form: str) -> None:
             for member in members:
                 if member.is_file:
                     reader.read(member)
+
+    # The salvage search, which the package reaches through names that are not public.
+    # A later header is zeroed: the one ``marker`` starts, or ends 58 bytes in.
+    salvaging = archivey.ArchiveyConfig(salvage=archivey.config.SalvageLimits())
+    for name, marker, which, into in (
+        ("ar", b"`\n", 2, 58),
+        ("cpio", b"070701", 3, 0),
+        ("deb", b"`\n", 1, 58),
+    ):
+        path, _ = OTHERS[name]
+        data = bytearray(path.read_bytes())
+        at = -1
+        for _ in range(which + 1):
+            at = data.index(marker, at + 1)
+        data[at - into : at - into + 60] = bytes(60)
+        listed = [_listed(archivey, bytes(data), each) for each in (None, salvaging)]
+        _expect(listed[0] < listed[1], f"salvage of {path.name} listed {listed}")
 
     # A limit, a damaged package, and no file left open by any of it.
     small = archivey.ArchiveyConfig(listing_limits=ListingLimits(max_members=2))

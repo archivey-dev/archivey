@@ -27,96 +27,20 @@ from archivey.diagnostics import RegionSkippedContext, SalvageScanContext
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.salvage import requesting_salvage
+from tests.ar_samples import AR_FILES, LONG, gnu_ar as _gnu_ar, header as _ar_header
 from tests.conftest import requires
+from tests.cpio_samples import (
+    FILES,
+    cpio as _cpio,
+    newc_member as _newc,
+    odc_member as _odc,
+)
 from tests.salvage_util import SALVAGE, salvage_kwargs, with_salvage
 
 # CPIO --------------------------------------------------------------------------------
 
 
-def _newc(name: str, data: bytes, ino: int, *, magic: bytes = b"070701") -> bytes:
-    raw = name.encode() + b"\0"
-    check = sum(data) & 0xFFFFFFFF if magic == b"070702" else 0
-    mode = 0o100644 if name != "TRAILER!!!" else 0
-    fields = [ino, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(raw), check]
-    header = magic + b"".join(b"%08X" % f for f in fields) + raw
-    header += b"\0" * (-len(header) % 4)
-    return header + data + b"\0" * (-len(data) % 4)
-
-
-def _odc(name: str, data: bytes, ino: int) -> bytes:
-    raw = name.encode() + b"\0"
-    mode = 0o100644 if name != "TRAILER!!!" else 0
-    fields = [(0, 6), (ino, 6), (mode, 6), (0, 6), (0, 6), (1, 6), (0, 6), (0, 11)]
-    fields += [(len(raw), 6), (len(data), 11)]
-    return b"070707" + b"".join(b"%0*o" % (w, v) for v, w in fields) + raw + data
-
-
-FILES = [(f"dir/f{i}.txt", bytes([65 + i]) * (200 + 37 * i)) for i in range(6)]
-
-
-def _cpio(
-    variant: str, files: list[tuple[str, bytes]] = FILES
-) -> tuple[bytes, list[int]]:
-    """The archive, and where each member's header starts."""
-
-    def member(name: str, data: bytes, ino: int) -> bytes:
-        if variant == "odc":
-            return _odc(name, data, ino)
-        return _newc(
-            name, data, ino, magic=b"070702" if variant == "crc" else b"070701"
-        )
-
-    out = bytearray()
-    offsets = []
-    for ino, (name, data) in enumerate(files, 1):
-        offsets.append(len(out))
-        out += member(name, data, ino)
-    out += member("TRAILER!!!", b"", 0)
-    return bytes(out), offsets
-
-
 # ar ----------------------------------------------------------------------------------
-
-
-def _ar_header(name: bytes, size: int) -> bytes:
-    return (
-        name.ljust(16)
-        + b"0".ljust(12)
-        + b"0".ljust(6)
-        + b"0".ljust(6)
-        + b"100644".ljust(8)
-        + str(size).encode().ljust(10)
-        + b"`\n"
-    )
-
-
-LONG = [f"a_rather_long_member_name_{i}.o" for i in range(3)]
-AR_FILES = [
-    ("short1.o", b"x" * 101),
-    *[(n, b"y" * (50 + i)) for i, n in enumerate(LONG)],
-]
-AR_FILES += [("short2.o", b"z" * 33), ("short3.o", b"w" * 64)]
-
-
-def _gnu_ar(files: list[tuple[str, bytes]] = AR_FILES) -> tuple[bytes, dict[str, int]]:
-    """A GNU ar archive with a long-name table, and where each header starts (the
-    table's under ``"//"``)."""
-    table = b""
-    fields: dict[str, bytes] = {}
-    for name, _data in files:
-        if len(name) > 15:
-            fields[name] = b"/%d" % len(table)
-            table += name.encode() + b"/\n"
-        else:
-            fields[name] = name.encode() + b"/"
-    out = bytearray(b"!<arch>\n")
-    offsets: dict[str, int] = {}
-    entries: list[tuple[str, bytes, bytes]] = [("//", b"//", table)] if table else []
-    entries += [(name, fields[name], data) for name, data in files]
-    for key, field, data in entries:
-        offsets[key] = len(out)
-        out += _ar_header(field, len(data)) + data + b"\n" * (len(data) & 1)
-    return bytes(out), offsets
 
 
 # The finders ---------------------------------------------------------------------------
@@ -125,8 +49,8 @@ def _gnu_ar(files: list[tuple[str, bytes]] = AR_FILES) -> tuple[bytes, dict[str,
 def test_the_finders_examine_no_candidate_at_or_past_stop() -> None:
     """``find_header(window, start, stop)`` examines only the candidate positions
     before ``stop``, though the window holds the header at ``stop`` whole."""
-    from archivey.internal.backends.ar_reader import _SEARCH_ANY_BYTE, AR_HEADER_SEARCH
-    from archivey.internal.backends.cpio_reader import _ASCII_MAGICS, _header_search
+    from archivey_package_formats.ar import _SEARCH_ANY_BYTE, AR_HEADER_SEARCH
+    from archivey_package_formats.cpio import _ASCII_MAGICS, _header_search
 
     cpio = bytes(8) + _newc("f", b"data", 1)
     for step in (1, 4):
@@ -485,7 +409,7 @@ def test_ar_written_by_a_real_writer(tmp_path: Path, writer: str) -> None:
 
 
 def test_deb_damaged_control_header_finds_the_data_tar(tmp_path: Path) -> None:
-    from tests.test_deb import _deb
+    from tests.deb_samples import deb as _deb
 
     raw = _deb()
     damaged = bytearray(raw)
@@ -822,7 +746,7 @@ def test_deb_walked_on_size_past_the_layer_end_is_not_listed(tmp_path: Path) -> 
     """A ``.deb`` whose control tar the search finds past damage, then a data tar
     header whose size runs past the package's end: the data tar is not opened, and
     the pass ends in the first damage."""
-    from tests.test_deb import CONTROL, _ar, _tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _tar
 
     control = _tar([("./control", CONTROL)], "gz")
     raw = bytearray(_ar((b"debian-binary", b"2.0\n"), (b"_extra", b"x" * 20)))
@@ -999,7 +923,7 @@ def _deb_with_planted(planted: bytes | None, *, damage_before_control: bool) -> 
     """A ``.deb`` with 60 zero bytes where an ar header was: after debian-binary, or
     after the control tar. ``planted`` names a member put just past those bytes whose
     payload is ``b"not-a-tar!"``: ``control.tar`` or ``data.tar``; ``None`` for none."""
-    from tests.test_deb import CONTROL, _ar, _tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _tar
 
     control = (b"control.tar", _tar([("./", None), ("./control", CONTROL)]))
     data = (b"data.tar", _tar([("./", None), ("./usr/", None), ("./usr/a", b"x")]))
@@ -1085,7 +1009,7 @@ def test_cpio_lost_start_listing_again_after_a_limit_reads_the_same(
 def test_cpio_odc_search_finds_an_afio_large_header(tmp_path: Path) -> None:
     """An odc archive with a damaged header, then a member under afio's large header:
     the search finds it, reads it, and confirms it by the odc header after it."""
-    from tests.test_cpio import _afio_large_member
+    from tests.cpio_samples import afio_large_member as _afio_large_member
 
     damaged = bytearray(_odc("b.txt", b"b" * 60, 2))
     damaged[:6] = b"000000"
@@ -1115,7 +1039,7 @@ def test_deb_found_data_tar_that_fails_later_keeps_the_first_error(
     import io
     import tarfile
 
-    from tests.test_deb import _deb
+    from tests.deb_samples import deb as _deb
 
     raw = _deb(data_kind="")
     damaged = bytearray(raw)
@@ -1503,7 +1427,12 @@ def test_deb_unconfirmed_control_tar_does_not_take_the_package(
     and md5sums are not the package's, and the control tar after it is read: the
     archive info shows the real fields and the data file reads with the real
     digest."""
-    from tests.test_deb import CONTROL, _ar, _md5sums, _tar
+    from tests.deb_samples import (
+        CONTROL,
+        ar as _ar,
+        md5sums as _md5sums,
+        tar_of as _tar,
+    )
 
     stray = _tar(
         [
@@ -1537,7 +1466,7 @@ def test_deb_unconfirmed_control_tar_holds_nothing(tmp_path: Path) -> None:
     """Past the damage, a control tar nothing confirms is not read whole, so its
     control file is not charged against ``max_metadata_bytes``: the pass lists the
     real package and ends in the first damage, not in the limit."""
-    from tests.test_deb import CONTROL, _ar, _tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _tar
 
     stray = _tar([("./", None), ("./control", b"Package: stray\n" + b"#" * 5000)])
     control = _tar([("./", None), ("./control", CONTROL)])

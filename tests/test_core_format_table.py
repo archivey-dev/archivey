@@ -19,10 +19,7 @@ from archivey.types import ArchiveFormat
 
 # The readers the plugin plan still has to move out of core.
 _HANDLER_MODULES = (
-    "ar_reader",
     "arj_reader",
-    "cpio_reader",
-    "deb_reader",
     "dmg_reader",
     "iso_reader",
     "lha_reader",
@@ -58,7 +55,7 @@ def test_no_backend_module_registers_itself() -> None:
     its entry in the table: one that called ``register_entry`` or
     ``register_reader`` itself would fail here, and would register out of table order
     whenever something imported it before the registry's first use."""
-    backends = _module_file("ar_reader").parent
+    backends = _module_file("arj_reader").parent
     assert [
         path.relative_to(backends).as_posix()
         for path in sorted(backends.rglob("*.py"))
@@ -92,18 +89,6 @@ def test_each_table_entry_names_a_handler_class() -> None:
         if isinstance(entry, format_table.HandlerEntry):
             handler = format_table.load(entry.handler)
             assert isinstance(handler, type) and issubclass(handler, FormatHandler)
-
-
-def test_deb_registers_before_ar() -> None:
-    """A ``.deb`` starts with ar's magic, and the first magic that matches wins."""
-    names = [
-        entry.handler
-        for entry in format_table.CORE_FORMATS
-        if isinstance(entry, format_table.HandlerEntry)
-    ]
-    deb = next(i for i, n in enumerate(names) if n.endswith(":DebHandler"))
-    ar = next(i for i, n in enumerate(names) if n.endswith(":ArHandler"))
-    assert deb < ar
 
 
 def test_the_dmg_trailer_is_the_koly_block_udif_parses() -> None:
@@ -140,15 +125,23 @@ def test_the_registry_has_the_table_declarations() -> None:
 
 def test_the_table_turns_salvage_on_for_its_salvage_readers() -> None:
     """``salvage=True`` reaches a reader only when its backend says it searches past
-    damage. The table declares that for ar, CPIO and deb, the readers with a salvage
-    walk; every other table handler reads as the default and records
+    damage. The hint table declares that for ar, CPIO and deb, the readers with a
+    salvage walk; every other handler reads as the default and records
     ``SALVAGE_UNAVAILABLE``."""
     registry = get_registry()
-    salvaging = {ArchiveFormat.AR, ArchiveFormat.CPIO, ArchiveFormat.DEB}
+    hinted = {
+        entry.format.container.value: registry.registered_reader(entry.format)
+        for entry in format_table.HINTED_FORMATS
+    }
+    assert {name for name, backend in hinted.items() if backend.SUPPORTS_SALVAGE} == {
+        "ar",
+        "cpio",
+        "deb",
+    }
     for entry in format_table.CORE_FORMATS:
         if not isinstance(entry, format_table.HandlerEntry):
             continue
         handler = format_table.load(entry.handler)
         backend = registry.registered_reader(handler.format)  # type: ignore[attr-defined]
         assert backend is not None, entry.handler
-        assert backend.SUPPORTS_SALVAGE is (handler.format in salvaging), entry.handler  # type: ignore[attr-defined]
+        assert not backend.SUPPORTS_SALVAGE, entry.handler

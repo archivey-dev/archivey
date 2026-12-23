@@ -608,7 +608,7 @@ def test_a_plugin_layer_draws_the_members_it_decodes_past(
 
 
 def test_an_outer_compressed_cpio_draws_the_members_it_decodes_past() -> None:
-    from tests.test_cpio import _newc
+    from tests.cpio_samples import newc as _newc
 
     raw = _newc(
         *((f"f{i}".encode(), 0o100644, i + 1, 1, b"c" * _MEMBER) for i in range(3))
@@ -655,7 +655,7 @@ def test_members_held_before_they_are_listed_draw_as_they_are_held() -> None:
     """A newc archive holds each hard-link placeholder until the trailer: the nest
     refuses the one past its cap when it is held, not after all are. The child's own
     config lifts its per-reader cap, which cannot loosen the nest's."""
-    from tests.test_cpio import _newc
+    from tests.cpio_samples import newc as _newc
 
     raw = _newc(*((f"f{i}".encode(), 0o100644, i + 1, 2, b"") for i in range(40)))
     budget = _Nest(max_members=5)
@@ -1020,7 +1020,7 @@ def test_rereads_add_nothing_to_the_nest_ratio() -> None:
 
 
 def test_a_deb_inner_tar_adds_nothing_to_the_nest_ratio() -> None:
-    from tests.test_deb import _deb
+    from tests.deb_samples import deb as _deb
 
     payload = _payload(8 << 20, 9000)
     deb = _deb(data=[("./", None), ("./big", payload)], data_kind="gz")
@@ -1105,7 +1105,7 @@ def _pkg_of(payloads: int, size: int) -> bytes:
 def _deb_of(size: int) -> bytes:
     """A ``.deb`` whose control and data tars are gzip-compressed, each holding one
     file of ``size`` zero bytes."""
-    from tests.test_deb import _ar, _tar
+    from tests.deb_samples import ar as _ar, tar_of as _tar
 
     return _ar(
         (b"debian-binary", b"2.0\n"),
@@ -1117,7 +1117,7 @@ def _deb_of(size: int) -> bytes:
 def _deb_of_headers(count: int) -> bytes:
     """A ``.deb`` whose control and data tars each hold ``count`` empty files: what
     their listings decode is the tar headers, which the inner readers decode."""
-    from tests.test_deb import CONTROL, _ar, _tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _tar
 
     control = [("./control", CONTROL)] + [(f"./c{i}", b"") for i in range(count)]
     data = [(f"./usr/f{i}", b"") for i in range(count)]
@@ -1192,7 +1192,7 @@ def test_a_nested_member_drained_by_the_outer_walk_is_charged_once(size: int) ->
     with archivey.open_archive(io.BytesIO(data)) as reader:
         tars = [m for m in reader.members() if m.is_file]
     assert len(tars) == 2
-    from tests.test_deb import _tar
+    from tests.deb_samples import tar_of as _tar
 
     decoded = 2 * len(_tar([("./usr/f", bytes(size))]))
     with archivey.open_archive(

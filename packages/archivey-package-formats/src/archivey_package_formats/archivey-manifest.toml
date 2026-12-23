@@ -43,6 +43,39 @@ handler = "archivey_package_formats.cab:CabHandler"
 encoding = true
 non_seekable_reason = "its file table points at folders anywhere in the file"
 
+[[format]]
+name = "ar"
+extensions = [".a", ".ar", ".lib"]
+signatures = [{ offset = 0, hex = "213c617263683e0a" }, { offset = 0, hex = "213c7468696e3e0a" }]
+handler = "archivey_package_formats.ar:ArHandler"
+sequential = true
+encoding = true
+salvage = true
+
+[[format]]
+name = "deb"
+extensions = [".deb", ".udeb", ".ddeb"]
+signatures = [{ offset = 0, hex = "213c617263683e0a64656269616e2d62696e617279202020" }, { offset = 0, hex = "213c617263683e0a64656269616e2d62696e6172792f2020" }]
+handler = "archivey_package_formats.deb:DebHandler"
+sequential = true
+encoding = true
+salvage = true
+
+# archivey checks for the binary variant itself.
+[[format]]
+name = "cpio"
+extensions = [".cpio"]
+signatures = [
+    { offset = 0, hex = "303730373037" },
+    { offset = 0, hex = "303730373031" },
+    { offset = 0, hex = "303730373032" },
+    { offset = 0, hex = "303730373237" },
+]
+handler = "archivey_package_formats.cpio:CpioHandler"
+sequential = true
+encoding = true
+salvage = true
+
 [[codec]]
 name = "pbzx"
 signatures = [{ offset = 0, hex = "70627a78" }]

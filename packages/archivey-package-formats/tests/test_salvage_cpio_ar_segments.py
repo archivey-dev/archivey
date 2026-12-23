@@ -16,19 +16,21 @@ import io
 import random
 
 import pytest
+from archivey_package_formats import AR, CPIO
 
 from archivey import ArchiveFormat, open_archive
 from archivey.diagnostics import RegionSkippedContext, SalvageScanContext
 from archivey.exceptions import CorruptionError
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
-from archivey.types import ContainerFormat, StreamFormat
+from archivey.types import StreamFormat
+from tests.ar_samples import header as _ar_header
+from tests.cpio_samples import newc_member as _newc
 from tests.salvage_util import salvage_kwargs
-from tests.test_salvage_cpio_ar import _ar_header, _newc
 
-CPIO_BZ2 = ArchiveFormat(ContainerFormat.CPIO, StreamFormat.BZIP2)
-CPIO_XZ = ArchiveFormat(ContainerFormat.CPIO, StreamFormat.XZ)
-AR_BZ2 = ArchiveFormat(ContainerFormat.AR, StreamFormat.BZIP2)
-AR_XZ = ArchiveFormat(ContainerFormat.AR, StreamFormat.XZ)
+CPIO_BZ2 = ArchiveFormat(CPIO.container, StreamFormat.BZIP2)
+CPIO_XZ = ArchiveFormat(CPIO.container, StreamFormat.XZ)
+AR_BZ2 = ArchiveFormat(AR.container, StreamFormat.BZIP2)
+AR_XZ = ArchiveFormat(AR.container, StreamFormat.XZ)
 
 
 def _text(size: int, seed: int) -> bytes:
@@ -565,8 +567,10 @@ def test_a_size_past_the_segment_span_does_not_go_on_in_the_next_segment() -> No
     # segment's span lands in the next segment's offsets. The walk does not go on
     # at the header there, which would skip the headers before it; the search
     # runs from that segment's first byte.
-    from tests.test_cpio import _afio_large_member
-    from tests.test_salvage_cpio_ar import _odc
+    from tests.cpio_samples import (
+        afio_large_member as _afio_large_member,
+        odc_member as _odc,
+    )
 
     block = 80_000
     first = bytearray(_afio_large_member(b"big", b"x" * 10, ino=999, uid=0))

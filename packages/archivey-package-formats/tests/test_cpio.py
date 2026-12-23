@@ -15,6 +15,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from archivey_package_formats import CPIO, cpio as cpio_module
+from archivey_package_formats.cpio import (
+    MAX_NAME_BYTES,
+    CpioReader,
+)
 
 import archivey
 from archivey import (
@@ -27,19 +32,18 @@ from archivey import (
     detect_format,
     open_archive,
 )
-from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode, SpecialFileDataContext
 from archivey.formats import SequentialReader
-from archivey.internal.backends.cpio_reader import (
-    MAX_NAME_BYTES,
-    CpioHandler,
-    CpioReader,
-)
 from archivey.internal.listing_limits import member_metadata_bytes
+from tests.cpio_samples import (
+    REGULAR as _FILE,
+    TRAILER,
+    afio_large_member as _afio_large_member,
+    newc as _newc,
+)
 from tests.streams_util import ShortReadBytesIO, open_mode
 
-CPIO = archivey.ArchiveFormat.CPIO
-DATA = Path(__file__).parent / "fixtures" / "cpio"
+DATA = Path(__file__).parents[3] / "tests" / "fixtures" / "cpio"
 
 # The tree make-archives.sh writes, as archivey lists it.
 CONTENT = {
@@ -219,7 +223,7 @@ def test_detection() -> None:
         info = detect_format(io.BytesIO((DATA / f"{name}.cpio").read_bytes()))
         assert info.format == CPIO, name
         assert info.detected_by == "magic"
-        assert info.provider == "archivey"
+        assert info.provider == "archivey-package-formats"
     # The binary variant has no ASCII magic: the probe finds it where probes run.
     probing = archivey.ArchiveyConfig(always_probe_content=True)
     data = (DATA / "gnu-bin.cpio").read_bytes()
@@ -271,15 +275,6 @@ def _binary(name: bytes) -> bytes:
         fields = (0o070707, 0, 1, 0o100644, 0, 0, 1, 0, 0, 0, len(stored), 0, 0)
         out += struct.pack("<13H", *fields) + stored + b"\0" * (len(stored) & 1)
     return out
-
-
-def test_the_binary_probe_answers_with_a_verdict() -> None:
-    """The probe knows yes from no, so it answers a match or no."""
-    probe = CpioHandler.probe
-    assert probe is not None
-    assert probe(_binary(b"hello")) is archivey.detection.DetectionConfidence.PROBABLE
-    assert probe(b"\xc7\x71" + b"\0" * 30) is DetectionConfidence.REJECTED
-    assert probe(b"not a cpio archive at all") is DetectionConfidence.REJECTED
 
 
 def test_a_big_endian_binary_archive() -> None:
@@ -472,25 +467,6 @@ def test_not_a_cpio_archive(tmp_path: Path) -> None:
     bad[6:14] = b"xxxxxxxx"
     with pytest.raises(CorruptionError, match="not a number"):
         open_archive(_archive(tmp_path, bytes(bad)), format="cpio")
-
-
-TRAILER = b"TRAILER!!!"
-_FILE = 0o100644
-
-
-def _newc(*members: tuple[bytes, int, int, int, bytes], nul: bool = True) -> bytes:
-    """A newc archive of (name, mode, inode, nlink, data) members, then the trailer.
-    ``nul=False`` leaves the first member's name without its NUL."""
-    out = bytearray()
-    for i, (name, mode, ino, nlink, data) in enumerate(
-        members + ((TRAILER, 0, 0, 1, b""),)
-    ):
-        stored = name if (i == 0 and not nul) else name + b"\0"
-        fields = (ino, mode, 0, 0, nlink, 0, len(data), 0, 0, 0, 0, len(stored), 0)
-        header = b"070701" + b"".join(b"%08X" % value for value in fields)
-        out += header + stored + bytes(-(len(header) + len(stored)) % 4)
-        out += data + bytes(-len(data) % 4)
-    return bytes(out)
 
 
 def test_each_newc_name_in_one_inode_reads_the_bytes_stored_with_it(
@@ -786,37 +762,6 @@ def _odc_member(
     return header + stored + data
 
 
-def _afio_large_member(
-    name: bytes,
-    data: bytes,
-    *,
-    ino: int,
-    uid: int,
-    xsize: int = 0,
-    mtime: int = 0x4B694A10,
-) -> bytes:
-    """A member under afio's large header, its fields laid out as libarchive reads
-    them: dev, ino, 'm', mode (octal), uid, gid, nlink, rdev, mtime, 'n', namesize,
-    flag, xsize, 's', filesize, ':'."""
-    stored = name + b"\0"
-    header = b"070727%08X%016Xm%06o%08X%08X%08X%08X%016Xn%04X%04X%04Xs%016X:" % (
-        0x63,
-        ino,
-        _FILE,
-        uid,
-        0,
-        1,
-        0,
-        mtime,
-        len(stored),
-        0,
-        xsize,
-        len(data),
-    )
-    assert len(header) == 116
-    return header + stored + data
-
-
 def _odc_trailer() -> bytes:
     return _odc_member(TRAILER, b"", ino=0)
 
@@ -974,3 +919,11 @@ def test_a_compressed_cpio_cut_in_its_footer_fails_after_listing_and_again() -> 
         for _ in range(2):
             failures = reader.verify_all().failures
             assert sorted(m.name for m, _e in failures) == ["a", "b"]
+
+
+def test_archive_text_in_a_refusal_is_escaped_once() -> None:
+    with pytest.raises(archivey.ArchiveyError) as info:
+        cpio_module._number(b"\x1b[2K", 16, "filesize", 0)
+    message = info.value.message
+    assert "\x1b" not in message
+    assert "\\x1b" in message and "\\\\x1b" not in message, message

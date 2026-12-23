@@ -8,7 +8,7 @@ A ``.deb`` is an ar archive of three members, in this order::
 
 The listing is what ``dpkg-deb -R`` unpacks: the data tar's members under their own
 names, and the control tar's under ``DEBIAN/``. ``debian-binary`` is not listed; opening
-the file with ``format=ArchiveFormat.AR`` gives the three ar members instead. Both tars
+the file with ``format="ar"`` gives the three ar members instead. Both tars
 are read through :meth:`ReaderContext.open_nested`, in the one forward pass, so a
 ``.deb`` reads from a pipe.
 
@@ -25,12 +25,12 @@ file: the walk holds it (it is part of the control tar, so it arrives first) and
 each data file its digest in ``ArchiveMember.hashes``, which a read then checks. A line
 that is not an MD5 and a name is skipped, as ``dpkg --verify`` skips it.
 
-The reader uses archivey's public names only, as a format added from outside would
-(``tests/test_plugin_modules_use_public_api.py`` checks), apart from the salvage
-search's names (``internal.salvage``, which has no plugin hook yet) and the ar
-reader's, which ships in the same plugin package. With ``ArchiveyConfig(salvage=...)``,
-damage to an ar header after ``debian-binary`` starts a search for the next one
-(``_search``), with the ar reader's header search and confirmation.
+The reader uses archivey's public names, apart from the salvage search's
+(``archivey.internal.salvage``), which has no public name yet
+(``tests/test_plugin_modules_use_public_api.py`` lists what it may use). With
+``ArchiveyConfig(salvage=...)``, damage to an ar header after ``debian-binary`` starts a
+search for the next one (``_search``), with the ar reader's header search and
+confirmation.
 
 Handbook page: ``dev-docs/formats/deb.md``.
 """
@@ -58,7 +58,6 @@ from archivey.formats import (
     SequentialFormatHandler,
     SequentialReader,
 )
-from archivey.internal.backends.ar_reader import AR_HEADER_SEARCH, ar_confirmed
 from archivey.internal.salvage import WalkSalvage, walk_salvage
 from archivey.terminal import quoted
 from archivey.types import (
@@ -71,6 +70,8 @@ from archivey.types import (
     MemberType,
     StreamFormat,
 )
+from archivey_package_formats import DEB
+from archivey_package_formats.ar import AR_HEADER_SEARCH, ar_confirmed
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -596,7 +597,7 @@ class DebHandler(SequentialFormatHandler):
     """Debian binary packages: ``.deb``, and the installer's ``.udeb`` and debug
     symbols' ``.ddeb``, which share the layout."""
 
-    format = ArchiveFormat.DEB
+    format = DEB
     extra_keys = (
         DebExtra.PACKAGE,
         DebExtra.VERSION,

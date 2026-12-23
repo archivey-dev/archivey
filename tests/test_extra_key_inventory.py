@@ -580,7 +580,7 @@ def test_every_archive_reads_with_only_the_keys_its_handler_declares() -> None:
     sources += [io.BytesIO(minimal_iso()), io.BytesIO(_PRODUCT)]
     shared = {key for key in _CONST_KEYS.values() if "." not in key}
     # Each lists the members of TARs inside it, with the TAR reader's keys.
-    of_a_tar = {ArchiveFormat.DEB, ArchiveFormat("makeself")}
+    of_a_tar = {ArchiveFormat("deb"), ArchiveFormat("makeself")}
     read: set[ArchiveFormat] = set()
     undeclared: dict[str, set[str]] = {}
     for source in sources:

@@ -4778,6 +4778,8 @@ def register_hint(registry: BackendRegistry, entry: HandlerEntry) -> None:
     assert entry.handler == provider_name(entry.handler, call="", param="")
     backend = _backend_class(entry, provider=entry.handler)
     backend.READS_FOR = entry.handler
+    # A probe here is archivey's own (``hint_checks``), as the table has no other code.
+    backend.CORE_PROBES = entry.probe is not None
     registry.register_hinted(backend)
     registry.set_provider(entry.format.container, entry.handler)
     for each in _spelled(entry):
@@ -4832,7 +4834,11 @@ def _register_hinted(
         behind_stub=bool(kept.SFX_MAGIC),
         stub_parser_scans=kept.SFX_PARSER_SCANS,
     )
-    registry.register_hinted(_backend_class(entry, provider=provider, load=load))
+    backend = _backend_class(entry, provider=provider, load=load)
+    if kept.CORE_PROBES:
+        backend.CONTENT_PROBES = kept.CONTENT_PROBES
+        backend.CORE_PROBES = True
+    registry.register_hinted(backend)
     return [
         f"{who}: this archivey does not know its {each}, so it is not used"
         for each in unknown

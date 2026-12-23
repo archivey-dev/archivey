@@ -311,6 +311,12 @@ class BackendRegistry:
             return None
         return self._providers[name]
 
+    def core_probes(self, name: ContainerFormat) -> bool:
+        """Whether the content probe of ``name``, a format archivey does not read
+        itself, is archivey's own check (``ReadBackend.CORE_PROBES``)."""
+        held = self._hinted.get(name)
+        return held is not None and held.CORE_PROBES
+
     def method_package(self, method: CompressionAlgorithm) -> str | None:
         """The distribution whose code decodes ``method``, or ``None`` for a method that
         archivey decodes."""
@@ -747,7 +753,7 @@ class BackendRegistry:
         format's place, so installing one changes no format archivey recognises.
         """
         probes: list[tuple[ArchiveFormat, ContentProbe]] = []
-        packaged = tuple(self._hinted.values())
+        packaged = [cls for cls in self._hinted.values() if not cls.CORE_PROBES]
         for cls in self._reader_classes:
             if cls not in packaged:
                 probes.extend(cls.CONTENT_PROBES)

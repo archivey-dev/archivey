@@ -686,7 +686,9 @@ def test_a_built_in_sequential_format_is_spelled_with_a_later_codec(
     path = tmp_path / "lib.bin"
     path.write_bytes(toy_compress((_FIXTURES / "ar" / "gnu.a").read_bytes()))
     with open_archive(path, format="ar.toy") as reader:
-        assert reader.format == ArchiveFormat(ContainerFormat.AR, StreamFormat("toy"))
+        assert reader.format == ArchiveFormat(
+            ContainerFormat("ar"), StreamFormat("toy")
+        )
         assert reader.members()
     with pytest.raises(ArchiveyUsageError):
         open_archive(path, format="tar.toy")

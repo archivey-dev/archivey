@@ -92,7 +92,7 @@ def test_a_named_check_is_importable() -> None:
 def test_a_lazy_check_names_the_function_it_stands_for() -> None:
     from archivey.internal.format_adapter import _lazy
 
-    path = "archivey.internal.backends.cpio_reader:_binary_probe"
+    path = "archivey.internal.hint_checks:binary_cpio"
     wrapper = _lazy(path)
     assert path in repr(wrapper)
 
@@ -161,12 +161,12 @@ def test_the_codecs_with_a_speed_up_each_container_s_reader_uses() -> None:
         c.SEVEN_Z: (Codec.DEFLATE, Codec.BZIP2),
         c.ZIP: (Codec.DEFLATE, Codec.BZIP2),
         c.SQUASHFS: (Codec.LZO,),
-        c.DEB: (Codec.GZIP, Codec.BZIP2),
     }
     for container in core_names(c):
         assert container_speedup_codecs(container) == expected.get(container, ())
     # Formats that a package of archivey's reads: the hint table has them.
     hinted = {
+        "deb": (Codec.GZIP, Codec.BZIP2),
         "rpm": (Codec.GZIP, Codec.BZIP2),
         "makeself": (Codec.GZIP, Codec.BZIP2, Codec.LZOP),
         "xar": (Codec.ZLIB, Codec.BZIP2),

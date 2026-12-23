@@ -31,10 +31,11 @@ members to it. The member order is then not quite the archive's. A group whose d
 never arrives (all its links empty, as for an empty file) is yielded at the trailer:
 the first as an empty ``FILE``, the rest as links to it.
 
-The reader is written against ``archivey.formats`` and archivey's public names, as a
-format added from outside would be (``tests/test_plugin_modules_use_public_api.py``
-checks), apart from the salvage search's names (``internal.salvage``, which has no
-plugin hook yet); core's format table registers its handler. With
+The reader is written against ``archivey.formats`` and archivey's public names, apart
+from the salvage search's (``archivey.internal.salvage``), which has no public name yet
+(``tests/test_plugin_modules_use_public_api.py`` lists what it may use). The binary
+variant's check for detection is archivey's own (``internal/hint_checks.py``), so that a
+binary CPIO is recognised without this package too. With
 ``ArchiveyConfig(salvage=...)`` the walk searches past damage for the next header
 (``_search``). Handbook page:
 ``dev-docs/formats/cpio.md``.
@@ -50,7 +51,6 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from archivey.detection import DetectionConfidence
 from archivey.diagnostics import (
     ArchiveEofContext,
     DiagnosticCode,
@@ -78,12 +78,12 @@ from archivey.internal.salvage import HeaderSearch, WalkSalvage, walk_salvage
 from archivey.terminal import quoted
 from archivey.types import (
     EXTRA_SPECIAL_FILE_TYPE,
-    ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
     CpioExtra,
     MemberType,
 )
+from archivey_package_formats import CPIO
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -860,27 +860,10 @@ class CpioReader(SequentialReader):
             scanned += len(chunk)
 
 
-def _binary_probe(prefix: bytes) -> DetectionConfidence:
-    """A binary CPIO header: the two-byte magic alone is too weak a signature, so the
-    header must also hold a name of the size it declares, ending in a NUL. The check
-    tells yes from no, so a match is ``PROBABLE``."""
-    if len(prefix) < 26:
-        return DetectionConfidence.REJECTED
-    for order, magic in (("<", _BINARY_LE), (">", _BINARY_BE)):
-        if prefix[:2] != magic:
-            continue
-        name_size = struct.unpack_from(f"{order}H", prefix, 20)[0]
-        end = 26 + name_size
-        if 1 < name_size and end <= len(prefix) and prefix[end - 1] == 0:
-            return DetectionConfidence.PROBABLE
-        return DetectionConfidence.REJECTED
-    return DetectionConfidence.REJECTED
-
-
 class CpioHandler(SequentialFormatHandler):
     """CPIO archives in the binary, odc, newc and crc variants: ``.cpio``."""
 
-    format = ArchiveFormat.CPIO
+    format = CPIO
     extra_keys = (CpioExtra.VARIANT,)
     extensions = (".cpio",)
     magic = (
@@ -890,7 +873,6 @@ class CpioHandler(SequentialFormatHandler):
         # afio's large header, on an archive whose first member needs it.
         Magic(0, _AFIO_LARGE),
     )
-    probe = staticmethod(_binary_probe)
     uses_encoding = True
 
     @override

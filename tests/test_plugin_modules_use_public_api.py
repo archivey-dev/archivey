@@ -25,9 +25,6 @@ from tests.public_names import assert_only_public_archivey, foreign_private_read
 # request that ports it, and comes out when it moves to a package under packages/, whose
 # modules are all held to the rule (``PACKAGE_MODULES``).
 PUBLIC_ONLY_MODULES = (
-    "archivey.internal.backends.ar_reader",
-    "archivey.internal.backends.cpio_reader",
-    "archivey.internal.backends.deb_reader",
     "archivey.internal.streams.codecs.unix_compress_codec",
     "archivey.internal.streams.codecs.unix_compress_decoder",
     "archivey.internal.streams.codecs.zip_legacy_codec",
@@ -96,10 +93,6 @@ SAME_PACKAGE = (
         "archivey.internal.backends.cd_sectors",
         "archivey.internal.backends.cd_sessions",
         "archivey.internal.backends.cue_sheet",
-    ),
-    (
-        "archivey.internal.backends.ar_reader",
-        "archivey.internal.backends.deb_reader",
     ),
     (
         # archivey-legacy-formats: LHA, ARJ, the DOS-era ZIP methods and ``.Z``, whose
@@ -200,15 +193,15 @@ def test_the_import_guard_admits_a_sibling_and_nothing_else_internal(
 ) -> None:
     probe = tmp_path / "probe.py"
     probe.write_text(
-        "from archivey.internal.backends.ar_reader import _HEADER_END, ArReader\n",
+        "from archivey.internal.backends.udif import _KOLY, parse_koly\n",
         encoding="utf-8",
     )
     assert_only_public_archivey(
-        str(probe), siblings=("archivey.internal.backends.ar_reader",)
+        str(probe), siblings=("archivey.internal.backends.udif",)
     )
     with pytest.raises(AssertionError):
         assert_only_public_archivey(
-            str(probe), siblings=("archivey.internal.backends.cpio_reader",)
+            str(probe), siblings=("archivey.internal.backends.apfs",)
         )
 
 

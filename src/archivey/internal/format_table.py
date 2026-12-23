@@ -143,26 +143,6 @@ class ModuleEntry:
 
 CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     HandlerEntry(
-        f"{_BACKENDS}.deb_reader:DebHandler",
-        ArchiveFormat.DEB,
-        uses_encoding=True,
-        extensions=(".deb", ".udeb", ".ddeb"),
-        magic=((0, b"!<arch>\ndebian-binary   "), (0, b"!<arch>\ndebian-binary/  ")),
-        sequential=True,
-        salvage=True,
-        # The compressed data tar.
-        speedup_codecs=(Codec.GZIP, Codec.BZIP2),
-    ),
-    HandlerEntry(
-        f"{_BACKENDS}.ar_reader:ArHandler",
-        ArchiveFormat.AR,
-        uses_encoding=True,
-        extensions=(".a", ".ar", ".lib"),
-        magic=((0, b"!<arch>\n"), (0, b"!<thin>\n")),
-        sequential=True,
-        salvage=True,
-    ),
-    HandlerEntry(
         f"{_BACKENDS}.arj_reader:ArjHandler",
         ArchiveFormat.ARJ,
         uses_encoding=True,
@@ -174,16 +154,6 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         stub_validator=f"{_BACKENDS}.arj_reader:validate_stub_hit",
         stub_parser_scans=True,
         replaceable=True,
-    ),
-    HandlerEntry(
-        f"{_BACKENDS}.cpio_reader:CpioHandler",
-        ArchiveFormat.CPIO,
-        uses_encoding=True,
-        extensions=(".cpio",),
-        magic=((0, b"070707"), (0, b"070701"), (0, b"070702"), (0, b"070727")),
-        probe=f"{_BACKENDS}.cpio_reader:_binary_probe",
-        sequential=True,
-        salvage=True,
     ),
     ModuleEntry(f"{_BACKENDS}.directory_reader:DirectoryReadBackend"),
     HandlerEntry(
@@ -343,10 +313,42 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         magic=((0, b"MSCF\0\0\0\0"),),
         replaceable=True,
     ),
+    HandlerEntry(
+        "archivey-package-formats",
+        ArchiveFormat("ar"),
+        uses_encoding=True,
+        extensions=(".a", ".ar", ".lib"),
+        magic=((0, b"!<arch>\n"), (0, b"!<thin>\n")),
+        sequential=True,
+        salvage=True,
+    ),
+    HandlerEntry(
+        "archivey-package-formats",
+        ArchiveFormat("deb"),
+        uses_encoding=True,
+        extensions=(".deb", ".udeb", ".ddeb"),
+        magic=((0, b"!<arch>\ndebian-binary   "), (0, b"!<arch>\ndebian-binary/  ")),
+        sequential=True,
+        salvage=True,
+        # The compressed data tar.
+        speedup_codecs=(Codec.GZIP, Codec.BZIP2),
+    ),
+    HandlerEntry(
+        "archivey-package-formats",
+        ArchiveFormat("cpio"),
+        uses_encoding=True,
+        extensions=(".cpio",),
+        magic=((0, b"070707"), (0, b"070701"), (0, b"070702"), (0, b"070727")),
+        # The binary variant has no signature long enough to go by.
+        probe="archivey.internal.hint_checks:binary_cpio",
+        sequential=True,
+        salvage=True,
+    ),
 )
 """The formats whose readers left archivey for a package of their own (the hint table,
-design.md §4). ``handler`` holds the name of that distribution, and no other field holds
-a dotted path: this is data only.
+design.md §4). ``handler`` holds the name of that distribution. The rest is data, except
+``probe``: a check of archivey's own (``hint_checks``), for a format whose signatures do
+not cover it. The package lists none for that format.
 
 Core keeps the format's name, its signatures, its extensions and the packages it reads
 with, so the file is recognised on every install. Where the package is missing,

@@ -29,10 +29,6 @@ added from outside would be: a ``*Handler`` declares the format and opens a
 
 - :mod:`.iso_reader` — ISO 9660, Joliet, Rock Ridge (:mod:`.iso9660`) and UDF
   (:mod:`.udf`)
-- :mod:`.ar_reader` — Unix ar
-- :mod:`.deb_reader` — Debian packages, an ar layer whose tars it reads through
-  ``ReaderContext.open_nested``
-- :mod:`.cpio_reader` — CPIO (binary, odc, newc, crc, afio)
 - :mod:`.squashfs_reader` — SquashFS 4.0
 - :mod:`.lha_reader` — LHA (header levels 0-3; stored, ``-lh1-``, ``-lh4-`` to
   ``-lh7-``, ``-lhx-``, ``-lk7-``, ``-lzs-``, ``-lz5-``)

@@ -800,7 +800,7 @@ def test_a_forward_only_walk_finds_what_a_seekable_one_finds(
 
 
 def _as_deb(data_tar: bytes) -> bytes:
-    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     return _ar(
         (b"debian-binary", b"2.0\n"),
@@ -1637,7 +1637,7 @@ def test_random_liars_never_break_the_salvage_listing(seed: int) -> None:
 
 
 def _truncated_deb(which: str) -> bytes:
-    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     files = [(f"./f{i}", b"q" * 3000) for i in range(5)]
     control = _deb_tar([("./control", CONTROL), *(files if which == "control" else [])])
@@ -1669,7 +1669,7 @@ def test_a_deb_whose_tar_is_cut_short_is_truncated(which: str, tmp_path: Path) -
 
 
 def _as_deb_gz(data_tar: bytes) -> bytes:
-    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     return _ar(
         (b"debian-binary", b"2.0\n"),
@@ -1726,7 +1726,7 @@ def test_a_view_data_tar_xz_shares_the_decoder_memory_cap() -> None:
     """An xz data.tar read through the view declares its working set against the
     deb's ``max_decoder_memory``, as over a forward stream: a cap below the xz
     dictionary refuses it."""
-    from tests.test_deb import _deb
+    from tests.deb_samples import deb as _deb
 
     deb = _deb(data_kind="xz")
     with open_archive(io.BytesIO(deb)) as reader:
@@ -1746,7 +1746,7 @@ def test_the_deb_walk_resumes_after_a_view_where_its_ar_header_is() -> None:
     read through it: the control.tar is a view too, and the data.tar's ar header
     after it reads at its offset. Extra ar members before the control.tar and the
     odd-size padding move the offsets."""
-    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     control = _deb_tar([("./control", CONTROL), ("./odd", b"x" * 1001)])
     data = _deb_tar([("./usr/a", b"a" * 333), ("./usr/b", b"b" * 70_001)])
@@ -1768,7 +1768,7 @@ def test_the_deb_walk_resumes_after_a_view_where_its_ar_header_is() -> None:
 
 
 def test_a_deb_with_a_damaged_data_tar_lists_past_the_damage() -> None:
-    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     tar = _build(12, max_size=2000)
     damaged = _zeroed(tar.data, tar.offsets[4], BLOCKSIZE)
@@ -1789,7 +1789,7 @@ def test_a_deb_s_damaged_data_tar_records_its_salvage_once() -> None:
     repeat reader: it salvages as the listing's did and records no
     ``ARCHIVE_REGION_SKIPPED``, ``MEMBER_FOUND_BY_SCAN`` or ``SALVAGE_UNAVAILABLE``
     again."""
-    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     tar = _build(12, max_size=2000)
     raw = _ar(
@@ -2650,7 +2650,7 @@ def test_a_decode_cap_in_salvage_of_an_inner_archive_lists_what_it_alone_lists(
     members the second pass finds in a gap included (review K19 on #1889: the
     package's ``max_decoded_bytes`` count stamped it as the package's, and the
     TAR's walk stopped at its first refusal)."""
-    from tests.test_deb import CONTROL, _ar, _tar as _deb_tar
+    from tests.deb_samples import CONTROL, ar as _ar, tar_of as _deb_tar
 
     data = _two_gaps()
     compressed = gzip.compress(data, 1)
