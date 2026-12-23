@@ -230,6 +230,11 @@ def probe(form: str) -> None:
                 _expect(f"pip install {LEGACY}" in str(exc), exc)
             else:
                 raise SystemExit("FAILED: DCL Implode data read without the package")
+        # Four methods of ZIP need the package, which is named once.
+        zip_support = archivey.format_availability("zip")
+        named = [part.unlocks for part in zip_support.missing if part.name == LEGACY]
+        _expect(zip_support.support.name == "PARTIAL", zip_support)
+        _expect(named == [("shrink", "implode", "reduce", "dcl_implode")], named)
         return
 
     # Found, and none of its code run by what does not need it.

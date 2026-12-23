@@ -27,6 +27,7 @@ from archivey.exceptions import (
     StreamNotSeekableError,
     UnsupportedFeatureError,
 )
+from archivey.internal import registry as registry_module
 from archivey.internal.base_reader import ReadBackend
 from archivey.internal.registry import BackendRegistry, get_registry
 from archivey.internal.streams import codecs as codecs_module
@@ -202,6 +203,40 @@ def test_zip_partial_when_optional_codecs_missing(
     assert {"inflate64", "backports.zstd"} <= missing_names
     # PARTIAL formats are still "supported" (readable for their common members).
     assert ArchiveFormat.ZIP in list_supported_formats()
+
+
+def test_a_package_that_brings_several_codecs_is_missing_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The four old ZIP methods come from one package, which a user installs once."""
+    legacy = {
+        codec: MissingComponent(
+            "archivey-legacy-formats", "pip install archivey-legacy-formats", (name,)
+        )
+        for codec, name in (
+            (codecs_module.Codec.SHRINK, "shrink"),
+            (codecs_module.Codec.IMPLODE, "implode"),
+            (codecs_module.Codec.REDUCE, "reduce"),
+            (codecs_module.Codec.DCL_IMPLODE, "dcl_implode"),
+        )
+    }
+    available = registry_module.is_codec_available
+    requirement = registry_module.codec_requirement
+    monkeypatch.setattr(
+        registry_module,
+        "is_codec_available",
+        lambda codec, *rest: codec not in legacy and available(codec, *rest),
+    )
+    monkeypatch.setattr(
+        registry_module,
+        "codec_requirement",
+        lambda codec, *rest: legacy.get(codec) or requirement(codec, *rest),
+    )
+    avail = format_availability(ArchiveFormat.ZIP)
+    assert avail.support is FormatSupport.PARTIAL
+    assert [part.unlocks for part in avail.missing if "legacy" in part.name] == [
+        ("shrink", "implode", "reduce", "dcl_implode")
+    ]
 
 
 @requires("archivey_legacy_formats")
