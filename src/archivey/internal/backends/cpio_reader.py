@@ -218,6 +218,8 @@ _BINARY_FIELDS = {
 }
 _ODC_WIDTHS = (6, 6, 6, 6, 6, 6, 6, 11, 6, 11)  # after the magic: 70 bytes
 _NEWC_FIELDS = 13  # 8 hexadecimal digits each, after the magic: 104 bytes
+# The smallest ASCII header, odc's: what one read may take of a later archive.
+_ODC_SIZE = 6 + sum(_ODC_WIDTHS)
 # afio's large header after the magic, as (offset, width, base, name), and its four
 # separator bytes: 110 bytes. The 4-byte flag at offset 84 is not read, as libarchive
 # does not read it: afio's -Z compresses each file and stores the compressed bytes
@@ -455,11 +457,11 @@ class CpioReader(SequentialReader):
                 yield from self._flush(groups, salvage, past_damage=damage is not None)
                 head = self._next_archive(stream)
                 at = stream.offset - len(head)
-                if head in _VARIANT_OF_MAGIC:
+                if head[:6] in _VARIANT_OF_MAGIC:
                     # The inode numbers of the archive before mean nothing in it.
                     groups.clear()
                     last_held = None
-                    variant = _VARIANT_OF_MAGIC[head]
+                    variant = _VARIANT_OF_MAGIC[head[:6]]
                     aligned = at if salvage is None else salvage.alignment_of(at)
                     base = base if aligned is None else aligned
                     continue
@@ -574,7 +576,7 @@ class CpioReader(SequentialReader):
         name are taken off: a writer may count several to align the data
         (``dracut-cpio``, ``gen_init_cpio -a``).
         A header of another variant than ``variant``, the walk's, is damage. ``head``
-        is the header's magic, where the walk has read it already."""
+        is what the walk has read of the header already: its magic at least, or nothing."""
         header = self._read_header(stream, variant, head)
         raw = stream.read_exact(header.name_size)
         if raw[-1:] != b"\0":
@@ -687,7 +689,8 @@ class CpioReader(SequentialReader):
         """The next header, whose first bytes are ``head``; one of another variant
         than ``walks``, the walk's variant once a header settled it, is damage."""
         offset = stream.offset - len(head)
-        magic = head or stream.read(2)
+        # What is read already of the fields after an ASCII magic.
+        magic, fields = head[:6] or stream.read(2), head[6:]
         if len(magic) < 2:
             if offset == 0 and not magic:
                 raise TruncatedError("CPIO archive is empty")
@@ -700,12 +703,12 @@ class CpioReader(SequentialReader):
         else:
             magic += stream.read_exact(6 - len(magic))
             if magic == _ODC:
-                header = self._odc_header(stream, offset)
+                header = self._odc_header(stream, offset, fields)
             elif magic == _AFIO_LARGE:
-                header = self._afio_large_header(stream, offset)
+                header = self._afio_large_header(stream, offset, fields)
             elif magic in (_NEWC, _CRC):
                 variant = Variant.NEWC if magic == _NEWC else Variant.CRC
-                header = self._newc_header(stream, variant, offset)
+                header = self._newc_header(stream, variant, offset, fields)
             else:
                 raise CorruptionError(f"No CPIO header at offset {offset}")
         if walks is not None and header.variant is not walks:
@@ -739,8 +742,8 @@ class CpioReader(SequentialReader):
             size_hi << 16 | size_lo,
         )
 
-    def _odc_header(self, stream: ForwardStream, offset: int) -> Header:
-        raw = stream.read_exact(sum(_ODC_WIDTHS))
+    def _odc_header(self, stream: ForwardStream, offset: int, raw: bytes) -> Header:
+        raw += stream.read_exact(sum(_ODC_WIDTHS) - len(raw))
         names = ("dev", "ino", "mode", "uid", "gid", "nlink", "rdev", "mtime")
         names += ("namesize", "filesize")
         values = []
@@ -763,9 +766,11 @@ class CpioReader(SequentialReader):
             size,
         )
 
-    def _afio_large_header(self, stream: ForwardStream, offset: int) -> Header:
+    def _afio_large_header(
+        self, stream: ForwardStream, offset: int, raw: bytes
+    ) -> Header:
         """afio's large header: an odc member whose fields need more digits."""
-        raw = stream.read_exact(_AFIO_LARGE_SIZE)
+        raw += stream.read_exact(_AFIO_LARGE_SIZE - len(raw))
         for at, separator in _AFIO_LARGE_SEPARATORS:
             if raw[at : at + 1] != separator:
                 raise CorruptionError(
@@ -798,9 +803,9 @@ class CpioReader(SequentialReader):
         )
 
     def _newc_header(
-        self, stream: ForwardStream, variant: Variant, offset: int
+        self, stream: ForwardStream, variant: Variant, offset: int, raw: bytes
     ) -> Header:
-        raw = stream.read_exact(8 * _NEWC_FIELDS)
+        raw += stream.read_exact(8 * _NEWC_FIELDS - len(raw))
         names = ("ino", "mode", "uid", "gid", "nlink", "mtime", "filesize")
         names += ("devmajor", "devminor", "rdevmajor", "rdevminor", "namesize", "check")
         values = [
@@ -896,23 +901,24 @@ class CpioReader(SequentialReader):
 
     def _next_archive(self, stream: ForwardStream) -> bytes:
         """After a trailer: the first bytes of the archive that follows its zero
-        padding, an ASCII CPIO magic or a compressor's (``_COMPRESSORS``). Empty when
-        there is none; other bytes within the first MiB are reported.
+        padding, from an ASCII CPIO magic or a compressor's (``_COMPRESSORS``) on.
+        Empty when there is none; other bytes within the first MiB are reported.
 
         A binary header is not looked for: two bytes are too weak a magic to tell it
         from other data, and no kernel reads one."""
         end = stream.offset
         head = b""
-        while not head and stream.offset - end < DEFAULT_TRAILING_SCAN:
-            # Four bytes at a time, since nothing read can be given back.
-            group = stream.read(4)
+        limit = end + DEFAULT_TRAILING_SCAN
+        while not head:
+            # Nothing read can be given back, so a read takes no more than the smallest
+            # header there may be: what it took goes on to the header's parse.
+            group = stream.read(min(_ODC_SIZE, limit - stream.offset))
             if not group:
                 return b""
             head = group.lstrip(b"\0")
-        if not head:
-            return b""
-        head += stream.read(6 - len(head))
-        if head in _VARIANT_OF_MAGIC or _compressor(head) is not None:
+        if len(head) < 6:
+            head += stream.read(6 - len(head))
+        if head[:6] in _VARIANT_OF_MAGIC or _compressor(head) is not None:
             return head
         at = stream.offset - len(head) - end
         self._context.report(

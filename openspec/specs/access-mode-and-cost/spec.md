@@ -432,7 +432,10 @@ reason is recorded here rather than rediscovered a fourth time:
   anything. Compare the rewind case (`seekable-decompressor-streams`), which has **no**
   open-time signal at all and is the reason that one does emit — if the case with no
   prior warning does not justify an ambient one, the case that already told you at open
-  certainly does not.
+  certainly does not. One file shape is known only later: a plain CPIO archive with a
+  compressed one after it (an initramfs) opens as `DIRECT`, and `reader.info` says
+  `SOLID` once the listing has reached the compressed part. Knowing it at open would
+  cost every plain CPIO a listing there, and this case emits nothing either.
 - A `warnings.warn` here would be about an archive, against the project rule that
   prefers structured diagnostics precisely because "a logging warning most applications
   never see is a surprise deferred, not avoided" (`VISION.md`). A `DeprecationWarning`

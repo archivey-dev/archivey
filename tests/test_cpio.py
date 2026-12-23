@@ -34,7 +34,7 @@ from archivey.diagnostics import (
     DiagnosticCode,
     SpecialFileDataContext,
 )
-from archivey.formats import SequentialReader
+from archivey.formats import ForwardStream, SequentialReader
 from archivey.internal.backends.cpio_reader import (
     MAX_NAME_BYTES,
     CpioHandler,
@@ -619,6 +619,49 @@ def test_a_later_archive_that_is_damaged_fails_after_the_first(tmp_path: Path) -
             for member in reader:
                 names.append(member.name)
         assert names[0] == "early"
+
+
+@pytest.mark.parametrize("variant", ["odc", "newc", "afio"])
+def test_a_later_archive_starts_at_any_byte(tmp_path: Path, variant: str) -> None:
+    """The search for the next archive may stop anywhere in its header."""
+    first = _newc((b"early", _FILE, 7, 1, b"x"))
+    second = {
+        "odc": _odc_member(b"late", b"data", ino=1) + _odc_trailer(),
+        "newc": _newc((b"late", _FILE, 8, 1, b"data")),
+        "afio": _afio_large_member(b"late", b"data", ino=1, uid=1) + _odc_trailer(),
+    }[variant]
+    for zeros in range(120):
+        with open_archive(_archive(tmp_path, first + bytes(zeros) + second)) as reader:
+            assert [m.name for m in reader.members()] == ["early", "late"], zeros
+            assert reader.read("late") == b"data"
+            assert reader.diagnostics.total_count == 0
+
+
+def test_the_padding_before_a_later_archive_is_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Up to 1 MiB of zeros, in reads of a header's size and not of a few bytes. What
+    follows more zeros than that is not looked at, so it is not reported either."""
+    first = _newc((b"early", _FILE, 7, 1, b"x"))
+    second = _newc((b"late", _FILE, 8, 1, b"data"))
+    reads = 0
+    read = ForwardStream.read
+
+    def counted(self: ForwardStream, size: int) -> bytes:
+        nonlocal reads
+        reads += 1
+        return read(self, size)
+
+    monkeypatch.setattr(ForwardStream, "read", counted)
+    for zeros, names in (
+        ((1 << 20) - 1, ["early", "late"]),
+        (1 << 20, ["early"]),
+        ((1 << 20) + 1, ["early"]),
+    ):
+        with open_archive(_archive(tmp_path, first + bytes(zeros) + second)) as reader:
+            assert [m.name for m in reader.members()] == names
+            assert reader.diagnostics.total_count == 0
+    assert reads < 3 * ((1 << 20) // 64)
 
 
 def test_a_second_binary_archive_is_reported(tmp_path: Path) -> None:

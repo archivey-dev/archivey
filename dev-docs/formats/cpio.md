@@ -169,10 +169,11 @@ These rules are part of the guarantee on files that hold several archives
 ([Guarantees](#guarantees), Reading an archive), with the same standing as the rules
 above.
 
-1. After a trailer, zero bytes are passed over, up to 1 MiB of them. A 6-byte magic of
-   odc, newc, crc or afio's large header there starts another archive. Its variant and
-   its inode numbers are its own: a hard link never names a file of another archive. Its
-   header needs no alignment, where the kernel wants a multiple of 4.
+1. After a trailer, zero bytes are passed over. What follows 1 MiB of them or more is
+   not looked at: it is neither listed nor reported. A 6-byte magic of odc, newc, crc or
+   afio's large header before that starts another archive. Its variant and its inode
+   numbers are its own: a hard link never names a file of another archive. Its header
+   needs no alignment, where the kernel wants a multiple of 4.
 2. The magic of gzip, bzip2, LZMA Alone, xz, lzop, LZ4's legacy format or Zstandard
    there starts a compressed archive: the list of the kernel's `lib/decompress.c`. It is
    read to the end of the file, and may hold several archives itself.
@@ -262,9 +263,12 @@ header can ask for:
 - Held newc and crc links are charged to the listing's limits as they are held
   (Guarantees, Limits). Each name can be 64 KiB, so a count alone would let a small
   compressed archive hold gigabytes.
-- The check for bytes after a trailer reads at most 1 MiB, and a file of many archives
-  is read once, forward. Compressed archives inside one another stop at the nesting
-  limit every format shares.
+- The check for bytes after a trailer reads at most 1 MiB, 76 bytes (the smallest ASCII
+  header) at a time, since nothing read can be given back. It runs again after each
+  archive in the file, so a file of nothing but trailers and padding pays it for every
+  byte ([No CPU or wall-clock bound](../threat-model.md#no-cpu-or-wall-clock-bound)).
+- A file of many archives is read once, forward. Compressed archives inside one another
+  stop at the nesting limit every format shares.
 
 ## 5. Sharp edges
 

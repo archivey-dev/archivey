@@ -572,6 +572,11 @@ archive cannot supply a count: a ZIP whose central directory walk met damage or
 stopped at `ListingLimits.max_members`. A ZIP reads its count from that walk, an index
 read rather than a scan of member data; reading `member_count` before the listing has
 walked the directory runs the walk.
+`is_solid` and `cost` SHALL hold from the open, except for a plain CPIO archive with a
+compressed one after it: there they say `False`, `REQUIRES_SCANNING` and `DIRECT` until
+the listing reaches the compressed archive, and `reader.info` read after that says
+`True`, `REQUIRES_DECOMPRESSION` and `SOLID`. `reader.cost` is the cost of the
+`reader.info` read last.
 
 #### Scenario: archive info matrix
 
