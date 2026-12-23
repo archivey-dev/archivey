@@ -478,7 +478,9 @@ def test_one_pull_request_leg_tests_a_case_ignoring_disk() -> None:
         s for s in jobs["test-main"]["steps"] if "case-ignoring" in s.get("name", "")
     )
     assert make["if"] == run["if"] == "matrix.case_ignoring_disk"
-    assert run["env"]["TMPDIR"] in make["run"]
+    # The last line of the make step: red when the disk keeps the two spellings apart.
+    probe = f"test -e {run['env']['TMPDIR']}/probe/README"
+    assert make["run"].rstrip().endswith(probe)
     assert "tests/test_extraction*.py" in run["run"]
 
 

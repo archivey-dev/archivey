@@ -530,9 +530,9 @@ jobs:
 
       # The tests that write to disk, again on a disk where `README` and `readme` are one
       # entry, as on a Mac by default. Otherwise such a disk is met first in the merge
-      # queue's macOS leg (the Windows leg differs: NTFS renames the entry to the new
-      # spelling, Linux keeps the old one). A step here and not a job of its own, so it
-      # takes no extra runner. It took 84 s on 4 cores (2026-12-23). The rows without the
+      # queue's macOS leg (the Windows leg differs: a rename over the entry takes the new
+      # spelling on NTFS and keeps the old one here). A step here and not a job of its own,
+      # so it takes no extra runner. It took 84 s on 4 cores (2026-12-23). The rows without the
       # `case_ignoring_disk` key skip it. The directory flag (`chattr +F`) can only be set
       # on an empty directory, and new directories inside inherit it. The `test` line
       # fails the step if the disk keeps the two spellings apart.
