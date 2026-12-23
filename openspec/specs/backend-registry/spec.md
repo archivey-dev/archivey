@@ -168,7 +168,7 @@ command from the same metadata exposed by `format_availability()`.
 | Case | Expected |
 | --- | --- |
 | `.zst` source opened with no zstd backend (before 3.14) | `PackageNotInstalledError` names `backports.zstd` and `pip install archivey[recommended]`; no `ImportError` |
-| `list_supported_formats()` with no optional package | ISO, native 7z/RAR and satisfied formats present; formats whose only backend or codec is missing absent |
+| `list_supported_formats()` with no optional package | Native 7z/RAR and satisfied formats present; formats whose only backend or codec is missing absent |
 
 ### Requirement: Codec availability and install hints come from descriptors
 
@@ -335,7 +335,8 @@ conservative answer.
 | `format_availability(ZIP).required_source` | `FORWARD_ONLY` — `pipe=True` reads a ZIP forward over its local headers |
 | `format_availability(RAR).required_source` | `FORWARD_ONLY` — `pipe=True` reads a single-volume RAR forward with RARLAB `unrar` 7.00 or later; without it the open raises `StreamNotSeekableError` naming the fix |
 | `format_availability(ISO \| SEVEN_Z \| FOLDER).required_source` | `SEEKABLE` |
-| ISO queried with every optional package absent | `support=FULL` **and** `required_source=SEEKABLE`: ISO needs no optional package |
+| ISO with `archivey-disk-images` installed and every other optional package absent | `support=FULL` **and** `required_source=SEEKABLE`: the package needs no other one |
+| ISO without `archivey-disk-images` | `support=NONE`, `missing` names the package, and `required_source=SEEKABLE` all the same |
 | `required_source <= reader.cost.stream_capability` for a format opened successfully from that source | `True` for every format/source pair the library accepts |
 
 #### Scenario: Speed-up packages are reported apart from missing ones

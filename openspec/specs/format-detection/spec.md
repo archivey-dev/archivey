@@ -1465,9 +1465,11 @@ magic runs first, so an uncompressed image whose disk is an ISO 9660 filesystem 
 at 32 769) SHALL be reported as `ISO` and read as one; the trailer is not consulted. The
 `.dmg` suffix SHALL NOT select the format: a file named `.dmg` with none of these
 signatures (a raw `hdiutil` UDRW disk, a renamed ZIP) is detected by its own bytes, as
-today. `format_availability(DMG)` SHALL be `FULL` with no optional package, with or
-without `cryptography`, as for encrypted members of other formats; opening an encrypted
-image without it SHALL raise `PackageNotInstalledError`.
+today. `format_availability(DMG)` SHALL be `FULL` once `archivey-dmg` is installed, with
+or without `cryptography`, as for encrypted members of other formats; opening an
+encrypted image without `cryptography` SHALL raise `PackageNotInstalledError`. Without
+`archivey-dmg` it SHALL be `NONE`, and the image is still detected: opening it raises
+`PackageNotInstalledError` naming `archivey-dmg`.
 
 #### Scenario: DMG detection matrix
 
