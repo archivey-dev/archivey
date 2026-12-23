@@ -270,10 +270,13 @@ reads them from memory (`SegmentedStream.remember`). After a wrong hint, the wal
 decodes again what the look decoded, once: from the segment's first byte to the hinted
 place, and past it at most the size that the header there declares. The archive's own
 sizes say how far the look goes, so what it decodes counts against `max_search_bytes`,
-and a look that would take more than is left is not made: the hint stays a hint. Several
-lost units in a row give a hint too, when the sizes of each lead to the next and the
-last lands on the segment. Once a segment's offset is unknown, every later segment's
-offset is unknown too: an offset counts from the start of the stream.
+and a look that would take more than is left is not made: the hint stays a hint. After a
+wrong hint, the search examines those bytes again and counts them again, so a wrong size
+can use up to half of what is left. Counting the look only when it succeeds would let a
+hostile file make one free look after each damaged unit. Several lost units in a row
+give a hint too, when the sizes of each lead to the next and the last lands on the
+segment. Once a segment's offset is unknown, every later segment's offset is unknown
+too: an offset counts from the start of the stream.
 
 ### 5. Container walks over segments
 

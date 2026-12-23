@@ -134,12 +134,13 @@ input fed to each trial decode SHALL also count. Bytes a structure step jumps ov
 NOT count. Decoding a segment SHALL NOT count against `max_search_bytes`, except what
 the walk decodes ahead to confirm a hinted offset: that SHALL count, and the walk SHALL
 NOT look ahead further than the budget left allows; the offset then stays unconfirmed.
-When the budget runs out, step 3's `search_limit` rule SHALL apply. With any
-`max_search_bytes`, `None` included, the search SHALL also stop under that rule when the
-work of its trial decodes that failed exceeds four times the bytes the finder examined
-plus 1 MiB; the record's message SHALL name that bound. Each lost compressed range SHALL
-be one `ARCHIVE_REGION_SKIPPED` with `reason="undecodable"`, in the layer of the codec's
-input.
+When the header is not at the hinted offset, the search that follows examines those
+bytes again, and they SHALL count again. When the budget runs out, step 3's
+`search_limit` rule SHALL apply. With any `max_search_bytes`, `None` included, the
+search SHALL also stop under that rule when the work of its trial decodes that failed
+exceeds four times the bytes the finder examined plus 1 MiB; the record's message SHALL
+name that bound. Each lost compressed range SHALL be one `ARCHIVE_REGION_SKIPPED` with
+`reason="undecodable"`, in the layer of the codec's input.
 
 #### Scenario: search accounting
 
