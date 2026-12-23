@@ -63,22 +63,28 @@ on:
 # the dependencies, CI, and every script outside `NOT_FULL`) runs only the pull request
 # set plus the free-threaded 3.15t leg (the `scope` job). Every job below runs on pull
 # requests unless it says otherwise. On a pull request: lint (with the script tests),
-# the `test` legs (Linux 3.11 and 3.15 [all], Linux 3.11 core-only, Windows 3.15 [all]),
-# free-threaded 3.13t, and one job with the structural benchmark and the LZO check
-# against liblzo2. A
-# pull request whose diff misses every `FULL` path runs lint alone, which runs the
-# script tests. Not on a pull request: the `test-queue` legs (3.15 core-only, macOS 3.15,
-# the 3.16 prerelease), 3.15t, the distribution unar packages and PyPy, plus the
-# minimum-versions leg (`test-lowest`) when the group changes the dependencies or CI. A
-# failure in any queued job takes the pull request out of the queue, except in the 3.16
-# prerelease leg, which is allowed to fail. Only on the daily run and a dispatch (so
-# before each release): the `test-daily` legs (Linux [all] on 3.12, 3.13 and 3.14,
-# macOS and Windows 3.11), the newest dependency releases (`test-newest`), the
-# minimum versions whatever changed, and the link parity soak (`link-parity-soak`).
-# The Atheris fuzz runs nightly in atheris-fuzz.yml, not here. The split exists
-# because the organization's runners are shared (20 jobs at once, 5 of them macOS):
-# full runs on every push kept the queue's runs waiting for a runner until they timed
-# out (2026-10-29). Dispatch this workflow on a branch to run everything before queueing.
+# the `test` and `test-main` legs (Linux 3.11 and 3.15 [all], Linux 3.11 core-only,
+# Windows 3.15 [all]), free-threaded 3.13t, and one job with the structural benchmark
+# and the LZO check against liblzo2. A pull request whose diff misses every `FULL` path
+# runs lint alone, which runs the script tests. A stacked pull request (its base is
+# another pull request's branch, not main) runs only lint, Linux 3.15 [all] and the
+# benchmark job: every push to a lower branch is merged up through the stack and re-runs
+# every leg of each one. On 2026-12-22 stacked pull requests used 1,575 of 4,336 runner
+# minutes in six and a half hours, and two pull requests at the front of the merge queue
+# timed out waiting for a runner. GitHub starts no new run when the base merges and the
+# pull request moves to main; the merge queue runs every leg before it merges. Not on a
+# pull request: the `test-queue` legs (3.15 core-only, macOS 3.15, the 3.16 prerelease),
+# 3.15t, the distribution unar packages and PyPy, plus the minimum-versions leg
+# (`test-lowest`) when the group changes the dependencies or CI. A failure in any queued
+# job takes the pull request out of the queue, except in the 3.16 prerelease leg, which
+# is allowed to fail. Only on the daily run and a dispatch (so before each release): the
+# `test-daily` legs (Linux [all] on 3.12, 3.13 and 3.14, macOS and Windows 3.11), the
+# newest dependency releases (`test-newest`), the minimum versions whatever changed, and
+# the link parity soak (`link-parity-soak`). The Atheris fuzz runs nightly in
+# atheris-fuzz.yml, not here. The split exists because the organization's runners are
+# shared (20 jobs at once, 5 of them macOS): full runs on every push kept the queue's
+# runs waiting for a runner until they timed out (2026-10-29). Dispatch this workflow on
+# a branch to run everything before queueing.
 # Pull request runs read the Actions caches saved on main, which only the daily run
 # saves now, so after a `uv.lock` change they may install cold until the next daily run
 # (or a dispatch on main).
@@ -129,10 +135,10 @@ jobs:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.scope.outputs.full != 'false') }}
-    # Linux runs on ubuntu-latest (26.04 as of 2026-11), except the 3.11 [all] leg here
-    # and the 3.11 [all-lowest] leg in `test-lowest`, which run on ubuntu-24.04: the min
-    # Python and the dependency floor also keep the older LTS image (GCC 13, libarchive
-    # 3.7, rpm 4) covered. Their check names say ubuntu-24.04.
+    # Linux runs on ubuntu-latest (26.04 as of 2026-11), except the 3.11 [all] leg in
+    # `test-main` and the 3.11 [all-lowest] leg in `test-lowest`, which run on
+    # ubuntu-24.04: the min Python and the dependency floor also keep the older LTS
+    # image (GCC 13, libarchive 3.7, rpm 4) covered. Their check names say ubuntu-24.04.
     runs-on: ${{ matrix.os }}
     # Backstop for a hang outside a test (install/sync). A hung *test* fails much sooner via
     # pytest's per-test --timeout; this just bounds the whole job so it can't run for hours.
@@ -149,21 +155,17 @@ jobs:
     # the scripts/ci/ci_run_native_modules.py steps are one process by design.
     # Force every uv sync/run in this job onto the matrix interpreter. Without this,
     # `.python-version` (3.11) wins and "py3.12/3.13/3.14" legs silently re-test 3.11.
-    # The legs split into four jobs, `test` here (every run), `test-queue` (not on pull
-    # requests), `test-lowest` (the minimum versions) and `test-daily` (daily and
-    # dispatched runs only), which share these steps through the YAML anchors `test-env`
-    # and `test-steps`. Check names stay `os / pyX / install` in all four.
+    # The legs split into several jobs, `test` here (every run), `test-main` (not on
+    # stacked pull requests), `test-queue` (not on pull requests), `test-lowest` (the
+    # minimum versions), `test-daily` and `test-newest` (daily and dispatched runs only),
+    # which share these steps through the YAML anchors `test-env` and `test-steps`. Check
+    # names stay `os / pyX / install` in all of them.
     env: &test-env
       UV_PYTHON: ${{ matrix.python-version }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Min and max Python on Linux [all], one core-only leg, and Windows on the max
-          # Python because it differs most from Linux. The rest are in `test-queue`,
-          # `test-lowest` and `test-daily`.
-          - { os: ubuntu-latest, python-version: "3.11", install: core-only }
-          - { os: ubuntu-24.04, python-version: "3.11", install: all }
           # The one leg that measures coverage. Nothing reads the result (there is no
           # upload and no threshold, see CONTRIBUTING.md), and tracing doubled the run on
           # 3.11 (measured 2026-10-02), where coverage uses the C tracer: every other leg
@@ -172,7 +174,6 @@ jobs:
           # addopts already sets, only because an empty string is false in a GitHub
           # expression: `matrix.coverage && '' || '--no-cov'` would give --no-cov here too.
           - { os: ubuntu-latest, python-version: "3.15", install: all, coverage: true }
-          - { os: windows-latest, python-version: "3.15", install: all }
 
     steps: &test-steps
       - uses: actions/checkout@v4
@@ -531,8 +532,8 @@ jobs:
   # `scripts/ci/ci_scope.py` (the library, the plugin packages, the library tests, the
   # dependencies, this CI, and every script outside the folders its NOT_FULL lists)
   # says `full=false`. On a pull request push that skips the library legs of the pull
-  # request set: `test`, `free-threaded-concurrency` and `benchmark` (which also runs
-  # the LZO check).
+  # request set: `test`, `test-main`, `free-threaded-concurrency` and `benchmark`
+  # (which also runs the LZO check).
   # Lint, which runs the script tests, still runs. In the merge queue those legs still
   # run, on the merged tree, so a script-only pull request is tested once before it
   # merges; `full=false` there skips the three queue-only jobs: `test-queue`,
@@ -579,6 +580,27 @@ jobs:
           echo "Paths considered: $(sort -u /tmp/paths.txt | wc -l); $decision" \
             >> "$GITHUB_STEP_SUMMARY"
 
+  # The other test legs of a pull request to main; also in the merge queue, the daily run
+  # and a dispatched run. Not on a stacked pull request (see the note at the top).
+  test-main:
+    name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
+    needs: scope
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30 # see `test`
+    env: *test-env
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The min Python on Linux [all] (`test` has the max), one core-only leg, and
+          # Windows on the max Python because it differs most from Linux. The rest are in
+          # `test-queue`, `test-lowest` and `test-daily`.
+          - { os: ubuntu-latest, python-version: "3.11", install: core-only }
+          - { os: ubuntu-24.04, python-version: "3.11", install: all }
+          - { os: windows-latest, python-version: "3.15", install: all }
+    steps: *test-steps
+
   # The test legs that run only past a pull request: in the merge queue, the daily run
   # and a dispatched run (see the note at the top). Same steps as `test`. In the merge
   # queue, only when `scope` says the group needs them.
@@ -602,7 +624,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Zero-dep core on the max Python (`test` has the min; the core path barely
+          # Zero-dep core on the max Python (`test-main` has the min; the core path barely
           # varies across point releases, so min/max is enough).
           - { os: ubuntu-latest, python-version: "3.15", install: core-only }
           # CPython 3.16 prerelease (3.16.0a1 as of 2026-11-04), allowed to fail. Core-only
@@ -611,7 +633,7 @@ jobs:
           # Move it to `all` once cffi builds there; drop `prerelease` and add the
           # classifier once 3.16.0 final is out.
           - { os: ubuntu-latest, python-version: "3.16", install: core-only, prerelease: true }
-          # macOS on the max Python (cross-platform path/symlink/junction surface; `test`
+          # macOS on the max Python (cross-platform path/symlink/junction surface; `test-main`
           # has Windows on the max, `test-daily` both on the min).
           - { os: macos-latest, python-version: "3.15", install: all }
     # These rows have no `coverage` key: it evaluates to null, so the steps pass
@@ -640,7 +662,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # ubuntu-24.04 keeps the older LTS image covered; see `test`.
+          # ubuntu-24.04 keeps the older LTS image covered; see `test-main`.
           - { os: ubuntu-24.04, python-version: "3.11", install: all-lowest }
     steps: *test-steps
 
@@ -854,7 +876,8 @@ jobs:
   #
   # 3.15t: no lz4 wheel for it (checked 2026-11-04, lz4 4.4.5), so lz4 builds from
   # source; cryptography ships cp315 wheels since 50.0 and keeps the GIL disabled there,
-  # as on 3.14t. 3.15t does not run on pull requests; 3.13t does.
+  # as on 3.14t. 3.15t does not run on pull requests; 3.13t does, unless the pull
+  # request is stacked.
   # Only `CI gate` is a required check, so the leg names are free. Every leg that is not
   # `core` takes the extras path, so no axis value can skip both suites.
   free-threaded-concurrency:
@@ -862,7 +885,7 @@ jobs:
       free-threaded-concurrency / py${{ matrix.python }} /
       ${{ matrix.install == 'core' && 'core' || 'core + GIL-safe extras' }}
     needs: scope
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.scope.outputs.full != 'false') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -1123,7 +1146,7 @@ jobs:
   gate:
     name: CI gate
     if: ${{ always() && github.event_name == 'merge_group' }}
-    needs: [scope, lint, test, test-queue, test-lowest, unar-distro-packages, free-threaded-concurrency, pypy, benchmark]
+    needs: [scope, lint, test, test-main, test-queue, test-lowest, unar-distro-packages, free-threaded-concurrency, pypy, benchmark]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
