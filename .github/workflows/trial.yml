@@ -1,0 +1,24 @@
+name: TestPyPI trial
+# Temporary branch only: installs what publish.yml put on TestPyPI, as a user would.
+on:
+  push:
+    branches: [claude/project-thread-pl8y2y-testpypi]
+permissions:
+  contents: read
+jobs:
+  trial:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.14" }
+          - { os: windows-latest, python: "3.13" }
+          - { os: macos-15-intel, python: "3.12" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python trial/run.py 0.7.0.dev1 archivey-legacy-formats archivey-package-formats
