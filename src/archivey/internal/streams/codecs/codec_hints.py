@@ -33,8 +33,8 @@ class CodecHint:
     """What archivey knows of one packaged codec.
 
     ``requirement`` is the library it cannot decode without, ``present`` whether that
-    library can be used here, and ``distribution`` the name ``pip`` installs it by, so
-    that the hint for a missing package installs both. ``missing_speedups`` gives the
+    library can be used here, and ``install_both`` the command that installs the package
+    and the library, for a listing where the package is missing. ``missing_speedups`` gives the
     absent libraries it would decode faster with. ``checks_content`` and
     ``checks_frames`` repeat the handler's ``checks_content`` and ``frame_check`` (set
     or not), so a listing runs none of its code. ``codec_name`` is the name messages
@@ -43,7 +43,7 @@ class CodecHint:
 
     requirement: MissingComponent | None = None
     present: Callable[[], bool] | None = None
-    distribution: str | None = None
+    install_both: str | None = None
     missing_speedups: Callable[[LibrariesOff], tuple[MissingComponent, ...]] | None = (
         None
     )
@@ -67,7 +67,7 @@ CODEC_HINTS: Mapping[Codec, CodecHint] = {
     Codec.LZ4: CodecHint(
         requirement=LZ4_REQUIREMENT,
         present=lambda: deps.lz4_frame is not None and deps.lz4_block is not None,
-        distribution="lz4",
+        install_both="pip install archivey-compressors lz4",
         checks_frames=True,
         skippable_frames=True,
         script_payload_check=check_lz4,
@@ -75,13 +75,13 @@ CODEC_HINTS: Mapping[Codec, CodecHint] = {
     Codec.LZ4_BLOCK: CodecHint(
         requirement=LZ4_REQUIREMENT,
         present=lambda: deps.lz4_block is not None,
-        distribution="lz4",
+        install_both="pip install archivey-compressors lz4",
         codec_name="lz4",
     ),
     Codec.MOZLZ4: CodecHint(
         requirement=LZ4_REQUIREMENT,
         present=lambda: deps.lz4_block is not None,
-        distribution="lz4",
+        install_both="pip install archivey-compressors lz4",
         codec_name="mozlz4",
     ),
     Codec.BROTLI: CodecHint(
@@ -89,7 +89,7 @@ CODEC_HINTS: Mapping[Codec, CodecHint] = {
             OptionalLibrary.BROTLI, "pip install archivey[recommended]", ("brotli",)
         ),
         present=lambda: deps.brotli.available(),
-        distribution="brotli",
+        install_both="pip install archivey-compressors brotli",
         codec_name="brotli",
     ),
     Codec.BZIP3: CodecHint(
@@ -97,7 +97,8 @@ CODEC_HINTS: Mapping[Codec, CodecHint] = {
             OptionalLibrary.BZIP3, "pip install archivey[bzip3]", ("bzip3",)
         ),
         present=lambda: deps.bzip3.available(),
-        distribution="bzip3",
+        # The extra, for its floor on the library's version.
+        install_both="pip install archivey[bzip3]",
         checks_content=True,
         codec_name="bzip3",
     ),

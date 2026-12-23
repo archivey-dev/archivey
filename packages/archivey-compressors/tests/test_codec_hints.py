@@ -28,3 +28,7 @@ def test_a_hint_repeats_what_the_handler_declares(entry: PackagedCodec) -> None:
     ]
     assert hint.checks_content is handler.checks_content
     assert hint.checks_frames is (handler.frame_check is not None)
+    assert (hint.requirement is None) == (not handler.requires)
+    assert (hint.install_both is None) == (hint.requirement is None)
+    if hint.requirement is not None:
+        assert hint.requirement.install_hint == handler.install_hint

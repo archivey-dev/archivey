@@ -240,8 +240,8 @@ class StreamFormat(OpenName):
     LZOP: ClassVar[StreamFormat] = moved_name(
         "lzo", package="archivey-compressors", instead='StreamFormat("lzo")'
     )
-    """Deprecated: the package ``archivey-compressors`` decodes ``lzop``'s ``.lzo`` files. Write
-    ``StreamFormat("lzo")`` here."""
+    """Deprecated: the package ``archivey-compressors`` decodes ``lzop``'s ``.lzo``
+    files. Write ``StreamFormat("lzo")`` here."""
     BZIP3: ClassVar[StreamFormat] = moved_name(
         "bz3", package="archivey-compressors", instead='StreamFormat("bz3")'
     )
@@ -250,13 +250,13 @@ class StreamFormat(OpenName):
     MOZLZ4: ClassVar[StreamFormat] = moved_name(
         "mozlz4", package="archivey-compressors", instead='StreamFormat("mozlz4")'
     )
-    """Deprecated: the package ``archivey-compressors`` decodes Firefox's mozlz4 files. Write
-    ``StreamFormat("mozlz4")`` here."""
+    """Deprecated: the package ``archivey-compressors`` decodes Firefox's
+    mozlz4 files. Write ``StreamFormat("mozlz4")`` here."""
     SNAPPY: ClassVar[StreamFormat] = moved_name(
         "sz", package="archivey-compressors", instead='StreamFormat("sz")'
     )
-    """Deprecated: the package ``archivey-compressors`` decodes Snappy's ``.sz`` files. Write
-    ``StreamFormat("sz")`` here."""
+    """Deprecated: the package ``archivey-compressors`` decodes Snappy's
+    ``.sz`` files. Write ``StreamFormat("sz")`` here."""
     PBZX: ClassVar[StreamFormat] = moved_name(
         "pbzx", package="archivey-package-formats", instead='StreamFormat("pbzx")'
     )

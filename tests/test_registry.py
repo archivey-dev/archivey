@@ -27,10 +27,11 @@ from archivey.exceptions import (
     StreamNotSeekableError,
     UnsupportedFeatureError,
 )
-from archivey.internal import registry as registry_module
+from archivey.internal import autoload, registry as registry_module
 from archivey.internal.base_reader import ReadBackend
 from archivey.internal.registry import BackendRegistry, get_registry
 from archivey.internal.streams import codecs as codecs_module
+from archivey.internal.streams.codecs.registry import stream_codec
 from archivey.types import (
     ContainerFormat,
     FormatSupport,
@@ -237,6 +238,28 @@ def test_a_package_that_brings_several_codecs_is_missing_once(
     assert avail.support is FormatSupport.PARTIAL
     assert [part.unlocks for part in avail.missing if "legacy" in part.name] == [
         ("shrink", "implode", "reduce", "dcl_implode")
+    ]
+
+
+def test_codecs_of_one_missing_package_share_one_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """7z's Brotli and LZ4 come from one package, and each needs a library besides."""
+    monkeypatch.delitem(autoload._state.packages, "archivey-compressors", raising=False)
+    monkeypatch.setattr(autoload, "is_off", lambda: False)
+    for codec in (codecs_module.Codec.BROTLI, codecs_module.Codec.LZ4):
+        monkeypatch.setattr(stream_codec(codec), "entry", None)
+    parts = [
+        part
+        for part in format_availability(ArchiveFormat.SEVEN_Z).missing
+        if part.name == "archivey-compressors"
+    ]
+    assert parts == [
+        MissingComponent(
+            "archivey-compressors",
+            "pip install archivey-compressors brotli lz4",
+            ("brotli", "lz4"),
+        )
     ]
 
 

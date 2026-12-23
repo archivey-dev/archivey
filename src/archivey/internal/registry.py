@@ -1185,12 +1185,17 @@ _before_core: tuple[tuple[Callable[[], None], ...], dict[str, ArchiveFormat]] | 
 
 
 def _add_missing(missing: list[MissingComponent], part: MissingComponent) -> None:
-    """Add ``part`` to ``missing``, or what it unlocks to the entry already there for the
-    same install: one package can bring several of a container's codecs."""
+    """Add ``part`` to ``missing``, or to the entry already there for the same package:
+    one package can bring several of a container's codecs. The one entry names all that
+    they unlock. When the commands differ, as when each codec needs a library of its own
+    besides the package, the entry's command installs the words of both."""
     for index, entry in enumerate(missing):
-        if entry == dataclasses.replace(part, unlocks=entry.unlocks):
+        if (entry.name, entry.reason) == (part.name, part.reason):
+            words = [*entry.install_hint.split(), *part.install_hint.split()]
             missing[index] = dataclasses.replace(
-                entry, unlocks=entry.unlocks + part.unlocks
+                entry,
+                install_hint=" ".join(dict.fromkeys(words)),
+                unlocks=entry.unlocks + part.unlocks,
             )
             return
     missing.append(part)

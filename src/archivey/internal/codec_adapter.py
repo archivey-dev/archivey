@@ -1324,13 +1324,10 @@ class PackagedCodec(PluginCodec):
             from archivey.internal.autoload import missing_package
 
             missing = missing_package(self.package, self.name)
-            if self.hint is not None and self.hint.distribution is not None:
+            both = self.hint.install_both if self.hint is not None else None
+            if both and missing.install_hint == f"pip install {self.package}":
                 # One command brings the package and the library it decodes with.
-                bare = f"pip install {self.package}"
-                if missing.install_hint == bare:
-                    missing = replace(
-                        missing, install_hint=f"{bare} {self.hint.distribution}"
-                    )
+                missing = replace(missing, install_hint=both)
             return replace(missing, unlocks=(self.stream_name,))
         if self.requirement is not None:
             return StreamCodec.requirement_under(self, excluded)

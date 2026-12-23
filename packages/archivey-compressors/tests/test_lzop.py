@@ -302,7 +302,7 @@ def test_only_an_end_marker_of_length_3_ends_a_block(
         if ok:
             assert stream.read() == b"a" * 100
         else:
-            # The message is the decoder's own; tests/test_lzo.py checks the Python one.
+            # The message is the decoder's own; test_lzo.py checks the Python one.
             with pytest.raises(CorruptionError):
                 stream.read()
 
