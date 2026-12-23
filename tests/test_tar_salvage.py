@@ -59,7 +59,7 @@ from archivey.internal.backends.tar.parser import (
 from archivey.internal.callback_scope import own_refusal
 from archivey.internal.diagnostics_collector import collector_from_config
 from archivey.internal.salvage import WINDOW_SIZE, SalvageState
-from tests.conftest import requires_zstd
+from tests.conftest import requires, requires_zstd
 from tests.salvage_util import SALVAGE, salvage_kwargs, with_salvage
 
 # ---------------------------------------------------------------------------
@@ -907,9 +907,9 @@ def _headers_after_a_liar() -> bytes:
 def _as_makeself(data_tar: bytes) -> bytes:
     """``data_tar`` as the gzip payload of a makeself archive, whose TAR reader is
     built forward-only (``streaming=True`` over the payload's stream)."""
-    from tests.test_makeself import _with_payloads
+    from tests.makeself_samples import with_payloads
 
-    return _with_payloads([gzip.compress(data_tar, compresslevel=1)])
+    return with_payloads([gzip.compress(data_tar, compresslevel=1)])
 
 
 def _flags(listing: _Listing) -> dict[str, tuple[int, bool]]:
@@ -1041,6 +1041,7 @@ def test_a_gzip_tar_lists_what_the_same_tar_lists(data: bytes) -> None:
     assert _flags(gzipped) == _flags(direct)
 
 
+@requires("archivey_package_formats")
 def test_a_forward_only_tar_inside_another_archive_stays_on_the_hold() -> None:
     """A TAR read forward-only inside another archive (a makeself payload, read
     from its decoder) keeps the rule of the 4 MiB hold: a found member bigger than
@@ -1082,6 +1083,7 @@ def test_a_deb_extracts_a_member_bigger_than_the_hold(tmp_path: Path) -> None:
     assert written == {name: content for name, _, content in direct.members}
 
 
+@requires("archivey_package_formats")
 def test_a_forward_only_walk_searches_back_inside_a_size_that_lies() -> None:
     """A trusted size that lies by more than the hold, on a forward-only walk (a
     makeself payload): the block where it ends is no header, so the search goes
@@ -1526,7 +1528,15 @@ def test_a_gzip_tar_with_many_big_found_members_decodes_twice_at_most(
 @pytest.mark.parametrize(
     "claimed", [pytest.param(3 << 20, id="3MiB"), pytest.param(8 << 20, id="8MiB")]
 )
-@pytest.mark.parametrize("wrap", ["gzip", "deb", "deb-gzip", "makeself"])
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        "gzip",
+        "deb",
+        "deb-gzip",
+        pytest.param("makeself", marks=requires("archivey_package_formats")),
+    ],
+)
 def test_a_lying_size_still_lists_the_members_after_it(claimed: int, wrap: str) -> None:
     """A found header that claims more than the archive holds (3 MiB, inside the
     hold, or 8 MiB, past it and past the end): every member after it is listed,
@@ -1549,7 +1559,16 @@ def test_a_lying_size_still_lists_the_members_after_it(claimed: int, wrap: str) 
 @pytest.mark.parametrize(
     "claimed", [pytest.param(8 << 20, id="8MiB"), pytest.param(1 << 30, id="1GiB")]
 )
-@pytest.mark.parametrize("wrap", ["plain", "gzip", "deb", "deb-gzip", "makeself"])
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        "plain",
+        "gzip",
+        "deb",
+        "deb-gzip",
+        pytest.param("makeself", marks=requires("archivey_package_formats")),
+    ],
+)
 def test_a_reached_size_past_the_end_lists_the_members_after_it(
     claimed: int, wrap: str
 ) -> None:

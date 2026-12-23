@@ -32,7 +32,6 @@ added from outside would be: a ``*Handler`` declares the format and opens a
 - :mod:`.ar_reader` — Unix ar
 - :mod:`.deb_reader` — Debian packages, an ar layer whose tars it reads through
   ``ReaderContext.open_nested``
-- :mod:`.makeself_reader` — makeself ``.run`` installers (a shell header, then TARs)
 - :mod:`.cpio_reader` — CPIO (binary, odc, newc, crc, afio)
 - :mod:`.squashfs_reader` — SquashFS 4.0
 - :mod:`.cab_reader` — Microsoft cabinets (stored, MSZIP, LZX)

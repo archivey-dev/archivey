@@ -33,6 +33,7 @@ from tests.rpm_builder import RpmFile, RpmPackage, build_rpm
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RPM = ArchiveFormat("rpm")
+MAKESELF = ArchiveFormat("makeself")
 XAR = ArchiveFormat("xar")
 PKG = ArchiveFormat("pkg")
 PBZX = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("pbzx"))
@@ -172,6 +173,12 @@ def test_an_rpm_without_the_package_is_refused_by_name(tmp_path: Path) -> None:
             lambda: ContainerFormat.RPM,
             ContainerFormat("rpm"),
             'ContainerFormat("rpm")',
+        ),
+        (lambda: ArchiveFormat.MAKESELF, MAKESELF, "archivey_package_formats.MAKESELF"),
+        (
+            lambda: ContainerFormat.MAKESELF,
+            MAKESELF.container,
+            'ContainerFormat("makeself")',
         ),
         (lambda: ArchiveFormat.XAR, XAR, "archivey_package_formats.XAR"),
         (lambda: ContainerFormat.XAR, XAR.container, 'ContainerFormat("xar")'),

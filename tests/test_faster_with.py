@@ -62,7 +62,8 @@ def test_payload_and_member_containers_report_rapidgzip(
         formats += [ArchiveFormat(name) for name in ("rpm", "xar", "pkg")]
     for fmt in formats:
         assert _names(fmt) == ["rapidgzip"], fmt
-    assert _names(ArchiveFormat.MAKESELF) == ["rapidgzip", "compress_utils"]
+    if has_package("archivey_package_formats"):
+        assert _names(ArchiveFormat("makeself")) == ["rapidgzip", "compress_utils"]
 
 
 @pytest.mark.parametrize(

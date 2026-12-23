@@ -1,5 +1,6 @@
 """Software package formats for archivey (https://archivey-dev.github.io/archivey/):
-RPM packages, XAR archives, macOS installer packages and their pbzx payloads.
+RPM packages, makeself installers, XAR archives, and macOS installer packages with
+their pbzx payloads.
 
 Installing this package is enough: archivey finds it, and ``open_archive("x.rpm")``
 works. Each format has a constant here, for a call that names it::
@@ -13,11 +14,16 @@ from __future__ import annotations
 
 from archivey import ArchiveFormat, ContainerFormat, StreamFormat
 
-__all__ = ["PBZX", "PKG", "RPM", "XAR"]
+__all__ = ["MAKESELF", "PBZX", "PKG", "RPM", "XAR"]
 
 RPM = ArchiveFormat("rpm")
 """An RPM package, binary or source: its files, listed from its header, with their data
 from the CPIO payload that follows. Read in one forward pass, so from a pipe too."""
+
+MAKESELF = ArchiveFormat("makeself")
+"""A makeself self-extracting archive (a ``.run`` installer): a shell script that states
+where its payloads start, followed by one or more compressed TARs. Its files are the
+TARs' files, payload after payload. Read in one forward pass, so from a pipe too."""
 
 XAR = ArchiveFormat("xar")
 """A XAR archive (``.xar``), listed as the archive holds it: a macOS installer package's

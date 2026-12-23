@@ -14,6 +14,8 @@ import tarfile
 from pathlib import Path
 
 import pytest
+from archivey_package_formats import MAKESELF, makeself
+from archivey_package_formats.makeself import MakeselfReader
 
 import archivey
 from archivey import (
@@ -34,15 +36,16 @@ from archivey.config import DecoderLimits, ListingLimits
 from archivey.diagnostics import DiagnosticCode
 from archivey.formats import SequentialReader
 from archivey.internal import registry
-from archivey.internal.backends import makeself_reader
-from archivey.internal.backends.makeself_reader import MakeselfReader
 from archivey.types import BackendUse, Verification
 from tests.conftest import requires_zstd
+from tests.makeself_samples import (
+    DATA,
+    rebuilt as _rebuilt,
+    split as _split,
+    with_payloads as _with_payloads,
+)
 from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO
-
-MAKESELF = archivey.ArchiveFormat.MAKESELF
-DATA = Path(__file__).parent / "fixtures" / "makeself"
 
 # What make-runs.sh packs: makeself tars the folder from inside it.
 FILES = {
@@ -163,27 +166,6 @@ def test_the_reader_is_a_sequential_reader() -> None:
 
 
 # Damage -------------------------------------------------------------------------
-
-
-def _split(data: bytes) -> tuple[bytes, bytes]:
-    """A fixture's header and payloads."""
-    skip = int(re.search(rb'^skip="([0-9]+)"$', data, re.MULTILINE).group(1))
-    end = 0
-    for _ in range(skip):
-        end = data.index(b"\n", end) + 1
-    return data[:end], data[end:]
-
-
-def _rebuilt(header: bytes, payloads: bytes) -> bytes:
-    """``header`` with its ``skip`` line set to its line count, then ``payloads``."""
-    header = re.sub(
-        rb'^skip="[0-9]+"$',
-        b'skip="%d"' % header.count(b"\n"),
-        header,
-        count=1,
-        flags=re.MULTILINE,
-    )
-    return header + payloads
 
 
 def _edited(old: bytes, new: bytes, name: str = "gzip-2.7.1.run") -> bytes:
@@ -441,9 +423,7 @@ def test_the_header_is_read_in_one_pass(
             return self._pattern.search(buffer, pos, *end)
 
     for name in ("_VALUE", "_LINE_ASSIGNMENT", "_OLD_OFFSET"):
-        monkeypatch.setattr(
-            makeself_reader, name, Counting(getattr(makeself_reader, name))
-        )
+        monkeypatch.setattr(makeself, name, Counting(getattr(makeself, name)))
 
     def find(buffer: bytearray, start: int) -> int:
         found = buffer.find(b"\n", start)
@@ -454,8 +434,8 @@ def test_the_header_is_read_in_one_pass(
         scanned[0] += len(buffer) - start + 1
         return buffer.rfind(b"\n", start)
 
-    monkeypatch.setattr(makeself_reader, "_find_newline", find)
-    monkeypatch.setattr(makeself_reader, "_rfind_newline", rfind)
+    monkeypatch.setattr(makeself, "_find_newline", find)
+    monkeypatch.setattr(makeself, "_rfind_newline", rfind)
     with pytest.raises(TruncatedError, match=error):
         open_archive(io.BytesIO(data), format=MAKESELF)
     assert scanned[0] <= 3 * len(data)
@@ -463,12 +443,12 @@ def test_the_header_is_read_in_one_pass(
 
 def test_base64_reads_on_after_padding_as_gnu_base64_does() -> None:
     """``base64 -d -i`` decodes text after a padded group as more base64."""
-    assert makeself_reader._decode_base64(b"QQ==QUJD") == b"AABC"
-    assert makeself_reader._decode_base64(b"QUJD") == b"ABC"
+    assert makeself._decode_base64(b"QQ==QUJD") == b"AABC"
+    assert makeself._decode_base64(b"QUJD") == b"ABC"
 
 
 def test_base64_padding_inside_a_group_is_damage() -> None:
-    reader = makeself_reader._Base64Reader(io.BytesIO(b"Q=Q=QUJD"), 0)
+    reader = makeself._Base64Reader(io.BytesIO(b"Q=Q=QUJD"), 0)
     with pytest.raises(CorruptionError, match="not valid base64"):
         reader.read()
 
@@ -507,7 +487,7 @@ def test_forced_makeself_reads_as_detection_does() -> None:
 
 def test_cksum_matches_posix() -> None:
     for data, expected in ((b"123456789", 930766865), (b"", 4294967295)):
-        crc = makeself_reader._Cksum()
+        crc = makeself._Cksum()
         crc.update(data[:4])
         crc.update(data[4:])
         assert crc.value() == expected
@@ -542,7 +522,7 @@ def test_cksum_matches_posix() -> None:
 def test_payload_commands(
     command: bytes, decrypt: bytes, expected: tuple[StreamFormat, str | None]
 ) -> None:
-    assert makeself_reader._decoders(command, decrypt) == expected
+    assert makeself._decoders(command, decrypt) == expected
 
 
 def _empty_tar_gz() -> bytes:
@@ -550,28 +530,6 @@ def _empty_tar_gz() -> bytes:
     with tarfile.open(fileobj=buffer, mode="w"):
         pass
     return gzip.compress(buffer.getvalue(), mtime=0)
-
-
-def _with_payloads(payloads: list[bytes]) -> bytes:
-    """The 2.7.1 fixture's header over ``payloads``, its sizes and digests listed for
-    each (all-zero digests: makeself writes those where it computed none)."""
-    header, _ = _split((DATA / "gzip-2.7.1.run").read_bytes())
-    lists = {
-        b"CRCsum": b" ".join(b"0" for _ in payloads),
-        b"MD5": b" ".join(b"0" * 32 for _ in payloads),
-        b"SHA": b"",
-        b"filesizes": b" ".join(b"%d" % len(p) for p in payloads),
-        b"totalsize": b"%d" % sum(len(p) for p in payloads),
-    }
-    for name, value in lists.items():
-        header, count = re.subn(
-            rb'^%s="[^"]*"$' % name,
-            lambda _, n=name, v=value: b'%s="%s"' % (n, v),
-            header,
-            flags=re.MULTILINE,
-        )
-        assert count == 1, name
-    return header + b"".join(payloads)
 
 
 @pytest.mark.parametrize(
@@ -603,8 +561,8 @@ def test_the_payload_count_is_checked_before_the_lists_are_built(
     # Each listed value becomes an object, so a long list costs memory before any
     # check on its length could run.
     parsed: list[str] = []
-    real = makeself_reader._number
-    real_hex = makeself_reader._hex
+    real = makeself._number
+    real_hex = makeself._hex
 
     def number(raw: bytes, what: str) -> int:
         parsed.append(what)
@@ -614,8 +572,8 @@ def test_the_payload_count_is_checked_before_the_lists_are_built(
         parsed.append(what)
         return real_hex(raw, what, length)
 
-    monkeypatch.setattr(makeself_reader, "_number", number)
-    monkeypatch.setattr(makeself_reader, "_hex", hex_digest)
+    monkeypatch.setattr(makeself, "_number", number)
+    monkeypatch.setattr(makeself, "_hex", hex_digest)
     config = ArchiveyConfig(listing_limits=ListingLimits(max_members=10))
     with pytest.raises(ResourceLimitError, match="max_members=10"):
         open_archive(io.BytesIO(_with_payloads([_empty_tar_gz()] * 11)), config=config)
@@ -662,7 +620,7 @@ def _tar(name: str, data: bytes) -> bytes:
 def _with_payload(name: str, payload: bytes) -> bytes:
     """``name``'s header over ``payload``, its CRC, MD5 and sizes recomputed."""
     header, _ = _split((DATA / name).read_bytes())
-    crc = makeself_reader._Cksum()
+    crc = makeself._Cksum()
     crc.update(payload)
     header = re.sub(
         rb'^CRCsum="[0-9]+"$', b'CRCsum="%d"' % crc.value(), header, flags=re.MULTILINE
@@ -881,7 +839,7 @@ def test_the_decryption_is_in_the_backends_used() -> None:
 
 def test_the_tar_check_needs_a_valid_header_checksum() -> None:
     header = bytearray(_tar("x.txt", b"xyz")[:512])
-    starts = makeself_reader._starts_payload
+    starts = makeself._starts_payload
     assert starts(bytes(header), StreamFormat.UNCOMPRESSED)
     header[0] ^= 1
     assert not starts(bytes(header), StreamFormat.UNCOMPRESSED)
@@ -951,4 +909,4 @@ def test_the_compress_check_takes_only_the_flags_compress_writes(
     flags: int, taken: bool
 ) -> None:
     start = b"\x1f\x9d" + bytes([flags]) + bytes(13)
-    assert makeself_reader._starts_payload(start, StreamFormat.UNIX_COMPRESS) is taken
+    assert makeself._starts_payload(start, StreamFormat.UNIX_COMPRESS) is taken

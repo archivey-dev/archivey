@@ -130,11 +130,14 @@ class ContainerFormat(OpenName):
     """Deprecated: the package ``archivey-package-formats`` reads RPM packages and has
     their constant, ``archivey_package_formats.RPM``. Write ``ContainerFormat("rpm")``
     here."""
-    MAKESELF: ClassVar[ContainerFormat] = core_name("makeself")
-    """A makeself self-extracting archive (a ``.run`` installer): a shell script that
-    states where its payloads start, followed by one or more compressed TARs. Its
-    files are the TARs' files, payload after payload. Read in one forward pass, so
-    from a pipe too."""
+    MAKESELF: ClassVar[ContainerFormat] = moved_name(
+        "makeself",
+        package="archivey-package-formats",
+        instead='ContainerFormat("makeself")',
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads makeself archives and
+    has their constant, ``archivey_package_formats.MAKESELF``. Write
+    ``ContainerFormat("makeself")`` here."""
     SQUASHFS: ClassVar[ContainerFormat] = core_name("squashfs")
     """A SquashFS 4.0 filesystem image: a snap package or a live system's root, for
     example. Needs a source that can seek."""
@@ -449,8 +452,11 @@ ArchiveFormat.RPM = moved_constant(
     package="archivey-package-formats",
     instead="archivey_package_formats.RPM",
 )
-ArchiveFormat.MAKESELF = ArchiveFormat(
-    ContainerFormat.MAKESELF, StreamFormat.UNCOMPRESSED
+ArchiveFormat.MAKESELF = moved_constant(
+    "ArchiveFormat.MAKESELF",
+    ArchiveFormat("makeself"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.MAKESELF",
 )
 ArchiveFormat.SQUASHFS = ArchiveFormat(
     ContainerFormat.SQUASHFS, StreamFormat.UNCOMPRESSED

@@ -141,21 +141,18 @@ _PAYLOAD_EVAL = re.compile(
 # ``eval`` of the script's own variables (``"$script" $scriptargs``), not a command.
 _VARIABLE_EVAL = (b"$", b"\\$", b'\\"')
 
+_UNIX_COMPRESS = StreamFormat("Z")
 _COMPRESSORS: dict[bytes, StreamFormat] = {
     b"gzip -cd": StreamFormat.GZIP,
     b"bzip2 -d": StreamFormat.BZIP2,
     b"xz -d": StreamFormat.XZ,
     b"zstd -cd": StreamFormat.ZSTD,
-    b"lz4 -d": StreamFormat.LZ4,
-    b"lzop -d": StreamFormat.LZOP,
+    b"lz4 -d": StreamFormat("lz4"),
+    b"lzop -d": StreamFormat("lzo"),
     b"cat": StreamFormat.UNCOMPRESSED,
     # --compress: Unix compress where the system has it, else gzip, which reads .Z.
-    b"exec 2>&-; uncompress -c || test $? -eq 2 || gzip -cd": (
-        StreamFormat.UNIX_COMPRESS
-    ),
-    b"(type compress >/dev/null 2>&1 && compress -fcd || gzip -cd)": (
-        StreamFormat.UNIX_COMPRESS
-    ),
+    b"exec 2>&-; uncompress -c || test $? -eq 2 || gzip -cd": (_UNIX_COMPRESS),
+    b"(type compress >/dev/null 2>&1 && compress -fcd || gzip -cd)": (_UNIX_COMPRESS),
 }
 _BZIP3 = re.compile(rb"bzip3 -dj[0-9]*")
 # makeself 2.2.0 to 2.4.0: encodings and ciphers in place of a compressor, over the
@@ -177,10 +174,10 @@ _COMPRESSION_NAMES = {
     StreamFormat.BZIP2: "bzip2",
     StreamFormat.XZ: "xz",
     StreamFormat.ZSTD: "zstd",
-    StreamFormat.LZ4: "lz4",
-    StreamFormat.LZOP: "lzop",
-    StreamFormat.BZIP3: "bzip3",
-    StreamFormat.UNIX_COMPRESS: "compress",
+    StreamFormat("lz4"): "lz4",
+    StreamFormat("lzo"): "lzop",
+    StreamFormat("bz3"): "bzip3",
+    _UNIX_COMPRESS: "compress",
     StreamFormat.UNCOMPRESSED: "none",
 }
 
@@ -723,7 +720,7 @@ def _decoders(command: bytes, decrypt: bytes) -> tuple[StreamFormat, str | None]
         return StreamFormat.UNCOMPRESSED, "openssl"
     compressor = _COMPRESSORS.get(command)
     if compressor is None and _BZIP3.fullmatch(command):
-        compressor = StreamFormat.BZIP3
+        compressor = StreamFormat("bz3")
     if compressor is None:
         raise UnsupportedFeatureError(
             f"makeself payload decompressed with {_shown(command)}, which archivey "
@@ -1020,11 +1017,11 @@ _STARTS: dict[StreamFormat, re.Pattern[bytes]] = {
     StreamFormat.BZIP2: re.compile(rb"BZh[1-9]"),
     StreamFormat.XZ: re.compile(rb"\xfd7zXZ\x00"),
     StreamFormat.ZSTD: re.compile(rb"\x28\xb5\x2f\xfd"),
-    StreamFormat.LZ4: re.compile(rb"\x04\x22\x4d\x18"),
-    StreamFormat.LZOP: re.compile(rb"\x89LZO\x00\r\n\x1a\n"),
-    StreamFormat.BZIP3: re.compile(rb"BZ3v1"),
+    StreamFormat("lz4"): re.compile(rb"\x04\x22\x4d\x18"),
+    StreamFormat("lzo"): re.compile(rb"\x89LZO\x00\r\n\x1a\n"),
+    StreamFormat("bz3"): re.compile(rb"BZ3v1"),
     # compress: the magic, then a flags byte whose two reserved bits are clear.
-    StreamFormat.UNIX_COMPRESS: re.compile(rb"\x1f\x9d[\x09-\x10\x89-\x90]"),
+    _UNIX_COMPRESS: re.compile(rb"\x1f\x9d[\x09-\x10\x89-\x90]"),
 }
 _TAR_HEADER = 512
 
@@ -1189,7 +1186,7 @@ def _decode_base64(text: bytes) -> bytes:
 class MakeselfHandler(SequentialFormatHandler):
     """makeself self-extracting archives (``.run`` installers)."""
 
-    format = ArchiveFormat.MAKESELF
+    format = ArchiveFormat("makeself")
     extra_keys = (
         MakeselfExtra.LABEL,
         MakeselfExtra.SCRIPT,

@@ -477,25 +477,27 @@ def test_strict_does_not_refuse_a_legacy_name() -> None:
     assert _fallbacks(_zip_with_name(_RAW), config=strict) == ["cp437"]
 
 
+@requires("archivey_package_formats")
 def test_a_tar_inside_a_makeself_reports_a_name_once() -> None:
     """The nested TAR reader reports the name; the makeself listing adds no second
     report for the same member."""
     import gzip
 
-    from tests.test_makeself import _with_payloads
+    from tests.makeself_samples import with_payloads
 
-    data = _with_payloads([gzip.compress(_tar_with_name(_RAW), mtime=0)])
+    data = with_payloads([gzip.compress(_tar_with_name(_RAW), mtime=0)])
     assert _fallbacks(data) == ["surrogateescape"]
 
 
+@requires("archivey_package_formats")
 def test_a_tar_inside_a_makeself_reports_a_name_once_without_retention() -> None:
     """The listing tells the nested reader's report apart without reading the
     member's retained diagnostics, which a zero retention cap leaves empty."""
     import gzip
 
-    from tests.test_makeself import _with_payloads
+    from tests.makeself_samples import with_payloads
 
-    data = _with_payloads([gzip.compress(_tar_with_name(_RAW), mtime=0)])
+    data = with_payloads([gzip.compress(_tar_with_name(_RAW), mtime=0)])
     seen: list[archivey.Diagnostic] = []
     config = ArchiveyConfig(max_retained_diagnostic_references=0)
     with archivey.open_archive(

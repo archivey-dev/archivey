@@ -1229,7 +1229,7 @@ _UNTESTED_FORMATS = {
     ArchiveFormat.LHA: "lha",
     ArchiveFormat.ARJ: "arj",
     **{ArchiveFormat("rpm", s): "rpm" for s in _STREAMS},
-    **{ArchiveFormat(ContainerFormat.MAKESELF, s): "makeself" for s in _STREAMS},
+    **{ArchiveFormat("makeself", s): "makeself" for s in _STREAMS},
 }
 
 

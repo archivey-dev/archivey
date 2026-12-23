@@ -12,6 +12,14 @@ sequential = true
 encoding = true
 
 [[format]]
+name = "makeself"
+signatures = [{ offset = 0, hex = "23212f62696e2f73680a23205468697320736372697074207761732067656e657261746564207573696e67204d616b6573656c6620" }]
+handler = "archivey_package_formats.makeself:MakeselfHandler"
+sequential = true
+encoding = true
+password = true
+
+[[format]]
 name = "xar"
 extensions = [".xar"]
 signatures = [{ offset = 0, hex = "7861722100" }]

@@ -27,7 +27,6 @@ _HANDLER_MODULES = (
     "dmg_reader",
     "iso_reader",
     "lha_reader",
-    "makeself_reader",
     "squashfs_reader",
 )
 

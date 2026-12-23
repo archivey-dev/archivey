@@ -375,7 +375,7 @@ _FORWARD_ONLY_CONTAINERS = {
     ContainerFormat.DEB,
     ContainerFormat.CPIO,
     ContainerFormat("rpm"),
-    ContainerFormat.MAKESELF,
+    ContainerFormat("makeself"),
     ContainerFormat.ZIP,
     ContainerFormat.RAR,
     ContainerFormat.RAW_STREAM,

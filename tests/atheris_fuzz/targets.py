@@ -381,13 +381,13 @@ def rpm_open_one(data: bytes) -> None:
 def makeself_open_one(data: bytes) -> None:
     """Parse a makeself header, then walk each payload's TAR through its compressor or
     base64, and the payload digests."""
-    _sequential_open_one(data, ContainerFormat.MAKESELF)
+    _sequential_open_one(data, ContainerFormat("makeself"))
 
 
 def _sequential_open_one(data: bytes, container: ContainerFormat) -> None:
     try:
         with open_archive(io.BytesIO(data), config=_PROBING_FUZZ_CONFIG) as arc:
-            if arc.format.container is not container:
+            if arc.format.container != container:
                 return
             for i, (member, stream) in enumerate(arc.stream_members()):
                 if i >= _MAX_MEMBERS:

@@ -428,8 +428,12 @@ def test_a_compressed_rar3_comment_is_not_decoded_when_rar_is_excluded(
         ("deb/hello-gzip.deb", A.DEFLATE),
         ("deb/hello-xz.deb", A.XZ),
         ("deb/hello-xz.deb", A.LZMA2),
-        ("makeself/xz-2.7.1.run", A.XZ),
-        ("makeself/xz-2.7.1.run", A.LZMA2),
+        pytest.param(
+            "makeself/xz-2.7.1.run", A.XZ, marks=requires("archivey_package_formats")
+        ),
+        pytest.param(
+            "makeself/xz-2.7.1.run", A.LZMA2, marks=requires("archivey_package_formats")
+        ),
     ],
 )
 def test_a_format_compressing_inside_itself_is_refused_at_open(

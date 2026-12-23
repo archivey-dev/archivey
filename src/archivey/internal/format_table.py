@@ -55,9 +55,6 @@ _BACKENDS = "archivey.internal.backends"
 _KOLY = b"koly" + (4).to_bytes(4, "big") + (512).to_bytes(4, "big")
 # A pre-10.5 encrypted image ends with ``cdsaencr``; the reader refuses it by name.
 _ENCRYPTED_V1 = b"cdsaencr"
-# The first line and the start of the second of every makeself script. ``core.py``
-# reads it too, to name a makeself file that another format's reader refused.
-MAKESELF_MAGIC = b"#!/bin/sh\n# This script was generated using Makeself "
 
 
 @dataclass(frozen=True)
@@ -269,16 +266,6 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         stub_parser_scans=True,
         replaceable=True,
     ),
-    HandlerEntry(
-        f"{_BACKENDS}.makeself_reader:MakeselfHandler",
-        ArchiveFormat.MAKESELF,
-        uses_encoding=True,
-        magic=((0, MAKESELF_MAGIC),),
-        supports_password=True,
-        sequential=True,
-        # The compressed payload.
-        speedup_codecs=(Codec.GZIP, Codec.BZIP2, Codec.LZOP),
-    ),
     ModuleEntry(
         f"{_BACKENDS}.rar.reader:RarReadBackend",
         ArchiveFormat.RAR,
@@ -324,6 +311,16 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         sequential=True,
         # The compressed payload.
         speedup_codecs=(Codec.GZIP, Codec.BZIP2),
+    ),
+    HandlerEntry(
+        "archivey-package-formats",
+        ArchiveFormat("makeself"),
+        uses_encoding=True,
+        magic=((0, b"#!/bin/sh\n# This script was generated using Makeself "),),
+        supports_password=True,
+        sequential=True,
+        # The compressed payload.
+        speedup_codecs=(Codec.GZIP, Codec.BZIP2, Codec.LZOP),
     ),
     HandlerEntry(
         "archivey-package-formats",
@@ -514,6 +511,19 @@ def decodes_with(method: CompressionAlgorithm) -> tuple[CompressionAlgorithm, ..
     so turning LZMA2 off turns xz off. Not the reverse: 7z's LZMA2 has no xz container
     around it."""
     return _decodes_with().get(method, (method,))
+
+
+@functools.cache
+def script_signatures() -> Mapping[bytes, ArchiveFormat]:
+    """The formats whose files start with a script (makeself), by the script's first
+    bytes. ``core.py`` names such a file when another format's reader refused it."""
+    return {
+        magic: entry.format
+        for entry in (*CORE_FORMATS, *HINTED_FORMATS)
+        if isinstance(entry, HandlerEntry)
+        for offset, magic in entry.magic
+        if offset == 0 and magic.startswith(b"#!")
+    }
 
 
 @functools.cache

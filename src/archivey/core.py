@@ -101,9 +101,9 @@ from archivey.internal.format_args import (
 )
 from archivey.internal.format_provenance import FormatProvenance, stamp_error_context
 from archivey.internal.format_table import (
-    MAKESELF_MAGIC,
     handler_entry,
     load as load_entry_path,
+    script_signatures,
 )
 from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.nesting import joining
@@ -259,10 +259,11 @@ def _program_resources(
     return ProgramResources(archive_source, size)
 
 
-def _name_makeself(
+def _name_script_archive(
     exc: ArchiveyError, archive_source: ArchiveSource, format: ArchiveFormat
 ) -> None:
-    """Say so in ``exc`` when a forced ``format=`` failed on a makeself archive.
+    """Say so in ``exc`` when a forced ``format=`` failed on an archive that starts with
+    a script of its own format (makeself).
 
     A makeself ``.run`` holds compressed TARs behind its shell header, so
     ``format=TAR_GZ`` fails at byte 0 and does not look for them: the same file must
@@ -272,25 +273,28 @@ def _name_makeself(
     out of a diagnostic's delivery or a read callback, is left as raised.
     """
     if (
-        format.container is ContainerFormat.MAKESELF
-        or not isinstance(exc, CorruptionError)
+        not isinstance(exc, CorruptionError)
         or from_source_callback(exc)
         or not archive_source.seekable()
     ):
         return
+    scripts = script_signatures()
     try:
         position = archive_source.tell()
         archive_source.seek(0)
-        head = archive_source.read(len(MAKESELF_MAGIC))
+        head = archive_source.read(max(map(len, scripts), default=0))
         archive_source.seek(position)
     except (OSError, ValueError):
         return
-    if head != MAKESELF_MAGIC:
+    found = next(
+        (fmt for magic, fmt in scripts.items() if head.startswith(magic)), None
+    )
+    if found is None or found.container == format.container:
         return
+    name = found.container.value
     message = (
-        f"{exc.raw_message.rstrip('.')}. The file is a makeself archive: open it "
-        "with format=ArchiveFormat.MAKESELF, or with no format=, to read the TARs "
-        "after its shell header"
+        f"{exc.raw_message.rstrip('.')}. The file is a {name} archive: open it with "
+        f'format="{name}", or with no format=, to read the files behind its script'
     )
     _set_message(exc, message)
 
@@ -1595,7 +1599,7 @@ def _open_resolved(
         if reader is not None:
             reader.close()
         if isinstance(exc, ArchiveyError) and reader is None and detected is None:
-            _name_makeself(exc, archive_source, resolved_format)
+            _name_script_archive(exc, archive_source, resolved_format)
         if isinstance(exc, ArchiveyError) and (
             reader is None or isinstance(exc, SourceChangedError)
         ):
