@@ -11,13 +11,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from archivey_compressors.brotli_framing import (
-    CHAIN_MAX_LINKS,
-    BrotliBlock,
-    chain_proves_invalid,
-    first_block_overruns_source,
-    parse_metablock,
-)
 
 from archivey import ArchiveFormat, detect_format
 from archivey.config import ArchiveyConfig
@@ -33,7 +26,7 @@ from archivey.internal.streams.codecs import (
 )
 from archivey.types import StreamFormat
 from tests import moved_formats
-from tests.conftest import requires
+from tests.conftest import has_package, requires
 from tests.detection_cost_util import within_budget
 from tests.streams_util import (
     NonSeekableBytesIO,
@@ -41,6 +34,15 @@ from tests.streams_util import (
     brotli_link_cap_residual,
     truncated_brotli,
 )
+
+if has_package("archivey_compressors"):
+    from archivey_compressors.brotli_framing import (
+        CHAIN_MAX_LINKS,
+        BrotliBlock,
+        chain_proves_invalid,
+        first_block_overruns_source,
+        parse_metablock,
+    )
 
 # The sources below are unnamed, and detection runs content probes on an unnamed source
 # only when the config asks for all of them.

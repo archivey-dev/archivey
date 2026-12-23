@@ -49,6 +49,7 @@ from archivey.internal.format_adapter import register_hint, registration_scope
 from archivey.internal.format_table import HandlerEntry
 from archivey.internal.registry import get_registry
 from archivey.types import FormatSupport, TrailerSignature
+from tests.moved_formats import OUR_PROVIDERS
 from tests.plugin_packages import ZOO_MAGIC, ZOO_MANIFEST, install, zoo_package
 from tests.streams_util import SourceStop, StoppingSource
 from tests.test_codec_api import ToyHandler, toy_compress
@@ -91,7 +92,7 @@ def _load() -> None:
 
 
 def _only_archivey() -> ArchiveyConfig:
-    return ArchiveyConfig(formats=FormatPolicy(providers={"archivey"}))
+    return ArchiveyConfig(formats=FormatPolicy(providers=OUR_PROVIDERS))
 
 
 # -- the package is missing ------------------------------------------------------------
@@ -133,7 +134,7 @@ def test_a_format_read_in_one_pass_is_known_inside_a_stream(site: Path) -> None:
 def test_a_policy_may_name_the_format_and_refuses_it_first() -> None:
     for policy in (
         FormatPolicy(exclude={ContainerFormat("zoo")}),
-        FormatPolicy(providers={"archivey"}),
+        FormatPolicy(providers=OUR_PROVIDERS),
         FormatPolicy.COMMON,
     ):
         assert not policy.allows(ZOO)
@@ -300,7 +301,7 @@ def test_a_missing_package_is_not_among_what_was_not_tried(
 ) -> None:
     register_hint(get_registry(), SEQUENTIAL)
     register_codec(ToyHandler, provider="toy-dist")
-    names = {"archivey", "toy-dist"} if allowed else {"archivey"}
+    names = {*OUR_PROVIDERS, "toy-dist"} if allowed else OUR_PROVIDERS
     config = ArchiveyConfig(formats=FormatPolicy(providers=names))
     with pytest.raises(FormatDetectionError) as info:
         detect_format(io.BytesIO(bytes(600)), config=config)

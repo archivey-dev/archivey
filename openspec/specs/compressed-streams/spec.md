@@ -1218,7 +1218,7 @@ chunks.
 
 ### Requirement: LZO is a built-in codec
 
-archivey SHALL read the `.lzo` file format `lzop` writes (`StreamFormat.LZOP`) as a
+archivey SHALL read the `.lzo` file format `lzop` writes (`StreamFormat("lzo")`) as a
 single compressed file and around a TAR (`.tar.lzo`, `.tzo`), and SHALL decode raw
 LZO1X (`CompressionAlgorithm.LZO`) through `ReaderContext.decompress` with `size` as the
 most it may decode to. LZO1X SHALL decode with `compress-utils` when it is installed and
@@ -1235,7 +1235,7 @@ filter, SHALL raise `UnsupportedFeatureError`.
 | --- | --- |
 | A file `lzop` 1.04 wrote, with or without `compress-utils` | The input bytes; name, mtime and mode from the header |
 | Two files `lzop -c a b` wrote | Their contents, one after the other |
-| A `.tar.lzo` with no name | `ArchiveFormat(TAR, StreamFormat.LZOP)` by the inner probe |
+| A `.tar.lzo` with no name | `ArchiveFormat(TAR, StreamFormat("lzo"))` by the inner probe |
 | The file cut short | `TruncatedError` |
 | A changed byte under the header checksum | `CorruptionError` |
 | `ReaderContext.decompress(data, CompressionAlgorithm.LZO)` with no `size` | `UnsupportedFeatureError` |

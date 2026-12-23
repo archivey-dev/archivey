@@ -22,7 +22,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from archivey_compressors.lz4_codec import LEGACY_MAGIC
 
 from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive
 from archivey.config import AcceleratorMode, DecoderLimits
@@ -1099,7 +1098,7 @@ def test_the_random_junk_is_near_no_magic() -> None:
         b"LZIP",
         b"\x28\xb5\x2f\xfd",
         b"\x04\x22\x4d\x18",
-        LEGACY_MAGIC,
+        b"\x02\x21\x4c\x18",
         _SKIPPABLE_FRAME,
         (b"B", b"Z", b"h", b"123456789"),
     )

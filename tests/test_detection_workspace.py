@@ -55,7 +55,7 @@ from archivey.internal.sfx import (
 )
 from archivey.internal.source import ArchiveSource
 from archivey.internal.volumes import resolve_source
-from archivey.types import ArchiveFormat
+from archivey.types import ArchiveFormat, StreamFormat
 from tests.detection_cost_util import trailer_allowance, within_budget
 from tests.streams_util import (
     MemberSeek,
@@ -764,7 +764,7 @@ def test_large_brotli_detection_does_not_read_most_of_file(tmp_path: Path) -> No
     path.write_bytes(compressed)
     info = detect_format(path)
     assert info.format.stream is not None
-    assert info.format.stream.name == "BROTLI"
+    assert info.format.stream == StreamFormat("br")
     assert info.cost_receipt is not None
     # Seek-based probes: unique bytes stay near the near-prefix + small chain walks.
     assert info.cost_receipt.unique_bytes_read < 512 * 1024

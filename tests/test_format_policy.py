@@ -189,9 +189,9 @@ def test_archivey_config_refuses_a_policy_of_the_wrong_type() -> None:
             [ArchiveFormat.TAR_GZ, ArchiveFormat.XZ],
         ),
         (
-            {"exclude": {S.BROTLI}},
+            {"exclude": {S("br")}},
             [ArchiveFormat.ZIP, ArchiveFormat.GZ, ArchiveFormat.TAR],
-            [moved_formats.BROTLI, ArchiveFormat(C.TAR, S.BROTLI)],
+            [moved_formats.BROTLI, ArchiveFormat(C.TAR, S("br"))],
         ),
         (
             {"exclude": {C.RAR}, "providers": {"archivey"}},
@@ -410,11 +410,11 @@ def test_extending_common_keeps_its_other_settings(clean_registry: None) -> None
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         policy = dataclasses.replace(
-            FormatPolicy.COMMON, only=FormatPolicy.COMMON.only | {S.LZ4}
+            FormatPolicy.COMMON, only=FormatPolicy.COMMON.only | {S.LZIP}
         )
     assert policy.providers == {"archivey"}
     assert policy.exclude == FormatPolicy.COMMON.exclude
-    assert policy.allows(ArchiveFormat(C.TAR, S.LZ4))
+    assert policy.allows(ArchiveFormat(C.TAR, S.LZIP))
     data = build_toys(_TOYS_ENTRIES)
     for formats in (FormatPolicy.COMMON, policy):
         config = ArchiveyConfig(always_probe_content=True, formats=formats)
@@ -423,6 +423,19 @@ def test_extending_common_keeps_its_other_settings(clean_registry: None) -> None
     assert not calls
     detect_format(io.BytesIO(data), config=ArchiveyConfig(always_probe_content=True))
     assert calls
+
+
+def test_extending_common_with_a_packages_format_names_the_package() -> None:
+    common = FormatPolicy.COMMON
+    policy = dataclasses.replace(
+        common,
+        only=common.only | {S("lz4")},
+        providers=common.providers | {"archivey-compressors"},
+    )
+    assert policy.allows(moved_formats.TAR_LZ4)
+    assert not policy.allows(moved_formats.BROTLI)
+    with pytest.raises(ArchiveyUsageError, match="providers="):
+        dataclasses.replace(common, only=common.only | {S("lz4")})
 
 
 def test_plugins_is_a_deprecated_spelling_of_providers() -> None:
@@ -591,7 +604,7 @@ def test_an_off_plugin_is_not_found_inside_a_compression_stream(
     assert detect_format(io.BytesIO(data), config=config).format == toys_gz
     with pytest.raises(UnsupportedFeatureError, match="only= does not list"):
         open_archive(io.BytesIO(data), config=config)
-    config = _config(providers={"archivey"})
+    config = _config(providers=moved_formats.OUR_PROVIDERS)
     info = detect_format(io.BytesIO(data), config=config)
     assert info.format == ArchiveFormat.GZ
     skipped = {(s.tier, s.reason) for s in info.unavailable_tiers}
@@ -657,7 +670,9 @@ def test_a_plugin_codec_allowed_only_under_a_container_is_still_detected(
         open_archive(io.BytesIO(raw), config=config)
     # With plugins off, the codec is still out of detection altogether.
     with pytest.raises(FormatDetectionError, match="ArchiveyConfig.formats"):
-        detect_format(io.BytesIO(data), config=_config(providers={"archivey"}))
+        detect_format(
+            io.BytesIO(data), config=_config(providers=moved_formats.OUR_PROVIDERS)
+        )
 
 
 def test_the_policy_error_names_each_off_plugin_once(clean_registry: None) -> None:
@@ -666,7 +681,9 @@ def test_the_policy_error_names_each_off_plugin_once(clean_registry: None) -> No
     register_codec(ToyHandler)
     data = b"hello world, nothing archive-like here\n" * 20
     with pytest.raises(FormatDetectionError) as exc_info:
-        detect_format(io.BytesIO(data), config=_config(providers={"archivey"}))
+        detect_format(
+            io.BytesIO(data), config=_config(providers=moved_formats.OUR_PROVIDERS)
+        )
     message = str(exc_info.value)
     assert (
         "providers of the plugin formats TOY, TOYS, TOYS-PROBED (providers=)" in message
@@ -680,7 +697,7 @@ def test_the_policy_error_leaves_out_a_plugin_whose_provider_is_listed(
     # ``.toys.toy`` needs both plugins; only the codec's provider is barred.
     register_format(ToysHandler, provider="toys-dist")
     register_codec(ToyHandler, provider="toy-dist")
-    config = _config(providers={"archivey", "toys-dist"})
+    config = _config(providers={*moved_formats.OUR_PROVIDERS, "toys-dist"})
     with pytest.raises(FormatDetectionError) as exc_info:
         detect_format(io.BytesIO(bytes(600)), config=config)
     assert "of the plugin formats TOY (providers=)" in str(exc_info.value)
@@ -693,7 +710,7 @@ def test_an_off_plugins_extension_is_not_a_guess(
     path = tmp_path / "a.named"
     path.write_bytes(b"no magic here" * 4)
     assert detect_format(path).format == plugin.format
-    config = _config(providers={"archivey"})
+    config = _config(providers=moved_formats.OUR_PROVIDERS)
     with pytest.raises(FormatDetectionError, match="ArchiveyConfig.formats"):
         detect_format(path, config=config)
     with pytest.raises(FormatDetectionError, match="ArchiveyConfig.formats"):
@@ -708,7 +725,9 @@ def test_an_unrelated_off_plugin_keeps_the_advice_for_magic_less_streams(
     plugin = _plugin_with("named", magic=(Magic(0, _MAGIC),))
     data = b"hello world, nothing archive-like here\n" * 20
     with pytest.raises(FormatDetectionError) as exc_info:
-        detect_format(io.BytesIO(data), config=_config(providers={"archivey"}))
+        detect_format(
+            io.BytesIO(data), config=_config(providers=moved_formats.OUR_PROVIDERS)
+        )
     message = str(exc_info.value)
     assert "(.lzma, .zz, .br)" in message
     assert "content probe" not in message
@@ -718,7 +737,7 @@ def test_an_unrelated_off_plugin_keeps_the_advice_for_magic_less_streams(
 def test_internal_detections_carry_the_policy() -> None:
     # The stub check and the empty-listing rescan detect under probe_config; a caller
     # whose only setting is the policy must not get the default policy back there.
-    config = _config(providers={"archivey"})
+    config = _config(providers=moved_formats.OUR_PROVIDERS)
     assert probe_config(config).formats == config.formats
     assert probe_config(ArchiveyConfig()) is DEFAULT_ARCHIVEY_CONFIG
 
@@ -730,7 +749,11 @@ def test_format_naming_an_off_plugin_is_refused_by_name(
     path = tmp_path / "a.named"
     path.write_bytes(build_toya(_ENTRIES))
     with pytest.raises(UnsupportedFeatureError, match="providers="):
-        open_archive(path, format=plugin.format, config=_config(providers={"archivey"}))
+        open_archive(
+            path,
+            format=plugin.format,
+            config=_config(providers=moved_formats.OUR_PROVIDERS),
+        )
 
 
 def test_a_builtin_answer_does_not_depend_on_the_policy(clean_registry: None) -> None:

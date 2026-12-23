@@ -285,7 +285,7 @@ def test_compress_utils_is_recorded_when_it_decodes_a_raw_lzo_block(
                 if member.is_file:
                     reader.read(member)
             used = reader.backends_used
-        lzo = [use for use in used if use.used_for == "lzo"]
+        lzo = [use for use in used if (use.kind, use.used_for) == ("library", "lzo")]
         assert lzo == (
             [BackendUse("library", "compress_utils", "lzo")] if listed else []
         )

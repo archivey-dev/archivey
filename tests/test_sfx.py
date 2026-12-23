@@ -28,10 +28,6 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from archivey_compressors.brotli_framing import (
-    BrotliBlock,
-    parse_metablock,
-)
 
 from archivey import detect_format, open_archive
 from archivey.config import DEFAULT_ARCHIVEY_CONFIG, ArchiveyConfig
@@ -80,7 +76,7 @@ from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.streamtools.slice import SlicingStream
 from archivey.types import ArchiveFormat
 from tests import moved_formats
-from tests.conftest import requires, requires_binary
+from tests.conftest import has_package, requires, requires_binary
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.detection_cost_util import trailer_allowance, within_budget
 from tests.streams_util import (
@@ -89,6 +85,12 @@ from tests.streams_util import (
     open_mode,
 )
 from tests.test_detection_workspace import InstrumentedBytesIO
+
+if has_package("archivey_compressors"):
+    from archivey_compressors.brotli_framing import (
+        BrotliBlock,
+        parse_metablock,
+    )
 
 # The stub shape from Topic 8 A-34: `MZ` plus low-entropy filler. Deliberately the
 # *synthetic* one — real PE/ELF stubs are the easy case, this one is what the Brotli

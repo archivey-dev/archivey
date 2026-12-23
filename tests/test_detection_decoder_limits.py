@@ -339,7 +339,7 @@ def test_an_lzop_block_over_the_cap_is_cant_tell(
     (diagnostic,) = _limited(info.diagnostics)
     assert (_context(diagnostic).tier, _context(diagnostic).stream_format) == (
         "inner_tar",
-        "LZOP",
+        "LZO",
     )
     assert "max_decoder_memory=1024" in diagnostic.message
 

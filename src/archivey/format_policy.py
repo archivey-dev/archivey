@@ -353,11 +353,11 @@ class FormatPolicy:
       changelog line. To add a format, build on it, which keeps every other setting::
 
           common = FormatPolicy.COMMON
-          dataclasses.replace(common, only=common.only | {S.LZ4})
+          dataclasses.replace(common, only=common.only | {S.LZIP})
 
-      For a plugin's format, add its provider to ``providers`` too. ``COMMON`` bounds
-      which code runs, not how long it runs: a 7z member's BCJ2 filter and ZipCrypto
-      still decode in Python.
+      For a format of a plugin or of one of archivey's packages, add its provider to
+      ``providers`` too. ``COMMON`` bounds which code runs, not how long it runs: a 7z
+      member's BCJ2 filter and ZipCrypto still decode in Python.
     """
 
     COMMON: ClassVar[FormatPolicy]
@@ -391,7 +391,7 @@ class FormatPolicy:
     format that compresses data inside itself without listing the method on its
     members (a ``.deb``'s ``data.tar.xz``, an RPM payload, SquashFS blocks, a
     makeself payload) is refused when it opens, with ``UnsupportedFeatureError``.
-    ``.Z`` and bzip3 have no method member, so only ``S("Z")`` and ``S.BZIP3`` refuse them.
+    ``.Z`` and bzip3 have no method member, so only ``S("Z")`` and ``S("bz3")`` refuse them.
     ``STORED`` and ``UNKNOWN`` cannot be listed: the first decodes nothing, and the
     second names no method. ``only`` takes no methods.
 

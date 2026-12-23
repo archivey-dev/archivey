@@ -146,7 +146,8 @@ line. How to write the entry: see
   `BROTLI`, `LZOP`, `BZIP3` and `SNAPPY` of `ArchiveFormat` and `StreamFormat` work for
   this minor release with a `DeprecationWarning`; use `archivey_compressors.LZ4` and so
   on, or the names `"lz4"`, `"mozlz4"`, `"br"`, `"lzo"`, `"bz3"` and `"sz"`, and
-  `ArchiveFormat(ContainerFormat.TAR, "lz4")` for `TAR_LZ4`.
+  `ArchiveFormat(ContainerFormat.TAR, "lz4")` for `TAR_LZ4`. A policy that adds one of
+  them to `FormatPolicy.COMMON` must also add `"archivey-compressors"` to `providers=`.
 - **Breaking:** `ContainerFormat` and `StreamFormat` are open string types instead of
   enums, so a plugin's format is a name like any other: `ArchiveFormat("zoo")`. The
   constants keep their values and still work with `is`, `==`, `match`, `.name`,

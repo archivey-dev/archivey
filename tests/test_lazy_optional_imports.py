@@ -91,7 +91,10 @@ _DECODE_PROBE = textwrap.dedent(
     import io, struct, sys
     from archivey.config import ProcessIsolation
     from archivey.internal.config import StreamConfig
+    from archivey.internal.registry import get_registry
     from archivey.internal.streams.codecs import Codec, CodecParams, open_codec_stream
+
+    get_registry()  # The packages' codecs are declared on the registry's first use.
 
     def read(codec, data, params, isolation):
         config = StreamConfig(process_isolation=isolation)

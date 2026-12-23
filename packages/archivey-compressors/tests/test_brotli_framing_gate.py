@@ -394,8 +394,8 @@ def test_probe_unconfirmed_context_carries_detected_format() -> None:
         assert len(probe_diags) == 1
         ctx = probe_diags[0].context
         assert ctx.chosen_by == "content_probe"
-        assert ctx.format == "BROTLI"
-        assert ctx.detected_format == "BROTLI"
+        assert ctx.format == "BR"
+        assert ctx.detected_format == "BR"
 
 
 def test_zlib_probe_uses_source_length_for_completeness() -> None:

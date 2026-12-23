@@ -1660,9 +1660,9 @@ def test_decompress_stream_format_reads_as_its_files_do(
 def _one_stream_data(method: StreamFormat, data: bytes) -> bytes:
     if method is StreamFormat.ZSTD:
         return _compress(CompressionAlgorithm.ZSTD, data)
-    if method is StreamFormat("lz4"):
+    if method == StreamFormat("lz4"):
         return _compress(CompressionAlgorithm.LZ4, data)
-    if method is StreamFormat("br"):
+    if method == StreamFormat("br"):
         return _compress(CompressionAlgorithm.BROTLI, data)
     return _stream(method, data)
 

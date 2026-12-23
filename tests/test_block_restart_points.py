@@ -14,7 +14,6 @@ import random
 from typing import Any
 
 import pytest
-from archivey_compressors.lz4_codec import LEGACY_MAGIC
 
 from archivey.exceptions import CorruptionError
 from archivey.internal.config import StreamConfig
@@ -55,7 +54,7 @@ def _points(stream: Any) -> list[int]:
 def _lz4_legacy(data: bytes, block_size: int = BLOCK) -> bytes:
     import lz4.block
 
-    out = bytearray(LEGACY_MAGIC)
+    out = bytearray(b"\x02\x21\x4c\x18")  # the legacy frame's magic
     for at in range(0, len(data), block_size):
         body = lz4.block.compress(data[at : at + block_size], store_size=False)
         out += len(body).to_bytes(4, "little") + body

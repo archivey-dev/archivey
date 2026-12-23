@@ -15,7 +15,6 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from archivey_compressors.brotli_framing import BrotliBlock, parse_metablock
 
 from archivey import (
     ArchiveFormat,
@@ -37,9 +36,12 @@ from archivey.exceptions import (
 from archivey.internal.detection import _extension_corroborates
 from archivey.types import ContainerFormat, StreamFormat
 from tests import moved_formats
-from tests.conftest import requires
+from tests.conftest import has_package, requires
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.streams_util import truncated_brotli
+
+if has_package("archivey_compressors"):
+    from archivey_compressors.brotli_framing import BrotliBlock, parse_metablock
 
 TAR_BROTLI = ArchiveFormat(ContainerFormat.TAR, StreamFormat("br"))
 

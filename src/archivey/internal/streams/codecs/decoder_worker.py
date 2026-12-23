@@ -356,29 +356,11 @@ def _load_native(target: str) -> Callable[..., Any]:
     target, _, path = target.partition("|")
     module_name, _, name = target.partition(":")
     found: Any = (
-        _run_file(module_name, path) if path else _import_native_module(module_name)
+        _run_file(module_name, path) if path else importlib.import_module(module_name)
     )
     for part in name.split("."):
         found = getattr(found, part)
     return found
-
-
-def _import_native_module(module_name: str) -> Any:
-    """``module_name`` imported, or, in a child for a module of archivey's own (the
-    worker class of a codec still in core until it moves to its package, such as
-    mozlz4's), loaded from its file: importing it as ``archivey.…`` imports the whole
-    package first. Such a module imports no ``archivey`` module itself. The parent,
-    which resolves a path with this code too, has ``archivey`` imported already and
-    imports the module as usual."""
-    if module_name.partition(".")[0] != "archivey" or "archivey" in sys.modules:
-        return importlib.import_module(module_name)
-    import os
-
-    # This file is ``archivey/internal/streams/codecs/decoder_worker.py``.
-    top = os.path.abspath(__file__)
-    for _ in range(5):
-        top = os.path.dirname(top)
-    return _run_file(module_name, os.path.join(top, *module_name.split(".")) + ".py")
 
 
 def _run_file(module_name: str, path: str) -> Any:
