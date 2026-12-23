@@ -116,8 +116,8 @@ _USED = frozenset(
     }
 )
 # The used ones that are only shown (``info.extra``). makeself writes them unescaped, so
-# their value may hold quoted words; one of the others with a quote after its value is
-# damage.
+# their value may hold quoted words; one of the others with more after its value than
+# ``_VALUE_ONLY`` allows is damage.
 _SHOWN = frozenset({b"label", b"script", b"targetdir"})
 # The text of a shell line outside quotes, up to a quote, the line's end, or what this
 # parse does not follow (a backtick, ``$(``, ``${``, ``$'``, ``<<``): matched up to and
@@ -133,7 +133,8 @@ _BARE = re.compile(
 _WORD_START = b" \t;&|()"
 # What ends a word outside quotes. Most often a command follows, and the shell sets the
 # variable for that command alone. The variable is not kept then, nor in the rare case
-# where only blanks, a ``;`` or a comment follow, though the shell keeps it there.
+# where only blanks, a ``;``, a comment or a redirection follow, though the shell keeps
+# it there.
 _WORD_END = re.compile(rb"[ \t;&|<>()]")
 # What may follow a value's closing quote on its line for the value to be the whole of
 # what the shell sets: blanks, then a ``;`` or a comment.
@@ -677,7 +678,8 @@ class _VariableParser:
 
     def _end_value(self, buffer: bytearray, stop: int, eol: int) -> None:
         """The value's quote closed at ``stop``, on a line that ends at ``eol``: keep
-        the variable, or start on the rest of its line when a quote is in it."""
+        the variable, or start on the rest of its line when a quote, a backslash that
+        joins the next line or, for a used variable, other text follows it."""
         name = self._name
         assert name is not None
         after = buffer[stop + 1 : eol]

@@ -87,9 +87,10 @@ A line whose value a quoted word closes is read on as the shell reads it, throug
 and bare parts, comments, escapes and lines a backslash joins to it, to the newline
 outside quotes (`_read_rest`); command substitution, `${…}`, `$'…'` and `<<` between the
 quotes are `CorruptionError`, since a quote inside them follows other rules. `label`,
-`script` and `targetdir` get the value the shell gives them, or none where a blank, `;`,
-`&`, `|`, `<`, `>` or a parenthesis follows it (the shell then sets it for one command
-only, unless nothing but blanks, a `;` or a comment follows).
+`script` and `targetdir` get the value the shell gives them. Where the word goes on past
+the closing quote and a blank, `;`, `&`, `|`, `<`, `>` or a parenthesis then ends it,
+they get none: the shell most often sets them for one command only there, and keeps them
+where only blanks, a `;`, a comment or a redirection follow.
 
 A used variable assigned twice, or given a plain `NAME=` where the parse does not read
 assignments (an indented line, after a `;` or `export`, after another value on its
