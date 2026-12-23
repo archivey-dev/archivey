@@ -180,6 +180,7 @@ class BombTracker:
         self._owner = None if self._nest is None else self._nest.refusal_stamp
         self._max_entries = max_entries
         self._entry_count = 0
+        self._staged_uncounted = 0  # see ``start_staged``
         self._total_bytes = 0  # decoded output, cumulative across all members
         # Bytes copied from a file this run already wrote (the hardlink copy fallback).
         # They count toward the byte cap. The part copied at the filesystem's link-count
@@ -216,6 +217,26 @@ class BombTracker:
         self._member_bytes = 0
         if entry:
             self.count_entry()
+
+    def start_staged(self, member: ArchiveMember, *, kept_out: bool) -> bool:
+        """``start_member`` for a member a pass writes to its staging directory, and
+        whether it was counted as an entry.
+
+        One the overwrite policy looks set to keep out (``kept_out``) is not, so that
+        only the entries a run writes use up the limit. Its staged file is still a file
+        on disk until the pass ends, so at most ``max_entries`` members go uncounted,
+        and any after them count: the staging directory never holds more than twice the
+        limit. Files an earlier extraction wrote under the same limit are no more than
+        that.
+        """
+        counted = not kept_out or (
+            self._max_entries is not None
+            and self._staged_uncounted >= self._max_entries
+        )
+        if not counted:
+            self._staged_uncounted += 1
+        self.start_member(member, entry=counted)
+        return counted
 
     def count_entry(self) -> None:
         """Count the entry the current member is about to make (``check_entry_room``)."""

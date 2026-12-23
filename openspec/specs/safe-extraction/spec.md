@@ -1529,12 +1529,14 @@ from its staged data:
   toward `max_entries`, when it is staged: a staged file is an entry on disk. One the
   overwrite policy (`SKIP`, `ERROR`) looks set to keep out, as the destination holds an
   entry at the name its local header gives, SHALL count toward `max_entries` only when
-  it is placed after all. So a second extraction into the same folder counts only what
-  it writes, as from a file. A staged member that is not placed SHALL stop counting
-  toward `max_extracted_bytes` and `max_entries`, and SHALL still count toward the
-  archive-wide ratio. Placing a member counted while it was staged adds nothing to any
-  count; a member placed with no staged data (a directory, a link, an empty file) SHALL
-  count toward `max_entries` when it is placed.
+  it is placed after all, and at most `max_entries` such members SHALL go uncounted: the
+  staging directory never holds more than twice `max_entries` files. So a second
+  extraction into the same folder counts only what it writes, as from a file. A staged
+  member that is not placed SHALL stop counting toward `max_extracted_bytes` and
+  `max_entries`, and SHALL still count toward the archive-wide ratio. Placing a member
+  counted while it was staged adds nothing to any count; a member placed with no staged
+  data (a directory, a link, an empty file) SHALL count toward `max_entries` when it is
+  placed.
 
 Where the two reads MAY differ (DR-5a, shapes only crafted archives have): the
 descriptor mismatch and the reversed pair fail a member the extraction from a file
@@ -1721,7 +1723,7 @@ exception is a ZIP read from a pipe, whose pass stages a file for each member th
 selection may take before the filter runs ("A ZIP extracted from a non-seekable source
 is settled at the end of the pass"): each staged file counts while it is on disk, and
 stops counting if its member is not placed. One whose name the destination already
-holds under `SKIP` or `ERROR` counts only if it is placed.
+holds under `SKIP` or `ERROR` counts only if it is placed, up to `max_entries` of them.
 Every written FILE, DIR, SYMLINK, and HARDLINK counts. This is a global resource
 guard and halts even under `OnError.CONTINUE`. The same limit separately bounds the
 symlink rechecks of "Symlink Escape Re-Validated at Extraction Time".

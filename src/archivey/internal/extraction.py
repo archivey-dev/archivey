@@ -1991,7 +1991,8 @@ class ExtractionCoordinator:
         the local header does not give, is then written to the staging directory,
         counted toward the bomb limits as any write is, but not as an entry where the
         overwrite policy looks set to keep it out (``_looks_kept_out``): placement
-        counts that one if it writes it after all. A failure while it is written
+        counts that one if it writes it after all, and at most ``max_entries`` of them
+        go uncounted (``BombTracker.start_staged``). A failure while it is written
         stops an ``OnError.STOP`` run at once, and is otherwise kept for placement, as
         is a refusal. A directory stages nothing. A FILE the walk does not stage,
         refused or empty, may still be placed as empty, and an empty file's data still
@@ -2030,8 +2031,9 @@ class ExtractionCoordinator:
                 and original.size != 0
                 and not original.is_anti
             ):
-                counted = not self._looks_kept_out(original)
-                tracker.start_member(original, entry=counted)
+                counted = tracker.start_staged(
+                    original, kept_out=self._looks_kept_out(original)
+                )
                 started = True
                 emit = self._intra_member_progress(original, members_done)
                 kept: _PartialKept | None = None

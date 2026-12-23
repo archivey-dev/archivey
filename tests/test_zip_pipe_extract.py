@@ -1402,7 +1402,7 @@ def test_a_member_an_existing_entry_keeps_out_counts_no_entry_while_staged(
         tmp_path,
         policy="strict",
         overwrite=overwrite,
-        limits=ExtractionLimits(max_entries=1),
+        limits=ExtractionLimits(max_entries=2),
         on_problem="continue",
     )
     kept_out = "not_overwritten" if overwrite == "skip" else "failed"
@@ -1416,24 +1416,52 @@ def test_a_member_staged_for_a_name_that_was_taken_still_counts_when_placed(
     tmp_path: Path,
 ) -> None:
     """The local names are taken and count nothing while staged; a filter gives the
-    members free names, so the second one is past the limit, as from a file."""
-    data = _zip([(_entry("a"), b"1"), (_entry("b"), b"2")])
+    members free names, so the folder after them is past the limit, as from a file."""
+    data = _zip([(_entry("a"), b"1"), (_entry("b"), b"2"), (_entry("d/"), b"")])
     for where, piped in (("file", False), ("pipe", True)):
         _seed(tmp_path / where, {"a": b"MINE", "b": b"MINE"})
-        with pytest.raises(ResourceLimitError, match="max_entries=1"):
+        with pytest.raises(ResourceLimitError, match="max_entries=2"):
             _extract(
                 data,
                 tmp_path / where,
                 piped=piped,
                 overwrite="skip",
                 filter=lambda m: m.replace(name="new-" + m.name),
-                limits=ExtractionLimits(max_entries=1),
+                limits=ExtractionLimits(max_entries=2),
             )
         assert sorted(p.name for p in (tmp_path / where).iterdir()) == [
             "a",
             "b",
             "new-a",
+            "new-b",
         ]
+
+
+@pytest.mark.parametrize("local", ["a", "a/x"])
+def test_staged_files_stay_bounded_when_the_destination_holds_their_name(
+    tmp_path: Path, local: str
+) -> None:
+    """No entry is counted for a member the overwrite policy looks set to keep out, so
+    without a bound of its own a crafted ZIP naming one existing file (or going
+    through it) could fill the staging directory far past ``max_entries``."""
+    _seed(tmp_path, {"a": b"MINE"})
+    hand = _Hand()
+    for _ in range(50):
+        hand.local(local.encode(), b"x")
+    staged: list[int] = []
+
+    def count(_: archivey.types.ExtractionProgress) -> None:
+        staged.append(sum(1 for p in tmp_path.glob(".archivey-tmp-*/*")))
+
+    with pytest.raises(ResourceLimitError, match="max_entries=10"):
+        _piped_report(
+            hand.directory(0),
+            tmp_path,
+            limits=ExtractionLimits(max_entries=10),
+            on_progress=count,
+        )
+    assert max(staged) == 20
+    assert [p.name for p in tmp_path.iterdir()] == ["a"]
 
 
 def test_a_streamed_member_is_said_to_be_written_once(tmp_path: Path) -> None:

@@ -125,10 +125,10 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   staged while it's there, so a member that's then not extracted, one your `filter` drops
   included, can still stop the extraction under `max_entries` or `max_extracted_bytes`, where the
   same archive read from a file completes. Files that "skip" or "error" keeps out because they
-  already exist don't use up `max_entries`. The name checks and `on_problem="stop"` run on each
-  member's name as the pass meets it, so a hostile archive is refused before the rest of it is
-  decoded, and the extraction can stop for a member the index would have left out. A run that stops
-  before the index leaves nothing of its own in the destination.
+  already exist don't use up `max_entries`, up to that many of them. The name checks and
+  `on_problem="stop"` run on each member's name as the pass meets it, so a hostile archive is
+  refused before the rest of it is decoded, and the extraction can stop for a member the index would
+  have left out. A run that stops before the index leaves nothing of its own in the destination.
 - **An archive you open on its own has its own limits.** A small archive can hold archives that each
   expand up to the limit, and those can hold more, so the total grows with every level you open.
   Open an archive found inside another with `outer.open_nested(member)`, or with `parent=` set to
