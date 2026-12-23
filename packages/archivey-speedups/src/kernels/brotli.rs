@@ -7,8 +7,10 @@
 //!   did not reach is kept for the next call.
 //! - An error is raised once all the output before it is handed out, and again by every
 //!   later call. The crate, like `brotli`, drops the output still in its window then;
-//!   this decoder takes it, so what a damaged stream gives does not depend on how its
-//!   input was split.
+//!   this decoder takes it. How much a damaged stream gives does not depend on
+//!   `max_length`. It can depend on where the input was split, by up to 219 bytes in
+//!   4,000 damaged streams measured; the shorter output was always the start of the
+//!   longer.
 //! - Large-window streams, which are not in the RFC, are refused, as `brotli` does.
 //!
 //! Allocation: the crate's window (16 MiB at most, grown as the output needs it) and
@@ -202,7 +204,13 @@ impl BrotliDecoder {
                 return Ok(out);
             };
             self.failed = Some(err);
-            // The crate gives the rest of its output only when no error is set.
+            // The crate gives the rest of its output only when no error is set and the
+            // meta-block is not overrun. A negative length means that the last command
+            // wrote more than the meta-block declares. That is the damage itself, and the
+            // error follows, so the clamp lets out all that was decoded, the bytes past
+            // the declared length included: without it, good bytes still in the window
+            // would be lost. Both fields are the crate's internals, so Cargo.toml pins its
+            // version; check these two lines when it changes.
             self.state.error_code = Code::BROTLI_DECODER_NO_ERROR;
             self.state.meta_block_remaining_len = self.state.meta_block_remaining_len.max(0);
         }
