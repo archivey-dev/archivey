@@ -18,7 +18,7 @@ Registers keep the status — this page states the behaviour and links the row.
 | Core dependencies | None to list an unencrypted archive. Compressed member data needs RARLAB `unrar` or `rar` **6.0 or later** on `PATH` (§1), or, by default, `unar` 1.10+ when no RARLAB binary is found (§3). Stored encrypted members need `cryptography` instead |
 | Optional | `[recommended]` (`cryptography`): header decryption, RAR3/RAR4 and RAR5 alike. BLAKE2sp needs nothing — stdlib `hashlib` |
 | Refuses | Non-seekable sources without RARLAB `unrar` 7.00 or later, and a volume set from one (§2.6) · a non-RARLAB `unrar`/`rar` (no fallback to `7z` / `bsdtar` / `unrar-free`; `unar` when no RARLAB binary is found, unless `RarOptions(decompressor="unrar")`) · with `unar`: encrypted RAR 2.x-4.x data and, in a solid archive, compressed members after it in the same solid stream, a non-ASCII password, a header-encrypted RAR5 volume set, RAR5 solid members after an empty entry, RAR 1.5 compression, a prefixed multi-volume set · a RARLAB binary older than 6.0, or one whose banner version cannot be parsed · a later volume opened without its first · a member that can only be read in place in the original archive (a RAR4 member past 4 GiB, a solid chain with unreachable data) when its name is not plain enough to select it alone (§2.3); a large member on a path source whose name is not plain is copied instead, and refused (`ResourceLimitError`) only when that copy is over `SpoolLimits.max_bytes` · a member whose dictionary, as the chosen program allocates it, is over `DecoderLimits.max_decoder_memory` (`ResourceLimitError`, §7) · writing |
-| Contract | Damage and the end of the archive: [Guarantees](#guarantees) below. Everything else, volume sets with a missing part included: the [`format-rar`](../../openspec/specs/format-rar/spec.md) spec |
+| Contract | Archives behind a program, encrypted headers, file versions, compression versions, damage and the end of the archive: [Guarantees](#guarantees) below. Everything else, volume sets included: the [`format-rar`](../../openspec/specs/format-rar/spec.md) spec |
 
 **Two things a reader might expect and will not find.** Nothing amortizes repeated
 random reads of a solid archive: there is no `unrar x` anywhere in `src/`, so every
@@ -34,19 +34,43 @@ skips it.
 
 ## Guarantees
 
-What callers may rely on when a RAR archive is cut short or damaged, as the smallest
-statement of each rule, with why it is worth keeping. The contract is these rows, and
-the numbered rules they link to by name: [Cut rules](#cut-rules), [End block
-rules](#end-block-rules), [Damaged header rules](#damaged-header-rules) and [Extra
-record rules](#extra-record-rules). The table covers no other topic yet: the
-[`format-rar`](../../openspec/specs/format-rar/spec.md) spec has the rest. Anything else
-on this page describes how the reader behaves today and may change. How a listing that
-ends in an error delivers its members is the same for every format and is not repeated
-here. The rows hold for RAR 1.5-4 and RAR5, in random access and in a streaming pass,
-and describe the default: salvage mode (§2.7) goes on past damage. With encrypted
-headers, each row holds once the header password is proven; before that, damage, or a
-cut past the first cipher block of a header, raises `EncryptionError` at open ([Cut
-rules](#cut-rules) 4 and 5).
+What callers may rely on, as the smallest statement of each rule, with why it is worth
+keeping. The contract is these rows, and the numbered rules they link to by name:
+[Compression version rules](#compression-version-rules), [Cut rules](#cut-rules), [End
+block rules](#end-block-rules), [Damaged header rules](#damaged-header-rules) and [Extra
+record rules](#extra-record-rules). The tables do not cover every topic yet: the
+[`format-rar`](../../openspec/specs/format-rar/spec.md) spec has the rest. Rows also
+promised in the public docs (`docs/formats.md`, RAR) change only together with them.
+Anything else on this page describes how the reader behaves today and may change.
+Behaviour every reader shares (detection behind a program, listing limits, the order in
+which passwords are tried, extraction) is not repeated here. The rows hold for RAR 1.5-4
+and RAR5, in random access and in a streaming pass.
+
+**Opening**
+
+| Guarantee | Why |
+| --- | --- |
+| An archive that starts later in the file is read in place, with every offset counted from its own first byte. With `format=RAR`, the reader looks for that start in the first 2 MiB, and raises `CorruptionError` when there is none | Self-extractors are a program with an archive after it |
+| That search passes over a marker whose main header does not check out while a later one may. When none does, the first one found is opened, so that the error names its damage. The work is bounded, and a search that reaches the bound raises `CorruptionError` | The marker's bytes can occur in the program. A file full of them must not cost more than an honest one (DR-9) |
+| An archive with encrypted headers lists with its password and `cryptography`, and needs no `unrar` for it. `ArchiveInfo.is_encrypted` is true only for such an archive. With no password, the open raises `EncryptionError`; with a password and no `cryptography`, `PackageNotInstalledError` | The member names are inside the headers. Archivey decrypts them itself |
+| A wrong password for the headers raises `EncryptionError` at open, also in an archive that stores no password check, where the garbage looks like damage | The next password in a list must still be tried |
+
+**Members**
+
+| Guarantee | Why |
+| --- | --- |
+| Earlier versions of a file, kept by `rar -ver`, are listed as `path;n`, with the number in `extra["rar.file_version"]` and `is_current=False`. The current one has its plain name. Reading a version gives that version's bytes, alone or in a pass | They are in the archive, so a listing without them hides data. `unrar` uses the same names |
+| A member whose compression method is not one that RAR has lists, with `CompressionAlgorithm.UNKNOWN` and no level | One member's method says nothing about the others (DR-2) |
+| An archive is not refused at open for being old: RAR 1.5 and 2.x archives list | `unrar` reads them (DR-6) |
+| A compressed member of a version that `unrar` 7.00 cannot decode lists. Reading it raises `UnsupportedFeatureError` before any program runs, with `unrar` and with `unar`, and so does reading the members that need it decoded first ([Compression version rules](#compression-version-rules)) | `unrar` writes nothing for it, which would read as a cut archive. The archive is sound (DR-4) |
+
+**Damage and the end of the archive**
+
+How a listing that ends in an error delivers its members is the same for every format
+and is not repeated here. The rows describe the default: salvage mode (§2.7) goes on
+past damage. With encrypted headers, each row holds once the header password is proven;
+before that, damage, or a cut past the first cipher block of a header, raises
+`EncryptionError` at open ([Cut rules](#cut-rules) 4 and 5).
 
 | Guarantee | Why |
 | --- | --- |
@@ -850,10 +874,7 @@ bytes: part 1 on disk beside its sibling gives rc 0 and all 1 600, part 1 as an 
 `memfd` gives **rc 3 after 839**, and the two volumes concatenated into one file give the
 same **rc 3 after 839** — both stop at the volume-1 boundary.
 
-**Header encryption is native.** A RAR5 or RAR3 header-encrypted archive lists with a
-password and `cryptography` installed, with no `unrar` involved. Without a password it is
-`EncryptionError`; with a password and no crypto backend, `PackageNotInstalledError`. A
-password *list* is iterated correctly on both generations.
+**Header encryption is archivey's own work**, on both generations (`rar/crypto.py`).
 
 **Data encryption is `unrar`'s, and `unrar` takes one password.** A list is therefore
 resolved before the spawn. A RAR5 member's encryption record carries the same PswCheck
@@ -1139,12 +1160,12 @@ Two digest rules are worth stating because they look like missing data and are n
   transform once a password is available; without one, and with no provider to ask, each
   emits `DIGEST_UNVERIFIABLE(reason="tweaked_checksum")`.
 
-**File-version history is listed, not hidden.** A `-ver` archive's prior revisions appear as
-`path;n` with `is_current=False`, the live revision keeps the plain path, and `read("path;1")`
-returns that revision's bytes. The `;n` split only fires when the suffix after the last `;`
-is one to ten ASCII digits and only when the version flag is set, so an ordinary `a;b.txt`
-is not misattributed. `str.isdigit()` alone let `a;²` and a 5 000-digit suffix through to
-`int()`, which raised a bare `ValueError` from `open_archive`.
+**How a file version is told from a name with `;` in it.** RAR 1.5-4 stores `path;n` as
+the name, and RAR5 a record with the number. The `;n` split only fires when the suffix
+after the last `;` is one to ten ASCII digits and only when the version flag is set, so
+an ordinary `a;b.txt` is not misattributed. `str.isdigit()` alone let `a;²` and a
+5000-digit suffix through to `int()`, which raised a bare `ValueError` from
+`open_archive`.
 
 ### 2.3 Member data
 
@@ -1179,6 +1200,26 @@ for `rar a -se -msbin`, and after `rar d` of `b.txt` the `c.txt` behind it conti
 `a.txt`. So only a compressed member with a clear flag restarts the decoder
 (`restarts_decoder`). A named argument (`unrar x a.rar c.txt`) makes `unrar` 7.00 start
 at the stored member and fail `c.txt`; a mask does not, and archivey uses masks only.
+
+#### Compression version rules
+
+These rules are part of the guarantee about compression versions: each numbered rule is
+a promise. A solid stream runs from a compressed member that starts afresh to the last
+one that continues it, by the members' own solid flags.
+
+1. The versions that can be read are 0 and 1 in RAR5, and 13 to 29 in RAR 1.5-4.
+2. A stored member reads, whatever version it declares.
+3. In a solid archive, a compressed member after one with an unknown version in the same
+   solid stream raises `UnsupportedFeatureError` too, and the message names that member.
+4. A member of a later solid stream reads, with one exception. When `unrar` has to read
+   the original archive with an include mask (below), and the archive's main header has
+   the solid bit, `unrar` decodes from the archive's start, so every later compressed
+   member raises `UnsupportedFeatureError`. That message names the mask as the cause,
+   and does not say that the member needs the unknown one.
+
+Why these versions, and what `unrar` does with the others, is in §6.
+
+#### How the programs are run
 
 **The argv is constructed defensively, because the member name is attacker-controlled.**
 `unrar p -inul -cfg- [-ver] (-p | -p-) [-n./<member>] -- <archive>`:
@@ -1771,7 +1812,7 @@ RAR-specific only. General extraction and name hazards are §2.4.
 | Surface a link member's digest where the format stores one, and say what it covers | It is a real digest of the bytes the format stores for that member — which for a link is the target *string*, not the content it resolves to. ZIP and 7z store and surface exactly the same thing, so dropping RAR3/4's alone would buy consistency inside RAR at the cost of a worse one across formats. The fix for the misreading is documenting the field, not emptying it (§2.2) | Dropping link digests everywhere, which loses information ZIP and 7z genuinely store; keeping them and saying nothing, which leaves `hashes` implying content |
 | Commit the RAR corpus archives, pinned by a manifest | Otherwise the corpus's RAR column is a licensing decision and runs on Linux only, while the release headlines a native RAR reader | Installing the trialware writer on CI; reworking digest expectations for a platform dependence that measurement showed does not exist (ADR [0016](../decisions/0016-committed-rar-corpus-fixtures.md)) |
 | Read QO, seek back, skip matching FILE headers on the walk | Same table extract uses. Consecutive cached spans chain in memory (one seek per run). AUTO omits small files from QO; those still list from their local headers. `CMT` after MAIN is a normal SERVICE on that walk. Packed QO / `-hp` fall back to a full FILE walk. Wrapping QO for `unrar` at list time would violate listing-without-unrar | Validating QO against a full FILE walk *at list time* (pays the seeks QO exists to avoid). Build-time `use_qo=False` comparison is the standing pin |
-| An unknown compression version is `UnsupportedFeatureError` on read, decided from the header | `unrar` 7.00 decodes RAR5 compression-info versions 0 and 1 and RAR 1.5-4 `UNP_VER` 13-29; outside them it prints "Unknown method … You may need a newer version of RAR" and writes nothing, which archivey reported as `TruncatedError` "ended after 0 of N". The data is not short, so this is the lzip-version-0 ruling (#567). Measured on 7.00 with every `UNP_VER` from 0 to 99 on a compressed RAR4 member: below 13 and above 29 is "Unknown method", **36 included**. A value in 13-28 selects an older algorithm, and data written for another one fails its checksum; that stays a checksum error here. A stored member is copied whatever it declares, in `unrar` and here. The check runs in `_open_member` and in both solid-pass plans, so no process is spawned; the `unrar` pass gives the member no room in the pipe, because `unrar p` writes nothing for it. A later compressed member of its solid stream is `UnsupportedFeatureError` too, naming it, with either program, decided from the headers (`solid_after_unknown_compression`): decoding it means decoding the unknown member first. The streams follow the members' solid flags, as `unar_dictionary_costs` walks them, not the archive bit. Under `unrar` the refusal reaches further. `unrar` stops at the unknown member and `unrar p` writes nothing after it, and a read addressed with the `-n` include mask archivey uses decodes a solid archive from its start, so a member in a later solid group (`rar -s<N>`) fails as well. Its message says the include mask is the cause and points to `unar`. Measured on 7.00 with `solid_groups__.rar`; only a name given as an argument skips to its group. With the archive's solid bit cleared, the masked read of `c.txt` reads, so that extension keys on the bit. `unar` reads a later stream: measured on 1.10.1 with `a.txt`'s data garbled, `unar -i` writes `c.txt` and `d.txt` whole and nothing for `b.txt`. So its policy refuses only the stream. The refusals used to be `TruncatedError`, which reported an archive that is not damaged as damaged. A stored member archivey reads itself still reads; in a pass, a refused member is served as `open()` serves it, since the output holds nothing for it | Leaving it to the decompressor's exit; refusing at open, which loses every member that does decode; the set 15/20/26/29/36, which `unrar` does not use |
+| An unknown compression version is `UnsupportedFeatureError` on read, decided from the header ([Compression version rules](#compression-version-rules)) | `unrar` 7.00 decodes RAR5 compression-info versions 0 and 1 and RAR 1.5-4 `UNP_VER` 13-29; outside them it prints "Unknown method … You may need a newer version of RAR" and writes nothing, which archivey reported as `TruncatedError` "ended after 0 of N". The data is not short, so this is the lzip-version-0 ruling (#567). Measured on 7.00 with every `UNP_VER` from 0 to 99 on a compressed RAR4 member: below 13 and above 29 is "Unknown method", **36 included**. A value in 13-28 selects an older algorithm, and data written for another one fails its checksum; that stays a checksum error here. A stored member is copied whatever it declares, in `unrar` and here. The check runs in `_open_member` and in both solid-pass plans, so no process is spawned; the `unrar` pass gives the member no room in the pipe, because `unrar p` writes nothing for it. Rule 3 is decided from the headers (`solid_after_unknown_compression`). The streams follow the members' solid flags, as `unar_dictionary_costs` walks them, not the archive bit. Under `unrar` the refusal reaches further. `unrar` stops at the unknown member and `unrar p` writes nothing after it, and a read addressed with the `-n` include mask archivey uses decodes a solid archive from its start, so a member in a later solid group (`rar -s<N>`) fails as well. Its message points to `unar`. Measured on 7.00 with `solid_groups__.rar`; only a name given as an argument skips to its group. With the archive's solid bit cleared, the masked read of `c.txt` reads, so that extension keys on the bit. `unar` reads a later stream: measured on 1.10.1 with `a.txt`'s data garbled, `unar -i` writes `c.txt` and `d.txt` whole and nothing for `b.txt`. So its policy refuses only the stream. The refusals used to be `TruncatedError`, which reported an archive that is not damaged as damaged. A stored member archivey reads itself still reads; in a pass, a refused member is served as `open()` serves it, since the output holds nothing for it | Leaving it to the decompressor's exit; refusing at open, which loses every member that does decode; the set 15/20/26/29/36, which `unrar` does not use |
 | The RAR5 extra area is the header's last `extra_size` bytes | `unrar`'s `ProcessExtra50` places it there, and the MAIN locator walk already did. Walking on from the end of the name instead read any bytes between the two as records: measured, a fixture `unrar` lists as a plain file listed here as a symlink. Bytes between the fixed fields and the declared area are skipped, as `unrar` skips them without a word, but they carry `MEMBER_HEADER_RECORD_SKIPPED` here: a conforming writer leaves no room there, so they mean the header is damaged or crafted, and a strict policy refuses it. If a later RAR adds a fixed field this parser does not read, that diagnostic fires on every such header, and the parser is the place to teach it the field. An extra size not smaller than the whole header, its CRC and size vint included, is `CorruptionError`, as `unrar` reports "Corrupt header" for it (it checks `ExtraSize >= HeadSize` when it reads the size; measured on 7.00 at the whole header and one byte under it, which is the band where the body length and the whole header disagree). An area that reaches back over the fixed fields is ignored by `unrar`, which then lists the member from those fields; here it is left unread through the stop reason, so the member carries `MEMBER_HEADER_RECORD_SKIPPED` and is `encryption_unknown` rather than plaintext on the strength of a header that did not say | Walking from the end of the name; refusing the overlap, which `unrar` reads; skipping the gap silently, as `unrar` does, which hides a damaged header from a strict policy |
 | `CompressionAlgorithm.RAR` for M1–M5 (`level` 1–5); extract version in `extra["rar.extract_version"]` | The header identifies the algorithm, so `UNKNOWN` claimed we could not tell. `ContainerFormat.RAR` and `CompressionAlgorithm.RAR` are homonyms (container vs codec), not a reason to invent `RAR_COMPRESSION` / `RARLAB` | Putting 15/20/29/50 in `level`; dropping M1–M5 from `level` |
 | No `unrar x` tempdir cache for solid random `open()` | `AccessCost.SOLID` and per-open decode are the honest signals; a tempdir extraction amortizes work the caller cannot see or bound, which `VISION.md` rules out | `unrar x` into a managed temp directory to serve later random reads from disk |

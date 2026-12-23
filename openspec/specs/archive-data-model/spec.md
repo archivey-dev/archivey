@@ -368,7 +368,8 @@ whose name is not strict UTF-8 (`"surrogateescape"`; RAR5 declares UTF-8 and no
 semantics apply uniformly across ALL container formats (ZIP, TAR, 7z, RAR, ISO,
 directory); when the same name appears more than once in an archive, the **last** entry
 in archive order has `is_current=True` and all earlier same-name entries have
-`is_current=False`. RAR file-version history rows (`format-rar`) use the `;N` suffix
+`is_current=False`. RAR file-version history rows
+(`dev-docs/formats/rar.md`, Guarantees) use the `;N` suffix
 convention (unique presentation names) and MUST still set `is_current=False` on those
 rows, as plain ISO 9660 does on an older file version (`format-iso`); the shared
 last-entry-wins pass MUST NOT overwrite a backend's `is_current=False`, and counts
