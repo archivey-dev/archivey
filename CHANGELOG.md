@@ -172,6 +172,11 @@ line. How to write the entry: see
   when the new one has the same length too, if the server sends an `ETag` or
   `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at
   open, unless the server redirects.
+- **Breaking:** `ArchiveInfo.is_encrypted` is `True` only when the list of members is
+  encrypted, as its documentation says and as ZIP and ARJ already did. For a 7z or RAR
+  whose members' data alone is encrypted it was `True` and is now `False`: use
+  `any(member.is_encrypted for member in archive.members())`. The line of
+  `archivey info` that shows it is now `enc_headers`.
 
 ### Deprecated
 
