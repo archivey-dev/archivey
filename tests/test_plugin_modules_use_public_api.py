@@ -32,6 +32,8 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.backends.deb_reader",
     "archivey.internal.streams.codecs.unix_compress_codec",
     "archivey.internal.streams.codecs.unix_compress_decoder",
+    "archivey.internal.streams.codecs.zip_legacy_codec",
+    "archivey.internal.streams.codecs.zip_legacy_decoder",
     "archivey.internal.backends.lha_reader",
     "archivey.internal.streams.codecs.lzh_decoder",
     "archivey.internal.streams.codecs.lharc_decoder",
@@ -112,10 +114,12 @@ SAME_PACKAGE = (
         "archivey.internal.backends.deb_reader",
     ),
     (
+        # archivey-legacy-formats: LHA, ARJ, the DOS-era ZIP methods and ``.Z``, whose
+        # table of LZW entries Shrink shares.
         "archivey.internal.streams.codecs.unix_compress_codec",
         "archivey.internal.streams.codecs.unix_compress_decoder",
-    ),
-    (
+        "archivey.internal.streams.codecs.zip_legacy_codec",
+        "archivey.internal.streams.codecs.zip_legacy_decoder",
         "archivey.internal.backends.lha_reader",
         "archivey.internal.streams.codecs.lzh_decoder",
         "archivey.internal.streams.codecs.lharc_decoder",

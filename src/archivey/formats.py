@@ -2624,10 +2624,27 @@ class CodecCall:
     state it was reported with. The input then starts at the block's first byte.
     ``None`` at the start of a stream."""
 
+    method_id: int | None = None
+    """For a ZIP member: its compression method's number. One codec may serve several:
+    Reduce is methods 2 to 5, and the number says which compression factor. ``None``
+    everywhere else: a file of the format, a member of another container, and data a
+    format reader passed to :meth:`ReaderContext.decompress`."""
+
+    method_flags: int = 0
+    """For a ZIP member: its general-purpose flags, whose bits 1 and 2 hold settings of
+    some methods (Implode's window and trees). ``0`` where :attr:`method_id` is
+    ``None``."""
+
+    input_runs_on: bool = False
+    """Whether the input goes on after the codec's data: a ZIP member read from a pipe,
+    with its sizes stored after it, is followed by the rest of the archive. A codec whose
+    data has no end marker cannot find its end there without :attr:`size`, and refuses
+    it with ``UnsupportedFeatureError``."""
+
     # What ``speedup()`` needs, set by archivey (``codec_adapter``): the caller's
     # excluded libraries and isolation, and the lease of what it hands out. Internal.
     # An init-only argument, kept on the instance by ``__post_init__``: not a field,
-    # so ``fields()`` and ``asdict()`` show the documented five, while
+    # so ``fields()`` and ``asdict()`` show the documented ones, while
     # ``dataclasses.replace`` still passes it on (it reads an init-only argument with
     # a default from the instance). A copied call asks with the caller's policy, and
     # what it hands out is given back with the stream.

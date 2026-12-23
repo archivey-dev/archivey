@@ -397,12 +397,25 @@ def test_crc16_runs_in_process_when_no_decoder_child_can_run(
         assert set(asked.values()) == {None}
 
 
+# ``CodecCall``'s documented fields.
+_CALL_FIELDS = {
+    "size",
+    "properties",
+    "limits",
+    "probe_bound",
+    "restart",
+    "method_id",
+    "method_flags",
+    "input_runs_on",
+}
+
+
 def test_codec_call_stays_a_plain_record() -> None:
     call = CodecCall(size=5)
     assert pickle.loads(pickle.dumps(call)) == call
     # The documented fields only. archivey's state for ``speedup()`` is an init-only
     # argument, which ``dataclasses.replace`` still carries over.
-    names = {"size", "properties", "limits", "probe_bound", "restart"}
+    names = _CALL_FIELDS
     assert {f.name for f in dataclasses.fields(CodecCall)} == names
     assert set(dataclasses.asdict(call)) == names
     get_type_hints(CodecCall)
@@ -629,7 +642,7 @@ def test_a_real_call_converts_to_json() -> None:
             assert stream.read() == b"hello"
     (call,) = _CapturingToyHandler.calls[-1:]
     as_dict = dataclasses.asdict(call)
-    assert set(as_dict) == {"size", "properties", "limits", "probe_bound", "restart"}
+    assert set(as_dict) == _CALL_FIELDS
     json.dumps(as_dict)
 
 

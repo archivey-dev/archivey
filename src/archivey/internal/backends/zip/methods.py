@@ -25,10 +25,6 @@ _ZIP_MASK_ENCRYPTED = 0x1
 # end-of-stream marker. When it is clear there is no marker, and APPNOTE 4.4.4 says the
 # decoder stops at the declared uncompressed size.
 _ZIP_MASK_LZMA_EOS_MARKER = 0x2
-# ZIP general-purpose bits 1 and 2 on an Implode (method 6) member: an 8 KiB window
-# (else 4 KiB), and three Shannon-Fano trees (else two, with literals stored as bytes).
-_ZIP_MASK_IMPLODE_8K_WINDOW = 0x2
-_ZIP_MASK_IMPLODE_3_TREES = 0x4
 # ZIP general-purpose bit 5: the body is PKWARE "compressed patched data", a patch
 # against some other file rather than the file itself. Nothing implements it; stdlib
 # zipfile refuses it too.

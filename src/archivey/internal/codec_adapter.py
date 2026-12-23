@@ -701,6 +701,9 @@ def codec_call(
         limits=config.decoder_limits,
         probe_bound=config.probe_read_bound,
         restart=params.restart,
+        method_id=params.method_id,
+        method_flags=params.method_flags,
+        input_runs_on=params.input_runs_on,
         _speedups=speedups,
         _reopen_input=reopen_input,
     )

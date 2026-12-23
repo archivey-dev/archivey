@@ -43,6 +43,9 @@ line. How to write the entry: see
   archives cut short or damaged, from a pipe, from a source that returns a few bytes at
   a time, under listing limits, and with file names that lead outside. It needs no test
   framework.
+- `CodecCall` tells a codec more about a ZIP member: `method_id` (the method number),
+  `method_flags` (the general-purpose flags) and `input_runs_on` (the archive goes on
+  after the member's data, and its size is not known yet).
 - `FormatPolicy(providers={"archivey", "some-plugin"})` lists the packages whose code
   may run in a call, by name. A format or codec from any other is not detected and not
   decoded, inside an archive either. `register_format()` and `register_codec()` take the

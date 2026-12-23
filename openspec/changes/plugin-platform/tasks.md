@@ -365,7 +365,10 @@
   `CodecCall` carries the method id, the container flags and whether the input runs
   on; the entry says whether the decoder rejects random input; Implode with both
   window sizes, Reduce at each factor, and a password list on an encrypted legacy
-  member stay as fast as before
+  member stay as fast as before. *Done so far:* the four methods are
+  `CodecHandler` classes on public names (`zip_legacy_codec.py`), and `CodecCall` has
+  `method_id`, `method_flags` and `input_runs_on`. The binding from an entry waits for
+  4.1.
 - [ ] 4.4a `format_availability(ZIP)` counts core's and the hint table's methods
 - [ ] 4.6a Process isolation for package codecs (R4): `native` on a codec entry (the
   Python declaration and `call.native(...)` are from 0.3a), the child loading each part

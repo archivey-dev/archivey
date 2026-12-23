@@ -15,6 +15,7 @@ import struct
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -26,6 +27,8 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.formats import CodecCall
+from archivey.internal.streams.codecs import zip_legacy_codec
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.internal.streams.codecs.zip_legacy_decoder import ShrinkDecompressor
 from archivey.types import CompressionAlgorithm
@@ -38,6 +41,7 @@ from tests.zip_legacy_build import (
     build_zip,
     implode,
     implode_entry,
+    reduce_entry,
     shrink,
     shrink_entry,
     unshrink_reference,
@@ -628,3 +632,59 @@ def test_an_orphan_reads_its_parent_slot_as_it_is_now() -> None:
     )  # fmt: skip
     assert _decode_or_error(data, 1 << 20, -1) == b"abcabcaxyxyx"
     assert unshrink_reference(data, 2**62) == b"abcabcaxyxyx"
+
+
+# --- the handlers, as a package's codec sees the call -----------------------------------
+
+
+@pytest.mark.parametrize("pipe", [False, True])
+def test_the_call_carries_the_zip_method_and_flags(
+    monkeypatch: pytest.MonkeyPatch, pipe: bool
+) -> None:
+    """Reduce takes its factor from ``CodecCall.method_id``, Implode its settings from
+    ``method_flags``: the number and the bits the ZIP headers hold."""
+    data = b"the quick brown fox jumps over the lazy dog\n" * 20
+    entries = [
+        shrink_entry("a", data),
+        reduce_entry("b", data, factor=4),
+        implode_entry("c", data, large_window=True, literal_tree=False),
+        implode_entry("d", data, large_window=False, literal_tree=True),
+    ]
+    seen: list[CodecCall] = []
+    make = zip_legacy_codec._decompressor
+
+    def spy(call: CodecCall, *args: Any) -> Any:
+        seen.append(call)
+        return make(call, *args)
+
+    monkeypatch.setattr(zip_legacy_codec, "_decompressor", spy)
+    raw = build_zip(entries)
+    source = NonSeekableBytesIO(raw) if pipe else io.BytesIO(raw)
+    with open_archive(source, pipe=pipe) as reader:
+        for _, stream in reader.stream_members():
+            assert stream is not None
+            assert stream.read() == data
+    # Bits 1 and 2 only: the others say nothing to these codecs.
+    assert [(c.method_id, c.method_flags & 0x6) for c in seen] == [
+        (1, 0),
+        (5, 0),
+        (6, 0x2),
+        (6, 0x4),
+    ]
+    assert [c.size for c in seen] == [len(data)] * 4
+    assert not any(c.input_runs_on for c in seen)
+
+
+@pytest.mark.parametrize("method", [None, 1, 6])
+def test_reduce_needs_its_method_number(method: int | None) -> None:
+    with pytest.raises(UnsupportedFeatureError, match="method number"):
+        zip_legacy_codec.ReduceHandler().decompressor(
+            CodecCall(size=10, method_id=method)
+        )
+
+
+def test_shrink_without_a_size_needs_an_input_that_ends() -> None:
+    handler = zip_legacy_codec.ShrinkHandler()
+    assert handler.decompressor(CodecCall(method_id=1)) is not None
+    with pytest.raises(UnsupportedFeatureError, match="no end marker"):
+        handler.decompressor(CodecCall(method_id=1, input_runs_on=True))

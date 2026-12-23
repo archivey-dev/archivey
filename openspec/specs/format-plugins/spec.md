@@ -649,7 +649,10 @@ A handler declares a `StreamFormat` of its own as its `stream_format`, and its
 `decompressor(call)` returns a decoder with the interface of `bz2.BZ2Decompressor`.
 The `CodecCall` it is given SHALL carry the `size` and `properties` a format reader
 passed to `ReaderContext.decompress()`, the caller's `DecoderLimits`, and, during a
-detection probe only, the probe's output bound.
+detection probe only, the probe's output bound. For a ZIP member it SHALL also carry the
+member's method number (`method_id`) and general-purpose flags (`method_flags`), and
+`input_runs_on` SHALL be true where the input goes on after a member whose size the
+reader does not know.
 After `register_codec()`, archivey SHALL read the format as a single compressed file,
 around a TAR, around each sequential plugin format registered before or after it, in
 `open_stream()` and in `ReaderContext.decompress()`, and `detect_format`,
@@ -669,6 +672,8 @@ unless it lists its provider.
 | A sequential plugin registered after the codec; `x.lha.toy` | `ArchiveFormat("lha", "toy")` |
 | The stream cut short | `TruncatedError` |
 | `ReaderContext.decompress(data, StreamFormat("toy"), size=n, properties=p)` | the decoder's `CodecCall` has `size=n`, `properties=p` and the caller's limits |
+| A ZIP member of method 5 (Reduce, factor 4) | `CodecCall.method_id == 5`, `method_flags` the member's flags; `None` and `0` for a file, and for `ReaderContext.decompress` |
+| A Shrink member with a data descriptor, read from a pipe | `CodecCall.input_runs_on`, `size` `None`: the decoder raises `UnsupportedFeatureError` |
 | The inner-TAR probe decodes the codec | `CodecCall.probe_bound` set; `None` on a read |
 | A module in `requires` missing | `FormatSupport.NONE` with the handler's install hint |
 | `open_stream(format=StreamFormat("toy"))` before `register_codec()` | `ArchiveyUsageError` before the source is read, as `open_archive` refuses an unregistered format |

@@ -174,8 +174,6 @@ from archivey.internal.backends.zip.methods import (
     _ZIP_EMPTY_BODY_SIZES,
     _ZIP_MASK_COMPRESSED_PATCHED_DATA,
     _ZIP_MASK_ENCRYPTED,
-    _ZIP_MASK_IMPLODE_3_TREES,
-    _ZIP_MASK_IMPLODE_8K_WINDOW,
     _ZIP_MASK_LZMA_EOS_MARKER,
     _ZIP_MASK_UTF8,
     _ZIP_METHOD_CODECS,
@@ -3442,16 +3440,11 @@ class ZipReader(BaseArchiveReader):
         if 1 <= method <= 6:
             # Shrink, Reduce, Implode: no end marker, so the size ends them.
             known = size if size is not None and size >= 0 else None
-            if method == 1:
-                return CodecParams(unpack_size=known)
-            if method <= 5:
-                return CodecParams(unpack_size=known, reduce_factor=method - 1)
+            # Reduce's factor is in the number, Implode's settings in the flags.
             return CodecParams(
-                unpack_size=known,
-                implode_large_window=bool(loc.flags & _ZIP_MASK_IMPLODE_8K_WINDOW),
-                implode_literal_tree=bool(loc.flags & _ZIP_MASK_IMPLODE_3_TREES),
+                unpack_size=known, method_id=method, method_flags=loc.flags
             )
-        return CodecParams()
+        return CodecParams(method_id=method, method_flags=loc.flags)
 
     def _verified_member_parts(
         self,
