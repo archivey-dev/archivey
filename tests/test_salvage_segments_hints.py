@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from archivey import ArchiveFormat, open_archive
-from archivey.config import ListingLimits
+from archivey.config import ListingLimits, SalvageLimits
 from archivey.diagnostics import Diagnostic, SalvageScanContext
 from archivey.exceptions import CorruptionError, ResourceLimitError
 from archivey.internal.streams.codecs.segmented import SegmentedStream
@@ -220,6 +220,23 @@ def test_the_confirming_reads_count_toward_the_listings_decoded_bytes() -> None:
         reader.members_report()
 
 
+def _tar(files: list[tuple[str, bytes]]) -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        for name, data in files:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+_CONTAINERS: dict[ContainerFormat, Callable[[list[tuple[str, bytes]]], bytes]] = {
+    ContainerFormat.TAR: _tar,
+    ContainerFormat.CPIO: lambda files: _cpio(files)[0],
+    ContainerFormat.AR: lambda files: _ar(files)[0],
+}
+
+
 @pytest.mark.parametrize(
     ("container", "long_name", "size"),
     [
@@ -241,16 +258,7 @@ def test_a_confirmed_hint_decodes_nothing_twice(
     first = "tail00" + "x" * (140 if long_name else 0) + ".bin"
     files = [("head.bin", rng.randbytes(5001)), ("big.bin", rng.randbytes(230_401))]
     files += [(first, rng.randbytes(size)), ("tail01.bin", rng.randbytes(3001))]
-    if container is ContainerFormat.TAR:
-        out = io.BytesIO()
-        with tarfile.open(fileobj=out, mode="w", format=tarfile.GNU_FORMAT) as tar:
-            for name, data in files:
-                info = tarfile.TarInfo(name)
-                info.size = len(data)
-                tar.addfile(info, io.BytesIO(data))
-        raw = out.getvalue()
-    else:
-        raw, _ = (_cpio if container is ContainerFormat.CPIO else _ar)(files)
+    raw = _CONTAINERS[container](files)
     units = _units(raw, make_bgzf_block)
     _damage(units[2])
     limits = ListingLimits(max_decoded_bytes=len(raw) + 3 * PART)
@@ -265,6 +273,64 @@ def test_a_confirmed_hint_decodes_nothing_twice(
     assert isinstance(report.error, CorruptionError)
     assert [m.name for m in report.members][-2:] == [first, "tail01.bin"]
     assert _found(seen)[0].method == "stream_segment"
+
+
+def _hostile_hint(size: int) -> bytes:
+    """A BGZF tar whose one member declares ``size`` bytes, then a damaged block, then
+    blocks of text without a header, up to past where the hint puts the next one."""
+    info = tarfile.TarInfo("big.bin")
+    info.size = size
+    filler = b"no header here. " * (PART // 16)
+    parts = [info.tobuf() + b"d" * 1000, filler] + [filler] * (size // PART + 5)
+    units = [bytearray(make_bgzf_block(part)) for part in parts]
+    units[1][30] ^= 0xFF
+    units[1][-8] ^= 0xFF
+    return b"".join(units)
+
+
+@pytest.mark.parametrize("cap", [1 << 20, 3 << 20])
+def test_the_look_at_a_hint_stays_within_the_search_cap(cap: int) -> None:
+    """An offset the archive chooses makes the walk decode no more than
+    ``max_search_bytes`` lets a search do: the listing ends in the damage and names the
+    cap, not in the listing's own limit."""
+    config = replace(
+        SALVAGE,
+        salvage=SalvageLimits(max_search_bytes=cap),
+        listing_limits=ListingLimits(max_decoded_bytes=cap + (2 << 20)),
+    )
+    blob = _hostile_hint(8 << 20)
+    with open_archive(
+        io.BytesIO(blob), format=ArchiveFormat.TAR_GZ, config=config
+    ) as reader:
+        report = reader.members_report()
+    assert [m.name for m in report.members] == ["big.bin"]
+    assert isinstance(report.error, CorruptionError)
+    assert "max_search_bytes" in str(report.error)
+
+
+@pytest.mark.parametrize("container", list(_CONTAINERS))
+def test_the_look_at_a_hint_counts_toward_the_search_cap(
+    container: ContainerFormat,
+) -> None:
+    """What the look decodes counts, up to the header after the first member; with less
+    than that left the hint stays a hint, and the search finds the member."""
+    rng = random.Random(5)
+    files = [("head.bin", rng.randbytes(5001)), ("big.bin", rng.randbytes(230_401))]
+    files += [("tail00.bin", rng.randbytes(400_000)), ("tail01.bin", b"t" * 3001)]
+    units = _units(_CONTAINERS[container](files), make_bgzf_block)
+    _damage(units[2])
+    for cap, known in ((None, True), (2 << 20, True), (300_000, False)):
+        seen: list[Diagnostic] = []
+        config = replace(SALVAGE, salvage=SalvageLimits(max_search_bytes=cap))
+        with open_archive(
+            io.BytesIO(b"".join(units)),
+            format=ArchiveFormat(container, StreamFormat.GZIP),
+            config=config,
+            on_diagnostic=seen.append,
+        ) as reader:
+            names = [m.name for m in reader.members_report().members]
+        assert "tail00.bin" in names
+        assert _found(seen)[0].decoded_offset_known is known
 
 
 def test_remembered_bytes_come_before_the_damage_after_them() -> None:

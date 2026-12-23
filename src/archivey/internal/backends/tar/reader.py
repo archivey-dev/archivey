@@ -1849,7 +1849,9 @@ class TarReader(BaseArchiveReader):
             salvage.limit_reached = True
             salvage.codec_limit = True
         if origin is not None and expected is not None:
-            found.confirm_hint(expected, origin, tar_header_search())
+            found.confirm_hint(
+                expected, origin, tar_header_search(), self._salvage_mode
+            )
         return origin
 
     def _realign(self, walker: TarWalker, found: int) -> None:

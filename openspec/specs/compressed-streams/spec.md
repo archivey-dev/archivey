@@ -1374,19 +1374,22 @@ examines SHALL count once against `max_search_bytes`, which SHALL stay uncapped 
 default. Each segment SHALL have its own forward search cursor in its decoded layer
 (keyed by layer, volume and segment), and the budget SHALL be shared by all cursors. The
 input fed to each trial decode SHALL also count. Bytes a structure step jumps over SHALL
-NOT count. Decoding a segment SHALL NOT count against `max_search_bytes`. When the
-budget runs out, step 3's `search_limit` rule SHALL apply. With any `max_search_bytes`,
-`None` included, the search SHALL also stop under that rule when the work of its trial
-decodes that failed exceeds four times the bytes the finder examined plus 1 MiB; the
-record's message SHALL name that bound. Each lost compressed range
-SHALL be one `ARCHIVE_REGION_SKIPPED` with `reason="undecodable"`, in the layer of the
-codec's input.
+NOT count. Decoding a segment SHALL NOT count against `max_search_bytes`, except what
+the walk decodes ahead to confirm a hinted offset: that SHALL count, and the walk SHALL
+NOT look ahead further than the budget left allows; the offset then stays unconfirmed.
+When the budget runs out, step 3's `search_limit` rule SHALL apply. With any
+`max_search_bytes`, `None` included, the search SHALL also stop under that rule when the
+work of its trial decodes that failed exceeds four times the bytes the finder examined
+plus 1 MiB; the record's message SHALL name that bound. Each lost compressed range SHALL
+be one `ARCHIVE_REGION_SKIPPED` with `reason="undecodable"`, in the layer of the codec's
+input.
 
 #### Scenario: search accounting
 
 | Case | Expected |
 | --- | --- |
 | `.tar.bz2` with one damaged block, `max_search_bytes=0` | Segment 1 only; one `search_limit` record, seen through `on_diagnostic`; the damage error names the limit |
+| BGZF `.tar.gz` with a damaged block, whose member before it declares a size past `max_search_bytes` | The hinted offset is not looked at; the search runs from the segment's first byte within the budget |
 | `.tar.bz2` with two damaged blocks | The TAR search in segment 3 starts at its offset 0 although segment 2's cursor is further on |
 | `.tar.xz` with the index intact | No byte searched; the index gives the next block |
 | `.tar.bz2` with one damaged block | One `ARCHIVE_REGION_SKIPPED(layer="archive", reason="undecodable")` |

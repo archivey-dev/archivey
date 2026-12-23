@@ -1133,7 +1133,7 @@ class WalkSalvage:
             if origin is None:
                 return SearchResult(None, segments.codec_limit)
             if expected is not None:
-                segments.confirm_hint(expected, origin, search)
+                segments.confirm_hint(expected, origin, search, self.state)
                 at = self._go_on_at(segments, search, expected, origin)
                 if at is not None:
                     return SearchResult(at)

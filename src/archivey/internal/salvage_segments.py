@@ -49,7 +49,7 @@ if TYPE_CHECKING:
     from archivey.internal.base_reader import BaseArchiveReader
     from archivey.internal.bomb_tracker import ReadRatioTally
     from archivey.internal.config import StreamConfig
-    from archivey.internal.salvage import HeaderSearch
+    from archivey.internal.salvage import HeaderSearch, SalvageState
     from archivey.internal.source import ArchiveSource
     from archivey.internal.streams.codecs.segments import StreamSegment
     from archivey.types import MemberStreams
@@ -334,7 +334,9 @@ class SalvageSegments:
         stream = reader._codec_stage(decoded, tally=tally, key=segment.number)
         return segments.mount(segment, stream)
 
-    def confirm_hint(self, expected: int, origin: int, search: HeaderSearch) -> None:
+    def confirm_hint(
+        self, expected: int, origin: int, search: HeaderSearch, state: SalvageState
+    ) -> None:
         """Make the decoded start of the segment just mounted at ``origin`` known, when
         the search only had a hint of it and the archive's headers bear the hint out
         (design §4): the header the walk expected at ``expected`` when codec damage
@@ -346,7 +348,12 @@ class SalvageSegments:
         so they stay in memory (:meth:`SegmentedStream.remember`), with what follows
         the first one: a long name, or the records of an extended header. Only a wrong
         hint makes the walk decode again, from the segment's first byte to where the
-        look stopped, and so does a read of that first member's data."""
+        look stopped, and so does a read of that first member's data.
+
+        Sizes in the archive say how far the look goes, so what it decodes counts
+        against ``SalvageLimits.max_search_bytes`` in ``state``, the walk's search
+        state, and it goes nowhere that would take more than is left: the hint then
+        stays a hint, and the search runs with the budget it has."""
         number, segment = self.segment(origin)
         if (
             segment is None
@@ -362,15 +369,19 @@ class SalvageSegments:
         at = expected - self.space_origin(expected) - segment.decoded_hint
         if not 0 <= at < SEGMENT_SPAN:
             return
+        left = state.remaining_bytes()
+        most = SEGMENT_SPAN if left is None else min(SEGMENT_SPAN, left)
+        if at + search.max_header_size > most:
+            return
         stream = self.stream
         position = stream.tell()
+        stream.seek(origin)
         try:
-            stream.seek(origin)
             header = self._read_on(origin + at, search.max_header_size)
             if search.find_header(header, 0, 1) != 0:
                 return
             gap = search.next_header(header)
-            if gap is None or at + gap >= SEGMENT_SPAN:
+            if gap is None or at + gap + search.max_header_size > most:
                 return
             # What the walk may read after the first header, up to the second.
             rest = min(gap, _KEPT_BYTES) - len(header)
@@ -386,6 +397,7 @@ class SalvageSegments:
                 raise
             return
         finally:
+            state.spend(stream.tell() - origin)
             # The walk keeps its own count of where the stream stands.
             stream.seek(position)
         if search.find_header(after, 0, 1) == 0 or after == search.end_mark:
