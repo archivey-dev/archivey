@@ -1396,17 +1396,20 @@ one-byte blocks cost at least two `bz2` calls a block in the standard library en
 (the feed up to the block marker, which returns the block, and one empty drain call;
 [bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them (671 KB) decode
 isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match of the block
-magic inside block data costs the same feed and drain. All of these are linear in the
-input and need the caller to opt into `NATIVE_DECODERS`. Keeping the child across unit
-boundaries for one stream is tracked internally for a later release. On declared seek demand,
-a forward seek past the known points, a `SEEK_END` or a size query reads a Seekable
-Zstandard seek table, and a forward seek past the known points or a `SEEK_END` walks a
-BGZF file's members. Both scans are linear but run one
-Python step per table entry or member, and the scan is paid before the table's final
-consistency check can raise. A table whose entries each name a one-byte frame, or a
-file of empty members, costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
-(36 MB) parses in 3.36 s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s.
-Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`
+magic inside block data costs the same feed and drain. The block decoders (Snappy's,
+LZO's, Apple's) keep one child for a whole stream and make one round trip a block:
+20,000 empty Snappy chunks (180 KB) decode isolated in 1.4 s, about 8 s a MB, against
+0.06 s in the parent in Python. All of these are linear in the input and need the caller
+to opt into `NATIVE_DECODERS`. Keeping the child across unit boundaries for one stream
+is tracked internally for a later release. On declared seek demand, a forward seek past
+the known points, a `SEEK_END` or a size query reads a Seekable Zstandard seek table,
+and a forward seek past the known points or a `SEEK_END` walks a BGZF file's members.
+Both scans are linear but run one Python step per table entry or member, and the scan is
+paid before the table's final consistency check can raise. A table whose entries each
+name a one-byte frame, or a file of empty members, costs about 70-95 ns a byte, about
+1.5 minutes a GB: a 4,000,000-entry table (36 MB) parses in 3.36 s, and 1,000,000 empty
+BGZF members (28 MB) walk in 1.95 s. Memory stays bounded, because the seek-point table
+is thinned at `MAX_SEEK_POINTS`
 ([seekable-decompressor-streams](../openspec/specs/seekable-decompressor-streams/spec.md)
 §"zstd reads the Seekable Zstandard seek table", §"BGZF members are walked without
 decoding"). A zlib snapshot point holds about 40 KiB, so those entries alone could reach

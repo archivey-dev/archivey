@@ -36,6 +36,7 @@ from archivey.internal.kernels._select import (
     kernels,
     panic_of,
 )
+from archivey.internal.kernels.child import ChildBlockDecompress
 from archivey.internal.overrides import override
 from archivey.speedups import (
     BlockDecompress,
@@ -665,9 +666,13 @@ def for_plugin(
         return None
     from archivey.internal.kernels import rust
 
-    if name == "lzo1x":
-        return rust.lzo1x_decompress(module)
-    if name in ("adc", "lzfse", "lzvn", "snappy"):
+    if name in ("lzo1x", "adc", "lzfse", "lzvn", "snappy"):
+        decompress = getattr(module, name).decompress
+        if isinstance(decompress, ChildBlockDecompress):
+            # One child for all the blocks of the call site, not one for each.
+            lease.add(decompress.hold())
+        if name == "lzo1x":
+            return rust.lzo1x_decompress(module)
         return rust.block_decompress(module, name)
     stream = {
         "brotli": rust.BrotliDecompressor,
