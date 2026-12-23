@@ -96,6 +96,16 @@ def test_ppmd8_without_its_end_mark_is_corrupt() -> None:
     assert out == DATA
 
 
+@pytest.mark.parametrize("size", [0, 1])
+@pytest.mark.parametrize("given", range(4))
+def test_ppmd8_cut_in_its_start_is_truncated(given: int, size: int) -> None:
+    decoder = ppmd.Decompressor(8, 6, MODEL, size=size)
+    assert decoder.decompress(PPMD8[:given]) == b""
+    decoder.end_input()
+    with pytest.raises(TruncatedDataError, match="cut short"):
+        decoder.decompress(b"")
+
+
 def test_an_empty_ppmd7_stream() -> None:
     for stored in (b"", bytes(5)):
         assert decode(7, stored, 0) == (b"", b"", True)
