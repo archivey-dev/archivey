@@ -14,9 +14,10 @@ uses a Python decoder of its own with the same interface::
     make = context.speedup("lzw") or my_lzw.Decompressor
 
 Under ``NATIVE_DECODERS``, the first ``speedup()`` call in a process may start a
-decoder child, to learn what the package can run. Making a decoder, or the first block
-decoded, then takes a decoder child of its own, and that call raises
-``ResourceUnavailableError`` if none can start then.
+decoder child, to learn what the package can run. Making a decoder then takes a decoder
+child of its own. A block decoder takes one at its first block, and another when it
+needs one: after a refused block, in a second thread at the same time, or after
+``fork``. Each of these calls raises ``ResourceUnavailableError`` if no child can start.
 
 A speedup gives the same bytes and raises the same errors as a correct Python decoder
 of the same interface: the choice changes speed only. A speedup's own fault (a Rust

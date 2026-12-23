@@ -279,7 +279,8 @@ class ChildBlockDecompress:
         try:
             out = child.call(self._kernel, block, (out_size, max_size))
         except BaseException:
-            # A child that crashed gives the same error again, so it is not kept.
+            # Any error drops the child: a crash or an interrupt leaves it unusable, and
+            # a refused block is rare, since callers stop at the first.
             child.close()
             raise
         self._idle.append(child)
@@ -312,9 +313,8 @@ class ChildBlockDecompress:
 
 class ChildCodecs:
     """The parts of ``archivey_speedups`` that :mod:`archivey.internal.kernels.rust` uses, with
-    each kernel object, and each block decoder, in a decoder child of its own, taken
-    from
-    the pool."""
+    each kernel object, and each block decoder, in a decoder child of its own, from the
+    pool."""
 
     CodecError = ChildCodecError
     CorruptDataError = ChildCorruptDataError
