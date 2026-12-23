@@ -24,6 +24,11 @@ QUEUE_ONLY = ("test-queue", "unar-distro-packages", "pypy")
 #: The pull request set's library legs: a pull request push skips them when `scope`
 #: says ``full=false``; the merge queue always runs them.
 PR_LIBRARY = ("test", "test-main", "free-threaded-concurrency", "benchmark")
+#: When the queue's macOS leg had to run and did not (the `CI gate` job).
+MACOS_NEVER_RAN = (
+    "needs.test-queue.result != 'skipped' "
+    "&& needs.test-queue.outputs.macos_ran != 'true'"
+)
 #: The ones of those that a stacked pull request skips.
 NOT_STACKED = ("test-main", "free-threaded-concurrency")
 
@@ -381,10 +386,29 @@ def test_the_gate_refuses_a_group_whose_macos_tests_never_ran() -> None:
     assert (last["id"], last["if"]) == ("macos", "runner.os == 'macOS'")
     assert "ran=true" in last["run"]
     asks = [step.get("if", "") for step in jobs["gate"]["steps"]]
-    assert (
-        "${{ needs.test-queue.result != 'skipped' "
-        "&& needs.test-queue.outputs.macos_ran != 'true' }}"
-    ) in asks
+    assert f"${{{{ {MACOS_NEVER_RAN} }}}}" in asks
+
+
+def test_the_gate_takes_a_machine_only_to_fail() -> None:
+    """GitHub counts a skipped job as a passed required check. So the queue's gate is
+    skipped when nothing failed, and does not wait for a runner (45 minutes or more on
+    2026-12-23) to say so. `always()` is what makes GitHub evaluate the condition after
+    a failed job: without it the gate would be skipped, and pass, exactly then."""
+    yaml = pytest.importorskip("yaml")
+    gate = yaml.safe_load(CI.read_text())["jobs"]["gate"]
+    assert " ".join(gate["if"].split()) == (
+        "${{ always() && github.event_name == 'merge_group' && ("
+        "contains(needs.*.result, 'failure') "
+        "|| contains(needs.*.result, 'cancelled') "
+        f"|| ({MACOS_NEVER_RAN})) }}}}"
+    )
+    # Once it runs, it always fails: the last step has no condition.
+    last = gate["steps"][-1]
+    assert "if" not in last
+    assert last["run"].strip().endswith("exit 1")
+    # The pull request's stand-in of the same name needs no machine either.
+    pr_gate = yaml.safe_load((CI.parent / "pr-gate.yml").read_text())["jobs"]["gate"]
+    assert (pr_gate["name"], pr_gate["if"]) == (gate["name"], False)
 
 
 def test_the_daily_only_legs_run_on_the_daily_run_and_a_dispatch_only() -> None:

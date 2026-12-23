@@ -1158,23 +1158,33 @@ jobs:
   # matrix leg with continue-on-error does not count. Nor does a leg that never got a
   # runner: on 2026-12-22 the macOS leg showed as cancelled and this job still passed
   # (run 51176902044). GitHub is often short of macOS runners, so that leg has to say
-  # that it ran; when `scope` skips `test-queue`, no macOS run is needed. On a pull
-  # request this job is skipped, and the always-run pr-gate.yml reports the same name as
-  # passed, so a docs-only pull request, which never starts this workflow, can still join
-  # the queue. The queue run is the gate.
+  # that it ran; when `scope` skips `test-queue`, no macOS run is needed.
+  #
+  # GitHub counts a skipped job as a passed required check. So this job runs only to
+  # fail: when nothing went wrong it is skipped, and the group does not wait for a runner
+  # that would only say so (45 minutes or more on 2026-12-23, behind the pull requests'
+  # jobs). `always()` must stay: without it, a failed job above would skip this one, and
+  # the group would merge.
+  #
+  # On a pull request this job is skipped, and pr-gate.yml reports the same name, so a
+  # docs-only pull request, which never starts this workflow, can still join the queue.
+  # The queue run is the gate.
   gate:
     name: CI gate
-    if: ${{ always() && github.event_name == 'merge_group' }}
+    if: >-
+      ${{ always() && github.event_name == 'merge_group' && (contains(needs.*.result, 'failure')
+      || contains(needs.*.result, 'cancelled')
+      || (needs.test-queue.result != 'skipped' && needs.test-queue.outputs.macos_ran != 'true')) }}
     needs: [scope, lint, test, test-main, test-queue, test-lowest, unar-distro-packages, free-threaded-concurrency, pypy, benchmark]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every job passed
-        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-        run: exit 1
       - name: The macOS tests ran
         if: ${{ needs.test-queue.result != 'skipped' && needs.test-queue.outputs.macos_ran != 'true' }}
         run: |
           echo "::error::The macOS tests did not finish, so this group cannot merge. If GitHub had no macOS runner, add the pull request to the queue again."
           exit 1
-      - run: echo "All CI jobs passed."
+      - name: Every job passed
+        run: |
+          echo "::error::A job above failed or was cancelled, so this group cannot merge."
+          exit 1
