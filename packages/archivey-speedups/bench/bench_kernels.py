@@ -16,18 +16,21 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 
 import archivey_speedups
+from archivey_compressors.lzo_decoder import lzo1x_decompress_python
 from archivey_dmg.lzfse_decoder import lzfse_decompress
 from archivey_package_formats import lzx_decoder as lzx
 
-from archivey.internal.kernels.python import filters, lzo1x, zipcrypto
+from archivey.internal.kernels.python import filters, zipcrypto
 
 PYTHON = types.SimpleNamespace(
     filters=filters,
-    # In the call shape of the Rust kernel.
+    # These two in the call shape of the Rust kernels.
     lzfse=types.SimpleNamespace(
         decompress=lambda data, *, out_size: lzfse_decompress(data, out_size)
     ),
-    lzo1x=lzo1x,
+    lzo1x=types.SimpleNamespace(
+        decompress=lambda data, *, out_size: lzo1x_decompress_python(data, out_size)
+    ),
     lzx=lzx,
     zipcrypto=zipcrypto,
 )
