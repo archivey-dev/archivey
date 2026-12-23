@@ -42,6 +42,7 @@ import threading
 import typing
 import zlib
 from collections.abc import Iterable, Iterator, Sequence
+from contextlib import suppress
 from typing import TYPE_CHECKING, NamedTuple
 
 from archivey.diagnostics import (
@@ -334,9 +335,8 @@ class CabReader(IndexedReader[_Location]):
         records = 0
         while cabinets[-1].flags & (_PREV_CABINET | _NEXT_CABINET):
             last = cabinets[-1]
-            end = (
-                last.end if last.signature is None else max(last.end, last.signature[1])
-            )
+            signature = _signature_after(last, last.end)
+            end = last.end if signature is None else signature[1]
             start = self._source.first_nonzero(end)
             if start is None or self._source.read_at(start, len(MAGIC)) != MAGIC:
                 break
@@ -389,7 +389,7 @@ class CabReader(IndexedReader[_Location]):
                 marker, at, length = _SIGNATURE.unpack(
                     self._read(pos, _SIGNATURE.size, "the reserve area")
                 )
-                if marker == _SIGNATURE_MARKER and at >= size:
+                if marker == _SIGNATURE_MARKER:
                     signature = (start + at, start + at + length)
             pos += header_reserve
         names = _Cursor(self, pos)
@@ -507,39 +507,109 @@ class CabReader(IndexedReader[_Location]):
         )
 
     def _report_trailing_data(self) -> None:
-        """Report a non-zero byte after the end a header declares (``cbCabinet``),
-        except in the span the header gives for a signature after it. What follows a
-        cabinet that is not the last, up to the next one, is only zeros and such a
-        signature, so only the bytes before the signature are left to check there."""
-        last = self._cabinets[-1]
-        spans: list[tuple[int, int, int | None]] = []
-        for cabinet in self._cabinets:
+        """Report a non-zero byte after the end of a cabinet, except in the span the
+        header gives for a signature after it. What follows a cabinet that is not the
+        last, up to the next one, is only zeros and such a signature, so only the bytes
+        before the signature are left to check there.
+
+        The end is the one the header declares (``cbCabinet``). For the last cabinet
+        nothing else reads that field, so it is checked where it would give a wrong
+        answer: when it is past the end of the file, and would hide what is appended,
+        or when a non-zero byte follows it, which may be the cabinet's own. The end is
+        then where the last folder's data blocks end, whose headers are read only here.
+        """
+        found = None
+        end = 0
+        for cabinet in self._cabinets[:-1]:
             end = cabinet.end
-            if cabinet.signature is not None:
-                spans.append((end, end, cabinet.signature[0]))
-                end = cabinet.signature[1]
-            if cabinet is last:
-                spans.append((cabinet.end, end, None))
-        for end, start, stop in spans:
-            length = DEFAULT_TRAILING_SCAN
-            if stop is not None:
-                length = min(length, stop - start)
-            found = self._source.first_nonzero(start, length) if length else None
-            if found is None:
-                continue
-            self._context.report(
-                DiagnosticCode.ARCHIVE_TRAILING_DATA,
-                f"The cabinet's header says it ends at byte {end}, and a non-zero byte "
-                f"at {found} belongs to nothing the header names (this file may hold "
-                "something appended to the cabinet)",
-                ArchiveEofContext(
-                    format="cab",
-                    expected_marker="zeros_to_eof",
-                    observed_bytes=found - end,
-                    observed_kind="nonzero",
-                ),
-            )
+            signature = _signature_after(cabinet, end)
+            if signature is not None:
+                found = self._first_between(end, signature[0])
+            if found is not None:
+                break
+        if found is None:
+            last = self._cabinets[-1]
+            end = last.end
+            if self._past_the_file(end):
+                end = self._data_end()
+            found = self._first_after(last, end)
+            if found is not None and end == last.end:
+                data_end = self._data_end()
+                if data_end > end:
+                    end = data_end
+                    found = self._first_after(last, end)
+        if found is None:
             return
+        self._context.report(
+            DiagnosticCode.ARCHIVE_TRAILING_DATA,
+            f"The cabinet ends at byte {end}, and a non-zero byte at {found} belongs "
+            "to nothing it names (this file may hold something appended to the "
+            "cabinet)",
+            ArchiveEofContext(
+                format="cab",
+                expected_marker="zeros_to_eof",
+                observed_bytes=found - end,
+                observed_kind="nonzero",
+            ),
+        )
+
+    def _past_the_file(self, end: int) -> bool:
+        size = self._source.size
+        if size is not None:
+            return end > size
+        return end > 0 and not self._source.read_at(end - 1, 1)
+
+    def _data_end(self) -> int:
+        """Where the data blocks of the last cabinet's folder that starts last end, or
+        its file table when no folder has any. Only a folder that holds files counts: a
+        read of them finds blocks that run off the file, and nothing would find
+        another's."""
+        cabinet = self._cabinets[-1]
+        folders = zip(cabinet.folders, self._folder_of[-1], strict=True)
+        parts = [
+            folder.parts[0]
+            for folder, index in folders
+            if folder.parts[0].blocks
+            and (self._extents is None or index in self._extents)
+        ]
+        if not parts:
+            return self._table_end(cabinet)
+        part = max(parts, key=lambda part: part.start)
+        pos = part.start
+        for _ in range(part.blocks):
+            header = pos + _DATA.size + part.reserve
+            try:
+                raw = self._read(pos, _DATA.size, "a data block header")
+            except TruncatedError:
+                return header  # the file is cut here: nothing follows it
+            _checksum, stored, decoded = _DATA.unpack(raw)
+            if stored > _INPUT_MAX or decoded > _BLOCK_MAX:
+                break  # damage, which a read that gets here raises
+            pos = header + stored
+        return pos
+
+    def _table_end(self, cabinet: _Cabinet) -> int:
+        table = _Cursor(self, cabinet.files_at)
+        with suppress(TruncatedError, CorruptionError):
+            for _ in range(cabinet.file_count):
+                table.read(_FILE.size, "a file record")
+                table.read_name()
+        return table.offset
+
+    def _first_after(self, cabinet: _Cabinet, end: int) -> int | None:
+        """The first non-zero byte after ``end`` that is not in ``cabinet``'s
+        signature."""
+        signature = _signature_after(cabinet, end)
+        if signature is None:
+            return self._first_between(end, None)
+        found = self._first_between(end, signature[0])
+        return self._first_between(signature[1], None) if found is None else found
+
+    def _first_between(self, start: int, stop: int | None) -> int | None:
+        length = DEFAULT_TRAILING_SCAN
+        if stop is not None:
+            length = min(length, stop - start)
+        return self._source.first_nonzero(start, length) if length else None
 
     def _read_folders(
         self, cabinet: int, pos: int, count: int, reserve: int, data_reserve: int
@@ -991,6 +1061,13 @@ class CabReader(IndexedReader[_Location]):
     @override
     def archive_info(self) -> ReaderArchiveInfo:
         return ReaderArchiveInfo(is_solid=self._solid, format_version=self._version)
+
+
+def _signature_after(cabinet: _Cabinet, end: int) -> tuple[int, int] | None:
+    """``cabinet``'s signature, when it is at or after ``end``, where the cabinet
+    ends."""
+    signature = cabinet.signature
+    return signature if signature is not None and signature[0] >= end else None
 
 
 def _headers_of(folder: _Folder) -> Iterator[tuple[_Part, bool, int]]:

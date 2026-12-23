@@ -364,7 +364,7 @@ class CpioReader(SequentialReader):
 
     @override
     def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
-        groups: dict[tuple[tuple[int, int], int], _LinkGroup] = {}
+        groups: dict[tuple[object, ...], _LinkGroup] = {}
         # Salvage (``ArchiveyConfig(salvage=...)``): the layer's search, the first
         # damage the walk met, where the next search starts, and the origin of the
         # candidate positions (0, or a header found after a lost start).
@@ -465,7 +465,12 @@ class CpioReader(SequentialReader):
             member = self._member(header, raw)
             size = header.file_size
             # A file that shares its inode with another.
-            key = (header.dev, header.ino)
+            key: tuple[object, ...] = (header.dev, header.ino)
+            if not self._defers_link_data(header):
+                # binary and odc cut the inode number to 16 or 18 bits, so unrelated
+                # files can share it. The names of one file also share what its inode
+                # holds, and every header repeats it.
+                key += (header.mode, header.uid, header.gid, header.nlink, header.mtime)
             linked = member.type is MemberType.FILE and header.nlink > 1
             if linked:
                 group = groups.setdefault(key, _LinkGroup())
@@ -473,8 +478,7 @@ class CpioReader(SequentialReader):
                 # A later name that carries data of its own anyway is read as a file
                 # of its own, as GNU cpio's copy-in and 7-Zip extract it. binary and
                 # odc repeat the data with every link, so data of a size the group
-                # does not have yet is another file, whose inode number, cut to 16 or
-                # 18 bits, is the same.
+                # does not have yet is another file, alike in all that the key holds.
                 own_data = size > 0 and (
                     self._defers_link_data(header) or size not in group.by_size
                 )
@@ -606,7 +610,7 @@ class CpioReader(SequentialReader):
 
     @staticmethod
     def _flush(
-        groups: dict[tuple[tuple[int, int], int], _LinkGroup],
+        groups: dict[tuple[object, ...], _LinkGroup],
         salvage: WalkSalvage | None,
         *,
         past_damage: bool,
