@@ -43,7 +43,7 @@ import weakref
 from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import fields, replace
-from typing import Any, BinaryIO, ClassVar, Literal, NoReturn, TypeVar, cast
+from typing import Any, BinaryIO, ClassVar, Literal, NoReturn, ParamSpec, TypeVar, cast
 
 from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
@@ -4333,6 +4333,7 @@ def _call(fn: Callable[[], _T]) -> _T:
 # ``None`` the plugin yields: that one reaches the type checks and is reported.
 _END = object()
 
+_P = ParamSpec("_P")
 _T = TypeVar("_T")
 _ErrorT = TypeVar("_ErrorT", bound=Exception)
 
@@ -4487,6 +4488,41 @@ class _PluginBackend(ReadBackend):
             if library is not None:
                 reader._usage.note_backend("library", str(library), format.display_name)
         return reader
+
+
+class _SourceRaised(BaseException):
+    """Carries ``error``, which the source raised in a read that a plugin's check made,
+    past the ``except`` clauses that take a failing check for no match, the check's own
+    among them."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__(error)
+        self.error = error
+
+
+def source_read(read: Callable[_P, _T]) -> Callable[_P, _T]:
+    """``read`` for a plugin's check to call: what the source raises (a stop of the
+    caller's, a closed file) is no failure of the check, and ends the detection as in
+    any other read (:func:`source_errors_out`)."""
+
+    def carried(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        try:
+            return read(*args, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - carried to source_errors_out()
+            raise _SourceRaised(exc) from None
+
+    return carried
+
+
+@contextmanager
+def source_errors_out() -> Generator[None]:
+    """Raise what a :func:`source_read` in the block carries as itself."""
+    try:
+        yield
+        return
+    except _SourceRaised as carrier:
+        error = carrier.error
+    raise error
 
 
 def prefix_probe(probe: object) -> ContentProbe:
@@ -4738,13 +4774,14 @@ def register_found(
 
     if registry.hinted_package(entry.format.container) == provider:
         return _register_hinted(registry, who, entry, provider=provider, load=load)
+    _check_entry(who, entry)
     if entry.salvage:
-        # The search has no public name yet, so the claim would be false.
+        # After the checks of its name, which no change to this key would pass. The
+        # search has no public name yet, so the claim would be false.
         raise ArchiveyUsageError(
             f"{who}: 'salvage' is for archivey's own packages, since the search it "
             f"promises is not public"
         )
-    _check_entry(who, entry)
     taken = {(sig.offset, sig.magic): sig.format for sig in registry.magic_entries()}
     for offset, data in entry.magic:
         owner = taken.get((offset, data))
@@ -5038,14 +5075,16 @@ def _refinement_check(
 
     def quiet(peek: Callable[[int], bytes], name: str | None) -> bool:
         """An installed package's: one that fails says no, and the file stays the wider
-        format, which the same package reads."""
-        try:
-            return bool(check(peek, name))
-        except (MemoryError, OSError):
-            raise
-        except Exception as exc:  # noqa: BLE001 - as for a probe
-            detection_logger.warning("refinement check %r failed: %r", path, exc)
-            return False
+        format, which the same package reads. What the source raises in ``peek`` is no
+        failure of the check: it ends the detection."""
+        with source_errors_out():
+            try:
+                return bool(check(source_read(peek), name))
+            except (MemoryError, OSError):
+                raise
+            except Exception as exc:  # noqa: BLE001 - as for a probe
+                detection_logger.warning("refinement check %r failed: %r", path, exc)
+                return False
 
     return quiet
 
