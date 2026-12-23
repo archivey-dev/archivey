@@ -293,6 +293,7 @@ from archivey.types import (
     MemberStreams,
     MemberType,
     MissingComponent,
+    RarExtra,
     SpecialFileType,
 )
 
@@ -1011,16 +1012,16 @@ def _rar_member_extra_and_link(
     # predicates independently).
     if info.is_file_version_history():
         assert info.file_version is not None
-        extra["rar.file_version"] = info.file_version
+        extra[RarExtra.FILE_VERSION] = info.file_version
     if info.extract_version is not None:
         extra[EXTRA_RAR_EXTRACT_VERSION] = info.extract_version
     if _crc_is_tweaked(info):
         # Stored digests are key-tweaked; keep them out of ``hashes`` (see
         # ``_member_hashes``) but expose the raw values for callers / forward-verify.
         if info.crc32 is not None:
-            extra["rar.tweaked_crc32"] = info.crc32
+            extra[RarExtra.TWEAKED_CRC32] = info.crc32
         if info.blake2sp_hash is not None:
-            extra["rar.tweaked_blake2sp"] = info.blake2sp_hash
+            extra[RarExtra.TWEAKED_BLAKE2SP] = info.blake2sp_hash
     return extra, link_target
 
 
@@ -6189,7 +6190,7 @@ class RarReader(BaseArchiveReader):
         archive_comment = self._archive.comment
         assert not isinstance(archive_comment, _Rar3Comment)
         info_extra = ArchiveInfoExtra(
-            {"rar.volume_count": max(self._volume_count, self._spool.set_size())}
+            {RarExtra.VOLUME_COUNT: max(self._volume_count, self._spool.set_size())}
         )
         return ArchiveInfo(
             format=ArchiveFormat.RAR,
