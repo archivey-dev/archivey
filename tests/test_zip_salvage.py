@@ -45,13 +45,15 @@ from archivey.formats import (
     register_format,
 )
 from archivey.internal.backends.zip.local_walk import LocalEntry
+from archivey.internal.backends.zip.reader import ZipReader
 from archivey.internal.backends.zip.salvage import (
     _Descriptors,
     _PaidRanges,
     unclaimed,
 )
 from archivey.internal.format_adapter import registration_scope
-from archivey.internal.salvage import QuietSalvageState
+from archivey.internal.salvage import QuietSalvageState, requesting_salvage
+from archivey.internal.source import ArchiveSource
 from archivey.types import PluginContainer
 from tests.salvage_util import SALVAGE
 from tests.test_format_api_nested import BoxesHandler, _boxes
@@ -349,6 +351,76 @@ def test_a_file_with_no_local_header_is_refused_at_open_as_without_salvage() -> 
     with pytest.raises(CorruptionError) as salvaged:
         _Read(data)
     assert str(salvaged.value) == str(plain.value)
+
+
+def test_a_lost_start_after_a_stub() -> None:
+    """The search at open starts where the archive does, not where the file does.
+
+    Built from the backend: detection starts a self-extracting ZIP at a header it can
+    read, so ``open_archive`` was not seen to give this start."""
+    data = bytearray(_make(_FILES))
+    del data[_directory_at(bytes(data)) :]
+    struct.pack_into("<H", data, 26, 0xFFFF)  # a name longer than the file
+    with (
+        requesting_salvage(True, supported=True),
+        ZipReader(
+            ArchiveSource.for_stream(io.BytesIO(b"MZ" + bytes(510) + bytes(data))),
+            False,
+            None,
+            None,
+            "a.exe",
+            SALVAGE,
+            start_offset=512,
+        ) as reader,
+    ):
+        names = []
+        with pytest.raises(ArchiveyError):
+            for member in reader:
+                names.append(member.name)
+                assert reader.read(member) == _FILES[member.name]
+    assert names == list(_FILES)[1:]
+
+
+def test_a_descriptor_found_in_the_last_bytes_the_budget_pays_for() -> None:
+    first = _make({"first": b"listed"})
+    found = _make(_FILES, method=zipfile.ZIP_STORED, descriptors=True)
+    first, found = (data[: _directory_at(data)] for data in (first, found))
+    # The budget ends past the header of c.txt, long before the gap does.
+    limits = SalvageLimits(max_search_bytes=100 + _header_at(found, "c.txt") + 20)
+    read = _Read(
+        first + bytes(100) + found + bytes(5000), ArchiveyConfig(salvage=limits)
+    )
+    assert read.names == ["first", "a.txt", "b.txt", "c.txt"]
+    assert read.data[1:3] == [_FILES["a.txt"], _FILES["b.txt"]]
+    assert [m.size for m in read.members[1:]] == [400, 400, None]
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_a_found_copy_is_current_over_one_with_a_damaged_signature(
+    directory: bool,
+) -> None:
+    """The walk lists the member whose local signature is damaged, and its read always
+    fails. ``directory``: the walk goes on past a directory damaged part way."""
+    old = _make({"b.txt": b"readable copy"})
+    old = old[: _directory_at(old)]
+    data = bytearray(_make(_FILES))
+    at = _directory_at(bytes(data))
+    if directory:
+        second = data.index(b"PK\x01\x02", at + 4)
+        data[second] ^= 0xFF
+        data[at:at] = bytes(16) + old
+        end = data.rindex(b"PK\x05\x06")
+        struct.pack_into("<I", data, end + 16, at + 16 + len(old))
+    else:
+        data[at:] = bytes(16) + old + bytes(16)
+    data[_header_at(bytes(data), "b.txt")] ^= 0xFF
+    read = _Read(bytes(data))
+    copies = [i for i, name in enumerate(read.names) if name == "b.txt"]
+    assert len(copies) == 2
+    listed, found = copies
+    assert isinstance(read.data[listed], CorruptionError)
+    assert read.data[found] == b"readable copy"
+    assert [read.members[i].is_current for i in copies] == [False, True]
 
 
 def test_a_cut_found_member_reads_as_truncated() -> None:
