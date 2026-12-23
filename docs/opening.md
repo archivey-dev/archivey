@@ -270,9 +270,10 @@ both members before counting them as the same file.
 ## Format-specific fields
 
 `ArchiveMember.extra` and `ArchiveInfo.extra` hold what only some formats store, such as
-`extra["gzip.original_filename"]` or `extra["deb.package"]`. Both are dicts, typed so that a type
-checker knows each documented key's type. The format sections mention a key only when it matters
-for that format. The full list is on [`MemberExtra` and
+`extra["gzip.original_filename"]` or `extra["deb.package"]`. Both are dicts. The same keys are also
+constants, such as `GzipExtra.ORIGINAL_FILENAME` and `DebExtra.PACKAGE` in `archivey.types`, and a
+type checker knows the type of a value you read with one. The format sections mention a key only
+when it matters for that format. The full list is on [`MemberExtra` and
 `ArchiveInfoExtra`](api.md#members-and-archive-details).
 
 Some `ArchiveInfo.extra` keys come from data further into the archive, which archivey doesn't
