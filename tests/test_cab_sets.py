@@ -9,7 +9,6 @@ import io
 import random
 import shutil
 import struct
-import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -27,6 +26,7 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends import cab_reader
 from tests.cab_util import CabFile, CabFolder, write_cab, write_cab_set
+from tests.conftest import run_7z
 
 _RNG = random.Random(20261223)
 # Compressible, and over one 32 KiB block.
@@ -97,9 +97,7 @@ def test_a_set_opens_from_a_list(tmp_path: Path, method: str) -> None:
 def test_7z_reads_the_sets_the_same(tmp_path: Path, method: str) -> None:
     first, *_ = _write(tmp_path, _set(method, 4, reserves=[0, 8, 3, 0]))
     out = tmp_path / "out"
-    subprocess.run(
-        ["7z", "x", "-y", f"-o{out}", str(first)], check=True, capture_output=True
-    )
+    run_7z(["x", "-y", f"-o{out}", str(first)], check=True)
     assert _read(first) == _CONTENTS
     for name, data in _CONTENTS.items():
         assert (out / name).read_bytes() == data
