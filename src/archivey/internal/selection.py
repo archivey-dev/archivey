@@ -37,8 +37,9 @@ class CollectionSelector:
     """The predicate that the collection form of ``members=`` normalizes to.
 
     It also records which entries matched a member, so that the pass that ran it can
-    report each entry that matched nothing (``MEMBER_SELECTOR_UNMATCHED``). It is not
-    iterable, so ``normalize_member_selector`` passes it through as a predicate.
+    report each entry that matched nothing (``MEMBER_SELECTOR_UNMATCHED``).
+    ``normalize_member_selector`` returns it as it is, so a pass can still ask it ahead
+    (``would_select``); it runs no caller code.
     """
 
     __slots__ = (
@@ -210,6 +211,11 @@ def normalize_member_selector(
     """
     if members is None:
         return None
+    if isinstance(members, CollectionSelector):
+        # Already normalized (the extraction coordinator's own selection). It runs no
+        # caller code, and wrapped as a predicate it could not be asked ahead, so a
+        # solid RAR pass kept the source of copies that nobody selected.
+        return members
     if isinstance(members, bytes):
         # Like str below, bytes is iterable, so it must be refused before the
         # collection arm. It gets no list-wrapping advice: [b'notes.txt'] is itself
