@@ -685,12 +685,14 @@ class XarReader(IndexedReader[_Location]):
 
     @override
     def iter_members(self) -> Iterator[MemberRecord[_Location]]:
-        # Every name listed so far, normalized as the listing presents it.
-        listed: set[str] = set()
+        # Every name listed so far, normalized as the listing presents it but without a
+        # directory's final "/", and whether its latest entry is a directory.
+        listed: dict[str, bool] = {}
         for record in self._records():
             member = record.member
-            name = self._context.normalize_name(member.name, member.type)
-            if name in listed and not member.is_dir:
+            name = self._context.normalize_name(member.name, member.type).rstrip("/")
+            earlier_is_dir = listed.get(name)
+            if earlier_is_dir is not None and not (earlier_is_dir and member.is_dir):
                 self._context.report(
                     DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED,
                     f"XAR member {quoted(member.name)} has the name of a member listed "
@@ -700,7 +702,7 @@ class XarReader(IndexedReader[_Location]):
                     UnexpectedNameDuplicateContext(format="xar"),
                     member=member,
                 )
-            listed.add(name)
+            listed[name] = member.is_dir
             yield record
 
     def _records(self) -> Iterator[MemberRecord[_Location]]:
