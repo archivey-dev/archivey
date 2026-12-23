@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -307,6 +308,31 @@ def test_members_ctime_is_st_ctime_except_on_windows(simple_dir: Path) -> None:
             else:
                 assert member.ctime is not None
                 assert abs(member.ctime.timestamp() - st.st_ctime) < 1e-3
+
+
+def test_members_accessed_is_st_atime(tmp_path: Path) -> None:
+    # Not a directory: a listing reads those, which may move their access time.
+    path = tmp_path / "a.txt"
+    path.write_bytes(b"hello")
+    os.utime(path, (1_600_000_100, 1_600_000_000))
+    with archivey.open_archive(tmp_path) as archive:
+        member = archive.get("a.txt")
+    assert member.accessed == datetime.fromtimestamp(1_600_000_100, tz=UTC)
+
+
+def test_members_created_is_the_birth_time_where_the_platform_has_one(
+    simple_dir: Path,
+) -> None:
+    with archivey.open_archive(simple_dir) as archive:
+        for member in archive.members():
+            birthtime = getattr(
+                os.lstat(simple_dir / member.name), "st_birthtime", None
+            )
+            if birthtime is None:
+                assert member.created is None  # Linux: never st_ctime instead
+            else:
+                assert member.created is not None
+                assert abs(member.created.timestamp() - birthtime) < 1e-3
 
 
 def test_members_have_mode(simple_dir: Path) -> None:

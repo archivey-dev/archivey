@@ -66,7 +66,7 @@ from archivey.internal.streams.codecs.base import (
     ProbeReadAt,
     StreamCodec,
 )
-from archivey.types import ArchiveFormat, ArchiveMember, StreamFormat
+from archivey.types import ArchiveFormat, ArchiveMember, StreamFormat, UuExtra
 
 if TYPE_CHECKING:
     from archivey.formats import Decompressor
@@ -514,7 +514,7 @@ class UuCodec(StreamCodec):
         if header is None:
             return
         member.raw_name = header.name
-        member.extra["uu.original_filename"] = header.name.decode(
+        member.extra[UuExtra.ORIGINAL_FILENAME] = header.name.decode(
             "utf-8", "surrogateescape"
         )
         if header.mode:
