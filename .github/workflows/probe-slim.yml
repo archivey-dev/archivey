@@ -1,4 +1,4 @@
-# Trial, never merged: does an ubuntu-slim job start sooner than an ubuntu-latest one
+# Trial, never merged: does an ubuntu-slim or ubuntu-26.04 job start sooner than an ubuntu-latest one
 # while the organization's 20 job slots are taken?
 name: probe ubuntu-slim
 on:
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-slim, ubuntu-latest]
-        n: [1, 2]
+        os: [ubuntu-26.04, ubuntu-slim, ubuntu-latest]
+        n: [1, 2, 3]
     steps:
       - run: date -u; nproc; python3 --version; gh --version; jq --version; git --version
