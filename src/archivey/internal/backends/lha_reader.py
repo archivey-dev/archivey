@@ -90,11 +90,13 @@ from archivey.internal.streams.codecs.lzh_decoder import (
 from archivey.speedups import Crc16, LzhFactory
 from archivey.terminal import quoted
 from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveMember,
     CompressionAlgorithm,
     CompressionMethod,
     CreateSystem,
+    LhaExtra,
     MemberType,
 )
 
@@ -856,12 +858,12 @@ class LhaReader(_Headers, IndexedReader[_Location]):
                 else _CREATE_SYSTEMS.get(header.os_id, CreateSystem.UNKNOWN)
             ),
         )
-        member.extra["lha.method"] = method
-        member.extra["lha.header_level"] = header.level
+        member.extra[LhaExtra.METHOD] = method
+        member.extra[LhaExtra.HEADER_LEVEL] = header.level
         if header.os_id is not None:
-            member.extra["lha.os_id"] = chr(header.os_id)
+            member.extra[LhaExtra.OS_ID] = chr(header.os_id)
         if special is not None:
-            member.extra["special_file_type"] = special
+            member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
         self._set_times(member, header)
         if member_type is MemberType.SYMLINK and link_target is None:
             context.link_target_unavailable(
@@ -902,8 +904,8 @@ class LhaReader(_Headers, IndexedReader[_Location]):
             return locator
         fork, mac_type, creator = wrapper
         member.size = fork
-        member.extra["lha.mac_type"] = mac_type
-        member.extra["lha.mac_creator"] = creator
+        member.extra[LhaExtra.MAC_TYPE] = mac_type
+        member.extra[LhaExtra.MAC_CREATOR] = creator
         return locator._replace(fork=fork)
 
     def _set_times(self, member: ArchiveMember, header: _Header) -> None:
@@ -1292,6 +1294,13 @@ class LhaHandler(IndexedFormatHandler):
     """LHA archives: ``.lzh``, ``.lha``."""
 
     format = ArchiveFormat.LHA
+    extra_keys = (
+        LhaExtra.METHOD,
+        LhaExtra.HEADER_LEVEL,
+        LhaExtra.OS_ID,
+        LhaExtra.MAC_TYPE,
+        LhaExtra.MAC_CREATOR,
+    )
     extensions = (".lzh", ".lha")
     magic = tuple(Magic(2, method.encode("ascii")) for method in _KNOWN_METHODS)
     uses_encoding = True
