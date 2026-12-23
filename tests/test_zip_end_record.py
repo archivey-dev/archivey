@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import struct
 import zipfile
+from typing import Any
 
 import pytest
 
@@ -436,21 +437,89 @@ def test_an_end_record_with_zip64_placeholders_keeps_its_members(
         open_archive(io.BytesIO(data), config=_STRICT, format=ArchiveFormat.ZIP)
 
 
-def test_a_record_in_a_member_that_replaces_a_damaged_one_is_reported() -> None:
-    """The archive's own record names no directory that is there, so the one in the
-    member is all that can be read. The empty listing is not silent."""
-    data = bytearray(_zip_with_records_in_a_member([_EOCD + bytes(18)], b"note"))
+@pytest.mark.parametrize("record", [b"", _EOCD + bytes(18), _other_zip()])
+@pytest.mark.parametrize("comment", [_EOCD + bytes(18), _other_zip()])
+@pytest.mark.parametrize(
+    ("field", "value"), [(16, 0), (16, 0xFFFFFFF0), (12, 7), (12, 2**31)]
+)
+def test_a_record_in_the_comment_does_not_replace_a_damaged_one(
+    field: int, value: int, comment: bytes, record: bytes
+) -> None:
+    if record:
+        data = bytearray(_zip_with_records_in_a_member([record], comment))
+        expected = ["a.txt", "inner.bin"]
+    else:
+        data = _zip(comment=comment)
+        expected = ["a.txt", "b.txt", "c.txt"]
+    struct.pack_into("<L", data, len(data) - len(comment) - 22 + field, value)
+    with open_archive(io.BytesIO(data), format=ArchiveFormat.ZIP) as reader:
+        report = reader.members_report()
+        codes = set(reader.diagnostics.counts)
+    assert [m.name for m in report.members] == expected
+    assert (report.error is None) == (field == 16)
+    if field == 16:
+        assert DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT in codes
+
+
+@pytest.mark.parametrize("past", [0, 8], ids=["whole-comment", "comment-past-the-end"])
+@pytest.mark.parametrize(
+    "record", [_EOCD + bytes(18), _other_zip()], ids=["empty-record", "archive"]
+)
+@pytest.mark.parametrize(
+    ("field", "value"), [(16, 0xFFFFFFF0), (12, 7)], ids=["offset", "size"]
+)
+def test_a_record_in_a_member_does_not_replace_a_damaged_one(
+    field: int, value: int, record: bytes, past: int
+) -> None:
+    """The archive's own record, with a wrong directory offset or size, is still the
+    one that is read: the damage is what it is without the record in the member."""
+    data = bytearray(_zip_with_records_in_a_member([record], b"note"))
     end = len(data) - 4 - 22
-    struct.pack_into("<L", data, end + 16, 0xFFFFFFF0)
-    names, summary = _list(bytes(data))
-    assert names == []
-    assert end in [
-        record.context.offset
-        for record in summary.retained
-        if isinstance(record.context, ArchiveStructureContext)
-    ]
-    with pytest.raises(DiagnosticRaisedError):
-        open_archive(io.BytesIO(data), config=_STRICT)
+    struct.pack_into("<L", data, end + field, value)
+    struct.pack_into("<H", data, end + 20, 4 + past)
+    with open_archive(io.BytesIO(data), format=ArchiveFormat.ZIP) as reader:
+        report = reader.members_report()
+        codes = set(reader.diagnostics.counts)
+    assert [m.name for m in report.members] == ["a.txt", "inner.bin"]
+    # A wrong offset is read past: the directory is where its size says.
+    assert (report.error is None) == (field == 16)
+    if field == 16:
+        assert DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT in codes
+        with pytest.raises(DiagnosticRaisedError):
+            open_archive(io.BytesIO(data), config=_STRICT, format=ArchiveFormat.ZIP)
+
+
+class _ForwardWriter(io.RawIOBase):
+    """``zipfile`` writes sizes in data descriptors to a file that cannot seek."""
+
+    def __init__(self) -> None:
+        self.data = bytearray()
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: Any, /) -> int:
+        self.data += data
+        return len(data)
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["sizes", "descriptors"])
+def test_a_signature_in_the_comment_of_an_archive_behind_a_stub(streamed: bool) -> None:
+    """The archive does not start the file, so the search leaves it to the members."""
+    text = b"a PK\x05\x06 in a text that is longer than an end record is"
+    data = b"#!/bin/sh\n" * 99
+    if streamed:
+        out = _ForwardWriter()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name in ("a.txt", "b.txt", "c.txt"):
+                zf.writestr(name, b"text" * 50)
+            zf.comment = text
+        data += out.data
+    else:
+        data += _zip(comment=text)
+    names, summary = _list(data)
+    assert names == ["a.txt", "b.txt", "c.txt"]
+    assert not summary.retained
 
 
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])

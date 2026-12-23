@@ -468,13 +468,13 @@ def locate_classic_record(read_at: ReadAt, file_size: int) -> ClassicRecord | No
     A usable record that is not the one taken is a second reading of the file, and
     ``other_offset`` says so: the last record, or one inside the span whose comment
     would hold the record taken. The span is only what a record claims, so one in a
-    comment can claim to reach back over the archive's own record. The last record also
-    counts when it names no directory but its own comment ends where the file does: a
-    text is not likely to, and the archive's own damaged record does.
+    comment can claim to reach back over the archive's own record.
 
-    ``None`` also when :data:`_MAX_RECORD_CHECK_READS` runs out. The callers then go
-    from the members to the end record behind them (:func:`step_over_directory`), which
-    no record in a comment or in a member can mislead.
+    ``None`` also when :data:`_MAX_RECORD_CHECK_READS` runs out, and when the bytes
+    do not tell whether a covered record is in the archive's comment or is the archive's
+    own, damaged. The callers then go from the
+    members to the end record behind them (:func:`step_over_directory`), which no record
+    in a comment or in a member can mislead.
 
     A comment-less record at the end of the file whose directory ends right before it
     and whose offsets count from byte 0 is taken without reading the window: it closes
@@ -534,6 +534,10 @@ def locate_classic_record(read_at: ReadAt, file_size: int) -> ClassicRecord | No
     # in a span whose comment would hold the one taken.
     replaced: int | None = None
     inside: int | None = None
+    # The first record that covers the one taken and names no directory, and the first
+    # of those whose comment ends the file.
+    skipped: int | None = None
+    whole: int | None = None
     at = last
     while True:
         end = at
@@ -553,17 +557,46 @@ def locate_classic_record(read_at: ReadAt, file_size: int) -> ClassicRecord | No
             return None
         start = start_of(at)
         if start is None:
+            skipped = at
+            if _ends_at(window, at):
+                whole = at
             continue
         if not checked:
             taken_start, checked = start_of(taken), True
         if taken_start is not None and at >= taken_start:
             inside = at
             continue
-        if replaced is None and (taken_start is not None or _ends_at(window, taken)):
-            replaced = taken
+        # The record taken is in the comment of this one, or it is the archive's own,
+        # damaged, and this one is in a member's data. It is in the comment for sure
+        # when an archive starts where it says, or, a mere signature in a text, when
+        # this one's archive accounts for the file from its first byte. Else, and when a
+        # record between the two may be the archive's own, go from the members.
+        if skipped is not None and (taken_start is None or skipped < taken_start):
+            return None
+        if taken_start is None:
+            if window_start + start or _ends_at(window, taken):
+                return None
+        else:
+            first = read(window_start + taken_start, 4)
+            if first not in (LOCAL_HEADER_SIGNATURE, EOCD_SIGNATURE):
+                return None
+            if replaced is None:
+                replaced = taken
         taken, taken_start = at, start
+        skipped = whole = None
     if taken + EOCD_SIZE > len(window):
         return None
+    if skipped is not None:
+        # The record taken may be in the comment of the archive's own, damaged. Not
+        # when the one skipped is in its span; and a stub can hold the signature, but
+        # not in front of an empty archive, nor with a comment that ends the file.
+        if not checked:
+            taken_start = start_of(taken)
+        if taken_start is not None and (
+            (taken_start == taken and skipped < taken)
+            or (whole is not None and whole < taken_start)
+        ):
+            return None
     return record_at(taken, inside if replaced is None else replaced)
 
 
@@ -586,7 +619,8 @@ def _archive_start(read_at: ReadAt, eocd_offset: int, record: bytes) -> int | No
     about where the archive starts, so the locator does. Without a locator, the
     directory must fit before the record and start with a central header, with the
     fields taken as they are, as :func:`read_end_record` takes them: one that holds the
-    ZIP64 sentinel has no other value then. A record of an empty archive starts it.
+    ZIP64 sentinel has no other value then, and a wrong offset does not keep the
+    directory from being found by its size. A record of an empty archive starts it.
     """
     locator = _read_locator(read_at, eocd_offset)
     if locator is not None:
@@ -601,7 +635,7 @@ def _archive_start(read_at: ReadAt, eocd_offset: int, record: bytes) -> int | No
     entries, cd_size, cd_offset = struct.unpack_from("<HLL", record, 10)
     if not entries and not cd_size:
         return eocd_offset
-    if not cd_size or cd_size + cd_offset > eocd_offset:
+    if not cd_size or cd_size > eocd_offset:
         return None
     directory_end = _before_signature_record(read_at, eocd_offset, cd_size)
     if read_at(directory_end - cd_size, 4) != CENTRAL_HEADER_SIGNATURE:
