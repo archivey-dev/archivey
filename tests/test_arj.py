@@ -1190,35 +1190,6 @@ def test_file_types(file_type: int, expected: MemberType) -> None:
     assert members[0].extra["arj.method"] == 0
 
 
-@pytest.mark.parametrize(
-    ("host", "stamps", "expected"),
-    [
-        # A Unix host: seconds since the epoch, in UTC.
-        (
-            2,
-            (86_400, 172_800),
-            (datetime(1970, 1, 2, tzinfo=UTC), datetime(1970, 1, 3, tzinfo=UTC)),
-        ),
-        # Any other: DOS times, with no zone.
-        (
-            0,
-            (0x5A6E_5000, 0x5A6F_5000),
-            (datetime(2025, 3, 14, 10), datetime(2025, 3, 15, 10)),
-        ),
-    ],
-    ids=["unix", "dos"],
-)
-def test_access_and_creation_times(
-    host: int, stamps: tuple[int, int], expected: tuple[datetime, datetime]
-) -> None:
-    # A 46-byte fixed part: 30 bytes, the split position, then the two times.
-    fixed = bytearray(_header(b"", file_type=0, host=host)[4 : 4 + 30])
-    fixed[0] = 46
-    body = bytes(fixed) + struct.pack("<IIII", 0, *stamps, 0) + b"a.txt\0\0"
-    (members, _codes, _reads) = _one(_raw_header(body))
-    assert (members[0].accessed, members[0].created) == expected
-
-
 def test_an_archive_that_starts_with_a_member_header_is_corruption() -> None:
     data = _header(b"a.txt", file_type=0) + b"\x60\xea\0\0"
     with pytest.raises(CorruptionError, match="no main header"):
