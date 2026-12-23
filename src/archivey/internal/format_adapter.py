@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import bisect
 import functools
+import inspect
 import io
 import logging
 import lzma
@@ -4560,10 +4561,13 @@ class _SourceRaised(BaseException):
 def source_read(read: Callable[_P, _T]) -> Callable[_P, _T]:
     """``read`` for a plugin's check to call: what the source raises (a stop of the
     caller's, a closed file) is no failure of the check, and ends the detection as in
-    any other read (:func:`source_errors_out`). An argument that is no offset or length
-    is the check's own mistake, refused before the read."""
+    any other read (:func:`source_errors_out`). A call that ``read`` does not take, or
+    an argument that is no offset or length, is the check's own mistake, refused before
+    the read."""
+    takes = inspect.signature(read)
 
     def carried(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        takes.bind(*args, **kwargs)  # its ``TypeError`` is the check's
         for value in (*args, *kwargs.values()):
             if not isinstance(value, int) or not 0 <= value <= sys.maxsize:
                 raise ArchiveyUsageError(
