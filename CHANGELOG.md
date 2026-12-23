@@ -118,6 +118,10 @@ line. How to write the entry: see
   header or end byte its size points at confirms it: the member is listed, each read of
   it records `MEMBER_HEADER_DAMAGED`, and the listing ends in `CorruptionError`, as for
   TAR and RAR.
+- An RPM package whose payload is in a compression archivey can't decode opens and
+  lists; only reading a file's data raises `UnsupportedFeatureError`. A file whose
+  digest is of an algorithm archivey doesn't have records `DIGEST_UNVERIFIABLE` when it
+  is read, and `STRICT` refuses that read.
 - A cut LHA or ARJ member, of any compressed method, raises `TruncatedError` at the
   first command past its data, where it often raised `CorruptionError` from the CRC.
   Valid members read the same.
