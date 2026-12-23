@@ -585,7 +585,16 @@ def test_a_check_that_fails_says_no(
 
 
 @pytest.mark.parametrize(
-    "call", ["peek(14, -1)", "peek(-1)", "peek('x')", "peek(1 << 70)"]
+    "call",
+    [
+        "peek(14, -1)",
+        "peek(-1)",
+        "peek('x')",
+        "peek(1 << 70)",
+        "peek(end=14)",
+        "peek()",
+        "peek(14, 0, 0)",
+    ],
 )
 def test_a_check_with_a_bad_read_says_no(
     site: Path, caplog: pytest.LogCaptureFixture, call: str
