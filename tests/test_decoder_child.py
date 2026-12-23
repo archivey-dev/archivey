@@ -6,6 +6,10 @@ codecs added to its ``LOADERS``, so the real frame and serve loop answer.
 
 from __future__ import annotations
 
+import bz2
+import gzip
+import io
+import lzma
 import os
 import signal
 import sys
@@ -16,13 +20,15 @@ from pathlib import Path
 
 import pytest
 
+from archivey import ArchiveyConfig, open_stream
+from archivey.config import ProcessIsolation
 from archivey.exceptions import (
     ArchiveyUsageError,
     CorruptionError,
     ReadError,
     ResourceUnavailableError,
 )
-from archivey.internal.streams.codecs import decoder_child, decoder_worker
+from archivey.internal.streams.codecs import decoder_child, decoder_worker, deps
 from archivey.internal.streams.codecs.decoder_child import POOL, DecoderChild
 from archivey.internal.streams.codecs.isolated import ISOLATED
 
@@ -341,6 +347,78 @@ def test_a_child_is_ended_after_its_decoder_quota(
         child.call("decompress", zlib.compress(b"a"))
         child.close()
     assert pids[0] == pids[1] != pids[2] == pids[3]
+
+
+def test_one_streams_decoders_count_as_one_toward_the_quota(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stream cut into many units keeps its child, another stream's decoder in
+    between included; each further stream counts."""
+    monkeypatch.setattr(decoder_child, "MAX_DECODERS_PER_CHILD", 2)
+
+    def pid(stream: object | None) -> int:
+        child = DecoderChild("zlib", stream=stream)
+        process = child._lease.process
+        assert process is not None
+        child.call("decompress", zlib.compress(b"a"))
+        child.close()
+        return process.proc.pid
+
+    one, other = object(), object()
+    first = pid(one)
+    assert {pid(one) for _ in range(5)} == {first}
+    assert pid(other) == first  # the second stream, which uses the quota up
+    assert pid(other) != first
+
+
+def test_streams_read_in_turn_take_their_own_child_back() -> None:
+    one, other = object(), object()
+    a = DecoderChild("zlib", stream=one)
+    b = DecoderChild("zlib", stream=other)
+    first, second = a._lease.process, b._lease.process
+    a.close()
+    b.close()
+    for _ in range(3):
+        a = DecoderChild("zlib", stream=one)
+        assert a._lease.process is first
+        a.close()
+        b = DecoderChild("zlib", stream=other)
+        assert b._lease.process is second
+        b.close()
+    assert first is not None and first.served == 1
+
+
+@pytest.mark.parametrize("fmt", ["gz", "bz2", "xz", "zst", "lz4"])
+def test_a_file_of_many_units_starts_one_child(
+    fmt: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if fmt == "gz":
+        unit = gzip.compress(b"x")
+    elif fmt == "bz2":
+        unit = bz2.compress(b"x")
+    elif fmt == "xz":
+        unit = lzma.compress(b"x")
+    elif fmt == "zst":
+        zstd = deps.zstd
+        if zstd is None:
+            pytest.skip("needs zstd")
+        unit = zstd.compress(b"x")
+    else:
+        unit = pytest.importorskip("lz4.frame").compress(b"x")
+    monkeypatch.setattr(decoder_child, "MAX_DECODERS_PER_CHILD", 4)
+    started = []
+    start = decoder_child._Process.__init__
+
+    def counted(self: decoder_child._Process) -> None:
+        started.append(self)
+        start(self)
+
+    monkeypatch.setattr(decoder_child._Process, "__init__", counted)
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    with open_stream(io.BytesIO(unit * 40), config=config) as stream:
+        assert stream.read() == b"x" * 40
+    # Detection's probe may use up one child's quota; the read itself needs one.
+    assert len(started) <= 2
 
 
 def test_a_long_decoder_moves_to_a_fresh_child(

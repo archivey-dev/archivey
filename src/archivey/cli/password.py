@@ -14,7 +14,8 @@ def resolve_password(cli_password: str | None) -> PasswordInput:
         return cli_password
 
     def provider(request: PasswordRequest) -> str | None:
-        if not sys.stdin.isatty():
+        # No terminal, or no stdin at all: ``None`` when fd 0 is closed.
+        if sys.stdin is None or not sys.stdin.isatty():
             return None
         # A later ask always follows a failed answer, so say so: otherwise a person who
         # typed the wrong password sees the same prompt again with no reason why.

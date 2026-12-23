@@ -7,6 +7,7 @@ Also the ``cat`` / ``test`` split on a directory that declares data: ``cat`` ski
 from __future__ import annotations
 
 import contextlib
+import errno
 import gzip
 import io
 import lzma
@@ -16,6 +17,7 @@ import tarfile
 import zipfile
 import zlib
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -27,6 +29,9 @@ from archivey.cli.exit_codes import (
     EXIT_USAGE,
 )
 from archivey.cli.main import main
+
+if TYPE_CHECKING:
+    from typing_extensions import Buffer
 
 _MEMBERS = {"a.txt": b"hello\n", "b.log": b"world\n", "d/c.log": b"deep\n"}
 # Every byte value: the members reach stdout as bytes, never through the text layer.
@@ -375,6 +380,74 @@ def test_cat_blames_a_failed_stdout_write_on_the_output(
     lines = err.getvalue().splitlines()
     # One line, from main(): no member is named for the output's failure.
     assert lines == ["archivey: No space left on device"]
+
+
+class _ShortWrites(io.RawIOBase):
+    """A raw stdout, as under ``PYTHONUNBUFFERED=1``: a write takes at most ``most``
+    bytes and returns how many. Once ``room`` bytes are in, it acts as ``when_full``."""
+
+    def __init__(self, most: int, room: int, when_full: OSError | None) -> None:
+        self.data = bytearray()
+        self._most = most
+        self._room = room
+        self._when_full = when_full
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: Buffer) -> int | None:
+        left = self._room - len(self.data)
+        if not left:
+            if self._when_full is not None:
+                raise self._when_full
+            return None
+        taken = bytes(data)[: min(self._most, left)]
+        self.data += taken
+        return len(taken)
+
+
+class _RawStdout(io.StringIO):
+    """A text stdout over a raw byte stream, which ``cat`` writes to."""
+
+    def __init__(self, raw: io.RawIOBase) -> None:
+        super().__init__()
+        self.buffer = raw
+
+
+@pytest.mark.parametrize("outer", [False, True])
+def test_cat_writes_the_rest_of_a_short_write(tmp_path: Path, outer: bool) -> None:
+    data = _BINARY * 1000
+    path = tmp_path / "a.bin.gz"
+    path.write_bytes(gzip.compress(data))
+    raw = _ShortWrites(most=1000, room=len(data), when_full=None)
+    err = io.StringIO()
+    argv = ["cat", str(path), *(["--outer"] if outer else [])]
+    assert main(argv, out=_RawStdout(raw), err=err) == EXIT_OK
+    assert bytes(raw.data) == data, "bytes were lost or repeated"
+    assert err.getvalue() == ""
+
+
+@pytest.mark.parametrize("outer", [False, True])
+@pytest.mark.parametrize(
+    ("when_full", "message"),
+    [
+        # A full disk, and a full pipe that does not block (a raw write returns None).
+        (OSError(errno.ENOSPC, "No space left on device"), "No space left on device"),
+        (None, "standard output took no more data"),
+    ],
+    ids=["disk", "non-blocking"],
+)
+def test_cat_fails_when_stdout_takes_only_part_of_the_data(
+    tmp_path: Path, outer: bool, when_full: OSError | None, message: str
+) -> None:
+    path = tmp_path / "a.bin.gz"
+    path.write_bytes(gzip.compress(_BINARY))
+    raw = _ShortWrites(most=1000, room=100, when_full=when_full)
+    err = io.StringIO()
+    argv = ["cat", str(path), *(["--outer"] if outer else [])]
+    assert main(argv, out=_RawStdout(raw), err=err) == EXIT_FAIL
+    assert bytes(raw.data) == _BINARY[:100]
+    assert err.getvalue() == f"archivey: {message}\n"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
