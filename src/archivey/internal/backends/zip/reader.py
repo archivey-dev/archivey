@@ -1708,8 +1708,9 @@ class ZipReader(BaseArchiveReader):
         the planted one, so salvage lists both. Not a disagreement: the same name in
         another encoding, separator or Unicode form; fields a writer left zero in one
         copy (the CRC-32 and sizes of a bit-3 local header, whose data descriptor is not
-        compared); sizes that differ by a multiple of 2³²; the method, since a read
-        already goes by the local one; and anything in a member both headers mark with
+        compared); sizes that differ by a multiple of 2³²; a method other than WinZip
+        AES, since a read already goes by the local one; and anything in a member both
+        headers mark with
         strong encryption, which can mask the local one's fields."""
         assert claim.span is not None
         offset = claim.span[0]
@@ -1748,9 +1749,18 @@ class ZipReader(BaseArchiveReader):
                 or (header.file_size - entry.file_size) % OFFSET_WRAP
             ):
                 differs.append("sizes")
-        if local_strong != strong or (
-            _is_encrypted_entry(header.flags, header.method)
-            != _is_encrypted_entry(entry.flags, entry.method)
+        # What a read refuses as two encryptions (``_with_local_method``).
+        if local_strong != strong or encryption_differences(
+            header.flags,
+            header.method,
+            parse_winzip_aes_extra(header.extra)
+            if header.method == _WINZIP_AES_METHOD
+            else None,
+            entry.flags,
+            entry.method,
+            parse_winzip_aes_extra(entry.extra)
+            if entry.method == _WINZIP_AES_METHOD
+            else None,
         ):
             differs.append("encryption")
         if not differs:

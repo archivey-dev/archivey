@@ -906,6 +906,9 @@ def _two_headers(
     local_flags: int = _UTF8,
     central_flags: int = _UTF8,
     local_extra: bytes = b"",
+    central_extra: bytes = b"",
+    local_method: int = 0,
+    central_method: int = 0,
 ) -> bytes:
     """A ZIP of one stored member, named ``local`` in its local header and ``central``
     in the directory."""
@@ -913,16 +916,16 @@ def _two_headers(
     crc, size = zlib.crc32(content), len(content)
     head = struct.pack(
         "<4sHHHHHIIIHH",
-        *(b"PK\x03\x04", 20, local_flags, 0, 0, 0x21, crc, size, size),
-        *(len(local), len(local_extra)),
+        *(b"PK\x03\x04", 20, local_flags, local_method, 0, 0x21, crc),
+        *(size, size, len(local), len(local_extra)),
     )
     body = head + local + local_extra + content
     entry = struct.pack(
         "<4sHHHHHHIIIHHHHHII",
-        *(b"PK\x01\x02", 20, 20, central_flags, 0, 0, 0x21, crc, size, size),
-        *(len(central), 0, 0, 0, 0, 0, 0),
+        *(b"PK\x01\x02", 20, 20, central_flags, central_method, 0, 0x21, crc),
+        *(size, size, len(central), len(central_extra), 0, 0, 0, 0, 0),
     )
-    directory = entry + central
+    directory = entry + central + central_extra
     end = struct.pack(
         "<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, len(directory), len(body), 0
     )
@@ -993,6 +996,47 @@ def test_strong_encryption_against_another_kind_is_a_disagreement(
     read = _Read(data)
     assert read.names == ["a", "a"]
     assert any("(encryption)" in d.message for d in read.records)
+
+
+def _aes_record(version: int = 2, strength: int = 3, method: int = 0) -> bytes:
+    return struct.pack("<HHH2sBH", 0x9901, 7, version, b"AE", strength, method)
+
+
+@pytest.mark.parametrize(
+    ("local", "central"),
+    [
+        ((99, _aes_record()), (0, b"")),
+        ((0, b""), (99, _aes_record())),
+        ((99, _aes_record()), (99, b"")),
+        ((99, b""), (99, _aes_record())),
+        ((99, _aes_record(version=1)), (99, _aes_record())),
+        ((99, _aes_record(strength=1)), (99, _aes_record())),
+        ((99, _aes_record(method=8)), (99, _aes_record())),
+        ((99, _aes_record()), (99, _aes_record())),
+    ],
+    ids=[
+        *("AES against ZipCrypto", "ZipCrypto against AES", "no central record"),
+        *("no local record", "version", "strength", "method", "the same"),
+    ],
+)
+def test_winzip_aes_against_another_encryption_is_a_disagreement(
+    local: tuple[int, bytes], central: tuple[int, bytes]
+) -> None:
+    """Whatever a read refuses as two encryptions, salvage lists as two members."""
+    data = _two_headers(
+        b"a",
+        b"a",
+        local_flags=_UTF8 | _ENCRYPTED,
+        central_flags=_UTF8 | _ENCRYPTED,
+        local_method=local[0],
+        local_extra=local[1],
+        central_method=central[0],
+        central_extra=central[1],
+    )
+    read = _Read(data)
+    same = local == central
+    assert read.names == (["a"] if same else ["a", "a"])
+    assert any("(encryption)" in d.message for d in read.records) is not same
 
 
 def test_a_strongly_encrypted_member_has_no_second_copy() -> None:
