@@ -1015,7 +1015,8 @@ first:
 - **An allow-list keeps its decoder set.** Under `only={ZIP}` the decoders that may run
   are the ones ZIP's owner approved, before and after an unrelated wheel is installed.
 
-Tests: a vacant slot with and without its provider; an unrelated distribution claiming
+Tests: a slot core keeps for a package, with and without that package; a method core
+does not know (refused); an unrelated distribution claiming
 a higher priority for a stock method (refused, reported, the stock decoder runs); a
 test wheel that the owner lists, and its fallback.
 
