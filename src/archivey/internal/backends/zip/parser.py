@@ -541,7 +541,8 @@ def locate_classic_record(read_at: ReadAt, file_size: int) -> ClassicRecord | No
         if at + EOCD_SIZE > taken:
             continue
         (declared,) = struct.unpack_from("<H", window, at + 20)
-        if not taken + 4 <= at + EOCD_SIZE + declared <= len(window):
+        # A comment that runs past the end of the file holds what is there of it.
+        if at + EOCD_SIZE + declared < taken + 4:
             continue
         if reads >= _MAX_RECORD_CHECK_READS:
             return None

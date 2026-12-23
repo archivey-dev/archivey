@@ -642,14 +642,15 @@ SHALL emit one `ARCHIVE_TRAILING_DATA` with `format="zip"`,
 `expected_marker="zeros_to_eof"`, `observed_kind="nonzero"` and `observed_bytes` the
 offset of that byte past the end. It is a warning by default and raises under
 `DiagnosticPolicy.STRICT` (DR-3). Zero bytes after the end SHALL be silent. Bytes inside
-the declared comment are the comment, whatever they hold: an end record inside the
-comment of an earlier end record that names a directory SHALL NOT be taken as the
-archive's. When both could be read, the reader SHALL report
-`ARCHIVE_STRUCTURE_INCONSISTENT` with `format="zip"`, `structure="end_record"` and
-`offset` one not used. An end record inside a member's data SHALL NOT decide which one
-is taken; a read from a file SHALL report it too when it names a directory and its
-declared comment would hold the record taken. A comment-less end record at the end of
-the file whose archive fills the file is taken without that check. The search SHALL
+the declared comment are the comment, whatever they hold, also when the comment runs
+past the end of the file: an end record inside the comment of an earlier end record that
+names a directory SHALL NOT be taken as the archive's, unless the archive the later
+record claims would hold the earlier one. When both could be read, the reader SHALL
+report `ARCHIVE_STRUCTURE_INCONSISTENT` with `format="zip"`, `structure="end_record"`
+and as `offset` the one not used. An end record inside a member's data SHALL NOT decide
+which one is taken; a read from a file SHALL report it too when it names a directory and
+its declared comment would hold the record taken. A comment-less end record at the end
+of the file whose archive fills the file is taken without that check. The search SHALL
 spend at most 32 reads on checking earlier records against the directories they name (a
 structural bound, not policy: the archive is still read past it), and then find the end
 record from the members, as when a longer tail hides it, checking at most 32 records of

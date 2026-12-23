@@ -260,6 +260,33 @@ def test_an_end_record_in_the_comment_does_not_hide_the_members(
 
 
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize(
+    "comment", [_EOCD + bytes(18), _other_zip()], ids=["empty-record", "archive"]
+)
+@pytest.mark.parametrize("past", [1, 8, 60000])
+def test_an_end_record_in_a_comment_longer_than_the_file(
+    comment: bytes, past: int, pipe: bool
+) -> None:
+    """A comment that runs past the end of the file is still the comment."""
+    data = _zip(comment=comment)
+    struct.pack_into("<H", data, data.index(_EOCD) + 20, len(comment) + past)
+    source = NonSeekableBytesIO(bytes(data)) if pipe else io.BytesIO(data)
+    with open_archive(source, pipe=pipe, format=ArchiveFormat.ZIP) as reader:
+        names = [member.name for member, _ in reader.stream_members()]
+        counts = reader.diagnostics.counts
+        (offset,) = [
+            record.context.offset
+            for record in reader.diagnostics.retained
+            if isinstance(record.context, ArchiveStructureContext)
+        ]
+    assert names == ["a.txt", "b.txt", "c.txt"]
+    assert offset == data.rindex(_EOCD)
+    assert counts[DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING] == 1
+    with pytest.raises(DiagnosticRaisedError):
+        open_archive(io.BytesIO(data), config=_STRICT, format=ArchiveFormat.ZIP)
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_a_signature_in_the_comment_that_is_no_record_is_silent(pipe: bool) -> None:
     text = b"a PK\x05\x06 in a text that is longer than an end record is"
     assert _names_and_reports(bytes(_zip(comment=text)), pipe=pipe) == (
