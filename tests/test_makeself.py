@@ -92,6 +92,9 @@ def test_every_release_and_compressor_lists_and_verifies(
     version = name.removesuffix(".run").split("-")[1]
     with open_archive(DATA / name) as reader:
         assert reader.format == MAKESELF
+        for member in reader.members():
+            if member.is_file:
+                assert member.verifiable is Verification.CHECKSUM, member.name
         assert _contents(reader) == FILES
         assert reader.verify_all().failures == ()
         for member in reader.members():
@@ -130,7 +133,7 @@ def test_another_shell_script_is_not_makeself(tmp_path: Path) -> None:
         detect_format(script)
 
 
-def test_the_costs_are_a_compressed_tars() -> None:
+def test_the_costs_are_those_of_a_compressed_tar() -> None:
     with open_archive(DATA / "gzip-2.7.1.run") as reader:
         assert reader.cost.listing_cost is ListingCost.REQUIRES_DECOMPRESSION
         assert reader.cost.access_cost is AccessCost.SOLID
@@ -340,6 +343,14 @@ def test_other_lines_in_the_variables_still_read(line: bytes) -> None:
             "hexadecimal",
         ),
         (b'filesizes="224"\n', b"", CorruptionError, "no filesizes"),
+        (b'filesizes="224"', b'filesizes=""', CorruptionError, "lists no payload"),
+        (b'CRCsum="3396037462"\n', b"", CorruptionError, "no CRCsum"),
+        (
+            b'MD5="5ff768fef803869ef92ad9422d26cee0"\n',
+            b"",
+            CorruptionError,
+            "no MD5",
+        ),
         (
             b'MD5="5ff768fef803869ef92ad9422d26cee0"',
             b'MD5="5ff768fef803869ef92ad9422d26cee0 5ff768fef803869ef92ad9422d26cee0"',
@@ -378,6 +389,14 @@ def test_a_damaged_header_is_refused(
     data = _edited(old, new)
     with pytest.raises(error, match=match):
         open_archive(io.BytesIO(data))
+
+
+def test_a_header_with_no_payload_command_is_refused() -> None:
+    header, payloads = _split((DATA / "gzip-2.7.1.run").read_bytes())
+    header, found = re.subn(rb'eval "gzip -cd[^"\n]*"', b"true", header)
+    assert found
+    with pytest.raises(CorruptionError, match="no command to decompress"):
+        open_archive(io.BytesIO(_rebuilt(header, payloads)))
 
 
 @pytest.mark.parametrize("skip", [b"000", b"3"])
