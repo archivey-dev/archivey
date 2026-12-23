@@ -3014,9 +3014,15 @@ def test_verify_fused_archive_stream_slurp_raises() -> None:
 # a user cannot install: `pip install archivey[7z]` now fails outright.
 _REAL_EXTRAS = frozenset({"recommended", "seekable", "free-threaded", "all", "bzip3"})
 _EXTRA_IN_HINT = re.compile(r"archivey\[([a-z0-9,\-.]+)\]")
+# A codec that a package of archivey's own decodes.
+_PACKAGE_IN_HINT = re.compile(r"pip install (archivey-[a-z-]+)$")
 
 
 def _assert_hint_is_installable(message: str) -> None:
+    if (package := _PACKAGE_IN_HINT.search(message)) is not None:
+        folder = Path(__file__).parents[1] / "packages" / package[1]
+        assert (folder / "pyproject.toml").is_file(), message
+        return
     named = {
         extra for match in _EXTRA_IN_HINT.findall(message) for extra in match.split(",")
     }
