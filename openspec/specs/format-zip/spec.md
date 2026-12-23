@@ -1223,10 +1223,12 @@ found members SHALL carry `MEMBER_FOUND_BY_SCAN` with `method="header_search"`; 
 `MEMBER_HIDDEN` with `method="unlisted_header"`. A local header that disagrees with its
 directory entry on the name, CRC-32, a size or the encryption SHALL be listed too, as
 what it says, next to the listed member and with the same codes, `method="second_copy"`;
-one that another entry over it agrees with SHALL NOT. A found copy of a listed member's
-name SHALL be current only when the listed copy that would be current cannot be read.
-Found members SHALL count against `max_members`, and their names and extra fields against
-`max_metadata_bytes`. `ArchiveInfo.member_count` SHALL be `None`.
+one that another entry over it agrees with SHALL NOT, nor SHALL one whose member both
+headers mark with strong encryption, since that can mask the local fields. A found copy
+of a listed member's name SHALL be current only when the listed copy that would be
+current cannot be read. Found members SHALL count against `max_members`, and their names
+and extra fields against `max_metadata_bytes`. `ArchiveInfo.member_count` SHALL be
+`None`.
 
 An archive the default refuses at open for damage SHALL open when it holds a local
 header anywhere; its listing SHALL end in that error.

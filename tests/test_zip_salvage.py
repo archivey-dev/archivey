@@ -898,6 +898,31 @@ def test_strong_encryption_in_the_directory_alone_is_a_disagreement() -> None:
     assert read.data[1] == b"content of the member"
 
 
+@pytest.mark.parametrize(
+    ("local_flags", "central_flags", "local_extra"),
+    [
+        (_ENCRYPTED, _STRONG, b""),
+        (_STRONG, _ENCRYPTED, b""),
+        (_ENCRYPTED, _ENCRYPTED, struct.pack("<HH", 0x0017, 8) + bytes(8)),
+    ],
+    ids=["directory bit 6", "local bit 6", "local extra field"],
+)
+def test_strong_encryption_against_another_kind_is_a_disagreement(
+    local_flags: int, central_flags: int, local_extra: bytes
+) -> None:
+    """Both headers say the member is encrypted, and one of them says it is strongly."""
+    data = _two_headers(
+        b"a",
+        b"a",
+        local_flags=_UTF8 | local_flags,
+        central_flags=_UTF8 | central_flags,
+        local_extra=local_extra,
+    )
+    read = _Read(data)
+    assert read.names == ["a", "a"]
+    assert any("(encryption)" in d.message for d in read.records)
+
+
 def test_a_strongly_encrypted_member_has_no_second_copy() -> None:
     """Both headers say strong encryption, which can mask the local one's fields."""
     flags = _UTF8 | _STRONG

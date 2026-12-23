@@ -1701,8 +1701,9 @@ class ZipReader(BaseArchiveReader):
         the planted one, so salvage lists both. Not a disagreement: the same name in
         another encoding, separator or Unicode form; fields a writer left zero in one
         copy (the CRC-32 and sizes of a bit-3 local header, whose data descriptor is not
-        compared); sizes that differ by a multiple of 2³²; the method, since a read already
-        goes by the local one; and anything in a member both headers mark with strong
+        compared); sizes that differ by a multiple of 2³²; the method, since a read
+        already goes by the local one; and anything in a member both headers mark with
+        strong
         encryption, which can mask the local one's fields."""
         assert claim.span is not None
         offset = claim.span[0]
@@ -1809,11 +1810,12 @@ class ZipReader(BaseArchiveReader):
         not list (``zip.salvage``).
 
         A member found is flagged ``MEMBER_FOUND_BY_SCAN`` when the archive is
-        ``damaged``, and ``MEMBER_HIDDEN`` otherwise: ``damaged`` is that the
-        default's listing raises, or an entry's local header cannot be read.
-        ``unreadable`` holds the positions in ``listed`` of members that cannot be read
-        (``_FoundMembers.replaces``). ``copies`` are the local headers that disagree with
-        their directory entries (:meth:`_second_copy`): listed too, and counted against
+        ``damaged``, and ``MEMBER_HIDDEN`` otherwise: ``damaged`` is that the default's
+        listing raises, or an entry's local header cannot be read. ``unreadable`` holds
+        the positions in ``listed`` of members that cannot be read
+        (``_FoundMembers.replaces``). ``copies`` are the local headers that disagree
+        with their directory entries (:meth:`_second_copy`): listed too, and counted
+        against
         the limits first."""
         origin = self._origin
         if self._read_at(0, 4) in _SEGMENT_MARKERS:
