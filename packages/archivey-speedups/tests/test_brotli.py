@@ -150,6 +150,19 @@ def test_damage_raises_after_the_bytes_before_it() -> None:
         decoder.decompress(b"more")
 
 
+def _before_the_error(data: bytes, piece: int, max_length: int) -> bytes:
+    """The output of a damaged stream."""
+    decoder = brotli.Decompressor()
+    out = bytearray()
+    pos = 0
+    with pytest.raises(CorruptDataError):
+        while True:
+            chunk = data[pos : pos + piece] if decoder.needs_input else b""
+            pos += len(chunk)
+            out += decoder.decompress(chunk, max_length)
+    return bytes(out)
+
+
 def _outcome(data: bytes, piece: int, max_length: int) -> tuple[bytes, str]:
     try:
         out, decoder = _decode(data, piece, max_length)
@@ -169,5 +182,10 @@ def test_damaged_streams_end_the_same_however_they_are_split() -> None:
         whole = _outcome(data, 1 << 30, -1)
         assert _outcome(data, rng.choice([1, 50]), -1) == whole
         assert _outcome(data, 1 << 30, 40_000) == whole
+        if whole[1] == "damaged":
+            # The input's split can move the end of the output, and max_length cannot.
+            one, pieces = (_before_the_error(data, n, -1) for n in (1 << 30, 7))
+            assert one.startswith(pieces) or pieces.startswith(one)
+            assert _before_the_error(data, 1 << 30, 13) == one
         seen.add(whole[1])
     assert seen == {"end", "cut", "damaged"}
