@@ -9,6 +9,7 @@ import random
 import struct
 import warnings
 import zipfile
+import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
 
@@ -770,7 +771,7 @@ def test_a_damaged_directory_entry_still_gives_its_data(
 
 
 def test_headers_that_say_the_same_differently_are_one_member() -> None:
-    """A separator, another encoding's bytes, or fields one copy leaves zero."""
+    """A separator, or fields one copy leaves zero."""
     plain = _make({"d/a.txt": b"a" * 50, "b.txt": b"b" * 60})
     zeroed = bytearray(plain)
     at = _header_at(plain, "b.txt")
@@ -812,3 +813,85 @@ def test_second_copies_count_against_the_listing_limits() -> None:
     ):
         reader.members()
     assert len(_Read(data).members) == 12
+
+
+def test_a_bit_3_member_with_a_damaged_directory_crc_has_no_second_copy() -> None:
+    """Its local header holds no CRC-32 or sizes, so nothing in it disagrees."""
+    data = _make({"a.txt": b"a", "b.txt": b"b" * 60}, descriptors=True)
+    read = _Read(_patch_central(data, "b.txt", 16, 0x12345678))
+    assert read.names == ["a.txt", "b.txt"]
+    assert isinstance(read.data[1], CorruptionError)
+    assert _copies(read) == []
+
+
+_UTF8, _ENCRYPTED, _STRONG = 0x800, 0x1, 0x41
+
+
+def _two_headers(
+    local: bytes,
+    central: bytes,
+    *,
+    local_flags: int = _UTF8,
+    central_flags: int = _UTF8,
+    local_extra: bytes = b"",
+) -> bytes:
+    """A ZIP of one stored member, named ``local`` in its local header and ``central``
+    in the directory."""
+    content = b"content of the member"
+    crc, size = zlib.crc32(content), len(content)
+    head = struct.pack(
+        "<4sHHHHHIIIHH",
+        *(b"PK\x03\x04", 20, local_flags, 0, 0, 0x21, crc, size, size),
+        *(len(local), len(local_extra)),
+    )
+    body = head + local + local_extra + content
+    entry = struct.pack(
+        "<4sHHHHHHIIIHHHHHII",
+        *(b"PK\x01\x02", 20, 20, central_flags, 0, 0, 0x21, crc, size, size),
+        *(len(central), 0, 0, 0, 0, 0, 0),
+    )
+    directory = entry + central
+    end = struct.pack(
+        "<4sHHHHIIH", b"PK\x05\x06", 0, 0, 1, 1, len(directory), len(body), 0
+    )
+    return body + directory + end
+
+
+@pytest.mark.parametrize(
+    ("local", "local_flags"),
+    [("e\u0301.txt".encode(), _UTF8), (b"\x82.txt", 0)],
+    ids=["another Unicode form", "another encoding"],
+)
+def test_a_name_that_decodes_to_the_same_text_is_one_member(
+    local: bytes, local_flags: int
+) -> None:
+    data = _two_headers(local, "\u00e9.txt".encode(), local_flags=local_flags)
+    read = _Read(data)
+    assert read.names == ["\u00e9.txt"]
+    assert _copies(read) == []
+
+
+def test_a_header_that_differs_only_in_encryption_is_listed_too() -> None:
+    read = _Read(_two_headers(b"a", b"a", local_flags=_UTF8 | _ENCRYPTED))
+    assert read.names == ["a", "a"]
+    assert len(_copies(read)) == 1
+    assert any("(encryption)" in d.message for d in read.records)
+
+
+def test_a_strongly_encrypted_entry_has_no_second_copy() -> None:
+    """Strong encryption can mask the local header's name, CRC-32 and sizes."""
+    flags = _UTF8 | _STRONG
+    data = _two_headers(b"masked", b"a", local_flags=flags, central_flags=flags)
+    read = _Read(data)
+    assert read.names == ["a"]
+    assert _copies(read) == []
+
+
+def test_the_text_of_second_copies_counts_against_max_metadata_bytes() -> None:
+    """The local header's extra field, which no listed member holds, passes the limit."""
+    extra = struct.pack("<HH", 0x9999, 2000) + bytes(2000)
+    data = _two_headers(b"x", b"a", local_extra=extra)
+    config = replace(SALVAGE, listing_limits=ListingLimits(max_metadata_bytes=1000))
+    read = _Read(data, config)
+    assert isinstance(read.error, ResourceLimitError)
+    assert "the ZIP local headers salvage found hold" in str(read.error)

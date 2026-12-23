@@ -1653,9 +1653,10 @@ class ZipReader(BaseArchiveReader):
         )
 
     def _entry_claim(self, entry: CentralEntry, slot: int) -> _EntryClaim:
-        """The bytes the directory's ``entry`` accounts for, and whether a read gets past
-        its local header. None when it points at no local header: whatever is there, no
-        listed member reads it.
+        """The bytes the directory's ``entry`` accounts for, whether a read gets past its
+        local header, and where that header's own account of the data must end
+        (``bound``). ``span`` is ``None`` when the entry points at no local header:
+        whatever is there, no listed member reads it.
 
         Takes the header a read takes (``_checked_local_header``): the one at the
         listed offset, or at the stored offset when that one confirms the entry and
@@ -1700,7 +1701,8 @@ class ZipReader(BaseArchiveReader):
         The directory decides the listed member, and either copy may be the damaged or
         the planted one, so salvage lists both. Not a disagreement: the same name in
         another encoding, separator or Unicode form; fields a writer left zero in one
-        copy; sizes that differ by a multiple of 2³²; the method, since a read already
+        copy (the CRC-32 and sizes of a bit-3 local header, whose data descriptor is not
+        compared); sizes that differ by a multiple of 2³²; the method, since a read already
         goes by the local one; and a header whose name encryption hides."""
         assert claim.span is not None
         offset = claim.span[0]
@@ -1804,7 +1806,8 @@ class ZipReader(BaseArchiveReader):
         not list (``zip.salvage``).
 
         A member found is flagged ``MEMBER_FOUND_BY_SCAN`` when the archive is
-        ``damaged``, and ``MEMBER_HIDDEN`` in one the default reads whole.
+        ``damaged``, and ``MEMBER_HIDDEN`` otherwise: ``damaged`` is that the
+        default's listing raises, or an entry's local header cannot be read.
         ``unreadable`` holds the positions in ``listed`` of members that cannot be read
         (``_FoundMembers.replaces``). ``copies`` are the local headers that disagree with
         their directory entries (:meth:`_second_copy`): listed too, and counted against

@@ -1245,6 +1245,7 @@ header anywhere; its listing SHALL end in that error.
 | Two listed copies of a name, the last unreadable, no copy found | The last stays current, as without salvage |
 | Bit-3 member found, its descriptor destroyed | Listed with `size=None`, `confirmed=False`; its read raises; the members after it read |
 | A local header that names its member otherwise than the directory | Both names, the same data; the local one `MEMBER_HIDDEN`, `method="second_copy"` |
-| A directory entry with a damaged CRC-32 | The listed member's read fails; its second copy reads, and is not current |
-| A directory entry whose damaged size overlaps the next member | The listed member's read fails; its second copy reads, and is current |
+| A directory entry with a damaged CRC-32, the local header holding its own | The listed member's read fails; its second copy reads, and is not current |
+| A directory entry whose damaged size overlaps the next member, the local header holding its own | The listed member's read fails; its second copy reads, and is current |
+| A bit-3 member's directory entry with a damaged CRC-32 | The listed member's read fails; no second copy, since its local header holds no CRC-32 |
 | Local headers overlapping under long names, `max_metadata_bytes` crossed | `ResourceLimitError` |

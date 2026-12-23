@@ -1120,15 +1120,20 @@ only:
 It also lists the local header of a member whose directory entry disagrees with it
 (`_second_copy`, `method="second_copy"`), next to the listed one: another name, CRC-32,
 size, or encryption. The default goes by the directory, and either copy may be the
-damaged or the planted one. A damaged CRC or size in the directory then still leaves one
-copy that reads. The two are not a disagreement when the names differ only in encoding,
+damaged or the planted one. When the local header holds its own CRC-32 and sizes, a
+damaged one in the directory then still leaves one copy that reads. A bit-3 member's
+local header holds neither, so only its name and encryption can disagree, and its data
+descriptor is not compared: a damaged CRC or size in its entry gives no second copy. The
+two are not a disagreement when the names differ only in encoding,
 separator or Unicode form, when a writer left a field zero in one of them, or when only
 the method differs (a read goes by the local one anyway). None of 476 ZIP, JAR and wheel
 files on a build machine had such a pair.
 
 The first kind carries `MEMBER_FOUND_BY_SCAN`, the second `MEMBER_HIDDEN`; a second copy
-carries the one that fits its archive. An archive
-with an entry whose local header cannot be read counts as damaged. Bytes searched with
+carries the one that fits its archive. The listing decides which: an archive counts as
+damaged when the default's listing raises, or when an entry's local header cannot be
+read. A CRC-32 or size that only a read of the data checks does not count, so the second
+copy of a member with a damaged CRC-32 in the directory is `MEMBER_HIDDEN`. Bytes searched with
 no header in them are reported (`ARCHIVE_REGION_SKIPPED`) in an intact archive too, so
 an APK's signing block gives one.
 
