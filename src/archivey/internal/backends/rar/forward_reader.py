@@ -39,7 +39,7 @@ import threading
 import zlib
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import BinaryIO, Literal, cast
+from typing import Any, BinaryIO, Literal, cast
 
 from archivey.config import RarDecompressor
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
@@ -450,7 +450,8 @@ class _ForwardPass:
             named_member=False,
             # Every member is verified on its own, as in the seekable pass.
             has_verifiable_hash=True,
-            encrypted=password is not None,
+            password_in_doubt=reader._any_password_in_doubt,
+            holds_undecryptable=reader._any_encryption_damaged,
         )
         return self.stream
 
@@ -542,7 +543,7 @@ class _ForwardUnrarStream(_RollingUnrarStream):
         feeder: VolumeFeeder,
         volumes: RollingVolumes,
         release: Callable[[], None],
-        **kwargs: bool,
+        **kwargs: Any,
     ) -> None:
         self._fpass = fpass
         source = fpass.source
@@ -635,7 +636,7 @@ class RarForwardReader(RarReader):
         self._members_by_raw = None
         self._unmeasurable = set()
         self._unar_policy = None
-        self._solid_after_unknown = {}
+        self._solid_after_undecodable = {}
         self._members: list[ArchiveMember] = []
         self._dictionary_costs = {}
         self._behind_encryption = set()

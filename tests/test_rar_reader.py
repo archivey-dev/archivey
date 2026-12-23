@@ -5247,7 +5247,7 @@ def _close_unrar_owned(
         _FakeUnrarProc(rc),  # type: ignore[arg-type]
         named_member=named_member,
         has_verifiable_hash=has_verifiable_hash,
-        encrypted=encrypted,
+        password_in_doubt=lambda: encrypted,
     )
     stream.close()
 
@@ -5280,7 +5280,7 @@ def test_unrar_owned_stream_zero_length_read_is_not_end_of_file() -> None:
         io.BytesIO(b""),
         _FakeUnrarProc(11),  # type: ignore[arg-type]
         named_member=True,
-        encrypted=True,
+        password_in_doubt=lambda: True,
     )
     assert stream.read(0) == b""
     assert stream.readinto(bytearray()) == 0
@@ -5302,7 +5302,7 @@ def test_unrar_owned_stream_encrypted_empty_maps_to_encryption_error_on_read(
         _FakeUnrarProc(rc),  # type: ignore[arg-type]
         named_member=True,
         has_verifiable_hash=True,
-        encrypted=True,
+        password_in_doubt=lambda: True,
     )
     with pytest.raises(EncryptionError):
         stream.read()
@@ -5321,6 +5321,31 @@ def test_unrar_owned_stream_encrypted_empty_maps_to_encryption_error_on_close(
             has_verifiable_hash=True,
             encrypted=True,
         )
+
+
+@pytest.mark.parametrize("rc", [2, 3])
+def test_unrar_owned_stream_does_not_blame_a_confirmed_password(rc: int) -> None:
+    """With the password confirmed, no output is damage: the digest check says so, or,
+    without one, the exit code."""
+    _close_unrar_owned(rc=rc, named_member=True, has_verifiable_hash=True)
+    with raises_corruption_not_truncation(match="fatal or CRC"):
+        _close_unrar_owned(rc=rc, named_member=True)
+
+
+@pytest.mark.parametrize("rc", [2, 3])
+def test_unrar_owned_stream_names_both_causes_after_some_output(rc: int) -> None:
+    from archivey.internal.backends.rar.reader import _UnrarOwnedStream
+
+    stream = _UnrarOwnedStream(
+        io.BytesIO(b"some"),
+        _FakeUnrarProc(rc),  # type: ignore[arg-type]
+        named_member=True,
+        password_in_doubt=lambda: True,
+    )
+    with pytest.raises(EncryptionError, match="may be wrong, or the data damaged"):
+        stream.read()
+        stream.read()
+    stream.close()
 
 
 def test_unrar_owned_stream_maps_exit_10_for_named_open() -> None:

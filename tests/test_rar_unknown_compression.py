@@ -30,7 +30,8 @@ from archivey.internal.backends.rar.parser import parse_rar_archive
 from archivey.internal.backends.rar.rar5 import load_vint
 from archivey.internal.backends.rar.unar import (
     UnarRarPolicy,
-    solid_after_unknown_compression,
+    solid_after_undecodable,
+    solid_after_undecodable_reason,
 )
 from archivey.reader import ArchiveReader
 from archivey.types import ArchiveMember
@@ -572,7 +573,7 @@ def test_a_compressed_rar4_symlink_with_an_unknown_version_blocks_its_stream() -
     link = archive.members[1]
     link.is_symlink = True
     link.extract_version = 36
-    blocked = solid_after_unknown_compression(archive)
+    blocked = solid_after_undecodable(archive)
     assert id(link) not in blocked
     for info in archive.members[2:4]:
         block = blocked[id(info)]
@@ -588,6 +589,20 @@ def test_a_compressed_rar4_symlink_without_the_solid_flag_starts_a_stream() -> N
     blocker.extract_version = 36
     link.is_symlink = True
     link.file_solid = False
-    block = solid_after_unknown_compression(archive)[id(after)]
+    block = solid_after_undecodable(archive)[id(after)]
     assert block.blocker is blocker
     assert not block.same_stream
+
+
+def test_a_damaged_encryption_record_blocks_its_stream_as_damage() -> None:
+    """``unrar`` stops at such a member too, so the members after it are refused, and
+    the reason names the damage and not a compression version."""
+    archive = _basic_solid_rar4()
+    blocker, same, later = archive.members[1:4]
+    blocker.encryption_damaged = True
+    later.file_solid = False
+    blocked = solid_after_undecodable(archive)
+    assert blocked[id(same)].same_stream and not blocked[id(later)].same_stream
+    for info in (same, later):
+        reason = solid_after_undecodable_reason(blocked[id(info)])
+        assert "encryption record" in reason and blocker.filename in reason

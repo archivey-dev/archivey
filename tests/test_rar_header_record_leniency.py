@@ -293,6 +293,52 @@ def test_a_short_encryption_record_in_a_solid_archive_gives_no_wrong_bytes(
                     assert stream.read() == expected[member.name]
 
 
+@requires_binary("unrar")
+@pytest.mark.parametrize("source", ["path", "stream", "pipe"])
+@pytest.mark.parametrize("index", [0, 1])
+def test_a_short_encryption_record_is_never_a_wrong_password(
+    tmp_path: Path, index: int, source: str
+) -> None:
+    """The password is right, and the check values say so. ``unrar`` stops at the
+    damaged member with a code of its own for any password (11 in 7.00, 2 in 7.23), so
+    neither a read, nor a later member of the solid stream, nor the end of a pass may
+    call the password wrong."""
+    path = _short_crypt(tmp_path, "encryption_solid__.rar", index)
+    data = path.read_bytes()
+    piped = source == "pipe"
+    opened = {"path": path, "stream": io.BytesIO(data)}.get(
+        source, NonSeekableBytesIO(data)
+    )
+    errors: list[ArchiveyError] = []
+    good = []
+    with open_archive(
+        opened, password="password", streaming=piped, pipe=piped
+    ) as archive:
+        if not piped:
+            for member in archive.members_report().members:
+                try:
+                    archive.read(member)
+                except ArchiveyError as exc:
+                    errors.append(exc)
+            assert "comes after" in str(errors[-1]) or index == 1
+        with raises_corruption_not_truncation(match="encryption record of RAR member"):
+            for member, stream in archive.stream_members():
+                assert stream is not None
+                try:
+                    good.append((member.name, len(stream.read())))
+                except ArchiveyError as exc:
+                    errors.append(exc)
+    assert len(good) == index
+    assert errors
+    for error in errors:
+        # On a pipe, a member after the damaged one is refused as unsupported there.
+        allowed = (
+            (CorruptionError, UnsupportedFeatureError) if piped else CorruptionError
+        )
+        assert isinstance(error, allowed)
+        assert not isinstance(error, TruncatedError)
+
+
 def test_a_short_encryption_record_is_refused_under_strict(tmp_path: Path) -> None:
     path = _short_crypt(tmp_path, "encryption__.rar")
     with (

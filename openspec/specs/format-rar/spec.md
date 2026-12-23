@@ -945,10 +945,12 @@ encrypted, with the dropped-record diagnostic, and SHALL NOT be listed as unencr
 read of it SHALL raise `CorruptionError` naming the damaged record, whatever its digest,
 and no program SHALL be asked to decode it on its own. The other members SHALL be
 listed, and the listing SHALL then raise `CorruptionError`. The archive SHALL be
-reported as encrypted: this member is known to be. In a solid archive a later member
-with no digest SHALL be refused, because the solid state its data needs cannot be
-decrypted. In a pass from a non-seekable source, a later member with data SHALL be
-refused, because the output of the pass's one program no longer lines up.
+reported as encrypted: this member is known to be. A later compressed member of its
+solid stream SHALL be refused with `CorruptionError` before any program runs, because
+the solid state its data needs cannot be decrypted. No read of such an archive, and no
+end of a pass over it, SHALL report a password that a check value confirmed as wrong. In
+a pass from a non-seekable source, a later member with data SHALL be refused, because
+the output of the pass's one program no longer lines up.
 
 A member whose extra-area walk stopped before the end of the area SHALL be reported as
 **encrypted**, whether or not an encryption record was read. The walk may have stopped in
