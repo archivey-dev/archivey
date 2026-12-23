@@ -30,27 +30,20 @@ from archivey.formats import (
     CodecHandler,
     Decompressor,
     NativeError,
-    PluginStream,
     register_codec,
 )
 from archivey.internal import native_codec
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.resource_usage import ResourceUsageRecorder
-from archivey.types import ArchiveFormat, ContainerFormat
+from archivey.types import ArchiveFormat, ContainerFormat, StreamFormat
 
 _TEXT = b"the native object decodes this\n" * 200
-
-
-class _NativeStream(PluginStream):
-    NBZ = "nbz"
-    NBZ_FLOOR = "nbzk"
-    NBZ_PLAIN = "nbzp"
 
 
 class _Bz2Handler(CodecHandler):
     """bzip2 through ``call.native()``: the plain shape of a native codec."""
 
-    stream_format = _NativeStream.NBZ
+    stream_format = StreamFormat("nbz")
     native = "bz2:BZ2Decompressor"
     native_errors = ("OSError",)
     made: ClassVar[list[Any]] = []
@@ -71,14 +64,14 @@ class _Bz2Handler(CodecHandler):
 class _FloorHandler(_Bz2Handler):
     """The same, isolated under ``KNOWN_CRASHES`` too, as bzip3 is."""
 
-    stream_format = _NativeStream.NBZ_FLOOR
+    stream_format = StreamFormat("nbzk")
     native_isolation = "known_crashes"
 
 
 class _PlainHandler(CodecHandler):
     """A codec with no native object."""
 
-    stream_format = _NativeStream.NBZ_PLAIN
+    stream_format = StreamFormat("nbzp")
 
     def decompressor(self, call: CodecCall) -> Decompressor:
         return call.native()
@@ -99,7 +92,7 @@ def _registered() -> Iterator[None]:
 
 
 def _read(
-    stream: _NativeStream, data: bytes, isolation: ProcessIsolation | None = None
+    stream: StreamFormat, data: bytes, isolation: ProcessIsolation | None = None
 ) -> bytes:
     config = None if isolation is None else ArchiveyConfig(process_isolation=isolation)
     fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream)
@@ -123,7 +116,7 @@ def _in_child(decoder: object) -> bool:
 def test_the_native_object_runs_where_the_setting_puts_it(
     isolation: ProcessIsolation | None, child: bool
 ) -> None:
-    assert _read(_NativeStream.NBZ, bz2.compress(_TEXT), isolation) == _TEXT
+    assert _read(StreamFormat("nbz"), bz2.compress(_TEXT), isolation) == _TEXT
     (decoder,) = _Bz2Handler.made
     assert _in_child(decoder) is child
 
@@ -136,7 +129,7 @@ def test_the_native_object_runs_where_the_setting_puts_it(
 def test_a_codec_may_ask_for_a_child_under_known_crashes(
     isolation: ProcessIsolation | None, child: bool
 ) -> None:
-    assert _read(_NativeStream.NBZ_FLOOR, bz2.compress(_TEXT), isolation) == _TEXT
+    assert _read(StreamFormat("nbzk"), bz2.compress(_TEXT), isolation) == _TEXT
     (decoder,) = _FloorHandler.made
     assert _in_child(decoder) is child
 
@@ -152,7 +145,7 @@ def test_a_listed_library_error_is_one_native_error_in_both_places(
     damaged = bytearray(bz2.compress(_TEXT))
     damaged[20:40] = bytes(20)
     with pytest.raises(CorruptionError, match="bad nbz data: Invalid data stream"):
-        _read(_NativeStream.NBZ, bytes(damaged), isolation)
+        _read(StreamFormat("nbz"), bytes(damaged), isolation)
     native = [exc for exc in _Bz2Handler.seen if isinstance(exc, NativeError)]
     assert native
     assert (native[0].type_name, native[0].message) == (
@@ -175,11 +168,11 @@ def test_a_native_error_is_a_plain_exception() -> None:
 
 def test_a_codec_without_a_native_object_cannot_ask_for_one() -> None:
     with pytest.raises(ArchiveyUsageError, match="native"):
-        _read(_NativeStream.NBZ_PLAIN, b"x")
+        _read(StreamFormat("nbzp"), b"x")
 
 
 def test_the_in_process_object_keeps_its_surface() -> None:
-    _read(_NativeStream.NBZ, bz2.compress(_TEXT), ProcessIsolation.NONE)
+    _read(StreamFormat("nbz"), bz2.compress(_TEXT), ProcessIsolation.NONE)
     (decoder,) = _Bz2Handler.made
     assert decoder.eof
     assert decoder.unused_data == b""
@@ -187,13 +180,13 @@ def test_the_in_process_object_keeps_its_surface() -> None:
 
 
 def test_the_child_is_given_back_when_the_stream_closes() -> None:
-    _read(_NativeStream.NBZ, bz2.compress(_TEXT), ProcessIsolation.NATIVE_DECODERS)
+    _read(StreamFormat("nbz"), bz2.compress(_TEXT), ProcessIsolation.NATIVE_DECODERS)
     (decoder,) = _Bz2Handler.made
     assert decoder._child._lease.process is None
 
 
 def test_the_child_stand_in_has_only_the_objects_methods() -> None:
-    _read(_NativeStream.NBZ, bz2.compress(_TEXT), ProcessIsolation.NATIVE_DECODERS)
+    _read(StreamFormat("nbz"), bz2.compress(_TEXT), ProcessIsolation.NATIVE_DECODERS)
     (decoder,) = _Bz2Handler.made
     assert callable(decoder.decompress)
     assert not hasattr(decoder, "flush")
@@ -203,13 +196,13 @@ def test_the_child_stand_in_has_only_the_objects_methods() -> None:
 @pytest.mark.parametrize(
     ("stream", "advice"),
     [
-        (_NativeStream.NBZ, "ProcessIsolation.KNOWN_CRASHES"),
-        (_NativeStream.NBZ_FLOOR, "ProcessIsolation.NONE"),
+        (StreamFormat("nbz"), "ProcessIsolation.KNOWN_CRASHES"),
+        (StreamFormat("nbzk"), "ProcessIsolation.NONE"),
     ],
     ids=["default-floor", "known-crashes-floor"],
 )
 def test_no_child_names_the_setting_that_helps(
-    monkeypatch: pytest.MonkeyPatch, stream: _NativeStream, advice: str
+    monkeypatch: pytest.MonkeyPatch, stream: StreamFormat, advice: str
 ) -> None:
     monkeypatch.setattr(
         native_codec, "decoder_child_unavailable_reason", lambda name: "no child here"
@@ -920,12 +913,8 @@ def test_optional_needs_speedups_and_owns_libraries() -> None:
         _optional_call("NONE", ("zlib",)).native(optional=True, libraries=("x",))
 
 
-class _SpeedupStream(PluginStream):
-    FAST = "fastz"
-
-
 class _SpeedupHandler(CodecHandler):
-    stream_format = _SpeedupStream.FAST
+    stream_format = StreamFormat("fastz")
     # lz4 stands in for an installed package a policy can turn off.
     speedups = ("lz4", "archivey_no_such_module")
 
@@ -939,7 +928,7 @@ def test_a_missing_speedup_is_listed_in_faster_with() -> None:
     from archivey.types import FormatSupport
 
     pytest.importorskip("lz4")
-    fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, _SpeedupStream.FAST)
+    fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("fastz"))
     with registration_scope():
         register_codec(_SpeedupHandler)
         found = format_availability(fmt)
@@ -987,10 +976,6 @@ def test_a_speedup_is_looked_up_once(monkeypatch: pytest.MonkeyPatch) -> None:
 # --- a registered handler with speed-ups, read end to end ----------------------------
 
 
-class _FastStream(PluginStream):
-    FAST = "fastbz"
-
-
 class _FastWrapper:
     """The handler's decoder around the speed-up object, whose state is a method."""
 
@@ -1014,7 +999,7 @@ class _FastWrapper:
 
 
 class _FastHandler(CodecHandler):
-    stream_format = _FastStream.FAST
+    stream_format = StreamFormat("fastbz")
     native = f"{_FAKE}:Fast"
     speedups = ("archivey_no_such_module", "lz4")
     used_python: ClassVar[int] = 0
@@ -1046,7 +1031,7 @@ def test_a_registered_handler_with_speedups_reads_and_notes_them(
     _FastHandler.used_python = 0
     formats = FormatPolicy(exclude_libraries={"lz4"}) if excluded else FormatPolicy()
     config = ArchiveyConfig(process_isolation=isolation, formats=formats)
-    fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, _FastStream.FAST)
+    fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("fastbz"))
     with registration_scope():
         register_codec(_FastHandler)
         with open_archive(

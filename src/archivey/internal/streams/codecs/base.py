@@ -70,7 +70,6 @@ from archivey.types import (
     MagicSignature,
     MissingComponent,
     OptionalLibrary,
-    PluginStream,
     StreamFormat,
 )
 
@@ -134,9 +133,7 @@ class Codec(Enum):
 
 # What names a codec: a built-in :class:`Codec`, or the stream format of a codec a
 # plugin registered (``archivey.formats.register_codec``), which has no ``Codec``.
-CodecId = Codec | PluginStream
-# A compression stream around a container, built-in or a plugin's.
-AnyStreamFormat = StreamFormat | PluginStream
+CodecId = Codec | StreamFormat
 
 
 # liblzma raw-filter ids for the filter-only codecs. Each one but ARM64 and RISC-V can
@@ -495,7 +492,7 @@ class StreamCodec:
     # The single-file/TAR StreamFormat this codec decodes, when it is a stream format at all
     # (raw container coders such as DEFLATE/LZMA have none). This drives the derived
     # single-file format + extension below.
-    stream_format: ClassVar[AnyStreamFormat | None] = None
+    stream_format: ClassVar[StreamFormat | None] = None
     # Exact magic signals for the standalone format, aggregated by the detector.
     magic: ClassVar[tuple[MagicSignature, ...]] = ()
     # The optional-dependency requirement (package / extra / hint + unlocked capability);
