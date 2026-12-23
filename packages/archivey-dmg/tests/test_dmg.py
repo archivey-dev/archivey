@@ -1,4 +1,4 @@
-"""The DMG reader (``internal/backends/dmg_reader.py``): UDIF images holding HFS+.
+"""The DMG reader (``archivey_dmg/dmg.py``): UDIF images holding HFS+.
 
 Two sources of images. The ``hdiutil`` fixtures in
 ``tests/fixtures/external/dmg_hdiutil/`` are the truth for what a real image holds:
@@ -22,6 +22,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from archivey_dmg import DMG, encrypted_image, udif
+from archivey_dmg.dmg import volume_names
 
 from archivey import (
     ArchiveFormat,
@@ -39,14 +41,14 @@ from archivey import (
 )
 from archivey.config import DecoderLimits, ListingLimits
 from archivey.exceptions import StreamNotSeekableError
-from archivey.internal.backends import dmg_encrypted, udif
-from archivey.internal.backends.dmg_reader import volume_names
 from archivey.types import Verification
 from tests import dmg_build as d
 from tests.conftest import requires
 from tests.streams_util import ShortReadBytesIO
 
-_FIXTURES = Path(__file__).parent / "fixtures" / "external" / "dmg_hdiutil"
+_FIXTURES = (
+    Path(__file__).parents[3] / "tests" / "fixtures" / "external" / "dmg_hdiutil"
+)
 
 # The unencrypted HFS+ images, by run codec.
 _HFS_IMAGES = {
@@ -159,7 +161,7 @@ def test_an_hdiutil_image_lists_and_reads_as_macos_mounts_it(name: str) -> None:
     )
     assert members["hello.txt"].mode == 0o644
     assert members["hello.txt"].modified is not None
-    assert info.format is ArchiveFormat.DMG
+    assert info.format == DMG
     assert info.format_version == "UDIF 4"
     assert info.extra["dmg.filesystem"] == "HFS+"
     assert info.extra["dmg.volume_name"] == "Fixture"
@@ -184,7 +186,7 @@ def test_the_adc_image_reads() -> None:
 @pytest.mark.parametrize("name", sorted(_ENCRYPTED_FIXTURES))
 def test_an_encrypted_hdiutil_image_asks_for_its_password(name: str) -> None:
     path = _FIXTURES / name
-    assert detect_format(path).format is ArchiveFormat.DMG
+    assert detect_format(path).format == DMG
     with pytest.raises(EncryptionError, match="the disk image is encrypted"):
         open_archive(path)
     with pytest.raises(EncryptionError, match="Wrong password for the disk image"):
@@ -215,7 +217,7 @@ def test_an_encrypted_image_charges_its_key_derivation(name: str) -> None:
 
 
 def _encrypted(image: bytes | None = None, **options: object) -> bytes:
-    return d.encrypt_dmg(_image() if image is None else image, **options)  # type: ignore[arg-type]
+    return d.encrypt_dmg(d.sample_image() if image is None else image, **options)  # type: ignore[arg-type]
 
 
 @_NEEDS_CRYPTO
@@ -242,7 +244,7 @@ def _encrypted(image: bytes | None = None, **options: object) -> bytes:
     ],
 )
 def test_an_encrypted_builder_image_reads_as_the_plain_one(options: dict) -> None:
-    plain_members, plain_data = _read_all(_image())
+    plain_members, plain_data = _read_all(d.sample_image())
     members, data = _read_all(_encrypted(**options), password="secret")
     assert data == plain_data
     assert sorted(members) == sorted(plain_members)
@@ -255,7 +257,7 @@ def test_an_encrypted_image_with_its_koly_block_first_reads(mark: bool) -> None:
     # The old layout puts the koly block in the first 512 bytes; the right password
     # finds it there, as the unencrypted reader does, and is not sent to the raw-disk
     # refusal.
-    plain = _image(koly_at_front=True)
+    plain = d.sample_image(koly_at_front=True)
     image = _encrypted(plain, entries=[d.EncryptedEntry(mark=mark)])
     _, data = _read_all(image, password="secret")
     assert data == _read_all(plain)[1]
@@ -265,7 +267,7 @@ def test_an_encrypted_image_with_its_koly_block_first_reads(mark: bool) -> None:
 
 @_NEEDS_CRYPTO
 def test_image_keys_keep_the_keys_out_of_their_repr() -> None:
-    keys = dmg_encrypted.ImageKeys(b"K" * 16, b"H" * 20, True)
+    keys = encrypted_image.ImageKeys(b"K" * 16, b"H" * 20, True)
     assert "KKKK" not in repr(keys) and "HHHH" not in repr(keys)
 
 
@@ -413,7 +415,7 @@ def test_an_encrypted_raw_disk_is_refused_after_its_password() -> None:
 
 @_NEEDS_CRYPTO
 def test_a_damaged_encrypted_block_is_corruption_not_a_wrong_password() -> None:
-    image = bytearray(_encrypted(_image(codec=d.ZLIB)))
+    image = bytearray(_encrypted(d.sample_image(codec=d.ZLIB)))
     # A byte inside the encrypted data fork, well before the plist and koly.
     image[d.DATA_OFFSET + 2048] ^= 0xFF
     with (
@@ -570,7 +572,7 @@ def test_a_cut_encrypted_image_is_truncated_before_any_password() -> None:
 def test_a_version_1_encrypted_image_is_named_from_its_last_bytes() -> None:
     image = bytes(4096) + b"cdsaencr"
     info = detect_format(io.BytesIO(image))
-    assert info.format is ArchiveFormat.DMG
+    assert info.format == DMG
     # The trailer tier reads one 512-byte tail: the 8-byte mark is its end.
     assert info.cost_receipt is not None
     with pytest.raises(UnsupportedFeatureError, match="cdsaencr"):
@@ -579,46 +581,16 @@ def test_a_version_1_encrypted_image_is_named_from_its_last_bytes() -> None:
 
 # ── Builder images: every codec, layout and volume kind ──────────────────────────────
 
-_TEXT = b"The quick brown fox jumps over the lazy dog.\n" * 4000
-_BIG = bytes(range(256)) * 1200
-
-
-def _tree() -> list[d.Node]:
-    nodes = [
-        d.Node(
-            "hello.txt",
-            data=b"hello dmg\n",
-            mtime=1_600_000_000,
-            xattrs={"com.example.small": b"v", "user.big": b"x" * 5000},
-        ),
-        d.Node("frag.bin", data=_BIG, fragment=12),
-        d.Node("sub dir/first.txt", data=b"linked content\n"),
-        d.Node("other/second.txt", kind="hardlink", target="sub dir/first.txt"),
-        d.Node("link", kind="symlink", target="hello.txt"),
-        d.Node("empty", kind="dir"),
-        d.Node("fifo", kind="fifo"),
-        d.Node("rsrc.txt", data=b"data fork", resource_fork=b"resource fork bytes"),
-    ]
-    for kind in (3, 4, 7, 8, 9, 10, 11, 12):
-        data = _TEXT[:300] if kind in (3, 7, 9, 11) else _TEXT
-        nodes.append(d.Node(f"comp/t{kind}.txt", data=data, compression=kind))
-    for kind in (4, 8, 10, 12):
-        nodes.append(d.Node(f"comp/big{kind}.bin", data=_BIG, compression=kind))
-    return nodes
+_TEXT = d.SAMPLE_TEXT
+_BIG = d.SAMPLE_BIG
 
 
 def _expected() -> dict[str, bytes]:
     return {
         n.path: n.data
-        for n in _tree()
+        for n in d.sample_tree()
         if n.kind == "file" and n.path != "other/second.txt"
     }
-
-
-def _image(nodes: list[d.Node] | None = None, **options: object) -> bytes:
-    hfs = {"name": "Vol", "attributes_in_fork": ("user.big",)}
-    hfs.update(options.pop("hfs_options", {}))  # type: ignore[arg-type]
-    return d.dmg_of(_tree() if nodes is None else nodes, hfs_options=hfs, **options)  # type: ignore[arg-type]
 
 
 def _read_all(image: bytes, **kwargs: object) -> tuple[dict[str, object], dict]:
@@ -634,7 +606,7 @@ def _read_all(image: bytes, **kwargs: object) -> tuple[dict[str, object], dict]:
     "codec", [d.RAW, d.ZLIB, d.BZIP2, d.LZMA, d.ADC, d.LZFSE], ids=hex
 )
 def test_every_codec_and_layout_reads(layout: str, codec: int) -> None:
-    members, data = _read_all(_image(layout=layout, codec=codec))
+    members, data = _read_all(d.sample_image(layout=layout, codec=codec))
     assert {n: v for n, v in data.items() if n in _expected()} == _expected()
     second = members["other/second.txt"]
     assert second.type is MemberType.HARDLINK
@@ -657,7 +629,7 @@ def test_every_codec_and_layout_reads(layout: str, codec: int) -> None:
 
 @pytest.mark.parametrize("options", [{"hfsx": True}, {"block_size": 512}])
 def test_hfsx_and_small_blocks_read(options: dict) -> None:
-    image = _image(hfs_options=options)
+    image = d.sample_image(hfs_options=options)
     with _open(image) as reader:
         files = {m.name: reader.read(m) for m in reader.members() if m.is_file}
         hfsx = reader.info.extra["dmg.filesystem"]
@@ -668,7 +640,7 @@ def test_hfsx_and_small_blocks_read(options: dict) -> None:
 @pytest.mark.parametrize("state", ["clean", "need-init"])
 def test_a_journal_with_nothing_to_replay_is_hidden(state: str) -> None:
     nodes = [d.Node("a.txt", data=b"a")]
-    members, _ = _read_all(_image(nodes, hfs_options={"journal": state}))
+    members, _ = _read_all(d.sample_image(nodes, hfs_options={"journal": state}))
     assert sorted(members) == ["a.txt"]
 
 
@@ -678,12 +650,14 @@ def test_a_journal_with_nothing_to_replay_is_hidden(state: str) -> None:
 )
 def test_a_journal_that_may_hold_changes_is_refused(state: str, message: str) -> None:
     with pytest.raises(UnsupportedFeatureError, match=message):
-        _open(_image([d.Node("a.txt", data=b"a")], hfs_options={"journal": state}))
+        _open(
+            d.sample_image([d.Node("a.txt", data=b"a")], hfs_options={"journal": state})
+        )
 
 
 def test_a_name_with_a_slash_lists_with_a_colon() -> None:
     nodes = [d.Node("x", data=b"slash", raw_name="a/b".encode("utf-16-be"))]
-    members, data = _read_all(_image(nodes))
+    members, data = _read_all(d.sample_image(nodes))
     assert data == {"a:b": b"slash"}
     assert list(members) == ["a:b"]
 
@@ -700,7 +674,7 @@ def test_a_pipe_is_refused_with_the_reason() -> None:
             return self._inner.readinto(b)
 
     with pytest.raises(StreamNotSeekableError, match="run tables are at the end"):
-        open_archive(Pipe(_image([d.Node("a", data=b"a")])), format=ArchiveFormat.DMG)
+        open_archive(Pipe(d.sample_image([d.Node("a", data=b"a")])), format=DMG)
 
 
 # Detection finds a DMG by its last 512 bytes. A seekable stream archivey does not
@@ -716,28 +690,28 @@ def _unknown_size(image: bytes) -> ShortReadBytesIO:
 def test_a_large_zlib_image_on_a_stream_of_unknown_size_is_not_detected() -> None:
     # Larger than detection's prefix, which would otherwise hold its end.
     data = random.Random(7).randbytes(200_000)
-    image = _image([d.Node("a", data=data)], codec=d.ZLIB)
-    assert detect_format(io.BytesIO(image)).format is ArchiveFormat.DMG
+    image = d.sample_image([d.Node("a", data=data)], codec=d.ZLIB)
+    assert detect_format(io.BytesIO(image)).format == DMG
     with pytest.raises(FormatDetectionError):
         detect_format(_unknown_size(image))
-    with open_archive(_unknown_size(image), format=ArchiveFormat.DMG) as reader:
+    with open_archive(_unknown_size(image), format=DMG) as reader:
         assert [m.name for m in reader] == ["a"]
 
 
 def test_a_bzip2_image_on_a_stream_of_unknown_size_is_named_bzip2() -> None:
     # Small enough to sit in the prefix, and still misnamed: the bzip2 hit asks for the
     # trailer to preempt it, and the tail read declines while the size is unknown.
-    image = _image([d.Node("a", data=b"x" * 300_000)], codec=d.BZIP2)
-    assert detect_format(io.BytesIO(image)).format is ArchiveFormat.DMG
+    image = d.sample_image([d.Node("a", data=b"x" * 300_000)], codec=d.BZIP2)
+    assert detect_format(io.BytesIO(image)).format == DMG
     assert detect_format(_unknown_size(image)).format is ArchiveFormat.BZ2
-    with open_archive(_unknown_size(image), format=ArchiveFormat.DMG) as reader:
+    with open_archive(_unknown_size(image), format=DMG) as reader:
         assert [m.name for m in reader] == ["a"]
 
 
 def test_random_access_reads_inside_a_large_file() -> None:
     nodes = [d.Node("big.bin", data=_BIG * 8, fragment=5)]
     with (
-        _open(_image(nodes), seekable_members=True) as reader,
+        _open(d.sample_image(nodes), seekable_members=True) as reader,
         reader.open("big.bin") as stream,
     ):
         stream.seek(1_500_000)
@@ -749,7 +723,7 @@ def test_a_compressed_hard_link_hides_its_decmpfs_attribute_under_every_name() -
         d.Node("a.txt", data=_TEXT, compression=4, xattrs={"user.tag": b"t"}),
         d.Node("b.txt", kind="hardlink", target="a.txt"),
     ]
-    members, data = _read_all(_image(nodes))
+    members, data = _read_all(d.sample_image(nodes))
     assert data["a.txt"] == _TEXT
     for name in ("a.txt", "b.txt"):
         xattrs = members[name].extra["dmg.xattrs"]  # type: ignore[attr-defined]
@@ -1004,7 +978,9 @@ def test_a_mode_only_symlink_is_a_symlink() -> None:
 
     nodes = [d.Node("a", data=b""), d.Node("l", kind="symlink", target="a")]
     members, _ = _read_all(
-        _image(nodes, hfs_options={"patch_catalog": _patch_file("l", no_finder)})
+        d.sample_image(
+            nodes, hfs_options={"patch_catalog": _patch_file("l", no_finder)}
+        )
     )
     assert members["l"].type is MemberType.SYMLINK
     assert members["l"].link_target == "a"
@@ -1016,7 +992,9 @@ def test_a_finder_symlink_with_a_file_mode_is_a_file_and_reported() -> None:
 
     nodes = [d.Node("a", data=b""), d.Node("l", kind="symlink", target="a")]
     with _open(
-        _image(nodes, hfs_options={"patch_catalog": _patch_file("l", file_mode)})
+        d.sample_image(
+            nodes, hfs_options={"patch_catalog": _patch_file("l", file_mode)}
+        )
     ) as reader:
         member = reader.get("l")
         assert member.type is MemberType.FILE
@@ -1030,7 +1008,9 @@ def test_a_directory_hard_link_lists_and_its_read_is_refused() -> None:
 
     nodes = [d.Node("a", data=b"x"), d.Node("b", data=b"y")]
     with _open(
-        _image(nodes, hfs_options={"patch_catalog": _patch_file("a", directory_link)})
+        d.sample_image(
+            nodes, hfs_options={"patch_catalog": _patch_file("a", directory_link)}
+        )
     ) as reader:
         assert reader.read("b") == b"y"
         with pytest.raises(UnsupportedFeatureError, match="directory hard link"):
@@ -1047,7 +1027,9 @@ def test_a_hard_link_without_its_inode_raises_on_read() -> None:
         d.Node("c", data=b"z"),
     ]
     with _open(
-        _image(nodes, hfs_options={"patch_catalog": _patch_file("b", other_link)})
+        d.sample_image(
+            nodes, hfs_options={"patch_catalog": _patch_file("b", other_link)}
+        )
     ) as reader:
         assert reader.read("a") == b"x"
         assert reader.read("c") == b"z"
@@ -1061,7 +1043,7 @@ def test_a_compressed_file_without_its_attribute_raises_on_read() -> None:
 
     nodes = [d.Node("a", data=b"x"), d.Node("b", data=b"y")]
     with _open(
-        _image(nodes, hfs_options={"patch_catalog": _patch_file("a", flag)})
+        d.sample_image(nodes, hfs_options={"patch_catalog": _patch_file("a", flag)})
     ) as reader:
         assert reader.read("b") == b"y"
         with pytest.raises(CorruptionError, match="no com.apple.decmpfs"):
@@ -1074,7 +1056,7 @@ def test_an_extent_past_the_volume_fails_that_file_only() -> None:
 
     nodes = [d.Node("a", data=b"x" * 5000), d.Node("b", data=b"y")]
     with _open(
-        _image(nodes, hfs_options={"patch_catalog": _patch_file("a", far)})
+        d.sample_image(nodes, hfs_options={"patch_catalog": _patch_file("a", far)})
     ) as reader:
         names = [m.name for m in reader.members()]
         assert reader.read("b") == b"y"
@@ -1105,7 +1087,7 @@ def test_an_extents_file_short_of_its_blocks_is_corruption() -> None:
 
 def _count_extents_nodes(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """The node numbers the extents overflow B-tree reads, in order."""
-    from archivey.internal.backends import hfsplus
+    from archivey_dmg import hfsplus
 
     reads: list[int] = []
     node = hfsplus._BTree.node
@@ -1149,7 +1131,7 @@ def test_a_broken_extents_leaf_chain_falls_back_to_a_search(
     """When the extents leaf chain does not lead to the next overflow record (it skips
     a leaf, or loops), that record is searched for from the root, so the file reads
     as before."""
-    from archivey.internal.backends import hfsplus
+    from archivey_dmg import hfsplus
 
     data = bytes(range(256)) * 2 * 400
     image = d.dmg_of(
@@ -1302,7 +1284,7 @@ def test_a_fork_attribute_split_over_an_extent_record_reads(
 
 def test_a_long_symlink_target_is_reported() -> None:
     nodes = [d.Node("l", kind="symlink", target="t" * 2000)]
-    with _open(_image(nodes)) as reader:
+    with _open(d.sample_image(nodes)) as reader:
         member = reader.get("l")
         assert member.link_target is None
         assert DiagnosticCode.SYMLINK_TARGET_UNAVAILABLE in _codes(reader)
@@ -1319,7 +1301,9 @@ def test_a_catalog_leaf_loop_delivers_the_members_before_it() -> None:
     seen: list[str] = []
     with (
         _open(
-            _image(nodes, hfs_options={"patch_catalog_nodes": loop, "node_size": 512})
+            d.sample_image(
+                nodes, hfs_options={"patch_catalog_nodes": loop, "node_size": 512}
+            )
         ) as reader,
         pytest.raises(CorruptionError, match="twice"),
     ):
@@ -1363,7 +1347,9 @@ def test_a_catalog_leaf_chain_short_of_its_header_is_corruption(
     seen: list[str] = []
     with (
         _open(
-            _image(nodes, hfs_options={"patch_catalog_nodes": patch, "node_size": 512})
+            d.sample_image(
+                nodes, hfs_options={"patch_catalog_nodes": patch, "node_size": 512}
+            )
         ) as reader,
         pytest.raises(CorruptionError, match=match),
     ):
@@ -1381,7 +1367,7 @@ def test_an_attributes_leaf_chain_short_of_its_header_is_corruption() -> None:
     seen: list[str] = []
     with (
         _open(
-            _image(
+            d.sample_image(
                 nodes,
                 hfs_options={"patch_attributes_nodes": _miscount, "node_size": 512},
             )
@@ -1417,7 +1403,7 @@ def test_a_folder_parent_loop_delivers_the_other_members() -> None:
 
     seen: list[str] = []
     with (
-        _open(_image(nodes, hfs_options={"patch_catalog": loop})) as reader,
+        _open(d.sample_image(nodes, hfs_options={"patch_catalog": loop})) as reader,
         pytest.raises(CorruptionError, match="parent chain loops"),
     ):
         for member in reader:
@@ -1439,7 +1425,7 @@ def test_an_hfs_name_that_cannot_be_a_path_component_is_damage(stored: str) -> N
     ]
     seen: list[str] = []
     with (
-        _open(_image(nodes)) as reader,
+        _open(d.sample_image(nodes)) as reader,
         pytest.raises(CorruptionError, match="cannot be a path component"),
     ):
         for member in reader:
@@ -1460,7 +1446,7 @@ def test_a_bad_name_beside_an_orphan_names_both() -> None:
 
     seen: list[str] = []
     with (
-        _open(_image(nodes, hfs_options={"patch_catalog": orphan})) as reader,
+        _open(d.sample_image(nodes, hfs_options={"patch_catalog": orphan})) as reader,
         pytest.raises(
             CorruptionError,
             match=r"\('\.\.' in the folder 'sub'\) and is not listed; also, 1 record is",
@@ -1480,7 +1466,7 @@ def test_an_hfs_folder_named_dotdot_leaves_out_what_it_holds() -> None:
     ]
     seen: list[str] = []
     with (
-        _open(_image(nodes)) as reader,
+        _open(d.sample_image(nodes)) as reader,
         pytest.raises(
             CorruptionError, match=r"'\.\.' in the folder '/'.*nor are 2 records inside"
         ),
@@ -1492,7 +1478,7 @@ def test_an_hfs_folder_named_dotdot_leaves_out_what_it_holds() -> None:
 
 def test_an_hfs_name_with_a_slash_is_listed_with_a_colon() -> None:
     nodes = [d.Node("a", data=b"a", raw_name="x/y".encode("utf-16-be"))]
-    _, data = _read_all(_image(nodes))
+    _, data = _read_all(d.sample_image(nodes))
     assert data == {"x:y": b"a"}
 
 
@@ -1507,7 +1493,7 @@ def test_type_9_without_its_marker_is_unsupported(
         return (value[:16] + value[17:], fork) if kind == 9 else (value, fork)
 
     monkeypatch.setattr(d, "_decmpfs", no_marker)
-    image = _image(
+    image = d.sample_image(
         [d.Node("t9", data=b"plain", compression=9), d.Node("ok", data=b"1")]
     )
     with _open(image) as reader:
@@ -1529,7 +1515,7 @@ def test_a_type_10_chunk_without_its_marker_is_corrupt(
         return value, fork
 
     monkeypatch.setattr(d, "_decmpfs", no_marker)
-    image = _image(
+    image = d.sample_image(
         [d.Node("t10", data=b"plain", compression=10), d.Node("ok", data=b"1")]
     )
     with _open(image) as reader:
@@ -1553,7 +1539,7 @@ def test_a_compressed_chunk_past_its_size_names_that_size(
         return value, fork
 
     monkeypatch.setattr(d, "_decmpfs", short)
-    image = _image([d.Node("c", data=b"abcdefgh", compression=kind)])
+    image = d.sample_image([d.Node("c", data=b"abcdefgh", compression=kind)])
     with (
         _open(image) as reader,
         pytest.raises(CorruptionError, match="decodes to more than 5 bytes"),
@@ -1596,7 +1582,7 @@ def test_a_folder_thread_that_disagrees_is_reported(damage: str) -> None:
         else:
             struct.pack_into(">H", thread.body, 10, ord("z"))
 
-    with _open(_image(nodes, hfs_options={"patch_catalog": patch})) as reader:
+    with _open(d.sample_image(nodes, hfs_options={"patch_catalog": patch})) as reader:
         names = sorted(m.name for m in reader.members())
         assert _structures(reader) == ["folder_thread"]
     assert names == ["a/", "a/x", "b/", "b/y"]
@@ -1610,7 +1596,9 @@ def test_folder_threads_are_charged_for_the_memory_they_hold() -> None:
             body = bytearray(struct.pack(">hhIH", 3, 0, 2, 0))
             records.append(d.CatalogRecord(cnid, b"", body))
 
-    image = _image([d.Node("a/x", data=b"x")], hfs_options={"patch_catalog": patch})
+    image = d.sample_image(
+        [d.Node("a/x", data=b"x")], hfs_options={"patch_catalog": patch}
+    )
     config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=256 << 10))
     with (
         pytest.raises(ResourceLimitError, match="max_metadata_bytes"),
@@ -1627,7 +1615,7 @@ def test_max_members_applies() -> None:
     config = ArchiveyConfig(listing_limits=ListingLimits(max_members=5))
     with (
         pytest.raises(ResourceLimitError, match="max_members"),
-        _open(_image(nodes), config=config) as reader,
+        _open(d.sample_image(nodes), config=config) as reader,
     ):
         reader.members()
 
@@ -1637,7 +1625,7 @@ def test_max_metadata_bytes_applies_to_the_catalog() -> None:
     config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=4096))
     with (
         pytest.raises(ResourceLimitError),
-        _open(_image(nodes), config=config) as reader,
+        _open(d.sample_image(nodes), config=config) as reader,
     ):
         reader.members()
 
@@ -1646,7 +1634,7 @@ def test_max_metadata_bytes_applies_to_folder_paths_in_a_hidden_folder() -> None
     """The folders inside a hidden folder never become members, so only the charge
     of their built paths stops a deep chain: the paths cost the square of its depth."""
     path = ".HFS+ Private Directory Data\r/" + "/".join(["n" * 255] * 200)
-    image = _image([d.Node(path, kind="dir")], hfs_options={"node_size": 32768})
+    image = d.sample_image([d.Node(path, kind="dir")], hfs_options={"node_size": 32768})
     config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=1 << 20))
     with (
         pytest.raises(ResourceLimitError, match="HFS\\+ folder paths"),
@@ -1660,7 +1648,7 @@ def test_non_ascii_folder_paths_are_weighed_like_listed_names() -> None:
     character once it is not ASCII. Counted by characters, these paths came to under
     a third of that and passed this cap."""
     path = ".HFS+ Private Directory Data\r/" + "/".join(["\u00e9" * 100] * 60)
-    image = _image([d.Node(path, kind="dir")], hfs_options={"node_size": 32768})
+    image = d.sample_image([d.Node(path, kind="dir")], hfs_options={"node_size": 32768})
     config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=500_000))
     with (
         pytest.raises(ResourceLimitError, match="HFS\\+ folder paths"),
@@ -1675,7 +1663,7 @@ def test_a_property_list_over_its_cap_is_refused_before_it_is_read() -> None:
 
     image = d.write_udif(bytes(64 * d.SECTOR), patch_koly=huge).image
     with pytest.raises(ResourceLimitError, match="property list"):
-        _open(image, format=ArchiveFormat.DMG)
+        _open(image, format=DMG)
 
 
 @pytest.mark.parametrize("encoding", [b"UTF-9", b"rot13"])
@@ -1724,7 +1712,7 @@ def test_layout_options_read() -> None:
         {"mish_data_offset": 512},
         {"code_signature": bytes(300)},
     ):
-        with _open(_image(nodes, **options)) as reader:
+        with _open(d.sample_image(nodes, **options)) as reader:
             assert reader.read("a.txt") == b"layout\n" * 100, options
             assert reader.info.extra["dmg.code_signature"] is (
                 "code_signature" in options
@@ -1733,7 +1721,7 @@ def test_layout_options_read() -> None:
 
 def test_bytes_outside_every_structure_are_reported() -> None:
     # Filler before the data fork that no structure the koly block declares covers.
-    image = _image([d.Node("a", data=b"a")], data_fork_at=4096)
+    image = d.sample_image([d.Node("a", data=b"a")], data_fork_at=4096)
     with _open(image) as reader:
         assert reader.read("a") == b"a"
         assert DiagnosticCode.ARCHIVE_TRAILING_DATA in _codes(reader)
@@ -1893,10 +1881,10 @@ def test_7zip_extracts_what_archivey_reads_from_builder_images(
     lacking = {f"comp/t{k}.txt" for k in (10, 11, 12)} | {
         f"comp/big{k}.bin" for k in (10, 12)
     }
-    compressed = {n.path for n in _tree() if n.compression is not None}
+    compressed = {n.path for n in d.sample_tree() if n.compression is not None}
     _compare_with_7zip(
         tmp_path,
-        _image(layout=layout, codec=codec),
+        d.sample_image(layout=layout, codec=codec),
         may_lack=lacking,
         compressed=compressed,
     )
@@ -1933,7 +1921,7 @@ def _files(reader) -> list:
 def test_verify_all_raises_every_file_of_an_hdiutil_image_to_checksum(
     name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from archivey.internal.backends.udif import UdifImage
+    from archivey_dmg.udif import UdifImage
 
     passes: list[str] = []
     table_crc = UdifImage.table_crc
@@ -2098,7 +2086,7 @@ def test_a_wrong_data_fork_checksum_fails_the_checked_files() -> None:
     def wrong(koly: bytearray) -> None:
         koly[88] ^= 0xFF  # the first byte of the data fork's CRC-32
 
-    image = _image([d.Node("a.txt", data=b"fork\n")], patch_koly=wrong)
+    image = d.sample_image([d.Node("a.txt", data=b"fork\n")], patch_koly=wrong)
     with _open(image) as reader:
         report = reader.verify_all()
         assert _failed(report) == {"a.txt"}
@@ -2109,7 +2097,7 @@ def test_a_wrong_master_checksum_fails_the_checked_files() -> None:
     def wrong(koly: bytearray) -> None:
         koly[0x168] ^= 0xFF  # the first byte of the master CRC-32
 
-    image = _image([d.Node("a.txt", data=b"master\n")], patch_koly=wrong)
+    image = d.sample_image([d.Node("a.txt", data=b"master\n")], patch_koly=wrong)
     with _open(image) as reader:
         report = reader.verify_all()
         assert _failed(report) == {"a.txt"}
@@ -2384,7 +2372,7 @@ def test_small_files_read_in_any_order_are_not_charged() -> None:
     but each read decodes each of its runs once: nothing is charged."""
 
     nodes = [d.Node(f"f{k:04d}", data=bytes([k % 251 + 1]) * 200) for k in range(600)]
-    image = _image(nodes, codec=d.ZLIB, run_sectors=_RUN_SECTORS)
+    image = d.sample_image(nodes, codec=d.ZLIB, run_sectors=_RUN_SECTORS)
     with _open(image, config=_TIGHT) as reader:
         files = [m for m in reader.members() if m.is_file]
         random.Random(1).shuffle(files)
@@ -2504,8 +2492,9 @@ def test_close_during_the_partition_pass_stops_it_within_one_read(
 ) -> None:
     """verify_all()'s partition pass reads after the members are read; a close()
     while it reads stops it at the next run or slice, not at the end of the pass."""
+    from archivey_dmg.udif import UdifImage
+
     from archivey.exceptions import ArchiveyUsageError
-    from archivey.internal.backends.udif import UdifImage
 
     reader = open_archive(_FIXTURES / "hfs-UDZO.dmg")
     in_pass: list[bool] = []

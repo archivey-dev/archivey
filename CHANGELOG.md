@@ -129,6 +129,11 @@ line. How to write the entry: see
   `PackageNotInstalledError`: run `pip install archivey-disk-images`. The constants
   `ISO` and `SQUASHFS` work for this minor release with a `DeprecationWarning`; use
   `archivey_disk_images.ISO` or `.SQUASHFS`, or the names `"iso"` and `"squashfs"`.
+- **Breaking:** Apple disk images (`.dmg`) are read by a fourth package, `archivey-dmg`,
+  which the same extras and `archivey-cli` install. After a plain `pip install archivey`,
+  such an image is recognised and opening it raises `PackageNotInstalledError`: run
+  `pip install archivey-dmg`. The constant `DMG` works for this minor release with a
+  `DeprecationWarning`; use `archivey_dmg.DMG` or the name `"dmg"`.
 - **Breaking:** `ContainerFormat` and `StreamFormat` are open string types instead of
   enums, so a plugin's format is a name like any other: `ArchiveFormat("zoo")`. The
   constants keep their values and still work with `is`, `==`, `match`, `.name`,

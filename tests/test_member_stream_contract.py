@@ -1108,7 +1108,10 @@ _UNTESTED: tuple[tuple[str, str], ...] = (
     ("multi-volume", "no corpus builder for split/multi-volume archives"),
     ("tar-lzma-alone", "no corpus builder for tar + LZMA Alone"),
     ("tar-unix-compress", "no corpus builder for tar + unix compress (.tar.Z)"),
-    ("udif", "no corpus builder for DMG; tests/test_dmg.py reads the hdiutil fixtures"),
+    (
+        "udif",
+        "no corpus builder for DMG; the package's tests read the hdiutil fixtures",
+    ),
     (
         "mozlz4",
         "no corpus builder for Firefox mozlz4; tests/test_mozlz4.py seeks in a file",
@@ -1145,7 +1148,7 @@ _UNTESTED: tuple[tuple[str, str], ...] = (
     ),
     (
         "squashfs",
-        "no corpus builder (needs mksquashfs); the disk-images package's test_squashfs.py seeks in a file",
+        "no corpus builder (needs mksquashfs); the package's tests seek in a file",
     ),
     (
         "cpio",
@@ -1207,7 +1210,7 @@ _UNTESTED_FORMATS = {
     ArchiveFormat.LZMA_ALONE: "lzma-alone",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZMA_ALONE): "tar-lzma-alone",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat("Z")): "tar-unix-compress",
-    ArchiveFormat.DMG: "udif",
+    ArchiveFormat("dmg"): "udif",
     ArchiveFormat.MOZLZ4: "mozlz4",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.MOZLZ4): "mozlz4",
     **{ArchiveFormat(ContainerFormat("ar"), stream): "ar" for stream in _STREAMS},

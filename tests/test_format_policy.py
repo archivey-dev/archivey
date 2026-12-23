@@ -139,7 +139,7 @@ def test_arguments_are_stored_as_frozensets() -> None:
         ({"providers": "archivey"}, "a set of distribution names"),
         ({"providers": {"archivey", 3}}, "distribution name as a string"),
         ({"providers": {"archivey", "a b"}}, "not a distribution name"),
-        ({"providers": {"archivey-dmg"}}, "without 'archivey'"),
+        ({"providers": {"acme-disk"}}, "without 'archivey'"),
         ({"providers": ()}, "without 'archivey'"),
     ],
 )
@@ -194,7 +194,7 @@ def test_archivey_config_refuses_a_policy_of_the_wrong_type() -> None:
         ),
         (
             {"exclude": {C.RAR}, "providers": {"archivey"}},
-            [ArchiveFormat.ZIP, ArchiveFormat.DMG],
+            [ArchiveFormat.ZIP, ArchiveFormat.TAR],
             [ArchiveFormat.RAR, ArchiveFormat("iso")],
         ),
     ],
@@ -335,16 +335,16 @@ def test_open_stream_follows_the_policy(tmp_path: Path) -> None:
 
 
 def test_provider_names_compare_as_distribution_names() -> None:
-    policy = FormatPolicy(providers=["Archivey", "Archivey_DMG", "archivey.dmg"])
-    assert policy.providers == frozenset({"archivey", "archivey-dmg"})
+    policy = FormatPolicy(providers=["Archivey", "Acme_Disk", "acme.disk"])
+    assert policy.providers == frozenset({"archivey", "acme-disk"})
     assert FormatPolicy().providers is None
 
 
 def test_a_policy_allows_the_providers_it_lists(clean_registry: None) -> None:
-    dmg = _plugin_with("disk", provider="Archivey_DMG").format
+    dmg = _plugin_with("disk", provider="Acme_Disk").format
     other = _plugin_with("other", provider="other-dist").format
     unnamed = _plugin_with("unnamed").format
-    policy = FormatPolicy(providers={"archivey", "archivey-dmg"})
+    policy = FormatPolicy(providers={"archivey", "acme-disk"})
     assert policy.allows(dmg)
     assert policy.allows(ArchiveFormat.ZIP)
     assert not policy.allows(other)
@@ -352,17 +352,17 @@ def test_a_policy_allows_the_providers_it_lists(clean_registry: None) -> None:
     assert "does not list 'other-dist'" in str(policy._refusal(other))
     assert "registered with no provider=" in str(policy._refusal(unnamed))
     # The provider is allowed; the format still has to be.
-    assert not FormatPolicy(
-        only={C.ZIP}, providers={"archivey", "archivey-dmg"}
-    ).allows(dmg)
+    assert not FormatPolicy(only={C.ZIP}, providers={"archivey", "acme-disk"}).allows(
+        dmg
+    )
 
 
 def test_format_info_names_the_provider(clean_registry: None) -> None:
     register_codec(ToyHandler, provider="toy-dist")
-    _plugin_with("disk", magic=(Magic(0, _MAGIC),), provider="Archivey_DMG")
+    _plugin_with("disk", magic=(Magic(0, _MAGIC),), provider="Acme_Disk")
     assert detect_format(io.BytesIO(_zip_bytes())).provider == "archivey"
     disk = detect_format(io.BytesIO(build_toya(_ENTRIES)))
-    assert disk.provider == "archivey-dmg"
+    assert disk.provider == "acme-disk"
     # A built-in container in a plugin's compression needs the plugin's code.
     tar_toy = detect_format(io.BytesIO(toy_compress(_tar_bytes())))
     assert tar_toy.format == TAR_TOY
@@ -439,7 +439,7 @@ def test_plugins_is_a_deprecated_spelling_of_providers() -> None:
 
 @pytest.mark.parametrize("plugins", [True, False])
 def test_plugins_may_not_contradict_providers(plugins: bool) -> None:
-    providers = {"archivey"} if plugins else {"archivey", "archivey-dmg"}
+    providers = {"archivey"} if plugins else {"archivey", "acme-disk"}
     with (
         pytest.warns(DeprecationWarning),
         pytest.raises(ArchiveyUsageError, match="a different providers="),
@@ -454,8 +454,8 @@ def test_plugins_may_not_contradict_providers(plugins: bool) -> None:
         ({"archivey"}, False, {"archivey"}),
         (None, False, {"archivey"}),
         (None, True, None),
-        ({"archivey", "archivey-dmg"}, False, {"archivey"}),
-        ({"archivey", "archivey-dmg"}, True, {"archivey", "archivey-dmg"}),
+        ({"archivey", "acme-disk"}, False, {"archivey"}),
+        ({"archivey", "acme-disk"}, True, {"archivey", "acme-disk"}),
     ],
 )
 @pytest.mark.parametrize(
@@ -474,7 +474,7 @@ def test_replace_takes_the_deprecated_plugins(
 
 
 def test_replacing_another_field_keeps_providers() -> None:
-    policy = FormatPolicy(providers={"archivey", "archivey-dmg"})
+    policy = FormatPolicy(providers={"archivey", "acme-disk"})
     changed = dataclasses.replace(policy, exclude={ContainerFormat.RAR})
     assert changed.providers == policy.providers
     assert repr(FormatPolicy(providers={"archivey"}).providers) == (
@@ -937,7 +937,7 @@ def test_the_containers_a_plugin_can_replace() -> None:
         C("cab"),
         C("lha"),
         C("arj"),
-        C.DMG,
+        C("dmg"),
     }
 
 

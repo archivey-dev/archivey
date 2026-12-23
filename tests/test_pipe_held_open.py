@@ -571,8 +571,8 @@ def test_a_short_udif_image_read_forward_only_is_the_image(
     """
     image = _short_udif(compress(b"first block"))
     assert len(image) < 4096
-    assert detect_format(io.BytesIO(image)).format == ArchiveFormat.DMG
-    assert detect_format(_Trickle(image, 4096)).format == ArchiveFormat.DMG  # type: ignore[arg-type]  # RawIOBase double
+    assert detect_format(io.BytesIO(image)).format == ArchiveFormat("dmg")
+    assert detect_format(_Trickle(image, 4096)).format == ArchiveFormat("dmg")  # type: ignore[arg-type]  # RawIOBase double
 
 
 class _SignalsFirstRead(io.RawIOBase):

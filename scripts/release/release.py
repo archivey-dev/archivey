@@ -47,6 +47,7 @@ FORMATS_PYPROJECTS = tuple(
     ROOT / "packages" / name / "pyproject.toml"
     for name in (
         "archivey-disk-images",
+        "archivey-dmg",
         "archivey-legacy-formats",
         "archivey-package-formats",
     )
@@ -67,7 +68,7 @@ _PROJECT_VERSION_RE = re.compile(r'^(version = ")([^"]+)(")$', re.MULTILINE)
 #: The requirements between the packages released together: the CLI's on archivey, and
 #: archivey's extras and the format packages on each other.
 _PIN_RE = re.compile(
-    r'("archivey(?:\[recommended\]==|(?:-(?:disk-images|(?:legacy|package)-formats))?~=))([^"]+)(")'
+    r'("archivey(?:\[recommended\]==|(?:-(?:disk-images|dmg|(?:legacy|package)-formats))?~=))([^"]+)(")'
 )
 _UNRELEASED_RE = re.compile(r"^## \[Unreleased\][^\n]*\n", re.MULTILINE)
 _HEADING_RE = re.compile(r"^## \[", re.MULTILINE)

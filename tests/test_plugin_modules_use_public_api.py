@@ -38,14 +38,14 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.streams.codecs.lzo_decoder",
     "archivey.internal.streams.codecs.lzo_codec",
     "archivey_disk_images.squashfs",
-    "archivey.internal.backends.dmg_reader",
-    "archivey.internal.backends.dmg_encrypted",
-    "archivey.internal.backends.hfsplus",
-    "archivey.internal.backends.apfs",
-    "archivey.internal.backends.udif",
-    "archivey.internal.backends.disk_partitions",
-    "archivey.internal.streams.codecs.adc_decoder",
-    "archivey.internal.streams.codecs.lzfse_decoder",
+    "archivey_dmg.dmg",
+    "archivey_dmg.encrypted_image",
+    "archivey_dmg.hfsplus",
+    "archivey_dmg.apfs",
+    "archivey_dmg.udif",
+    "archivey_dmg.disk_partitions",
+    "archivey_dmg.adc_decoder",
+    "archivey_dmg.lzfse_decoder",
     "archivey_disk_images.iso",
     "archivey_disk_images.iso9660",
     "archivey_disk_images.udf",
@@ -64,15 +64,15 @@ PUBLIC_ONLY_MODULES = (
 SAME_PACKAGE = (
     (
         # archivey-dmg: DMG with HFS+, APFS and encryption.
-        "archivey.internal.backends.dmg_reader",
-        "archivey.internal.backends.dmg_encrypted",
-        "archivey.internal.backends.hfsplus",
-        "archivey.internal.backends.apfs",
-        "archivey.internal.backends.udif",
-        "archivey.internal.backends.disk_partitions",
+        "archivey_dmg.dmg",
+        "archivey_dmg.encrypted_image",
+        "archivey_dmg.hfsplus",
+        "archivey_dmg.apfs",
+        "archivey_dmg.udif",
+        "archivey_dmg.disk_partitions",
         # The ADC, LZFSE and LZVN decoders, archivey-speedups' Python twins.
-        "archivey.internal.streams.codecs.adc_decoder",
-        "archivey.internal.streams.codecs.lzfse_decoder",
+        "archivey_dmg.adc_decoder",
+        "archivey_dmg.lzfse_decoder",
     ),
     (
         # archivey-disk-images: ISO with its UDF, CD-sector and cue-sheet modules,
@@ -185,7 +185,7 @@ def test_the_import_guard_admits_a_sibling_and_nothing_else_internal(
 def test_the_import_guard_admits_a_sibling_module_imported_from_its_package(
     tmp_path: Path,
 ) -> None:
-    """DMG's reader imports its siblings as modules: ``from ... import apfs``."""
+    """A reader may import a sibling as a module: ``from ... import apfs``."""
     probe = tmp_path / "probe.py"
     probe.write_text("from archivey.internal.backends import apfs\n", encoding="utf-8")
     assert_only_public_archivey(

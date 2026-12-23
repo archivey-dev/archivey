@@ -213,7 +213,7 @@ def test_seekable_koly_image_reads_the_trailer_once() -> None:
     trailer[:12] = b"koly" + (4).to_bytes(4, "big") + (512).to_bytes(4, "big")
     src = InstrumentedBytesIO(payload + bytes(trailer))
     info = detect_format(src)
-    assert info.format == ArchiveFormat.DMG
+    assert info.format == ArchiveFormat("dmg")
     assert src.bytes_read == src.unique_bytes
     assert src.backward_seeks == 2
     assert src.forward_seeks == 1
@@ -265,7 +265,7 @@ def test_koly_image_detects_as_dmg_when_the_tail_is_cheap() -> None:
     # The control for the member-stream tests below: the same bytes, where the trailer
     # read is allowed, answer DMG with nothing skipped.
     info = detect_format(io.BytesIO(_koly_image()))
-    assert info.format == ArchiveFormat.DMG
+    assert info.format == ArchiveFormat("dmg")
     assert info.unavailable_tiers == ()
 
 

@@ -369,6 +369,6 @@ fork), a non-ASCII name and an extended attribute.
   SHA-256 `c6ced9f7…677de`). The maintainer made it with
   `hdiutil create -srcfolder <dir> -fs HFS+ -volname ADC -format UDCO`.
 
-`tests/test_dmg.py` reads them against the macOS listings and 7-Zip, and
-`tests/test_lzfse_decoder.py` decodes their runs: each partition's runs must decode to
+`packages/archivey-dmg/tests/test_dmg.py` reads them against the macOS listings and 7-Zip, and
+`packages/archivey-dmg/tests/test_lzfse_decoder.py` decodes their runs: each partition's runs must decode to
 the CRC-32 the image stores, and the LZFSE images hold both `bvx2` and `bvxn` blocks.

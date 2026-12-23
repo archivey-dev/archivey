@@ -22,6 +22,7 @@ archivey/
 │                        together with archivey[recommended]
 │   ├── archivey-disk-images/   ISO 9660, UDF, CD images and SquashFS: a plugin
 │                        package of our own
+│   ├── archivey-dmg/    Apple disk images, with HFS+, APFS and encryption: another
 │   ├── archivey-legacy-formats/   LHA, ARJ, Unix compress (.Z) and ZIP's old
 │                        methods: another
 │   └── archivey-package-formats/   RPM, deb, ar, CPIO, XAR, macOS packages,
@@ -129,7 +130,7 @@ data:
 | RAR | `rar/parser.py` (drives the header walks), `rar/rar3.py` and `rar/rar5.py` (the walks for RAR 1.5-4 and RAR5), `rar/headers.py` (what both walks share), `rar/crypto.py` (key derivation), `rar/diagnostics.py` (the reader's diagnostic emitters), `rar/reader.py`, `rar/unrar.py` and `rar/unar.py` (the external programs), `rar/synthetic.py`, `rar/copy_sources.py`, `rar/detect.py` | internal |
 | Single compressed file | `single_file_reader.py`: one backend for `.gz`, `.xz`, `.zst` and every other codec, a package's too (`.Z`) | internal |
 | Directory | `directory_reader.py`: a folder on disk read as if it were an archive | internal |
-| DMG | `udif.py`: recognized so detection can name it, then refused | internal |
+| DMG | `dmg.py`, with `udif.py`, `hfsplus.py` and `apfs.py`, in `packages/archivey-dmg/src/archivey_dmg/`, an `IndexedReader` | `archivey.formats` |
 | ISO, SquashFS | `iso.py` and `squashfs.py` in `packages/archivey-disk-images/src/archivey_disk_images/`, each an `IndexedReader` | `archivey.formats` |
 | RPM, deb, ar, CPIO, makeself | `<fmt>.py` in `packages/archivey-package-formats/src/archivey_package_formats/`, each a `SequentialReader` | `archivey.formats` |
 | XAR and macOS packages, CAB | `xar.py`, `pkg.py` and `cab.py` in the same package, each an `IndexedReader` | `archivey.formats` |

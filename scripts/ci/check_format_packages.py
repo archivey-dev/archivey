@@ -41,7 +41,8 @@ ROOT = Path(__file__).resolve().parents[2]
 LEGACY = "archivey-legacy-formats"
 PACKAGE = "archivey-package-formats"
 IMAGES = "archivey-disk-images"
-PACKAGES = (IMAGES, LEGACY, PACKAGE)
+DMG = "archivey-dmg"
+PACKAGES = (IMAGES, DMG, LEGACY, PACKAGE)
 FIXTURES = ROOT / "tests" / "fixtures" / "rpm"
 # zstd is not among them: it needs a package before Python 3.14.
 PAYLOADS = ("gzip", "bzip2", "xz", "lzma", "none")
@@ -65,6 +66,10 @@ OLD = {
 # needs the standard library only.
 DISKS = {
     "squashfs": (ROOT / "tests" / "fixtures" / "squashfs" / "gzip.sqfs", 12),
+}
+# The same of the DMG package's.
+APPLE = {
+    "dmg": (EXTERNAL / "dmg_hdiutil" / "hfs-UDZO.dmg", 9),
 }
 # An ELF program with an ARJ archive after it: archivey finds it on every install.
 ARJ_SFX = EXTERNAL / "arj_310" / "sfx_junior"
@@ -218,6 +223,7 @@ def probe(form: str) -> None:
         asked += [(path, PACKAGE) for path, _ in OTHERS.values()]
         asked += [(path, LEGACY) for path, _ in OLD.values()]
         asked += [(path, IMAGES) for path, _ in DISKS.values()]
+        asked += [(path, DMG) for path, _ in APPLE.values()]
         for path, package in asked:
             try:
                 archivey.open_archive(path)
@@ -282,7 +288,7 @@ def probe(form: str) -> None:
             read = [reader.read(m) for m in members if m.is_file]
             _expect(b"#!/bin/sh\necho hi\n" in read, f"{payload}: the data")
 
-    for name, (path, count) in {**OTHERS, **OLD, **DISKS}.items():
+    for name, (path, count) in {**OTHERS, **OLD, **DISKS, **APPLE}.items():
         with archivey.open_archive(path) as reader:
             members = reader.members()
             _expect(reader.format == archivey.format_availability(name).format, path)

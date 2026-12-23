@@ -1408,7 +1408,7 @@ def test_a_remote_archive_detects_as_a_local_one(
     assert remote.format == local.format
     assert remote.unavailable_tiers == local.unavailable_tiers
     if name == "img.dmg":
-        assert remote.format == ArchiveFormat.DMG
+        assert remote.format == ArchiveFormat("dmg")
 
 
 @pytest.mark.parametrize("name", ["f.gz", "f.xz"])

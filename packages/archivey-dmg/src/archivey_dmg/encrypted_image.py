@@ -39,7 +39,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import PasswordConfirmVerdict, ReaderContext, ReaderSource
-from archivey.internal.backends.udif import (
+from archivey_dmg.udif import (
     DecryptedImageSource,
     DiskView,
     first_nonzero,

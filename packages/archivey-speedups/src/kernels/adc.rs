@@ -1,5 +1,5 @@
 //! Apple Data Compression (ADC), as old UDIF disk images store a run: a line-by-line
-//! port of archivey's `internal/streams/codecs/adc_decoder.py`. Every check and every
+//! port of archivey's `archivey_dmg/adc_decoder.py`. Every check and every
 //! error message matches the Python one, so the two are interchangeable.
 //!
 //! ADC is a byte-oriented LZ77 with a 64 KiB window and no framing. Each command's

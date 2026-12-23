@@ -122,9 +122,9 @@ jobs:
         # the everyday recommended install; core-only is covered by the test matrix.
         run: uv sync --group dev --extra all
       - name: Ruff lint
-        run: uv run ruff check src/ tests/ scripts/ benchmarks/ packages/archivey-package-formats/ packages/archivey-legacy-formats/ packages/archivey-disk-images/
+        run: uv run ruff check src/ tests/ scripts/ benchmarks/ packages/archivey-package-formats/ packages/archivey-legacy-formats/ packages/archivey-disk-images/ packages/archivey-dmg/
       - name: Ruff format
-        run: uv run ruff format --check src/ tests/ scripts/ benchmarks/ packages/archivey-package-formats/ packages/archivey-legacy-formats/ packages/archivey-disk-images/
+        run: uv run ruff format --check src/ tests/ scripts/ benchmarks/ packages/archivey-package-formats/ packages/archivey-legacy-formats/ packages/archivey-disk-images/ packages/archivey-dmg/
       - name: Pyrefly
         run: uv run pyrefly check
       - name: ty
@@ -316,7 +316,7 @@ jobs:
       # genisoimage and udftools (mkudffs) the UDF images packages/archivey-disk-images/tests/test_iso_udf.py reads.
       # tabix ships bgzip, the reference BGZF writer tests/test_bgzf_seek.py checks
       # the block walk against. hfsprogs (fsck.hfsplus) checks the HFS+ volumes that
-      # tests/dmg_build.py writes (tests/test_dmg_build.py).
+      # tests/dmg_build.py writes (packages/archivey-dmg/tests/test_dmg_build.py).
       - name: Install unrar, unar, xorriso, bgzip, genisoimage, udftools and hfsprogs (Linux)
         if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
         uses: ./.github/actions/apt-install
@@ -490,7 +490,7 @@ jobs:
           PYTHONFAULTHANDLER: "1"
         run: >
           uv run --python ${{ matrix.python-version }} --no-sync
-          pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests packages/archivey-disk-images/tests
+          pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests packages/archivey-disk-images/tests packages/archivey-dmg/tests
           --ignore=tests/test_property_safety.py
           --ignore=tests/test_rapidgzip_deflate_zlib.py
           --ignore=tests/test_accelerator_shutdown.py
@@ -950,7 +950,7 @@ jobs:
         run: >
           uv run --python ${{ matrix.python }} --no-sync
           --with pytest --with pytest-timeout --with pytest-xdist
-          pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests packages/archivey-disk-images/tests -q -n auto --timeout=120 -o addopts=
+          pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests packages/archivey-disk-images/tests packages/archivey-dmg/tests -q -n auto --timeout=120 -o addopts=
       - name: Assert the GIL-re-enabling packages stay unimported
         if: matrix.install != 'core'
         # pyppmd, inflate64, brotli and rapidgzip re-enable the GIL when imported, so
@@ -1070,14 +1070,14 @@ jobs:
       # Pure Python and archivey's own, so a failure here is one: no table row.
       - name: Install the format packages
         if: ${{ !cancelled() && matrix.suite == 'extras' }}
-        run: uv pip install --python .venv --no-deps -e packages/archivey-package-formats -e packages/archivey-legacy-formats -e packages/archivey-disk-images
+        run: uv pip install --python .venv --no-deps -e packages/archivey-package-formats -e packages/archivey-legacy-formats -e packages/archivey-disk-images -e packages/archivey-dmg
       - name: Run full suite (with what installed)
         if: ${{ !cancelled() && matrix.suite == 'extras' }}
         env:
           PYTHONFAULTHANDLER: "1"
         run: >
           uv run --python ${{ matrix.python }} --no-sync
-          pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests packages/archivey-disk-images/tests -q -n auto --timeout=300 -o addopts= --tb=no -p no:warnings
+          pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests packages/archivey-disk-images/tests packages/archivey-dmg/tests -q -n auto --timeout=300 -o addopts= --tb=no -p no:warnings
           -m 'not ppmd_native_stress' --junitxml=pypy-extras.xml -o junit_family=xunit1
       - name: Failures (with what installed), one line each
         if: ${{ !cancelled() && matrix.suite == 'extras' }}

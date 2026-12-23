@@ -10,7 +10,6 @@ because importing it re-enables the GIL on a free-threaded build.
 from __future__ import annotations
 
 import pickle
-import plistlib
 import random
 import struct
 import subprocess
@@ -19,18 +18,21 @@ import zlib
 from pathlib import Path
 
 import pytest
-
-from archivey import FormatPolicy
-from archivey.exceptions import CorruptionError, TruncatedError
-from archivey.internal.streams.codecs import lzfse_decoder
-from archivey.internal.streams.codecs.adc_decoder import adc_decompress
-from archivey.internal.streams.codecs.lzfse_decoder import (
+from archivey_dmg import lzfse_decoder
+from archivey_dmg.adc_decoder import adc_decompress
+from archivey_dmg.lzfse_decoder import (
     lzfse_decompress,
     lzvn_decompress,
 )
-from archivey.types import CompressionAlgorithm, CompressionMethod
 
-_FIXTURES = Path(__file__).parent / "fixtures" / "external" / "dmg_hdiutil"
+from archivey import FormatPolicy
+from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.types import CompressionAlgorithm, CompressionMethod
+from tests.dmg_build import blkx_tables
+
+_FIXTURES = (
+    Path(__file__).parents[3] / "tests" / "fixtures" / "external" / "dmg_hdiutil"
+)
 _IMAGES = ("hfs-ULFO.dmg", "apfs-ULFO.dmg")
 _ADC_IMAGE = "hfs-UDCO.dmg"
 
@@ -38,39 +40,11 @@ _ZERO, _RAW, _IGNORE, _ADC, _LZFSE = 0, 1, 2, 0x80000004, 0x80000007
 _COMMENT, _END = 0x7FFFFFFE, 0xFFFFFFFF
 
 
-def _tables(path: Path) -> list[tuple[int, list[tuple[int, int, int, int]]]]:
-    """Each ``blkx`` table of a UDIF image: its CRC-32 and its runs as (type, sectors,
-    stored offset, stored length). Just enough of UDIF for these tests."""
-    data = path.read_bytes()
-    koly = data[-512:]
-    assert koly[:4] == b"koly"
-    (data_fork,) = struct.unpack_from(">Q", koly, 24)
-    xml_off, xml_len = struct.unpack_from(">QQ", koly, 216)
-    plist = plistlib.loads(data[xml_off : xml_off + xml_len])
-    tables = []
-    for entry in plist["resource-fork"]["blkx"]:
-        mish = entry["Data"]
-        assert mish[:4] == b"mish"
-        (data_off,) = struct.unpack_from(">Q", mish, 24)
-        ck_type, ck_bits = struct.unpack_from(">II", mish, 64)
-        assert (ck_type, ck_bits) == (2, 32)
-        (crc,) = struct.unpack_from(">I", mish, 72)
-        (count,) = struct.unpack_from(">I", mish, 200)
-        runs = []
-        for i in range(count):
-            kind, _c, _sec, sectors, off, length = struct.unpack_from(
-                ">IIQQQQ", mish, 204 + 40 * i
-            )
-            runs.append((kind, sectors, data_fork + data_off + off, length))
-        tables.append((crc, runs))
-    return tables
-
-
 def _lzfse_runs() -> list[tuple[bytes, int]]:
     runs = []
     for name in _IMAGES:
         data = (_FIXTURES / name).read_bytes()
-        for _crc, table in _tables(_FIXTURES / name):
+        for _crc, table in blkx_tables(_FIXTURES / name):
             for kind, sectors, off, length in table:
                 if kind == _LZFSE:
                     runs.append((data[off : off + length], sectors * 512))
@@ -143,7 +117,7 @@ def test_fixture_partitions_match_their_crc(name: str, codec: int) -> None:
     runs left out (the measured rule)."""
     data = (_FIXTURES / name).read_bytes()
     decoded_runs = 0
-    for crc, runs in _tables(_FIXTURES / name):
+    for crc, runs in blkx_tables(_FIXTURES / name):
         value = 0
         for kind, sectors, off, length in runs:
             size = sectors * 512
@@ -169,7 +143,7 @@ def test_adc_image_holds_the_files_it_was_made_from() -> None:
     path = _FIXTURES / _ADC_IMAGE
     data = path.read_bytes()
     disk = bytearray()
-    for _crc, runs in _tables(path):
+    for _crc, runs in blkx_tables(path):
         for kind, sectors, off, length in runs:
             if kind == _ZERO:
                 disk += bytes(sectors * 512)

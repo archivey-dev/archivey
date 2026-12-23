@@ -38,8 +38,10 @@ from archivey import MemberType, open_archive
 from tests import apfs_build as a, dmg_build as d
 from tests.conftest import requires
 
-_FIXTURES = Path(__file__).parent / "fixtures" / "external" / "dmg_hdiutil"
-_DUMP = Path(__file__).parent / "dmg_oracle_dump.py"
+_FIXTURES = (
+    Path(__file__).parents[3] / "tests" / "fixtures" / "external" / "dmg_hdiutil"
+)
+_DUMP = Path(__file__).parents[3] / "tests" / "dmg_oracle_dump.py"
 
 _ORACLES = {
     "dpp": requires("dpp"),
@@ -135,12 +137,12 @@ _IMAGES = sorted({*_HDIUTIL, *_HFS_BUILDER, *_APFS_BUILDER})
 
 def _image_bytes(image_id: str) -> bytes:
     if image_id in _HFS_BUILDER:
-        from tests.test_dmg import _image
+        from tests.dmg_build import sample_image
 
         layout, codec = _HFS_BUILDER[image_id]
-        return _image(layout=layout, codec=_CODECS[codec])
+        return sample_image(layout=layout, codec=_CODECS[codec])
     if image_id in _APFS_BUILDER:
-        from tests.test_dmg_apfs import _container
+        from test_dmg_apfs import _container
 
         layout, hashed = _APFS_BUILDER[image_id]
         return a.apfs_dmg(_container(hashed=hashed).container, layout=layout)

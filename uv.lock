@@ -13,6 +13,7 @@ resolution-markers = [
 members = [
     "archivey",
     "archivey-disk-images",
+    "archivey-dmg",
     "archivey-legacy-formats",
     "archivey-package-formats",
 ]
@@ -207,6 +208,7 @@ source = { editable = "." }
 [package.optional-dependencies]
 all = [
     { name = "archivey-disk-images" },
+    { name = "archivey-dmg" },
     { name = "archivey-legacy-formats" },
     { name = "archivey-package-formats" },
     { name = "backports-zstd", marker = "python_full_version < '3.14'" },
@@ -225,6 +227,7 @@ bzip3 = [
 ]
 free-threaded = [
     { name = "archivey-disk-images" },
+    { name = "archivey-dmg" },
     { name = "archivey-legacy-formats" },
     { name = "archivey-package-formats" },
     { name = "backports-zstd", marker = "python_full_version < '3.14'" },
@@ -235,6 +238,7 @@ free-threaded = [
 ]
 recommended = [
     { name = "archivey-disk-images" },
+    { name = "archivey-dmg" },
     { name = "archivey-legacy-formats" },
     { name = "archivey-package-formats" },
     { name = "backports-zstd", marker = "python_full_version < '3.14'" },
@@ -302,6 +306,8 @@ requires-dist = [
     { name = "archivey", extras = ["recommended", "seekable"], marker = "extra == 'all'", editable = "." },
     { name = "archivey-disk-images", marker = "extra == 'free-threaded'", editable = "packages/archivey-disk-images" },
     { name = "archivey-disk-images", marker = "extra == 'recommended'", editable = "packages/archivey-disk-images" },
+    { name = "archivey-dmg", marker = "extra == 'free-threaded'", editable = "packages/archivey-dmg" },
+    { name = "archivey-dmg", marker = "extra == 'recommended'", editable = "packages/archivey-dmg" },
     { name = "archivey-legacy-formats", marker = "extra == 'free-threaded'", editable = "packages/archivey-legacy-formats" },
     { name = "archivey-legacy-formats", marker = "extra == 'recommended'", editable = "packages/archivey-legacy-formats" },
     { name = "archivey-package-formats", marker = "extra == 'free-threaded'", editable = "packages/archivey-package-formats" },
@@ -375,6 +381,17 @@ fuzz = [
 name = "archivey-disk-images"
 version = "0.6.3.dev0"
 source = { editable = "packages/archivey-disk-images" }
+dependencies = [
+    { name = "archivey" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "archivey", editable = "." }]
+
+[[package]]
+name = "archivey-dmg"
+version = "0.6.3.dev0"
+source = { editable = "packages/archivey-dmg" }
 dependencies = [
     { name = "archivey" },
 ]

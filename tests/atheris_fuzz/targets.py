@@ -287,7 +287,7 @@ def dmg_open_one(data: bytes) -> None:
     try:
         with open_archive(
             io.BytesIO(data),
-            format=ArchiveFormat.DMG,
+            format=ArchiveFormat("dmg"),
             config=_FUZZ_CONFIG,
             password=_PASSWORD_CANDIDATES,
         ) as arc:

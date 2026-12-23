@@ -27,7 +27,7 @@ import threading
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
+from typing import TYPE_CHECKING, Any, Protocol, get_args
 
 from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.kernels._select import (
@@ -54,7 +54,6 @@ if TYPE_CHECKING:
     from archivey.internal.resource_usage import ResourceUsageRecorder
 
 __all__ = [
-    "AppleLz",
     "Bcj2",
     "Bcj2Decompressor",
     "Bcj2Factory",
@@ -73,16 +72,13 @@ __all__ = [
     "ZipCrypto",
     "ZipCryptoDecryptor",
     "ZipCryptoFactory",
-    "adc",
     "bcj2",
     "caused_by_panic",
     "crc16_arc",
     "filters",
     "for_plugin",
     "is_panic",
-    "lzfse",
     "lzo1x",
-    "lzvn",
     "lzw",
     "panic_of",
     "zipcrypto",
@@ -203,16 +199,6 @@ class Lzo1x:
 
 
 @dataclass(frozen=True, slots=True)
-class AppleLz:
-    """``archivey_speedups.adc``, ``archivey_speedups.lzfse`` or
-    ``archivey_speedups.lzvn``: a one-shot ``decompress`` with ``lzo1x.decompress``'s
-    shape."""
-
-    decompress: BlockDecompress
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
 class Bcj2:
     """``archivey_speedups.bcj2``."""
 
@@ -311,48 +297,6 @@ def bcj2(excluded: LibrariesOff, *, isolated: bool) -> Bcj2:
     from archivey.internal.kernels import rust
 
     return Bcj2(Decompressor=_bind(rust.Bcj2Decompressor, module), library=_CODECS)
-
-
-def adc(excluded: LibrariesOff, *, isolated: bool) -> AppleLz:
-    """``adc`` (Apple Data Compression, in old DMG runs). Under ``isolated`` each run
-    decodes in a decoder child."""
-    return _apple_lz("adc", excluded, isolated=isolated)
-
-
-def lzfse(excluded: LibrariesOff, *, isolated: bool) -> AppleLz:
-    """``lzfse`` (Apple's LZFSE, in DMG runs). Under ``isolated`` each stream decodes
-    in a decoder child."""
-    return _apple_lz("lzfse", excluded, isolated=isolated)
-
-
-def lzvn(excluded: LibrariesOff, *, isolated: bool) -> AppleLz:
-    """``lzvn`` (raw LZVN, in HFS+ compressed files). Under ``isolated`` each chunk
-    decodes in a decoder child."""
-    return _apple_lz("lzvn", excluded, isolated=isolated)
-
-
-AppleLzName = Literal["adc", "lzfse", "lzvn"]
-
-
-def _apple_lz(
-    kernel: AppleLzName,
-    excluded: LibrariesOff,
-    *,
-    isolated: bool,
-) -> AppleLz:
-    module = decoding_kernels(kernel, excluded, isolated=isolated)
-    if module is None:
-        from archivey.internal.kernels.python import (
-            adc as adc_twin,
-            lzfse as lzfse_twin,
-            lzvn as lzvn_twin,
-        )
-
-        twin = {"adc": adc_twin, "lzfse": lzfse_twin, "lzvn": lzvn_twin}[kernel]
-        return AppleLz(decompress=twin.decompress, library=None)
-    from archivey.internal.kernels import rust
-
-    return AppleLz(decompress=rust.apple_lz_decompress(module, kernel), library=_CODECS)
 
 
 # ── The plugin helper ─────────────────────────────────────────────────────────────────

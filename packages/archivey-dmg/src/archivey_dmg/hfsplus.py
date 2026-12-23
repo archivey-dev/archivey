@@ -37,13 +37,13 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import ReaderContext, ReaderSource, str_retained_bytes
-from archivey.internal.backends.udif import (
+from archivey.types import CompressionAlgorithm, StreamFormat
+from archivey_dmg.udif import (
     AppleDecode,
     apple_decoder,
     detail_of,
     panic_of,
 )
-from archivey.types import CompressionAlgorithm, StreamFormat
 
 # Seconds from the HFS epoch (1904-01-01 UTC) to the Unix epoch.
 HFS_EPOCH_OFFSET = 2_082_844_800
@@ -1129,7 +1129,7 @@ def _decode_chunk(
 ) -> bytes:
     """One decmpfs chunk, which must decode to exactly ``want`` bytes. ``apple`` is
     the file's LZFSE or raw LZVN decoder
-    (:func:`~archivey.internal.backends.udif.apple_decoder`), ``None`` for the other
+    (:func:`~archivey_dmg.udif.apple_decoder`), ``None`` for the other
     types."""
     try:
         if kind == 1:

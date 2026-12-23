@@ -1,5 +1,5 @@
 //! LZFSE and raw LZVN decoders: a line-by-line port of archivey's
-//! `internal/streams/codecs/lzfse_decoder.py`. Every check and every error message
+//! `archivey_dmg/lzfse_decoder.py`. Every check and every error message
 //! matches the Python one, so the two are interchangeable; the module docstring there
 //! lists the checks archivey adds to Apple's reference decoder.
 //!

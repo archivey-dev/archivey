@@ -40,6 +40,7 @@ PKG = ArchiveFormat("pkg")
 CAB = ArchiveFormat("cab")
 ISO = ArchiveFormat("iso")
 SQUASHFS = ArchiveFormat("squashfs")
+DMG = ArchiveFormat("dmg")
 PBZX = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("pbzx"))
 DOT_Z = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("Z"))
 
@@ -69,7 +70,8 @@ def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
     """archivey recognises the format from its own copy where the package is missing, so
     the copy has to be right. ``speedup_codecs`` is archivey's alone, and so are
     ``probe``, a check of its own that stands in for a signature, the search behind a
-    stub, which archivey runs itself, and what it says of a replacement reader."""
+    stub, which archivey runs itself, what it says of a replacement reader, a trailer,
+    and which methods one method decodes too."""
     module = _module(name)
     path = PACKAGES[name] / "src" / module / "archivey-manifest.toml"
     manifest = read_manifest(path.read_bytes(), package=module)
@@ -85,6 +87,8 @@ def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
             stub_parser_scans=False,
             replaceable=False,
             refused_for_replacement=None,
+            trailers=(),
+            also_decodes=(),
         )
         for hint in HINTED_FORMATS
         if hint.handler == name
@@ -240,6 +244,8 @@ def test_an_rpm_without_the_package_is_refused_by_name(tmp_path: Path) -> None:
             SQUASHFS.container,
             'ContainerFormat("squashfs")',
         ),
+        (lambda: ArchiveFormat.DMG, DMG, "archivey_dmg.DMG"),
+        (lambda: ContainerFormat.DMG, DMG.container, 'ContainerFormat("dmg")'),
         (lambda: StreamFormat.UNIX_COMPRESS, DOT_Z.stream, 'StreamFormat("Z")'),
     ],
 )
@@ -253,6 +259,8 @@ def test_a_moved_constant_works_and_warns(
         package = "archivey-legacy-formats"
     elif value in (ISO, ISO.container, SQUASHFS, SQUASHFS.container):
         package = "archivey-disk-images"
+    elif value in (DMG, DMG.container):
+        package = "archivey-dmg"
     else:
         package = "archivey-package-formats"
     assert package in str(warning.message)

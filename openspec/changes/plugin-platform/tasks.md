@@ -421,7 +421,8 @@
 - [x] 5.3 `packages/archivey-disk-images`: ISO, UDF, CD images, SquashFS. No
   `open_check` in the manifest: the package's reader refuses the raw CD images it cannot
   read, and archivey keeps one check of its own, for a replacement reader
-- [ ] 5.3a `packages/archivey-dmg`: DMG with HFS+, APFS and encryption
+- [x] 5.3a `packages/archivey-dmg`: DMG with HFS+, APFS and encryption. archivey keeps
+  the trailers an image is found by, so the manifest has no key for them
 - [ ] 5.3b `packages/archivey-compressors` (R11): lz4, mozlz4, Brotli, lzop,
   bzip3, Snappy as codec entries with stream facets; the 7z LZ4 and Brotli bindings;
   their libraries stay in core's extras as today (`brotli` out of `[free-threaded]`,

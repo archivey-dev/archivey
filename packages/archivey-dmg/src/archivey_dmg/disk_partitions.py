@@ -26,8 +26,8 @@ from collections.abc import Callable
 from typing import NamedTuple
 
 from archivey.exceptions import ResourceLimitError
-from archivey.internal.backends.udif import SECTOR, UdifImage
 from archivey.terminal import quoted
+from archivey_dmg.udif import SECTOR, UdifImage
 
 # At most this many ranges are probed, from any source (design §5).
 MAX_CANDIDATES = 128

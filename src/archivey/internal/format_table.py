@@ -143,28 +143,6 @@ class ModuleEntry:
 
 CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     ModuleEntry(f"{_BACKENDS}.directory_reader:DirectoryReadBackend"),
-    HandlerEntry(
-        f"{_BACKENDS}.dmg_reader:DmgHandler",
-        ArchiveFormat.DMG,
-        non_seekable_reason=(
-            "its run tables are at the end of the image and the filesystem metadata "
-            "can be anywhere in it"
-        ),
-        magic=((0, _KOLY), (0, b"encrcdsa")),
-        supports_password=True,
-        trailers=(
-            TrailerSignature(
-                512,
-                _KOLY,
-                ArchiveFormat.DMG,
-                preempts=(ArchiveFormat.BZ2, ArchiveFormat.XZ),
-            ),
-            TrailerSignature(len(_ENCRYPTED_V1), _ENCRYPTED_V1, ArchiveFormat.DMG),
-        ),
-        replaceable=True,
-        # An LZFSE stream may hold LZVN blocks, so turning LZVN off turns LZFSE off too.
-        also_decodes=((CompressionAlgorithm.LZFSE, (CompressionAlgorithm.LZVN,)),),
-    ),
     ModuleEntry(
         f"{_BACKENDS}.rar.reader:RarReadBackend",
         ArchiveFormat.RAR,
@@ -344,6 +322,28 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         # LZO blocks only. gzip blocks are at most 1 MiB and passed with no decoded
         # size, far below rapidgzip's AUTO gate, so zlib is not listed.
         speedup_codecs=(Codec.LZO,),
+    ),
+    HandlerEntry(
+        "archivey-dmg",
+        ArchiveFormat("dmg"),
+        non_seekable_reason=(
+            "its run tables are at the end of the image and the filesystem metadata "
+            "can be anywhere in it"
+        ),
+        magic=((0, _KOLY), (0, b"encrcdsa")),
+        supports_password=True,
+        trailers=(
+            TrailerSignature(
+                512,
+                _KOLY,
+                ArchiveFormat("dmg"),
+                preempts=(ArchiveFormat.BZ2, ArchiveFormat.XZ),
+            ),
+            TrailerSignature(len(_ENCRYPTED_V1), _ENCRYPTED_V1, ArchiveFormat("dmg")),
+        ),
+        replaceable=True,
+        # An LZFSE stream may hold LZVN blocks, so turning LZVN off turns LZFSE off too.
+        also_decodes=((CompressionAlgorithm.LZFSE, (CompressionAlgorithm.LZVN,)),),
     ),
 )
 """The formats whose readers left archivey for a package of their own (the hint table,

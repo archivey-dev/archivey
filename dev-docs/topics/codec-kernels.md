@@ -126,7 +126,7 @@ The call sites:
 | `lzh` | `archivey_legacy_formats/lha.py` and `arj.py`, through `ReaderContext.speedup` (driven by `lzh_decoder.LzhReads`) |
 | `zip_legacy` | `archivey_legacy_formats/zip_methods.py` (Shrink, Reduce, Implode and DCL Implode members), through `CodecCall.speedup` |
 | `bcj2` | `streams/codecs/bcj2_filter.py` |
-| `adc`, `lzfse`, `lzvn` | `backends/udif.py` (DMG runs) and `backends/hfsplus.py` (HFS+ compressed files), through `ReaderContext.speedup` (`udif.apple_decoder`), falling back to `adc_decoder` and `lzfse_decoder` |
+| `adc`, `lzfse`, `lzvn` | `archivey_dmg/udif.py` (DMG runs) and `archivey_dmg/hfsplus.py` (HFS+ compressed files), through `ReaderContext.speedup` (`udif.apple_decoder`), falling back to `adc_decoder` and `lzfse_decoder` |
 
 Core's raw LZO1X path (`lzo_codec.py`) is the exception to "one code path". Its order
 is archivey-speedups, then compress-utils, then Python (design question 11), so its call
@@ -153,8 +153,8 @@ stays where it was, and the twin gives it the package's API.
 | `python.filters` | `streams/codecs/arm64_filter.py`, `riscv_filter.py` |
 | `python.lzo1x` | `streams/codecs/lzo_decoder.py` |
 | `python.bcj2` | its own decoder (the core moved into the twin) |
-| `python.adc` | `streams/codecs/adc_decoder.py` |
-| `python.lzfse`, `python.lzvn` | `streams/codecs/lzfse_decoder.py` |
+| `python.adc` | `archivey_dmg/adc_decoder.py` |
+| `python.lzfse`, `python.lzvn` | `archivey_dmg/lzfse_decoder.py` |
 
 A twin raises archivey's errors directly. It reads any buffer (`bytes`, `bytearray`,
 `memoryview`) as its bytes, as the package does.

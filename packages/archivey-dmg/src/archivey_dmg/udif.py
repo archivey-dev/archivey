@@ -102,10 +102,10 @@ def apple_decoder(context: ReaderContext, codec: AppleCodec) -> AppleDecode:
 
         return decode
     if codec == "adc":
-        from archivey.internal.streams.codecs.adc_decoder import adc_decompress
+        from archivey_dmg.adc_decoder import adc_decompress
 
         return adc_decompress
-    from archivey.internal.streams.codecs.lzfse_decoder import (
+    from archivey_dmg.lzfse_decoder import (
         lzfse_decompress,
         lzvn_decompress,
     )

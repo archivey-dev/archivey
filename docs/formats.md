@@ -30,7 +30,7 @@ read.
 | [uuencode](#single-file-compressors) (`.uu`, `.uue`), base64 (`.b64`) | Core |
 | [ISO 9660 and UDF](#iso-9660) (`.iso`, and CD images as `.bin`, with or without `.cue`) | `[recommended]`, or the package `archivey-disk-images` alone |
 | [SquashFS](#squashfs) (`.squashfs`, `.sqfs`, `.snap`) | `[recommended]`, or the package `archivey-disk-images` alone. Zstandard* and LZ4 images need `[recommended]` |
-| [macOS disk images](#disk-images) (`.dmg`) | Core. Encrypted images need `[recommended]` |
+| [macOS disk images](#disk-images) (`.dmg`) | `[recommended]`, or the package `archivey-dmg` alone. Encrypted images need `[recommended]` |
 | [Debian packages](#debian-packages) (`.deb`, `.udeb`) | `[recommended]`, or the package `archivey-package-formats` alone. Zstandard* packages need `[recommended]` |
 | [RPM](#rpm) (`.rpm`) | `[recommended]`, or the package `archivey-package-formats` alone. Zstandard* payloads (Fedora's default) need `[recommended]` |
 | [XAR](#xar) (`.xar`) | `[recommended]`, or the package `archivey-package-formats` alone |
@@ -334,7 +334,8 @@ cover the layout and how damaged images are handled.
 
 ### Disk images
 
-A macOS disk image (`.dmg`, UDIF, as `hdiutil` writes it) needs no extra, unless it is encrypted.
+The package `archivey-dmg` reads macOS disk images (`.dmg`, UDIF, as `hdiutil` writes them), which
+`[recommended]` includes and you can install alone.
 Archivey lists the files of the volumes inside it, as the Mac shows them once the image is mounted.
 An uncompressed image of an ISO 9660 disk is read as that ISO.
 

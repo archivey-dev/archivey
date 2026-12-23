@@ -18,6 +18,7 @@ import zlib
 from pathlib import Path
 
 import pytest
+from archivey_dmg import DMG
 
 from archivey import (
     ArchiveFormat,
@@ -64,7 +65,7 @@ def test_a_zlib_first_block_is_refused_instead_of_extracted(tmp_path: Path) -> N
         open_archive(path)
     assert ei.value.archive_name is not None
     info = detect_format(path)
-    assert info.format == ArchiveFormat.DMG
+    assert info.format == DMG
     assert info.confidence.name == "CERTAIN"
     assert info.detected_by == "magic"
 
@@ -80,7 +81,7 @@ def test_bzip2_and_xz_first_blocks_are_the_image_too(tmp_path: Path) -> None:
         path = tmp_path / name
         path.write_bytes(_udif(payload))
         info = detect_format(path)
-        assert info.format == ArchiveFormat.DMG, name
+        assert info.format == DMG, name
         with pytest.raises(UnsupportedFeatureError, match="UDIF"):
             open_archive(path)
 
@@ -90,7 +91,7 @@ def test_a_koly_header_at_offset_zero_is_the_same_image(tmp_path: Path) -> None:
     path = tmp_path / "front.dmg"
     path.write_bytes(_KOLY + b"\x00" * 500)
     info = detect_format(path)
-    assert info.format == ArchiveFormat.DMG
+    assert info.format == DMG
     assert info.detected_by == "magic"
     with pytest.raises(UnsupportedFeatureError, match="UDIF"):
         open_archive(io.BytesIO(path.read_bytes()))
@@ -143,7 +144,7 @@ def test_explicit_compressor_format_still_reads_the_first_block(tmp_path: Path) 
 
 def test_explicit_dmg_format_needs_a_koly_block() -> None:
     with pytest.raises(CorruptionError, match="koly"):
-        open_archive(io.BytesIO(b"not an image"), format=ArchiveFormat.DMG)
+        open_archive(io.BytesIO(b"not an image"), format=DMG)
     with pytest.raises(CorruptionError, match="koly"):
         open_archive(io.BytesIO(b"not an image"), format="dmg")
 
@@ -169,7 +170,7 @@ def test_a_non_seekable_source_cannot_see_the_trailer() -> None:
     ("compression", "expected"),
     [
         # A stored entry is a slice of the ZIP: its end is as cheap as a file's.
-        (zipfile.ZIP_STORED, ArchiveFormat.DMG),
+        (zipfile.ZIP_STORED, DMG),
         # A deflated entry would decode all of itself to reach its end.
         (zipfile.ZIP_DEFLATED, ArchiveFormat.BZ2),
     ],
@@ -192,20 +193,20 @@ def test_a_member_stream_shows_its_trailer_when_its_end_is_cheap(
 def test_detection_restores_the_stream_position() -> None:
     blob = _udif(zlib.compress(b"pos"))
     stream = io.BytesIO(blob)
-    assert detect_format(stream).format == ArchiveFormat.DMG
+    assert detect_format(stream).format == DMG
     assert stream.tell() == 0
 
 
 def test_dmg_is_supported_from_a_seekable_source() -> None:
-    availability = format_availability(ArchiveFormat.DMG)
+    availability = format_availability(DMG)
     # Every run codec and the HFS+ reader are built in: nothing to install.
     assert availability.support is FormatSupport.FULL
     assert availability.missing == ()
     # The run tables are at the end and the filesystem metadata anywhere in the disk.
     assert availability.required_source is StreamCapability.SEEKABLE
-    assert ArchiveFormat.DMG in list_known_formats()
-    assert ArchiveFormat.DMG in list_supported_formats()
-    assert get_registry().reader_for_format(ArchiveFormat.DMG).READ_IMPLEMENTED
+    assert DMG in list_known_formats()
+    assert DMG in list_supported_formats()
+    assert get_registry().reader_for_format(DMG).READ_IMPLEMENTED
 
 
 def test_an_iso_payload_with_a_koly_trailer_is_the_iso() -> None:

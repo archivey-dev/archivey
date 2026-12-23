@@ -23,13 +23,15 @@ import zlib
 from pathlib import Path
 
 import pytest
+from archivey_dmg.adc_decoder import adc_decompress
+from archivey_dmg.lzfse_decoder import lzfse_decompress
 
-from archivey.internal.streams.codecs.adc_decoder import adc_decompress
-from archivey.internal.streams.codecs.lzfse_decoder import lzfse_decompress
 from tests import dmg_build as d
 from tests.conftest import requires, run_7z, sevenzip_version
 
-_FIXTURES = Path(__file__).parent / "fixtures" / "external" / "dmg_hdiutil"
+_FIXTURES = (
+    Path(__file__).parents[3] / "tests" / "fixtures" / "external" / "dmg_hdiutil"
+)
 
 _FSCK = shutil.which("fsck.hfsplus")
 _7Z = shutil.which("7z")

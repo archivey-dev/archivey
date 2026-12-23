@@ -185,9 +185,11 @@ class ContainerFormat(OpenName):
     """Deprecated: the package ``archivey-legacy-formats`` reads ARJ archives and has
     their constant, ``archivey_legacy_formats.ARJ``. Write ``ContainerFormat("arj")``
     here."""
-    DMG: ClassVar[ContainerFormat] = core_name("dmg")
-    """An Apple disk image. archivey recognises one so that opening it can refuse it by
-    name, but cannot read it."""
+    DMG: ClassVar[ContainerFormat] = moved_name(
+        "dmg", package="archivey-dmg", instead='ContainerFormat("dmg")'
+    )
+    """Deprecated: the package ``archivey-dmg`` reads Apple disk images and has their
+    constant, ``archivey_dmg.DMG``. Write ``ContainerFormat("dmg")`` here."""
     DIRECTORY: ClassVar[ContainerFormat] = core_name("directory")
     """A folder on disk, read as if it were an archive."""
     RAW_STREAM: ClassVar[ContainerFormat] = core_name("raw_stream")
@@ -542,7 +544,12 @@ ArchiveFormat.ARJ = moved_constant(
     package="archivey-legacy-formats",
     instead="archivey_legacy_formats.ARJ",
 )
-ArchiveFormat.DMG = ArchiveFormat(ContainerFormat.DMG, StreamFormat.UNCOMPRESSED)
+ArchiveFormat.DMG = moved_constant(
+    "ArchiveFormat.DMG",
+    ArchiveFormat("dmg"),
+    package="archivey-dmg",
+    instead="archivey_dmg.DMG",
+)
 ArchiveFormat.DIRECTORY = ArchiveFormat(
     ContainerFormat.DIRECTORY, StreamFormat.UNCOMPRESSED
 )

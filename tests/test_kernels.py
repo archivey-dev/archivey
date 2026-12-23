@@ -58,7 +58,6 @@ from archivey.internal.streams.codecs import (
     deps,
     lzop_codec,
 )
-from archivey.internal.streams.codecs.adc_decoder import adc_decompress
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
 from archivey.internal.streams.codecs.bcj2_filter import (
     _BLOCK as _BCJ2_BLOCK,
@@ -69,10 +68,6 @@ from archivey.internal.streams.codecs.decoder_child import (
     rebuild_error,
 )
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED, Natives
-from archivey.internal.streams.codecs.lzfse_decoder import (
-    lzfse_decompress,
-    lzvn_decompress,
-)
 from archivey.internal.streams.codecs.lzma_filter_decoder import (
     branch_maker,
 )
@@ -90,6 +85,9 @@ from tests.lha_util import Member, archive
 from tests.streams_util import make_unix_compress
 from tests.zipcrypto import build_stored_zipcrypto_zip, build_zipcrypto_zip
 
+if has_package("archivey_dmg"):
+    from archivey_dmg.adc_decoder import adc_decompress
+    from archivey_dmg.lzfse_decoder import lzfse_decompress, lzvn_decompress
 if has_package("archivey_legacy_formats"):
     from archivey_legacy_formats import unix_compress_decoder as lzw_twin
     from archivey_legacy_formats.lzh_decoder import decompressor as lzh_decompressor
@@ -940,8 +938,9 @@ def decoder(
 ) -> Callable[[bytes, int], bytes]:
     """DMG's ADC, LZFSE or LZVN decoder (``udif.apple_decoder``) for a reader whose
     policy turns ``excluded`` off, under ``NATIVE_DECODERS`` when ``isolated``."""
+    from archivey_dmg import udif
+
     from archivey.formats import ReaderContext
-    from archivey.internal.backends import udif
 
     config = ArchiveyConfig(
         formats=FormatPolicy(exclude_libraries=excluded),
@@ -1878,15 +1877,15 @@ def _damaged_lzfse_runs_fail_the_same_way(
 ) -> None:
     """Flip one bit inside one of ``hfs-ULFO.dmg``'s LZFSE runs, ``flips`` times: a
     read with ``config`` gives the same bytes or error as the Python decoder."""
-    from tests.test_lzfse_decoder import _LZFSE, _tables
+    from tests.dmg_build import LZFSE, blkx_tables
 
     path = DMG_FIXTURES / "hfs-ULFO.dmg"
     raw = path.read_bytes()
     runs = [
         (off, length)
-        for _crc, table in _tables(path)
+        for _crc, table in blkx_tables(path)
         for kind, _sectors, off, length in table
-        if kind == _LZFSE
+        if kind == LZFSE
     ]
     rng = random.Random(seed)
     differing = 0

@@ -144,6 +144,7 @@ def test_what_the_enums_did_still_works_and_warns() -> None:
                         "cab",
                         "lha",
                         "arj",
+                        "dmg",
                     )
                 ),
             ],

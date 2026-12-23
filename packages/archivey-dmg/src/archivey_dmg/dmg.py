@@ -29,7 +29,7 @@ import zlib
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-import archivey.internal.backends.disk_partitions as partitions
+import archivey_dmg.disk_partitions as partitions
 from archivey.diagnostics import (
     ArchiveStructureContext,
     DiagnosticCode,
@@ -60,22 +60,21 @@ from archivey.formats import (
     is_callback_error,
     str_retained_bytes,
 )
-from archivey.internal.backends import apfs, dmg_encrypted, hfsplus
-from archivey.internal.backends.udif import (
+from archivey.terminal import quoted
+from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
+    ArchiveInfoExtra,
+    ArchiveMember,
+    DmgExtra,
+    MemberType,
+)
+from archivey_dmg import DMG, apfs, encrypted_image, hfsplus
+from archivey_dmg.udif import (
     KOLY_SIGNATURE,
     UdifImage,
     UdifSource,
     crc32_value,
     detail_of,
-)
-from archivey.terminal import quoted
-from archivey.types import (
-    EXTRA_SPECIAL_FILE_TYPE,
-    ArchiveFormat,
-    ArchiveInfoExtra,
-    ArchiveMember,
-    DmgExtra,
-    MemberType,
 )
 
 if TYPE_CHECKING:
@@ -88,9 +87,9 @@ else:
     override = getattr(typing, "override", lambda method: method)
 
 # An encrypted image (``hdiutil create -encryption``) starts with the ``encrcdsa`` (v2)
-# header (``dmg_encrypted``); a pre-10.5 one ends with ``cdsaencr`` (v1), which is
+# header (``encrypted_image``); a pre-10.5 one ends with ``cdsaencr`` (v1), which is
 # refused by name (design §6B.1).
-ENCRYPTED_V2 = dmg_encrypted.SIGNATURE
+ENCRYPTED_V2 = encrypted_image.SIGNATURE
 ENCRYPTED_V1 = b"cdsaencr"
 
 # The names macOS gives a volume it mounts with no usable name (``/Volumes/Untitled``).
@@ -928,14 +927,14 @@ def _refuse_version_1(source: ReaderSource) -> None:
 
 def _open_encrypted(
     source: ReaderSource, context: ReaderContext
-) -> NeedsPassword[dmg_encrypted.ImageKeys, IndexedReader[Any]]:
+) -> NeedsPassword[encrypted_image.ImageKeys, IndexedReader[Any]]:
     """The password request for an ``encrcdsa`` image; its ``then`` opens the
     decrypted image (design §6B)."""
-    header = dmg_encrypted.read_header(source)
-    unlocker = dmg_encrypted.Unlocker(source, header, context)
+    header = encrypted_image.read_header(source)
+    unlocker = encrypted_image.Unlocker(source, header, context)
 
     def then(
-        keys: dmg_encrypted.ImageKeys, verdict: PasswordConfirmVerdict
+        keys: encrypted_image.ImageKeys, verdict: PasswordConfirmVerdict
     ) -> DmgReader:
         if not keys.has_koly:
             raise UnsupportedFeatureError(
@@ -943,7 +942,9 @@ def _open_encrypted(
                 "decrypted data: it holds a read-write (raw disk) image, which "
                 "archivey does not read, or its last block is damaged."
             )
-        image = dmg_encrypted.EncryptedDmgSource(source, header, keys, unlocker.ciphers)
+        image = encrypted_image.EncryptedDmgSource(
+            source, header, keys, unlocker.ciphers
+        )
         return DmgReader(image, context, encryption=f"AES-{header.key_size * 8}")
 
     return NeedsPassword("the disk image", unlocker.check, then=then)
@@ -1722,7 +1723,7 @@ _ORPHAN = _Orphan()
 class DmgHandler(IndexedFormatHandler):
     """UDIF disk images (``.dmg``) holding HFS+ or HFSX volumes."""
 
-    format = ArchiveFormat.DMG
+    format = DMG
     extra_keys = (
         DmgExtra.XATTRS,
         DmgExtra.RESOURCE_FORK_SIZE,
@@ -1753,8 +1754,8 @@ class DmgHandler(IndexedFormatHandler):
     @override
     def open(
         self, source: ReaderSource, context: ReaderContext
-    ) -> DmgReader | NeedsPassword[dmg_encrypted.ImageKeys, IndexedReader[Any]]:
-        if dmg_encrypted.is_encrypted(source):
+    ) -> DmgReader | NeedsPassword[encrypted_image.ImageKeys, IndexedReader[Any]]:
+        if encrypted_image.is_encrypted(source):
             return _open_encrypted(source, context)
         _refuse_version_1(source)
         return DmgReader(source, context)

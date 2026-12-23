@@ -626,7 +626,7 @@ is RAR's, for `unrar`, bounded by `SpoolLimits` and made after detection.
 ./scripts/test.sh tests/test_detection.py tests/test_detection_workspace.py \
     tests/test_probe_completeness_gate.py tests/test_probe_provenance_unconfirmed.py \
     tests/test_sfx.py tests/test_sfx_scan.py tests/test_brotli_framing_gate.py \
-    tests/test_udif.py tests/test_cli.py::test_info_detects_once \
+    packages/archivey-dmg/tests/test_udif.py tests/test_cli.py::test_info_detects_once \
     tests/test_tar_header_check.py
 ```
 

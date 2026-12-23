@@ -1,4 +1,4 @@
-"""The DMG reader on APFS containers (plan Part E, ``internal/backends/apfs.py``).
+"""The DMG reader on APFS containers (plan Part E, ``archivey_dmg/apfs.py``).
 
 The ``hdiutil`` fixtures in ``tests/fixtures/external/dmg_hdiutil/`` are the truth for
 what a real image holds: macOS's own listing and hashes of the mounted volume are beside
@@ -21,9 +21,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from archivey_dmg import DMG, apfs
 
 from archivey import (
-    ArchiveFormat,
     ArchiveyConfig,
     CorruptionError,
     DiagnosticCode,
@@ -35,13 +35,14 @@ from archivey import (
 from archivey.config import ListingLimits
 from archivey.exceptions import LinkTargetNotFoundError
 from archivey.formats import ReaderSource
-from archivey.internal.backends import apfs
 from archivey.terminal import escape_control_chars, quoted
 from archivey.types import Verification
 from tests import apfs_build as a, dmg_build as d
 from tests.conftest import CPYTHON, requires
 
-_FIXTURES = Path(__file__).parent / "fixtures" / "external" / "dmg_hdiutil"
+_FIXTURES = (
+    Path(__file__).parents[3] / "tests" / "fixtures" / "external" / "dmg_hdiutil"
+)
 
 _APFS_IMAGES = {
     "apfs-UDZO.dmg": ["zlib"],
@@ -147,7 +148,7 @@ def test_an_hdiutil_apfs_image_lists_and_reads_as_macos_mounts_it(name: str) -> 
     )
     assert members["hello.txt"].mode == 0o644
     assert members["hello.txt"].modified is not None
-    assert info.format is ArchiveFormat.DMG
+    assert info.format == DMG
     assert info.extra["dmg.filesystem"] == "APFS"
     assert info.extra["dmg.volume_name"] == "Fixture"
     assert info.extra["dmg.apfs_volumes"] == ["Fixture"]
@@ -1646,7 +1647,7 @@ def _huge_hole(path: str, size: int) -> Callable[[list], None]:
 def test_7zip_extracts_what_archivey_reads_from_hdiutil_apfs_images(
     tmp_path: Path, name: str
 ) -> None:
-    from tests.test_dmg import _compare_with_7zip
+    from test_dmg import _compare_with_7zip
 
     _compare_with_7zip(
         tmp_path,
@@ -1661,7 +1662,7 @@ def test_7zip_extracts_what_archivey_reads_from_hdiutil_apfs_images(
 def test_7zip_extracts_what_archivey_reads_from_builder_apfs_images(
     tmp_path: Path, hashed: bool
 ) -> None:
-    from tests.test_dmg import _compare_with_7zip
+    from test_dmg import _compare_with_7zip
 
     lacking = {f"comp/t{k}.txt" for k in (10, 11, 12)}
     compressed = {n.path for n in _tree() if n.compression is not None}
