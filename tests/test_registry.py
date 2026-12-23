@@ -36,6 +36,7 @@ from archivey.types import (
     MagicSignature,
     MissingComponent,
 )
+from tests.conftest import requires
 from tests.sample_archives import (
     CORPUS,
     FORMAT_KEYS,
@@ -203,6 +204,7 @@ def test_zip_partial_when_optional_codecs_missing(
     assert ArchiveFormat.ZIP in list_supported_formats()
 
 
+@requires("archivey_legacy_formats")
 def test_zip_full_when_optional_codecs_present(monkeypatch: pytest.MonkeyPatch) -> None:
     # With the codec layer wired into ZIP member reads, ZIP reports FULL when every
     # optional member codec backend is installed (deflate64 / zstd / ppmd).
@@ -660,9 +662,11 @@ def test_cache_clear_picks_up_a_dependency_installed_later(
 def test_container_optional_codecs_match_method_tables() -> None:
     # The registry keeps its own list of each container's optional member codecs. It
     # once left LZ4 out of 7z, so 7z reported FULL without ``lz4``. Every codec a
-    # method table uses that needs a package must be on the list, and nothing else.
+    # method table uses that needs a package must be on the list, and nothing else. A
+    # codec of one of archivey's own packages declares nothing once that is installed.
     from archivey.internal.backends.sevenzip.methods import _METHODS
     from archivey.internal.backends.zip.methods import _ZIP_METHOD_CODECS
+    from archivey.internal.format_table import CORE_CODECS
     from archivey.internal.registry import _CONTAINER_OPTIONAL_CODECS
     from archivey.internal.streams.codecs.registry import codec_requirement
 
@@ -670,8 +674,11 @@ def test_container_optional_codecs_match_method_tables() -> None:
         ContainerFormat.SEVEN_Z: {m.codec for m in _METHODS if m.codec is not None},
         ContainerFormat.ZIP: set(_ZIP_METHOD_CODECS.values()),
     }
+    packaged = {row.codec for row in CORE_CODECS if row.package}
     for container, codecs in used.items():
-        optional = {c for c in codecs if codec_requirement(c) is not None}
+        optional = {
+            c for c in codecs if c in packaged or codec_requirement(c) is not None
+        }
         assert set(_CONTAINER_OPTIONAL_CODECS[container]) == optional, container
 
 

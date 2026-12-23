@@ -1037,7 +1037,7 @@ class _MetadataHeadNotInt(ToyHandler):
         (_NativeErrorsString, "native_errors must be a tuple"),
         (_NativeIsolationTypo, "native_isolation must be"),
         (_MetadataHeadNotInt, "metadata_head must be a non-negative int"),
-        (_with_value(StreamFormat("z")), "is a built-in format's"),
+        (_with_value(StreamFormat("z")), "archivey keeps the name 'Z'"),
         (_with_value(StreamFormat("zip")), "is a built-in format's"),
         (_with_value(StreamFormat("a.b")), "extension '.a.b' must be"),
         (_DottedAlias, "extension '.x.y' must be"),
