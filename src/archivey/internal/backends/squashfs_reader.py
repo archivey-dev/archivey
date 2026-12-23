@@ -465,6 +465,12 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
             )
         if self._sb.fragment_table == _NO_TABLE:
             raise CorruptionError("the SquashFS image has fragments but no table")
+        # Checked here, not with the other tables at the open: an image whose files
+        # have no tails never reads this one.
+        if self._sb.fragment_table >= self._sb.bytes_used:
+            raise CorruptionError(
+                "the SquashFS fragment table starts past the image end"
+            )
         block, within = divmod(index * _FRAGMENT_ENTRY.size, _METADATA_SIZE)
         (pointer,) = self._read_struct(
             self._sb.fragment_table + 8 * block, "<Q", "the fragment table index"
