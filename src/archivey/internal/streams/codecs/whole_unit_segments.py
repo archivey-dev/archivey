@@ -11,7 +11,7 @@ from collections.abc import Callable, Hashable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, BinaryIO, Protocol
 
-from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
+from archivey.exceptions import ArchiveyError, CorruptionError
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs.segments import (
     READ_BUFFER,
@@ -154,11 +154,10 @@ class WholeUnitSegments(ABC):
         return Trial((start, None), fed, work=work + fed, output=produced)
 
     def _refused(self, exc: Exception) -> bool:
-        # ResourceLimitError: a dictionary or window over the caller's
-        # max_decoder_memory, which the segment's own decode would refuse too.
-        return isinstance(exc, (CorruptionError, ResourceLimitError)) or self.refuses(
-            exc
-        )
+        # Not a ResourceLimitError, such as a dictionary over max_decoder_memory: it
+        # says nothing of the data, so it ends the search and the caller learns which
+        # limit to raise (design §11).
+        return isinstance(exc, CorruptionError) or self.refuses(exc)
 
     def jump(
         self,
