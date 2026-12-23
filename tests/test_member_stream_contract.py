@@ -1145,7 +1145,7 @@ _UNTESTED: tuple[tuple[str, str], ...] = (
     ),
     (
         "squashfs",
-        "no corpus builder (needs mksquashfs); tests/test_squashfs.py seeks in a file",
+        "no corpus builder (needs mksquashfs); packages/archivey-disk-images/tests/test_squashfs.py seeks in a file",
     ),
     (
         "cpio",

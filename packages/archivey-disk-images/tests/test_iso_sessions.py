@@ -1,5 +1,5 @@
 """Raw CD images read without a ``.cue`` sheet: the later sessions, found from the
-addresses in the sector headers (``internal/backends/cd_sessions.py``).
+addresses in the sector headers (``archivey_disk_images/cd_sessions.py``).
 
 A ``.bin`` of a multisession disc holds its sessions back to back. Each sector's header
 names its address on the disc, which jumps by the gap between sessions, so a stream of

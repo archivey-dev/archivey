@@ -3,7 +3,8 @@
 ## Purpose
 
 ISO 9660 disc images are read through the unified `ArchiveReader` API by archivey's own
-ISO 9660, Joliet, Rock Ridge and UDF parsers, with no optional package. The backend
+ISO 9660, Joliet, Rock Ridge and UDF parsers, in the package `archivey-disk-images`
+(`packaging-and-extras`), with no library of anyone else's. The backend
 selects the richest available filename/metadata namespace and reports that choice so
 callers can reason about fidelity.
 
@@ -15,7 +16,7 @@ callers can reason about fidelity.
 | `access-mode-and-cost` | Indexed/direct cost model and seekability requirements |
 | `format-detection` | ISO magic at `CD001` offset and extended peek window |
 | `reader-concurrency` | `MemberStreams.CONCURRENT`, operation ownership, lock boundaries |
-| `packaging-and-extras` | ISO in the core install; `pycdlib` only in the `dev` group |
+| `packaging-and-extras` | ISO in `archivey-disk-images`, in `[recommended]`; `pycdlib` only in the `dev` group |
 
 ## Requirements
 
@@ -25,7 +26,7 @@ The ISO backend SHALL expose these properties for every opened ISO image:
 
 | Property | Value |
 | --- | --- |
-| Backend dependency | None (built in) |
+| Backend dependency | The package `archivey-disk-images` |
 | Listing cost | `ListingCost.INDEXED` — directory tree in header/catalog region |
 | Access cost | `AccessCost.DIRECT` |
 | Stream capability | `StreamCapability.SEEKABLE` |

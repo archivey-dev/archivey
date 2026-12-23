@@ -20,8 +20,10 @@ archivey/
 ├── packages/
 │   ├── archivey-cli/    a package with no code: installs the `archivey` command
 │                        together with archivey[recommended]
+│   ├── archivey-disk-images/   ISO 9660, UDF, CD images and SquashFS: a plugin
+│                        package of our own
 │   ├── archivey-legacy-formats/   LHA, ARJ, Unix compress (.Z) and ZIP's old
-│                        methods: a plugin package of our own
+│                        methods: another
 │   └── archivey-package-formats/   RPM, deb, ar, CPIO, XAR, macOS packages,
 │                        CAB and makeself: another
 ├── tests/               ~330 files; one declarative corpus built in every format
@@ -128,7 +130,7 @@ data:
 | Single compressed file | `single_file_reader.py`: one backend for `.gz`, `.xz`, `.zst` and every other codec, a package's too (`.Z`) | internal |
 | Directory | `directory_reader.py`: a folder on disk read as if it were an archive | internal |
 | DMG | `udif.py`: recognized so detection can name it, then refused | internal |
-| ISO, SquashFS | `<fmt>_reader.py`, each an `IndexedReader` | `archivey.formats` |
+| ISO, SquashFS | `iso.py` and `squashfs.py` in `packages/archivey-disk-images/src/archivey_disk_images/`, each an `IndexedReader` | `archivey.formats` |
 | RPM, deb, ar, CPIO, makeself | `<fmt>.py` in `packages/archivey-package-formats/src/archivey_package_formats/`, each a `SequentialReader` | `archivey.formats` |
 | XAR and macOS packages, CAB | `xar.py`, `pkg.py` and `cab.py` in the same package, each an `IndexedReader` | `archivey.formats` |
 
@@ -140,8 +142,9 @@ adapter does the rest.
 
 The largest files are the formats with the most history and the most variants:
 `rar/reader.py` (~7,500 lines), `zip/reader.py` (~4,700)
-plus the forward reader (~2,700), `iso_reader.py` (~2,900), `sevenzip/reader.py`
-(~2,300). Size here usually means corner cases with a test each, not tangled design.
+plus the forward reader (~2,700), the disk-images package's `iso.py` (~2,900),
+`sevenzip/reader.py` (~2,300). Size here usually means corner cases with a test each,
+not tangled design.
 
 ## `internal/streams/`: bytes
 

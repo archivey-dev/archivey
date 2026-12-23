@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import io
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -39,7 +40,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 LEGACY = "archivey-legacy-formats"
 PACKAGE = "archivey-package-formats"
-PACKAGES = (LEGACY, PACKAGE)
+IMAGES = "archivey-disk-images"
+PACKAGES = (IMAGES, LEGACY, PACKAGE)
 FIXTURES = ROOT / "tests" / "fixtures" / "rpm"
 # zstd is not among them: it needs a package before Python 3.14.
 PAYLOADS = ("gzip", "bzip2", "xz", "lzma", "none")
@@ -58,6 +60,11 @@ OTHERS = {
 OLD = {
     "lha": (EXTERNAL / "lha_lhasa" / "lha_unix114i_h2_subdir.lzh", 3),
     "arj": (EXTERNAL / "arj_310" / "method1.arj", 4),
+}
+# The same of the disk-image package's. The ISO is written by tests/iso_minimal.py, which
+# needs the standard library only.
+DISKS = {
+    "squashfs": (ROOT / "tests" / "fixtures" / "squashfs" / "gzip.sqfs", 12),
 }
 # An ELF program with an ARJ archive after it: archivey finds it on every install.
 ARJ_SFX = EXTERNAL / "arj_310" / "sfx_junior"
@@ -102,6 +109,10 @@ def _folder(package: str) -> Path:
 
 def _module(package: str) -> str:
     return package.replace("-", "_")
+
+
+def _iso() -> bytes:
+    return runpy.run_path(str(ROOT / "tests" / "iso_minimal.py"))["minimal_iso"]()
 
 
 def _oldest() -> list[str]:
@@ -206,6 +217,7 @@ def probe(form: str) -> None:
         asked = [(rpm, PACKAGE), (ARJ_SFX, LEGACY)]
         asked += [(path, PACKAGE) for path, _ in OTHERS.values()]
         asked += [(path, LEGACY) for path, _ in OLD.values()]
+        asked += [(path, IMAGES) for path, _ in DISKS.values()]
         for path, package in asked:
             try:
                 archivey.open_archive(path)
@@ -213,12 +225,16 @@ def probe(form: str) -> None:
                 _expect(f"pip install {package}" in str(exc), exc)
             else:
                 raise SystemExit(f"FAILED: {path.name} opened without the package")
-        try:
-            archivey.open_archive(io.BytesIO(DOT_Z))
-        except archivey.PackageNotInstalledError as exc:
-            _expect(f"pip install {LEGACY}" in str(exc), exc)
-        else:
-            raise SystemExit("FAILED: a .Z opened without the package")
+        for what, data, package in (
+            ("a .Z", DOT_Z, LEGACY),
+            ("an ISO", _iso(), IMAGES),
+        ):
+            try:
+                archivey.open_archive(io.BytesIO(data))
+            except archivey.PackageNotInstalledError as exc:
+                _expect(f"pip install {package}" in str(exc), exc)
+            else:
+                raise SystemExit(f"FAILED: {what} opened without the package")
         with archivey.open_archive(io.BytesIO(DCL_ZIP)) as reader:
             [member] = reader.members()
             try:
@@ -266,7 +282,7 @@ def probe(form: str) -> None:
             read = [reader.read(m) for m in members if m.is_file]
             _expect(b"#!/bin/sh\necho hi\n" in read, f"{payload}: the data")
 
-    for name, (path, count) in {**OTHERS, **OLD}.items():
+    for name, (path, count) in {**OTHERS, **OLD, **DISKS}.items():
         with archivey.open_archive(path) as reader:
             members = reader.members()
             _expect(reader.format == archivey.format_availability(name).format, path)
@@ -281,6 +297,9 @@ def probe(form: str) -> None:
     with archivey.open_archive(io.BytesIO(DOT_Z)) as reader:
         [member] = reader.members()
         _expect(reader.read(member) == b"compress\n" * 3, "a .Z reads")
+    with archivey.open_archive(io.BytesIO(_iso())) as reader:
+        _expect(reader.format == archivey.format_availability("iso").format, "an ISO")
+        reader.members()
     with archivey.open_archive(io.BytesIO(DCL_ZIP)) as reader:
         [member] = reader.members()
         _expect(reader.read(member) == DCL_TEXT, "DCL Implode data reads")

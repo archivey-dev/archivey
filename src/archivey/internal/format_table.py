@@ -71,10 +71,11 @@ class HandlerEntry:
     ``uses_encoding`` and, for an indexed handler, ``non_seekable_reason``. The
     registry and detection read these without importing the handler's module; a
     probe, refinement check or stub validator imports it on its first call.
-    ``tests/test_format_table.py`` holds each to its handler. ``refused_for_replacement``
-    names a check ``(head) -> str | None`` of archivey's own that ``open_archive`` runs
-    on the first bytes of a source before a replacement reader (``FormatPolicy(replace=)``)
-    opens it: it names what such a reader cannot be given, or returns ``None``.
+    ``tests/test_format_table.py`` holds each to its handler.
+    ``refused_for_replacement`` names a check ``(head) -> str | None`` of archivey's own
+    that ``open_archive`` runs on the first bytes of a source before a replacement
+    reader (``FormatPolicy(replace=)``) opens it: it names what such a reader cannot be
+    given, or returns ``None``.
 
     ``refines`` pairs a base format with the dotted path of a check
     ``(peek, name) -> bool``: when the base's magic matches and the check says yes,

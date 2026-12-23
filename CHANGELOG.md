@@ -122,6 +122,13 @@ line. How to write the entry: see
   and `ARJ`, work for this minor release with a `DeprecationWarning`; use
   `archivey_legacy_formats.Z`, `.LHA` or `.ARJ`, or the names `"Z"`, `"lha"` and
   `"arj"`. The `display_name` of a `.tar.Z` is now `TAR_Z`; it was `TAR_UNIX_COMPRESS`.
+- **Breaking:** ISO images (ISO 9660, UDF and CD images as `.bin` or `.cue`) and
+  SquashFS images are read by a third package, `archivey-disk-images`, which the same
+  extras and `archivey-cli` install. After a plain `pip install archivey`, which read
+  them until 0.6, such an image is recognised and opening it raises
+  `PackageNotInstalledError`: run `pip install archivey-disk-images`. The constants
+  `ISO` and `SQUASHFS` work for this minor release with a `DeprecationWarning`; use
+  `archivey_disk_images.ISO` or `.SQUASHFS`, or the names `"iso"` and `"squashfs"`.
 - **Breaking:** `ContainerFormat` and `StreamFormat` are open string types instead of
   enums, so a plugin's format is a name like any other: `ArchiveFormat("zoo")`. The
   constants keep their values and still work with `is`, `==`, `match`, `.name`,

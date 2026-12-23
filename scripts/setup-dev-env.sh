@@ -64,9 +64,9 @@ install_linux_packages() {
   #   tests skip with it too; the verification below says so and names
   #   scripts/ci/install-unar-from-source.sh, which builds one that passes.
   # xorriso: builds hybrid ISOs with an appended partition for
-  #   tests/test_iso_trailing_data.py.
+  #   packages/archivey-disk-images/tests/test_iso_trailing_data.py.
   # genisoimage, udftools: genisoimage -udf writes UDF bridge images and mkudffs
-  #   empty UDF file systems for tests/test_iso_udf.py (the tests skip without them).
+  #   empty UDF file systems for packages/archivey-disk-images/tests/test_iso_udf.py (the tests skip without them).
   # zip, unzip: `zip -A` and the `unzipsfx` stub build the real self-extractor in
   #   tests/test_sfx.py (macOS ships both); unzip is also the oracle
   #   tests/test_zip_extra_fields.py compares extra-field times with.
@@ -161,7 +161,7 @@ fi
 
 log "python dependencies"
 uv sync --group dev --extra all
-# python-lzo: the liblzo2 oracle tests/test_lzo.py and tests/test_squashfs.py compare
+# python-lzo: the liblzo2 oracle tests/test_lzo.py and packages/archivey-disk-images/tests/test_squashfs.py compare
 # archivey's LZO decoder with. Not a dependency (GPL, no Linux wheels), so a later `uv sync` removes it.
 uv pip install python-lzo >/dev/null 2>&1 || echo "! python-lzo did not build" >&2
 

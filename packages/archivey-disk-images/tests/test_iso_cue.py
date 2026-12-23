@@ -1,4 +1,4 @@
-"""CD images described by a ``.cue`` sheet (``internal/backends/cue_sheet.py``).
+"""CD images described by a ``.cue`` sheet (``archivey_disk_images/cue_sheet.py``).
 
 Single-session discs are built with pycdlib and turned into raw sectors. Multisession
 and Enhanced CD discs need images whose addresses start past an earlier session, which

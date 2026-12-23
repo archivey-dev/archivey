@@ -28,8 +28,8 @@ read.
 | [LZ4](#single-file-compressors) (`.lz4`), Firefox's mozlz4 (`.jsonlz4`, `.mozlz4`), Brotli (`.br`) | `[recommended]` |
 | [bzip3](#single-file-compressors) (`.bz3`) | `[bzip3]` |
 | [uuencode](#single-file-compressors) (`.uu`, `.uue`), base64 (`.b64`) | Core |
-| [ISO 9660 and UDF](#iso-9660) (`.iso`, and CD images as `.bin`, with or without `.cue`) | Core |
-| [SquashFS](#squashfs) (`.squashfs`, `.sqfs`, `.snap`) | Core. Zstandard* and LZ4 images need `[recommended]` |
+| [ISO 9660 and UDF](#iso-9660) (`.iso`, and CD images as `.bin`, with or without `.cue`) | `[recommended]`, or the package `archivey-disk-images` alone |
+| [SquashFS](#squashfs) (`.squashfs`, `.sqfs`, `.snap`) | `[recommended]`, or the package `archivey-disk-images` alone. Zstandard* and LZ4 images need `[recommended]` |
 | [macOS disk images](#disk-images) (`.dmg`) | Core. Encrypted images need `[recommended]` |
 | [Debian packages](#debian-packages) (`.deb`, `.udeb`) | `[recommended]`, or the package `archivey-package-formats` alone. Zstandard* packages need `[recommended]` |
 | [RPM](#rpm) (`.rpm`) | `[recommended]`, or the package `archivey-package-formats` alone. Zstandard* payloads (Fedora's default) need `[recommended]` |
@@ -272,9 +272,10 @@ why, and the checks archivey adds around the accelerators.
 
 ### ISO 9660
 
-Reading an ISO image needs no extra. An image can carry several name trees over the same files.
-Archivey lists Rock Ridge first, then UDF, then Joliet, then plain ISO 9660,
-and says which in `ArchiveInfo.extra["iso.namespace"]`.
+The package `archivey-disk-images` reads ISO images, which `[recommended]` includes and you can
+install alone. An image can carry several name trees over the same files. Archivey lists Rock Ridge
+first, then UDF, then Joliet, then plain ISO 9660, and says which in
+`ArchiveInfo.extra["iso.namespace"]`.
 
 - **Supported:** Rock Ridge, UDF, Joliet and plain ISO 9660 names. Images with only UDF, as on
   most Blu-ray discs. zisofs compression (`mkzftree`,
@@ -315,8 +316,9 @@ sheets and multisession discs are read, are in the
 
 ### SquashFS
 
-gzip, xz, LZMA and LZO images need nothing extra. Zstandard[\*](#overview) and LZ4 images need
-`[recommended]`. Members are read directly. `ArchiveInfo.extra`
+The package `archivey-disk-images` reads SquashFS images, which `[recommended]` includes and you can
+install alone. gzip, xz, LZMA and LZO images need nothing more. Zstandard[\*](#overview) and LZ4
+images need `[recommended]`. Members are read directly. `ArchiveInfo.extra`
 names the compressor (`"squashfs.compressor"`) and the block size (`"squashfs.block_size"`).
 
 - **Supported:** SquashFS 4.0, written since 2009. Files, folders, symlinks, hard links, sparse

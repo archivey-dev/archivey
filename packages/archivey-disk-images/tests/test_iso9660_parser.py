@@ -1,4 +1,4 @@
-"""The native ISO 9660 / Joliet / Rock Ridge parser (``internal/backends/iso9660.py``).
+"""The native ISO 9660 / Joliet / Rock Ridge parser (``archivey_disk_images/iso9660.py``).
 
 Two kinds of test. The differential ones parse images that ``pycdlib``, ``xorriso`` and
 ``genisoimage`` write, and require the same trees ``pycdlib`` parses: every record's

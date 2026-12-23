@@ -215,7 +215,7 @@ dev = [
     # markers keep `uv sync` working on macOS, PyPy and 3.15; the tests skip there.
     "bzip3>=0.1.10; sys_platform != 'darwin' and platform_python_implementation == 'CPython' and python_version < '3.15'",
     # pycdlib writes the ISO images the tests read, and is the oracle the native ISO
-    # parser is compared with (tests/test_iso9660_parser.py). archivey does not import it.
+    # parser is compared with (packages/archivey-disk-images/tests/test_iso9660_parser.py). archivey does not import it.
     "pycdlib>=1.22.0",
     # lzfse (Apple's reference C decoder) writes the LZFSE and LZVN streams
     # tests/test_lzfse_decoder.py decodes, and is the oracle the Python decoder is
