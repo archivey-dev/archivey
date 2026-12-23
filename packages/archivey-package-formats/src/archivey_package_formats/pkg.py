@@ -104,6 +104,7 @@ _TOC_READ = 1 << 16
 # The most of the table of contents detection decodes from what it read.
 _TOC_PEEK = 1 << 18
 
+# Spelled and not a constant: CPIO is not a format of archivey's own install for long.
 _CPIO = ContainerFormat("cpio")
 
 

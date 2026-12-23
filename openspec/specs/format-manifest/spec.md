@@ -92,9 +92,9 @@ A plugin SHALL add and never take over:
   has SHALL be refused, and the package's other formats kept;
 - an extension that is taken, alone or in a compressed pair of a sequential format,
   SHALL be left out, and the format kept;
-- a format MAY refine only a format of the same manifest (`refines`, a check by dotted
-  path). A check that raises SHALL count as no and log a warning that names it, and the
-  file stays the wider format;
+- a format MAY refine only an earlier format of the same manifest (`refines`, a check by
+  dotted path). A check that raises SHALL count as no and log a warning that names it,
+  and the file stays the wider format;
 - detection SHALL ask core's signals first, then each package's in the order of
   registration, and a longer signature goes ahead only of the same package's, inside a
   compression stream too.

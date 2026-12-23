@@ -1,6 +1,6 @@
-# Software packages and installers for archivey, as a plugin package of archivey's own. The `archivey.plugins`
-# entry point is how archivey finds it; `archivey-manifest.toml` in the package says which
-# files it reads. It uses archivey's public names only
+# Software packages and installers for archivey, as a plugin package of archivey's own.
+# The `archivey.plugins` entry point is how archivey finds it; `archivey-manifest.toml`
+# in the package says which files it reads. It uses archivey's public names only
 # (tests/test_plugin_modules_use_public_api.py).
 #
 # Released with archivey, at the same version. `~=` on that version keeps it to one minor

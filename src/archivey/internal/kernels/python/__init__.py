@@ -9,6 +9,6 @@ left out. The twins raise archivey's errors, as the package's kernels do through
 Three kernels have no twin here: ``crc16_arc``, ``lzw`` and ``lzx``. Each one's Python
 decoder lives with its format, which leaves core with it
 (:func:`archivey.internal.backends.lha_reader.crc16_arc`,
-:mod:`archivey.internal.streams.codecs.unix_compress_decoder`, and ``lzx_decoder`` in the
-package ``archivey-package-formats``).
+:mod:`archivey.internal.streams.codecs.unix_compress_decoder`, and ``lzx_decoder`` in
+the package ``archivey-package-formats``).
 """

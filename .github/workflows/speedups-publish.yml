@@ -18,7 +18,8 @@ name: archivey-speedups wheels
 # still experimental. No environment marker tells 3.13t from 3.13, so on 3.13t
 # `archivey[speedups]` falls back to the sdist, which PyO3 refuses to build.
 # Each wheel, on every platform, is installed in a clean environment with archivey and
-# archivey-package-formats (its LZX twin) from this checkout and runs the package's own tests (test_api.py, test_parity.py) with
+# archivey-package-formats (its LZX twin) from this checkout and runs the package's own
+# tests (test_api.py, test_parity.py) with
 # SPEEDUPS_REQUIRED=1, so a wheel that does not import fails instead of skipping. The abi3
 # wheel runs them on 3.11 (its floor) and on 3.14. A free-threaded wheel must also leave
 # the GIL off after import (`-W error` turns CPython's re-enable warning into a

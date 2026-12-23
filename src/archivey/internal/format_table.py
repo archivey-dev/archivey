@@ -83,10 +83,9 @@ class HandlerEntry:
     extension decides where the package's check cannot run. ``behind_stub`` says the
     handler's magic may sit behind an executable stub, which detection then scans for,
     calling ``stub_validator`` on each hit; ``stub_parser_scans`` says the reader runs
-    its own capped scan at open.
-    ``salvage`` says the reader searches past damage when opened in salvage mode
-    (``ReadBackend.SUPPORTS_SALVAGE``); a reader without it reads as the default and
-    records ``SALVAGE_UNAVAILABLE``.
+    its own capped scan at open. ``salvage`` says the reader searches past damage when
+    opened in salvage mode (``ReadBackend.SUPPORTS_SALVAGE``); a reader without it reads
+    as the default and records ``SALVAGE_UNAVAILABLE``.
 
     ``replaceable`` says a plugin may replace the reader (``FormatPolicy(replace=)``):
     an indexed plugin can read the format. ``speedup_codecs`` are the codecs with a
