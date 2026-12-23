@@ -347,6 +347,7 @@ class BackendRegistry:
     def codecs_changed(self) -> None:
         """Drop what is cached from the codec list: a codec was registered."""
         self._extension_map_cache = None
+        self._plugin_magic_cache = None
 
     def _backend_for(self, fmt: ArchiveFormat) -> type[ReadBackend] | None:
         """The backend that reads ``fmt``, or ``None``.
@@ -580,37 +581,50 @@ class BackendRegistry:
         its own word. Detection holds that rule a second way too, by trying plugin
         formats' signatures in a later tier of their own (``detection.py``). Among the
         plugins the one registered first is asked first, whatever the lengths, and
-        among one provider's formats a longer signature goes ahead as above.
+        among one provider's formats and codecs a longer signature goes ahead as above.
         """
         builtin: list[MagicSignature] = []
-        plugin_codecs: list[MagicSignature] = []
         for cls in self._reader_classes:
             builtin.extend(cls.MAGIC)
         for codec in stream_codecs():
-            name = codec.stream_format
-            ours = not is_plugin_name(name) or name in self._hinted_codecs
-            (builtin if ours else plugin_codecs).extend(codec.magic)
+            if not self._is_plugin_codec(codec):
+                builtin.extend(codec.magic)
         entries = _longer_signatures_first(builtin)
-        entries.extend(plugin_codecs)
         entries.extend(self._plugin_magic())
         return entries
 
+    def _is_plugin_codec(self, codec: StreamCodec) -> bool:
+        name = codec.stream_format
+        return is_plugin_name(name) and name not in self._hinted_codecs
+
     def _plugin_magic(self) -> list[MagicSignature]:
         if self._plugin_magic_cache is None:
-            self._plugin_magic_cache = self._plugins_in_order(lambda cls: cls.MAGIC)
+            signatures: list[tuple[OpenName, Iterable[MagicSignature]]] = [
+                (cls.FORMATS[0].container, cls.MAGIC) for cls in self._plugin_classes
+            ]
+            signatures.extend(
+                (codec.stream_format, codec.magic)
+                for codec in stream_codecs()
+                if codec.stream_format is not None and self._is_plugin_codec(codec)
+            )
+            self._plugin_magic_cache = self._plugins_in_order(signatures)
         return self._plugin_magic_cache
 
     def _plugins_in_order(
-        self, signatures: Callable[[type[ReadBackend]], Iterable[MagicSignature]]
+        self, signatures: list[tuple[OpenName, Iterable[MagicSignature]]]
     ) -> list[MagicSignature]:
-        """The plugins' ``signatures``: the provider registered first goes first, and
-        among one provider's a longer signature goes ahead of what it starts with."""
+        """The plugins' ``signatures``, each with the name of its format or codec: the
+        provider registered first goes first, and among one provider's a longer
+        signature goes ahead of what it starts with."""
+        # ``_providers`` is in the order of registration, formats and codecs together.
+        place = {name: at for at, name in enumerate(self._providers)}
+        signatures = sorted(signatures, key=lambda s: place.get(s[0], len(place)))
         by_owner: dict[object, list[MagicSignature]] = {}
-        for cls in self._plugin_classes:
-            provider = self._providers.get(cls.FORMATS[0].container)
+        for name, entries in signatures:
+            provider = self._providers.get(name)
             # Without a provider nothing says two formats have one owner.
-            owner = cls if provider is None else provider
-            by_owner.setdefault(owner, []).extend(signatures(cls))
+            owner = (name,) if provider is None else provider
+            by_owner.setdefault(owner, []).extend(entries)
         return [sig for own in by_owner.values() for sig in _order_longer_first(own)]
 
     def inner_magic_entries(self) -> list[MagicSignature]:
@@ -623,7 +637,14 @@ class BackendRegistry:
         entries: list[MagicSignature] = []
         for cls in self._reader_classes:
             entries.extend(cls.INNER_MAGIC)
-        entries.extend(self._plugins_in_order(lambda cls: cls.INNER_MAGIC))
+        entries.extend(
+            self._plugins_in_order(
+                [
+                    (cls.FORMATS[0].container, cls.INNER_MAGIC)
+                    for cls in self._plugin_classes
+                ]
+            )
+        )
         return entries
 
     def magic_prefix_walks(self) -> list[tuple[ArchiveFormat, Callable[[bytes], bool]]]:
