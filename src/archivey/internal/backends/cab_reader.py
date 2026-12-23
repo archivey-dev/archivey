@@ -590,6 +590,8 @@ class CabReader(IndexedReader[_Location]):
         if not parts:
             return self._table_end(cabinet)
         part = max(parts, key=lambda part: part.start)
+        # Not ``_block_table``, which keeps what it reads and raises at a limit: this is
+        # a check on the way to a report.
         pos = part.start
         for _ in range(part.blocks):
             header = pos + _DATA.size + part.reserve
