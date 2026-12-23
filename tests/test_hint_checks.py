@@ -8,6 +8,7 @@ import gzip
 import io
 import os
 import random
+import struct
 import subprocess
 import sys
 import zlib
@@ -202,6 +203,33 @@ def test_the_lha_check_takes_each_header_level(level: int) -> None:
     second = data.index(b"-lh0-", 7)
     broken = data[:second] + b"?" + data[second + 1 :]
     assert _lha_verdict(broken) is HitOutcome.DAMAGED
+
+
+_BIG = 5 << 30
+
+
+@pytest.mark.parametrize("level", [0, 1, 2, 3])
+def test_the_lha_check_walks_a_source_of_more_than_4_gib_too(level: int) -> None:
+    data = _lha(level)
+    assert _lha_verdict(data + b"\0" * 70_000, _BIG) is HitOutcome.VALID
+    # The usage text's archive in a stub, and code whose bytes pass the sum by chance.
+    assert _lha_verdict(data + b"code" * 20_000, _BIG) is HitOutcome.VALID_SHORT
+    assert _lha_verdict(data[:-1] + b"code" * 20_000, _BIG) is HitOutcome.DAMAGED
+
+
+@pytest.mark.parametrize("level", [1, 2, 3])
+def test_the_lha_check_reads_the_size_of_a_member_past_4_gib(level: int) -> None:
+    """The header's own field has the low 32 bits, which place the member's end among
+    its first bytes."""
+    stored = (1 << 32) + 64
+    records = [(0x42, struct.pack("<QQ", stored, stored))]
+    member = Member(b"a", b"data" * 16, "-lh0-", level, extra_records=records)
+    data = lha_archive([member], end=b"") + b"more" * 20_000
+    assert _lha_verdict(data, _BIG) is HitOutcome.VALID
+    # Without the record that end is wrong, and what is there is no header.
+    member = Member(b"a", b"data" * 16, "-lh0-", level)
+    data = lha_archive([member], end=b"") + b"more" * 20_000
+    assert _lha_verdict(data, _BIG) is HitOutcome.DAMAGED
 
 
 def test_the_lha_check_refuses_a_header_that_does_not_hold() -> None:
