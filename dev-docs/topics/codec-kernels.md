@@ -33,12 +33,12 @@ page links them rather than repeating them:
 
 ## At a glance
 
-- **Thirteen kernels, twelve switches.** `kernels.crc16_arc`, `kernels.zipcrypto`,
+- **Thirteen kernels, eleven switches.** `kernels.crc16_arc`, `kernels.zipcrypto`,
   `kernels.filters` (ARM64 and RISC-V, two kernels), `kernels.lzo1x`, `kernels.lzw`,
-  `kernels.lzx`, `kernels.lzh`, `kernels.zip_legacy`, `kernels.bcj2`, `kernels.adc`,
+  `kernels.lzh`, `kernels.zip_legacy`, `kernels.bcj2`, `kernels.adc`,
   `kernels.lzfse` and `kernels.lzvn`. Each takes the call's excluded libraries (and, for
   a decoding kernel, whether the call is isolated). Most return a namespace with the
-  package module's names: `kernels.lzx(...).Decompressor`, and so on.
+  package module's names: `kernels.lzh(...).Decompressor`, and so on.
   `kernels.crc16_arc` and `kernels.lzw` return the package's function or class, or
   `None` (§2.1).
 - **Same bytes, same errors.** The package raises its own `CorruptDataError`,
@@ -58,9 +58,8 @@ page links them rather than repeating them:
 - **A Rust panic is `CorruptionError`.** The panic is its cause, and the kernel object
   that panicked refuses every later call (§2.3).
 - **What you might expect and will not find:**
-  - A kernel for every decoder archivey has. Only these ten have one. The DMG reader's
-    ADC decoder, PPMd, LHA's and ARJ's decompressors and the rest are Python or another
-    library only.
+  - A kernel for every decoder archivey has. Only these thirteen have one. PPMd,
+    Deflate64 and the rest are Python or another library only.
   - The package's whole API on the twins. A twin has only what archivey's call sites
     use: no state methods (`getstate`, `from_state`, and `copy` except ZipCrypto's),
     and no LZX `unused_data` or `total_in`. The package's stubs
@@ -124,7 +123,7 @@ The call sites:
 | `filters` | `streams/codecs/lzma_filter_decoder.py` (7z ARM64 and RISC-V) |
 | `lzo1x` | `streams/codecs/lzo_codec.py` (raw LZO1X, SquashFS); `streams/codecs/lzop_codec.py` (`.lzo` files, through `CodecCall.speedup`) |
 | `lzw` | `streams/codecs/unix_compress_codec.py` (through `CodecCall.speedup`, as a plugin asks) |
-| `lzx` | `backends/cab_reader.py` (its folder stream's frame loop) |
+| `lzx` | `archivey_package_formats/cab.py` (its folder stream's frame loop), through `ReaderContext.speedup` |
 | `lzh` | `backends/lha_reader.py`, `backends/arj_reader.py` (through `ReaderContext.speedup`, driven by `lzh_decoder.LzhReads`) |
 | `zip_legacy` | `streams/codecs/zip_legacy_codec.py` (Shrink, Reduce, Implode and DCL Implode members) |
 | `bcj2` | `streams/codecs/bcj2_filter.py` |
@@ -140,8 +139,8 @@ public names: `call.speedup("lzo1x")`, which records `archivey_speedups` itself,
 
 ### 2.2 The Python twins (`kernels/python/`)
 
-One module per package module, except `crc16_arc` and `lzw`: their Python decoders
-already have the package's API and live with their formats, which leave core
+One module per package module, except `crc16_arc`, `lzw` and `lzx`: their Python
+decoders already have the package's API and live with their formats, which leave core
 (`lha_reader.crc16_arc`, `streams/codecs/unix_compress_decoder.py`). Core never loads
 those two: `kernels.crc16_arc` and `kernels.lzw` return `None` when the package cannot
 run, and the format calls its own. Most other twins are thin adapters: the decoder
@@ -154,7 +153,6 @@ itself stays where it was, and the twin gives it the package's API.
 | `python.lzo1x` | `streams/codecs/lzo_decoder.py` |
 | `python.lzh` | re-exports `decompressor` of `streams/codecs/lzh_decoder.py` (every LHA and ARJ method, push mode; the older methods in `lharc_decoder.py` and `arj_fast_decoder.py`), which moves with LHA and ARJ |
 | `python.zip_legacy` | `decompressor` of `streams/codecs/zip_legacy_decoder.py`, which moves with the legacy ZIP methods |
-| `python.lzx` | `streams/codecs/lzx_decoder.py` (`LzxDecoder` in push mode) |
 | `python.bcj2` | its own decoder (the core moved into the twin) |
 | `python.adc` | `streams/codecs/adc_decoder.py` |
 | `python.lzfse`, `python.lzvn` | `streams/codecs/lzfse_decoder.py` |

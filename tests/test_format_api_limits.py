@@ -1,9 +1,9 @@
 """The limit calls ``ReaderContext`` gives a reader that decodes or keeps data outside
 the walk and the member streams: a declared decoder allocation, a table kept for as
 long as the reader is open, bytes decoded to skip, and a listing-time checksum
-claim. CAB's reader is the first to use them; ``tests/test_cab.py`` runs them through
+claim. CAB's reader is the first to use them; ``test_cab.py`` runs them through
 real cabinets. ``require_library`` and ``spanning_check`` came with makeself's port;
-``tests/test_makeself.py`` runs them through real installers."""
+``test_makeself.py`` runs them through real installers."""
 
 from __future__ import annotations
 

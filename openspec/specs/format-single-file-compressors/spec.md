@@ -709,7 +709,7 @@ raise `CorruptionError`, as other bytes after the last chunk do.
 
 ### Requirement: pbzx streams are read as xz chunks
 
-The system SHALL read Apple's pbzx framing (`StreamFormat.PBZX`, `ArchiveFormat.PBZX`,
+The system SHALL read Apple's pbzx framing (the stream format `"pbzx"`,
 magic `pbzx` at offset 0): a 64-bit big-endian chunk size, then chunks of a 64-bit
 decoded size, a 64-bit stored length and that many bytes. A chunk whose stored length
 equals its decoded size SHALL be read as stored; any other chunk SHALL be one xz stream
@@ -720,14 +720,15 @@ end with the input. A chunk size of 0, a chunk that declares 0 decoded bytes or 
 than the chunk size, an xz chunk that decodes to another size or holds bytes after its
 stream SHALL raise `CorruptionError`, and input that ends inside the header or a chunk
 SHALL raise `TruncatedError`. The member's method SHALL be `CompressionAlgorithm.XZ`. A
-CPIO inside SHALL be read as `ArchiveFormat(CPIO, PBZX)`.
+CPIO inside SHALL be read as the format `cpio` in the stream `pbzx`. The package
+`archivey-package-formats` reads it (`packaging-and-extras`).
 
 #### Scenario: pbzx streams
 
 | Case | Expected |
 | --- | --- |
 | Data of 0, 1 and several chunks, chunks stored, xz or mixed | The data |
-| A `.pkg` Payload taken out of its package | Lists as `ArchiveFormat(CPIO, PBZX)` |
+| A `.pkg` Payload taken out of its package | Lists as CPIO inside pbzx |
 | Bytes after the short chunk | The data; `ARCHIVE_TRAILING_DATA` |
 | An xz chunk that decodes to fewer bytes than it declares | `CorruptionError` |
 | An xz chunk whose dictionary is over `max_decoder_memory` | `ResourceLimitError` |

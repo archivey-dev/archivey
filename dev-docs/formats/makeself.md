@@ -4,14 +4,15 @@ Current maintainer truth for makeself archives, the `.run` installers. A makesel
 archive is a shell script that states where its payloads start, followed by those
 payloads: one or more compressed TARs. archivey parses the script and never runs it,
 then reads each TAR in one forward pass, from a pipe too. The reader is written against
-`archivey.formats` and registered as a built-in the way RPM is; it uses one internal
-hook, for the payload digests (§3).
+`archivey.formats` and ships in
+[`archivey-package-formats`](../../packages/archivey-package-formats/README.md), as
+RPM's does ([RPM](rpm.md) says what archivey itself keeps).
 
 ## At a glance
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/makeself_reader.py`, a `MakeselfHandler` (`SequentialFormatHandler`) and a `MakeselfReader` (`SequentialReader`), registered from core's format table |
+| Read | Yes. `archivey_package_formats/makeself.py`, a `MakeselfHandler` (`SequentialFormatHandler`) and a `MakeselfReader` (`SequentialReader`), named by the package's `archivey-manifest.toml` |
 | Versions | makeself 2.2.0 and later (fixtures from 2.2.0, 2.4.0, 2.4.5 and 2.7.1) |
 | Source | A file, a stream that can seek, or a pipe (`pipe=True`) |
 | Listing cost | `REQUIRES_DECOMPRESSION`: each payload is a compressed TAR |

@@ -32,10 +32,10 @@ read.
 | [macOS disk images](#disk-images) (`.dmg`) | Core. Encrypted images need `[recommended]` |
 | [Debian packages](#debian-packages) (`.deb`, `.udeb`) | Core. Zstandard* packages need `[recommended]` |
 | [RPM](#rpm) (`.rpm`) | `[recommended]`, or the package `archivey-package-formats` alone. Zstandard* payloads (Fedora's default) need `[recommended]` |
-| [XAR](#xar) (`.xar`) | Core |
-| [macOS installer packages](#macos-installer-packages) (`.pkg`, `.mpkg`, `.xip`) | Core |
-| [CAB](#cab) (`.cab`) | Core |
-| [makeself](#makeself) (`.run`) | Core. The payload needs what its compressor needs, and `--ssl-encrypt` payloads need `[recommended]` |
+| [XAR](#xar) (`.xar`) | `[recommended]`, or the package `archivey-package-formats` alone |
+| [macOS installer packages](#macos-installer-packages) (`.pkg`, `.mpkg`, `.xip`) | `[recommended]`, or the package `archivey-package-formats` alone |
+| [CAB](#cab) (`.cab`) | `[recommended]`, or the package `archivey-package-formats` alone |
+| [makeself](#makeself) (`.run`) | `[recommended]`, or the package `archivey-package-formats` alone. The payload also needs what its compressor needs, and `--ssl-encrypt` payloads need `[recommended]` |
 | [LHA](#lha) (`.lzh`, `.lha`), [ARJ](#arj) (`.arj`) | Core |
 | [CPIO](#cpio) (`.cpio`), [ar](#ar) (`.a`, `.lib`) | Core |
 | [A directory on disk](#directory) | Core |
@@ -397,9 +397,10 @@ the rules and their limits.
 
 ### RPM
 
-The package `archivey-package-formats` reads RPMs. `[recommended]` installs it, and so does
-`pip install archivey-package-formats` alone. Without it archivey still recognises an RPM, and
-opening one raises `PackageNotInstalledError` with that command.
+The package `archivey-package-formats` reads RPMs, and the XAR, macOS, CAB and makeself files
+below. `[recommended]` installs it, and so does `pip install archivey-package-formats` alone.
+Without it archivey still recognises these files, and opening one raises
+`PackageNotInstalledError` with that command.
 
 An RPM package is a header listing every file, followed by a compressed CPIO payload. gzip,
 bzip2, xz and LZMA payloads need nothing more, and Zstandard[\*](#overview) ones (Fedora's default)
@@ -428,8 +429,8 @@ cover payload forms, hard links, symlink targets and how damage is reported.
 
 The archive format written by Apple's `xar` and `bsdtar --format xar`. macOS installer packages
 and `.xip` files are XAR archives too: archivey opens them as
-[installer packages](#macos-installer-packages), and as XAR only with `format=ArchiveFormat.XAR`.
-XAR needs nothing extra. Members are read directly, each compressed on its own.
+[installer packages](#macos-installer-packages), and as XAR only with `format="xar"`. XAR is read
+by the [same package as RPM](#rpm). Members are read directly, each compressed on its own.
 
 - **Supported:** stored, gzip, bzip2, LZMA and xz data. MD5, SHA-1, SHA-224, SHA-256, SHA-384
   and SHA-512 checksums.
@@ -450,7 +451,7 @@ A macOS installer package (`.pkg`, `.mpkg`, written by `pkgbuild` and `productbu
 Xcode `.xip` is a [XAR](#xar) archive whose payloads are compressed CPIO archives. Archivey lists
 the files inside the payloads, as `pkgutil --expand-full` unpacks them, under a folder named after
 the payload: `app.pkg/Payload/Applications/App.app/...`. `Distribution`, `PackageInfo`, `Bom` and
-the other files are listed as they are. Packages need nothing extra.
+the other files are listed as they are. They are read by the [same package as RPM](#rpm).
 
 - **Supported:** component packages, product archives with one folder per component, and `.xip`.
   Payloads compressed with gzip or Apple's pbzx.
@@ -461,8 +462,7 @@ the other files are listed as they are. Packages need nothing extra.
   listing reads it, and a payload that fails raises `CorruptionError`. Files from a payload have
   nothing in `member.hashes`; `Distribution`, `Bom` and the other XAR files keep their XAR checksum
   there.
-- **The raw layout:** `format=ArchiveFormat.XAR` lists the XAR files instead, with each payload
-  as one file.
+- **The raw layout:** `format="xar"` lists the XAR files instead, with each payload as one file.
 
 A payload that is not a CPIO, or that is stored with a XAR encoding archivey does not read or
 `FormatPolicy` turns off, is listed as the one file it is. The
@@ -472,8 +472,9 @@ cover packages too.
 ### CAB
 
 Microsoft cabinets: Windows updates and drivers, the payloads inside many installers, and what
-`makecab` and `gcab` write. Cabinets need nothing extra: MSZIP is read with Python's `zlib`, and
-LZX is decoded by archivey itself, in Python, at a few megabytes a second.
+`makecab` and `gcab` write. They are read by the [same package as RPM](#rpm), which needs nothing
+more for them: MSZIP is read with Python's `zlib`, and LZX is decoded in Python, at a few megabytes
+a second.
 
 - **Supported:** stored, MSZIP and LZX folders.
 - **Not supported:** Quantum-compressed members are listed, and reading one raises
@@ -497,9 +498,9 @@ have the details.
 A makeself archive is a `.run` installer: a shell script that unpacks the TARs stored after it.
 NVIDIA's Linux drivers, VirtualBox extension packs and many vendor SDKs are shipped this way.
 Archivey reads the TARs and never runs the script. It finds them by
-the script's first lines, whatever the file is called. The payload needs what its compressor needs
-(as for the same `.tar.gz`, `.tar.zst`, …). Listing decompresses it, and members are read one after
-another.
+the script's first lines, whatever the file is called. It is read by the [same package as
+RPM](#rpm), and the payload needs what its compressor needs (as for the same `.tar.gz`, `.tar.zst`,
+…). Listing decompresses it, and members are read one after another.
 
 - **Supported:** makeself 2.2.0 and later. Several payloads (makeself 2.2.0 to 2.4.0 add a TAR
   at each `--append`), listed in the order makeself extracts them. `--base64` payloads, and

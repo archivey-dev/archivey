@@ -241,13 +241,14 @@ the real input, or a call that ends past it, raises `TruncatedError`. A cut memb
 therefore raises at the first command past its data, where the old pull decoder read up
 to 32 zero bytes and the CRC often refused it first.
 
-Each table decodes through `huffman_table.py`'s two-level table, shared with LZX: a root
-of at most 10 bits and sub-tables under it. A block can carry up to 65 535 commands and
-three tables, so a run of blocks with no commands costs three table builds each, as in
-LZX: with the fullest tables the format allows, about 2.2 µs an input byte (CPython
-3.11), producing nothing (threat model, §No CPU or wall-clock bound).
-The hot loop keeps the bit buffer and both tables in locals and reads a whole command
-without a call: about 8 MB/s on text, 4 to 5 on random data (CPython 3.11).
+Each table decodes through a two-level table, built as CAB's LZX decoder builds its own
+(`lzh_decoder.py` has its own copy of that code): a root of at most 10 bits and
+sub-tables under it. A block can carry up to 65 535 commands and three tables, so a run
+of blocks with no commands costs three table builds each, as in LZX: with the fullest
+tables the format allows, about 2.2 µs an input byte (CPython 3.11), producing nothing
+(threat model, §No CPU or wall-clock bound). The hot loop keeps the bit buffer and both
+tables in locals and reads a whole command without a call: about 8 MB/s on text, 4 to 5
+on random data (CPython 3.11).
 
 ### 2.5 The older methods
 

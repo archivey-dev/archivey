@@ -399,6 +399,14 @@
   change to the code: the port was group 0
 - [ ] 5.1 The rest of `archivey-package-formats`: ar with deb, cpio and xar with pkg and the
   pbzx codec, makeself, CAB; a base and its refinements in one pull request
+  - [x] xar with pkg and the pbzx codec, makeself, CAB
+  - [ ] ar with deb, cpio. Their readers use core's salvage search, which has no public
+    names: in 0.7 archivey's own packages may import `archivey.internal.salvage`
+    (maintainer ruling, 2026-12-23), from a list a test holds, with a test that runs the
+    oldest 0.7 package against the newest archivey 0.7
+- [ ] 5.1b For 0.8, not 0.7: public names for the salvage search and for the stub scan
+  of LHA and ARJ, then archivey's own packages use public names only, and the list of
+  5.1 goes (maintainer ruling, 2026-12-23)
 - [ ] 5.1a With cpio: the two files of 1.7b on a core-only install, a full install and with the
   provider barred: detected the same in all three, read with the package and refused
   with the hint without it; the package's handler reuses core's check

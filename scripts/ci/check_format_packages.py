@@ -36,6 +36,13 @@ FIXTURES = ROOT / "tests" / "fixtures" / "rpm"
 # zstd is not among them: it needs a package before Python 3.14.
 PAYLOADS = ("gzip", "bzip2", "xz", "lzma", "none")
 MEMBERS = 13
+EXTERNAL = ROOT / "tests" / "fixtures" / "external"
+# A file of each other format that has one in the tree, and how many members it has.
+OTHERS = {
+    "xar": (EXTERNAL / "xar_bsdtar" / "gzip.xar", 6),
+    "cab": (EXTERNAL / "cab_libarchive" / "test_read_format_cab_3.cab", 4),
+    "makeself": (ROOT / "tests" / "fixtures" / "makeself" / "gzip-2.2.0.run", 6),
+}
 FORMS = ("extra", "editable", "zip", "absent")
 
 
@@ -126,12 +133,14 @@ def probe(form: str) -> None:
 
     if form == "absent":
         _expect(list_providers() == [], list_providers())
-        try:
-            archivey.open_archive(rpm)
-        except archivey.PackageNotInstalledError as exc:
-            _expect("pip install archivey-package-formats" in str(exc), exc)
-            return
-        raise SystemExit("FAILED: an RPM opened without the package")
+        for path in (rpm, *(path for path, _ in OTHERS.values())):
+            try:
+                archivey.open_archive(path)
+            except archivey.PackageNotInstalledError as exc:
+                _expect("pip install archivey-package-formats" in str(exc), exc)
+            else:
+                raise SystemExit(f"FAILED: {path.name} opened without the package")
+        return
 
     # Found, and none of its code run by what does not need it.
     [provider] = list_providers()
@@ -167,6 +176,15 @@ def probe(form: str) -> None:
             _expect(len(members) == MEMBERS, f"{payload}: {len(members)} members")
             read = [reader.read(m) for m in members if m.is_file]
             _expect(b"#!/bin/sh\necho hi\n" in read, f"{payload}: the data")
+
+    for name, (path, count) in OTHERS.items():
+        with archivey.open_archive(path) as reader:
+            members = reader.members()
+            _expect(reader.format == archivey.format_availability(name).format, path)
+            _expect(len(members) == count, f"{path.name}: {len(members)} members")
+            for member in members:
+                if member.is_file:
+                    reader.read(member)
 
     # A limit, a damaged package, and no file left open by any of it.
     small = archivey.ArchiveyConfig(listing_limits=ListingLimits(max_members=2))

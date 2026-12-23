@@ -100,13 +100,16 @@ line. How to write the entry: see
 
 ### Changed
 
-- **Breaking:** RPM packages are read by a package of archivey's own,
-  `archivey-package-formats`, which `[recommended]`, `[all]`, `[free-threaded]` and
-  `archivey-cli` install. After a plain `pip install archivey`, an RPM is recognised and
-  opening it raises `PackageNotInstalledError`: run
-  `pip install archivey-package-formats`. There is nothing to import or register.
-  `ArchiveFormat.RPM` and `ContainerFormat.RPM` work for this minor release with a
-  `DeprecationWarning`; use `archivey_package_formats.RPM`, or `"rpm"`.
+- **Breaking:** RPM packages, XAR archives, macOS installer packages (`.pkg`, `.xip`)
+  with their pbzx streams, CAB files and makeself `.run` installers are read by a
+  package of archivey's own, `archivey-package-formats`, which `[recommended]`, `[all]`,
+  `[free-threaded]` and `archivey-cli` install. After a plain `pip install archivey`,
+  such a file is recognised and opening it raises `PackageNotInstalledError`: run
+  `pip install archivey-package-formats`. There is nothing to import or register. The
+  constants `RPM`, `XAR`, `PKG`, `CAB` and `MAKESELF` of `ArchiveFormat` and
+  `ContainerFormat`, `ArchiveFormat.PBZX` and `StreamFormat.PBZX` work for this minor
+  release with a `DeprecationWarning`; use the constant of the same name in
+  `archivey_package_formats`, or the name as a string, such as `"cab"`.
 - **Breaking:** `ContainerFormat` and `StreamFormat` are open string types instead of
   enums, so a plugin's format is a name like any other: `ArchiveFormat("zoo")`. The
   constants keep their values and still work with `is`, `==`, `match`, `.name`,

@@ -3,13 +3,14 @@
 ## Purpose
 Read makeself self-extracting archives (`.run` installers): parse the shell header
 without running it, list every payload's TAR in order, check the header's digests, and
-decrypt openssl payloads with `password=`.
+decrypt openssl payloads with `password=`. The package `archivey-package-formats` reads
+them (`packaging-and-extras`).
 
 ## Requirements
 
 ### Requirement: Detect a makeself archive by its header
 
-Detection SHALL report `ArchiveFormat.MAKESELF` with `detected_by="magic"`,
+Detection SHALL report the format `"makeself"` with `detected_by="magic"`,
 `payload_offset=0` and `prefixed=False` for a source whose first bytes are
 `#!/bin/sh\n# This script was generated using Makeself `. The format SHALL claim no
 extension.
@@ -98,7 +99,7 @@ failure of `verify_all()`, but the digests SHALL NOT set `verifiable=CHECKSUM` n
 
 ### Requirement: Name makeself when another forced format fails on one
 
-When `open_archive(..., format=)` names a format other than `MAKESELF` and the open
+When `open_archive(..., format=)` names a format other than makeself and the open
 raises `CorruptionError` on a seekable source that starts with the makeself magic, the
 message SHALL say the file is a makeself archive and how to open it.
 
@@ -107,4 +108,4 @@ message SHALL say the file is a makeself archive and how to open it.
 | Case | Expected |
 | --- | --- |
 | `format=TAR_GZ`, `TAR` or `ZIP` on a `.run` | `CorruptionError` naming makeself |
-| `format=MAKESELF` | The files detection lists |
+| `format="makeself"` | The files detection lists |

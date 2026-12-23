@@ -1171,7 +1171,7 @@ _UNTESTED: tuple[tuple[str, str], ...] = (
     (
         "cab",
         (
-            "no corpus builder: a cabinet holds no directories; tests/test_cab.py "
+            "no corpus builder: a cabinet holds no directories; the package's test_cab.py "
             "seeks inside members of a solid LZX folder"
         ),
     ),

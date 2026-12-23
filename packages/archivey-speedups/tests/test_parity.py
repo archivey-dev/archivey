@@ -22,6 +22,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from archivey_package_formats import lzx_decoder as lzx_twin
+from archivey_package_formats.lzx_decoder import LzxDecoder
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
 
@@ -45,12 +47,10 @@ from archivey.internal.kernels.python import (
     lzh as lzh_twin,
     lzo1x as lzo1x_twin,
     lzvn as lzvn_twin,
-    lzx as lzx_twin,
     zip_legacy as zip_legacy_twin,
     zipcrypto as zipcrypto_twin,
 )
 from archivey.internal.streams.codecs import unix_compress_decoder as lzw_twin
-from archivey.internal.streams.codecs.lzx_decoder import LzxDecoder
 
 SEEDS = int(os.environ.get("SPEEDUPS_PARITY_CASES", "300"))
 # The DMG plan's A0 fuzz run had 200,000 cases; the default replays its first ones.

@@ -45,22 +45,22 @@ on:
       # The Python twins and the decoders they wrap: the parity tests compare them
       # with the kernels, so a change to either side runs them.
       - src/archivey/internal/kernels/**
+      - packages/archivey-package-formats/src/archivey_package_formats/huffman_table.py
+      - packages/archivey-package-formats/src/archivey_package_formats/lzx_decoder.py
       - src/archivey/internal/streams/codecs/arm64_filter.py
       - src/archivey/internal/streams/codecs/adc_decoder.py
       - src/archivey/internal/streams/codecs/arj_fast_decoder.py
-      - src/archivey/internal/streams/codecs/huffman_table.py
       - src/archivey/internal/streams/codecs/lharc_decoder.py
       - src/archivey/internal/streams/codecs/lzh_decoder.py
       - src/archivey/internal/streams/codecs/zip_legacy_decoder.py
       - src/archivey/internal/streams/codecs/riscv_filter.py
       - src/archivey/internal/streams/codecs/lzfse_decoder.py
       - src/archivey/internal/streams/codecs/lzo_decoder.py
-      - src/archivey/internal/streams/codecs/lzx_decoder.py
       - src/archivey/internal/streams/codecs/unix_compress_decoder.py
       # archivey's tests of the code that uses the kernels (the job archivey-tests).
       - tests/test_kernels.py
       - tests/test_format_api_speedups.py
-      - tests/test_cab.py
+      - packages/archivey-package-formats/tests/test_cab.py
       - tests/test_lzfse_decoder.py
       - tests/test_sevenzip_arm64.py
       - tests/test_sevenzip_bcj2.py
@@ -279,7 +279,8 @@ jobs:
         # import, so the tests that need it fail instead of skipping.
         run: >-
           SPEEDUPS_REQUIRED=1 uv run --no-sync pytest -q -n auto --no-cov
-          tests/test_kernels.py tests/test_format_api_speedups.py tests/test_cab.py
+          tests/test_kernels.py tests/test_format_api_speedups.py
+          packages/archivey-package-formats/tests/test_cab.py
           tests/test_sevenzip_arm64.py tests/test_sevenzip_bcj2.py
           tests/test_sevenzip_riscv.py tests/test_lha.py tests/test_arj.py
           tests/test_zip_reduce_dcl.py tests/test_zip_legacy_methods.py

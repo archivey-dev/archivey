@@ -17,7 +17,7 @@ what archivey calls, plus the saved-state methods its seek points will use.
 | `lzw.Decompressor` | Unix `compress` (`.Z`, `.tar.Z`) | `streams.codecs.unix_compress_decoder` |
 | `zipcrypto.Decryptor` | ZIP members with traditional encryption | `kernels.python.zipcrypto` |
 | `filters.Arm64Decoder`, `filters.RiscvDecoder` | 7z ARM64 and RISC-V branch filters | `kernels.python.filters` |
-| `lzx.Decompressor` | LZX folders in Microsoft cabinets | `kernels.python.lzx` |
+| `lzx.Decompressor` | LZX folders in Microsoft cabinets | `archivey_package_formats.lzx_decoder` |
 | `bcj2.Decompressor` | 7z BCJ2 (four-stream x86 filter) | `kernels.python.bcj2` |
 | `lzh.Decompressor` | LHA's `-lh1-`, `-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`, `-lzs-` and `-lz5-` members, ARJ methods 1 to 4 | `kernels.python.lzh` |
 | `zip_legacy.Decompressor` | ZIP members stored with Shrink (1), Reduce (2 to 5), Implode (6) or PKWARE DCL Implode (10) | `kernels.python.zip_legacy` |

@@ -58,7 +58,7 @@ codecs, encryption, seeking accelerators, and the CLI.
 | Extra | Pulls in | Enables |
 | --- | --- | --- |
 | *(none)* | stdlib only + native parsers | ZIP, TAR + stdlib compressed TAR variants including `.tar.Z`, GZ, BZ2, XZ, Z (unix-compress), directory, ISO (ISO 9660, Joliet, Rock Ridge, UDF), 7z read for common codecs (including every BCJ branch filter), RAR metadata/listing; RAR data still needs RARLAB `unrar` |
-| `[recommended]` | `archivey-package-formats`, `pyppmd`, `inflate64`, `brotli`, `lz4`, `backports.zstd` on Python <3.14, `cryptography`, `tqdm` | Every format and codec that installs everywhere: RPM packages, PPMd, Deflate64, Zstd, Brotli, LZ4, AES/crypto (7z, RAR headers, WinZip AES ZIP), CLI progress |
+| `[recommended]` | `archivey-package-formats`, `pyppmd`, `inflate64`, `brotli`, `lz4`, `backports.zstd` on Python <3.14, `cryptography`, `tqdm` | Every format and codec that installs everywhere: RPM and macOS installer packages, XAR, CAB, makeself, PPMd, Deflate64, Zstd, Brotli, LZ4, AES/crypto (7z, RAR headers, WinZip AES ZIP), CLI progress |
 | `[seekable]` | `rapidgzip` | Faster gzip/bzip2 decompression and random access via rapidgzip / bundled `IndexedBzip2File` |
 | `[free-threaded]` | `archivey-package-formats`, `lz4`, `tqdm`, `backports.zstd` on Python <3.14, `cryptography` on Python >=3.14 | The subset that keeps the GIL **disabled** on free-threaded builds |
 | `[all]` | `[recommended]` + `[seekable]` | Everything above |
@@ -372,7 +372,8 @@ remove the command entry points.
 
 A format MAY be read by a distribution of archivey's own, a plugin package under
 `packages/` that core finds through its manifest (`format-manifest`). Today that is
-`archivey-package-formats`, for RPM. Such a package:
+`archivey-package-formats`, for RPM, XAR, macOS installer packages, pbzx, CAB and
+makeself. Such a package:
 
 - SHALL use only archivey's public names and depend on archivey and nothing else;
 - SHALL have archivey's version, be published from the same tag, and depend on archivey
@@ -394,9 +395,9 @@ plugin interface is tried by real formats.
 
 | Case | Expected |
 | --- | --- |
-| `pip install archivey`, then an RPM is opened | `PackageNotInstalledError` with `pip install archivey-package-formats` |
-| `pip install archivey-package-formats`, or `archivey[recommended]` | An RPM opens, with nothing imported or registered by the caller |
-| `ArchiveFormat.RPM`, `ContainerFormat.RPM` | The format's value, with a `DeprecationWarning` at the caller's line |
+| `pip install archivey`, then an RPM, `.pkg`, `.xar`, `.cab` or `.run` is opened | `PackageNotInstalledError` with `pip install archivey-package-formats` |
+| `pip install archivey-package-formats`, or `archivey[recommended]` | Each of them opens, with nothing imported or registered by the caller |
+| `ArchiveFormat.RPM`, `ContainerFormat.RPM`, and the constants of the others | The format's value, with a `DeprecationWarning` at the caller's line |
 | `archivey[free-threaded]` with the package, an RPM read | GIL still disabled |
 | archivey and the package installed as wheels, with `-e`, or as zip files on the path | The package is found and reads (CI's `format-packages` job) |
 | Its manifest and the hint table differ, or its version and archivey's | `tests/test_format_packages.py` fails |

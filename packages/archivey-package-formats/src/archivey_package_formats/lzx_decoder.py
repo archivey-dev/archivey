@@ -110,7 +110,7 @@ def _build_table(
     lengths: list[int], count: int, what: str, *, may_be_empty: bool = False
 ) -> Tree | None:
     """The decoding table for the canonical code of ``lengths[:count]``, from the
-    shared :func:`~archivey.internal.streams.codecs.huffman_table.build_table`. A length
+    :func:`~archivey_package_formats.huffman_table.build_table`. A length
     above 16 (a delta that wrapped below 0) gives its symbol no code, as in lzxd. With
     ``may_be_empty``, ``None`` for a tree whose lengths are all 0; any other empty tree,
     and a code that overfills or underfills the code space, is damage."""

@@ -541,8 +541,8 @@ here still opens through a `.lzma` name.
 
 #### Scenario: A refinement the policy leaves out is refused by its own name
 
-- **WHEN** a caller opens a macOS `.pkg` with `FormatPolicy(only={ContainerFormat.XAR})`
-- **THEN** the open raises `UnsupportedFeatureError` that names `ContainerFormat.PKG`,
+- **WHEN** a caller opens a macOS `.pkg` with `FormatPolicy(only={"xar"})`
+- **THEN** the open raises `UnsupportedFeatureError` that names the `pkg` format,
   and the file is not read as a XAR
 
 ### Requirement: Compressed streams are probed for an inner TAR

@@ -11,7 +11,7 @@ attribute archivey.ArchiveFormat.BASE64 = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.BROTLI = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.BZ2 = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.BZIP3 = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.CAB = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.CAB = <_MovedConstant>
 attribute archivey.ArchiveFormat.CPIO = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.DEB = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.DIRECTORY = ArchiveFormat(...)
@@ -23,10 +23,10 @@ attribute archivey.ArchiveFormat.LZ4 = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.LZIP = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.LZMA_ALONE = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.LZOP = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.MAKESELF = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.MAKESELF = <_MovedConstant>
 attribute archivey.ArchiveFormat.MOZLZ4 = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.PBZX = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.PKG = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.PBZX = <_MovedConstant>
+attribute archivey.ArchiveFormat.PKG = <_MovedConstant>
 attribute archivey.ArchiveFormat.RAR = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.RPM = <_MovedConstant>
 attribute archivey.ArchiveFormat.SEVEN_Z = ArchiveFormat(...)
@@ -40,7 +40,7 @@ attribute archivey.ArchiveFormat.TAR_XZ = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.TAR_ZST = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.UNKNOWN = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.UU = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.XAR = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.XAR = <_MovedConstant>
 attribute archivey.ArchiveFormat.XZ = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.Z = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.ZIP = ArchiveFormat(...)
@@ -186,18 +186,18 @@ value archivey.ContainerFormat.ISO = 'iso'
 value archivey.ContainerFormat.AR = 'ar'
 value archivey.ContainerFormat.DEB = 'deb'
 value archivey.ContainerFormat.CPIO = 'cpio'
-value archivey.ContainerFormat.MAKESELF = 'makeself'
 value archivey.ContainerFormat.SQUASHFS = 'squashfs'
-value archivey.ContainerFormat.XAR = 'xar'
-value archivey.ContainerFormat.PKG = 'pkg'
-value archivey.ContainerFormat.CAB = 'cab'
 value archivey.ContainerFormat.LHA = 'lha'
 value archivey.ContainerFormat.ARJ = 'arj'
 value archivey.ContainerFormat.DMG = 'dmg'
 value archivey.ContainerFormat.DIRECTORY = 'directory'
 value archivey.ContainerFormat.RAW_STREAM = 'raw_stream'
 value archivey.ContainerFormat.UNKNOWN = 'unknown'
+attribute archivey.ContainerFormat.CAB = <_MovedConstant>
+attribute archivey.ContainerFormat.MAKESELF = <_MovedConstant>
+attribute archivey.ContainerFormat.PKG = <_MovedConstant>
 attribute archivey.ContainerFormat.RPM = <_MovedConstant>
+attribute archivey.ContainerFormat.XAR = <_MovedConstant>
 property archivey.ContainerFormat.name: str
 property archivey.ContainerFormat.value: str
 class archivey.CorruptionError(ReadError)
@@ -347,9 +347,9 @@ value archivey.StreamFormat.LZOP = 'lzo'
 value archivey.StreamFormat.BZIP3 = 'bz3'
 value archivey.StreamFormat.MOZLZ4 = 'mozlz4'
 value archivey.StreamFormat.SNAPPY = 'sz'
-value archivey.StreamFormat.PBZX = 'pbzx'
 value archivey.StreamFormat.UU = 'uu'
 value archivey.StreamFormat.BASE64 = 'b64'
+attribute archivey.StreamFormat.PBZX = <_MovedConstant>
 property archivey.StreamFormat.name: str
 property archivey.StreamFormat.value: str
 class archivey.TruncatedError(CorruptionError)
