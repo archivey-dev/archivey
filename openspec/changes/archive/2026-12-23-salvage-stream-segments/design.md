@@ -267,11 +267,11 @@ segment is a known or an unknown one, and a header that passes with nothing to c
 it is left for the search to list. The look decodes the first member's data once, and
 the walk does not decode it again: the segments' stream keeps both headers, so the walk
 reads them from memory (`SegmentedStream.remember`). After a wrong hint, the walk
-decodes again what the look decoded, once: from the segment's first byte to where the
-look stopped, at most the size that the header it found declares. Several lost units in a row give a hint too, when the
-sizes of each lead to the next and the last lands on the segment. Once a segment's
-offset is unknown, every later segment's offset is unknown too: an offset counts from
-the start of the stream.
+decodes again what the look decoded, once: from the segment's first byte to the hinted
+place, and past it at most the size that the header there declares. Several lost units
+in a row give a hint too, when the sizes of each lead to the next and the last lands on
+the segment. Once a segment's offset is unknown, every later segment's offset is unknown
+too: an offset counts from the start of the stream.
 
 ### 5. Container walks over segments
 
