@@ -1703,8 +1703,7 @@ class ZipReader(BaseArchiveReader):
         copy (the CRC-32 and sizes of a bit-3 local header, whose data descriptor is not
         compared); sizes that differ by a multiple of 2³²; the method, since a read
         already goes by the local one; and anything in a member both headers mark with
-        strong
-        encryption, which can mask the local one's fields."""
+        strong encryption, which can mask the local one's fields."""
         assert claim.span is not None
         offset = claim.span[0]
         try:
