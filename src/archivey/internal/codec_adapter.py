@@ -1436,8 +1436,8 @@ def register_codec_hint(
     magic: tuple[tuple[int, bytes], ...] = (),
 ) -> None:
     """Keep the place of a codec that a package of its own decodes
-    (``format_table.CodecEntry.package``), as ``format_adapter.register_hint`` does for a
-    format: a file compressed with it is recognised, and a member whose method it is
+    (``format_table.CodecEntry.package``), as ``format_adapter.register_hint`` does for
+    a format: a file compressed with it is recognised, and a member whose method it is
     lists, on every install."""
     name = stream if stream is not None else method
     assert name is not None, codec

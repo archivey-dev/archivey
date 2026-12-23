@@ -178,10 +178,11 @@ class CodecParams:
       ``PpmdDecoder.feed`` (not an enclosing member size). Gates post-eof empty
       drains; when omitted, PPMd recovery stays conservative (single capped NUL only).
     - ``method_id`` / ``method_flags`` — a ZIP member's method number and its
-      general-purpose flags, for a codec whose settings are
-      in them: Reduce serves ZIP methods 2 to 5, one per compression factor, and Implode
-      reads bits 1 and 2. Set for a codec written on the public interface
-      (``CodecCall.method_id``); the others get their settings by name.
+      general-purpose flags, which the ZIP reader sets for every member. Only a codec
+      written on the public interface reads them (``CodecCall.method_id``,
+      ``CodecCall.method_flags``): Reduce serves ZIP methods 2 to 5, one per compression
+      factor, and Implode reads bits 1 and 2. The built-in codecs get their settings
+      from the named fields.
     - ``single_stream`` — the coder's data is one stream of its codec: a bzip2 ZIP
       member or 7z coder, or a bzip2 or LZMA Alone XAR member. The decoder ends at the
       first stream's end rather than reading a further stream as a concatenated file's,
