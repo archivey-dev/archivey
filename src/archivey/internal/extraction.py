@@ -104,6 +104,7 @@ from archivey.internal.filters import (
     policy_transform,
     resolve_as_replaced,
     resolve_or_raise_on_loop,
+    resolves_through_itself,
     trimmed_on_windows,
 )
 from archivey.internal.link_watch import LinkWatch
@@ -218,6 +219,15 @@ def _at_link_limit(exc: OSError) -> bool:
     return exc.errno == errno.EMLINK or (
         getattr(exc, "winerror", None) == ERROR_TOO_MANY_LINKS
     )
+
+
+def _fixed_dest(dest: Path) -> Path:
+    """``dest`` as the run spells every path under it: as given, unless that spelling
+    passes through an entry inside the destination (``out/L/..``). A member could
+    replace that entry, and the same spelling would then name another directory, so
+    later members would land there, on files the archive never named. Such a ``dest``
+    is spelled resolved."""
+    return resolve_or_raise_on_loop(dest) if resolves_through_itself(dest) else dest
 
 
 def _symlink_problem(
@@ -1394,6 +1404,8 @@ class ExtractionCoordinator:
             except OSError as exc:
                 plain_os_error(exc)
                 raise
+        with contextlib.suppress(OSError):  # an unusable dest is refused below
+            dest = _fixed_dest(dest)
         with scratch_for(dest) as dry:
             self._dry = dry
             try:
@@ -1530,6 +1542,7 @@ class ExtractionCoordinator:
                 unmatched_pending = selector
         # Created only after that report, so a refusal leaves no directory behind.
         created_root = self._ensure_dest_root(dest)
+        dest = _fixed_dest(dest)
         dest_root = resolve_or_raise_on_loop(dest)
         members_total = len(all_members) if all_members is not None else None
         self._state = _RunState(
@@ -3052,8 +3065,8 @@ class ExtractionCoordinator:
 
         A parent that is a real directory, the common case, needs neither step, so one
         ``lstat`` answers for both. The answer is asked again only when
-        ``_prepare_destination`` removed an entry, because the destination itself can be
-        spelled through it (``out/a/..``)."""
+        ``_prepare_destination`` removed an entry, because the parent can be reached
+        through it (by a caller's link ``s -> a/..``)."""
         parent = self._parent(dest_path)
         has_parent = _is_real_directory(parent)
         if not (
@@ -3763,9 +3776,9 @@ class ExtractionCoordinator:
         directory = parent
         while (rel := resolved_parents.get(directory)) is None:
             if directory == top:
-                # The walk up ends at the destination at the latest. Resolved, not taken
-                # to be the root: its spelling can run through a symlink inside it
-                # (``out/L/..``) that a member has replaced since.
+                # The walk up ends at the destination at the latest. ``_fixed_dest``
+                # keeps a member from moving it; it is still resolved here, once per
+                # link change, so that no answer in the cache is an assumption.
                 rel = self._resolve_parent(top)
                 if rel is None:
                     return None

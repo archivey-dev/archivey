@@ -8903,8 +8903,8 @@ def test_a_destination_spelled_through_an_entry_it_replaces_stays_usable(
     tmp_path: Path,
 ) -> None:
     """The destination is spelled through a directory inside it (``out/a/..``), and the
-    member ``a`` removes that directory under REPLACE. The directory is made again, so
-    the next member still reaches the destination."""
+    member ``a`` replaces that directory under REPLACE. The next member still reaches
+    the destination."""
     out = tmp_path / "out"
     (out / "a").mkdir(parents=True)
     (out / "b").write_bytes(b"old")
@@ -8917,29 +8917,104 @@ def test_a_destination_spelled_through_an_entry_it_replaces_stays_usable(
     assert (out / "b" / "c").read_bytes() == b"2"
 
 
+def _files_and_links(root: Path) -> dict[str, str]:
+    """Each file and symlink under ``root``: its text, or ``-> target``."""
+    return {
+        p.relative_to(root).as_posix(): (
+            f"-> {os.readlink(p)}" if p.is_symlink() else p.read_text()
+        )
+        for p in root.rglob("*")
+        if p.is_symlink() or p.is_file()
+    }
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows drops '..' from a path by text")
-def test_a_callers_file_survives_a_link_that_moves_the_destinations_spelling(
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("spelling", ["dotdot", "symlink"])
+@pytest.mark.parametrize(
+    "names", [("x", "L", "X"), ("L", "y", "Y"), ("L", "y", "N/y"), ("x", "L", "N/x")]
+)
+def test_a_link_member_cannot_move_the_destination(
+    tmp_path: Path, names: tuple[str, ...], spelling: str, streaming: bool
+) -> None:
+    """The destination is spelled through the caller's symlink ``out/L``, which the
+    member ``L`` replaces with a link elsewhere. Every member still lands in ``out``, as
+    it does for the plain spelling, and the caller's files in the directories the old
+    spelling would reach stay as they were. ``N`` is the caller's link to ``out``."""
+
+    def make(base: Path) -> Path:
+        out = base / "out"
+        for folder in ("initial", "sub/deep", "sub/sub"):
+            (out / folder).mkdir(parents=True)
+        (out / "L").symlink_to("initial")
+        (out / "N").symlink_to(".")
+        for place in ("sub", "sub/sub"):
+            for name in ("x", "y"):
+                (out / place / name).write_text("caller")
+        return out
+
+    entries = [
+        ("sym", name, "sub/deep") if name == "L" else ("file", name, name.encode())
+        for name in names
+    ]
+    trees = []
+    statuses = []
+    for spelled in (False, True):
+        out = make(tmp_path / str(spelled))
+        dest = out
+        if spelled:
+            dest = out / "L" / ".."
+            if spelling == "symlink":
+                dest = tmp_path / "link"
+                dest.symlink_to(out / "L" / "..")
+        previews = []
+        for dry_run in (True, False):
+            with open_archive(
+                io.BytesIO(_tar_bytes(entries)), streaming=streaming
+            ) as reader:
+                results = reader.extract_all(
+                    dest, overwrite=OverwritePolicy.REPLACE, dry_run=dry_run
+                ).results
+            previews.append([(r.status, r.path) for r in results])
+        assert previews[0] == previews[1]
+        statuses.append([r.status for r in results])
+        trees.append(_files_and_links(out))
+    assert trees[0] == trees[1]
+    assert statuses[0] == statuses[1]
+    assert trees[1]["L"] == "-> sub/deep"
+    assert trees[1]["sub/x"] == trees[1]["sub/sub/y"] == "caller"
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+def test_a_destination_that_is_its_own_link_inside_itself_stays_put(
     tmp_path: Path,
 ) -> None:
-    """The destination is spelled through the caller's symlink (``out/L/..``), and the
-    member ``L`` replaces that symlink, so the same spelling then reaches ``out/sub``.
-    ``x`` and ``X`` land in different directories and do not collide, so ``X`` must not
-    be written over the caller's ``out/sub/x``."""
+    """The destination is given as ``out/L``, a link back to ``out``, and the member
+    ``L`` replaces it."""
     out = tmp_path / "out"
-    (out / "initial").mkdir(parents=True)
-    (out / "sub" / "deep").mkdir(parents=True)
-    (out / "L").symlink_to("initial")
+    (out / "sub").mkdir(parents=True)
     (out / "sub" / "x").write_bytes(b"caller")
-    if (out / "sub" / "X").exists():
-        pytest.skip("the filesystem folds case, so X is the caller's x")
-    archive = _tar_bytes(
-        [("file", "x", b"1"), ("sym", "L", "sub/deep"), ("file", "X", b"2")]
-    )
+    (out / "L").symlink_to(".", target_is_directory=True)
+    archive = _tar_bytes([("sym", "L", "sub"), ("file", "x", b"1")])
     with open_archive(io.BytesIO(archive)) as reader:
-        results = reader.extract_all(
-            out / "L" / "..", overwrite=OverwritePolicy.REPLACE
-        ).results
-    assert [r.status for r in results] == [ExtractionStatus.EXTRACTED] * 3
+        reader.extract_all(out / "L", overwrite=OverwritePolicy.REPLACE)
     assert (out / "x").read_bytes() == b"1"
     assert (out / "sub" / "x").read_bytes() == b"caller"
-    assert (out / "sub" / "X").read_bytes() == b"2"
+
+
+@pytest.mark.parametrize("given", ["plain", "link", "relative", "dotdot"])
+def test_a_destination_not_spelled_through_itself_keeps_its_spelling(
+    tmp_path: Path, given: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    (tmp_path / "other").mkdir()
+    out.mkdir()
+    dest = {"plain": out, "relative": Path("out"), "link": tmp_path / "link"}.get(
+        given, tmp_path / "other" / ".." / "out"
+    )
+    if given == "link":
+        dest.symlink_to("out", target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    with open_archive(io.BytesIO(_tar_bytes([("file", "x", b"1")]))) as reader:
+        (result,) = reader.extract_all(dest).results
+    assert str(result.path) == str(dest / "x")

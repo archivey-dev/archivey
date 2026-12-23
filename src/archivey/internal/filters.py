@@ -232,6 +232,37 @@ def resolve_as_replaced(
     )
 
 
+def resolves_through_itself(path: Path) -> bool:
+    """Whether the way ``path`` is spelled passes through an entry inside the
+    directory it resolves to: ``out/L/..`` where ``out/L`` is a directory or a link to
+    one in ``out``, ``out/L`` where that is a link to ``out``, or a symlink to either.
+    Such a spelling names another directory once that entry is replaced. Raises
+    ``OSError`` as :func:`resolve_or_raise_on_loop` does.
+
+    Windows drops ``name/..`` by text and resolves links itself, so there only the
+    names of ``path`` are looked at, not those inside a link's target."""
+    passed: list[str] = []
+    if os.name == "nt":
+        root = os.fspath(_resolve_with_pathlib(path))
+        spelled = Path(os.path.abspath(path))
+        passed = [
+            os.path.join(_resolve_with_pathlib(name.parent), name.name)
+            for name in (spelled, *spelled.parents)
+            if name.name
+        ]
+    else:
+
+        def note(name: str, _st: os.stat_result) -> bool:
+            passed.append(name)
+            return False
+
+        root = _realpath_posix(
+            os.path.join(os.getcwd(), path), str(path), replaced=note
+        )
+    prefix = os.path.normcase(os.path.join(root, ""))
+    return any(os.path.normcase(name).startswith(prefix) for name in passed)
+
+
 def _realpath_posix(
     path: str,
     asked: str,
