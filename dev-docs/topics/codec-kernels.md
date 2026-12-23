@@ -36,9 +36,9 @@ page links them rather than repeating them:
 - **Thirteen kernels.** The formats in packages of their own (LZX, LZH, the old ZIP
   methods, ADC, LZFSE, LZVN) reach theirs through `speedup()` alone. The rest have a
   switch each: `kernels.crc16_arc`, `kernels.zipcrypto`, `kernels.filters` (ARM64 and
-  RISC-V, two kernels), `kernels.lzo1x`, `kernels.lzw` and `kernels.bcj2`. Each takes the
-  call's excluded libraries (and, for a decoding kernel, whether the call is isolated).
-  Most return a namespace with the package module's names:
+  RISC-V, two kernels), `kernels.lzo1x`, `kernels.lzw` and `kernels.bcj2`. Each takes
+  the call's excluded libraries (and, for a decoding kernel, whether the call is
+  isolated). Most return a namespace with the package module's names:
   `kernels.bcj2(...).Decompressor`, and so on. `kernels.crc16_arc` and `kernels.lzw`
   return the package's function or class, or `None` (§2.1).
 - **Same bytes, same errors.** The package raises its own `CorruptDataError`,
@@ -143,10 +143,11 @@ One module per package module, except `adc`, `crc16_arc`, `lzfse`, `lzh`, `lzvn`
 `lzx` and `zip_legacy`: their Python decoders live with their formats (`lha.crc16_arc`,
 `lzh_decoder.py`, `unix_compress_decoder.py` and `zip_methods_decoder.py` in
 `archivey_legacy_formats`; `lzx_decoder.py` in `archivey_package_formats`;
-`adc_decoder.py` and `lzfse_decoder.py` in `archivey_dmg`). Core never loads those: `kernels.crc16_arc`, `kernels.lzw`,
-`speedup("lzh")` and `speedup("zip_legacy")` give `None` when the package cannot run,
-and the format calls its own. Most other twins are thin adapters: the decoder itself
-stays where it was, and the twin gives it the package's API.
+`adc_decoder.py` and `lzfse_decoder.py` in `archivey_dmg`). Core never loads those:
+`kernels.crc16_arc`, `kernels.lzw`, `speedup("lzh")` and `speedup("zip_legacy")` give
+`None` when the package cannot run, and the format calls its own. Most other twins are
+thin adapters: the decoder itself stays where it was, and the twin gives it the
+package's API.
 
 | Twin | Wraps |
 | --- | --- |
