@@ -23,7 +23,9 @@ stored folder from the block that holds it, a compressed one by decoding, from t
 folder's start or on from the parked decoder.
 
 Bytes after the cabinet's declared end, and after the signature its header points at,
-are reported (:meth:`CabReader._report_trailing_data`).
+are reported (:meth:`CabReader._report_trailing_data`), unless they belong to a program
+the cabinet is stored in. A cabinet inside an installer is found by
+:func:`validate_stub_hit`, as detection's scan finds it.
 
 A set (``makecab`` splitting its output over several ``.cab`` files) reaches this reader
 as its cabinets back to back (``internal/volumes.py`` finds them). Each is a whole
@@ -41,7 +43,7 @@ import struct
 import threading
 import typing
 import zlib
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
 from archivey.diagnostics import (
@@ -66,6 +68,17 @@ from archivey.formats import (
     ReaderArchiveInfo,
     ReaderContext,
     ReaderSource,
+)
+from archivey.internal.sfx import (
+    HitOutcome,
+    PeekSource,
+    ScanNeedle,
+    ShortPeek,
+    belongs_to_program,
+    file_offset,
+    rebased_source,
+    scan_miss_error,
+    scan_reader_source,
 )
 from archivey.internal.streams.codecs.lzx_decoder import (
     FRAME_SIZE,
@@ -325,7 +338,8 @@ class CabReader(IndexedReader[_Location]):
             return self._source.read_exact(pos, length)
         except TruncatedError:
             raise TruncatedError(
-                f"the cabinet ends inside {what} at offset {pos}"
+                f"the cabinet ends inside {what} at offset "
+                f"{file_offset(self._source, pos)}"
             ) from None
 
     def _read_cabinets(self) -> tuple[_Cabinet, ...]:
@@ -501,7 +515,8 @@ class CabReader(IndexedReader[_Location]):
 
     def _report_trailing_data(self, cabinet: _Cabinet) -> None:
         """Report a non-zero byte after the end the header declares (``cbCabinet``),
-        except in the span the header gives for a signature after it."""
+        except in the span the header gives for a signature after it, and what belongs
+        to the program the cabinet is stored in."""
         end = cabinet.end
         spans: list[tuple[int, int | None]] = [(end, None)]
         if cabinet.signature is not None:
@@ -511,13 +526,14 @@ class CabReader(IndexedReader[_Location]):
             if stop is not None:
                 length = min(length, stop - start)
             found = self._source.first_nonzero(start, length) if length else None
-            if found is None:
+            if found is None or belongs_to_program(self._source, end, found):
                 continue
             self._context.report(
                 DiagnosticCode.ARCHIVE_TRAILING_DATA,
-                f"The cabinet's header says it ends at byte {end}, and a non-zero byte "
-                f"at {found} belongs to nothing the header names (this file may hold "
-                "something appended to the cabinet)",
+                "The cabinet's header says it ends at byte "
+                f"{file_offset(self._source, end)}, and a non-zero byte at "
+                f"{file_offset(self._source, found)} belongs to nothing "
+                "the header names (this file may hold something appended to the cabinet)",
                 ArchiveEofContext(
                     format="cab",
                     expected_marker="zeros_to_eof",
@@ -617,7 +633,7 @@ class CabReader(IndexedReader[_Location]):
         so the current entry still comes after the entries it supersedes, and each
         block decodes at most twice. Each later entry of the name, by table
         position, reports ``MEMBER_NAME_DUPLICATE_UNEXPECTED``: a cabinet has no way
-        to update a file, so no writer repeats a name.
+        to update a file, so a repeated name means nothing the format defines.
 
         A damaged table yields the members before the damage, then the error, as when
         each record is read as it is reached; those members are sorted by the same
@@ -751,8 +767,8 @@ class CabReader(IndexedReader[_Location]):
                 DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED,
                 f"File {quoted(member.name)} has the name of a file listed before it "
                 "in the file table. A cabinet has no way to update or append a file, "
-                "so no writer makes this: the file listed later supersedes the "
-                "earlier one.",
+                "so the format gives this no meaning: archivey takes the file listed "
+                "later as the current one.",
                 UnexpectedNameDuplicateContext(format="cab"),
                 member=member,
             )
@@ -1349,8 +1365,66 @@ class _MemberStream(io.RawIOBase):
         super().close()
 
 
+# ── Cabinets inside a program ──────────────────────────────────────────────────────
+
+# An installer keeps its cabinet as a resource of the program (IExpress), at the end of
+# the resource section (Microsoft's own update packages) or after the program (WiX).
+_SFX_NEEDLES = (ScanNeedle(MAGIC, 0),)
+
+
+def validate_stub_hit(
+    peek_more: Callable[[int], bytes], remaining: int | None
+) -> HitOutcome:
+    """Whether a cabinet starts at the candidate: its header is version 1.3 and names
+    at least one folder and one file, and the first record of each fits in the size the
+    header gives, the file's with a name and a folder the cabinet has.
+
+    No checksum covers these fields, and a program that unpacks cabinets can hold the
+    signature in its code. A cabinet the source ends inside is ``VALID`` too: its table
+    comes first, so it lists, and the members before the cut read.
+    """
+    source = PeekSource(peek_more, remaining)
+    try:
+        header = _HEADER.unpack(source.read_exact(0, _HEADER.size))
+        _, _, size, _, files_at, _, minor, major, folders, files, flags, _, _ = header
+        if (major, minor) != (1, 3) or not folders or not files:
+            return HitOutcome.NOT_THIS_FORMAT
+        folders_end = _HEADER.size + folders * _FOLDER.size
+        if files_at < folders_end or files_at + _FILE.size + 2 > size:
+            return HitOutcome.NOT_THIS_FORMAT
+        # The folder records follow what the flags add to the header, which only a set
+        # or a reserve area does: then the first record's place takes a full parse.
+        if not flags & (_PREV_CABINET | _NEXT_CABINET | _RESERVE_PRESENT):
+            data_at, _, _ = _FOLDER.unpack(source.read_exact(_HEADER.size, 8))
+            if not folders_end <= data_at <= size:
+                return HitOutcome.NOT_THIS_FORMAT
+        record = source.read_exact(files_at, _FILE.size)
+        _, _, folder, _, _, _ = _FILE.unpack(record)
+        if folder >= folders and folder < _FROM_PREV:
+            return HitOutcome.NOT_THIS_FORMAT
+        name = source.read_at(files_at + _FILE.size, _NAME_MAX)
+        if name.startswith(b"\0") or b"\0" not in name:
+            return HitOutcome.NOT_THIS_FORMAT
+    except (ShortPeek, TruncatedError):
+        return HitOutcome.NOT_THIS_FORMAT
+    return HitOutcome.VALID
+
+
+def _payload(source: ReaderSource) -> ReaderSource:
+    """``source`` from its cabinet: byte 0, or inside a program, found as detection
+    finds it (the same needle, validator and window), so a forced ``format=`` reads the
+    cabinet detection would."""
+    head = source.read_at(0, 4)
+    if MAGIC.startswith(head):  # or a file cut inside the signature
+        return source
+    scan = scan_reader_source(source, _SFX_NEEDLES, validate_stub_hit)
+    if scan.hit is None:
+        raise scan_miss_error("a CAB", scan)
+    return rebased_source(source, scan.hit.candidate_origin)
+
+
 class CabHandler(IndexedFormatHandler):
-    """Microsoft cabinets: ``.cab``."""
+    """Microsoft cabinets: ``.cab``, and one inside an installer."""
 
     format = ArchiveFormat.CAB
     extensions = (".cab",)
@@ -1360,4 +1434,4 @@ class CabHandler(IndexedFormatHandler):
 
     @override
     def open(self, source: ReaderSource, context: ReaderContext) -> CabReader:
-        return CabReader(source, context)
+        return CabReader(_payload(source), context)

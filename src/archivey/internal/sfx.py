@@ -623,9 +623,9 @@ def overlay_start_of(source: BinaryIO) -> int | None:
     """The overlay start (:func:`executable_layout`) of the seekable ``source`` from
     its current position, or ``None``; the position is restored.
 
-    For the RAR, 7z, LHA and ARJ parsers' scans, which judge the candidate there first, as
-    detection does (``format-detection``, *Overlay start first*). One read of the
-    bytes the scan reads anyway.
+    For the RAR, 7z, LHA, ARJ and CAB parsers' scans, which judge the candidate there
+    first, as detection does (``format-detection``, *Overlay start first*). One read of
+    the bytes the scan reads anyway.
     """
     position = source.tell()
     try:
@@ -1277,9 +1277,9 @@ def iter_magic_in_prefix(
 
 # ── Built-in format readers behind a stub ──────────────────────────────────────────
 #
-# What the LHA and ARJ readers (``archivey.formats`` built-ins that declare SFX magic)
-# share: the source their hit validator reads headers from, and the scan that finds
-# their payload when a forced ``format=`` opens a file whose byte 0 is not theirs.
+# What the LHA, ARJ and CAB readers (``archivey.formats`` built-ins that declare SFX
+# magic) share: the source their hit validator reads headers from, and the scan that
+# finds their payload when a forced ``format=`` opens a file whose byte 0 is not theirs.
 
 
 class ShortPeek(Exception):
@@ -1345,9 +1345,10 @@ def scan_reader_source(
 
 
 def scan_miss_error(format_name: str, scan: MagicScan) -> CorruptionError:
-    """The error for a forced ``format=`` whose scan found no candidate."""
+    """The error for a forced ``format=`` whose scan found no candidate. ``format_name``
+    carries its article (``an LHA``)."""
     return CorruptionError(
-        f"Not an {format_name} archive: " + describe_scan_miss(scan, limit=SFX_MAX)
+        f"Not {format_name} archive: " + describe_scan_miss(scan, limit=SFX_MAX)
     )
 
 
@@ -1364,7 +1365,18 @@ def rebased_source(source: ReaderSource, origin: int) -> ReaderSource:
         lambda offset, n: source.read_at(origin + offset, n),
     )
     rebased._origin = source._origin + origin
+    rebased._program = source._program
     return rebased
+
+
+def belongs_to_program(source: ReaderSource, archive_end: int, nonzero_at: int) -> bool:
+    """Whether the non-zero byte at ``nonzero_at`` is the program's that the archive in
+    ``source`` is stored in, not data after the archive (``ProgramResources.explains``).
+    Both offsets are ``source``'s."""
+    program = source._program
+    return program is not None and program.explains(
+        source._origin + archive_end, source._origin + nonzero_at
+    )
 
 
 def file_offset(source: object, offset: int) -> int:

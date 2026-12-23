@@ -1531,7 +1531,7 @@ class NameDuplicateContext(_JsonSafeContext):
 @dataclass(frozen=True)
 class UnexpectedNameDuplicateContext(_JsonSafeContext):
     """A member has the name of an earlier member in a format whose layout gives no
-    way to repeat a name, so no writer produced it (``MEMBER_NAME_DUPLICATE_UNEXPECTED``).
+    meaning to a repeated name (``MEMBER_NAME_DUPLICATE_UNEXPECTED``).
 
     ``format`` names the format whose rule it breaks (``"cab"`` or ``"xar"``). Names are
     compared after normalization, as the listing presents them. The member also reports
@@ -2023,8 +2023,8 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deli
   another tool will extract: ``DiagnosticPolicy(raise_on=...)`` with them, or
   ``DiagnosticPolicy.PEDANTIC``, refuses what other readers may read otherwise.
   Their sibling ``MEMBER_NAME_DUPLICATE_UNEXPECTED`` is **in** the set: it reports a
-  repeated name only in a format with no way to repeat one (CAB), where no writer
-  makes the shape (maintainer, 2026-11-11).
+  repeated name only in a format that gives one no meaning (CAB, XAR), where hardly a
+  writer makes the shape (maintainer, 2026-11-11).
 - ``MEMBER_FOUND_BY_SCAN``, ``MEMBER_NAME_UNKNOWN``, ``ARCHIVE_REGION_SKIPPED`` and
   ``SALVAGE_UNAVAILABLE`` — recorded only when the caller turned salvage on,
   which lists past damage on purpose. ``STRICT`` would stop the salvage listing at its

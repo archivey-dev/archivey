@@ -8,9 +8,9 @@ to the archive, so when an archive ends inside one resource's data, its reader's
 trailing-data check stops at that resource's end.
 
 :class:`ProgramResources` answers one question, :meth:`ProgramResources.explains`, for
-the ZIP, 7z and RAR readers' trailing-data checks. ``open_archive`` builds it for every
-open of a format that can carry a self-extractor stub, the same way whether the format
-was detected or named, so auto-detect and a forced ``format=`` report the same
+the ZIP, 7z, RAR and CAB readers' trailing-data checks. ``open_archive`` builds it for
+every open of a format that can carry a self-extractor stub, the same way whether the
+format was detected or named, so auto-detect and a forced ``format=`` report the same
 diagnostics. It reads nothing until a reader asks, which only happens when a reader
 already found a non-zero byte after its archive: an archive with no trailing bytes
 pays nothing.
@@ -52,6 +52,8 @@ class ProgramResources:
         self._source = source
         self._size = size
         self._extents: tuple[tuple[int, int], ...] | None = None
+        # Where the section with the resource tables ends in the file, once read.
+        self._section_end = 0
 
     def explains(self, archive_end: int, nonzero_at: int) -> bool:
         """Whether the non-zero byte at ``nonzero_at`` belongs to the program, not to
@@ -62,9 +64,19 @@ class ProgramResources:
         stored in that resource, and what follows the resource is the rest of the
         program. A non-zero byte between the archive's end and the resource's end is
         not explained. Both offsets count from the start of the source.
+
+        True also when the archive ends past every resource's data and inside the
+        section that holds them: Microsoft's own installers put their cabinet there,
+        with a checksum and zero padding after it up to the section's end. No
+        resource says where the archive's room ends, so the section does.
         """
-        return any(
-            start < archive_end <= end <= nonzero_at for start, end in self.extents()
+        extents = self.extents()
+        if any(start < archive_end <= end <= nonzero_at for start, end in extents):
+            return True
+        return (
+            max((end for _, end in extents), default=self._size)
+            < archive_end
+            <= (self._section_end)
         )
 
     def extents(self) -> tuple[tuple[int, int], ...]:
@@ -86,6 +98,11 @@ class ProgramResources:
         base = headers.file_offset(rva, 16)
         if base is None:
             return ()
+        self._section_end = next(
+            section.raw_pointer + section.raw_size
+            for section in headers.sections
+            if section.file_offset(rva, 16) is not None
+        )
         tables = self._read(base, min(window, self._size - base))
         extents: list[tuple[int, int]] = []
         for data_rva, data_size in _data_entries(tables):

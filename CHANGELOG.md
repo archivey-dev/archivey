@@ -46,6 +46,9 @@ line. How to write the entry: see
   list of them, as one archive, where it raised `UnsupportedFeatureError`. archivey
   finds the others by the names in the cabinets' headers. With one missing, the files
   present are listed and `TruncatedError` names it.
+- The cabinet inside a Windows installer (`.exe`) is found and read, where it raised
+  `FormatDetectionError`: IExpress and Microsoft's update packages, and the first
+  cabinet of a WiX bundle.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,

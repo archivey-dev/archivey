@@ -104,6 +104,7 @@ from archivey.internal.listing_limits import str_retained_bytes
 from archivey.internal.naming import normalize_member_name
 from archivey.internal.nesting import NestDraws
 from archivey.internal.overrides import override
+from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.reader_state import closed_reader_error
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.salvage import WalkSalvage
@@ -593,6 +594,9 @@ class ReaderSource:
     # name file offsets (``sfx.file_offset``), so they point where a hex editor shows
     # the bytes. Set by archivey only; a plugin's source always starts the file.
     _origin: int = 0
+    # The resources of the program at the file's start, for the reader of a built-in
+    # format stored in one (``sfx.belongs_to_program``). Set by archivey only.
+    _program: ProgramResources | None = None
     # Tells archivey that ``[start, end)`` of this source is read next, so a remote
     # source fetches the span in one request (``ArchiveSource.will_read``). Set by
     # archivey only, for its built-in readers, and only on a remote source: ``None``
