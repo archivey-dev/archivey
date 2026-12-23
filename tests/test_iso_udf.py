@@ -947,6 +947,27 @@ def test_a_plain_iso_image_is_not_searched_for_wider_udf_blocks() -> None:
     assert reads == [VRS_START + i * 2048 for i in range(3)]
 
 
+@pytest.mark.parametrize("descriptors", [1, 2, 3, 4, 5])
+def test_udf_blocks_of_4096_bytes_after_iso_descriptors(descriptors: int) -> None:
+    """ISO 9660 descriptors are 2048 bytes apart also where the UDF ones after them
+    start at 4096-byte blocks, so an odd number of them leaves a gap."""
+
+    def recognised(idents: list[bytes]) -> bool:
+        udf_start = (descriptors + 1) // 2 * 4096
+        data = bytearray(VRS_START + udf_start + len(idents) * 4096)
+        for index in range(descriptors):
+            at = VRS_START + index * 2048
+            data[at + 1 : at + 6] = b"CD001"
+        for index, ident in enumerate(idents):
+            at = VRS_START + udf_start + index * 4096
+            data[at + 1 : at + 6] = ident
+        return has_volume_recognition(lambda at, n: bytes(data[at : at + n]))
+
+    assert recognised([b"BEA01", b"NSR03", b"TEA01"])
+    assert not recognised([b"NSR03", b"TEA01"])
+    assert not recognised([])
+
+
 def test_a_udf_volume_with_4096_byte_blocks_lists_and_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
