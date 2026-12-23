@@ -42,6 +42,7 @@ from archivey.internal.backends.single_file_reader import SingleFileReader
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.source import ArchiveSource, seeks_to_end_are_cheap
 from archivey.types import CompressionAlgorithm, CompressionMethod, HashAlgorithm
+from tests import moved_formats
 from tests.conftest import requires, requires_for, requires_zstd, zstd_backend
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.lzop_build import make_lzop
@@ -888,7 +889,7 @@ def test_brotli_roundtrip() -> None:
 
     data = brotli.compress(b"brotli payload")
     with open_archive(io.BytesIO(data), config=_ALWAYS_PROBE) as ar:
-        assert ar.format == ArchiveFormat.BROTLI
+        assert ar.format == moved_formats.BROTLI
         assert ar.read(ar.members()[0]) == b"brotli payload"
 
 
@@ -918,7 +919,7 @@ def test_lz4_roundtrip() -> None:
 
     data = lz4.frame.compress(b"lz4 payload")
     with open_archive(io.BytesIO(data)) as ar:
-        assert ar.format == ArchiveFormat.LZ4
+        assert ar.format == moved_formats.LZ4
         assert ar.read(ar.members()[0]) == b"lz4 payload"
 
 
@@ -1116,7 +1117,7 @@ def _bzip3_compress(data: bytes) -> bytes:
 
 
 def _snappy_frame(data: bytes) -> bytes:
-    from tests.test_snappy_framed import stored_frame
+    from tests.snappy_build import stored_frame
 
     return stored_frame(data)
 
@@ -1191,6 +1192,7 @@ def _codec_params(*, decode_only: bool = False) -> list:
     ]
 
 
+@requires_for("archivey_compressors", ".lzo", ".sz")
 @requires_for("archivey_legacy_formats", ".Z")
 @pytest.mark.parametrize("contents", sorted(_NOT_A_STREAM))
 @pytest.mark.parametrize("suffix", _codec_params(decode_only=True))
@@ -1227,6 +1229,7 @@ def _assert_zeros_read_as_empty_lzma(
         assert not ar.diagnostics.counts
 
 
+@requires_for("archivey_compressors", ".lzo", ".sz")
 @requires_for("archivey_legacy_formats", ".Z")
 @pytest.mark.parametrize("suffix", _codec_params())
 def test_undecodable_bytesio_raises_at_open(suffix: str) -> None:
@@ -1241,6 +1244,7 @@ def test_undecodable_bytesio_raises_at_open(suffix: str) -> None:
         open_archive(io.BytesIO(b"\x00" * 40_000), format=fmt)
 
 
+@requires_for("archivey_compressors", ".lzo", ".sz")
 @requires_for("archivey_legacy_formats", ".Z")
 @pytest.mark.parametrize("suffix", _codec_params())
 @pytest.mark.parametrize("seekable_members", [False, True])

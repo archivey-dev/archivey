@@ -64,8 +64,12 @@ class _MovedConstant:
         )
 
     def __get__(self, instance: object, owner: type | None = None) -> Any:
-        warnings.warn(self.notice, DeprecationWarning, stacklevel=2)
+        self.warn(stacklevel=2)
         return self.value
+
+    def warn(self, *, stacklevel: int) -> None:
+        """Give the notice, at the frame ``stacklevel`` counts to from the caller."""
+        warnings.warn(self.notice, DeprecationWarning, stacklevel=stacklevel + 1)
 
 
 def moved_constant(label: str, value: Any, *, package: str, instead: str) -> Any:

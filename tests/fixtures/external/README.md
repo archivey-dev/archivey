@@ -198,7 +198,8 @@ password in four does that on this member; the rest emit nothing. See
 
 `.lzo` files written by `lzop` 1.04 with LZO library 2.10 (Ubuntu 24.04 package),
 committed 2026-10-30, since no tool on the test image writes the format. The inputs are
-rebuilt in `tests/test_lzop.py`, each with mtime 2024-03-01 12:00 UTC and mode 0644:
+rebuilt in `packages/archivey-compressors/tests/test_lzop.py`, each with mtime
+2024-03-01 12:00 UTC and mode 0644:
 
 - `text.txt.lzo`: `lzop` (LZO1X-1, Adler-32), 12 000 numbered lines in two blocks.
 - `text-9-crc32.txt.lzo`: the same input with `lzop -9 --crc32` (LZO1X-999, CRC-32).
@@ -211,8 +212,8 @@ rebuilt in `tests/test_lzop.py`, each with mtime 2024-03-01 12:00 UTC and mode 0
 
 Four `.bz3` files written by the **`bzip3` 1.4.0** tool (Ubuntu 24.04's `bzip3`
 package) on 2026-11-07, with `bzip3 -e -k -c`. No other common tool writes the format.
-`tests/test_bzip3.py` reads them beside files the `bzip3` package's `BZ3Compressor`
-writes.
+`packages/archivey-compressors/tests/test_bzip3.py` reads them beside files the `bzip3`
+package's `BZ3Compressor` writes.
 
 | File | Made from | Notes |
 | --- | --- | --- |
@@ -369,6 +370,7 @@ fork), a non-ASCII name and an extended attribute.
   SHA-256 `c6ced9f7…677de`). The maintainer made it with
   `hdiutil create -srcfolder <dir> -fs HFS+ -volname ADC -format UDCO`.
 
-`tests/test_dmg.py` reads them against the macOS listings and 7-Zip, and
-`tests/test_lzfse_decoder.py` decodes their runs: each partition's runs must decode to
-the CRC-32 the image stores, and the LZFSE images hold both `bvx2` and `bvxn` blocks.
+`packages/archivey-dmg/tests/test_dmg.py` reads them against the macOS listings and
+7-Zip, and `packages/archivey-dmg/tests/test_lzfse_decoder.py` decodes their runs: each
+partition's runs must decode to the CRC-32 the image stores, and the LZFSE images hold
+both `bvx2` and `bvxn` blocks.

@@ -337,6 +337,9 @@ conservative answer.
 
 #### Scenario: Speed-up packages are reported apart from missing ones
 
+When one missing package would bring several of a container's member codecs, `missing`
+SHALL hold one entry for it, whose `unlocks` names them all.
+
 `faster_with` SHALL list the optional packages that are not installed and would only
 make reading the format faster: archivey reads the same data without them. They never
 change `support` and never appear in `missing`. A package is listed once, with the
@@ -401,9 +404,12 @@ An `ArchiveFormat` is a `(container, stream)` pair rather than an `Enum`, so it 
 `value` to spell. Its spellings SHALL be its **file extension** (`"zip"`, `"tar.gz"`)
 and its **attribute name** (`"TAR_GZ"`), both derived from the existing tables so a
 format added later is spellable without a second edit. `DIRECTORY` and `UNKNOWN` have
-no extension, so the name alone spells those. Case is ignored and `-` and `_` are
-interchangeable, matching the boundary rule in `error-handling`. No two formats may
-share a spelling, and the test suite SHALL fail if a new format introduces a collision.
+no extension, so the name alone spells those. The name of a constant whose format moved
+to a package of its own (`"BROTLI"`) is a spelling for as long as the constant works,
+with the constant's `DeprecationWarning`; `TAR_LZ4` keeps both spellings, without one.
+Case is ignored and `-` and `_` are interchangeable, matching the boundary rule in
+`error-handling`. No two formats may share a spelling, and the test suite SHALL fail if
+a new format introduces a collision.
 
 `open_stream` SHALL resolve a string against `ArchiveFormat` before `StreamFormat`. The
 spellings the two types share name the same format at two levels, so the order picks a

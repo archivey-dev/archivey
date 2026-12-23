@@ -1,35 +1,18 @@
-"""Core registers the readers written against ``archivey.formats`` from a table of its
-own (``internal/format_table.py``), the first form of the manifest's entries. A reader
-module only defines its handler: what DMG passed through the internal
-registration call (a trailer) is data in the table."""
+"""Core registers its formats from a table of its own (``internal/format_table.py``), with
+a hint for each format that a package of archivey's own reads. A reader module only
+defines its handler: what DMG passed through the internal registration call (a trailer)
+is
+data in the table."""
 
 from __future__ import annotations
 
 import ast
-import importlib
 from pathlib import Path
 
-import pytest
-
-from archivey.formats import FormatHandler
-from archivey.internal import format_table
-from archivey.internal.backends import udif
+from archivey.internal import backends as backends_package, format_table
 from archivey.internal.registry import get_registry
 from archivey.types import ArchiveFormat
-
-# The readers the plugin plan still has to move out of core.
-_HANDLER_MODULES = (
-    "dmg_reader",
-    "iso_reader",
-    "squashfs_reader",
-)
-
-
-def _module_file(name: str) -> Path:
-    module = importlib.import_module(f"archivey.internal.backends.{name}")
-    assert module.__file__ is not None
-    return Path(module.__file__)
-
+from tests.conftest import requires
 
 # The calls that put a format in the registry.
 _REGISTRATION_CALLS = frozenset(
@@ -53,59 +36,36 @@ def test_no_backend_module_registers_itself() -> None:
     its entry in the table: one that called ``register_entry`` or
     ``register_reader`` itself would fail here, and would register out of table order
     whenever something imported it before the registry's first use."""
-    backends = _module_file("iso_reader").parent
+    root = Path(backends_package.__path__[0])
     assert [
-        path.relative_to(backends).as_posix()
-        for path in sorted(backends.rglob("*.py"))
+        path.relative_to(root).as_posix()
+        for path in sorted(root.rglob("*.py"))
         if _uses_a_registration_call(path)
     ] == []
 
 
-@pytest.mark.parametrize("name", _HANDLER_MODULES)
-def test_the_reader_module_does_not_register_itself(name: str) -> None:
-    tree = ast.parse(_module_file(name).read_text(encoding="utf-8"))
-    used = {
-        alias.name
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom)
-        for alias in node.names
-    } | {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
-    assert not used & _REGISTRATION_CALLS
+def test_core_has_no_reader_written_against_the_plugin_interface() -> None:
+    """Each is in a package of archivey's own, and core keeps its hint."""
+    entries = format_table.CORE_FORMATS
+    assert [e for e in entries if isinstance(e, format_table.HandlerEntry)] == []
 
 
-def test_the_table_lists_each_handler_module_once() -> None:
-    modules = [
-        entry.handler.partition(":")[0].rpartition(".")[2]
-        for entry in format_table.CORE_FORMATS
-        if isinstance(entry, format_table.HandlerEntry)
-    ]
-    assert sorted(modules) == sorted(_HANDLER_MODULES)
-
-
-def test_each_table_entry_names_a_handler_class() -> None:
-    for entry in format_table.CORE_FORMATS:
-        if isinstance(entry, format_table.HandlerEntry):
-            handler = format_table.load(entry.handler)
-            assert isinstance(handler, type) and issubclass(handler, FormatHandler)
-
-
+@requires("archivey_dmg")
 def test_the_dmg_trailer_is_the_koly_block_udif_parses() -> None:
-    (dmg,) = (
-        entry
-        for entry in format_table.CORE_FORMATS
-        if isinstance(entry, format_table.HandlerEntry)
-        and entry.handler.endswith(":DmgHandler")
-    )
+    from archivey_dmg import udif
+
+    dmg = format_table.handler_entry(ArchiveFormat("dmg"))
+    assert dmg is not None
     koly = dmg.trailers[0]
     assert koly.magic == udif.KOLY_SIGNATURE
     assert koly.length == udif.KOLY_SIZE
-    assert koly.format == ArchiveFormat.DMG
+    assert koly.format == ArchiveFormat("dmg")
 
 
 def test_the_registry_has_the_table_declarations() -> None:
     registry = get_registry()
     trailers = {t.magic for t in registry.trailer_entries()}
-    assert udif.KOLY_SIGNATURE in trailers
+    assert any(magic.startswith(b"koly") for magic in trailers)
     assert b"cdsaencr" in trailers
     refinements = registry.magic_refinements()[ArchiveFormat("xar")]
     assert [fmt for fmt, _ in refinements] == [ArchiveFormat("pkg")]

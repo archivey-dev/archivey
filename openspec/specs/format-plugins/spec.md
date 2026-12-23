@@ -509,7 +509,7 @@ one that differs only in case or in `-` for `_`, or is a constant's name (`seven
 | Case | Expected |
 | --- | --- |
 | Plugin container named `"zip"`, `"Zip"`, `"xz"`, `"raw-stream"` or `"seven_z"` | `ArchiveyUsageError` |
-| Plugin codec named `"zip"` or `"z"` (`"Z"` is a built-in stream) | `ArchiveyUsageError` |
+| Plugin codec named `"zip"` or `"z"` (archivey keeps `"Z"` for `archivey-legacy-formats`) | `ArchiveyUsageError` |
 | Plugin extension `".tar"` | `ArchiveyUsageError` |
 | Same plugin registered twice | `ArchiveyUsageError` |
 

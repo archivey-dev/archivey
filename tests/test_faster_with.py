@@ -12,7 +12,8 @@ from archivey.internal.open_names import core_names
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.deps import LazyOptional
 from archivey.types import FormatSupport, OptionalLibrary
-from tests.conftest import requires
+from tests import moved_formats
+from tests.conftest import has_package, requires
 
 
 def _absent(monkeypatch: pytest.MonkeyPatch, *names: OptionalLibrary) -> None:
@@ -89,6 +90,7 @@ def test_use_rapidgzip_off_drops_it_for_bzip2_too(
     assert _names(ArchiveFormat.BZ2, config) == []
 
 
+@requires("archivey_compressors")
 def test_lzo_and_snappy_report_their_python_fallbacks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -99,9 +101,10 @@ def test_lzo_and_snappy_report_their_python_fallbacks(
         OptionalLibrary.GOOGLE_CRC32C,
         OptionalLibrary.CRC32C,
     )
-    assert _names(ArchiveFormat.LZOP) == ["compress_utils"]
-    assert _names(ArchiveFormat.SQUASHFS) == ["compress_utils"]
-    assert _names(ArchiveFormat.SNAPPY) == ["compress_utils", "google_crc32c"]
+    assert _names(moved_formats.LZOP) == ["compress_utils"]
+    if has_package("archivey_disk_images"):
+        assert _names(ArchiveFormat("squashfs")) == ["compress_utils"]
+    assert _names(moved_formats.SNAPPY) == ["compress_utils", "google_crc32c"]
 
 
 def test_either_snappy_package_is_enough(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -117,7 +120,7 @@ def test_either_snappy_package_is_enough(monkeypatch: pytest.MonkeyPatch) -> Non
         OptionalLibrary.CRC32C,
         LazyOptional(OptionalLibrary.CRC32C, present=True),
     )
-    assert _names(ArchiveFormat.SNAPPY) == []
+    assert _names(moved_formats.SNAPPY) == []
 
 
 def test_installed_speedups_leave_it_empty(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -146,6 +149,7 @@ def test_unreadable_formats_have_no_speedups(monkeypatch: pytest.MonkeyPatch) ->
             assert availability.faster_with == (), fmt
 
 
+@requires("archivey_compressors")
 def test_snappy_reports_the_package_the_policy_leaves_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -163,17 +167,18 @@ def test_snappy_reports_the_package_the_policy_leaves_on(
     config = ArchiveyConfig(
         formats=FormatPolicy(exclude_libraries={"compress_utils", "google_crc32c"})
     )
-    found = format_availability(ArchiveFormat.SNAPPY, config=config).faster_with
+    found = format_availability(moved_formats.SNAPPY, config=config).faster_with
     assert [(str(m.name), m.reason) for m in found] == [("cramjam", ""), ("crc32c", "")]
     assert found[0].install_hint == "pip install cramjam"
 
 
+@requires("archivey_compressors")
 def test_snappy_reports_the_policy_when_it_turns_every_package_off() -> None:
     config = ArchiveyConfig(
         formats=FormatPolicy(
             exclude_libraries={"compress_utils", "cramjam", "google_crc32c", "crc32c"}
         )
     )
-    found = format_availability(ArchiveFormat.SNAPPY, config=config).faster_with
+    found = format_availability(moved_formats.SNAPPY, config=config).faster_with
     assert [str(m.name) for m in found] == ["compress_utils", "google_crc32c"]
     assert all(m.reason == EXCLUDED_REASON for m in found)

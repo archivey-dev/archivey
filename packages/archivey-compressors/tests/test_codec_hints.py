@@ -1,0 +1,30 @@
+"""``codecs/codec_hints.py`` in archivey repeats what this package's handlers declare, so
+that a listing needs no import of the handler. The two must agree."""
+
+from __future__ import annotations
+
+import pytest
+
+from archivey.formats import CodecHandler
+from archivey.internal.codec_adapter import PackagedCodec
+from archivey.internal.streams.codecs.codec_hints import CODEC_HINTS
+from archivey.internal.streams.codecs.registry import stream_codecs
+
+_ENTRIES = [c for c in stream_codecs() if isinstance(c, PackagedCodec) and c.hint]
+
+
+def test_every_hint_is_of_a_codec_that_is_registered() -> None:
+    assert {entry.codec for entry in _ENTRIES} == set(CODEC_HINTS)
+
+
+@pytest.mark.parametrize("entry", _ENTRIES, ids=lambda e: str(e.name))
+def test_a_hint_repeats_what_the_handler_declares(entry: PackagedCodec) -> None:
+    handler = type(entry.handler)
+    hint = entry.hint
+    assert hint is not None
+    assert issubclass(handler, CodecHandler)
+    assert [(m.offset, m.magic) for m in entry.magic] == [
+        (m.offset, m.data) for m in handler.magic
+    ]
+    assert hint.checks_content is handler.checks_content
+    assert hint.checks_frames is (handler.frame_check is not None)

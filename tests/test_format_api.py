@@ -313,7 +313,7 @@ def _sfx_zip() -> bytes:
         pytest.param(
             _hybrid_iso,
             Magic(510, b"\x55\xaa"),
-            ArchiveFormat.ISO,
+            ArchiveFormat("iso"),
             id="far-magic",
             marks=requires("pycdlib"),
         ),
@@ -1660,9 +1660,9 @@ def test_decompress_stream_format_reads_as_its_files_do(
 def _one_stream_data(method: StreamFormat, data: bytes) -> bytes:
     if method is StreamFormat.ZSTD:
         return _compress(CompressionAlgorithm.ZSTD, data)
-    if method is StreamFormat.LZ4:
+    if method == StreamFormat("lz4"):
         return _compress(CompressionAlgorithm.LZ4, data)
-    if method is StreamFormat.BROTLI:
+    if method == StreamFormat("br"):
         return _compress(CompressionAlgorithm.BROTLI, data)
     return _stream(method, data)
 
@@ -1674,8 +1674,8 @@ _ONE_STREAM_PARAMS = [
     StreamFormat.XZ,
     StreamFormat.LZMA_ALONE,
     pytest.param(StreamFormat.ZSTD, marks=requires_zstd()),
-    pytest.param(StreamFormat.LZ4, marks=requires("lz4")),
-    pytest.param(StreamFormat.BROTLI, marks=requires("brotli")),
+    pytest.param(StreamFormat("lz4"), marks=requires("lz4")),
+    pytest.param(StreamFormat("br"), marks=requires("brotli")),
 ]
 
 
@@ -1706,7 +1706,7 @@ def test_one_stream_refuses_data_after_the_end(
     [
         StreamFormat.XZ,
         pytest.param(StreamFormat.ZSTD, marks=requires_zstd()),
-        pytest.param(StreamFormat.LZ4, marks=requires("lz4")),
+        pytest.param(StreamFormat("lz4"), marks=requires("lz4")),
     ],
 )
 def test_one_stream_reads_the_continuations_its_format_defines(

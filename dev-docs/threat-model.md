@@ -522,7 +522,7 @@ data its pass keeps for link targets beside it.
   are not FILE never become members; their bound is `_RAR5_QO_PAYLOAD_MAX` (16 MiB,
   `internal/backends/rar/rar5.py`) and their parse is linear.
 - ISO checks both caps while its parsers build the trees, inside `open_archive`
-  (`internal/backends/iso9660.py`, `udf.py`). Every directory tree of the image is
+  (`archivey_disk_images/iso9660.py`, `udf.py`). Every directory tree of the image is
   parsed there, several times its stored size in Python objects per record, so the
   post-open tracker came too late (with `pycdlib`, 3000 records under `max_members=10`
   peaked at about 18 times the image). The parser counts, per volume descriptor tree,
@@ -680,13 +680,13 @@ less per stored byte than a minimal ISO 9660 record.
 `::test_rar3_compressed_comments_over_metadata_budget_refused_before_decode`,
 `::test_rar5_qo_non_file_records_parse_in_linear_time`; `tests/test_link_target_cap.py`;
 `tests/test_tar_header_memory.py`;
-`tests/test_iso.py::test_listing_limits_count_records_as_the_trees_are_parsed`,
+`packages/archivey-disk-images/tests/test_iso.py::test_listing_limits_count_records_as_the_trees_are_parsed`,
 `::test_listing_limits_count_directory_record_bytes_at_open`;
 `tests/test_audit2_iso_dir_detect.py::test_iso_listing_limits_bound_the_memory_spent_at_open`,
 `::test_iso_shared_continuation_area_does_not_multiply_memory_at_open`,
 `::test_iso_max_metadata_bytes_counts_a_shared_continuation_each_time`;
-`tests/test_iso_metadata_bounds.py`;
-`tests/test_iso9660_parser.py::test_directories_that_claim_more_than_the_image_are_refused_unread`,
+`packages/archivey-disk-images/tests/test_iso_metadata_bounds.py`;
+`packages/archivey-disk-images/tests/test_iso9660_parser.py::test_directories_that_claim_more_than_the_image_are_refused_unread`,
 `::test_a_large_directory_is_read_a_chunk_at_a_time`.
 
 #### Allocations sized by a header field
@@ -754,14 +754,14 @@ the first short read.
 
 **Tests.** `tests/test_tar.py::test_extended_header_size_does_not_drive_the_allocation`;
 `tests/test_tar_parser.py::test_extended_header_is_charged_before_it_is_read`;
-`tests/test_iso.py::test_directory_data_length_does_not_drive_the_allocation`,
+`packages/archivey-disk-images/tests/test_iso.py::test_directory_data_length_does_not_drive_the_allocation`,
 `::test_a_path_source_refuses_the_same_image`,
 `::test_a_refused_path_source_does_not_hold_its_handle`;
-`tests/test_iso_metadata_bounds.py`:
+`packages/archivey-disk-images/tests/test_iso_metadata_bounds.py`:
 `::test_a_continuation_area_past_its_block_is_not_read`,
 `::test_a_chained_continuation_area_past_its_block_is_not_read`,
 `::test_a_path_table_size_past_the_image_reads_nothing`;
-`tests/test_iso9660_parser.py::test_directories_that_claim_more_than_the_image_are_refused_unread`;
+`packages/archivey-disk-images/tests/test_iso9660_parser.py::test_directories_that_claim_more_than_the_image_are_refused_unread`;
 `tests/test_seekable_streams.py::test_xz_index_scan_reads_a_huge_declared_index_in_chunks`,
 `::test_xz_open_archive_with_a_huge_declared_index_stays_small`.
 
@@ -1068,21 +1068,21 @@ unchanged, and no handler swallows or reclassifies an unknown exception.
 
 **Mechanism.** Each backend translates its library's exceptions. ISO has none to
 translate: its parsers raise archivey's own errors, and a bit-flip campaign checks that
-nothing else escapes (`tests/test_iso9660_parser.py`). Advisories
-that are not errors are `Diagnostic` values with stable codes and a per-code policy
-(`IGNORE` / `COLLECT` / `RAISE`), attached to the surface they concern, with logging as
-the zero-configuration projection. Native
-decoders known to crash on crafted input run in a child process: the rapidgzip
-accelerator for gzip, zlib, raw DEFLATE and bzip2 (`internal/streams/codecs/rapidgzip_child.py`), and
-every PPMd member (`internal/streams/codecs/ppmd_child.py`), unless `process_isolation` is
+nothing else escapes (`packages/archivey-disk-images/tests/test_iso9660_parser.py`).
+Advisories that are not errors are `Diagnostic` values with stable codes and a per-code
+policy (`IGNORE` / `COLLECT` / `RAISE`), attached to the surface they concern, with
+logging as the zero-configuration projection. Native decoders known to crash on crafted
+input run in a child process: the rapidgzip accelerator for gzip, zlib, raw DEFLATE and
+bzip2 (`internal/streams/codecs/rapidgzip_child.py`), and every PPMd member
+(`internal/streams/codecs/ppmd_child.py`), unless `process_isolation` is
 `NONE`. libbzip3 runs there too, as a precaution rather than for a known crash: it had
 seven memory-safety CVEs in 2023, and archivey checks each block's framing before the
-native call (`internal/streams/codecs/bzip3_codec.py`); `NATIVE_DECODERS` moves every other native decoder there too
-(`internal/streams/codecs/decoder_child.py`). A fault signal there becomes
-`CorruptionError` and costs only the member; a crash in a reused child is re-run in a
-fresh one before it is charged. A rapidgzip child stopped at its memory cap
-([Decoder memory](#decoder-memory)) raises no error to the caller: the standard library
-reads the rest of the stream.
+native call (`archivey-compressors`' `bzip3_codec.py`); `NATIVE_DECODERS` moves every
+other native decoder there too (`internal/streams/codecs/decoder_child.py`). A fault
+signal there becomes `CorruptionError` and costs only the member; a crash in a reused
+child is re-run in a fresh one before it is charged. A rapidgzip child stopped at its
+memory cap ([Decoder memory](#decoder-memory)) raises no error to the caller: the
+standard library reads the rest of the stream.
 
 **Residual.** `MemoryError` passes through, and an in-process native decoder can still
 abort the process ([accepted](#a-native-decoder-crash-or-memoryerror)).
@@ -1137,8 +1137,9 @@ open, in any tree.
 Disclosure goes through GitHub private vulnerability reporting ([`SECURITY.md`](../SECURITY.md)).
 OSS-Fuzz [waits until archivey has more users](#oss-fuzz).
 
-**Tests.** `tests/test_iso.py::test_a_directory_cycle_does_not_hang` (plain, Rock
-Ridge and Joliet), `::test_a_udf_directory_cycle_is_refused_at_open` (UDF).
+**Tests.**
+`packages/archivey-disk-images/tests/test_iso.py::test_a_directory_cycle_does_not_hang`
+(plain, Rock Ridge and Joliet), `::test_a_udf_directory_cycle_is_refused_at_open` (UDF).
 `tests/test_cve_regressions_7z_rar.py` replays published 7z and RAR reader advisories
 on hand-built headers: a COPY folder short of its size, a cyclic coder graph, huge
 declared counts (with an allocation bound), pack-stream counts that must parse in
@@ -1280,8 +1281,9 @@ and its `max_decode_input` charge, so the aggregate bound above holds. Measured 
 MiB script carpeted with gzip headers that pass the check, each followed by junk: the
 probe reads 64 KiB of input and fails, and detection answers `GZ` in 3 ms.
 
-**Tests.** `tests/test_brotli_framing_gate.py`, `tests/test_detection_workspace.py` (the
-`*budget*` and receipt tests), the Atheris `detect_format` target. Investigation:
+**Tests.** `packages/archivey-compressors/tests/test_brotli_framing_gate.py`,
+`tests/test_detection_workspace.py` (the `*budget*` and receipt tests), the Atheris
+`detect_format` target. Investigation:
 [`investigations/brotli-content-probe-results.md`](investigations/brotli-content-probe-results.md).
 
 ### External programs get a fixed command line

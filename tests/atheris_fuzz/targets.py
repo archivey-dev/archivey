@@ -257,7 +257,7 @@ def iso_open_one(data: bytes) -> None:
     """List an ISO and read the first files. The directory walk is not the only path."""
     try:
         with open_archive(
-            io.BytesIO(data), format=ArchiveFormat.ISO, config=_FUZZ_CONFIG
+            io.BytesIO(data), format=ArchiveFormat("iso"), config=_FUZZ_CONFIG
         ) as arc:
             _sample_seekable(
                 arc, max_reads=_MAX_MEMBER_READS, max_bytes=_MAX_ZIP_READ_BYTES
@@ -271,7 +271,7 @@ def squashfs_open_one(data: bytes) -> None:
     the directory walk, then data and fragment blocks."""
     try:
         with open_archive(
-            io.BytesIO(data), format=ArchiveFormat.SQUASHFS, config=_FUZZ_CONFIG
+            io.BytesIO(data), format=ArchiveFormat("squashfs"), config=_FUZZ_CONFIG
         ) as arc:
             _sample_seekable(
                 arc, max_reads=_MAX_MEMBER_READS, max_bytes=_MAX_ZIP_READ_BYTES
@@ -287,7 +287,7 @@ def dmg_open_one(data: bytes) -> None:
     try:
         with open_archive(
             io.BytesIO(data),
-            format=ArchiveFormat.DMG,
+            format=ArchiveFormat("dmg"),
             config=_FUZZ_CONFIG,
             password=_PASSWORD_CANDIDATES,
         ) as arc:

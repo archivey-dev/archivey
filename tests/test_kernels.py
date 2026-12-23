@@ -56,9 +56,7 @@ from archivey.internal.streams.codecs import (
     decoder_child,
     decoder_worker,
     deps,
-    lzop_codec,
 )
-from archivey.internal.streams.codecs.adc_decoder import adc_decompress
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
 from archivey.internal.streams.codecs.bcj2_filter import (
     _BLOCK as _BCJ2_BLOCK,
@@ -69,16 +67,8 @@ from archivey.internal.streams.codecs.decoder_child import (
     rebuild_error,
 )
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED, Natives
-from archivey.internal.streams.codecs.lzfse_decoder import (
-    lzfse_decompress,
-    lzvn_decompress,
-)
 from archivey.internal.streams.codecs.lzma_filter_decoder import (
     branch_maker,
-)
-from archivey.internal.streams.codecs.lzo_decoder import (
-    LzoError,
-    lzo1x_decompress_python,
 )
 from archivey.internal.streams.codecs.riscv_filter import FILTER_RISCV
 from archivey.speedups import LzwFactory
@@ -90,6 +80,12 @@ from tests.lha_util import Member, archive
 from tests.streams_util import make_unix_compress
 from tests.zipcrypto import build_stored_zipcrypto_zip, build_zipcrypto_zip
 
+if has_package("archivey_dmg"):
+    from archivey_dmg.adc_decoder import adc_decompress
+    from archivey_dmg.lzfse_decoder import lzfse_decompress, lzvn_decompress
+if has_package("archivey_compressors"):
+    from archivey_compressors import lzop_codec
+    from archivey_compressors.lzo_decoder import LzoError, lzo1x_decompress_python
 if has_package("archivey_legacy_formats"):
     from archivey_legacy_formats import unix_compress_decoder as lzw_twin
     from archivey_legacy_formats.lzh_decoder import decompressor as lzh_decompressor
@@ -729,6 +725,7 @@ def lzo1x_decompressor(
 _LZO_BLOCK = bytes([19]) + b"ab" + b"\x20" + bytes(3) + bytes([200, 4, 0]) + b"\x11\0\0"
 
 
+@requires("archivey_compressors")
 def test_lzo_uses_the_kernel_unless_switched_off_or_no_child(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -759,6 +756,7 @@ def test_lzo_uses_the_kernel_unless_switched_off_or_no_child(
     assert lzo1x_decompressor(frozenset(), IN_PROCESS) is lzo1x_decompress_python
 
 
+@requires("archivey_compressors")
 def test_an_lzo_block_shorter_than_its_limit_is_decoded_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -772,6 +770,7 @@ def test_an_lzo_block_shorter_than_its_limit_is_decoded_once(
         decode(_LZO_BLOCK, 999)
 
 
+@requires("archivey_compressors")
 def test_an_lzop_read_lists_the_kernel_it_used(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -785,6 +784,7 @@ def test_an_lzop_read_lists_the_kernel_it_used(
         ]
 
 
+@requires("archivey_compressors")
 def test_a_panic_in_an_lzo_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake(monkeypatch, lzo1x=1)
     _FakeLzo1x.panic = True
@@ -803,18 +803,14 @@ def test_a_panic_in_an_lzo_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -
     assert _FakeLzo1x.calls == []
 
 
-@pytest.mark.parametrize("codecs", [True, False], ids=["rust", "python"])
 @pytest.mark.parametrize("sizes", [{}, {"out_size": 3, "max_size": 3}])
 def test_lzo_takes_exactly_one_size(
-    monkeypatch: pytest.MonkeyPatch, codecs: bool, sizes: dict[str, int]
+    monkeypatch: pytest.MonkeyPatch, sizes: dict[str, int]
 ) -> None:
-    """Both sides refuse a call with both sizes or neither, before decoding."""
-    _fake(monkeypatch, lzo1x=1)
-    excluded = frozenset() if codecs else EXCLUDED
-    lzo = kernels.lzo1x(excluded, isolated=False)
-    assert (lzo.library is not None) is codecs
+    """A call with both sizes or neither is refused before decoding."""
+    decompress = rust.lzo1x_decompress(_fake(monkeypatch, lzo1x=1))
     with pytest.raises(TypeError, match="exactly one of out_size= and max_size="):
-        lzo.decompress(_LZO_BLOCK, **sizes)
+        decompress(_LZO_BLOCK, **sizes)
     assert _FakeLzo1x.calls == []
 
 
@@ -940,8 +936,9 @@ def decoder(
 ) -> Callable[[bytes, int], bytes]:
     """DMG's ADC, LZFSE or LZVN decoder (``udif.apple_decoder``) for a reader whose
     policy turns ``excluded`` off, under ``NATIVE_DECODERS`` when ``isolated``."""
+    from archivey_dmg import udif
+
     from archivey.formats import ReaderContext
-    from archivey.internal.backends import udif
 
     config = ArchiveyConfig(
         formats=FormatPolicy(exclude_libraries=excluded),
@@ -964,6 +961,7 @@ def decoder(
     return udif.apple_decoder(context, name)
 
 
+@requires("archivey_dmg")
 def test_lzfse_uses_the_kernel_unless_switched_off_or_isolated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -992,6 +990,7 @@ def test_lzfse_uses_the_kernel_unless_switched_off_or_isolated(
     assert decoder("lzfse", frozenset(), isolated=False) is lzfse_decompress
 
 
+@requires("archivey_dmg")
 def test_adc_uses_the_kernel_unless_switched_off_or_isolated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1014,6 +1013,7 @@ def test_adc_uses_the_kernel_unless_switched_off_or_isolated(
     assert decoder("adc", frozenset(), isolated=False) is adc_decompress
 
 
+@requires("archivey_dmg")
 def test_an_adc_image_reads_through_the_kernel_unless_switched_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1030,6 +1030,7 @@ def test_an_adc_image_reads_through_the_kernel_unless_switched_off(
     assert {name for name, _size in calls} == {"adc"}
 
 
+@requires("archivey_dmg")
 def test_dmg_and_hfs_reads_use_the_kernels_unless_switched_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1052,6 +1053,7 @@ def test_dmg_and_hfs_reads_use_the_kernels_unless_switched_off(
     assert {name for name, _size in calls} == {"lzfse", "lzvn"}
 
 
+@requires("archivey_dmg")
 @pytest.mark.parametrize(
     ("name", "kernel", "match"),
     [
@@ -1073,6 +1075,7 @@ def test_a_panic_in_a_dmg_read_is_corruption_caused_by_it(
     assert isinstance(info.value.__cause__, PanicException)
 
 
+@requires("archivey_dmg")
 def test_opening_a_dmg_without_lzfse_runs_looks_up_no_kernel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1586,7 +1589,6 @@ def test_the_switch_gives_the_same_signature_on_both_sides() -> None:
         lambda e: kernels.filters(e, isolated=False).RiscvDecoder,
         lambda e: kernels.lzw(e, isolated=False) or lzw_twin.Decompressor,
         lambda e: kernels.bcj2(e, isolated=False).Decompressor,
-        lambda e: kernels.lzo1x(e, isolated=False).decompress,
     ):
         assert _params(build(frozenset())) == _params(build(EXCLUDED))
     with pytest.raises(TypeError):
@@ -1799,7 +1801,9 @@ def test_an_isolated_kernel_reads_a_buffer_as_its_own_bytes() -> None:
     block = _OtherByteArray(b"\x00" * 4)  # damaged as its own bytes
     outcomes = []
     for isolated in (False, True):
-        decode = kernels.lzo1x(frozenset(), isolated=isolated).decompress
+        module = kernels.decoding_kernels("lzo1x", frozenset(), isolated=isolated)
+        assert module is not None
+        decode = rust.lzo1x_decompress(module)
         try:
             outcomes.append(("ok", decode(block, max_size=64)))
         except CorruptionError as exc:
@@ -1878,15 +1882,15 @@ def _damaged_lzfse_runs_fail_the_same_way(
 ) -> None:
     """Flip one bit inside one of ``hfs-ULFO.dmg``'s LZFSE runs, ``flips`` times: a
     read with ``config`` gives the same bytes or error as the Python decoder."""
-    from tests.test_lzfse_decoder import _LZFSE, _tables
+    from tests.dmg_build import LZFSE, blkx_tables
 
     path = DMG_FIXTURES / "hfs-ULFO.dmg"
     raw = path.read_bytes()
     runs = [
         (off, length)
-        for _crc, table in _tables(path)
+        for _crc, table in blkx_tables(path)
         for kind, _sectors, off, length in table
-        if kind == _LZFSE
+        if kind == LZFSE
     ]
     rng = random.Random(seed)
     differing = 0

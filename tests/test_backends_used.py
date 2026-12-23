@@ -72,10 +72,12 @@ def test_a_replacement_plugin_is_named_by_its_class(tmp_path: Path) -> None:
     )
 
 
-def test_a_handler_archivey_ships_is_archivey() -> None:
-    from archivey.internal.backends.iso_reader import IsoHandler
+@requires("archivey_disk_images")
+def test_a_handler_is_named_by_its_class() -> None:
+    """One of archivey's own packages is named as any other package is."""
+    from archivey_disk_images.iso import IsoHandler
 
-    assert handler_name(IsoHandler) == "archivey"
+    assert handler_name(IsoHandler) == "archivey_disk_images.iso.IsoHandler"
     assert handler_name(StdlibZipPlugin()) == "tests.test_format_policy.StdlibZipPlugin"
 
 
@@ -109,7 +111,13 @@ def test_the_accelerator_is_listed_when_it_runs(tmp_path: Path) -> None:
 
 @requires("lz4")
 @pytest.mark.parametrize(
-    "fixture", [_FIXTURES / "sevenzip" / "lz4.7z", _FIXTURES / "squashfs" / "lz4.sqfs"]
+    "fixture",
+    [
+        _FIXTURES / "sevenzip" / "lz4.7z",
+        pytest.param(
+            _FIXTURES / "squashfs" / "lz4.sqfs", marks=requires("archivey_disk_images")
+        ),
+    ],
 )
 def test_lz4_is_listed_for_7z_and_squashfs(fixture: Path) -> None:
     with open_archive(fixture) as reader:
@@ -258,13 +266,14 @@ def test_a_unar_spawn_records_the_binary(
     assert usage.backends() == (BackendUse("program", "unar", "RAR", binary),)
 
 
+@requires("archivey_disk_images")
 def test_compress_utils_is_recorded_when_it_decodes_a_raw_lzo_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A SquashFS LZO image read by compress-utils lists it for ``lzo``; read in
     Python, it lists nothing for ``lzo``."""
     pytest.importorskip("compress_utils")
-    from archivey.internal.streams.codecs import lzop_codec
+    from archivey_compressors import lzop_codec
 
     image = _FIXTURES / "squashfs" / "lzo.sqfs"
     monkeypatch.setattr(lzop_codec, "_kernel", lambda call: None)
@@ -276,7 +285,7 @@ def test_compress_utils_is_recorded_when_it_decodes_a_raw_lzo_block(
                 if member.is_file:
                     reader.read(member)
             used = reader.backends_used
-        lzo = [use for use in used if use.used_for == "lzo"]
+        lzo = [use for use in used if (use.kind, use.used_for) == ("library", "lzo")]
         assert lzo == (
             [BackendUse("library", "compress_utils", "lzo")] if listed else []
         )

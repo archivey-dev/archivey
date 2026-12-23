@@ -49,7 +49,9 @@ from archivey.internal.format_adapter import register_hint, registration_scope
 from archivey.internal.format_table import HandlerEntry
 from archivey.internal.registry import get_registry
 from archivey.types import FormatSupport, TrailerSignature
+from tests.moved_formats import OUR_PROVIDERS
 from tests.plugin_packages import ZOO_MAGIC, ZOO_MANIFEST, install, zoo_package
+from tests.streams_util import SourceStop, StoppingSource
 from tests.test_codec_api import ToyHandler, toy_compress
 
 ZOO = ArchiveFormat("zoo")
@@ -90,7 +92,7 @@ def _load() -> None:
 
 
 def _only_archivey() -> ArchiveyConfig:
-    return ArchiveyConfig(formats=FormatPolicy(providers={"archivey"}))
+    return ArchiveyConfig(formats=FormatPolicy(providers=OUR_PROVIDERS))
 
 
 # -- the package is missing ------------------------------------------------------------
@@ -132,7 +134,7 @@ def test_a_format_read_in_one_pass_is_known_inside_a_stream(site: Path) -> None:
 def test_a_policy_may_name_the_format_and_refuses_it_first() -> None:
     for policy in (
         FormatPolicy(exclude={ContainerFormat("zoo")}),
-        FormatPolicy(providers={"archivey"}),
+        FormatPolicy(providers=OUR_PROVIDERS),
         FormatPolicy.COMMON,
     ):
         assert not policy.allows(ZOO)
@@ -299,7 +301,7 @@ def test_a_missing_package_is_not_among_what_was_not_tried(
 ) -> None:
     register_hint(get_registry(), SEQUENTIAL)
     register_codec(ToyHandler, provider="toy-dist")
-    names = {"archivey", "toy-dist"} if allowed else {"archivey"}
+    names = {*OUR_PROVIDERS, "toy-dist"} if allowed else OUR_PROVIDERS
     config = ArchiveyConfig(formats=FormatPolicy(providers=names))
     with pytest.raises(FormatDetectionError) as info:
         detect_format(io.BytesIO(bytes(600)), config=config)
@@ -384,6 +386,7 @@ def test_an_installed_package_that_was_not_loaded_says_so(
     ("change", "reason"),
     [
         ({}, "keeps the name 'zoo' for the package archivey-zoo"),
+        ({'"zoo"': '"zoo"\nsalvage = true'}, "keeps the name 'zoo'"),
         ({'"zoo"': '"menagerie"'}, "signature"),
     ],
 )
@@ -580,6 +583,24 @@ def test_a_check_that_fails_says_no(
     with caplog.at_level("WARNING", logger="archivey.detection"):
         assert detect_format(io.BytesIO(PACKAGE_DATA)).format == ZOO
     assert "zoo_plugin.pkg:is_package" in caplog.text
+
+
+@pytest.mark.parametrize("catches", [False, True])
+def test_what_the_source_raises_in_a_check_ends_the_detection(
+    site: Path, caplog: pytest.LogCaptureFixture, catches: bool
+) -> None:
+    """It is no failure of the check, even one that catches every error."""
+    read = "return peek(100_000)[6:].startswith(b'package')"
+    if catches:
+        read = f"try:\n        {read}\n    except Exception:\n        return False"
+    _install_refining(
+        site, PKG.replace('return peek(14)[6:].startswith(b"package")', read)
+    )
+    data = PACKAGE_DATA + bytes(200_000)
+    assert detect_format(io.BytesIO(data)).format == ZOOPKG
+    with pytest.raises(SourceStop):
+        detect_format(StoppingSource(data, 50_000))
+    assert not caplog.records
 
 
 def test_a_refinement_the_table_does_not_have_is_left_out(site: Path) -> None:

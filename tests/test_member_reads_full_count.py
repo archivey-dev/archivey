@@ -92,7 +92,7 @@ def _ar() -> bytes:
 
 
 def _zisofs() -> bytes:
-    from tests.test_iso import _zisofs_image
+    from tests.iso_util import zisofs_image as _zisofs_image
 
     return _zisofs_image(_DATA)
 
@@ -165,6 +165,7 @@ def _built_params() -> list[object]:
     ]
 
 
+@requires_for("archivey_disk_images", "iso")
 @requires_for("archivey_package_formats", "cpio", "ar")
 @pytest.mark.parametrize("seekable_members", [False, True], ids=["plain", "seekable"])
 @pytest.mark.parametrize("key", _built_params())

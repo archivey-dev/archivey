@@ -38,6 +38,9 @@ MAKESELF = ArchiveFormat("makeself")
 XAR = ArchiveFormat("xar")
 PKG = ArchiveFormat("pkg")
 CAB = ArchiveFormat("cab")
+ISO = ArchiveFormat("iso")
+SQUASHFS = ArchiveFormat("squashfs")
+DMG = ArchiveFormat("dmg")
 PBZX = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("pbzx"))
 DOT_Z = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("Z"))
 
@@ -66,8 +69,9 @@ def _module(name: str) -> str:
 def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
     """archivey recognises the format from its own copy where the package is missing, so
     the copy has to be right. ``speedup_codecs`` is archivey's alone, and so are
-    ``probe``, a check of its own that stands in for a signature, and the search behind
-    a stub, which archivey runs itself."""
+    ``probe``, a check of its own that stands in for a signature, the search behind a
+    stub, which archivey runs itself, what it says of a replacement reader, a trailer,
+    and which methods one method decodes too."""
     module = _module(name)
     path = PACKAGES[name] / "src" / module / "archivey-manifest.toml"
     manifest = read_manifest(path.read_bytes(), package=module)
@@ -82,6 +86,9 @@ def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
             stub_validator=None,
             stub_parser_scans=False,
             replaceable=False,
+            refused_for_replacement=None,
+            trailers=(),
+            also_decodes=(),
         )
         for hint in HINTED_FORMATS
         if hint.handler == name
@@ -140,13 +147,16 @@ def test_every_hinted_format_has_a_package_here() -> None:
 
 def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
     """The format table is that place, with the deprecated constants and the ``Codec``
-    keys of its codec rows (``base.py``). ``core.py`` and ``volumes.py`` know how an ARJ
+    keys of its codec rows (``base.py``), and what archivey knows of a codec beyond its
+    row (``codec_hints.py``, and ``format_adapter.py`` for Brotli, which a reader may
+    ask to decode as one stream). ``core.py`` and ``volumes.py`` know how an ARJ
     volume set is named, which no package can say yet. Any other (a list of containers,
     a check on a name) would be a rule no other plugin gets."""
     names = {hint.format.container.value for hint in HINTED_FORMATS}
     names |= {row.stream.value for row in CORE_CODECS if row.package and row.stream}
-    # A letter says too little to look for: volumes.py has it of a split ZIP's .Z01.
-    names -= {"Z"}
+    # A letter says too little to look for: volumes.py has it of a split ZIP's .Z01. LZ4
+    # and LZO are compression methods too, which archivey's own formats use.
+    names -= {"Z", "lz4", "lzo"}
     found = []
     for path in sorted((REPO_ROOT / "src" / "archivey").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -157,7 +167,9 @@ def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
                 found.append(path.name)
     assert sorted(set(found)) == [
         "base.py",
+        "codec_hints.py",
         "core.py",
+        "format_adapter.py",
         "format_table.py",
         "types.py",
         "volumes.py",
@@ -229,6 +241,16 @@ def test_an_rpm_without_the_package_is_refused_by_name(tmp_path: Path) -> None:
         (lambda: ArchiveFormat.PBZX, PBZX, "archivey_package_formats.PBZX"),
         (lambda: StreamFormat.PBZX, PBZX.stream, 'StreamFormat("pbzx")'),
         (lambda: ArchiveFormat.Z, DOT_Z, "archivey_legacy_formats.Z"),
+        (lambda: ArchiveFormat.ISO, ISO, "archivey_disk_images.ISO"),
+        (lambda: ContainerFormat.ISO, ISO.container, 'ContainerFormat("iso")'),
+        (lambda: ArchiveFormat.SQUASHFS, SQUASHFS, "archivey_disk_images.SQUASHFS"),
+        (
+            lambda: ContainerFormat.SQUASHFS,
+            SQUASHFS.container,
+            'ContainerFormat("squashfs")',
+        ),
+        (lambda: ArchiveFormat.DMG, DMG, "archivey_dmg.DMG"),
+        (lambda: ContainerFormat.DMG, DMG.container, 'ContainerFormat("dmg")'),
         (lambda: StreamFormat.UNIX_COMPRESS, DOT_Z.stream, 'StreamFormat("Z")'),
     ],
 )
@@ -238,8 +260,15 @@ def test_a_moved_constant_works_and_warns(
     with pytest.warns(DeprecationWarning, match=re.escape(instead)) as caught:
         assert read() == value
     [warning] = caught
-    package = "legacy" if value in (DOT_Z, DOT_Z.stream) else "package"
-    assert f"archivey-{package}-formats" in str(warning.message)
+    if value in (DOT_Z, DOT_Z.stream):
+        package = "archivey-legacy-formats"
+    elif value in (ISO, ISO.container, SQUASHFS, SQUASHFS.container):
+        package = "archivey-disk-images"
+    elif value in (DMG, DMG.container):
+        package = "archivey-dmg"
+    else:
+        package = "archivey-package-formats"
+    assert package in str(warning.message)
     assert warning.filename == __file__
 
 

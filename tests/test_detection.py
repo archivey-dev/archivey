@@ -27,6 +27,7 @@ from archivey.internal.source import ArchiveSource
 from archivey.internal.streams import codecs as codecs_module
 from archivey.internal.streams.streamtools import source_name
 from archivey.types import MagicSignature, StreamFormat
+from tests import moved_formats
 from tests.conftest import requires, requires_binary, requires_zstd, zstd_backend
 from tests.detection_cost_util import within_budget
 from tests.streams_util import DOT_Z, NonSeekableBytesIO
@@ -319,7 +320,7 @@ def test_brotli_detected_by_content_probe() -> None:
 
     data = brotli.compress(b"some brotli payload to decode")
     info = detect_format(io.BytesIO(data), config=ALWAYS_PROBE)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.confidence == DetectionConfidence.PROBABLE
     assert info.detected_by == "content_probe"
 
@@ -337,7 +338,7 @@ def test_brotli_probe_skipped_when_backend_missing(
     path = tmp_path / "thing.br"
     path.write_bytes(b"not a brotli stream, just bytes")
     info = detect_format(path)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.confidence == DetectionConfidence.GUESS
     assert info.detected_by == "extension"
 
@@ -694,7 +695,7 @@ def test_iso_detected_via_extended_window() -> None:
     iso.write_fp(out)
     iso.close()
     info = detect_format(io.BytesIO(out.getvalue()))
-    assert info.format == ArchiveFormat.ISO
+    assert info.format == ArchiveFormat("iso")
     assert info.confidence == DetectionConfidence.CERTAIN
     assert info.detected_by == "magic"
 
@@ -824,7 +825,7 @@ _LZ4_LEGACY = bytes.fromhex("02214c180d000000c06c7a34207061796c6f61640a")
 def test_lz4_behind_skippable_frames(stream: bytes, skipped: int) -> None:
     data = b"".join(_skippable_frame(b"s" * (5 + i)) for i in range(skipped)) + stream
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.LZ4
+    assert info.format == moved_formats.LZ4
     assert info.detected_by == "magic"
     assert info.confidence == DetectionConfidence.CERTAIN
     with open_archive(io.BytesIO(data)) as reader:
@@ -1113,7 +1114,7 @@ def _system_area_the_brotli_probe_accepts(source_length: int) -> bytes:
     from archivey.internal.detection_workspace import DETECTION_LIMIT
     from archivey.internal.streams.codecs import stream_codec_for_format
 
-    probe = stream_codec_for_format(StreamFormat.BROTLI)
+    probe = stream_codec_for_format(StreamFormat("br"))
     for seed in range(256):
         candidate = random.Random(seed).randbytes(_ISO_SYSTEM_AREA)
         if probe.content_probe(
@@ -1133,7 +1134,7 @@ def test_bootable_iso_is_not_claimed_by_the_content_probe() -> None:
     length = len(_iso_bytes(b"\x00" * _ISO_SYSTEM_AREA))
     data = _iso_bytes(_system_area_the_brotli_probe_accepts(length))
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.ISO
+    assert info.format == ArchiveFormat("iso")
     assert info.detected_by == "magic"
     assert info.confidence == DetectionConfidence.CERTAIN  # pre-ledger
 
@@ -1145,7 +1146,7 @@ def test_zeroed_system_area_iso_still_detected() -> None:
     # before any probe runs.
     data = _iso_bytes(b"\x00" * _ISO_SYSTEM_AREA)
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.ISO
+    assert info.format == ArchiveFormat("iso")
     assert info.detected_by == "magic"
     assert info.confidence == DetectionConfidence.CERTAIN  # pre-ledger
 

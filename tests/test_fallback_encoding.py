@@ -270,6 +270,7 @@ def test_a_name_through_the_fallback_is_reported_with_its_codec(build, own) -> N
     assert _name_encodings(build("caf\u00e9".encode()), config=config) == [None]
 
 
+@requires("archivey_disk_images")
 @pytest.mark.parametrize("config", [None, ArchiveyConfig(fallback_encoding="cp1252")])
 def test_an_iso_name_carries_the_codec_it_reports(
     config: ArchiveyConfig | None,
@@ -609,6 +610,7 @@ def _iso_names(data: bytes, config: ArchiveyConfig | None = None):
         }
 
 
+@requires("archivey_disk_images")
 def test_an_iso_name_in_a_directory_carries_its_own_components_codec() -> None:
     """The codec is the one that decoded the component, not one that the joined path's
     bytes take: UTF-16 reads ``\\xe9a`` alone, and not ``dd/\\xe9a``."""
@@ -619,12 +621,15 @@ def test_an_iso_name_in_a_directory_carries_its_own_components_codec() -> None:
     assert names["dd/"] == (None, [])
 
 
+@requires("archivey_disk_images")
 def test_an_iso_name_under_a_directory_taken_from_joliet_claims_no_codec() -> None:
     """A Rock Ridge directory name that is not UTF-8 takes its Joliet name, which no
     fallback decoded. Its UTF-8 descendants keep that provenance: reported, since a
     ``fallback_encoding`` would change the directory's name, but with no codec."""
     pytest.importorskip("pycdlib")
-    from tests.test_iso import _latin1_names_with_joliet_image
+    from tests.iso_util import (
+        latin1_names_with_joliet_image as _latin1_names_with_joliet_image,
+    )
 
     names = _iso_names(_latin1_names_with_joliet_image())
     for name in ("onlyé/", "onlyé/inner/", "onlyé/inner/f.txt"):
@@ -646,6 +651,7 @@ def test_a_name_breaking_its_declared_utf8_carries_the_fallback_codec() -> None:
     assert _name_encodings(_flagged_zip_with_name(_RAW)) == ["cp437"]
 
 
+@requires("archivey_disk_images")
 def test_an_iso_file_taking_joliet_under_an_escaped_dir_keeps_its_codec() -> None:
     """A Rock Ridge directory with no Joliet match keeps its escapes; a file under it
     that borrows its own Joliet name still has that escaped component in its path, so
@@ -672,6 +678,7 @@ def test_an_iso_file_taking_joliet_under_an_escaped_dir_keeps_its_codec() -> Non
     assert names["only\udce9/naïve.txt"] == ("surrogateescape", ["surrogateescape"])
 
 
+@requires("archivey_disk_images")
 def test_two_iso_placeholders_of_one_directory_keep_their_own_codecs() -> None:
     """Two sibling Rock Ridge ``CL`` placeholders that point at one relocated
     directory list it twice, once under each placeholder's name. Each listing keeps

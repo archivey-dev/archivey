@@ -369,7 +369,7 @@ def test_a_taken_extension_is_left_out_alone(site: Path) -> None:
     assert info.status is ProviderStatus.LOADED
     assert len(info.problems) == 1
     assert "'.ISO'" in info.problems[0]
-    assert get_registry().extension_map()[".iso"] == ArchiveFormat.ISO
+    assert get_registry().extension_map()[".iso"] == ArchiveFormat("iso")
     assert get_registry().extension_map()[".zoo"] == ZOO
 
 

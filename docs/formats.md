@@ -22,15 +22,16 @@ read.
 | [Compressed TAR](#tar-and-compressed-tar) (`.tar.gz` or `.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`, …) | What its compressor needs (below) |
 | [7z](#7z) (`.7z`) | Core. `[recommended]` adds PPMd, Deflate64, Brotli, LZ4, AES, and Zstandard* |
 | [RAR](#rar) (`.rar`) | Core lists it and reads uncompressed members. Compressed members need the `unrar` program, and encrypted headers need `[recommended]` |
-| [gzip](#single-file-compressors) (`.gz`), bzip2 (`.bz2`), xz (`.xz`), lzip (`.lz`), LZMA Alone (`.lzma`), zlib (`.zz`), lzop (`.lzo`), Snappy (`.sz`) | Core. `[recommended]` makes `.lzo` and `.sz` faster |
+| [gzip](#single-file-compressors) (`.gz`), bzip2 (`.bz2`), xz (`.xz`), lzip (`.lz`), LZMA Alone (`.lzma`), zlib (`.zz`) | Core |
+| [lzop](#single-file-compressors) (`.lzo`), Snappy (`.sz`) | `[recommended]`, or the package `archivey-compressors` alone, which decodes them more slowly |
 | [Unix compress](#single-file-compressors) (`.Z`) | `[recommended]`, or the package `archivey-legacy-formats` alone |
 | [Zstandard](#single-file-compressors) (`.zst`) | Core on Python 3.14 and later, `[recommended]` before |
-| [LZ4](#single-file-compressors) (`.lz4`), Firefox's mozlz4 (`.jsonlz4`, `.mozlz4`), Brotli (`.br`) | `[recommended]` |
-| [bzip3](#single-file-compressors) (`.bz3`) | `[bzip3]` |
+| [LZ4](#single-file-compressors) (`.lz4`), Firefox's mozlz4 (`.jsonlz4`, `.mozlz4`), Brotli (`.br`) | `[recommended]`, or `archivey-compressors` with `lz4` or `brotli` |
+| [bzip3](#single-file-compressors) (`.bz3`) | `[bzip3]`, or `archivey-compressors` with `bzip3` |
 | [uuencode](#single-file-compressors) (`.uu`, `.uue`), base64 (`.b64`) | Core |
-| [ISO 9660 and UDF](#iso-9660) (`.iso`, and CD images as `.bin`, with or without `.cue`) | Core |
-| [SquashFS](#squashfs) (`.squashfs`, `.sqfs`, `.snap`) | Core. Zstandard* and LZ4 images need `[recommended]` |
-| [macOS disk images](#disk-images) (`.dmg`) | Core. Encrypted images need `[recommended]` |
+| [ISO 9660 and UDF](#iso-9660) (`.iso`, and CD images as `.bin`, with or without `.cue`) | `[recommended]`, or the package `archivey-disk-images` alone |
+| [SquashFS](#squashfs) (`.squashfs`, `.sqfs`, `.snap`) | `[recommended]`, or the package `archivey-disk-images` alone. Zstandard*, LZ4 and LZO images need `[recommended]` |
+| [macOS disk images](#disk-images) (`.dmg`) | `[recommended]`, or the package `archivey-dmg` alone. Encrypted images need `[recommended]` |
 | [Debian packages](#debian-packages) (`.deb`, `.udeb`) | `[recommended]`, or the package `archivey-package-formats` alone. Zstandard* packages need `[recommended]` |
 | [RPM](#rpm) (`.rpm`) | `[recommended]`, or the package `archivey-package-formats` alone. Zstandard* payloads (Fedora's default) need `[recommended]` |
 | [XAR](#xar) (`.xar`) | `[recommended]`, or the package `archivey-package-formats` alone |
@@ -253,11 +254,11 @@ Some formats have more to know:
   (`sessionstore.jsonlz4`, `search.json.mozlz4`). Archivey finds it by its header, whatever the
   extension. It decodes only once the whole file has arrived.
 - **Snappy** (`.sz`) is the framing format that `snzip` and the Snappy libraries write.
-- **lzop** (`.lzo`) and Snappy decode in Python, many times slower, unless `[recommended]` is
-  installed. A `compress-utils` built from source that leaves out LZO1X or Snappy is skipped for
-  that format.
-- **bzip3** (`.bz3`) needs `[bzip3]`, which is in neither `[recommended]` nor `[all]` and doesn't
-  install on macOS, PyPy or Python 3.15 ([Install](install.md#bzip3)).
+- **lzop** (`.lzo`) and Snappy decode in Python, many times slower, when `archivey-compressors` is
+  installed without what `[recommended]` adds. A `compress-utils` built from source that leaves out
+  LZO1X or Snappy is skipped for that format.
+- **bzip3** (`.bz3`) needs `[bzip3]`, whose library is in neither `[recommended]` nor `[all]` and
+  doesn't install on macOS, PyPy or Python 3.15 ([Install](install.md#bzip3)).
 - **uuencode and base64** compress nothing, but they wrap a file as text, so archivey peels them
   the same way: `files.tar.uu` lists the tar. A uuencoded file is found by its `begin` line, and a
   base64 one by a `.b64` or `.base64` name, or when its decoded start is a format archivey knows.
@@ -272,9 +273,10 @@ why, and the checks archivey adds around the accelerators.
 
 ### ISO 9660
 
-Reading an ISO image needs no extra. An image can carry several name trees over the same files.
-Archivey lists Rock Ridge first, then UDF, then Joliet, then plain ISO 9660,
-and says which in `ArchiveInfo.extra["iso.namespace"]`.
+The package `archivey-disk-images` reads ISO images, which `[recommended]` includes and you can
+install alone. An image can carry several name trees over the same files. Archivey lists Rock Ridge
+first, then UDF, then Joliet, then plain ISO 9660, and says which in
+`ArchiveInfo.extra["iso.namespace"]`.
 
 - **Supported:** Rock Ridge, UDF, Joliet and plain ISO 9660 names. Images with only UDF, as on
   most Blu-ray discs. zisofs compression (`mkzftree`,
@@ -315,8 +317,9 @@ sheets and multisession discs are read, are in the
 
 ### SquashFS
 
-gzip, xz, LZMA and LZO images need nothing extra. Zstandard[\*](#overview) and LZ4 images need
-`[recommended]`. Members are read directly. `ArchiveInfo.extra`
+The package `archivey-disk-images` reads SquashFS images, which `[recommended]` includes and you can
+install alone. gzip, xz and LZMA images need nothing more. Zstandard[\*](#overview), LZ4
+and LZO images need `[recommended]`. Members are read directly. `ArchiveInfo.extra`
 names the compressor (`"squashfs.compressor"`) and the block size (`"squashfs.block_size"`).
 
 - **Supported:** SquashFS 4.0, written since 2009. Files, folders, symlinks, hard links, sparse
@@ -332,7 +335,8 @@ cover the layout and how damaged images are handled.
 
 ### Disk images
 
-A macOS disk image (`.dmg`, UDIF, as `hdiutil` writes it) needs no extra, unless it is encrypted.
+The package `archivey-dmg` reads macOS disk images (`.dmg`, UDIF, as `hdiutil` writes them), which
+`[recommended]` includes and you can install alone.
 Archivey lists the files of the volumes inside it, as the Mac shows them once the image is mounted.
 An uncompressed image of an ISO 9660 disk is read as that ISO.
 

@@ -54,7 +54,7 @@ def test_an_entry_says_what_its_handler_declares(entry: HandlerEntry) -> None:
 
 
 _TABLE_ONLY = {
-    "before_open",
+    "refused_for_replacement",
     "trailers",
     "refines",
     "behind_stub",
@@ -80,7 +80,7 @@ def test_a_named_check_is_importable() -> None:
     for entry in _ENTRIES:
         refinement_checks = tuple(check for _, check in entry.refines)
         for path in (
-            entry.before_open,
+            entry.refused_for_replacement,
             entry.stub_validator,
             entry.probe,
             *refinement_checks,
@@ -101,9 +101,7 @@ def test_every_core_codec_has_one_entry_in_its_order() -> None:
     from archivey.internal.streams.codecs.registry import stream_codecs
 
     get_registry()
-    # A codec that a package decodes comes after archivey's own.
-    ordered = sorted(CORE_CODECS, key=lambda e: e.package is not None)
-    assert [e.codec for e in ordered] == [c.codec for c in stream_codecs()]
+    assert [e.codec for e in CORE_CODECS] == [c.codec for c in stream_codecs()]
 
 
 @pytest.mark.parametrize("entry", CORE_CODECS, ids=lambda e: e.codec.name)
@@ -160,7 +158,7 @@ def test_the_codecs_with_a_speed_up_each_container_s_reader_uses() -> None:
     expected = {
         c.SEVEN_Z: (Codec.DEFLATE, Codec.BZIP2),
         c.ZIP: (Codec.DEFLATE, Codec.BZIP2),
-        c.SQUASHFS: (Codec.LZO,),
+        c("squashfs"): (Codec.LZO,),
     }
     for container in core_names(c):
         assert container_speedup_codecs(container) == expected.get(container, ())

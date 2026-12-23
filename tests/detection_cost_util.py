@@ -9,11 +9,6 @@ from __future__ import annotations
 from archivey.detection_cost import DetectionBudget, DetectionCostReceipt
 from archivey.internal.detection import TAIL_PROBE_ALLOWANCE, validator_allowance
 from archivey.internal.sfx import LAYOUT_PREFIX
-from archivey.internal.streams.codecs.brotli_framing import (
-    CHAIN_END_READ,
-    CHAIN_HEADER_READ,
-    CHAIN_MAX_LINKS,
-)
 
 
 def trailer_allowance() -> int:
@@ -54,7 +49,8 @@ def within_budget(receipt: DetectionCostReceipt, budget: DetectionBudget) -> boo
     # ``passes`` is 1 or 2 from ``detect_format``; a receipt built by hand can carry
     # anything, and fewer than one pass is judged as one.
     n = max(1, receipt.passes)
-    probe_allowance = CHAIN_MAX_LINKS * CHAIN_HEADER_READ + CHAIN_END_READ
+    # Eight headers and one end check: brotli_framing's CHAIN_* in archivey-compressors.
+    probe_allowance = 8 * 24 + 2
     # An executable's headers are read from their whole span under any prefix
     # budget, so the layout matches the one a forced ``format=`` reads.
     read_ceiling = max(

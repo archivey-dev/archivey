@@ -44,6 +44,7 @@ from archivey.internal import detection
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.streams import codecs as codecs_module
 from archivey.types import CompressionAlgorithm, HashAlgorithm
+from tests import moved_formats
 from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 from tests.zip_aes_fixture import build_aes_zip
@@ -142,7 +143,7 @@ def test_ole_file_with_an_archive_extension_still_gets_the_extension_guess(
     path = tmp_path / "mislabelled.br"
     path.write_bytes(_ole_header() + b"\0" * (64 * 1024))
     info = archivey.detect_format(path)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.detected_by == "extension"
 
 

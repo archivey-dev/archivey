@@ -68,7 +68,7 @@ fails to import SHALL raise.
 | --- | --- |
 | `import archivey` | No module that core's table names is imported (no reader module) |
 | First use of the registry | Only the `BaseArchiveReader` modules are imported |
-| Opening an ISO in a fresh process | `iso_reader` is the only handler module imported |
+| Opening an ISO in a fresh process | The package's ISO module is the only handler module imported |
 | A ZIP, a `.tar.gz` or a file that is no archive, opened in a fresh process | No handler module is imported |
 | Eight threads use the registry first at the same time | Each sees all of core's formats |
 | Ctrl-C during the first registration | The next use registers the whole table |

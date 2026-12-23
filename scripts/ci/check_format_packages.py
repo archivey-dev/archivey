@@ -29,6 +29,8 @@ from __future__ import annotations
 import argparse
 import io
 import os
+import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -39,7 +41,10 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 LEGACY = "archivey-legacy-formats"
 PACKAGE = "archivey-package-formats"
-PACKAGES = (LEGACY, PACKAGE)
+IMAGES = "archivey-disk-images"
+DMG = "archivey-dmg"
+CODECS = "archivey-compressors"
+PACKAGES = (CODECS, IMAGES, DMG, LEGACY, PACKAGE)
 FIXTURES = ROOT / "tests" / "fixtures" / "rpm"
 # zstd is not among them: it needs a package before Python 3.14.
 PAYLOADS = ("gzip", "bzip2", "xz", "lzma", "none")
@@ -59,10 +64,27 @@ OLD = {
     "lha": (EXTERNAL / "lha_lhasa" / "lha_unix114i_h2_subdir.lzh", 3),
     "arj": (EXTERNAL / "arj_310" / "method1.arj", 4),
 }
+# The same of the disk-image package's. The ISO is written by tests/iso_minimal.py,
+# which needs the standard library only.
+DISKS = {
+    "squashfs": (ROOT / "tests" / "fixtures" / "squashfs" / "gzip.sqfs", 12),
+}
+# The same of the DMG package's.
+APPLE = {
+    "dmg": (EXTERNAL / "dmg_hdiutil" / "hfs-UDZO.dmg", 9),
+}
+# The same of the compressors that need no library.
+FILES = {
+    "lzo": (EXTERNAL / "lzop" / "text.txt.lzo", 1),
+}
 # An ELF program with an ARJ archive after it: archivey finds it on every install.
 ARJ_SFX = EXTERNAL / "arj_310" / "sfx_junior"
 # "compress\n" three times, as Unix compress stores it.
 DOT_Z = bytes.fromhex("1f9d9063deb48123a7cc9c390a020e2c7830a14082061102")
+# "snappy\n" three times, in Snappy's framing format.
+DOT_SZ = bytes.fromhex("ff060000734e61507059001000007870e0291518736e617070790a360700")
+# "lz4\n" in an LZ4 frame. Reading it needs the lz4 package too.
+DOT_LZ4 = bytes.fromhex("04224d1868400400000000000000cd040000806c7a340a00000000")
 # A ZIP whose one member zlib's blast example fills (method 10, DCL Implode).
 DCL_ZIP = bytes.fromhex(
     "504b0304140000000a000000210090866b50080000000d00000001000000610004822425"
@@ -104,12 +126,18 @@ def _module(package: str) -> str:
     return package.replace("-", "_")
 
 
+def _iso() -> bytes:
+    return runpy.run_path(str(ROOT / "tests" / "iso_minimal.py"))["minimal_iso"]()
+
+
 def _oldest() -> list[str]:
     """The first release of each package that this archivey may be installed beside, or
     nothing when there is none before this version."""
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     major, minor, patch = version["project"]["version"].split(".")[:3]
-    if (int(major), int(minor)) < FIRST_MINOR or patch == "0":
+    # The digits only: 0.7.0rc1 comes before 0.7.0, which is not on PyPI yet.
+    first = re.match(r"\d+", patch)
+    if (int(major), int(minor)) < FIRST_MINOR or first is None or int(first[0]) == 0:
         return []
     return [f"{package}=={major}.{minor}.0" for package in PACKAGES]
 
@@ -189,6 +217,7 @@ def _listed(archivey: Any, data: bytes, config: Any) -> int:
 
 def probe(form: str) -> None:
     import importlib.metadata
+    import importlib.util
     import zipfile
 
     import archivey
@@ -206,6 +235,9 @@ def probe(form: str) -> None:
         asked = [(rpm, PACKAGE), (ARJ_SFX, LEGACY)]
         asked += [(path, PACKAGE) for path, _ in OTHERS.values()]
         asked += [(path, LEGACY) for path, _ in OLD.values()]
+        asked += [(path, IMAGES) for path, _ in DISKS.values()]
+        asked += [(path, DMG) for path, _ in APPLE.values()]
+        asked += [(path, CODECS) for path, _ in FILES.values()]
         for path, package in asked:
             try:
                 archivey.open_archive(path)
@@ -213,12 +245,18 @@ def probe(form: str) -> None:
                 _expect(f"pip install {package}" in str(exc), exc)
             else:
                 raise SystemExit(f"FAILED: {path.name} opened without the package")
-        try:
-            archivey.open_archive(io.BytesIO(DOT_Z))
-        except archivey.PackageNotInstalledError as exc:
-            _expect(f"pip install {LEGACY}" in str(exc), exc)
-        else:
-            raise SystemExit("FAILED: a .Z opened without the package")
+        for what, data, package in (
+            ("a .Z", DOT_Z, LEGACY),
+            ("an ISO", _iso(), IMAGES),
+            ("a .sz", DOT_SZ, CODECS),
+            ("an .lz4", DOT_LZ4, f"{CODECS} lz4"),
+        ):
+            try:
+                archivey.open_archive(io.BytesIO(data))
+            except archivey.PackageNotInstalledError as exc:
+                _expect(f"pip install {package}" in str(exc), exc)
+            else:
+                raise SystemExit(f"FAILED: {what} opened without the package")
         with archivey.open_archive(io.BytesIO(DCL_ZIP)) as reader:
             [member] = reader.members()
             try:
@@ -227,6 +265,11 @@ def probe(form: str) -> None:
                 _expect(f"pip install {LEGACY}" in str(exc), exc)
             else:
                 raise SystemExit("FAILED: DCL Implode data read without the package")
+        # Four methods of ZIP need the package, which is named once.
+        zip_support = archivey.format_availability("zip")
+        named = [part.unlocks for part in zip_support.missing if part.name == LEGACY]
+        _expect(zip_support.support.name == "PARTIAL", zip_support)
+        _expect(named == [("shrink", "implode", "reduce", "dcl_implode")], named)
         return
 
     # Found, and none of its code run by what does not need it.
@@ -266,7 +309,7 @@ def probe(form: str) -> None:
             read = [reader.read(m) for m in members if m.is_file]
             _expect(b"#!/bin/sh\necho hi\n" in read, f"{payload}: the data")
 
-    for name, (path, count) in {**OTHERS, **OLD}.items():
+    for name, (path, count) in {**OTHERS, **OLD, **DISKS, **APPLE, **FILES}.items():
         with archivey.open_archive(path) as reader:
             members = reader.members()
             _expect(reader.format == archivey.format_availability(name).format, path)
@@ -281,6 +324,16 @@ def probe(form: str) -> None:
     with archivey.open_archive(io.BytesIO(DOT_Z)) as reader:
         [member] = reader.members()
         _expect(reader.read(member) == b"compress\n" * 3, "a .Z reads")
+    with archivey.open_archive(io.BytesIO(DOT_SZ)) as reader:
+        [member] = reader.members()
+        _expect(reader.read(member) == b"snappy\n" * 3, "a .sz reads")
+    if importlib.util.find_spec("lz4") is not None:
+        with archivey.open_archive(io.BytesIO(DOT_LZ4)) as reader:
+            [member] = reader.members()
+            _expect(reader.read(member) == b"lz4\n", "an .lz4 reads")
+    with archivey.open_archive(io.BytesIO(_iso())) as reader:
+        _expect(reader.format == archivey.format_availability("iso").format, "an ISO")
+        reader.members()
     with archivey.open_archive(io.BytesIO(DCL_ZIP)) as reader:
         [member] = reader.members()
         _expect(reader.read(member) == DCL_TEXT, "DCL Implode data reads")

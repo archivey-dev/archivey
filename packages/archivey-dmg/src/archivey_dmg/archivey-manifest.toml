@@ -1,0 +1,15 @@
+# What archivey reads to find this package's format, before it runs any of its code.
+# archivey itself holds the same data, to recognise an image where this package is
+# missing; tests/test_format_packages.py keeps the two equal. archivey also knows the
+# trailers of an image (`koly`, and `cdsaencr` for an encrypted one) by itself.
+api = "1.0"
+
+[[format]]
+name = "dmg"
+signatures = [
+    { offset = 0, hex = "6b6f6c790000000400000200" }, # koly, version 4, a 512-byte block
+    { offset = 0, hex = "656e637263647361" }, # encrcdsa
+]
+handler = "archivey_dmg.dmg:DmgHandler"
+password = true
+non_seekable_reason = "its run tables are at the end of the image and the filesystem metadata can be anywhere in it"

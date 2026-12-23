@@ -30,6 +30,7 @@ from archivey import (
     detect_format,
 )
 from archivey.detection_cost import FAST_BUDGET, THOROUGH_BUDGET
+from tests import moved_formats
 from tests.conftest import requires
 from tests.streams_util import ShortReadBytesIO
 
@@ -60,7 +61,7 @@ def _noise(seed: int) -> bytes:
 def test_noise_is_detected_the_same_without_a_known_size(seed: int) -> None:
     data = _noise(seed)
     known = _detected(io.BytesIO(data))
-    assert known != ArchiveFormat.BROTLI
+    assert known != moved_formats.BROTLI
     assert _detected(ShortReadBytesIO(data, max_chunk=1 << 16)) == known
 
 
@@ -98,7 +99,7 @@ def test_past_the_completion_window_invalid_framing_is_rejected(
         expected = (
             "FormatDetectionError"
             if seekable or preset == "thorough"
-            else ArchiveFormat.BROTLI
+            else moved_formats.BROTLI
         )
         assert _detected(source, config) == expected
 
@@ -128,7 +129,7 @@ def test_large_real_literal_blocks_are_accepted_without_a_known_size(
     assert brotli.decompress(data) == payload
     config = ArchiveyConfig(always_probe_content=True, detection_budget="thorough")
     with ShortReadBytesIO(data, max_chunk=65536, seekable=seekable) as source:
-        assert _detected(source, config) == ArchiveFormat.BROTLI
+        assert _detected(source, config) == moved_formats.BROTLI
 
 
 @pytest.mark.parametrize("preset", ["fast", "balanced"])
@@ -139,7 +140,7 @@ def test_default_pipe_chain_does_not_read_beyond_the_completion_window(
     config = ArchiveyConfig(always_probe_content=True, detection_budget=preset)
     with ShortReadBytesIO(data, max_chunk=7, seekable=False) as source:
         info = detect_format(source, config=config)
-        assert info.format == ArchiveFormat.BROTLI
+        assert info.format == moved_formats.BROTLI
         assert source.consumed <= 64 * 1024 + 1 + io.DEFAULT_BUFFER_SIZE
         assert "content_probe_read_at" in {skip.tier for skip in info.unavailable_tiers}
 
@@ -147,7 +148,7 @@ def test_default_pipe_chain_does_not_read_beyond_the_completion_window(
 def test_custom_forward_allowance_controls_pipe_header_reads() -> None:
     data = _noise(22) + bytes(100_000)
     for allowance, expected in [
-        (0, ArchiveFormat.BROTLI),
+        (0, moved_formats.BROTLI),
         (600_000, "FormatDetectionError"),
     ]:
         budget = dataclasses.replace(

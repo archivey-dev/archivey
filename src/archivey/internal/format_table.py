@@ -71,11 +71,11 @@ class HandlerEntry:
     ``uses_encoding`` and, for an indexed handler, ``non_seekable_reason``. The
     registry and detection read these without importing the handler's module; a
     probe, refinement check or stub validator imports it on its first call.
-    ``tests/test_format_table.py`` holds each to its handler. ``before_open``
-    names a check ``(source, archive_name, replaced) -> str | None`` that
-    ``open_archive`` runs on a seekable source resolved as this format before the
-    reader opens it: it raises for bytes the reader refuses by name, and returns what
-    a replacement reader (``replaced``) cannot read, which ``open_archive`` refuses.
+    ``tests/test_format_table.py`` holds each to its handler.
+    ``refused_for_replacement`` names a check ``(head) -> str | None`` of archivey's own
+    that ``open_archive`` runs on the first bytes of a source before a replacement
+    reader (``FormatPolicy(replace=)``) opens it: it names what such a reader cannot be
+    given, or returns ``None``.
 
     ``refines`` pairs a base format with the dotted path of a check
     ``(peek, name) -> bool``: when the base's magic matches and the check says yes,
@@ -108,7 +108,7 @@ class HandlerEntry:
     sequential: bool = False
     uses_encoding: bool = False
     non_seekable_reason: str | None = None
-    before_open: str | None = None
+    refused_for_replacement: str | None = None
     trailers: tuple[TrailerSignature, ...] = ()
     refines: tuple[tuple[ArchiveFormat, str], ...] = ()
     behind_stub: bool = False
@@ -143,45 +143,6 @@ class ModuleEntry:
 
 CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
     ModuleEntry(f"{_BACKENDS}.directory_reader:DirectoryReadBackend"),
-    HandlerEntry(
-        f"{_BACKENDS}.dmg_reader:DmgHandler",
-        ArchiveFormat.DMG,
-        non_seekable_reason=(
-            "its run tables are at the end of the image and the filesystem metadata "
-            "can be anywhere in it"
-        ),
-        magic=((0, _KOLY), (0, b"encrcdsa")),
-        supports_password=True,
-        trailers=(
-            TrailerSignature(
-                512,
-                _KOLY,
-                ArchiveFormat.DMG,
-                preempts=(ArchiveFormat.BZ2, ArchiveFormat.XZ),
-            ),
-            TrailerSignature(len(_ENCRYPTED_V1), _ENCRYPTED_V1, ArchiveFormat.DMG),
-        ),
-        replaceable=True,
-        # An LZFSE stream may hold LZVN blocks, so turning LZVN off turns LZFSE off too.
-        also_decodes=((CompressionAlgorithm.LZFSE, (CompressionAlgorithm.LZVN,)),),
-    ),
-    HandlerEntry(
-        f"{_BACKENDS}.iso_reader:IsoHandler",
-        ArchiveFormat.ISO,
-        uses_encoding=True,
-        non_seekable_reason=(
-            "its volume descriptors and directory records are at absolute offsets "
-            "in the image"
-        ),
-        extensions=(".iso", ".cue"),
-        magic=(
-            (32769, b"CD001"),
-            (32769, b"BEA01"),
-            (0, b"\0" + b"\xff" * 10 + b"\0"),
-        ),
-        before_open=f"{_BACKENDS}.iso_reader:check_raw_sectors",
-        replaceable=True,
-    ),
     ModuleEntry(
         f"{_BACKENDS}.rar.reader:RarReadBackend",
         ArchiveFormat.RAR,
@@ -195,18 +156,6 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         speedup_codecs=(Codec.DEFLATE, Codec.BZIP2),
     ),
     ModuleEntry(f"{_BACKENDS}.single_file_reader:SingleFileBackend"),
-    HandlerEntry(
-        f"{_BACKENDS}.squashfs_reader:SquashfsHandler",
-        ArchiveFormat.SQUASHFS,
-        uses_encoding=True,
-        non_seekable_reason="its directory and inode tables come after the file data",
-        extensions=(".squashfs", ".sqfs", ".snap"),
-        magic=((0, b"hsqs"), (0, b"sqsh")),
-        replaceable=True,
-        # LZO blocks only. gzip blocks are at most 1 MiB and passed with no decoded
-        # size, far below rapidgzip's AUTO gate, so zlib is not listed.
-        speedup_codecs=(Codec.LZO,),
-    ),
     ModuleEntry(f"{_BACKENDS}.tar.reader:TarReadBackend"),
     ModuleEntry(
         f"{_BACKENDS}.zip.reader:ZipReadBackend",
@@ -344,12 +293,63 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         stub_parser_scans=True,
         replaceable=True,
     ),
+    HandlerEntry(
+        "archivey-disk-images",
+        ArchiveFormat("iso"),
+        uses_encoding=True,
+        non_seekable_reason=(
+            "its volume descriptors and directory records are at absolute offsets "
+            "in the image"
+        ),
+        extensions=(".iso", ".cue"),
+        magic=(
+            (32769, b"CD001"),
+            (32769, b"BEA01"),
+            (0, b"\0" + b"\xff" * 10 + b"\0"),
+        ),
+        # A replacement reader gets no raw CD sectors: the package strips them itself.
+        refused_for_replacement="archivey.internal.hint_checks:raw_cd_image",
+        replaceable=True,
+    ),
+    HandlerEntry(
+        "archivey-disk-images",
+        ArchiveFormat("squashfs"),
+        uses_encoding=True,
+        non_seekable_reason="its directory and inode tables come after the file data",
+        extensions=(".squashfs", ".sqfs", ".snap"),
+        magic=((0, b"hsqs"), (0, b"sqsh")),
+        replaceable=True,
+        # LZO blocks only. gzip blocks are at most 1 MiB and passed with no decoded
+        # size, far below rapidgzip's AUTO gate, so zlib is not listed.
+        speedup_codecs=(Codec.LZO,),
+    ),
+    HandlerEntry(
+        "archivey-dmg",
+        ArchiveFormat("dmg"),
+        non_seekable_reason=(
+            "its run tables are at the end of the image and the filesystem metadata "
+            "can be anywhere in it"
+        ),
+        magic=((0, _KOLY), (0, b"encrcdsa")),
+        supports_password=True,
+        trailers=(
+            TrailerSignature(
+                512,
+                _KOLY,
+                ArchiveFormat("dmg"),
+                preempts=(ArchiveFormat.BZ2, ArchiveFormat.XZ),
+            ),
+            TrailerSignature(len(_ENCRYPTED_V1), _ENCRYPTED_V1, ArchiveFormat("dmg")),
+        ),
+        replaceable=True,
+        # An LZFSE stream may hold LZVN blocks, so turning LZVN off turns LZFSE off too.
+        also_decodes=((CompressionAlgorithm.LZFSE, (CompressionAlgorithm.LZVN,)),),
+    ),
 )
 """The formats whose readers left archivey for a package of their own (the hint table,
 design.md §4). ``handler`` holds the name of that distribution. The rest is data, except
-``probe`` and ``stub_validator``: checks of archivey's own (``hint_checks``), for a
-format whose signatures do not cover it, and for one that may sit behind a
-self-extracting stub. The package lists none for that format.
+``probe``, ``stub_validator`` and ``refused_for_replacement``: checks of archivey's own
+(``hint_checks``). The package lists none of them.
 
 Core keeps the format's name, its signatures, its extensions and the packages it reads
 with, so the file is recognised on every install. Where the package is missing,
@@ -440,10 +440,17 @@ CORE_CODECS: tuple[CodecEntry, ...] = (
     CodecEntry(
         Codec.LZ4,
         _M.LZ4,
-        _S.LZ4,
+        _S("lz4"),
         magic=((0, b'\x04"M\x18'), (0, b"\x02!L\x18")),
+        package="archivey-compressors",
     ),
-    CodecEntry(Codec.BROTLI, _M.BROTLI, _S.BROTLI, extensions=(".brotli",)),
+    CodecEntry(
+        Codec.BROTLI,
+        _M.BROTLI,
+        _S("br"),
+        extensions=(".brotli",),
+        package="archivey-compressors",
+    ),
     CodecEntry(
         Codec.UNIX_COMPRESS,
         _M.LZW,
@@ -457,18 +464,35 @@ CORE_CODECS: tuple[CodecEntry, ...] = (
     CodecEntry(Codec.IMPLODE, _M.IMPLODE, package="archivey-legacy-formats"),
     CodecEntry(Codec.REDUCE, _M.REDUCE, package="archivey-legacy-formats"),
     CodecEntry(Codec.DCL_IMPLODE, _M.DCL_IMPLODE, package="archivey-legacy-formats"),
-    CodecEntry(Codec.LZOP, _M.LZO, _S.LZOP, magic=((0, b"\x89LZO\x00\r\n\x1a\n"),)),
+    CodecEntry(
+        Codec.LZOP,
+        _M.LZO,
+        _S("lzo"),
+        magic=((0, b"\x89LZO\x00\r\n\x1a\n"),),
+        package="archivey-compressors",
+    ),
     CodecEntry(
         Codec.MOZLZ4,
         _M.LZ4,
-        _S.MOZLZ4,
+        _S("mozlz4"),
         extensions=(".jsonlz4", ".baklz4"),
         magic=((0, b"mozLz40\x00"),),
+        package="archivey-compressors",
     ),
-    CodecEntry(Codec.LZ4_BLOCK, _M.LZ4),
-    CodecEntry(Codec.BZIP3, _M.BZIP3, _S.BZIP3, magic=((0, b"BZ3v1"),)),
+    CodecEntry(Codec.LZ4_BLOCK, _M.LZ4, package="archivey-compressors"),
     CodecEntry(
-        Codec.SNAPPY, _M.SNAPPY, _S.SNAPPY, magic=((0, b"\xff\x06\x00\x00sNaPpY"),)
+        Codec.BZIP3,
+        _M.BZIP3,
+        _S("bz3"),
+        magic=((0, b"BZ3v1"),),
+        package="archivey-compressors",
+    ),
+    CodecEntry(
+        Codec.SNAPPY,
+        _M.SNAPPY,
+        _S("sz"),
+        magic=((0, b"\xff\x06\x00\x00sNaPpY"),),
+        package="archivey-compressors",
     ),
     CodecEntry(
         Codec.PBZX,
@@ -478,7 +502,7 @@ CORE_CODECS: tuple[CodecEntry, ...] = (
         also_decodes=(_M.LZMA2,),
         package="archivey-package-formats",
     ),
-    CodecEntry(Codec.LZO, _M.LZO),
+    CodecEntry(Codec.LZO, _M.LZO, package="archivey-compressors"),
     CodecEntry(Codec.UU, None, _S.UU, extensions=(".uue",)),
     CodecEntry(Codec.BASE64, None, _S.BASE64, extensions=(".base64",)),
 )
@@ -567,9 +591,9 @@ def load(path: str) -> object:
 
 
 def handler_entry(fmt: ArchiveFormat) -> HandlerEntry | None:
-    """The table's entry for ``fmt`` when its reader is written against
-    ``archivey.formats``, else ``None``."""
-    for entry in CORE_FORMATS:
+    """archivey's own entry for ``fmt`` when its reader is written against
+    ``archivey.formats``, the hint for a package's format included, else ``None``."""
+    for entry in (*CORE_FORMATS, *HINTED_FORMATS):
         if isinstance(entry, HandlerEntry) and entry.format == fmt:
             return entry
     return None

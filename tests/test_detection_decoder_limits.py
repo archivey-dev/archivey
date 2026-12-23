@@ -41,7 +41,7 @@ from archivey.diagnostics import (
 from archivey.exceptions import DiagnosticRaisedError, ResourceLimitError
 from archivey.internal.detection import probe_config
 from archivey.types import ContainerFormat, StreamFormat
-from tests.conftest import requires_zstd, zstd_backend
+from tests.conftest import requires, requires_zstd, zstd_backend
 from tests.streams_util import lzma_alone_with_filter
 
 _MIB = 2**20
@@ -323,37 +323,39 @@ def test_probe_config_keeps_the_caller_s_decoder_limits() -> None:
     assert probe_config(ArchiveyConfig()) is probe_config(None)
 
 
+@requires("archivey_compressors")
 def test_an_lzop_block_over_the_cap_is_cant_tell(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Under its own 256 KiB probe ceiling, an lzop block is still held to the cap."""
     data = (_FIXTURES / "lzop" / "files.tar.lzo").read_bytes()
-    tar_lzop = ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZOP)
+    tar_lzop = ArchiveFormat(ContainerFormat.TAR, StreamFormat("lzo"))
     assert detect_format(io.BytesIO(data)).format == tar_lzop
     with caplog.at_level(logging.INFO, logger="archivey.detection"):
         info = detect_format(io.BytesIO(data), config=_capped(1024))
-    assert info.format == ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZOP)
+    assert info.format == ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("lzo"))
     assert TierSkip("inner_tar", TierSkipReason.CAPABILITY_UNAVAILABLE) in (
         info.unavailable_tiers
     )
     (diagnostic,) = _limited(info.diagnostics)
     assert (_context(diagnostic).tier, _context(diagnostic).stream_format) == (
         "inner_tar",
-        "LZOP",
+        "LZO",
     )
     assert "max_decoder_memory=1024" in diagnostic.message
 
 
+@requires("archivey_compressors")
 def test_a_bzip3_block_over_the_cap_is_cant_tell(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Under its own 16 MiB probe ceiling, a bzip3 block is still held to the cap."""
     pytest.importorskip("bz3")
-    from archivey.internal.streams.codecs.bzip3_codec import decoder_memory
+    from archivey_compressors.bzip3_codec import decoder_memory
 
     data = (_FIXTURES / "bzip3" / "files.tar.bz3").read_bytes()
     block_size = int.from_bytes(data[5:9], "little")
-    tar_bzip3 = ArchiveFormat(ContainerFormat.TAR, StreamFormat.BZIP3)
+    tar_bzip3 = ArchiveFormat(ContainerFormat.TAR, StreamFormat("bz3"))
     assert detect_format(io.BytesIO(data)).format == tar_bzip3
     assert (
         detect_format(
@@ -364,7 +366,7 @@ def test_a_bzip3_block_over_the_cap_is_cant_tell(
     cap = decoder_memory(block_size) - 1
     with caplog.at_level(logging.INFO, logger="archivey.detection"):
         info = detect_format(io.BytesIO(data), config=_capped(cap))
-    assert info.format == ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BZIP3)
+    assert info.format == ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("bz3"))
     assert TierSkip("inner_tar", TierSkipReason.CAPABILITY_UNAVAILABLE) in (
         info.unavailable_tiers
     )

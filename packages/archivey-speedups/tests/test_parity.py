@@ -22,6 +22,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from archivey_compressors.lzo_decoder import LzoError, lzo1x_decompress_python
+from archivey_dmg.adc_decoder import adc_decompress
+from archivey_dmg.lzfse_decoder import lzfse_decompress, lzvn_decompress
 from archivey_legacy_formats import unix_compress_decoder as lzw_twin
 from archivey_legacy_formats.lha import crc16_arc as crc16_arc_twin
 from archivey_legacy_formats.lzh_decoder import decompressor as lzh_decompressor
@@ -31,7 +34,9 @@ from archivey_legacy_formats.zip_methods_decoder import (
 from archivey_package_formats import lzx_decoder as lzx_twin
 from archivey_package_formats.lzx_decoder import LzxDecoder
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests"))
+_REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(_REPO / "tests"))
+sys.path.append(str(_REPO / "packages" / "archivey-dmg" / "tests"))
 
 if os.environ.get("SPEEDUPS_REQUIRED") == "1":
     import archivey_speedups  # CI: a missing build must fail, not skip
@@ -45,31 +50,61 @@ from archivey.exceptions import (
     raw_message_of,
 )
 from archivey.internal.kernels.python import (
-    adc as adc_twin,
     bcj2 as bcj2_twin,
     filters as filters_twin,
-    lzfse as lzfse_twin,
-    lzo1x as lzo1x_twin,
-    lzvn as lzvn_twin,
     zipcrypto as zipcrypto_twin,
 )
+from archivey.internal.kernels.python._buffers import raw_bytes, sizes
 
 SEEDS = int(os.environ.get("SPEEDUPS_PARITY_CASES", "300"))
 # The DMG plan's A0 fuzz run had 200,000 cases; the default replays its first ones.
 LZFSE_FUZZ_CASES = int(os.environ.get("SPEEDUPS_LZFSE_FUZZ_CASES", str(SEEDS * 20)))
+
+
+def _lzo1x(block: bytes, limit: int) -> bytes:
+    try:
+        return lzo1x_decompress_python(block, limit)
+    except LzoError as exc:
+        raise CorruptionError(str(exc)) from None
+
+
+def _one_shot(decode: Callable[[bytes, int], bytes]) -> types.SimpleNamespace:
+    """A decoder of a format package, which takes ``(data, max_length)``, in the API of
+    the package's one-shot kernels."""
+
+    def decompress(
+        data: bytes | bytearray | memoryview,
+        /,
+        *,
+        out_size: int | None = None,
+        max_size: int | None = None,
+    ) -> bytes:
+        out_size, max_size = sizes(out_size, max_size)
+        limit = out_size if out_size is not None else max_size
+        if limit is None or (out_size is not None and max_size is not None):
+            raise TypeError("exactly one of out_size= and max_size=")
+        out = decode(raw_bytes(data), limit)
+        if out_size is not None and len(out) != out_size:
+            raise CorruptionError(
+                f"the data decodes to {len(out)} bytes, not {out_size}"
+            )
+        return out
+
+    return types.SimpleNamespace(decompress=decompress)
+
 
 # The two sides, each with the ``archivey_speedups`` API.
 PYTHON = types.SimpleNamespace(
     crc16_arc=crc16_arc_twin,
     zipcrypto=zipcrypto_twin,
     filters=filters_twin,
-    lzo1x=lzo1x_twin,
+    lzo1x=_one_shot(_lzo1x),
     lzw=lzw_twin,
     lzx=lzx_twin,
     bcj2=bcj2_twin,
-    lzfse=lzfse_twin,
-    lzvn=lzvn_twin,
-    adc=adc_twin,
+    lzfse=_one_shot(lzfse_decompress),
+    lzvn=_one_shot(lzvn_decompress),
+    adc=_one_shot(adc_decompress),
     lzh=types.SimpleNamespace(Decompressor=lzh_decompressor),
     zip_legacy=types.SimpleNamespace(Decompressor=zip_legacy_decompressor),
 )

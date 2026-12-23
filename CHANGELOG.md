@@ -122,6 +122,34 @@ line. How to write the entry: see
   and `ARJ`, work for this minor release with a `DeprecationWarning`; use
   `archivey_legacy_formats.Z`, `.LHA` or `.ARJ`, or the names `"Z"`, `"lha"` and
   `"arj"`. The `display_name` of a `.tar.Z` is now `TAR_Z`; it was `TAR_UNIX_COMPRESS`.
+- **Breaking:** ISO images (ISO 9660, UDF and CD images as `.bin` or `.cue`) and
+  SquashFS images are read by a third package, `archivey-disk-images`, which the same
+  extras and `archivey-cli` install. After a plain `pip install archivey`, which read
+  them until 0.6, such an image is recognised and opening it raises
+  `PackageNotInstalledError`: run `pip install archivey-disk-images`. The constants
+  `ISO` and `SQUASHFS` work for this minor release with a `DeprecationWarning`; use
+  `archivey_disk_images.ISO` or `.SQUASHFS`, or the names `"iso"` and `"squashfs"`.
+- **Breaking:** Apple disk images (`.dmg`) are read by a fourth package, `archivey-dmg`,
+  which the same extras and `archivey-cli` install. After a plain
+  `pip install archivey`, such an image is recognised and opening it raises
+  `PackageNotInstalledError`: run `pip install archivey-dmg`. The constant `DMG` works
+  for this minor release with a `DeprecationWarning`; use `archivey_dmg.DMG` or the name
+  `"dmg"`.
+- **Breaking:** LZ4, mozlz4, Brotli, lzop (`.lzo`), bzip3 and Snappy (`.sz`) files, the
+  LZ4 and Brotli methods of 7z, and LZ4 and LZO in SquashFS images are decoded by a
+  fifth package, `archivey-compressors`, which the same extras, `[bzip3]` and
+  `archivey-cli` install. After a plain `pip install archivey`, which decoded `.lzo` and
+  `.sz` files until 0.6, reading one raises `PackageNotInstalledError`: run
+  `pip install archivey-compressors`. The LZ4, Brotli and bzip3 libraries are not its
+  dependencies, so an install without archivey's extras names both:
+  `pip install archivey-compressors lz4`. The constants `LZ4`, `TAR_LZ4`, `MOZLZ4`,
+  `BROTLI`, `LZOP`, `BZIP3` and `SNAPPY` of `ArchiveFormat` and `StreamFormat` work for
+  this minor release with a `DeprecationWarning`; use `archivey_compressors.LZ4` and so
+  on, or the names `"lz4"`, `"mozlz4"`, `"br"`, `"lzo"`, `"bz3"` and `"sz"`, and
+  `ArchiveFormat(ContainerFormat.TAR, "lz4")` for `TAR_LZ4`. The constants' names work
+  as `format=` strings (`"BROTLI"`) for as long; `"tar.lz4"` and `"br"` stay. A policy
+  that adds one of them to `FormatPolicy.COMMON` must also add `"archivey-compressors"`
+  to `providers=`.
 - **Breaking:** `ContainerFormat` and `StreamFormat` are open string types instead of
   enums, so a plugin's format is a name like any other: `ArchiveFormat("zoo")`. The
   constants keep their values and still work with `is`, `==`, `match`, `.name`,

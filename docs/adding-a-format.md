@@ -3,7 +3,7 @@
 `archivey.formats` is a small set of shared structures for reading a format. A format
 describes itself and hands archivey its members and their bytes, and archivey does the
 heavy lifting: name checks, limits, links, digests, extraction, and decoding the
-compression around or inside the archive. The built-in ISO 9660, SquashFS, CPIO and ar
+compression around or inside the archive. archivey's own ISO 9660, SquashFS, CPIO and ar
 readers are written this way, and TAR is planned on it. The same
 structures are public, so a program or a separate package (a *plugin*) can add a format
 of its own. A format added this way works with `open_archive`, `detect_format`,
@@ -1322,7 +1322,8 @@ The replacement is an indexed plugin whose `format` is the built-in one, here
 `ArchiveFormat.ZIP`, and it declares no `extensions`, `magic` or `probe`: the file is
 found by the built-in detection, which does not change. `reader.format` is the built-in
 format and `format_info.provider` is `"archivey"`, or the package that reads the format:
-`"archivey-package-formats"` for XAR and CAB, `"archivey-legacy-formats"` for LHA and ARJ. ZIP, 7z,
+`"archivey-package-formats"` for XAR and CAB, `"archivey-disk-images"` for ISO and SquashFS,
+`"archivey-dmg"` for DMG, `"archivey-legacy-formats"` for LHA and ARJ. ZIP, 7z,
 RAR, ISO, SquashFS, XAR, CAB, LHA, ARJ and DMG can be replaced. `FormatPolicy` checks the plugin
 when it is built, so a plugin that does not fit fails there, before any open.
 
@@ -1331,7 +1332,7 @@ start of the archive. archivey refuses, before `open()` runs, a multi-volume set
 archive behind a prefix (a self-extracting stub or other leading bytes) with
 `UnsupportedFeatureError`, a source that
 cannot seek with `StreamNotSeekableError`, and a raw CD sector image detected as ISO,
-since its bytes are not an ISO 9660 image (the built-in reader strips the sectors as it
+since its bytes are not an ISO 9660 image (archivey's own reader strips the sectors as it
 reads). The format's own config options, such as `RarOptions.decompressor`, reach the
 plugin through `ReaderContext.options(RarOptions)`; honouring them is the plugin's job.
 `password=` reaches a replacement that sets `supports_password` and asks for passwords

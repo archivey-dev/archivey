@@ -21,4 +21,4 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python trial/run.py 0.7.0.dev1 archivey-legacy-formats archivey-package-formats
+      - run: python trial/run.py 0.7.0.dev2 archivey-package-formats archivey-legacy-formats archivey-disk-images archivey-dmg archivey-compressors

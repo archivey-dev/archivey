@@ -1,0 +1,30 @@
+# What archivey reads to find this package's formats, before it runs any of its code.
+# archivey itself holds the same data for each, to recognise a file where this package is
+# missing; tests/test_format_packages.py keeps the two equal.
+api = "1.0"
+
+[[format]]
+name = "iso"
+# A .cue sheet is text with no signature: it is found by its name.
+extensions = [".iso", ".cue"]
+signatures = [
+    { offset = 32769, hex = "4344303031" }, # CD001
+    # A UDF-only image, such as a Blu-ray disc.
+    { offset = 32769, hex = "4245413031" }, # BEA01
+    # The sync of a raw CD sector.
+    { offset = 0, hex = "00ffffffffffffffffffff00" },
+]
+handler = "archivey_disk_images.iso:IsoHandler"
+encoding = true
+non_seekable_reason = "its volume descriptors and directory records are at absolute offsets in the image"
+
+[[format]]
+name = "squashfs"
+extensions = [".squashfs", ".sqfs", ".snap"]
+signatures = [
+    { offset = 0, hex = "68737173" }, # hsqs
+    { offset = 0, hex = "73717368" }, # sqsh
+]
+handler = "archivey_disk_images.squashfs:SquashfsHandler"
+encoding = true
+non_seekable_reason = "its directory and inode tables come after the file data"

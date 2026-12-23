@@ -14,7 +14,7 @@ import sys
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import BinaryIO, Self
+from typing import Any, BinaryIO, Self
 
 import pytest
 
@@ -571,7 +571,7 @@ def brotli_compressed_metablock_header(*, first: bool = False) -> bytes:
     Used by framing / completeness / SFX tests that need a chain walk to stop at a
     successor link without depending on a real Brotli encoder for that header alone.
     """
-    from archivey.internal.streams.codecs.brotli_framing import (
+    from archivey_compressors.brotli_framing import (
         BrotliBlock,
         parse_metablock,
     )
@@ -622,7 +622,7 @@ def brotli_link_cap_residual() -> bytes:
     header follows, so a read copies about 72 KiB and then fails. The first block is
     uncompressed, so detection reports ``BROTLI`` / ``GUESS``.
     """
-    from archivey.internal.streams.codecs.brotli_framing import CHAIN_MAX_LINKS
+    from archivey_compressors.brotli_framing import CHAIN_MAX_LINKS
 
     rng = random.Random(7)
     parts = [
@@ -915,3 +915,33 @@ class OverReadsOnce(io.RawIOBase):
             self._broken = False
             return self._data.read(n + 1)
         return self._data.read(n)
+
+
+class SourceStop(Exception):
+    """Raised by the caller's own source."""
+
+
+class StoppingSource(io.RawIOBase):
+    """A seekable source that raises :class:`SourceStop` for a read that ends past
+    ``stop_at``."""
+
+    def __init__(self, data: bytes, stop_at: int) -> None:
+        self._data = io.BytesIO(data)
+        self._stop_at = stop_at
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        return self._data.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._data.tell()
+
+    def readinto(self, buffer: Any) -> int:
+        if self._data.tell() + len(buffer) > self._stop_at:
+            raise SourceStop
+        return self._data.readinto(buffer)

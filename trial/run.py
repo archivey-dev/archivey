@@ -10,14 +10,14 @@ pip = [sys.executable, "-m", "pip"]
 # Ours from TestPyPI, everything else from PyPI: anyone can upload a namesake to TestPyPI.
 run(*pip, "download", "-q", "--no-deps", "--pre", "-d", tmp / "ours", "--index-url", "https://test.pypi.org/simple/", *[f"{n}=={V}" for n in NAMES])
 failed = []
-for what in ["archivey", *sys.argv[2:], "archivey[recommended]", "archivey[all]", "archivey-cli"]:
+for what in ["archivey", *sys.argv[2:], "archivey[recommended]", "archivey[all]", "archivey[bzip3]", "archivey-cli", "archivey-compressors lz4"]:
     print(f"\n==== pip install {what}", flush=True)
-    env = tmp / ("env-" + what.replace("[", "-").strip("]"))
+    env = tmp / ("env-" + what.replace("[", "-").replace(" ", "-").strip("]"))
     venv.create(env, with_pip=True)
     bin = env / ("Scripts" if os.name == "nt" else "bin")
     py = bin / ("python.exe" if os.name == "nt" else "python")
     try:
-        run(py, "-m", "pip", "install", "-q", "--pre", "--find-links", tmp / "ours", f"{what}=={V}")
+        run(py, "-m", "pip", "install", "-q", "--pre", "--find-links", tmp / "ours", f"{what.split()[0]}=={V}", *what.split()[1:])
         run(py, "-I", root / "trial" / "check.py", root)
         run(bin / "archivey", "--version", "-v")
     except subprocess.CalledProcessError as e:

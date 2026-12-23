@@ -37,6 +37,7 @@ from archivey.exceptions import (
     ResourceLimitError,
     UnsupportedFeatureError,
 )
+from tests import moved_formats
 from tests.conftest import requires, requires_for, requires_zstd
 from tests.memory_util import traced_peak
 from tests.streams_util import DOT_Z, NonSeekableBytesIO
@@ -733,7 +734,7 @@ def _stored_codec(codec: str, raw: bytes) -> bytes:
 _CODEC_FORMATS = {
     "gz": ArchiveFormat.TAR_GZ,
     "zst": ArchiveFormat.TAR_ZST,
-    "lz4": ArchiveFormat.TAR_LZ4,
+    "lz4": moved_formats.TAR_LZ4,
 }
 
 

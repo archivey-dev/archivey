@@ -2,9 +2,10 @@ name: Publish
 
 # Build the sdist + wheel and publish to PyPI, triggered by pushing a version tag
 # (`vX.Y.Z`, including pre-releases like `v0.2.0a1`). Each run publishes `archivey`; the
-# format packages, `archivey-legacy-formats` and `archivey-package-formats`, whose readers
-# `archivey[recommended]` depends on; and `archivey-cli` (no code, depends on
-# `archivey[recommended]` at the same version, so `uvx archivey-cli` gets the full CLI).
+# format packages, `archivey-compressors`, `archivey-disk-images`, `archivey-dmg`,
+# `archivey-legacy-formats` and `archivey-package-formats`, whose readers `archivey[recommended]` depends on; and
+# `archivey-cli` (no code, depends on `archivey[recommended]` at the same version, so
+# `uvx archivey-cli` gets the full CLI).
 # Each but the first is in the folder of its name under packages/.
 # Ported from the v1/dev repo's `deploy-pypi.yml` and modernised:
 #   - builds with `uv build` (the repo's standard tooling) instead of bare hatch;
@@ -75,6 +76,9 @@ jobs:
         # One folder per project, so each uploads in its own step (see the publish jobs).
         run: |
           uv build --out-dir dist/archivey
+          uv build packages/archivey-dmg --out-dir dist/archivey-dmg
+          uv build packages/archivey-compressors --out-dir dist/archivey-compressors
+          uv build packages/archivey-disk-images --out-dir dist/archivey-disk-images
           uv build packages/archivey-legacy-formats --out-dir dist/archivey-legacy-formats
           uv build packages/archivey-package-formats --out-dir dist/archivey-package-formats
           uv build packages/archivey-cli --out-dir dist/archivey-cli
@@ -115,6 +119,9 @@ jobs:
             fi
           }
           check dist/archivey/archivey-*.tar.gz ".gitignore CHANGELOG.md LICENSE PKG-INFO README.md pyproject.toml src"
+          check dist/archivey-dmg/archivey_dmg-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml src"
+          check dist/archivey-compressors/archivey_compressors-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml src"
+          check dist/archivey-disk-images/archivey_disk_images-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml src"
           check dist/archivey-legacy-formats/archivey_legacy_formats-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml src"
           check dist/archivey-package-formats/archivey_package_formats-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml src"
           check dist/archivey-cli/archivey_cli-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml"
@@ -154,6 +161,24 @@ jobs:
       # pins today's default. It still needs Trusted Publishing (no password:) and a
       # pypi.org URL: without either the action only warns, skips the attestation and
       # uploads anyway. The release checklist checks the provenance on PyPI.
+      - name: Publish archivey-dmg
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/archivey-dmg/
+          skip-existing: true
+          attestations: true
+      - name: Publish archivey-compressors
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/archivey-compressors/
+          skip-existing: true
+          attestations: true
+      - name: Publish archivey-disk-images
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/archivey-disk-images/
+          skip-existing: true
+          attestations: true
       - name: Publish archivey-legacy-formats
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
@@ -196,6 +221,27 @@ jobs:
         with:
           name: dist
           path: dist/
+      - name: Publish archivey-dmg
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/archivey-dmg/
+          skip-existing: true
+          attestations: true
+      - name: Publish archivey-compressors
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/archivey-compressors/
+          skip-existing: true
+          attestations: true
+      - name: Publish archivey-disk-images
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/archivey-disk-images/
+          skip-existing: true
+          attestations: true
       - name: Publish archivey-legacy-formats
         uses: pypa/gh-action-pypi-publish@release/v1
         with:

@@ -26,6 +26,8 @@ from archivey.types import (
     MissingComponent,
     OptionalLibrary,
 )
+from tests import moved_formats
+from tests.conftest import requires
 
 
 @pytest.fixture(autouse=True)
@@ -94,15 +96,16 @@ def test_each_piece_of_advice_is_printed_once(
     out = _report(capsys)
     flat = " ".join(out.split())
     installer = detect_installer()
-    advice = {
-        component.advice
+    commands = {
+        " ".join(install_command(component.advice, installer).split())
         for fmt in list_known_formats()
         for availability in (format_availability(fmt),)
         for component in (*availability.missing, *availability.faster_with)
     }
-    for text in advice:
-        command = " ".join(install_command(text, installer).split())
-        assert flat.count(command) == 1, command
+    for command in commands:
+        # "pip install archivey-compressors" also begins its longer form with lz4.
+        longer = [c for c in commands if c.startswith(f"{command} ")]
+        assert flat.count(command) == 1 + len(longer), command
 
 
 def test_missing_and_slower_are_grouped_by_command(
@@ -112,7 +115,7 @@ def test_missing_and_slower_are_grouped_by_command(
     real = version_report.format_availability
 
     def fake(fmt: ArchiveFormat) -> FormatAvailability:
-        if fmt == ArchiveFormat.ISO:
+        if fmt == ArchiveFormat("iso"):
             return FormatAvailability(
                 fmt, FormatSupport.NONE, (MissingComponent("pycdlib", hint),)
             )
@@ -120,7 +123,7 @@ def test_missing_and_slower_are_grouped_by_command(
             return FormatAvailability(
                 fmt, FormatSupport.PARTIAL, (MissingComponent("pyppmd", hint),)
             )
-        if fmt == ArchiveFormat.LZOP:
+        if fmt == moved_formats.LZOP:
             return FormatAvailability(
                 fmt,
                 FormatSupport.FULL,
@@ -325,7 +328,7 @@ def test_report_prints_the_cli_package_hint(
     real = version_report.format_availability
 
     def fake(fmt: ArchiveFormat) -> FormatAvailability:
-        if fmt == ArchiveFormat.LZOP:
+        if fmt == moved_formats.LZOP:
             return FormatAvailability(
                 fmt,
                 FormatSupport.FULL,
@@ -349,10 +352,10 @@ def test_packages_line_uses_pypi_names(
     hint = "pip install archivey[bzip3]"
 
     def fake(fmt: ArchiveFormat) -> FormatAvailability:
-        if fmt == ArchiveFormat.BZIP3:
+        if fmt == moved_formats.BZIP3:
             missing = (MissingComponent(OptionalLibrary.BZIP3, hint),)
             return FormatAvailability(fmt, FormatSupport.NONE, missing)
-        if fmt == ArchiveFormat.SNAPPY:
+        if fmt == moved_formats.SNAPPY:
             faster = (MissingComponent(OptionalLibrary.GOOGLE_CRC32C, "pip install x"),)
             return FormatAvailability(fmt, FormatSupport.FULL, faster_with=faster)
         return FormatAvailability(fmt, real(fmt).support)
@@ -380,6 +383,7 @@ def test_a_package_that_fails_to_import_is_found(
     assert OptionalLibrary.BROTLI not in unimportable_packages({"brotli"})
 
 
+@requires("archivey_compressors")
 def test_report_counts_a_package_that_fails_to_import_as_absent(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -404,9 +408,9 @@ def test_report_counts_a_package_that_fails_to_import_as_absent(
 def test_a_combination_row_names_packages_as_pip_does() -> None:
     hint = "pip install archivey[bzip3]"
     availability = FormatAvailability(
-        ArchiveFormat.BZIP3,
+        moved_formats.BZIP3,
         FormatSupport.NONE,
         (MissingComponent(OptionalLibrary.BZIP3, hint),),
     )
-    line = version_report._format_line(ArchiveFormat.BZIP3, availability)
+    line = version_report._format_line(moved_formats.BZIP3, availability)
     assert line == ["  bz3: none (missing bzip3)"]

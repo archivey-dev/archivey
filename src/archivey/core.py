@@ -1283,23 +1283,27 @@ def _refuse_unopenable_format(
             archive_name=archive_name,
         )
 
-    # The entry's ``before_open`` check, ahead of the backend, so the answer names what
-    # the bytes are (ISO: a raw CD sector image the built-in reader cannot read, Mode 2
-    # Form 2 or an unknown mode, and any raw image for a replacement reader, since only
-    # the built-in reader strips the sectors). A non-seekable source is left to the
-    # read-once refusal in _backend_for_source, which is also ahead of it.
-    entry = handler_entry(resolved_format)
+    # What a replacement reader cannot be given: an ISO's raw CD sectors, which only
+    # archivey's own reader strips. A non-seekable source is left to the read-once
+    # refusal in _backend_for_source.
+    entry = handler_entry(resolved_format) if replacement is not None else None
     if (
         entry is not None
-        and entry.before_open is not None
+        and entry.refused_for_replacement is not None
         and archive_source.seekable()
     ):
+        assert replacement is not None
         check = cast(
-            "Callable[[BinaryIO, str | None, bool], str | None]",
-            load_entry_path(entry.before_open),
+            "Callable[[bytes], str | None]",
+            load_entry_path(entry.refused_for_replacement),
         )
-        what = check(archive_source, archive_name, replacement is not None)
-        if what is not None and replacement is not None:
+        start = archive_source.tell()
+        try:
+            head = archive_source.read(64)
+        finally:
+            archive_source.seek(start)
+        what = check(head)
+        if what is not None:
             _refuse_for_replacement(replacement, what, resolved_format, archive_name)
 
     # A backend with ``READ_IMPLEMENTED`` false (none is built in) is registered so

@@ -56,12 +56,12 @@ codecs, encryption, seeking accelerators, and the CLI.
 
 | Extra | Pulls in | Enables |
 | --- | --- | --- |
-| *(none)* | stdlib only + native parsers | ZIP, TAR + stdlib compressed TAR variants, GZ, BZ2, XZ, directory, ISO (ISO 9660, Joliet, Rock Ridge, UDF), 7z read for common codecs (including every BCJ branch filter), RAR metadata/listing; RAR data still needs RARLAB `unrar` |
-| `[recommended]` | `archivey-legacy-formats`, `archivey-package-formats`, `pyppmd`, `inflate64`, `brotli`, `lz4`, `backports.zstd` on Python <3.14, `cryptography`, `tqdm` | Every format and codec that installs everywhere: RPM, Debian and macOS installer packages, ar, CPIO, XAR, CAB, makeself, LHA, ARJ, `.Z`, the old ZIP methods, PPMd, Deflate64, Zstd, Brotli, LZ4, AES/crypto (7z, RAR headers, WinZip AES ZIP), CLI progress |
+| *(none)* | stdlib only + native parsers | ZIP, TAR + stdlib compressed TAR variants, GZ, BZ2, XZ, directory, 7z read for common codecs (including every BCJ branch filter), RAR metadata/listing; RAR data still needs RARLAB `unrar` |
+| `[recommended]` | `archivey-compressors`, `archivey-disk-images`, `archivey-dmg`, `archivey-legacy-formats`, `archivey-package-formats`, `pyppmd`, `inflate64`, `brotli`, `lz4`, `backports.zstd` on Python <3.14, `cryptography`, `tqdm` | Every format and codec that installs everywhere: RPM, Debian and macOS installer packages, ar, CPIO, XAR, CAB, makeself, ISO and SquashFS images, DMG, LHA, ARJ, `.Z`, the old ZIP methods, lzop, Snappy, Brotli, LZ4, PPMd, Deflate64, Zstd, AES/crypto (7z, RAR headers, WinZip AES ZIP), CLI progress |
 | `[seekable]` | `rapidgzip` | Faster gzip/bzip2 decompression and random access via rapidgzip / bundled `IndexedBzip2File` |
-| `[free-threaded]` | `archivey-legacy-formats`, `archivey-package-formats`, `lz4`, `tqdm`, `backports.zstd` on Python <3.14, `cryptography` on Python >=3.14 | The subset that keeps the GIL **disabled** on free-threaded builds |
+| `[free-threaded]` | `archivey-compressors`, `archivey-disk-images`, `archivey-dmg`, `archivey-legacy-formats`, `archivey-package-formats`, `lz4`, `tqdm`, `backports.zstd` on Python <3.14, `cryptography` on Python >=3.14 | The subset that keeps the GIL **disabled** on free-threaded builds |
 | `[all]` | `[recommended]` + `[seekable]` | Everything above |
-| `[bzip3]` | `bzip3` | `.bz3` files and `.tar.bz3`; in neither `[recommended]` nor `[all]` |
+| `[bzip3]` | `archivey-compressors`, `bzip3` | `.bz3` files and `.tar.bz3`; in neither `[recommended]` nor `[all]` |
 
 The system SHALL make `[recommended]` the sensible all-useful install and `[seekable]`
 an opt-in on top of it. `[seekable]` MUST remain separate rather than folded into
@@ -372,10 +372,14 @@ remove the command entry points.
 A format or a codec MAY be read by a distribution of archivey's own, a plugin package
 under `packages/` that core finds through its manifest (`format-manifest`). Today these
 are `archivey-package-formats`, for RPM, Debian packages, ar, CPIO, XAR, macOS installer
-packages, pbzx, CAB and makeself, and `archivey-legacy-formats`, for LHA, ARJ, `.Z` and
-ZIP's Shrink, Reduce, Implode and DCL Implode methods. Such a package:
+packages, pbzx, CAB and makeself, `archivey-disk-images`, for ISO 9660, UDF and CD
+images and SquashFS, `archivey-dmg`, for Apple disk images,
+`archivey-legacy-formats`, for LHA, ARJ, `.Z` and ZIP's Shrink, Reduce, Implode and DCL
+Implode methods, and `archivey-compressors`, for LZ4, mozlz4, Brotli, lzop, LZO, bzip3
+and Snappy. Such a package:
 
-- SHALL use only archivey's public names and depend on archivey and nothing else. In 0.7
+- SHALL use only archivey's public names and depend on archivey and nothing else. A
+  library that a codec decodes with is in archivey's extras, not a dependency. In 0.7
   it MAY also use the salvage search (`archivey.internal.salvage`) and the call that
   turns an offset behind a self-extracting stub into a file offset
   (`archivey.internal.sfx`), only the names that `tests/public_names.py` lists, and
@@ -400,7 +404,12 @@ plugin interface is tried by real formats.
 | Case | Expected |
 | --- | --- |
 | `pip install archivey`, then an RPM, `.deb`, `.a`, `.cpio`, `.pkg`, `.xar`, `.cab` or `.run` is opened | `PackageNotInstalledError` with `pip install archivey-package-formats` |
+| `pip install archivey`, then an ISO, a raw CD image, a `.cue` or a SquashFS image is opened | `PackageNotInstalledError` with `pip install archivey-disk-images` |
+| `pip install archivey`, then a `.dmg` is opened | `PackageNotInstalledError` with `pip install archivey-dmg` |
 | `pip install archivey`, then an LHA or ARJ archive, behind a self-extracting stub or not, a `.Z`, a `.tar.Z` or a ZIP member of an old method is read | `PackageNotInstalledError` with `pip install archivey-legacy-formats` |
+| `pip install archivey`, then a `.lzo` or `.sz` file is opened, or an LZO block of a SquashFS image is read | `PackageNotInstalledError` with `pip install archivey-compressors` |
+| `pip install archivey`, then an `.lz4`, `.mozlz4` or `.br` file is opened, or a 7z member of LZ4 or Brotli is read | `PackageNotInstalledError` with one command for the package and its library, such as `pip install archivey-compressors lz4` |
+| `pip install "archivey[bzip3]"`, then a `.bz3` or `.tar.bz3` is opened | It opens |
 | `pip install archivey-package-formats`, or `archivey[recommended]` | Each of them opens, with nothing imported or registered by the caller |
 | `ArchiveFormat.RPM`, `ContainerFormat.RPM`, and the constants of the others | The format's value, with a `DeprecationWarning` at the caller's line |
 | `archivey[free-threaded]` with the package, an RPM read | GIL still disabled |

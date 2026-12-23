@@ -73,6 +73,9 @@ FULL = (
 #: one of these in its tests would be tested with it: the pull request set installs all
 #: of them.
 FORMAT_PACKAGES = (
+    "packages/archivey-dmg/",
+    "packages/archivey-compressors/",
+    "packages/archivey-disk-images/",
     "packages/archivey-legacy-formats/",
     "packages/archivey-package-formats/",
 )
