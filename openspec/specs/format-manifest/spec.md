@@ -92,6 +92,9 @@ A plugin SHALL add and never take over:
   has SHALL be refused, and the package's other formats kept;
 - an extension that is taken, alone or in a compressed pair of a sequential format,
   SHALL be left out, and the format kept;
+- a format MAY refine only a format of the same manifest (`refines`, a check by dotted
+  path). A check that raises SHALL count as no and log a warning that names it, and the
+  file stays the wider format;
 - detection SHALL ask core's signals first, then each package's in the order of
   registration, and a longer signature goes ahead only of the same package's, inside a
   compression stream too.
@@ -161,6 +164,11 @@ has left core: a stream by its name, signatures and extensions, or a method that
 containers use. A member whose method the package decodes SHALL list on every install,
 and its read SHALL be refused by the policy or name the package.
 
+The table MAY say that a format refines another of the same distribution. Where the
+package's check cannot run (the package is missing, or `providers=` leaves it out), a
+name with the narrower format's extension SHALL decide, and any other file is the wider
+one, whose refusal names the same package.
+
 Only the distribution the table names SHALL fill the place, unless the caller chooses a
 replacement (`FormatPolicy(replace=)`) for a format the table marks as replaceable. A
 signature or an extension that its manifest has and the table does not SHALL be left out
@@ -184,6 +192,7 @@ and reported.
 | `FormatPolicy(replace=)` gives a replaceable format a handler, and the package is missing | The handler reads it; `format_info.provider` is the distribution |
 | The same, and `providers=` leaves the distribution out | Refused, as without the replacement |
 | Another distribution claims its extension | The extension is left out and the format kept |
+| A macOS `.pkg` and the same file unnamed, the package missing | PKG and XAR; both opens name the same package |
 | A codec's package is missing | Its file is recognised, alone or around a TAR; the open names `pip install <distribution>` |
 | A method's package is missing | The archive opens and lists; reading the member names `pip install <distribution>` |
 | `providers=` leaves out the package of a member's method | The archive lists; reading the member raises `UnsupportedFeatureError` that names `providers=` |

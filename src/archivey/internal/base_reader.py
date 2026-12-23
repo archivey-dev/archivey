@@ -91,6 +91,7 @@ from typing import (
     NamedTuple,
     NoReturn,
     Self,
+    TypeAlias,
     assert_never,
     cast,
 )
@@ -708,6 +709,10 @@ def open_at_script_payload(
         left -= len(chunk)
 
 
+RefinementCheck: TypeAlias = Callable[[Callable[[int], bytes], str | None], bool]
+"""``check(peek, name)`` of :attr:`ReadBackend.MAGIC_REFINEMENTS`."""
+
+
 class ReadBackend(ABC):
     """Stateless factory for creating ArchiveReader instances.
 
@@ -791,10 +796,10 @@ class ReadBackend(ABC):
     # ``peek(end)`` returns the source's first ``end`` bytes, within detection's read
     # ceiling; on a forward-only one it may return only what detection already holds
     # (the near window), so detection never waits on a pipe for it. The check keeps
-    # its own read small and bounded, as it runs on every hit of that magic.
-    MAGIC_REFINEMENTS: tuple[
-        tuple[ArchiveFormat, Callable[[Callable[[int], bytes], str | None], bool]], ...
-    ] = ()
+    # its own read small and bounded, as it runs on every hit of that magic. ``None`` in
+    # its place is a check whose package is missing: detection then goes by the name's
+    # extension alone, as it does under a policy that bars the package.
+    MAGIC_REFINEMENTS: tuple[tuple[ArchiveFormat, RefinementCheck | None], ...] = ()
     # False when the backend exists so detection can name the format, and open
     # refuses it. Availability is NONE with nothing to install.
     READ_IMPLEMENTED: bool = True

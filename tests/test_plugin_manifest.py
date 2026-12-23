@@ -82,6 +82,12 @@ def test_only_the_name_and_the_handler_are_required() -> None:
         ('probe = "os:system"', "probe"),
         ('probe = "archivey_zoo2.probe:x"', "probe"),
         ('sequential = true\nnon_seekable_reason = "x"', "non_seekable_reason"),
+        ('refines = "xar"', "refines"),
+        ('refines = [{ format = "zoo" }]', "refines"),
+        ('refines = [{ format = "x", check = "os:system" }]', "refines"),
+        # Another package's format, archivey's own among them, or itself.
+        ('refines = [{ format = "zip", check = "archivey_zoo:x" }]', "refines"),
+        ('refines = [{ format = "zoo", check = "archivey_zoo:x" }]', "refines"),
     ],
 )
 def test_a_wrong_key_names_the_format_and_the_key(line: str, reason: str) -> None:

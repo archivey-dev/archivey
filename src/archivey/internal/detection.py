@@ -2241,7 +2241,13 @@ def _near_magic_hit(detection: _DetectionPass, magic_fmt: ArchiveFormat) -> Form
             0, limit=workspace.read_ceiling, arrived=workspace.forward_only
         )
         for refined, check in refinements:
-            if check(peek, detection.name):
+            if check is None or not detection.formats._allows_provider(refined):
+                # No code to ask, so by the name's extension alone.
+                named = detection.ext_match
+                matches = named is not None and named[0] == refined
+            else:
+                matches = check(peek, detection.name)
+            if matches:
                 magic_fmt = refined
                 break
     # On a forward-only source the inner-container probe reads what has arrived

@@ -1889,6 +1889,14 @@ The other keys of a format are optional:
 | `requires` | list of strings | `requires` |
 | `install_hint` | string | `install_hint` |
 | `non_seekable_reason` | string | `non_seekable_reason` |
+| `refines` | list of `{ format, check }` | No attribute |
+
+`refines` is for a narrower format, whose files another format of your package would also match: a
+`.zoopkg` that is a `.zoo` archive with a certain first member. `format` names the wider one, which
+has to be in the same manifest, and `check` is the path of a function `(peek, name) -> bool`.
+`peek(end)` returns the first `end` bytes of the file, or fewer if it is short or can't seek, and
+`name` is the file's name or `None`. It runs every time the wider format's signature matches, so
+keep what it reads small.
 
 archivey goes by the manifest. The handler needs only `format`, and may leave the other attributes
 at their defaults. If it does set one, the manifest has to say it too: archivey refuses to open the

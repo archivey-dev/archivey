@@ -489,3 +489,103 @@ def test_a_replaceable_one_is_read_by_the_handler_the_caller_chose(
 def test_a_hint_names_the_package_as_installed_ones_are_named(site: Path) -> None:
     with pytest.raises(AssertionError):
         register_hint(get_registry(), dataclasses.replace(HINT, handler="Archivey_Zoo"))
+
+
+# -- a narrower format of the same package ---------------------------------------------
+
+ZOOPKG = ArchiveFormat("zoopkg")
+ZOOPKG_HINT = HandlerEntry(OWNER, ZOOPKG, extensions=(".zpkg",), refines=((ZOO, ""),))
+REFINING = """
+[[format]]
+name = "zoopkg"
+extensions = [".zpkg"]
+handler = "zoo_plugin.pkg:PkgHandler"
+refines = [{ format = "zoo", check = "zoo_plugin.pkg:is_package" }]
+"""
+PKG = """
+from zoo_plugin.reader import ZooReader
+from archivey.formats import IndexedFormatHandler
+from archivey.types import ArchiveFormat
+
+
+def is_package(peek, name):
+    return peek(14)[6:].startswith(b"package")
+
+
+class PkgHandler(IndexedFormatHandler):
+    format = ArchiveFormat("zoopkg")
+    extensions = (".zpkg",)
+
+    def open(self, source, context):
+        return ZooReader(source)
+"""
+PACKAGE_DATA = ZOO_MAGIC + b"package"
+
+
+def _install_refining(site: Path, pkg: str = PKG) -> None:
+    files = zoo_package(ZOO_MANIFEST + REFINING, {"zoo_plugin/pkg.py": pkg})
+    install(site, OWNER, files, points="zoo = zoo_plugin")
+    _load()
+
+
+@pytest.fixture
+def refining_hint(site: Path) -> None:
+    for entry in (HINT, ZOOPKG_HINT):
+        register_hint(get_registry(), entry)
+
+
+def _named(tmp_path: Path, name: str, data: bytes) -> Path:
+    path = tmp_path / name
+    path.write_bytes(data)
+    return path
+
+
+@pytest.mark.usefixtures("refining_hint")
+@pytest.mark.parametrize("installed", [False, True])
+def test_a_refinement_goes_by_the_name_where_its_check_cannot_run(
+    site: Path, tmp_path: Path, installed: bool
+) -> None:
+    if installed:
+        _install_refining(site)
+    config = _only_archivey() if installed else None
+    for name, wants in (("a.zpkg", ZOOPKG), ("a.zoo", ZOO), ("a.bin", ZOO)):
+        path = _named(tmp_path, name, PACKAGE_DATA)
+        assert detect_format(path, config=config).format == wants
+        with pytest.raises((PackageNotInstalledError, UnsupportedFeatureError)):
+            open_archive(path, config=config)
+    assert "zoo_plugin" not in sys.modules
+
+
+@pytest.mark.parametrize("hinted", [False, True])
+def test_the_package_s_check_tells_the_narrower_format(
+    site: Path, tmp_path: Path, hinted: bool
+) -> None:
+    if hinted:
+        for entry in (HINT, ZOOPKG_HINT):
+            register_hint(get_registry(), entry)
+    _install_refining(site)
+    (info,) = [p for p in list_providers() if p.name == OWNER]
+    assert (info.formats, info.problems) == ((ZOO, ZOOPKG), ())
+    assert detect_format(io.BytesIO(PACKAGE_DATA)).format == ZOOPKG
+    assert detect_format(io.BytesIO(DATA)).format == ZOO
+    with open_archive(io.BytesIO(PACKAGE_DATA)) as archive:
+        assert archive.format == ZOOPKG
+        assert archive.read("a") == b"package"
+
+
+def test_a_check_that_fails_says_no(
+    site: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _install_refining(site, PKG.replace("return peek", "raise KeyError(peek)\n    #"))
+    with caplog.at_level("WARNING", logger="archivey.detection"):
+        assert detect_format(io.BytesIO(PACKAGE_DATA)).format == ZOO
+    assert "zoo_plugin.pkg:is_package" in caplog.text
+
+
+def test_a_refinement_the_table_does_not_have_is_left_out(site: Path) -> None:
+    register_hint(get_registry(), HINT)
+    register_hint(get_registry(), dataclasses.replace(ZOOPKG_HINT, refines=()))
+    _install_refining(site)
+    (info,) = [p for p in list_providers() if p.name == OWNER]
+    assert "refinement of 'zoo'" in info.problems[0]
+    assert detect_format(io.BytesIO(PACKAGE_DATA)).format == ZOO

@@ -82,9 +82,10 @@ class HandlerEntry:
 
     ``refines`` pairs a base format with the dotted path of a check
     ``(peek, name) -> bool``: when the base's magic matches and the check says yes,
-    the file is this format. ``behind_stub`` says the handler's magic may sit behind
-    an executable stub, which detection then scans for, calling ``stub_validator`` on
-    each hit; ``stub_parser_scans`` says the reader runs its own capped scan at open.
+    the file is this format. In :data:`HINTED_FORMATS` the path is empty, and the name's
+    extension decides where the package's check cannot run. ``behind_stub`` says the
+    handler's magic may sit behind an executable stub, which detection then scans for,
+    calling ``stub_validator`` on each hit; ``stub_parser_scans`` says the reader runs its own capped scan at open.
     ``salvage`` says the reader searches past damage when opened in salvage mode
     (``ReadBackend.SUPPORTS_SALVAGE``); a reader without it reads as the default and
     records ``SALVAGE_UNAVAILABLE``.

@@ -130,10 +130,18 @@ def read_manifest(data: bytes, *, package: str) -> Manifest:
         )
     if not names:
         raise ManifestError("it lists no [[format]], [[codec]] or [[method]]")
+    formats = tuple(_format(t, package=package, api=api) for t in tables["format"])
+    for entry in formats:
+        for base, _check in entry.refines:
+            if base == entry.format or base.container not in envelope.names:
+                raise ManifestError(
+                    f"format {entry.format.container.value!r}: refines names "
+                    f"{base.container.value!r}, which is no other format of this file"
+                )
     return Manifest(
         api,
         envelope.names,
-        tuple(_format(t, package=package, api=api) for t in tables["format"]),
+        formats,
         tuple(
             _codec(t, kind, package=package, api=api)
             for kind in ("codec", "method")
@@ -204,6 +212,23 @@ class _Fields:
         if match is None or match[1].partition(".")[0] != self._package:
             return None
         return match[0]
+
+    def refinements(
+        self, value: object
+    ) -> tuple[tuple[ArchiveFormat, str], ...] | None:
+        """``{ format, check }`` tables: a format of this manifest, and the path of the
+        function that tells this one from it."""
+        if not isinstance(value, list):
+            return None
+        found = []
+        for each in value:
+            if not isinstance(each, dict) or each.keys() != {"format", "check"}:
+                return None
+            base, check = each["format"], self.target(each["check"])
+            if not isinstance(base, str) or _NAME.fullmatch(base) is None or not check:
+                return None
+            found.append((ArchiveFormat(base), check))
+        return tuple(found)
 
     def handler(self) -> str:
         handler = self.take("handler", self.target, None)
@@ -291,6 +316,7 @@ def _format(
         sequential=sequential,
         uses_encoding=fields.take("encoding", _bool, False),
         non_seekable_reason=fields.take("non_seekable_reason", _text, None),
+        refines=fields.take("refines", fields.refinements, ()),
     )
     fields.done(api)
     if sequential and entry.non_seekable_reason is not None:

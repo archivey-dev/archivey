@@ -55,7 +55,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.arg_checks import check_bool, check_config
-from archivey.internal.base_reader import ReadBackend
+from archivey.internal.base_reader import ReadBackend, RefinementCheck
 from archivey.internal.enum_args import normalize_spelling
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
@@ -711,23 +711,13 @@ class BackendRegistry:
 
     def magic_refinements(
         self,
-    ) -> dict[
-        ArchiveFormat,
-        list[
-            tuple[ArchiveFormat, Callable[[Callable[[int], bytes], str | None], bool]]
-        ],
-    ]:
+    ) -> dict[ArchiveFormat, list[tuple[ArchiveFormat, RefinementCheck | None]]]:
         """For a format whose magic matched, the narrower formats that may claim the
         file instead, with each one's check (``ReadBackend.MAGIC_REFINEMENTS``)."""
         refinements: dict[
-            ArchiveFormat,
-            list[
-                tuple[
-                    ArchiveFormat, Callable[[Callable[[int], bytes], str | None], bool]
-                ]
-            ],
+            ArchiveFormat, list[tuple[ArchiveFormat, RefinementCheck | None]]
         ] = {}
-        for cls in self._reader_classes:
+        for cls in (*self._reader_classes, *self._plugin_classes):
             for base, check in cls.MAGIC_REFINEMENTS:
                 refinements.setdefault(base, []).append((cls.FORMATS[0], check))
         return refinements

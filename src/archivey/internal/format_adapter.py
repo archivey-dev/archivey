@@ -4755,7 +4755,14 @@ def register_found(
     entry = replace(
         entry, extensions=tuple(e for e in entry.extensions if e not in left_out)
     )
-    register_entry(registry, entry, provider=provider, load=load)
+    # A format takes files from another only within one package: the manifest names
+    # formats of its own alone, and one of those may have been refused.
+    ours = [
+        b for b in entry.refines if registry.provider_of(b[0].container) == provider
+    ]
+    register_entry(
+        registry, replace(entry, refines=tuple(ours)), provider=provider, load=load
+    )
     return [
         f"{who}: its extension {ext!r} is {owner.display_name}'s, so it is not used"
         for ext, owner in left_out.items()
@@ -4801,6 +4808,7 @@ def _register_hinted(
         )
     magic = tuple((sig.offset, sig.magic) for sig in kept.MAGIC)
     extensions = tuple(kept.EXTENSIONS)
+    known_bases = [base for base, _ in kept.MAGIC_REFINEMENTS]
     unknown = [
         *(
             f"signature 0x{d.hex()} at offset {o}"
@@ -4808,6 +4816,11 @@ def _register_hinted(
             if (o, d) not in magic
         ),
         *(f"extension {ext!r}" for ext in entry.extensions if ext not in extensions),
+        *(
+            f"refinement of {base.container.value!r}"
+            for base, _ in entry.refines
+            if base not in known_bases
+        ),
     ]
     # Every signal that is data stays the table's.
     entry = replace(
@@ -4815,6 +4828,7 @@ def _register_hinted(
         magic=magic,
         extensions=extensions,
         trailers=kept.TRAILER,
+        refines=tuple(each for each in entry.refines if each[0] in known_bases),
         behind_stub=bool(kept.SFX_MAGIC),
         stub_parser_scans=kept.SFX_PARSER_SCANS,
     )
@@ -4957,7 +4971,8 @@ def _backend_class(
         "REQUIRED_MODULES": entry.requires,
         "TRAILER": entry.trailers,
         "MAGIC_REFINEMENTS": tuple(
-            (base, _lazy(check, load)) for base, check in entry.refines
+            (base, _refinement_check(check, load, provider))
+            for base, check in entry.refines
         ),
         "SUPPORTS_SALVAGE": entry.salvage,
     }
@@ -4996,6 +5011,31 @@ def _lazy(
 
     call.__name__ = call.__qualname__ = f"lazy {path}"
     return call
+
+
+def _refinement_check(
+    path: str, load: Callable[[str], object], provider: str | None
+) -> Callable[..., bool] | None:
+    """The check a refinement names, or ``None`` when the entry has none: the place
+    kept for a package (``HandlerEntry.refines``)."""
+    if not path:
+        return None
+    check = _lazy(path, load)
+    if provider in (None, CORE_PROVIDER):
+        return check
+
+    def quiet(peek: Callable[[int], bytes], name: str | None) -> bool:
+        """An installed package's: one that fails says no, and the file stays the wider
+        format, which the same package reads."""
+        try:
+            return bool(check(peek, name))
+        except (MemoryError, OSError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - as for a probe
+            detection_logger.warning("refinement check %s failed: %s", path, exc)
+            return False
+
+    return quiet
 
 
 def entry_of(handler: type[FormatHandler]) -> HandlerEntry:
