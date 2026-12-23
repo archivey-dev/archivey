@@ -132,11 +132,13 @@ _BARE = re.compile(
 )
 # What a word can start after, outside quotes.
 _WORD_START = b" \t;&|()"
-# What ends a word outside quotes. Most often a command follows, and the shell sets the
-# variable for that command alone. The variable is not kept then, nor in the rare case
-# where only blanks, a ``;``, a comment or a redirection follow, though the shell keeps
+# Bare text's part of the word it goes on, and what comes after that word. The shell sets
+# the variable when only blanks, then a ``;`` or a comment, follow the word. Most often a
+# command does, and the shell sets the variable for that command alone: it is not kept
+# then, nor in the rare case of a redirection, ``&&`` or ``||``, though the shell keeps
 # it there.
-_WORD_END = re.compile(rb"[ \t;&|<>()]")
+_WORD_REST = re.compile(rb"((?:[^ \t;&|<>()\\]++|\\.)*+)(.*)", re.DOTALL)
+_WORD_GAP = re.compile(rb"(?:[ \t]|\\\n)*+")
 # What may follow a value's closing quote on its line for the value to be the whole of
 # what the shell sets: blanks, then a ``;`` or a comment.
 _VALUE_ONLY = re.compile(rb"[ \t]*+(?:;.*|(?<=[ \t])\#.*)?", re.DOTALL)
@@ -631,8 +633,11 @@ class _VariableParser:
         self._at = 0
         self._quote = 0
         # The value the shell gives a ``_SHOWN`` variable; ``None`` when it is not
-        # kept, or a ``_WORD_END`` byte follows its word.
+        # kept, or the shell sets it for one command only. ``_word_ended`` once a blank
+        # ended its word, ``_settled`` once a ``;`` or a comment ended the assignment.
         self._word: bytearray | None = None
+        self._word_ended = False
+        self._settled = False
 
     def feed(self, buffer: bytearray) -> bool:
         """Read on in ``buffer``; ``True`` once the variable block has ended."""
@@ -699,6 +704,7 @@ class _VariableParser:
             self._rest = self._part = self._at = stop + 1
             self._quote = 0
             self._word = None
+            self._word_ended = self._settled = False
             if name in _SHOWN:
                 self._word = bytearray(_undone(buffer[self._value_start : stop]))
             return
@@ -726,9 +732,12 @@ class _VariableParser:
                 if end >= len(buffer) or buffer[end] != self._quote:
                     self._at = end
                     return False
-                if self._word is not None:
+                if self._word is not None and not self._settled:
                     part = buffer[self._part : end]
-                    self._word += _undone(part) if self._quote == 0x22 else part
+                    if self._word_ended:
+                        self._word = None  # a command's word
+                    else:
+                        self._word += _undone(part) if self._quote == 0x22 else part
                 self._quote = 0
                 self._part = self._at = end + 1
                 continue
@@ -739,7 +748,7 @@ class _VariableParser:
                 if _starts_a_word(buffer, self._at):
                     self._at = eol  # a comment
                     continue
-                if self._word is not None:
+                if self._word is not None and not self._settled:
                     self._word += b"#"
                 self._at += 1
                 continue
@@ -747,14 +756,7 @@ class _VariableParser:
             read = _BARE.match(buffer, self._at, eol + 1)
             assert read is not None  # it matches the empty string
             end = read.end()
-            if self._word is not None:
-                part = buffer[self._at : end]
-                if _WORD_END.search(re.sub(rb"\\.", b"", part, flags=re.DOTALL)):
-                    self._word = None
-                else:
-                    self._word += re.sub(
-                        rb"\\(.)", _unescape_one, part, flags=re.DOTALL
-                    )
+            self._add_bare(buffer[self._at : end])
             self._at = end
             if end > eol:
                 continue  # a line that a backslash joins to the next
@@ -774,6 +776,28 @@ class _VariableParser:
             self._name = None
             self._pos = eol + 1
             return True
+
+    def _add_bare(self, part: bytearray) -> None:
+        """Take text outside quotes, whole escapes only: more of the value's word, or
+        what tells whether the shell keeps the value once that word has ended."""
+        if self._word is None or self._settled:
+            return
+        start = 0
+        if not self._word_ended:
+            read = _WORD_REST.fullmatch(part)
+            assert read is not None  # a backslash always has its byte
+            self._word += re.sub(
+                rb"\\(.)", _unescape_one, read.group(1), flags=re.DOTALL
+            )
+            start = read.start(2)
+            self._word_ended = start < len(part)
+        gap = _WORD_GAP.match(part, start)
+        assert gap is not None  # it matches the empty string
+        after = part[gap.end() : gap.end() + 1]
+        if after and after in b";#":
+            self._settled = True
+        elif after:
+            self._word = None
 
     def _newline(self, buffer: bytearray, start: int) -> int:
         """The next newline from ``start``, or -1. The searches start in order, so

@@ -364,8 +364,17 @@ def test_quoted_words_in_the_label(label: bytes, shown: str | None) -> None:
         pytest.param(b'"Label" # a note\\', "Label", id="comment-does-not-join"),
         pytest.param(b"\"a\"'b'\\\n#'y'", "ab#y", id="number-sign-in-a-word"),
         pytest.param(b"\"a\"'b'\\\n\\\n##'y'", "ab##y", id="joined-twice"),
-        pytest.param(b"\"a\"'b' \\\n#'y", None, id="comment-on-a-joined-line"),
+        pytest.param(b"\"a\"'b' \\\n#'y", "ab", id="comment-on-a-joined-line"),
         pytest.param(b"\"a\"'b'\\ #'y'", "ab #y", id="after-an-escaped-blank"),
+        pytest.param(b"\"a\"'-2'; true", "a-2", id="parts-then-a-semicolon"),
+        pytest.param(b"\"a\"'-2' ;true 'x' y", "a-2", id="parts-then-a-command"),
+        pytest.param(b'"a"\'-2\' # "note"', "a-2", id="parts-then-a-comment"),
+        pytest.param(b"\"a\"'-2' \t", "a-2", id="parts-then-blanks"),
+        pytest.param(b"\"a\"'-2' \\\n ; true", "a-2", id="parts-then-a-joined-line"),
+        pytest.param(b"\"a\"'-2' true; true", None, id="parts-then-its-command"),
+        pytest.param(b"\"a\"'-2' 'true'; true", None, id="parts-then-a-quoted-one"),
+        pytest.param(b"\"a\"'-2' b=c; true", None, id="parts-then-another-value"),
+        pytest.param(b"\"a\"'-2' | true", None, id="parts-then-a-pipe"),
     ],
 )
 def test_what_follows_the_label_on_its_line_is_read_as_the_shell_does(
