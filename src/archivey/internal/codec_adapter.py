@@ -51,7 +51,7 @@ from archivey.internal.format_args import (
     plugin_spelling_clash,
 )
 from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
-from archivey.internal.native_codec import NativeTarget
+from archivey.internal.native_codec import NativeTarget, module_installed
 from archivey.internal.open_names import is_plugin_name
 from archivey.internal.overrides import override
 from archivey.internal.providers import check_new_provider
@@ -189,7 +189,7 @@ class PluginCodec(StreamCodec):
             (
                 n
                 for n in requires
-                if is_excluded_module(n, excluded) or _optional(n) is None
+                if is_excluded_module(n, excluded) or not self._has_module(n)
             ),
             requires[0],
         )
@@ -201,7 +201,11 @@ class PluginCodec(StreamCodec):
 
     @override
     def _backend_present(self) -> bool:
-        return all(_optional(name) is not None for name in self.requires)
+        return all(self._has_module(name) for name in self.requires)
+
+    def _has_module(self, name: str) -> bool:
+        """Whether a module of ``requires`` is there: here, whether it imports."""
+        return _optional(name) is not None
 
     @override
     def excluded_by(self, excluded: LibrariesOff) -> bool:
@@ -253,8 +257,6 @@ def _missing_speedups(
 ) -> tuple[MissingComponent, ...]:
     """Each module of ``speedups`` that is not installed, or that
     ``excluded`` turns off (reported with the policy as its reason)."""
-    from archivey.internal.native_codec import module_installed
-
     missing: list[MissingComponent] = []
     for name in speedups:
         component = MissingComponent(name, hint or f"install {name}", (stream_name,))
@@ -1281,6 +1283,13 @@ class PackagedCodec(PluginCodec):
     @override
     def _backend_present(self) -> bool:
         return self.entry is not None and super()._backend_present()
+
+    @override
+    def _has_module(self, name: str) -> bool:
+        # Not imported, as for a format (``registry._missing_dependency``): it may be
+        # the package's own. A module that is there and fails to import is reported when
+        # the handler loads.
+        return module_installed(name)
 
     @override
     def requirement_under(self, excluded: LibrariesOff) -> MissingComponent | None:

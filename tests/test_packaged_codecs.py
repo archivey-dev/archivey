@@ -8,6 +8,7 @@ import bz2
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -46,13 +47,14 @@ from archivey.formats import (
 )
 from archivey.internal import autoload, discovery
 from archivey.internal.codec_adapter import PackagedCodec, register_codec_hint
+from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.registry import get_registry
 from archivey.internal.streams.codecs import registry as codec_registry
 from archivey.internal.streams.codecs.base import Codec
 from archivey.types import CompressionAlgorithm, FormatSupport
 from tests.conftest import requires
-from tests.plugin_packages import RAN, RECORD_RUN, install
+from tests.plugin_packages import RAN, RECORD_RUN, install, zoo_package
 from tests.zip_legacy_build import build_zip, shrink_entry
 
 TOZ = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("toz"))
@@ -366,9 +368,16 @@ class Decoder:
 """
 
 
+@pytest.mark.parametrize("zipped", [False, True], ids=["folder", "zip"])
+@pytest.mark.parametrize("worker", ["native.py", "native/__init__.py"])
 @pytest.mark.parametrize("child", [False, True], ids=["in-process", "child"])
 def test_its_own_worker_module_runs_where_the_setting_puts_it(
-    site: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, child: bool
+    site: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    child: bool,
+    worker: str,
+    zipped: bool,
 ) -> None:
     pids = tmp_path / "pids"
     monkeypatch.setenv("TOZ_PIDS", str(pids))
@@ -377,7 +386,15 @@ def test_its_own_worker_module_runs_where_the_setting_puts_it(
         '    checks_content = True\n    native = "toz_plugin.native:Decoder"\n'
         '    native_errors = ("OSError",)',
     )
-    _install(site, _package(codec=codec, more={"toz_plugin/native.py": NATIVE}))
+    files = _package(codec=codec, more={f"toz_plugin/{worker}": NATIVE})
+    if zipped:
+        unpacked = tmp_path / "unpacked"
+        install(unpacked, OWNER, files, points=POINT)
+        bundle = shutil.make_archive(str(tmp_path / "bundle"), "zip", unpacked)
+        monkeypatch.syspath_prepend(bundle)
+        autoload.register_installed(get_registry())
+    else:
+        _install(site, files)
     isolation = ProcessIsolation.NATIVE_DECODERS if child else ProcessIsolation.NONE
     config = ArchiveyConfig(process_isolation=isolation)
     with open_stream(io.BytesIO(toz(TEXT)), config=config) as stream:
@@ -429,6 +446,72 @@ def test_a_missing_library_is_known_without_the_code(site: Path) -> None:
     with pytest.raises(PackageNotInstalledError, match="pip install y"):
         open_stream(io.BytesIO(toz(TEXT)))
     assert "toz_plugin" not in sys.modules
+
+
+def test_a_listing_imports_no_required_module(site: Path) -> None:
+    """The library is there: a listing says so without running it, and a decode does."""
+    requires = 'requires = ["toz_dependency"]\n'
+    codec = CODEC.replace("import bz2\n", "import bz2\nimport toz_dependency\n", 1)
+    codec = codec.replace(
+        "    checks_content = True",
+        '    checks_content = True\n    requires = ("toz_dependency",)',
+    )
+    files = _package(MANIFEST + requires, codec)
+    _install(site, {**files, "toz_dependency.py": ""})
+    assert format_availability("toz").support is FormatSupport.FULL
+    assert format_availability(TAR_TOZ).support is FormatSupport.FULL
+    assert TOZ in list_supported_formats()
+    entry = codec_registry.stream_codec_for_format(StreamFormat("toz"))
+    assert entry.requirement_under(NO_EXCLUSIONS) is not None
+    assert "toz_dependency" not in sys.modules
+    assert open_stream(io.BytesIO(toz(TEXT))).read() == TEXT
+    assert "toz_dependency" in sys.modules
+
+
+def test_a_required_module_that_does_not_import_is_reported_by_the_open(
+    site: Path,
+) -> None:
+    requires = 'requires = ["toz_dependency"]\n'
+    codec = CODEC.replace("import bz2\n", "import bz2\nimport toz_dependency\n", 1)
+    files = _package(MANIFEST + requires, codec)
+    _install(site, {**files, "toz_dependency.py": "import no_such_lib\n"})
+    with pytest.raises(PackageNotInstalledError, match="no_such_lib"):
+        open_stream(io.BytesIO(toz(TEXT)), format="toz").read()
+
+
+@pytest.mark.parametrize("codec_first", [True, False], ids=["codec", "format"])
+def test_the_earlier_package_is_asked_first_whatever_it_adds(
+    site: Path, codec_first: bool
+) -> None:
+    """``toz``'s signature starts with the format's, which another package has."""
+    zoo = zoo_package().copy()
+    manifest = zoo["zoo_plugin/archivey-manifest.toml"]
+    zoo["zoo_plugin/archivey-manifest.toml"] = manifest.replace(
+        "5a4f4f500001", MAGIC[:3].hex()
+    )
+    install(
+        site,
+        "archivey-zoo" if codec_first else "archivey-aaa",
+        zoo,
+        points="z = zoo_plugin",
+    )
+    _install(site, _package())
+    expected = TOZ if codec_first else ArchiveFormat("zoo")
+    assert detect_format(io.BytesIO(toz(TEXT))).format == expected
+
+
+def test_a_longer_signature_goes_first_within_one_package_whatever_it_is_of(
+    site: Path,
+) -> None:
+    also = """
+[[format]]
+name = "zoo"
+signatures = [{ offset = 0, hex = "544f5a00015a" }]
+handler = "toz_plugin.reader:ZooHandler"
+"""
+    _install(site, _package(MANIFEST + also))
+    assert detect_format(io.BytesIO(toz(TEXT))).format == TOZ
+    assert detect_format(io.BytesIO(MAGIC + b"Z")).format == ArchiveFormat("zoo")
 
 
 # -- names that are taken --------------------------------------------------------------
