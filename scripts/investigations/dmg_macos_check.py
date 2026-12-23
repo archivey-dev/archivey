@@ -226,7 +226,6 @@ def _xattr(path: Path, name: str) -> bytes | None:
 
 
 def _writer_cases() -> Iterator[tuple[str, bytes, list, str | None]]:
-
     from tests import dmg_build as d
 
     hfs = {"name": "Vol", "attributes_in_fork": ("user.big",)}

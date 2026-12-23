@@ -1457,12 +1457,12 @@ at byte 0: the TAR backend declares no SFX magic, so no forced-format locator ru
 
 ### Requirement: Detect a DMG disk image
 
-The system SHALL report a UDIF image as `ArchiveFormat.DMG` / `CERTAIN` / `magic` when
-the `koly` block is at offset 0, or at the start of the last 512 bytes and no earlier
-step matched, and an encrypted image the same way when it starts with `encrcdsa` or ends
-with `cdsaencr`. `open_archive` SHALL read it with the `format-dmg` reader. Far magic
-runs first, so an uncompressed image whose disk is an ISO 9660 filesystem (`CD001` at
-32 769) SHALL be reported as `ISO` and read as one; the trailer is not consulted. The
+The system SHALL report a UDIF image as `ArchiveFormat("dmg")` / `CERTAIN` / `magic`
+when the `koly` block is at offset 0, or at the start of the last 512 bytes and no
+earlier step matched, and an encrypted image the same way when it starts with `encrcdsa`
+or ends with `cdsaencr`. `open_archive` SHALL read it with the `format-dmg` reader. Far
+magic runs first, so an uncompressed image whose disk is an ISO 9660 filesystem (`CD001`
+at 32 769) SHALL be reported as `ISO` and read as one; the trailer is not consulted. The
 `.dmg` suffix SHALL NOT select the format: a file named `.dmg` with none of these
 signatures (a raw `hdiutil` UDRW disk, a renamed ZIP) is detected by its own bytes, as
 today. `format_availability(DMG)` SHALL be `FULL` with no optional package, with or

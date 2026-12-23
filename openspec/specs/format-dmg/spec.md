@@ -9,46 +9,46 @@ virtual disk, the partitions on it, and the HFS+ and APFS volumes they hold.
 
 ### Requirement: Read a UDIF image as a virtual disk
 
-The system SHALL read a UDIF image (`ArchiveFormat.DMG`) through its `koly` block, its
-XML property list and its `mish` run tables, and serve the virtual disk they describe.
-The property list's length SHALL be checked before any byte of it is read: over 64 MiB
-SHALL raise `ResourceLimitError`. It SHALL then be parsed with `plistlib`. A `mish`
-table whose run count does not fit its data SHALL raise `CorruptionError`, and the runs
-SHALL be charged as metadata before they are kept. A sector inside a table's range that
-no run covers SHALL read as zeros. Runs of type zero fill, raw, ignore (free space),
-ADC, zlib, bzip2, LZFSE and xz SHALL be read; a comment run SHALL be skipped and the
-terminator SHALL end the table. Each compressed run SHALL decode to exactly its sector
-count × 512 bytes. Before any byte of a run is read, a raw run whose stored length is
-not its decoded size, SHALL raise `CorruptionError`, and a compressed run whose stored
-length exceeds twice its decoded size plus 64 KiB SHALL raise `ResourceLimitError` (a
-support limit, not a validity bound); no decoder pull SHALL return more than the decoded
-size plus one byte. Runs SHALL be decoded through `ReaderContext.decompress` for zlib,
-bzip2 and xz and through archivey's own decoders for LZFSE (with its LZVN blocks) and
-ADC, whose output is bounded by the run's size: the pure-Python decoders, or the
-`archivey-speedups` kernels when that package is installed and the call allows them,
-with the same bytes and errors. A run that decodes to another length, runs
-that overlap or leave their table's sector range, and stored ranges outside the data
-fork SHALL raise `CorruptionError`; a file that ends inside a run or the property list
-SHALL raise `TruncatedError`. An unknown run type, and a compressed run that declares
-more than 16 MiB decoded, SHALL raise `UnsupportedFeatureError` from the read that needs
-it, leaving other members readable. Every member read, on `open()` and on extraction,
-SHALL count in the archive-wide ratio (`DecoderLimits.max_ratio` times the image's
-size), as for ISO, whatever runs serve it, zero fill and the in-house decoders included.
-The format SHALL require a seekable source. A run's stored range SHALL be
-`data fork offset + mish data offset + compressed offset` for its compressed length,
-inside the data fork. A code-signature blob declared in the `koly` block SHALL be
-allowed and not verified; file bytes outside the declared structures SHALL be reported
-as trailing data. Opening SHALL read only a fixed envelope: the `koly` block, the
-property list and run tables, the partition map (a GPT entry array of at most 64 KiB, or
-an Apple Partition Map of at most 64 entries, each size checked from its header before
-the read; a larger valid map SHALL be reported and the `blkx` ranges used instead), and
-for each of at most 128 candidate partitions (a 129th candidate from any source SHALL
-raise `ResourceLimitError` at open, so no volume is silently skipped) a 4 KiB probe, the
-HFS+ volume header and, when journaled, the journal info block and journal header (512
-bytes each), or the APFS block 0 at its declared size (at most 64 KiB). Beyond the
-property list, the physical bytes read and the bytes decoded at open SHALL together stay
-within 64 MiB; more SHALL raise `ResourceLimitError` at open. No work SHALL be
-proportional to the image.
+The system SHALL read a UDIF image (`ArchiveFormat("dmg")`) through its `koly` block,
+its XML property list and its `mish` run tables, and serve the virtual disk they
+describe. The property list's length SHALL be checked before any byte of it is read:
+over 64 MiB SHALL raise `ResourceLimitError`. It SHALL then be parsed with `plistlib`. A
+`mish` table whose run count does not fit its data SHALL raise `CorruptionError`, and
+the runs SHALL be charged as metadata before they are kept. A sector inside a table's
+range that no run covers SHALL read as zeros. Runs of type zero fill, raw, ignore (free
+space), ADC, zlib, bzip2, LZFSE and xz SHALL be read; a comment run SHALL be skipped and
+the terminator SHALL end the table. Each compressed run SHALL decode to exactly its
+sector count × 512 bytes. Before any byte of a run is read, a raw run whose stored
+length is not its decoded size, SHALL raise `CorruptionError`, and a compressed run
+whose stored length exceeds twice its decoded size plus 64 KiB SHALL raise
+`ResourceLimitError` (a support limit, not a validity bound); no decoder pull SHALL
+return more than the decoded size plus one byte. Runs SHALL be decoded through
+`ReaderContext.decompress` for zlib, bzip2 and xz and through archivey's own decoders
+for LZFSE (with its LZVN blocks) and ADC, whose output is bounded by the run's size: the
+pure-Python decoders, or the `archivey-speedups` kernels when that package is installed
+and the call allows them, with the same bytes and errors. A run that decodes to another
+length, runs that overlap or leave their table's sector range, and stored ranges outside
+the data fork SHALL raise `CorruptionError`; a file that ends inside a run or the
+property list SHALL raise `TruncatedError`. An unknown run type, and a compressed run
+that declares more than 16 MiB decoded, SHALL raise `UnsupportedFeatureError` from the
+read that needs it, leaving other members readable. Every member read, on `open()` and
+on extraction, SHALL count in the archive-wide ratio (`DecoderLimits.max_ratio` times
+the image's size), as for ISO, whatever runs serve it, zero fill and the in-house
+decoders included. The format SHALL require a seekable source. A run's stored range
+SHALL be `data fork offset + mish data offset + compressed offset` for its compressed
+length, inside the data fork. A code-signature blob declared in the `koly` block SHALL
+be allowed and not verified; file bytes outside the declared structures SHALL be
+reported as trailing data. Opening SHALL read only a fixed envelope: the `koly` block,
+the property list and run tables, the partition map (a GPT entry array of at most 64
+KiB, or an Apple Partition Map of at most 64 entries, each size checked from its header
+before the read; a larger valid map SHALL be reported and the `blkx` ranges used
+instead), and for each of at most 128 candidate partitions (a 129th candidate from any
+source SHALL raise `ResourceLimitError` at open, so no volume is silently skipped) a 4
+KiB probe, the HFS+ volume header and, when journaled, the journal info block and
+journal header (512 bytes each), or the APFS block 0 at its declared size (at most 64
+KiB). Beyond the property list, the physical bytes read and the bytes decoded at open
+SHALL together stay within 64 MiB; more SHALL raise `ResourceLimitError` at open. No
+work SHALL be proportional to the image.
 
 #### Scenario: UDIF runs
 
