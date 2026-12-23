@@ -19,7 +19,7 @@ from archivey.config import ArchiveyConfig, DecoderLimits, ProcessIsolation
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import DiagnosticCode, SeekIndexContext
 from archivey.exceptions import ArchiveyError, ArchiveyUsageError, PluginError
-from archivey.formats import CodecCall, ProbeContext
+from archivey.formats import CodecCall, ProbeContext, StoredMetadata
 from archivey.internal import logs
 from archivey.internal.config import StreamConfig
 from archivey.internal.detection_workspace import (
@@ -490,6 +490,13 @@ def apply_stored_metadata(
         raise
     if record is None:
         return
+    if not isinstance(record, StoredMetadata):
+        error = codec_plugin_error(
+            "stored_metadata() must return a StoredMetadata or None, not "
+            + type(record).__name__
+        )
+        name_plugin_error(error, handler, handler.stream_format, codec=True)
+        raise error
     if record.name is not None and record.name_key is not None:
         try:
             # surrogateescape keeps stray bytes; a multi-byte encoding can still
@@ -535,7 +542,13 @@ class LeasedDecompressor:
             self.block_starts = block_starts
 
     def decompress(self, data: bytes, max_length: int = -1) -> bytes:
-        return self._plugin.decompress(data, max_length)
+        out = self._plugin.decompress(data, max_length)
+        if not isinstance(out, (bytes, bytearray, memoryview)):
+            # ``None`` would read as no output, and end as a truncated archive.
+            raise codec_plugin_error(
+                f"decompress() must return bytes, not {type(out).__name__}"
+            )
+        return out
 
     # The flags the stream reads after every call, as properties: a miss that falls
     # through to ``__getattr__`` costs several times more.
@@ -648,6 +661,11 @@ class HandlerCalls:
             )
         try:
             decompressor = self._handler.decompressor(call)
+            if not callable(getattr(decompressor, "decompress", None)):
+                raise codec_plugin_error(
+                    "decompressor() must return an object with a decompress() method, "
+                    f"not {type(decompressor).__name__}"
+                )
         except BaseException:
             # A traceback can keep what the handler made alive: give it back now.
             speedups.lease.release()

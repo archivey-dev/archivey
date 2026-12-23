@@ -1584,6 +1584,11 @@ class _PluginAdapter(BaseArchiveReader):
     def _get_archive_info(self) -> ArchiveInfo:
         with self._translated_errors(), self._handle_guard():
             info = self._reader.archive_info()
+            if not isinstance(info, ReaderArchiveInfo):
+                raise self._plugin_error(
+                    f"{type(self._reader).__name__}.archive_info() must return a "
+                    f"ReaderArchiveInfo, not {type(info).__name__}"
+                )
         cost = self._cost(info)
         # A plugin's keys are its own, namespaced by its format (``"zoo.method"``), so
         # they are not in the inventory of built-in keys and are copied in as data. A

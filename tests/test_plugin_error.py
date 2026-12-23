@@ -16,6 +16,7 @@ from archivey import (
     ArchiveMember,
     ArchiveyError,
     ArchiveyUsageError,
+    ContainerFormat,
     CorruptionError,
     MemberType,
     StreamFormat,
@@ -210,6 +211,93 @@ def test_a_codecs_wrong_call_names_the_codec(ask: str) -> None:
         ):
             stream.read()
     assert raised.value.plugin == "Asks"
+
+
+@pytest.mark.parametrize("returned", [None, object()])
+def test_a_decompressor_of_the_wrong_type_names_the_codec(returned: object) -> None:
+    class Wrong(ToyCodec):
+        def decompressor(self, call: CodecCall) -> Any:
+            del call
+            return returned
+
+    with registration_scope():
+        register_codec(Wrong, provider="codec-pkg")
+        with (
+            pytest.raises(PluginError, match=r"decompressor\(\) must") as raised,
+            open_stream(io.BytesIO(b"abc"), format=_CODEC) as stream,
+        ):
+            stream.read()
+    assert (raised.value.plugin, raised.value.provider) == ("Wrong", "codec-pkg")
+
+
+@pytest.mark.parametrize("output", [None, "text"])
+def test_output_that_is_not_bytes_names_the_codec(output: object) -> None:
+    """``None`` read as no output, and ended as a truncated archive."""
+
+    class Decoder(_Plain):
+        def decompress(self, data: bytes, max_length: int = -1) -> Any:
+            del data, max_length
+            return output
+
+    class Wrong(ToyCodec):
+        def decompressor(self, call: CodecCall) -> Any:
+            del call
+            return Decoder()
+
+    with registration_scope():
+        register_codec(Wrong, provider="codec-pkg")
+        with (
+            pytest.raises(PluginError, match="must return bytes") as raised,
+            open_stream(io.BytesIO(b"abc"), format=_CODEC) as stream,
+        ):
+            stream.read()
+    assert (raised.value.plugin, raised.value.provider) == ("Wrong", "codec-pkg")
+
+
+@pytest.mark.parametrize("returned", [{"size": 3}, b"name"])
+def test_stored_metadata_of_the_wrong_type_names_the_codec(returned: Any) -> None:
+    class Wrong(ToyCodec):
+        metadata_head = 3
+
+        def stored_metadata(self, head: bytes) -> Any:
+            del head
+            return returned
+
+    with registration_scope():
+        register_codec(Wrong, provider="codec-pkg")
+        with (
+            pytest.raises(PluginError, match=r"stored_metadata\(\) must") as raised,
+            open_archive(
+                io.BytesIO(b"abc"),
+                format=ArchiveFormat(ContainerFormat.RAW_STREAM, _CODEC),
+            ) as reader,
+        ):
+            reader.members()
+    assert (raised.value.plugin, raised.value.provider) == ("Wrong", "codec-pkg")
+
+
+@pytest.mark.parametrize("returned", [None, {"comment": "x"}])
+def test_archive_info_of_the_wrong_type_names_the_plugin(returned: Any) -> None:
+    class Reader(_Reader):
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            del stream
+            return iter(())
+
+        def archive_info(self) -> Any:
+            return returned
+
+    class Wrong(_handler(_yields_none)):  # type: ignore[misc]
+        def open_sequential(self, context: ReaderContext) -> Any:
+            return Reader(context)
+
+    with registration_scope():
+        register_format(Wrong, provider="toy-pkg")
+        with (
+            pytest.raises(PluginError, match=r"archive_info\(\) must") as raised,
+            open_archive(io.BytesIO(_DATA)) as reader,
+        ):
+            _ = reader.info
+    assert (raised.value.plugin, raised.value.provider) == ("Wrong", "toy-pkg")
 
 
 def test_a_codecs_bug_inside_a_format_plugin_names_the_codec() -> None:

@@ -121,6 +121,7 @@ file), and an exception the plugin's code raises itself (that exception, or what
 | The same handler maps every exception to `CorruptionError` | The same `PluginError` |
 | The same, registered without `provider=` | `provider is None`; the message names the class alone |
 | A codec plugin reports a bad block inside a member of a format plugin | `plugin` is the codec's handler class |
+| A hook returns the wrong type: `stored_metadata` a `dict`, `decompressor` or `decompress` `None`, `archive_info` `None` | `PluginError` naming that handler class |
 | `archivey list` on such an archive | One error line naming the plugin, exit status 1, no traceback |
 
 ### Requirement: Caller misuse remains outside ArchiveyError
