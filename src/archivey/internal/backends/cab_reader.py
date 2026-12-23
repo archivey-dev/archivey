@@ -337,6 +337,8 @@ class CabReader(IndexedReader[_Location]):
             last = cabinets[-1]
             signature = _signature_after(last, last.end)
             end = last.end if signature is None else signature[1]
+            if end <= last.start:
+                break  # a wrong size: the search would find this cabinet again
             start = self._source.first_nonzero(end)
             if start is None or self._source.read_at(start, len(MAGIC)) != MAGIC:
                 break
@@ -512,11 +514,13 @@ class CabReader(IndexedReader[_Location]):
         last, up to the next one, is only zeros and such a signature, so only the bytes
         before the signature are left to check there.
 
-        The end is the one the header declares (``cbCabinet``). For the last cabinet
-        nothing else reads that field, so it is checked where it would give a wrong
-        answer: when it is past the end of the file, and would hide what is appended,
-        or when a non-zero byte follows it, which may be the cabinet's own. The end is
-        then where the last folder's data blocks end, whose headers are read only here.
+        The end is the one the header declares (``cbCabinet``). For the last cabinet the
+        only other use of that field is the search for a cabinet after it, which stops
+        at bytes that are not a cabinet header. So the field is checked where it would
+        give a wrong answer: when it is past the end of the file, and would hide what is
+        appended, or when a non-zero byte follows it, which may be the cabinet's own.
+        The end is then where the last folder's data blocks end, whose headers are read
+        only here.
         """
         found = None
         end = 0
