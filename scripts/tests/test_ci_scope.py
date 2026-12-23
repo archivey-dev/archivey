@@ -10,6 +10,7 @@ queue runs, so both the path rule and the wiring are pinned.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -20,17 +21,25 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci" / "ci_scope.py"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
-QUEUE_ONLY = ("test-queue", "unar-distro-packages", "pypy")
+QUEUE_ONLY = ("test-queue", "pypy")
 #: The pull request set's library legs: a pull request push skips them when `scope`
-#: says ``full=false``; the merge queue always runs them.
-PR_LIBRARY = ("test", "test-main", "free-threaded-concurrency", "benchmark")
+#: says ``full=false``; the merge queue always runs them, except `NOT_QUEUED`.
+PR_LIBRARY = (
+    "test",
+    "test-main",
+    "test-pull-request",
+    "free-threaded-concurrency",
+    "benchmark",
+)
+#: The pull request leg that the merge queue leaves to the daily run.
+NOT_QUEUED = "test-pull-request"
 #: When the queue's macOS leg had to run and did not (the `CI gate` job).
 MACOS_NEVER_RAN = (
     "needs.test-queue.result != 'skipped' "
     "&& needs.test-queue.outputs.macos_ran != 'true'"
 )
 #: The ones of those that a stacked pull request skips.
-NOT_STACKED = ("test-main", "free-threaded-concurrency")
+NOT_STACKED = ("test-main", "test-pull-request", "free-threaded-concurrency")
 
 _spec = importlib.util.spec_from_file_location("ci_scope", SCRIPT)
 assert _spec and _spec.loader
@@ -325,7 +334,13 @@ def test_the_minimum_versions_leg_runs_unless_scope_said_lowest_false() -> None:
     assert [row["install"] for row in rows] == ["all-lowest"]
     others = [
         row
-        for name in ("test", "test-main", "test-queue", "test-daily")
+        for name in (
+            "test",
+            "test-main",
+            "test-pull-request",
+            "test-queue",
+            "test-daily",
+        )
         for row in jobs[name]["strategy"]["matrix"]["include"]
     ]
     assert all(row["install"] != "all-lowest" for row in others)
@@ -333,8 +348,8 @@ def test_the_minimum_versions_leg_runs_unless_scope_said_lowest_false() -> None:
 
 def test_a_script_only_pull_request_skips_the_library_legs_only_there() -> None:
     """Each library leg of the pull request set runs unless it is a pull request push
-    whose scope said `full=false`: the merge queue, the daily run and a dispatch run it,
-    and so does a pull request whose scope failed or found library paths."""
+    whose scope said `full=false`: the merge queue (but for `NOT_QUEUED`), the daily run
+    and a dispatch run it, and so does a pull request whose scope failed or found library paths."""
     yaml = pytest.importorskip("yaml")
     jobs = yaml.safe_load(CI.read_text())["jobs"]
     expected = (
@@ -346,7 +361,7 @@ def test_a_script_only_pull_request_skips_the_library_legs_only_there() -> None:
         assert _needs(job) == ["scope"], name
         if name not in NOT_STACKED:
             assert job["if"] == expected, name
-        assert {name} <= set(_needs(jobs["gate"])), name
+        assert (name in _needs(jobs["gate"])) == (name != NOT_QUEUED), name
     env = next(
         step["env"] for step in jobs["scope"]["steps"] if step.get("id") == "scope"
     )
@@ -356,17 +371,19 @@ def test_a_script_only_pull_request_skips_the_library_legs_only_there() -> None:
 
 def test_a_stacked_pull_request_runs_one_library_leg() -> None:
     """A pull request whose base is not main skips `NOT_STACKED`; one to main runs them
-    when its scope says so. The merge queue, the daily run and a dispatch run them
-    whatever the base, and the gate waits for them, so nothing merges without them."""
+    when its scope says so. The merge queue (but for `NOT_QUEUED`), the daily run and a
+    dispatch run them whatever the base, and the gate waits for the ones the queue
+    runs."""
     yaml = pytest.importorskip("yaml")
     jobs = yaml.safe_load(CI.read_text())["jobs"]
     for name in NOT_STACKED:
+        queue = "github.event_name != 'merge_group' && " if name == NOT_QUEUED else ""
         assert jobs[name]["if"] == (
-            "${{ !cancelled() && (github.event_name != 'pull_request' "
+            f"${{{{ !cancelled() && {queue}(github.event_name != 'pull_request' "
             "|| (needs.scope.outputs.full != 'false' "
             "&& github.event.pull_request.base.ref == 'main')) }}"
         ), name
-        assert name in _needs(jobs["gate"]), name
+        assert (name in _needs(jobs["gate"])) == (name != NOT_QUEUED), name
     rows = jobs["test"]["strategy"]["matrix"]["include"]
     assert [(r["os"], r["python-version"], r["install"]) for r in rows] == [
         ("ubuntu-latest", "3.15", "all")
@@ -411,20 +428,45 @@ def test_the_gate_takes_a_machine_only_to_fail() -> None:
     assert (pr_gate["name"], pr_gate["if"]) == (gate["name"], False)
 
 
+def test_the_queue_runs_each_free_threaded_python_and_install_once() -> None:
+    """A pull request runs 3.13t both ways. The merge queue runs 3.13t core-only, which
+    the testing-contract spec requires, and 3.15t with extras. The daily run and a
+    dispatch run all four."""
+    yaml = pytest.importorskip("yaml")
+    job = yaml.safe_load(CI.read_text())["jobs"]["free-threaded-concurrency"]
+    include = job["strategy"]["matrix"]["include"]
+    pull, queue, every = (
+        [(leg["python"], leg["install"]) for leg in json.loads(text)]
+        for text in re.findall(r"'(\[.*?\])'", include)
+    )
+    assert re.sub(r"'\[.*?\]'", "_", include) == (
+        "${{ fromJSON(github.event_name == 'pull_request' && _ "
+        "|| github.event_name == 'merge_group' && _ || _) }}"
+    )
+    assert pull == [("3.13t", "core"), ("3.13t", "extras")]
+    assert queue == [("3.13t", "core"), ("3.15t", "extras")]
+    assert sorted(every) == [
+        (python, install)
+        for python in ("3.13t", "3.15t")
+        for install in ("core", "extras")
+    ]
+
+
 def test_the_daily_only_legs_run_on_the_daily_run_and_a_dispatch_only() -> None:
-    """`test-daily` (the Pythons between min and max, macOS and Windows on the min) never
-    runs on a pull request or in the merge queue, and the release gates still see it
+    """`test-daily` (the Pythons between min and max, macOS and Windows on the min,
+    core-only on the max and the prerelease) and the distribution unar packages never
+    run on a pull request or in the merge queue, and the release gates still see it
     because they dispatch ci.yml.
     The gate does not wait on it: it would be skipped in every merge group anyway."""
     yaml = pytest.importorskip("yaml")
     jobs = yaml.safe_load(CI.read_text())["jobs"]
-    job = jobs["test-daily"]
-    assert job["if"] == (
-        "${{ github.event_name == 'schedule' "
-        "|| github.event_name == 'workflow_dispatch' }}"
-    )
-    assert not _needs(job)
-    assert "test-daily" not in _needs(jobs["gate"])
+    for name in ("test-daily", "unar-distro-packages"):
+        assert jobs[name]["if"] == (
+            "${{ github.event_name == 'schedule' "
+            "|| github.event_name == 'workflow_dispatch' }}"
+        ), name
+        assert not _needs(jobs[name]), name
+        assert name not in _needs(jobs["gate"]), name
 
     def legs(name: str) -> set[tuple[str, str, str]]:
         return {
@@ -439,9 +481,23 @@ def test_the_daily_only_legs_run_on_the_daily_run_and_a_dispatch_only() -> None:
         ("ubuntu-latest", "3.14", "all"),
         ("macos-latest", "3.11", "all"),
         ("windows-latest", "3.11", "all"),
+        ("ubuntu-latest", "3.15", "core-only"),
+        ("ubuntu-latest", "3.16", "core-only"),
     }
     queued = legs("test") | legs("test-main") | legs("test-queue")
+    assert queued == {
+        ("ubuntu-latest", "3.15", "all"),
+        ("ubuntu-latest", "3.11", "core-only"),
+        ("windows-latest", "3.15", "all"),
+        ("macos-15-intel", "3.15", "all"),
+    }
     assert not daily & queued
+    # Only a prerelease leg may fail without failing the run.
+    rows = jobs["test-daily"]["strategy"]["matrix"]["include"]
+    assert [r["python-version"] for r in rows if r.get("prerelease")] == ["3.16"]
+    assert jobs["test-daily"]["continue-on-error"] == (
+        "${{ matrix.prerelease == true }}"
+    )
     # Each platform keeps a leg in the queue.
     queued_os = {os for os, _, _ in queued}
     # macOS on Intel there: GitHub runs out of Apple silicon runners (2026-12-22).
@@ -479,7 +535,14 @@ def test_the_newest_releases_legs_run_on_the_daily_run_and_a_dispatch_only() -> 
     assert {row["python-version"] for row in rows} == {"3.11", "3.15"}
     others = [
         row
-        for name in ("test", "test-main", "test-queue", "test-lowest", "test-daily")
+        for name in (
+            "test",
+            "test-main",
+            "test-pull-request",
+            "test-queue",
+            "test-lowest",
+            "test-daily",
+        )
         for row in jobs[name]["strategy"]["matrix"]["include"]
     ]
     assert all(row["install"] != "all-newest" for row in others)
@@ -517,7 +580,14 @@ def test_two_linux_legs_stay_on_the_older_lts_image() -> None:
             for row in jobs[name]["strategy"]["matrix"]["include"]
         }
 
-    assert ("ubuntu-24.04", "3.11", "all") in rows("test-main")
+    assert ("ubuntu-24.04", "3.11", "all") in rows("test-pull-request")
     assert ("ubuntu-24.04", "3.11", "all-lowest") in rows("test-lowest")
-    for name in ("test", "test-main", "test-queue", "test-lowest", "test-daily"):
+    for name in (
+        "test",
+        "test-main",
+        "test-pull-request",
+        "test-queue",
+        "test-lowest",
+        "test-daily",
+    ):
         assert jobs[name]["runs-on"] == "${{ matrix.os }}", name

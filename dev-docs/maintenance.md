@@ -22,7 +22,7 @@ those use the AI plan's quota.
 | `risk-label.yml` | each PR opened, pushed or retargeted (same-repository branches only) | no | the tier script failed; the `risk:` label stays as it was ([Review loop](review-loop.md)) |
 | `review-tally.yml` | weekly (Monday 06:17 UTC) and on demand | no | it could not read the week's pull requests; the report is the run's job summary ([Review loop](review-loop.md)) |
 | `claude.yml` | an `@claude` mention by a person on an issue or PR | **yes**, one session per mention | nothing, unless you asked for something |
-| `ci.yml` | each PR push (except documentation-only PRs) with a reduced set of jobs (only the lint job when the PR changes no path on `FULL` in `scripts/ci/ci_scope.py`; only lint, Linux 3.15 and the benchmark job when the PR is stacked on another PR's branch), and every job on each merge-queue group that changes a path on `FULL` (`scripts/ci/ci_scope.py`: the library, its tests and the files they read, dependencies, CI; other groups run the pull request set plus the two free-threaded 3.15t legs: core, and core + GIL-safe extras), daily on `main` (the README badge) and on a dispatched run; not on pushes to `main`, since the queue already tested each commit there; its `CI gate` job is the queue's required check, which runs only to fail and is skipped, so passed, when every job passed; the minimum-versions leg runs in the queue only for a group that changes a dependency file or `ci.yml`, and Linux 3.12–3.14, macOS and Windows 3.11 and PyPy's core-only suite run only on the daily and dispatched runs | no | see [CI is red](#ci-is-red-on-main-or-on-a-pr); it also holds a release until a dispatched run is green on the release PR ([release gate](release-checklist.md#6-version-bump-and-tag)) |
+| `ci.yml` | each PR push (except documentation-only PRs) with a reduced set of jobs (only the lint job when the PR changes no path on `FULL` in `scripts/ci/ci_scope.py`; only lint, Linux 3.15 and the benchmark job when the PR is stacked on another PR's branch), on each merge-queue group with the queue's set (lint, Linux 3.15, 3.11 core-only, Windows, macOS, free-threaded 3.13t core-only and 3.15t with extras, PyPy with extras, the benchmark job; macOS and PyPy only when the group changes a path on `FULL`: the library, its tests and the files they read, dependencies, CI), and with every job daily on `main` (the README badge) and on a dispatched run; not on pushes to `main`, since the queue already tested each commit there; its `CI gate` job is the queue's required check, which runs only to fail and is skipped, so passed, when every job passed; the minimum-versions leg runs in the queue only for a group that changes a dependency file or `ci.yml`, and Linux 3.12–3.14, macOS and Windows 3.11, 3.15 core-only, the 3.16 prerelease, 3.15t core-only, the distribution unar packages and PyPy's core-only suite run only on the daily and dispatched runs | no | see [CI is red](#ci-is-red-on-main-or-on-a-pr); it also holds a release until a dispatched run is green on the release PR ([release gate](release-checklist.md#6-version-bump-and-tag)) |
 | `docs-checks.yml` | each PR, each merge-queue group and each push to `main` | no | a docs build, OpenSpec, tracker-URL or line-width gate broke |
 | `pr-gate.yml` | each PR | no | never red: its one job is always skipped, which reports `CI gate` as passed so any PR can join the merge queue, where the real `CI gate` in `ci.yml` runs |
 | `docs-deploy.yml` | each push to `main` | no | the Pages deploy failed; the site keeps the previous version |
@@ -67,9 +67,9 @@ whoever asks. Then read the diff yourself.
    - **The `3.16` prerelease leg** (allowed to fail). Read it, but it blocks nothing; see
      [A new CPython](#a-new-cpython-release).
    - **`CI gate` failed at its step "The macOS tests ran"** (merge queue only). If the
-     macOS job shows as cancelled with no steps, GitHub had no machine for it, and nothing
-     in the PR caused that: add the PR to the queue again. If the job failed or ran out of
-     time, read its log.
+     macOS job shows as cancelled with no steps, GitHub had no machine for it, and
+     nothing in the PR caused that: add the PR to the queue again. If the job failed or
+     ran out of time, read its log.
 3. For an agent: "CI failed on PR N in archivey-dev/archivey. Read the failed job log, decide
    whether the PR caused it, and fix it or say why not. Follow `.claude/skills/steward`."
 
@@ -172,9 +172,9 @@ When a new major version of one of these breaks a test, pin below it with a comm
   `tests/` failures that mention unrar's output format: archivey parses unrar's listing
   and error text.
 - The `unar-distro-packages` job in `ci.yml` runs the unar packaged by Debian stable,
-  Debian unstable and Fedora. When a distribution updates unar and that job goes red,
-  check the two unar entries in [Known issues](known-issues.md) first: a fixed
-  upstream bug changes the `expect:` value, not the code.
+  Debian unstable and Fedora, on the daily run only. When a distribution updates unar
+  and that job goes red, check the two unar entries in [Known issues](known-issues.md)
+  first: a fixed upstream bug changes the `expect:` value, not the code.
 
 ## A security report arrives
 
