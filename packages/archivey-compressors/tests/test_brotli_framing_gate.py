@@ -8,7 +8,15 @@ import zipfile
 import zlib
 from pathlib import Path
 
+import archivey_compressors
 import pytest
+from archivey_compressors.brotli_framing import (
+    BrotliBlock,
+    _check_end,
+    first_block_overruns_source,
+    parse_metablock,
+    walk_chain,
+)
 
 from archivey import ArchiveFormat, ArchiveyConfig, detect_format, open_archive
 from archivey.detection import DetectionConfidence
@@ -19,13 +27,6 @@ from archivey.exceptions import (
 )
 from archivey.internal.probe_verdict import is_match
 from archivey.internal.streams.codecs import LzmaAloneCodec, stream_codec_for_format
-from archivey.internal.streams.codecs.brotli_framing import (
-    BrotliBlock,
-    _check_end,
-    first_block_overruns_source,
-    parse_metablock,
-    walk_chain,
-)
 from archivey.types import StreamFormat
 from tests.conftest import requires
 from tests.streams_util import (
@@ -40,7 +41,7 @@ from tests.streams_util import (
 PROBE_ALL = ArchiveyConfig(always_probe_content=True)
 
 # Core's table entry for Brotli, whose probe is the handler's.
-_BROTLI = stream_codec_for_format(StreamFormat.BROTLI)
+_BROTLI = stream_codec_for_format(StreamFormat("br"))
 
 
 @requires("brotli")
@@ -90,7 +91,7 @@ def test_real_brotli_corpus_zero_false_negatives() -> None:
                 except brotli.error:
                     continue
                 info = detect_format(io.BytesIO(data), config=PROBE_ALL)
-                assert info.format == ArchiveFormat.BROTLI, (
+                assert info.format == archivey_compressors.BROTLI, (
                     f"missed q={quality} lgwin={lgwin} len={len(payload)}"
                 )
 
@@ -102,7 +103,7 @@ def test_real_brotli_compressed_first_is_probable_without_extension() -> None:
     data = brotli.compress(b"payload " * 40)
     assert parse_metablock(data).outcome is BrotliBlock.COMPRESSED
     info = detect_format(io.BytesIO(data), config=PROBE_ALL)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == archivey_compressors.BROTLI
     assert info.confidence == DetectionConfidence.PROBABLE
     assert info.detected_by == "content_probe"
 
@@ -114,7 +115,7 @@ def test_real_brotli_with_br_extension_is_probable(tmp_path: Path) -> None:
     path = tmp_path / "x.br"
     path.write_bytes(brotli.compress(b"hello"))
     info = detect_format(path)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == archivey_compressors.BROTLI
     assert info.confidence == DetectionConfidence.PROBABLE
 
 
@@ -217,7 +218,7 @@ def test_ole_and_coff_residuals_honest_detect_format() -> None:
 def test_brotli_residual_that_fits_framing_detects_as_guess() -> None:
     blob = _chain_surviving_guess_residual()
     info = detect_format(io.BytesIO(blob), config=PROBE_ALL)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == archivey_compressors.BROTLI
     assert info.confidence == DetectionConfidence.GUESS
     assert info.detected_by == "content_probe"
 
@@ -312,7 +313,7 @@ def test_nonseekable_pipe_skips_gate_at_detection_limit() -> None:
     info = detect_format(
         ArchiveSource.for_stream(NonSeekableBytesIO(stub)), config=PROBE_ALL
     )
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == archivey_compressors.BROTLI
 
 
 @requires("brotli")

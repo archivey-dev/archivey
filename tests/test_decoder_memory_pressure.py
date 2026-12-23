@@ -83,7 +83,7 @@ def test_the_brotli_decoder_reports_its_memory(
 ) -> None:
     """Brotli's native object (a package codec's, which imports no archivey module)
     tells PyPy itself: the ring buffer of the default 22-bit window."""
-    from archivey.internal.streams.codecs import brotli_worker
+    from archivey_compressors import brotli_worker
 
     noted: list[int] = []
     fake = types.ModuleType("__pypy__")

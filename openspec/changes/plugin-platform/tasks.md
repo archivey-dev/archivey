@@ -32,7 +32,7 @@
   core puts on the member), for lzop and mozlz4. `.Z` is done: `UnixCompressHandler`,
   with `restart_points` and `end_input()`, its two modules on the list of 0.1, and
   core's codec table naming the handler and loading it on the first decode
-  (`codecs/core_handler.py`, the codec side of 0.3a's registration); raw LZO1X uses it
+  (`codecs/core_handler.py`, removed by 5.3b, the codec side of 0.3a's registration); raw LZO1X uses it
   with no restart points (a SquashFS LZO image and a direct block decode that ends at
   end of input; the size check before any allocation; a short last block). pbzx is done:
   `PbzxHandler`, its module on the list of 0.1, each xz chunk from

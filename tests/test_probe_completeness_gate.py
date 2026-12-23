@@ -11,6 +11,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from archivey_compressors.brotli_framing import (
+    CHAIN_MAX_LINKS,
+    BrotliBlock,
+    chain_proves_invalid,
+    first_block_overruns_source,
+    parse_metablock,
+)
 
 from archivey import ArchiveFormat, detect_format
 from archivey.config import ArchiveyConfig
@@ -24,14 +31,8 @@ from archivey.internal.streams.codecs import (
     ZlibCodec,
     stream_codec_for_format,
 )
-from archivey.internal.streams.codecs.brotli_framing import (
-    CHAIN_MAX_LINKS,
-    BrotliBlock,
-    chain_proves_invalid,
-    first_block_overruns_source,
-    parse_metablock,
-)
 from archivey.types import StreamFormat
+from tests import moved_formats
 from tests.conftest import requires
 from tests.detection_cost_util import within_budget
 from tests.streams_util import (
@@ -46,7 +47,7 @@ from tests.streams_util import (
 PROBE_ALL = ArchiveyConfig(always_probe_content=True)
 
 # Core's table entry for Brotli, whose probe is the handler's.
-_BROTLI = stream_codec_for_format(StreamFormat.BROTLI)
+_BROTLI = stream_codec_for_format(StreamFormat("br"))
 
 
 def _compressed_second_header() -> bytes:
@@ -75,7 +76,7 @@ def test_small_real_brotli_survives_completeness() -> None:
         assert len(data) <= DETECTION_LIMIT
         assert is_match(_BROTLI.content_probe(data, source_length=len(data)))
         info = detect_format(io.BytesIO(data), config=PROBE_ALL)
-        assert info.format == ArchiveFormat.BROTLI
+        assert info.format == moved_formats.BROTLI
 
 
 @requires("brotli")
@@ -91,7 +92,7 @@ def test_mid_positioned_stream_detects_valid_brotli() -> None:
         buf = io.BytesIO(b"\x00" * pad + payload)
         buf.seek(pad)
         info = detect_format(buf, config=PROBE_ALL)
-        assert info.format == ArchiveFormat.BROTLI, f"pad={pad}"
+        assert info.format == moved_formats.BROTLI, f"pad={pad}"
         buf.seek(pad)
         with open_archive(buf, config=PROBE_ALL) as archive:
             assert archive.read(next(iter(archive))) == raw
@@ -165,7 +166,7 @@ def test_real_brotli_corpus_includes_sub_100_byte_payloads() -> None:
                 except brotli.error:
                     continue
                 info = detect_format(io.BytesIO(data), config=PROBE_ALL)
-                assert info.format == ArchiveFormat.BROTLI, (
+                assert info.format == moved_formats.BROTLI, (
                     f"missed q={quality} lgwin={lgwin} len={len(payload)}"
                 )
 
@@ -329,7 +330,7 @@ def test_nonseekable_unknown_length_skips_both_rules() -> None:
     info = detect_format(
         ArchiveSource.for_stream(NonSeekableBytesIO(stub)), config=PROBE_ALL
     )
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
 
 
 @requires("brotli")
@@ -369,7 +370,7 @@ def test_sixteen_mib_vacuous_first_block_caught_by_walk(tmp_path: Path) -> None:
 def test_guess_residual_surviving_chain_is_still_guess() -> None:
     blob = _guess_residual_surviving_chain()
     info = detect_format(io.BytesIO(blob), config=PROBE_ALL)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.confidence == DetectionConfidence.GUESS
 
 
@@ -415,7 +416,7 @@ def test_probe_hit_under_the_completion_window_is_checked_whole() -> None:
     fast = detect_format(
         io.BytesIO(blob), config=replace(PROBE_ALL, detection_budget=FAST_BUDGET)
     )
-    assert fast.format == ArchiveFormat.BROTLI
+    assert fast.format == moved_formats.BROTLI
     assert any(
         s.tier == "probe_completion"
         and s.reason is TierSkipReason.NOT_ENABLED_BY_POLICY
@@ -436,7 +437,7 @@ def test_complete_stream_under_the_completion_window_still_detects() -> None:
     data = brotli.compress(random.Random(1).randbytes(15_000).hex().encode())
     assert DETECTION_LIMIT < len(data) <= BALANCED_BUDGET.completion_window_bytes
     info = detect_format(io.BytesIO(data), config=PROBE_ALL)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.cost_receipt is not None
     # The completion decode is charged: the whole source on top of the window.
     assert info.cost_receipt.decode_input >= len(data)
@@ -449,7 +450,7 @@ def test_probe_hit_above_the_completion_window_is_accepted_on_the_window() -> No
 
     blob = truncated_brotli(BALANCED_BUDGET.completion_window_bytes + 1)
     info = detect_format(io.BytesIO(blob), config=PROBE_ALL)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert not any(s.tier == "probe_completion" for s in info.unavailable_tiers)
 
 
@@ -463,7 +464,7 @@ def test_completion_the_decode_allowance_cannot_cover_is_recorded() -> None:
     info = detect_format(
         io.BytesIO(blob), config=replace(PROBE_ALL, detection_budget=budget)
     )
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert any(
         s.tier == "probe_completion" and s.reason is TierSkipReason.BUDGET_EXHAUSTED
         for s in info.unavailable_tiers

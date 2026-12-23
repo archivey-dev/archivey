@@ -25,10 +25,7 @@ decodes at most 1 MiB (``_size_check``).
 
 The block decodes in ``lz4.block``, which the handler names as its native object
 (``mozlz4_worker.Lz4Block``), so the caller's process isolation can put it in a decoder
-child. This module uses public archivey names only, as a codec outside archivey would:
-it leaves core with the compressors package (``openspec/changes/plugin-platform``).
-Until the manifest exists, core's codec table names :class:`MozLz4Handler` and loads
-it on the first decode (``internal/streams/codecs/core_handler.py``).
+child.
 """
 
 from __future__ import annotations
@@ -37,6 +34,7 @@ import typing
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from archivey import StreamFormat
 from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
 from archivey.formats import (
     CodecCall,
@@ -220,13 +218,14 @@ def _size_check(call: CodecCall) -> Callable[[int, int], None]:
 class MozLz4Handler(CodecHandler):
     """Firefox's mozlz4 files: one raw LZ4 block behind a magic and a decoded size."""
 
-    # No ``stream_format``: mozlz4 keeps the built-in ``StreamFormat.MOZLZ4``, which
-    # a handler cannot declare and ``register_codec`` would refuse. Core's table gives
-    # it, with the extension aliases and the lz4 requirement (``core_handler``).
+    stream_format = StreamFormat("mozlz4")
+    extension_aliases = (".jsonlz4", ".baklz4")
     magic = (Magic(0, MOZLZ4_MAGIC),)
     # One block to the end of the input: nothing can follow it.
     concatenated = False
-    native = "archivey.internal.streams.codecs.mozlz4_worker:Lz4Block"
+    requires = ("lz4",)
+    install_hint = "pip install archivey[recommended]"
+    native = "archivey_compressors.mozlz4_worker:Lz4Block"
     native_errors = ("LZ4BlockError",)
     metadata_head = _HEADER_SIZE
 

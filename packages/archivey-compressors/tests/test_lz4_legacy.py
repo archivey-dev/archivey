@@ -13,16 +13,18 @@ import subprocess
 import tarfile
 from pathlib import Path
 
+import archivey_compressors
 import pytest
-
-from archivey import ArchiveFormat, detect_format, open_archive
-from archivey.diagnostics import DiagnosticCode
-from archivey.exceptions import CorruptionError, TruncatedError
-from archivey.internal.streams.codecs.lz4_codec import (
+from archivey_compressors.lz4_codec import (
     LEGACY_BLOCK_BOUND,
     LEGACY_BLOCK_SIZE,
     LEGACY_MAGIC,
 )
+
+from archivey import ArchiveFormat, detect_format, open_archive
+from archivey.diagnostics import DiagnosticCode
+from archivey.exceptions import CorruptionError, TruncatedError
+from tests import moved_formats
 from tests.conftest import requires, requires_binary
 from tests.streams_util import NonSeekableBytesIO
 
@@ -56,7 +58,7 @@ def _read(data: bytes) -> tuple[ArchiveFormat, bytes, list[DiagnosticCode]]:
 def test_multi_block_stream_is_detected_and_read() -> None:
     data = _payload(LEGACY_BLOCK_SIZE * 2 + 12345)
     fmt, out, codes = _read(_legacy(data))
-    assert fmt == ArchiveFormat.LZ4
+    assert fmt == archivey_compressors.LZ4
     assert out == data
     assert codes == []
 
@@ -90,7 +92,7 @@ def test_legacy_and_frame_streams_concatenate() -> None:
     a, b, c = _payload(4000), b"framed middle", _payload(900)
     data = _legacy(a) + lz4.frame.compress(b) + _legacy(c)
     fmt, out, codes = _read(data)
-    assert (fmt, out, codes) == (ArchiveFormat.LZ4, a + b + c, [])
+    assert (fmt, out, codes) == (archivey_compressors.LZ4, a + b + c, [])
 
 
 def test_two_legacy_streams_concatenate() -> None:
@@ -182,7 +184,7 @@ def test_legacy_tar_is_tar_lz4() -> None:
         info.size = len(payload)
         tar.addfile(info, io.BytesIO(payload))
     with open_archive(io.BytesIO(_legacy(buf.getvalue()))) as ar:
-        assert ar.format == ArchiveFormat.TAR_LZ4
+        assert ar.format == moved_formats.TAR_LZ4
         assert ar.read("inner.txt") == payload
 
 
@@ -203,7 +205,7 @@ def test_legacy_tar_with_a_first_block_over_the_probe_bound_is_not_upgraded() ->
         tar.addfile(info, io.BytesIO(payload))
     stream = _legacy(buf.getvalue())
     assert int.from_bytes(stream[4:8], "little") > 2**20
-    assert detect_format(io.BytesIO(stream)).format == ArchiveFormat.LZ4
+    assert detect_format(io.BytesIO(stream)).format == archivey_compressors.LZ4
 
 
 @requires_binary("lz4")
@@ -215,5 +217,5 @@ def test_the_lz4_command_s_legacy_output(tmp_path: Path) -> None:
         ["lz4", "-l", "-q", "-f", str(src), str(tmp_path / "in.bin.lz4")], check=True
     )
     with open_archive(tmp_path / "in.bin.lz4") as ar:
-        assert ar.format == ArchiveFormat.LZ4
+        assert ar.format == archivey_compressors.LZ4
         assert ar.read(ar.members()[0]) == data

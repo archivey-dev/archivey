@@ -31,6 +31,7 @@ from archivey import (
 )
 from archivey.exceptions import DiagnosticRaisedError, StreamNotSeekableError
 from archivey.types import FormatSupport
+from tests import moved_formats
 from tests.streams_util import NonSeekableBytesIO
 
 # Trailing index or offset-addressed: no forward-only pass exists for these.
@@ -55,10 +56,10 @@ _READS_FORWARD = (
     ArchiveFormat.BZ2,
     ArchiveFormat.XZ,
     ArchiveFormat.ZST,
-    ArchiveFormat.LZ4,
+    moved_formats.LZ4,
     ArchiveFormat.LZIP,
     ArchiveFormat.ZLIB,
-    ArchiveFormat.BROTLI,
+    moved_formats.BROTLI,
 )
 
 
@@ -205,12 +206,12 @@ def test_availability_refusal_emits_no_argument_diagnostic(
     from archivey.internal.streams import codecs as codecs_module
 
     monkeypatch.setattr(codecs_module.deps, "lz4_frame", None)
-    assert format_availability(ArchiveFormat.TAR_LZ4).support is FormatSupport.NONE
+    assert format_availability(moved_formats.TAR_LZ4).support is FormatSupport.NONE
 
     with pytest.raises(PackageNotInstalledError):
         open_archive(
             NonSeekableBytesIO(b""),
-            format=ArchiveFormat.TAR_LZ4,
+            format=moved_formats.TAR_LZ4,
             streaming=False,
             password="x",
             config=_PEDANTIC,

@@ -161,7 +161,7 @@ fi
 
 log "python dependencies"
 uv sync --group dev --extra all
-# python-lzo: the liblzo2 oracle tests/test_lzo.py and packages/archivey-disk-images/tests/test_squashfs.py compare
+# python-lzo: the liblzo2 oracle packages/archivey-compressors/tests/test_lzo.py and packages/archivey-disk-images/tests/test_squashfs.py compare
 # archivey's LZO decoder with. Not a dependency (GPL, no Linux wheels), so a later `uv sync` removes it.
 uv pip install python-lzo >/dev/null 2>&1 || echo "! python-lzo did not build" >&2
 
@@ -237,7 +237,7 @@ try:
     import lzo  # noqa: F401
 except ImportError:
     print(
-        "MISSING python-lzo: tests/test_lzo.py skips its liblzo2 comparison. "
+        "MISSING python-lzo: packages/archivey-compressors/tests/test_lzo.py skips its liblzo2 comparison. "
         "Install: apt-get install liblzo2-dev && uv pip install python-lzo"
     )
 else:

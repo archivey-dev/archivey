@@ -40,6 +40,7 @@ from archivey.types import (
     StreamFormat,
     Verification,
 )
+from tests import moved_formats
 from tests.conftest import (
     assert_raised_again,
     requires,
@@ -1125,18 +1126,24 @@ _UNTESTED: tuple[tuple[str, str], ...] = (
     ),
     (
         "mozlz4",
-        "no corpus builder for Firefox mozlz4; tests/test_mozlz4.py seeks in a file",
+        (
+            "no corpus builder for Firefox mozlz4; "
+            "packages/archivey-compressors/tests/test_mozlz4.py seeks in a file"
+        ),
     ),
     (
         "bzip3",
         (
             "no corpus builder (the bzip3 package is an opt-in extra); "
-            "tests/test_bzip3.py seeks in a file"
+            "packages/archivey-compressors/tests/test_bzip3.py seeks in a file"
         ),
     ),
     (
         "snappy",
-        "no corpus builder for Snappy; tests/test_snappy_framed.py seeks in a file",
+        (
+            "no corpus builder for Snappy; "
+            "packages/archivey-compressors/tests/test_snappy_framed.py seeks in a file"
+        ),
     ),
     (
         "pbzx",
@@ -1222,16 +1229,16 @@ _UNTESTED_FORMATS = {
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZMA_ALONE): "tar-lzma-alone",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat("Z")): "tar-unix-compress",
     ArchiveFormat("dmg"): "udif",
-    ArchiveFormat.MOZLZ4: "mozlz4",
-    ArchiveFormat(ContainerFormat.TAR, StreamFormat.MOZLZ4): "mozlz4",
+    moved_formats.MOZLZ4: "mozlz4",
+    ArchiveFormat(ContainerFormat.TAR, StreamFormat("mozlz4")): "mozlz4",
     **{ArchiveFormat(ContainerFormat("ar"), stream): "ar" for stream in _STREAMS},
     **{ArchiveFormat(ContainerFormat("cpio"), s): "cpio" for s in _STREAMS},
     **{ArchiveFormat(ContainerFormat("deb"), s): "deb" for s in _STREAMS},
     ArchiveFormat("squashfs"): "squashfs",
-    ArchiveFormat.BZIP3: "bzip3",
-    ArchiveFormat(ContainerFormat.TAR, StreamFormat.BZIP3): "bzip3",
-    ArchiveFormat.SNAPPY: "snappy",
-    ArchiveFormat(ContainerFormat.TAR, StreamFormat.SNAPPY): "snappy",
+    moved_formats.BZIP3: "bzip3",
+    ArchiveFormat(ContainerFormat.TAR, StreamFormat("bz3")): "bzip3",
+    moved_formats.SNAPPY: "snappy",
+    ArchiveFormat(ContainerFormat.TAR, StreamFormat("sz")): "snappy",
     ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("pbzx")): "pbzx",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat("pbzx")): "pbzx",
     ArchiveFormat.UU: "uu",

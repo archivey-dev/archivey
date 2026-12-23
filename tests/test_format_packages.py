@@ -147,13 +147,16 @@ def test_every_hinted_format_has_a_package_here() -> None:
 
 def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
     """The format table is that place, with the deprecated constants and the ``Codec``
-    keys of its codec rows (``base.py``). ``core.py`` and ``volumes.py`` know how an ARJ
+    keys of its codec rows (``base.py``), and what archivey knows of a codec beyond its
+    row (``codec_hints.py``, and ``format_adapter.py`` for Brotli, which a reader may ask
+    to decode as one stream). ``core.py`` and ``volumes.py`` know how an ARJ
     volume set is named, which no package can say yet. Any other (a list of containers,
     a check on a name) would be a rule no other plugin gets."""
     names = {hint.format.container.value for hint in HINTED_FORMATS}
     names |= {row.stream.value for row in CORE_CODECS if row.package and row.stream}
-    # A letter says too little to look for: volumes.py has it of a split ZIP's .Z01.
-    names -= {"Z"}
+    # A letter says too little to look for: volumes.py has it of a split ZIP's .Z01. LZ4
+    # and LZO are compression methods too, which archivey's own formats use.
+    names -= {"Z", "lz4", "lzo"}
     found = []
     for path in sorted((REPO_ROOT / "src" / "archivey").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -164,7 +167,9 @@ def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
                 found.append(path.name)
     assert sorted(set(found)) == [
         "base.py",
+        "codec_hints.py",
         "core.py",
+        "format_adapter.py",
         "format_table.py",
         "types.py",
         "volumes.py",

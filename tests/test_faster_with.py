@@ -12,6 +12,7 @@ from archivey.internal.open_names import core_names
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.deps import LazyOptional
 from archivey.types import FormatSupport, OptionalLibrary
+from tests import moved_formats
 from tests.conftest import has_package, requires
 
 
@@ -99,10 +100,10 @@ def test_lzo_and_snappy_report_their_python_fallbacks(
         OptionalLibrary.GOOGLE_CRC32C,
         OptionalLibrary.CRC32C,
     )
-    assert _names(ArchiveFormat.LZOP) == ["compress_utils"]
+    assert _names(moved_formats.LZOP) == ["compress_utils"]
     if has_package("archivey_disk_images"):
         assert _names(ArchiveFormat("squashfs")) == ["compress_utils"]
-    assert _names(ArchiveFormat.SNAPPY) == ["compress_utils", "google_crc32c"]
+    assert _names(moved_formats.SNAPPY) == ["compress_utils", "google_crc32c"]
 
 
 def test_either_snappy_package_is_enough(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -118,7 +119,7 @@ def test_either_snappy_package_is_enough(monkeypatch: pytest.MonkeyPatch) -> Non
         OptionalLibrary.CRC32C,
         LazyOptional(OptionalLibrary.CRC32C, present=True),
     )
-    assert _names(ArchiveFormat.SNAPPY) == []
+    assert _names(moved_formats.SNAPPY) == []
 
 
 def test_installed_speedups_leave_it_empty(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -164,7 +165,7 @@ def test_snappy_reports_the_package_the_policy_leaves_on(
     config = ArchiveyConfig(
         formats=FormatPolicy(exclude_libraries={"compress_utils", "google_crc32c"})
     )
-    found = format_availability(ArchiveFormat.SNAPPY, config=config).faster_with
+    found = format_availability(moved_formats.SNAPPY, config=config).faster_with
     assert [(str(m.name), m.reason) for m in found] == [("cramjam", ""), ("crc32c", "")]
     assert found[0].install_hint == "pip install cramjam"
 
@@ -175,6 +176,6 @@ def test_snappy_reports_the_policy_when_it_turns_every_package_off() -> None:
             exclude_libraries={"compress_utils", "cramjam", "google_crc32c", "crc32c"}
         )
     )
-    found = format_availability(ArchiveFormat.SNAPPY, config=config).faster_with
+    found = format_availability(moved_formats.SNAPPY, config=config).faster_with
     assert [str(m.name) for m in found] == ["compress_utils", "google_crc32c"]
     assert all(m.reason == EXCLUDED_REASON for m in found)

@@ -11,8 +11,7 @@ first, stopping at the first compressed block. It reports where that block start
 the probe can decode up to it when it lies past the window (``brotli_codec``). Reference
 behaviour lives in ``scripts/investigations/exploration/brotli_probe_field_survey.py``.
 
-It imports no archivey name: it moves with Brotli to its package
-(``openspec/changes/plugin-platform``).
+It imports no archivey name.
 """
 
 from __future__ import annotations

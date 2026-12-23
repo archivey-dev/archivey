@@ -101,9 +101,7 @@ def test_every_core_codec_has_one_entry_in_its_order() -> None:
     from archivey.internal.streams.codecs.registry import stream_codecs
 
     get_registry()
-    # A codec that a package decodes comes after archivey's own.
-    ordered = sorted(CORE_CODECS, key=lambda e: e.package is not None)
-    assert [e.codec for e in ordered] == [c.codec for c in stream_codecs()]
+    assert [e.codec for e in CORE_CODECS] == [c.codec for c in stream_codecs()]
 
 
 @pytest.mark.parametrize("entry", CORE_CODECS, ids=lambda e: e.codec.name)

@@ -40,6 +40,7 @@ def test_archivey_sdist_expectation_matches_only_include() -> None:
     "name",
     [
         "archivey-dmg",
+        "archivey-compressors",
         "archivey-disk-images",
         "archivey-legacy-formats",
         "archivey-package-formats",

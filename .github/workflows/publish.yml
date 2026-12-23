@@ -77,6 +77,7 @@ jobs:
         run: |
           uv build --out-dir dist/archivey
           uv build packages/archivey-dmg --out-dir dist/archivey-dmg
+          uv build packages/archivey-compressors --out-dir dist/archivey-compressors
           uv build packages/archivey-disk-images --out-dir dist/archivey-disk-images
           uv build packages/archivey-legacy-formats --out-dir dist/archivey-legacy-formats
           uv build packages/archivey-package-formats --out-dir dist/archivey-package-formats
@@ -119,6 +120,7 @@ jobs:
           }
           check dist/archivey/archivey-*.tar.gz ".gitignore CHANGELOG.md LICENSE PKG-INFO README.md pyproject.toml src"
           check dist/archivey-dmg/archivey_dmg-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml src"
+          check dist/archivey-compressors/archivey_compressors-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml src"
           check dist/archivey-disk-images/archivey_disk_images-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml src"
           check dist/archivey-legacy-formats/archivey_legacy_formats-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml src"
           check dist/archivey-package-formats/archivey_package_formats-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml src"
@@ -163,6 +165,12 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/archivey-dmg/
+          skip-existing: true
+          attestations: true
+      - name: Publish archivey-compressors
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/archivey-compressors/
           skip-existing: true
           attestations: true
       - name: Publish archivey-disk-images
@@ -218,6 +226,13 @@ jobs:
         with:
           repository-url: https://test.pypi.org/legacy/
           packages-dir: dist/archivey-dmg/
+          skip-existing: true
+          attestations: true
+      - name: Publish archivey-compressors
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/archivey-compressors/
           skip-existing: true
           attestations: true
       - name: Publish archivey-disk-images

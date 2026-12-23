@@ -5,12 +5,8 @@ by ``compress-utils`` or ``cramjam`` when installed, else in Python, and the CRC
 ``google-crc32c`` or ``crc32c``, else in Python. None of them is required. Under
 ``ProcessIsolation.NATIVE_DECODERS`` the packages run in a decoder child.
 
-This module uses public archivey names only, as a codec outside archivey would: it
-leaves core with the compressors package (``openspec/changes/plugin-platform``). The
-packages are the handler's :attr:`~archivey.formats.CodecHandler.speedups`, built by
-``call.native(optional=True)`` (``snappy_worker.SnappyNative``). Until the manifest
-exists, core's codec table names :class:`SnappyHandler` and loads it on the first
-decode (``internal/streams/codecs/core_handler.py``).
+The packages are the handler's :attr:`~archivey.formats.CodecHandler.speedups`, built by
+``call.native(optional=True)`` (``snappy_worker.SnappyNative``).
 """
 
 from __future__ import annotations
@@ -18,15 +14,16 @@ from __future__ import annotations
 import typing
 from typing import TYPE_CHECKING
 
+from archivey import StreamFormat
 from archivey.exceptions import ArchiveyError, CorruptionError
 from archivey.formats import CodecCall, CodecHandler, Magic
-from archivey.internal.streams.codecs.snappy_framed import (
+from archivey_compressors.snappy_framed import (
     STREAM_IDENTIFIER,
     SnappyFormatError,
     SnappyFramedDecompressor,
     chunk_decoder,
 )
-from archivey.internal.streams.codecs.snappy_worker import CRCS, DECODERS
+from archivey_compressors.snappy_worker import CRCS, DECODERS
 
 # ``typing.override`` (Python 3.12) where there is one. A codec written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -39,9 +36,7 @@ else:
 class SnappyHandler(CodecHandler):
     """Snappy framed streams: one :class:`SnappyFramedDecompressor` per file."""
 
-    # No ``stream_format``: Snappy keeps the built-in ``StreamFormat.SNAPPY``, which a
-    # handler cannot declare and ``register_codec`` would refuse. Core's table gives
-    # it (``core_handler``).
+    stream_format = StreamFormat("sz")
     magic = (Magic(0, STREAM_IDENTIFIER),)
     # Every chunk carries a CRC-32C of its decoded data, checked before it is returned.
     checks_content = True
@@ -52,7 +47,7 @@ class SnappyHandler(CodecHandler):
     # chunk, and with declared seek demand or restart points every chunk it checks is
     # a seek point.
     restart_points = True
-    native = "archivey.internal.streams.codecs.snappy_worker:SnappyNative"
+    native = "archivey_compressors.snappy_worker:SnappyNative"
     # The block decoders, then the CRC-32C packages, each in archivey's order.
     speedups = DECODERS + CRCS
 

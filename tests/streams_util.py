@@ -571,7 +571,7 @@ def brotli_compressed_metablock_header(*, first: bool = False) -> bytes:
     Used by framing / completeness / SFX tests that need a chain walk to stop at a
     successor link without depending on a real Brotli encoder for that header alone.
     """
-    from archivey.internal.streams.codecs.brotli_framing import (
+    from archivey_compressors.brotli_framing import (
         BrotliBlock,
         parse_metablock,
     )
@@ -622,7 +622,7 @@ def brotli_link_cap_residual() -> bytes:
     header follows, so a read copies about 72 KiB and then fails. The first block is
     uncompressed, so detection reports ``BROTLI`` / ``GUESS``.
     """
-    from archivey.internal.streams.codecs.brotli_framing import CHAIN_MAX_LINKS
+    from archivey_compressors.brotli_framing import CHAIN_MAX_LINKS
 
     rng = random.Random(7)
     parts = [

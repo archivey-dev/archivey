@@ -22,6 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from archivey_compressors.lz4_codec import LEGACY_MAGIC
 
 from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive
 from archivey.config import AcceleratorMode, DecoderLimits
@@ -30,7 +31,6 @@ from archivey.exceptions import CorruptionError, DiagnosticRaisedError, Truncate
 from archivey.internal.streams.codecs.base import _SKIPPABLE_FRAME
 from archivey.internal.streams.codecs.bzip2_codec import _BZIP2_STREAMS
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
-from archivey.internal.streams.codecs.lz4_codec import LEGACY_MAGIC
 from archivey.internal.streams.codecs.lzip_decoder import (
     _SIZE_FIELD as _LZIP_SIZE_FIELD,
 )
@@ -236,8 +236,9 @@ def test_brotli_replay_keeps_output_the_library_held_back(
     """``brotli`` holds output back even without a limit, so a replay starts only from a
     point where a call returned nothing; compressible data over many pieces shows it.
     The replayed region stays one piece long, not the whole file."""
+    from archivey_compressors import brotli_codec as decompress
+
     from archivey.formats import NativeError
-    from archivey.internal.streams.codecs import brotli_codec as decompress
 
     regions: list[int] = []
     start_replay = decompress.BrotliDecompressor._start_replay
@@ -1303,8 +1304,7 @@ def test_brotli_small_reads_hold_one_block_of_output(
     block. The decompressor decodes no more while it still holds output: what it holds
     stays one call's overshoot however many small reads come."""
     import brotli
-
-    from archivey.internal.streams.codecs import brotli_codec
+    from archivey_compressors import brotli_codec
 
     held: list[int] = []
     decompress = brotli_codec.BrotliDecompressor.decompress

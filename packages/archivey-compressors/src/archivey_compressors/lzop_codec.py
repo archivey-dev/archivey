@@ -7,11 +7,8 @@ is installed and built with LZO1X, else in Python. Every decoder gives the same 
 and a block one refuses is damaged for all of them
 (``dev-docs/investigations/lzo-compress-utils-vs-python-lzo.md``).
 
-This module uses public archivey names only, as a codec outside archivey would: it
-leaves core with the compressors package (``openspec/changes/plugin-platform``). Until
-the manifest exists, core's codec table names :class:`LzopHandler` and loads it on the
-first decode (``internal/streams/codecs/core_handler.py``). Raw LZO1X as a member
-method (a SquashFS block) is ``lzo_codec``, which picks its block decoder here.
+Raw LZO1X as a member method (a SquashFS block) is ``lzo_codec``, which picks its block
+decoder here.
 """
 
 from __future__ import annotations
@@ -22,6 +19,7 @@ import typing
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from archivey import StreamFormat
 from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
 from archivey.formats import (
     CodecCall,
@@ -30,7 +28,8 @@ from archivey.formats import (
     NativeError,
     StoredMetadata,
 )
-from archivey.internal.streams.codecs.lzo_decoder import (
+from archivey.types import LzopExtra
+from archivey_compressors.lzo_decoder import (
     LZOP_BLOCK_SIZE,
     LZOP_MAGIC,
     LzoError,
@@ -38,7 +37,6 @@ from archivey.internal.streams.codecs.lzo_decoder import (
     lzo1x_decompress_python,
     parse_lzop_header,
 )
-from archivey.types import LzopExtra
 
 if TYPE_CHECKING:
     from archivey.speedups import BlockDecompress
@@ -179,9 +177,7 @@ def _unix_time(seconds: int) -> datetime.datetime | None:
 class LzopHandler(CodecHandler):
     """The ``.lzo`` file format: one lzop file, or several back to back."""
 
-    # No ``stream_format``: lzop keeps the built-in ``StreamFormat.LZOP``, which a
-    # handler cannot declare and ``register_codec`` would refuse. Core's table gives
-    # it (``core_handler``).
+    stream_format = StreamFormat("lzo")
     magic = (Magic(0, LZOP_MAGIC),)
     extra_keys = (LzopExtra.ORIGINAL_FILENAME,)
     # A further file may follow the first's end block, as ``lzop -d`` reads it.
@@ -189,7 +185,7 @@ class LzopHandler(CodecHandler):
     # lzop compresses every block on its own: a decode can start at any block.
     restart_points = True
     holds_back_errors = True
-    native = "archivey.internal.streams.codecs.lzop_worker:LzoNative"
+    native = "archivey_compressors.lzop_worker:LzoNative"
     native_errors = ("CompressError",)
     speedups = ("compress_utils",)
     metadata_head = _HEADER_PEEK

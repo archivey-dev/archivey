@@ -1281,7 +1281,7 @@ and its `max_decode_input` charge, so the aggregate bound above holds. Measured 
 MiB script carpeted with gzip headers that pass the check, each followed by junk: the
 probe reads 64 KiB of input and fails, and detection answers `GZ` in 3 ms.
 
-**Tests.** `tests/test_brotli_framing_gate.py`, `tests/test_detection_workspace.py` (the
+**Tests.** `packages/archivey-compressors/tests/test_brotli_framing_gate.py`, `tests/test_detection_workspace.py` (the
 `*budget*` and receipt tests), the Atheris `detect_format` target. Investigation:
 [`investigations/brotli-content-probe-results.md`](investigations/brotli-content-probe-results.md).
 

@@ -4,8 +4,7 @@ or in a decoder child (``MozLz4Handler.native`` names it).
 
 It imports ``lz4.block`` and nothing else, no ``archivey`` module included: a decoder
 child loads this file by path (``decoder_worker._load_native``), and importing any
-``archivey`` module would import the whole package into every child. It moves with
-mozlz4 to its package (``openspec/changes/plugin-platform``).
+``archivey`` module would import the whole package into every child.
 """
 
 from __future__ import annotations

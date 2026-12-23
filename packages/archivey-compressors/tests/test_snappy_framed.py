@@ -4,8 +4,8 @@ The framing is archivey's own (``snappy_framed``). These tests check it the same
 the three raw-block backends (compress-utils, cramjam and the pure-Python decoder), the
 selection between them, and that they agree on the raw blocks the study kept as repros
 (``scripts/investigations/snappy_compress_utils/repros``). Compressed test data comes
-from a small encoder below, so the Python backend's cases need no package; only the
-cases named after a package's own writer need that package.
+from the small encoder in ``tests/snappy_build.py``, so the Python backend's cases need
+no package; only the cases named after a package's own writer need that package.
 """
 
 from __future__ import annotations
@@ -21,24 +21,10 @@ import types
 from collections.abc import Callable
 from pathlib import Path
 
+import archivey_compressors
 import pytest
-
-from archivey import (
-    ArchiveFormat,
-    ArchiveyConfig,
-    Diagnostic,
-    open_archive,
-    open_stream,
-)
-from archivey.config import ProcessIsolation
-from archivey.exceptions import CorruptionError, TruncatedError
-from archivey.formats import CodecCall
-from archivey.internal import native_codec
-from archivey.internal.kernels import CallSpeedups
-from archivey.internal.resource_usage import ResourceUsageRecorder
-from archivey.internal.streams.codecs.decoder_child import POOL
-from archivey.internal.streams.codecs.snappy_codec import SnappyHandler
-from archivey.internal.streams.codecs.snappy_framed import (
+from archivey_compressors.snappy_codec import SnappyHandler
+from archivey_compressors.snappy_framed import (
     MAX_CHUNK_DATA,
     STREAM_IDENTIFIER,
     ChunkDecoder,
@@ -52,13 +38,35 @@ from archivey.internal.streams.codecs.snappy_framed import (
     decode_raw_python,
     masked_crc,
 )
-from archivey.internal.streams.codecs.snappy_worker import CRCS, DECODERS, SnappyNative
+from archivey_compressors.snappy_worker import CRCS, DECODERS, SnappyNative
+from test_lzop import use_compress_utils_without_lzo_or_snappy
+
+from archivey import (
+    ArchiveyConfig,
+    Diagnostic,
+    open_archive,
+    open_stream,
+)
+from archivey.config import ProcessIsolation
+from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.formats import CodecCall
+from archivey.internal import native_codec
+from archivey.internal.kernels import CallSpeedups
+from archivey.internal.resource_usage import ResourceUsageRecorder
+from archivey.internal.streams.codecs.decoder_child import POOL
 from tests.conftest import importorskip
+from tests.snappy_build import (
+    chunk,
+    data_chunk,
+    frame,
+    raw_block,
+    stored_frame,
+    written_frame,
+)
 from tests.streams_util import NonSeekableBytesIO
-from tests.test_lzop import use_compress_utils_without_lzo_or_snappy
 
 _REPROS = (
-    Path(__file__).parent.parent
+    Path(__file__).parents[3]
     / "scripts"
     / "investigations"
     / "snappy_compress_utils"
@@ -134,83 +142,6 @@ def _chunks(
     return chunk_decoder(call.native(optional=True)), state
 
 
-# --- building streams -------------------------------------------------------------------
-
-
-def _varint(value: int) -> bytes:
-    out = bytearray()
-    while value >= 0x80:
-        out.append(value & 0x7F | 0x80)
-        value >>= 7
-    out.append(value)
-    return bytes(out)
-
-
-def _literal(data: bytes) -> bytes:
-    n = len(data) - 1
-    if n < 60:
-        return bytes([n << 2]) + data
-    width = (n.bit_length() + 7) // 8
-    return bytes([(59 + width) << 2]) + n.to_bytes(width, "little") + data
-
-
-def _raw(data: bytes) -> bytes:
-    """A raw Snappy block: greedy 4-byte matches as 2-byte-offset copies of 4 to 64
-    bytes, the rest as literals. A run gives a copy whose offset is shorter than its
-    length, which the decoder must expand byte by byte."""
-    out = bytearray(_varint(len(data)))
-    last: dict[bytes, int] = {}
-    pos = start = 0
-    while pos + 4 <= len(data):
-        key = data[pos : pos + 4]
-        candidate = last.get(key)
-        last[key] = pos
-        if candidate is None or pos - candidate > 0xFFFF:
-            pos += 1
-            continue
-        length = 4
-        while (
-            length < 64
-            and pos + length < len(data)
-            and data[candidate + length] == data[pos + length]
-        ):
-            length += 1
-        if start < pos:
-            out += _literal(data[start:pos])
-        out += bytes([(length - 1) << 2 | 2]) + (pos - candidate).to_bytes(2, "little")
-        pos += length
-        start = pos
-    if start < len(data):
-        out += _literal(data[start:])
-    return bytes(out)
-
-
-def written_frame(data: bytes) -> bytes:
-    """A ``.sz`` file of compressed chunks written by :func:`_raw`."""
-    return _frame(
-        *(
-            _data_chunk(data[i : i + MAX_CHUNK_DATA])
-            for i in range(0, len(data), MAX_CHUNK_DATA)
-        )
-    )
-
-
-def _chunk(kind: int, body: bytes) -> bytes:
-    return bytes([kind]) + len(body).to_bytes(3, "little") + body
-
-
-def _data_chunk(
-    data: bytes, *, compressed: bool = True, crc: int | None = None
-) -> bytes:
-    stored = masked_crc(crc32c_python(data)) if crc is None else crc
-    payload = stored.to_bytes(4, "little") + (_raw(data) if compressed else data)
-    return _chunk(0x00 if compressed else 0x01, payload)
-
-
-def _frame(*chunks: bytes) -> bytes:
-    return STREAM_IDENTIFIER + b"".join(chunks)
-
-
 def _sample(size: int, seed: int = 1) -> bytes:
     rng = random.Random(seed)
     words = [b"archive", b"member", b"snappy", b"chunk", b"\n", b" ", b"data"]
@@ -261,16 +192,6 @@ def test_python_crc32c_matches_google_crc32c() -> None:
 # --- reading through archivey -----------------------------------------------------------
 
 
-def stored_frame(data: bytes) -> bytes:
-    """A ``.sz`` file of uncompressed chunks, which needs no Snappy package to write."""
-    return _frame(
-        *(
-            _data_chunk(data[i : i + MAX_CHUNK_DATA], compressed=False)
-            for i in range(0, len(data), MAX_CHUNK_DATA)
-        )
-    )
-
-
 def test_a_seekable_member_seeks_back_and_forward() -> None:
     data = _sample(5 * MAX_CHUNK_DATA + 17)
     with (
@@ -299,7 +220,7 @@ def test_a_seekable_member_seeks_back_and_forward() -> None:
 def test_the_test_encoder_round_trips(
     decode: Callable[[bytes, int], bytes], data: bytes, repetitive: bool
 ) -> None:
-    block = _raw(data)
+    block = raw_block(data)
     assert decode_raw_chunk(decode, block) == data
     if repetitive:
         # Copies, and for the runs overlapping ones, carried most of the block.
@@ -310,7 +231,7 @@ def test_the_test_encoder_round_trips(
 def test_a_written_file_reads_back(selected: str, size: int) -> None:
     data = _sample(size)
     with open_archive(io.BytesIO(written_frame(data))) as reader:
-        assert reader.format == ArchiveFormat.SNAPPY
+        assert reader.format == archivey_compressors.SNAPPY
         (member,) = reader.members()
         assert reader.read(member) == data
 
@@ -322,7 +243,7 @@ def test_a_cramjam_written_file_reads_back(selected: str, size: int) -> None:
     data = _sample(size)
     sz = bytes(cramjam.snappy.compress(data))
     with open_archive(io.BytesIO(sz)) as reader:
-        assert reader.format == ArchiveFormat.SNAPPY
+        assert reader.format == archivey_compressors.SNAPPY
         (member,) = reader.members()
         assert reader.read(member) == data
 
@@ -343,8 +264,8 @@ def test_a_tar_sz_lists_its_members(selected: str, tmp_path: Path) -> None:
 
 def test_open_stream_reads_concatenated_streams(selected: str) -> None:
     a, b = _sample(70_000, 1), _sample(3000, 2)
-    sz = _frame(_data_chunk(a[:60000]), _data_chunk(a[60000:])) + _frame(
-        _data_chunk(b, compressed=False)
+    sz = frame(data_chunk(a[:60000]), data_chunk(a[60000:])) + frame(
+        data_chunk(b, compressed=False)
     )
     with open_stream(io.BytesIO(sz), format="sz") as stream:
         assert stream.read() == a + b
@@ -360,23 +281,23 @@ def test_feeding_pattern_does_not_change_the_output(
     decode: Callable[[bytes, int], bytes], step: int, max_length: int
 ) -> None:
     data = _sample(200_000)
-    sz = _frame(
-        _data_chunk(data[:65536]),
-        _chunk(0xFE, b"\0" * 300),
-        _data_chunk(data[65536:70000], compressed=False),
-        _chunk(0x80, b"skip me"),
+    sz = frame(
+        data_chunk(data[:65536]),
+        chunk(0xFE, b"\0" * 300),
+        data_chunk(data[65536:70000], compressed=False),
+        chunk(0x80, b"skip me"),
         STREAM_IDENTIFIER,
-        _data_chunk(data[70000:135536]),
-        _data_chunk(b""),
-        _data_chunk(data[135536:]),
+        data_chunk(data[70000:135536]),
+        data_chunk(b""),
+        data_chunk(data[135536:]),
     )
     assert _read_all(decode, sz, step, max_length) == data
 
 
 def test_a_skippable_chunk_is_not_held(decode: Callable[[bytes, int], bytes]) -> None:
     d = SnappyFramedDecompressor(LocalChunks(decode))
-    big = _chunk(0xFE, b"\0" * (4 << 20))
-    stream = _frame(big, _data_chunk(b"after"))
+    big = chunk(0xFE, b"\0" * (4 << 20))
+    stream = frame(big, data_chunk(b"after"))
     out = bytearray()
     for i in range(0, len(stream), 1 << 16):
         out += d.decompress(stream[i : i + (1 << 16)])
@@ -422,7 +343,9 @@ def test_a_backend_that_returns_the_wrong_length_is_refused() -> None:
 
 _GOOD = _sample(5000, 3)
 
-_FIREFOX_BODY = Path(__file__).parent / "fixtures/snappy/firefox-cache-body.final"
+_FIREFOX_BODY = (
+    Path(__file__).parents[3] / "tests/fixtures/snappy/firefox-cache-body.final"
+)
 
 
 def test_a_firefox_cache_body_reads() -> None:
@@ -437,19 +360,19 @@ def test_a_firefox_cache_body_reads() -> None:
 
 def _firefox_chunk(data: bytes, *, compressed: bool = True) -> bytes:
     crc = masked_crc(crc32c_python(data) ^ 0xFFFFFFFF)
-    return _data_chunk(data, compressed=compressed, crc=crc)
+    return data_chunk(data, compressed=compressed, crc=crc)
 
 
 @pytest.mark.parametrize(
-    "first, second", [(_firefox_chunk, _data_chunk), (_data_chunk, _firefox_chunk)]
+    "first, second", [(_firefox_chunk, data_chunk), (data_chunk, _firefox_chunk)]
 )
 def test_the_first_chunk_fixes_the_crc_form(
     first: Callable[[bytes], bytes], second: Callable[[bytes], bytes]
 ) -> None:
-    same = _frame(first(_GOOD), first(_GOOD))
+    same = frame(first(_GOOD), first(_GOOD))
     with open_stream(io.BytesIO(same), format="sz") as stream:
         assert stream.read() == _GOOD * 2
-    mixed = _frame(first(_GOOD), second(_GOOD))
+    mixed = frame(first(_GOOD), second(_GOOD))
     with (
         pytest.raises(CorruptionError, match="CRC-32C mismatch"),
         open_stream(io.BytesIO(mixed), format="sz") as stream,
@@ -459,7 +382,7 @@ def test_the_first_chunk_fixes_the_crc_form(
 
 def test_a_firefox_crc_off_by_one_bit_is_refused() -> None:
     crc = masked_crc(crc32c_python(_GOOD) ^ 0xFFFFFFFF) ^ 1
-    sz = _frame(_data_chunk(_GOOD, compressed=False, crc=crc))
+    sz = frame(data_chunk(_GOOD, compressed=False, crc=crc))
     with (
         pytest.raises(CorruptionError, match="CRC-32C mismatch"),
         open_stream(io.BytesIO(sz), format="sz") as stream,
@@ -469,85 +392,85 @@ def test_a_firefox_crc_off_by_one_bit_is_refused() -> None:
 
 _DAMAGED: dict[str, tuple[Callable[[], bytes], type[Exception], str]] = {
     "bad CRC": (
-        lambda: _frame(_data_chunk(_GOOD, crc=1)),
+        lambda: frame(data_chunk(_GOOD, crc=1)),
         CorruptionError,
         "CRC-32C mismatch",
     ),
     "bad CRC uncompressed": (
-        lambda: _frame(_data_chunk(_GOOD, compressed=False, crc=1)),
+        lambda: frame(data_chunk(_GOOD, compressed=False, crc=1)),
         CorruptionError,
         "CRC-32C mismatch",
     ),
     "unknown mandatory chunk": (
-        lambda: _frame(_chunk(0x02, b"abcd"), _data_chunk(_GOOD)),
+        lambda: frame(chunk(0x02, b"abcd"), data_chunk(_GOOD)),
         CorruptionError,
         "unskippable chunk type 0x02",
     ),
     "uncompressed chunk over 64 KiB": (
-        lambda: _frame(_data_chunk(b"a" * (MAX_CHUNK_DATA + 1), compressed=False)),
+        lambda: frame(data_chunk(b"a" * (MAX_CHUNK_DATA + 1), compressed=False)),
         CorruptionError,
         "outside",
     ),
     "compressed chunk over 64 KiB": (
-        lambda: _frame(_data_chunk(b"a" * (MAX_CHUNK_DATA + 1))),
+        lambda: frame(data_chunk(b"a" * (MAX_CHUNK_DATA + 1))),
         CorruptionError,
         "more than the 65536",
     ),
     "chunk shorter than its CRC": (
-        lambda: _frame(_chunk(0x00, b"ab")),
+        lambda: frame(chunk(0x00, b"ab")),
         CorruptionError,
         "outside",
     ),
     "bad identifier body": (
-        lambda: _frame(b"\xff\x06\x00\x00sNaPpZ"),
+        lambda: frame(b"\xff\x06\x00\x00sNaPpZ"),
         CorruptionError,
         "bad stream identifier",
     ),
     "trailing garbage": (
-        lambda: _frame(_data_chunk(_GOOD)) + b"TRAILING",
+        lambda: frame(data_chunk(_GOOD)) + b"TRAILING",
         CorruptionError,
         "unskippable chunk type 0x54",
     ),
     "trailing zeros then a non-zero byte": (
-        lambda: _frame(_data_chunk(_GOOD)) + b"\0" * 8 + b"\x01",
+        lambda: frame(data_chunk(_GOOD)) + b"\0" * 8 + b"\x01",
         CorruptionError,
         "neither padding nor a chunk",
     ),
     "trailing zeros then another stream": (
-        lambda: _frame(_data_chunk(_GOOD)) + b"\0" * 512 + _frame(_data_chunk(_GOOD)),
+        lambda: frame(data_chunk(_GOOD)) + b"\0" * 512 + frame(data_chunk(_GOOD)),
         CorruptionError,
         "neither padding nor a chunk",
     ),
     "trailing zeros cut short then a non-zero byte": (
-        lambda: _frame(_data_chunk(_GOOD)) + b"\0\0\x01",
+        lambda: frame(data_chunk(_GOOD)) + b"\0\0\x01",
         TruncatedError,
         "ends inside a chunk",
     ),
     "one to three zeros at the end, a header cut short": (
-        lambda: _frame(_data_chunk(_GOOD)) + b"\0\0\0",
+        lambda: frame(data_chunk(_GOOD)) + b"\0\0\0",
         TruncatedError,
         "ends inside a chunk",
     ),
     "cut inside a chunk": (
-        lambda: _frame(_data_chunk(_GOOD))[:-5],
+        lambda: frame(data_chunk(_GOOD))[:-5],
         TruncatedError,
         "ends inside a chunk",
     ),
     "cut inside a header": (
-        lambda: _frame(_data_chunk(_GOOD), _data_chunk(_GOOD))[
-            : -len(_data_chunk(_GOOD)) + 2
+        lambda: frame(data_chunk(_GOOD), data_chunk(_GOOD))[
+            : -len(data_chunk(_GOOD)) + 2
         ],
         TruncatedError,
         "ends inside a chunk",
     ),
     "cut inside a skippable chunk": (
-        lambda: _frame(_data_chunk(_GOOD), _chunk(0xFE, b"\0" * 100))[:-1],
+        lambda: frame(data_chunk(_GOOD), chunk(0xFE, b"\0" * 100))[:-1],
         TruncatedError,
         "skippable chunk",
     ),
     "raw block with junk after its output": (
-        lambda: _frame(
-            _chunk(
+        lambda: frame(
+            chunk(
                 0x00,
                 masked_crc(crc32c_python(b"A")).to_bytes(4, "little")
                 + b"\x01\x00\x41\x00\x42",
@@ -557,8 +480,8 @@ _DAMAGED: dict[str, tuple[Callable[[], bytes], type[Exception], str]] = {
         "refused the raw block",
     ),
     "copy with offset 0": (
-        lambda: _frame(
-            _chunk(
+        lambda: frame(
+            chunk(
                 0x00,
                 masked_crc(crc32c_python(b"\0" * 4)).to_bytes(4, "little")
                 + b"\x04\x01\x00",
@@ -589,7 +512,7 @@ def test_zeros_to_the_end_are_padding(
     of the other codecs (tape, ``dd`` and ``tar`` pad to a block size). A zero
     byte reads as the type of a compressed chunk, and its length 0 was refused.
     Four zeros are needed, since fewer may be a header cut short."""
-    data = _frame(_data_chunk(_GOOD)) + b"\0" * zeros
+    data = frame(data_chunk(_GOOD)) + b"\0" * zeros
     diagnostics: list[Diagnostic] = []
     isolation = ProcessIsolation.NATIVE_DECODERS if isolated else ProcessIsolation.NONE
     config = ArchiveyConfig(
@@ -621,7 +544,7 @@ def test_a_padded_stream_seeks_to_the_end_and_the_middle(
 def test_a_stream_without_its_identifier_is_refused(selected: str) -> None:
     with (
         pytest.raises(CorruptionError, match="does not start with a stream identifier"),
-        open_stream(io.BytesIO(_data_chunk(_GOOD)), format="sz") as stream,
+        open_stream(io.BytesIO(data_chunk(_GOOD)), format="sz") as stream,
     ):
         stream.read()
 
@@ -745,7 +668,7 @@ def test_isolated_runs_the_native_packages_in_a_child(selected: str) -> None:
         assert isinstance(chunks, NativeChunks)
         assert isinstance(chunks._native, native_codec.ChildNative)
         data = _sample(MAX_CHUNK_DATA)
-        assert chunks(True, _raw(data)) == (data, crc32c_python(data))
+        assert chunks(True, raw_block(data)) == (data, crc32c_python(data))
         assert chunks(False, data) == (data, crc32c_python(data))
         # A block a native package refuses is decided in Python here too.
         for block, expected in _LONG_TAG_LITERALS.items():
@@ -907,7 +830,7 @@ def test_a_block_a_native_package_refuses_is_decided_in_python(
 def test_every_backend_reads_the_long_tag_literals(selected: str) -> None:
     for block, data in _LONG_TAG_LITERALS.items():
         crc = masked_crc(crc32c_python(data)).to_bytes(4, "little")
-        stream = _frame(_chunk(0x00, crc + block))
+        stream = frame(chunk(0x00, crc + block))
         with open_stream(io.BytesIO(stream), format="sz") as reader:
             assert reader.read() == data
 

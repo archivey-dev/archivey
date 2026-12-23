@@ -497,8 +497,8 @@ def test_cksum_matches_posix() -> None:
     ("command", "decrypt", "expected"),
     [
         (b"gzip -cd", b"", (StreamFormat.GZIP, None)),
-        (b"bzip3 -dj4", b"", (StreamFormat.BZIP3, None)),
-        (b"bzip3 -dj", b"", (StreamFormat.BZIP3, None)),
+        (b"bzip3 -dj4", b"", (StreamFormat("bz3"), None)),
+        (b"bzip3 -dj", b"", (StreamFormat("bz3"), None)),
         (
             b"(type compress >/dev/null 2>&1 && compress -fcd || gzip -cd)",
             b"",

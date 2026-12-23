@@ -45,16 +45,6 @@ compressed block. :func:`decoder_memory` counts all of them, about ten times the
 block size, and ``DecoderLimits.max_decoder_memory`` is checked against it before
 the decoder is built: under the default 2 GiB cap a block size up to about 200 MiB
 reads (the ``bzip3`` tool's default is 16 MiB).
-
-This module uses public archivey names only, as a codec outside archivey would, with
-one exception: :attr:`Bzip3Decompressor.checks_output`, which core reads by duck
-typing and no public name documents yet (plugin-platform ``tasks.md`` 0.3). It
-leaves core with the compressors package (``openspec/changes/plugin-platform``). The
-native decoder comes from :meth:`~archivey.formats.CodecCall.native`
-(``Bzip3Handler.native``, with the ``known_crashes`` floor), the block walk is the
-handler's :meth:`~archivey.formats.CodecHandler.seek_index`. Until the manifest
-exists, core's codec table names :class:`Bzip3Handler` and loads it on the first
-decode (``internal/streams/codecs/core_handler.py``).
 """
 
 from __future__ import annotations
@@ -64,6 +54,7 @@ import typing
 from collections.abc import Callable, Generator
 from typing import TYPE_CHECKING, Any, BinaryIO
 
+from archivey import StreamFormat
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -390,9 +381,7 @@ def _block_size_check(call: CodecCall) -> Callable[[int], None]:
 class Bzip3Handler(CodecHandler):
     """bzip3 files: blocks of a BWT and context-mixing coder behind ``BZ3v1``."""
 
-    # No ``stream_format``: bzip3 keeps the built-in ``StreamFormat.BZIP3``, which a
-    # handler cannot declare and ``register_codec`` would refuse. Core's table gives
-    # it, with the bzip3 requirement (``core_handler``).
+    stream_format = StreamFormat("bz3")
     magic = (Magic(0, BZIP3_MAGIC),)
     # Every block carries a CRC-32 that libbzip3 checks before it returns the block.
     checks_content = True
@@ -401,6 +390,8 @@ class Bzip3Handler(CodecHandler):
     # Every block decodes on its own: a decode can start at any block.
     restart_points = True
     holds_back_errors = True
+    requires = ("bz3",)
+    install_hint = "pip install archivey[bzip3]"
     native = "bz3.backends:BZ3Decompressor"
     # In a child unless ``process_isolation`` is ``NONE``: libbzip3 had seven
     # memory-safety CVEs in 2023.

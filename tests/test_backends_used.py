@@ -272,7 +272,7 @@ def test_compress_utils_is_recorded_when_it_decodes_a_raw_lzo_block(
     """A SquashFS LZO image read by compress-utils lists it for ``lzo``; read in
     Python, it lists nothing for ``lzo``."""
     pytest.importorskip("compress_utils")
-    from archivey.internal.streams.codecs import lzop_codec
+    from archivey_compressors import lzop_codec
 
     image = _FIXTURES / "squashfs" / "lzo.sqfs"
     monkeypatch.setattr(lzop_codec, "_kernel", lambda call: None)

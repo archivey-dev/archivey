@@ -12,6 +12,7 @@ resolution-markers = [
 [manifest]
 members = [
     "archivey",
+    "archivey-compressors",
     "archivey-disk-images",
     "archivey-dmg",
     "archivey-legacy-formats",
@@ -207,6 +208,7 @@ source = { editable = "." }
 
 [package.optional-dependencies]
 all = [
+    { name = "archivey-compressors" },
     { name = "archivey-disk-images" },
     { name = "archivey-dmg" },
     { name = "archivey-legacy-formats" },
@@ -223,9 +225,11 @@ all = [
     { name = "tqdm" },
 ]
 bzip3 = [
+    { name = "archivey-compressors" },
     { name = "bzip3" },
 ]
 free-threaded = [
+    { name = "archivey-compressors" },
     { name = "archivey-disk-images" },
     { name = "archivey-dmg" },
     { name = "archivey-legacy-formats" },
@@ -237,6 +241,7 @@ free-threaded = [
     { name = "tqdm" },
 ]
 recommended = [
+    { name = "archivey-compressors" },
     { name = "archivey-disk-images" },
     { name = "archivey-dmg" },
     { name = "archivey-legacy-formats" },
@@ -304,6 +309,9 @@ fuzz = [
 [package.metadata]
 requires-dist = [
     { name = "archivey", extras = ["recommended", "seekable"], marker = "extra == 'all'", editable = "." },
+    { name = "archivey-compressors", marker = "extra == 'bzip3'", editable = "packages/archivey-compressors" },
+    { name = "archivey-compressors", marker = "extra == 'free-threaded'", editable = "packages/archivey-compressors" },
+    { name = "archivey-compressors", marker = "extra == 'recommended'", editable = "packages/archivey-compressors" },
     { name = "archivey-disk-images", marker = "extra == 'free-threaded'", editable = "packages/archivey-disk-images" },
     { name = "archivey-disk-images", marker = "extra == 'recommended'", editable = "packages/archivey-disk-images" },
     { name = "archivey-dmg", marker = "extra == 'free-threaded'", editable = "packages/archivey-dmg" },
@@ -376,6 +384,17 @@ fuzz = [
     { name = "atheris", marker = "python_full_version < '3.12'", specifier = ">=3.0.0,<3.1" },
     { name = "atheris", marker = "python_full_version >= '3.12'", specifier = ">=3.0.0" },
 ]
+
+[[package]]
+name = "archivey-compressors"
+version = "0.6.3.dev0"
+source = { editable = "packages/archivey-compressors" }
+dependencies = [
+    { name = "archivey" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "archivey", editable = "." }]
 
 [[package]]
 name = "archivey-disk-images"

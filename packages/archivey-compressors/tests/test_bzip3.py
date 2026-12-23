@@ -6,7 +6,9 @@ import io
 import struct
 from pathlib import Path
 
+import archivey_compressors
 import pytest
+from archivey_compressors import bzip3_codec
 
 from archivey import (
     ArchiveFormat,
@@ -25,16 +27,15 @@ from archivey import (
 from archivey.config import DecoderLimits, ProcessIsolation
 from archivey.detection_cost import TierSkip, TierSkipReason
 from archivey.exceptions import ResourceUnavailableError
-from archivey.internal.streams.codecs import bzip3_codec
 from archivey.types import Verification
 from tests.conftest import requires
 from tests.streams_util import NonSeekableBytesIO
 
-FIXTURES = Path(__file__).parent / "fixtures" / "external" / "bzip3"
+FIXTURES = Path(__file__).parents[3] / "tests" / "fixtures" / "external" / "bzip3"
 LINES = b"".join(
     b"%07d the quick brown fox jumps over the lazy dog\n" % i for i in range(30000)
 )
-TAR_BZIP3 = ArchiveFormat(ContainerFormat.TAR, StreamFormat.BZIP3)
+TAR_BZIP3 = ArchiveFormat(ContainerFormat.TAR, StreamFormat("bz3"))
 ISOLATIONS = list(ProcessIsolation)
 
 needs_bzip3 = requires("bz3")
@@ -82,9 +83,9 @@ def test_files_the_tool_wrote(
     name: str, data: bytes, isolation: ProcessIsolation
 ) -> None:
     path = FIXTURES / f"{name}.bz3"
-    assert detect_format(path).format == ArchiveFormat.BZIP3
+    assert detect_format(path).format == archivey_compressors.BZIP3
     with open_archive(path, config=_config(isolation)) as archive:
-        assert archive.format == ArchiveFormat.BZIP3
+        assert archive.format == archivey_compressors.BZIP3
         for member, stream in archive.stream_members():
             assert member.name == name
             assert stream is not None
@@ -169,7 +170,7 @@ def test_block_sizes_outside_the_block_size_are_refused(
 ) -> None:
     raw = _with_block_header(_bz3(LINES), 0, compressed, decoded)
     with pytest.raises(CorruptionError, match=message):
-        _read(io.BytesIO(raw), format=ArchiveFormat.BZIP3, config=_config())
+        _read(io.BytesIO(raw), format=archivey_compressors.BZIP3, config=_config())
 
 
 @needs_bzip3
@@ -180,7 +181,7 @@ def test_a_literal_block_must_decode_to_its_own_bytes() -> None:
     pos, compressed, _ = _blocks(raw)[0]
     forged = _with_block_header(raw, 0, compressed, 100)
     with pytest.raises(CorruptionError, match="literal block of 11 bytes declares 100"):
-        _read(io.BytesIO(forged), format=ArchiveFormat.BZIP3, config=_config())
+        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3, config=_config())
     assert pos == 9
 
 
@@ -191,7 +192,7 @@ def test_a_literal_block_holds_at_most_64_bytes() -> None:
     block = struct.pack("<Ii", 0, -1) + b"x" * 65
     forged = raw[:pos] + struct.pack("<ii", len(block), 65) + block
     with pytest.raises(CorruptionError, match="literal block of 73 bytes"):
-        _read(io.BytesIO(forged), format=ArchiveFormat.BZIP3, config=_config())
+        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3, config=_config())
 
 
 @needs_bzip3
@@ -203,7 +204,7 @@ def test_a_block_shorter_than_its_own_header_is_refused(model: int) -> None:
     block = struct.pack("<Iib", 0, 0, model)
     forged = raw[:pos] + struct.pack("<ii", len(block), decoded) + block
     with pytest.raises(CorruptionError, match="shorter than its own header"):
-        _read(io.BytesIO(forged), format=ArchiveFormat.BZIP3, config=_config())
+        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3, config=_config())
 
 
 @needs_bzip3
@@ -212,7 +213,7 @@ def test_the_decoded_size_must_match_the_header() -> None:
     pos, compressed, decoded = _blocks(raw)[0]
     forged = _with_block_header(raw, 0, compressed, decoded - 1)
     with pytest.raises(CorruptionError):
-        _read(io.BytesIO(forged), format=ArchiveFormat.BZIP3, config=_config())
+        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3, config=_config())
     assert pos == 9
 
 
@@ -225,7 +226,7 @@ def test_a_block_size_bzip3_does_not_allow_is_refused(size: int, message: str) -
     raw = _bz3(b"x" * 100)
     forged = raw[:5] + struct.pack("<i", size) + raw[9:]
     with pytest.raises(CorruptionError, match=f"block size of {message}"):
-        _read(io.BytesIO(forged), format=ArchiveFormat.BZIP3)
+        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3)
 
 
 @needs_bzip3
@@ -234,7 +235,7 @@ def test_bad_magic_is_refused_when_forced() -> None:
     with pytest.raises(FormatDetectionError):
         detect_format(io.BytesIO(raw))
     with pytest.raises(CorruptionError, match="bad magic"):
-        _read(io.BytesIO(raw), format=ArchiveFormat.BZIP3)
+        _read(io.BytesIO(raw), format=archivey_compressors.BZIP3)
 
 
 @needs_bzip3
@@ -245,7 +246,7 @@ def test_bad_magic_is_refused_when_forced() -> None:
 def test_a_file_cut_inside_a_header_or_block_is_truncated(cut: int, where: str) -> None:
     raw = _bz3(LINES)
     with pytest.raises(TruncatedError, match=f"inside (its|a) {where}"):
-        _read(io.BytesIO(raw[:cut]), format=ArchiveFormat.BZIP3)
+        _read(io.BytesIO(raw[:cut]), format=archivey_compressors.BZIP3)
 
 
 @needs_bzip3
@@ -353,7 +354,7 @@ def test_detection_does_not_wait_for_a_long_first_block() -> None:
         tar.addfile(info, io.BytesIO(payload))
     raw = _bz3(buffer.getvalue(), 16 << 20)
     info = detect_format(io.BytesIO(raw))
-    assert info.format == ArchiveFormat.BZIP3
+    assert info.format == archivey_compressors.BZIP3
     assert info.unavailable_tiers == (
         TierSkip("inner_tar", TierSkipReason.CAPABILITY_UNAVAILABLE),
     )
@@ -383,7 +384,7 @@ def test_detection_does_not_build_a_decoder_for_huge_blocks() -> None:
     raw = _bz3(b"x" * 100)
     forged = raw[:5] + struct.pack("<i", 17 << 20) + raw[9:]
     info = detect_format(io.BytesIO(forged))
-    assert info.format == ArchiveFormat.BZIP3
+    assert info.format == archivey_compressors.BZIP3
     assert info.unavailable_tiers == (
         TierSkip("inner_tar", TierSkipReason.CAPABILITY_UNAVAILABLE),
     )
@@ -475,7 +476,7 @@ def test_a_decoder_that_cannot_allocate_raises_memory_error(
     raw = (FIXTURES / "tiny.txt.bz3").read_bytes()
     # Not translated: running out of memory is never a damaged archive.
     with pytest.raises(MemoryError):
-        _read(io.BytesIO(raw), format=ArchiveFormat.BZIP3)
+        _read(io.BytesIO(raw), format=archivey_compressors.BZIP3)
 
 
 @needs_bzip3
@@ -516,7 +517,10 @@ def _literal_file(data: bytes) -> bytes:
 @pytest.mark.parametrize("size", [0, 1, 63, 64])
 def test_a_literal_block_of_up_to_64_bytes_is_read(size: int) -> None:
     data = bytes(65 + i % 26 for i in range(size))
-    assert _read(io.BytesIO(_literal_file(data)), format=ArchiveFormat.BZIP3) == data
+    assert (
+        _read(io.BytesIO(_literal_file(data)), format=archivey_compressors.BZIP3)
+        == data
+    )
 
 
 @needs_bzip3
@@ -536,7 +540,7 @@ def test_a_block_exactly_as_long_as_its_own_header_reaches_the_decoder(
     block = struct.pack("<Iib", 0, 0, model) + bytes(4 * sizes)
     forged = raw[:pos] + struct.pack("<ii", len(block), decoded) + block
     with pytest.raises(CorruptionError, match="does not decode: Failed"):
-        _read(io.BytesIO(forged), format=ArchiveFormat.BZIP3, config=_config())
+        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3, config=_config())
 
 
 @needs_bzip3
@@ -549,7 +553,7 @@ def test_a_block_of_exactly_the_bound_is_not_refused_by_its_size() -> None:
     block = bytes(bound)
     forged = raw[:pos] + struct.pack("<ii", bound, decoded) + block
     with pytest.raises(CorruptionError, match="does not decode"):
-        _read(io.BytesIO(forged), format=ArchiveFormat.BZIP3, config=_config())
+        _read(io.BytesIO(forged), format=archivey_compressors.BZIP3, config=_config())
 
 
 @needs_bzip3
@@ -557,7 +561,7 @@ def test_the_smallest_block_size_is_read() -> None:
     data = LINES * 2
     raw = _bz3(data, bzip3_codec.MIN_BLOCK_SIZE)
     assert struct.unpack_from("<i", raw, 5) == (65 << 10,)
-    assert _read(io.BytesIO(raw), format=ArchiveFormat.BZIP3) == data
+    assert _read(io.BytesIO(raw), format=archivey_compressors.BZIP3) == data
 
 
 @needs_bzip3
@@ -565,7 +569,7 @@ def test_the_largest_block_size_is_allowed_and_then_over_the_cap() -> None:
     """511 MiB passes the format's own bound, so the default cap is what refuses it."""
     raw = bzip3_codec.BZIP3_MAGIC + struct.pack("<i", bzip3_codec.MAX_BLOCK_SIZE)
     with pytest.raises(ResourceLimitError, match="535822336-byte block size"):
-        _read(io.BytesIO(raw + bytes(8)), format=ArchiveFormat.BZIP3)
+        _read(io.BytesIO(raw + bytes(8)), format=archivey_compressors.BZIP3)
 
 
 def test_the_bound_is_libbzip3s() -> None:

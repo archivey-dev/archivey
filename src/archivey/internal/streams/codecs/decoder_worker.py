@@ -217,17 +217,6 @@ def _load_zstd() -> Callable[..., Any]:
     return zstd.ZstdDecompressor
 
 
-def _load_lz4_frame() -> Callable[..., Any]:
-    return importlib.import_module("lz4.frame").LZ4FrameDecompressor
-
-
-def _load_lz4_block() -> Callable[..., Any]:
-    # A function, not an object: the "decoder" is the module, and CALL runs
-    # ``decompress`` on it.
-    block = importlib.import_module("lz4.block")
-    return lambda: block
-
-
 def _load_inflate64() -> Callable[..., Any]:
     return importlib.import_module("inflate64").Inflater
 
@@ -348,8 +337,6 @@ LOADERS: dict[str, Callable[[], Callable[..., Any]]] = {
     "bz2": _load_bz2,
     "lzma": _load_lzma,
     "zstd": _load_zstd,
-    "lz4.frame": _load_lz4_frame,
-    "lz4.block": _load_lz4_block,
     "inflate64": _load_inflate64,
     "ppmd7": _load_ppmd7,
     "ppmd8": _load_ppmd8,

@@ -615,12 +615,13 @@ def test_within_budget_allows_probe_seeks_above_scan_ceiling() -> None:
     # Seek-based read_at charges unique_bytes without a scan-window home; the allowance
     # is the Brotli walk, one trailer block, an SFX validator's header read past the
     # scan window, and the PE tail probe.
-    from archivey.detection_cost import DetectionCostReceipt
-    from archivey.internal.streams.codecs.brotli_framing import (
+    from archivey_compressors.brotli_framing import (
         CHAIN_END_READ,
         CHAIN_HEADER_READ,
         CHAIN_MAX_LINKS,
     )
+
+    from archivey.detection_cost import DetectionCostReceipt
 
     scan = BALANCED_BUDGET.max_scan_bytes
     assert validator_allowance(BALANCED_BUDGET) == VALIDATOR_PEEK_MAX
@@ -650,12 +651,13 @@ def test_within_budget_grants_the_validator_allowance_only_to_a_scan() -> None:
     A receipt with no scanned bytes gets only the probe and trailer allowances, and a
     budget whose scan is smaller than ``VALIDATOR_PEEK_MAX`` gets its scan size.
     """
-    from archivey.detection_cost import DetectionCostReceipt
-    from archivey.internal.streams.codecs.brotli_framing import (
+    from archivey_compressors.brotli_framing import (
         CHAIN_END_READ,
         CHAIN_HEADER_READ,
         CHAIN_MAX_LINKS,
     )
+
+    from archivey.detection_cost import DetectionCostReceipt
 
     base = CHAIN_MAX_LINKS * CHAIN_HEADER_READ + CHAIN_END_READ + trailer_allowance()
     for budget in (BALANCED_BUDGET, _tight_budget()):

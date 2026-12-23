@@ -61,6 +61,7 @@ from archivey.internal.format_adapter import registration_scope
 from archivey.internal.format_table import replaceable_containers
 from archivey.internal.open_names import core_names
 from archivey.types import OptionalLibrary
+from tests import moved_formats
 from tests.conftest import requires
 from tests.iso_util import raw_image as _raw_sector_image
 from tests.pkg_samples import PRODUCT as _PKG
@@ -190,7 +191,7 @@ def test_archivey_config_refuses_a_policy_of_the_wrong_type() -> None:
         (
             {"exclude": {S.BROTLI}},
             [ArchiveFormat.ZIP, ArchiveFormat.GZ, ArchiveFormat.TAR],
-            [ArchiveFormat.BROTLI, ArchiveFormat(C.TAR, S.BROTLI)],
+            [moved_formats.BROTLI, ArchiveFormat(C.TAR, S.BROTLI)],
         ),
         (
             {"exclude": {C.RAR}, "providers": {"archivey"}},

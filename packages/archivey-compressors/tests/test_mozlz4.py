@@ -6,10 +6,10 @@ import io
 import struct
 from pathlib import Path
 
+import archivey_compressors
 import pytest
 
 from archivey import (
-    ArchiveFormat,
     ArchiveyConfig,
     CorruptionError,
     ResourceLimitError,
@@ -63,9 +63,9 @@ def test_firefox_file_names_read_by_magic(
 ) -> None:
     path = tmp_path / name
     path.write_bytes(_mozlz4(_DATA))
-    assert detect_format(path).format == ArchiveFormat.MOZLZ4
+    assert detect_format(path).format == archivey_compressors.MOZLZ4
     with open_archive(path) as archive:
-        assert archive.format == ArchiveFormat.MOZLZ4
+        assert archive.format == archivey_compressors.MOZLZ4
         (entry,) = archive.members()
         assert entry.name == member
         assert archive.read(entry) == _DATA
@@ -93,7 +93,7 @@ def test_an_empty_file_reads_empty(block: bytes | None) -> None:
 
 def test_a_file_cut_after_its_header_is_truncated() -> None:
     with pytest.raises(TruncatedError):
-        _read(io.BytesIO(_mozlz4(_DATA)[:12]), format=ArchiveFormat.MOZLZ4)
+        _read(io.BytesIO(_mozlz4(_DATA)[:12]), format=archivey_compressors.MOZLZ4)
 
 
 @pytest.mark.parametrize(
@@ -110,7 +110,7 @@ def test_a_damaged_block_raises(isolation: ProcessIsolation) -> None:
 
 def test_a_cut_header_is_truncated() -> None:
     with pytest.raises(TruncatedError):
-        _read(io.BytesIO(_mozlz4(_DATA)[:10]), format=ArchiveFormat.MOZLZ4)
+        _read(io.BytesIO(_mozlz4(_DATA)[:10]), format=archivey_compressors.MOZLZ4)
 
 
 def test_a_block_short_of_the_declared_size_raises() -> None:
@@ -129,13 +129,13 @@ def test_a_size_the_block_cannot_reach_is_refused_before_the_decode() -> None:
     refused before the decode allocates it."""
     forged = _mozlz4(b"", size=0x3000_0000, block=b"\x00" * 20)
     with pytest.raises(CorruptionError, match="can decode to"):
-        _read(io.BytesIO(forged), format=ArchiveFormat.MOZLZ4)
+        _read(io.BytesIO(forged), format=archivey_compressors.MOZLZ4)
 
 
 def test_a_block_longer_than_the_size_allows_is_refused_as_it_arrives() -> None:
     forged = _mozlz4(b"", size=10, block=b"\x00" * 1000)
     with pytest.raises(CorruptionError, match="longer than"):
-        _read(io.BytesIO(forged), format=ArchiveFormat.MOZLZ4)
+        _read(io.BytesIO(forged), format=archivey_compressors.MOZLZ4)
 
 
 def test_the_size_comes_from_the_header_at_listing() -> None:
@@ -189,7 +189,11 @@ def test_twice_the_size_is_refused_before_the_block_is_held() -> None:
     size = len(_DATA)
     over = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=2 * size - 1))
     with pytest.raises(ResourceLimitError, match="twice"):
-        _read(io.BytesIO(_mozlz4(_DATA)[:20]), format=ArchiveFormat.MOZLZ4, config=over)
+        _read(
+            io.BytesIO(_mozlz4(_DATA)[:20]),
+            format=archivey_compressors.MOZLZ4,
+            config=over,
+        )
 
 
 def test_detection_decodes_at_most_one_mebibyte(
@@ -197,7 +201,7 @@ def test_detection_decodes_at_most_one_mebibyte(
 ) -> None:
     """A small file that declares more than 1 MiB is not decoded by a probe; one under
     it is (the inner-TAR probe reaches its end)."""
-    from archivey.internal.streams.codecs.mozlz4_worker import Lz4Block
+    from archivey_compressors.mozlz4_worker import Lz4Block
 
     decoded: list[int] = []
     real = Lz4Block.decompress
@@ -208,9 +212,11 @@ def test_detection_decodes_at_most_one_mebibyte(
 
     monkeypatch.setattr(Lz4Block, "decompress", spy)
     big = bytes(512) + bytes(15 << 20)
-    assert detect_format(io.BytesIO(_mozlz4(big))).format == ArchiveFormat.MOZLZ4
+    assert detect_format(io.BytesIO(_mozlz4(big))).format == archivey_compressors.MOZLZ4
     assert decoded == []
     small = bytes(512) + bytes(100_000)
-    assert detect_format(io.BytesIO(_mozlz4(small))).format == ArchiveFormat.MOZLZ4
+    assert (
+        detect_format(io.BytesIO(_mozlz4(small))).format == archivey_compressors.MOZLZ4
+    )
     assert decoded, "the probe of the small file decodes its block"
     assert all(size <= 1 << 20 for size in decoded)

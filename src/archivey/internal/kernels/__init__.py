@@ -65,7 +65,6 @@ __all__ = [
     "KernelLease",
     "LzhDecompressor",
     "LzhFactory",
-    "Lzo1x",
     "LzwDecompressor",
     "LzwFactory",
     "Readable",
@@ -78,7 +77,6 @@ __all__ = [
     "filters",
     "for_plugin",
     "is_panic",
-    "lzo1x",
     "lzw",
     "panic_of",
     "zipcrypto",
@@ -191,14 +189,6 @@ class Filters:
 
 
 @dataclass(frozen=True, slots=True)
-class Lzo1x:
-    """``archivey_speedups.lzo1x``."""
-
-    decompress: BlockDecompress
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
 class Bcj2:
     """``archivey_speedups.bcj2``."""
 
@@ -258,20 +248,6 @@ def filters(excluded: LibrariesOff, *, isolated: bool) -> Filters:
         arm64_library=None if arm64 is None else _CODECS,
         riscv_library=None if riscv is None else _CODECS,
     )
-
-
-def lzo1x(excluded: LibrariesOff, *, isolated: bool) -> Lzo1x:
-    """``lzo1x``. Under ``isolated`` each block decodes in a decoder child. LZO's call
-    site takes only the package from here: compress-utils comes between it and the
-    Python decoder (design question 11), which the call site calls directly."""
-    module = decoding_kernels("lzo1x", excluded, isolated=isolated)
-    if module is None:
-        from archivey.internal.kernels.python import lzo1x as twin
-
-        return Lzo1x(decompress=twin.decompress, library=None)
-    from archivey.internal.kernels import rust
-
-    return Lzo1x(decompress=rust.lzo1x_decompress(module), library=_CODECS)
 
 
 def lzw(excluded: LibrariesOff, *, isolated: bool) -> LzwFactory | None:

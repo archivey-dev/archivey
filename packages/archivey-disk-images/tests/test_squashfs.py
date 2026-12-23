@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from archivey_compressors import lzop_codec
 from archivey_disk_images import SQUASHFS, squashfs as squashfs_reader
 from archivey_disk_images.squashfs import SquashfsReader
 
@@ -35,7 +36,7 @@ from archivey.cost import AccessCost, ListingCost
 from archivey.exceptions import StreamNotSeekableError
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
 from archivey.internal.listing_limits import member_metadata_bytes
-from archivey.internal.streams.codecs import Codec, deps, lzop_codec, registry
+from archivey.internal.streams.codecs import Codec, deps, registry
 from archivey.types import CompressionAlgorithm, OptionalLibrary
 from tests.memory_util import traced_peak
 

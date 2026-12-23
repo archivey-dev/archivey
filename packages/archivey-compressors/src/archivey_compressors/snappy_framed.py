@@ -60,7 +60,7 @@ from collections.abc import Callable
 from typing import Any
 
 from archivey.formats import BlockStart
-from archivey.internal.streams.codecs.snappy_worker import CRCS, DECODERS
+from archivey_compressors.snappy_worker import CRCS, DECODERS
 
 STREAM_IDENTIFIER = b"\xff\x06\x00\x00sNaPpY"
 

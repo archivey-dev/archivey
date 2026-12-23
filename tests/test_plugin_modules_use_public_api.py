@@ -25,22 +25,22 @@ from tests.public_names import assert_only_public_archivey, foreign_private_read
 # request that ports it, and comes out when it moves to a package under packages/, whose
 # modules are all held to the rule (``PACKAGE_MODULES``).
 PUBLIC_ONLY_MODULES = (
-    "archivey.internal.streams.codecs.mozlz4_codec",
-    "archivey.internal.streams.codecs.mozlz4_worker",
-    "archivey.internal.streams.codecs.lz4_codec",
-    "archivey.internal.streams.codecs.lz4_worker",
-    "archivey.internal.streams.codecs.bzip3_codec",
-    "archivey.internal.streams.codecs.snappy_codec",
-    "archivey.internal.streams.codecs.snappy_framed",
-    "archivey.internal.streams.codecs.snappy_worker",
-    "archivey.internal.streams.codecs.lzop_codec",
-    "archivey.internal.streams.codecs.lzop_worker",
-    "archivey.internal.streams.codecs.lzo_decoder",
-    "archivey.internal.streams.codecs.lzo_codec",
-    "archivey.internal.streams.codecs.lz4_block_codec",
-    "archivey.internal.streams.codecs.brotli_codec",
-    "archivey.internal.streams.codecs.brotli_framing",
-    "archivey.internal.streams.codecs.brotli_worker",
+    "archivey_compressors.mozlz4_codec",
+    "archivey_compressors.mozlz4_worker",
+    "archivey_compressors.lz4_codec",
+    "archivey_compressors.lz4_worker",
+    "archivey_compressors.bzip3_codec",
+    "archivey_compressors.snappy_codec",
+    "archivey_compressors.snappy_framed",
+    "archivey_compressors.snappy_worker",
+    "archivey_compressors.lzop_codec",
+    "archivey_compressors.lzop_worker",
+    "archivey_compressors.lzo_decoder",
+    "archivey_compressors.lzo_codec",
+    "archivey_compressors.lz4_block_codec",
+    "archivey_compressors.brotli_codec",
+    "archivey_compressors.brotli_framing",
+    "archivey_compressors.brotli_worker",
 )
 
 # Modules that leave core in one package, as the plan's packages group them. A module
@@ -48,25 +48,25 @@ PUBLIC_ONLY_MODULES = (
 # and change together: deb's salvage reuses ar's header search and confirmation.
 SAME_PACKAGE = (
     (
-        "archivey.internal.streams.codecs.mozlz4_codec",
-        "archivey.internal.streams.codecs.mozlz4_worker",
-        "archivey.internal.streams.codecs.lz4_block_codec",
+        "archivey_compressors.mozlz4_codec",
+        "archivey_compressors.mozlz4_worker",
+        "archivey_compressors.lz4_block_codec",
     ),
     (
-        "archivey.internal.streams.codecs.snappy_codec",
-        "archivey.internal.streams.codecs.snappy_framed",
-        "archivey.internal.streams.codecs.snappy_worker",
+        "archivey_compressors.snappy_codec",
+        "archivey_compressors.snappy_framed",
+        "archivey_compressors.snappy_worker",
     ),
     (
-        "archivey.internal.streams.codecs.lzop_codec",
-        "archivey.internal.streams.codecs.lzop_worker",
-        "archivey.internal.streams.codecs.lzo_decoder",
-        "archivey.internal.streams.codecs.lzo_codec",
+        "archivey_compressors.lzop_codec",
+        "archivey_compressors.lzop_worker",
+        "archivey_compressors.lzo_decoder",
+        "archivey_compressors.lzo_codec",
     ),
     (
-        "archivey.internal.streams.codecs.brotli_codec",
-        "archivey.internal.streams.codecs.brotli_framing",
-        "archivey.internal.streams.codecs.brotli_worker",
+        "archivey_compressors.brotli_codec",
+        "archivey_compressors.brotli_framing",
+        "archivey_compressors.brotli_worker",
     ),
 )
 

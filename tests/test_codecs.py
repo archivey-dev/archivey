@@ -25,7 +25,7 @@ from typing import Literal
 
 import pytest
 
-from archivey import ArchiveFormat, format_availability, open_archive
+from archivey import format_availability, open_archive
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
     ArchiveyError,
@@ -59,6 +59,7 @@ from archivey.internal.streams.codecs import (
 from archivey.internal.streams.codecs.stored_codec import StoredCodec
 from archivey.internal.streams.verify import VerifyingStream
 from archivey.types import HashAlgorithm, OptionalLibrary, StreamFormat
+from tests import moved_formats
 from tests.conftest import (
     UNUSED_UNDER_PYPY_NAMES,
     has_package,
@@ -2264,7 +2265,7 @@ def test_an_unused_package_reports_its_reason_on_every_channel(
         f"The 'lz4' package is required for lz4 streams, but {reason}."
     )
 
-    availability = format_availability(ArchiveFormat.LZ4)
+    availability = format_availability(moved_formats.LZ4)
     assert availability.missing == (requirement,)
     assert availability.missing[0].advice == reason
 

@@ -44,12 +44,15 @@ from archivey.internal.format_table import (
     HandlerEntry,
     load,
 )
-from archivey.internal.streams.codecs import lzop_codec
 from archivey.types import ArchiveInfoExtra, MemberExtra, TarExtra
-from tests.conftest import has_package
+from tests import moved_formats
+from tests.conftest import has_package, requires
 from tests.iso_minimal import minimal_iso
 from tests.lzop_build import make_lzop
 from tests.pkg_samples import PRODUCT as _PRODUCT
+
+if has_package("archivey_compressors"):
+    from archivey_compressors import lzop_codec
 
 REPO_SRC = Path(__file__).resolve().parents[1] / "src" / "archivey"
 PACKAGES_SRC = [
@@ -58,6 +61,7 @@ PACKAGES_SRC = [
         "archivey-package-formats",
         "archivey-legacy-formats",
         "archivey-disk-images",
+        "archivey-compressors",
         "archivey-dmg",
     )
 ]
@@ -519,8 +523,8 @@ def _handler_paths() -> list[str]:
     for source in PACKAGES_SRC:
         [manifest] = source.glob("*/archivey-manifest.toml")
         if has_package(manifest.parent.name):
-            tables = tomllib.loads(manifest.read_text(encoding="utf-8"))["format"]
-            paths += [table["handler"] for table in tables]
+            tables = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            paths += [table["handler"] for table in tables.get("format", ())]
     return paths
 
 
@@ -549,6 +553,7 @@ def test_a_handler_declares_the_keys_its_reader_sets(
     assert len(set(handler.extra_keys)) == len(handler.extra_keys)
 
 
+@requires("archivey_compressors")
 def test_a_codec_handler_declares_the_keys_its_metadata_sets() -> None:
     path = Path(lzop_codec.__file__)
     member, info, either = _written_keys_from_source(
@@ -608,9 +613,10 @@ def test_every_archive_reads_with_only_the_keys_its_handler_declares() -> None:
     assert read == set(handlers)
 
 
+@requires("archivey_compressors")
 def test_a_lzop_file_reads_with_only_the_keys_its_handler_declares() -> None:
     opened = _read_extra_keys(io.BytesIO(make_lzop(b"data", name=b"a.txt")))
-    assert opened == (ArchiveFormat.LZOP, set(lzop_codec.LzopHandler.extra_keys))
+    assert opened == (moved_formats.LZOP, set(lzop_codec.LzopHandler.extra_keys))
 
 
 def test_docstring_keys_match_constants() -> None:

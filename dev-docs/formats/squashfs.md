@@ -367,7 +367,7 @@ None are open.
 ## 8. Verify
 
 ```bash
-./scripts/test.sh packages/archivey-disk-images/tests/test_squashfs.py tests/test_lzo.py
+./scripts/test.sh packages/archivey-disk-images/tests/test_squashfs.py packages/archivey-compressors/tests/test_lzo.py
 ```
 
 The fixtures in `tests/fixtures/squashfs/` were written by `mksquashfs` 4.6.1, one per

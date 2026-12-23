@@ -28,6 +28,7 @@ from archivey.detection_cost import BALANCED_BUDGET
 from archivey.exceptions import CorruptionError, FormatDetectionError
 from archivey.internal.sfx import HitOutcome
 from archivey.internal.streams.codecs import script_payload
+from tests import moved_formats
 from tests.conftest import requires_zstd
 from tests.streams_util import NonSeekableBytesIO, make_lzip_member
 
@@ -90,7 +91,7 @@ COMPRESSORS = [
     pytest.param(_zstd, ArchiveFormat.TAR_ZST, marks=requires_zstd()),
     pytest.param(
         _lz4,
-        ArchiveFormat.TAR_LZ4,
+        moved_formats.TAR_LZ4,
         marks=pytest.mark.skipif(
             importlib.util.find_spec("lz4") is None, reason="requires lz4"
         ),

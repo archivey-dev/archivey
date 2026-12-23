@@ -11,15 +11,14 @@ import tracemalloc
 from pathlib import Path
 
 import pytest
-
-from archivey.internal.streams.codecs.lzo_decoder import (
+from archivey_compressors.lzo_decoder import (
     LzoError,
     lzo1x_decompress_python as decompress_python,
 )
 
 # Each written by python-lzo (liblzo2 2.10): ``lzo.compress(data, level, False)``.
 _END = b"\x11\x00\x00"
-_SQUASHFS_DATA = Path(__file__).parent / "fixtures" / "squashfs"
+_SQUASHFS_DATA = Path(__file__).parents[3] / "tests" / "fixtures" / "squashfs"
 
 
 def test_only_the_end_marker_is_empty() -> None:

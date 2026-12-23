@@ -16,7 +16,9 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import archivey_compressors
 import pytest
+from archivey_compressors import lzo_codec, lzo_decoder, lzop_codec
 
 from archivey import (
     ArchiveFormat,
@@ -40,7 +42,7 @@ from archivey.internal.codec_adapter import _native_target
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.kernels import CallSpeedups
 from archivey.internal.resource_usage import ResourceUsageRecorder
-from archivey.internal.streams.codecs import deps, lzo_codec, lzo_decoder, lzop_codec
+from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.decoder_child import POOL
 from archivey.types import BackendUse, CompressionAlgorithm, OptionalLibrary
 from tests.lzop_build import make_lzop
@@ -48,12 +50,12 @@ from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO
 from tests.test_format_api import _compressed_archive, _compressed_plugin
 
-_DATA = Path(__file__).parent / "fixtures" / "external" / "lzop"
+_DATA = Path(__file__).parents[3] / "tests" / "fixtures" / "external" / "lzop"
 # What the fixtures hold (README there): the same bytes are rebuilt here.
 _TEXT = b"".join(b"line %d of the lzop fixture\n" % i for i in range(12000))
 _RANDOM = random.Random(5).randbytes(20000)
 _MTIME = datetime.datetime(2024, 3, 1, 12, 0, tzinfo=datetime.UTC)
-TAR_LZOP = ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZOP)
+TAR_LZOP = ArchiveFormat(ContainerFormat.TAR, StreamFormat("lzo"))
 
 
 def _block_decoder(
@@ -152,7 +154,7 @@ _FILES = {
 def test_lzop_files(decoder: str, name: str) -> None:
     content = _FILES[name]
     path = _DATA / name
-    assert detect_format(path).format == ArchiveFormat.LZOP
+    assert detect_format(path).format == archivey_compressors.LZOP
     with open_archive(path) as reader:
         (member,) = reader.members()
         assert reader.read(member) == content
@@ -556,7 +558,7 @@ def test_detection_does_not_decode_a_large_block() -> None:
     data = _expanding_lzop(48 << 20)
     detected: list[ArchiveFormat] = []
     peak = traced_peak(lambda: detected.append(detect_format(io.BytesIO(data)).format))
-    assert detected == [ArchiveFormat.LZOP]
+    assert detected == [archivey_compressors.LZOP]
     # The inner-TAR probe would decode the whole 48 MiB block to read 512 bytes.
     assert peak < 8 << 20
 
@@ -572,7 +574,7 @@ def test_a_cut_file_is_truncated(decoder: str) -> None:
     data = (_DATA / "text.txt.lzo").read_bytes()
     for cut in (5, _blocks_start(data) + 6, len(data) // 2, len(data) - 2):
         with (
-            open_stream(io.BytesIO(data[:cut]), format=StreamFormat.LZOP) as stream,
+            open_stream(io.BytesIO(data[:cut]), format=StreamFormat("lzo")) as stream,
             pytest.raises(TruncatedError),
         ):
             stream.read()
@@ -594,7 +596,7 @@ def test_a_damaged_header_is_refused() -> None:
     data = bytearray((_DATA / "text.txt.lzo").read_bytes())
     data[20] ^= 0x01  # inside the flags / mode, under the header checksum
     with (
-        open_stream(io.BytesIO(bytes(data)), format=StreamFormat.LZOP) as stream,
+        open_stream(io.BytesIO(bytes(data)), format=StreamFormat("lzo")) as stream,
         pytest.raises(CorruptionError, match="header checksum"),
     ):
         stream.read()
@@ -614,7 +616,7 @@ def _with_method(data: bytes, method: int) -> bytes:
 def test_a_method_that_is_not_lzo1x_is_unsupported() -> None:
     data = _with_method((_DATA / "two-files.lzo").read_bytes(), 0x80)
     with (
-        open_stream(io.BytesIO(data), format=StreamFormat.LZOP) as stream,
+        open_stream(io.BytesIO(data), format=StreamFormat("lzo")) as stream,
         pytest.raises(UnsupportedFeatureError, match="method 128"),
     ):
         stream.read()

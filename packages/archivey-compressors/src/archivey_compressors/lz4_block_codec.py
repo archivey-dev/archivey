@@ -4,13 +4,6 @@ whole to at most the size the container gives.
 The block is held until the input ends and then decoded by ``lz4.block`` through
 ``call.native()`` (``mozlz4_worker.Lz4Block``, mozlz4's native object), in this
 process or in a decoder child as the caller's process isolation says.
-
-This module uses public archivey names only, as a codec outside archivey would: it
-leaves core with lz4 and mozlz4 in the compressors package
-(``openspec/changes/plugin-platform``). Until the manifest exists, core's codec table
-names :class:`Lz4BlockHandler` for a block call's ``LZ4``
-(``ReaderContext.decompress_block``) and loads it on the first decode
-(``internal/streams/codecs/core_handler.py``).
 """
 
 from __future__ import annotations
@@ -103,10 +96,11 @@ class Lz4BlockHandler(CodecHandler):
     to: an LZ4 block does not store its decoded length.
     """
 
-    # No ``stream_format``: a raw block is not a file format. Core's table gives it.
+    # No ``stream_format``: a raw block is not a file format.
     concatenated = False
     requires = ("lz4",)
-    native = "archivey.internal.streams.codecs.mozlz4_worker:Lz4Block"
+    install_hint = "pip install archivey[recommended]"
+    native = "archivey_compressors.mozlz4_worker:Lz4Block"
     native_errors = ("LZ4BlockError",)
 
     @override

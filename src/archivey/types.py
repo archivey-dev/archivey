@@ -218,35 +218,45 @@ class StreamFormat(OpenName):
     BZIP2: ClassVar[StreamFormat] = core_name("bz2")
     XZ: ClassVar[StreamFormat] = core_name("xz")
     ZSTD: ClassVar[StreamFormat] = core_name("zst")
-    LZ4: ClassVar[StreamFormat] = core_name("lz4")
+    LZ4: ClassVar[StreamFormat] = moved_name(
+        "lz4", package="archivey-compressors", instead='StreamFormat("lz4")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes LZ4. Write
+    ``StreamFormat("lz4")`` here."""
     LZIP: ClassVar[StreamFormat] = core_name("lz")
     LZMA_ALONE: ClassVar[StreamFormat] = core_name("lzma")
     """The legacy ``.lzma`` file format, also called LZMA Alone."""
     ZLIB: ClassVar[StreamFormat] = core_name("zz")
-    BROTLI: ClassVar[StreamFormat] = core_name("br")
-    """Brotli has no signature, so archivey detects it by the file name."""
+    BROTLI: ClassVar[StreamFormat] = moved_name(
+        "br", package="archivey-compressors", instead='StreamFormat("br")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes Brotli. Write
+    ``StreamFormat("br")`` here."""
     UNIX_COMPRESS: ClassVar[StreamFormat] = moved_name(
         "Z", package="archivey-legacy-formats", instead='StreamFormat("Z")'
     )
     """Deprecated: the package ``archivey-legacy-formats`` decodes Unix ``compress``
     files. Write ``StreamFormat("Z")`` here."""
-    LZOP: ClassVar[StreamFormat] = core_name("lzo")
-    """The ``.lzo`` file format ``lzop`` writes: LZO1X blocks behind a header.
-    archivey decodes LZO1X with ``compress-utils`` when it is installed, else in Python,
-    more than 20 times slower on text."""
-    BZIP3: ClassVar[StreamFormat] = core_name("bz3")
-    """The ``.bz3`` files the ``bzip3`` tool writes. Needs ``archivey[bzip3]``; the
-    decoder runs in a child process unless ``process_isolation`` is ``NONE``."""
-    MOZLZ4: ClassVar[StreamFormat] = core_name("mozlz4")
-    """Firefox's ``mozLz40`` files (``.jsonlz4``, ``.mozlz4``, ``.baklz4``, and
-    ``addonStartup.json.lz4``): one raw LZ4 block behind a magic and the decoded size.
-    Needs ``lz4``, as LZ4 does."""
-    SNAPPY: ClassVar[StreamFormat] = core_name("sz")
-    """Snappy's framing format (``.sz``), as ``snzip`` and the Snappy libraries write
-    it: 64 KiB chunks, each with a CRC-32C. archivey decodes it in Python; ``cramjam``
-    or ``compress-utils`` makes it faster when installed, and ``google-crc32c`` or
-    ``crc32c`` speeds up the checksum. Hadoop's ``.snappy`` and raw Snappy have no
-    signature and are not read."""
+    LZOP: ClassVar[StreamFormat] = moved_name(
+        "lzo", package="archivey-compressors", instead='StreamFormat("lzo")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes ``lzop``'s ``.lzo`` files. Write
+    ``StreamFormat("lzo")`` here."""
+    BZIP3: ClassVar[StreamFormat] = moved_name(
+        "bz3", package="archivey-compressors", instead='StreamFormat("bz3")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes ``.bz3`` files. Write
+    ``StreamFormat("bz3")`` here."""
+    MOZLZ4: ClassVar[StreamFormat] = moved_name(
+        "mozlz4", package="archivey-compressors", instead='StreamFormat("mozlz4")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes Firefox's mozlz4 files. Write
+    ``StreamFormat("mozlz4")`` here."""
+    SNAPPY: ClassVar[StreamFormat] = moved_name(
+        "sz", package="archivey-compressors", instead='StreamFormat("sz")'
+    )
+    """Deprecated: the package ``archivey-compressors`` decodes Snappy's ``.sz`` files. Write
+    ``StreamFormat("sz")`` here."""
     PBZX: ClassVar[StreamFormat] = moved_name(
         "pbzx", package="archivey-package-formats", instead='StreamFormat("pbzx")'
     )
@@ -438,28 +448,63 @@ ArchiveFormat.TAR_GZ = ArchiveFormat(ContainerFormat.TAR, StreamFormat.GZIP)
 ArchiveFormat.TAR_BZ2 = ArchiveFormat(ContainerFormat.TAR, StreamFormat.BZIP2)
 ArchiveFormat.TAR_XZ = ArchiveFormat(ContainerFormat.TAR, StreamFormat.XZ)
 ArchiveFormat.TAR_ZST = ArchiveFormat(ContainerFormat.TAR, StreamFormat.ZSTD)
-ArchiveFormat.TAR_LZ4 = ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZ4)
+ArchiveFormat.TAR_LZ4 = moved_constant(
+    "ArchiveFormat.TAR_LZ4",
+    ArchiveFormat(ContainerFormat.TAR, StreamFormat("lz4")),
+    package="archivey-compressors",
+    instead='ArchiveFormat(ContainerFormat.TAR, StreamFormat("lz4"))',
+)
 ArchiveFormat.GZ = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.GZIP)
 ArchiveFormat.BZ2 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BZIP2)
 ArchiveFormat.XZ = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.XZ)
 ArchiveFormat.ZST = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.ZSTD)
-ArchiveFormat.LZ4 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZ4)
+ArchiveFormat.LZ4 = moved_constant(
+    "ArchiveFormat.LZ4",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("lz4")),
+    package="archivey-compressors",
+    instead="archivey_compressors.LZ4",
+)
 ArchiveFormat.LZIP = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZIP)
 ArchiveFormat.LZMA_ALONE = ArchiveFormat(
     ContainerFormat.RAW_STREAM, StreamFormat.LZMA_ALONE
 )
 ArchiveFormat.ZLIB = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.ZLIB)
-ArchiveFormat.BROTLI = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BROTLI)
+ArchiveFormat.BROTLI = moved_constant(
+    "ArchiveFormat.BROTLI",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("br")),
+    package="archivey-compressors",
+    instead="archivey_compressors.BROTLI",
+)
 ArchiveFormat.Z = moved_constant(
     "ArchiveFormat.Z",
     ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("Z")),
     package="archivey-legacy-formats",
     instead="archivey_legacy_formats.Z",
 )
-ArchiveFormat.LZOP = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZOP)
-ArchiveFormat.MOZLZ4 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.MOZLZ4)
-ArchiveFormat.SNAPPY = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.SNAPPY)
-ArchiveFormat.BZIP3 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BZIP3)
+ArchiveFormat.LZOP = moved_constant(
+    "ArchiveFormat.LZOP",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("lzo")),
+    package="archivey-compressors",
+    instead="archivey_compressors.LZOP",
+)
+ArchiveFormat.MOZLZ4 = moved_constant(
+    "ArchiveFormat.MOZLZ4",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("mozlz4")),
+    package="archivey-compressors",
+    instead="archivey_compressors.MOZLZ4",
+)
+ArchiveFormat.SNAPPY = moved_constant(
+    "ArchiveFormat.SNAPPY",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("sz")),
+    package="archivey-compressors",
+    instead="archivey_compressors.SNAPPY",
+)
+ArchiveFormat.BZIP3 = moved_constant(
+    "ArchiveFormat.BZIP3",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("bz3")),
+    package="archivey-compressors",
+    instead="archivey_compressors.BZIP3",
+)
 ArchiveFormat.PBZX = moved_constant(
     "ArchiveFormat.PBZX",
     ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("pbzx")),
@@ -929,7 +974,7 @@ class CompressionAlgorithm(OpenValue):
     which is not the same as ``IMPLODE``. Old installers and games use it too."""
     LZO: ClassVar[CompressionAlgorithm] = core_name("lzo")
     """Raw LZO1X with no header, as SquashFS stores a block. Not the ``.lzo`` file
-    format, which is ``StreamFormat.LZOP``."""
+    format, which is ``StreamFormat("lzo")``."""
     LZX: ClassVar[CompressionAlgorithm] = core_name("lzx")
     """Microsoft's LZX, as cabinets store it: LZ77 with Huffman codes over a window
     of 32 KiB to 2 MiB."""
@@ -951,9 +996,9 @@ class CompressionAlgorithm(OpenValue):
     (``StreamFormat("Z")``)."""
     BZIP3: ClassVar[CompressionAlgorithm] = core_name("bzip3")
     """bzip3's block-sorting compression, the method of a ``.bz3`` file
-    (``StreamFormat.BZIP3``). Not the same as ``BZIP2``."""
+    (``StreamFormat("bz3")``). Not the same as ``BZIP2``."""
     SNAPPY: ClassVar[CompressionAlgorithm] = core_name("snappy")
-    """Snappy, the method of a ``.sz`` file (``StreamFormat.SNAPPY``)."""
+    """Snappy, the method of a ``.sz`` file (``StreamFormat("sz")``)."""
     LZFSE: ClassVar[CompressionAlgorithm] = core_name("lzfse")
     """Apple's LZFSE, as macOS disk images (``ULFO``) store their data. A stream may
     hold LZVN blocks too, so excluding ``LZVN`` excludes LZFSE as well."""

@@ -15,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from archivey_compressors.brotli_framing import BrotliBlock, parse_metablock
 
 from archivey import (
     ArchiveFormat,
@@ -34,13 +35,13 @@ from archivey.exceptions import (
     ResourceUnavailableError,
 )
 from archivey.internal.detection import _extension_corroborates
-from archivey.internal.streams.codecs.brotli_framing import BrotliBlock, parse_metablock
 from archivey.types import ContainerFormat, StreamFormat
+from tests import moved_formats
 from tests.conftest import requires
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.streams_util import truncated_brotli
 
-TAR_BROTLI = ArchiveFormat(ContainerFormat.TAR, StreamFormat.BROTLI)
+TAR_BROTLI = ArchiveFormat(ContainerFormat.TAR, StreamFormat("br"))
 
 # Most sources below are unnamed or carry a name of another format, and detection runs
 # a content probe on such a source only when the config asks for all of them.
@@ -112,7 +113,7 @@ def _chain_surviving_guess_residual() -> bytes:
 def test_compressed_first_probable_failure_sets_format_unconfirmed() -> None:
     blob = _probable_brotli_probe_only_residual()
     info = detect_format(io.BytesIO(blob), config=PROBE_ALL)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.confidence == DetectionConfidence.PROBABLE
     assert info.detected_by == "content_probe"
     assert info.corroborated is False
@@ -208,7 +209,7 @@ def test_br_extension_failure_does_not_stamp(tmp_path: Path) -> None:
     path = tmp_path / "x.br"
     path.write_bytes(_probable_brotli_probe_only_residual())
     info = detect_format(path)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.detected_by == "content_probe"
     assert info.corroborated is True
     diagnostics: list[Diagnostic] = []
@@ -228,7 +229,7 @@ def test_deferred_tar_br_extension_corroborates(tmp_path: Path) -> None:
     path = tmp_path / "x.tar.br"
     path.write_bytes(_probable_brotli_probe_only_residual())
     info = detect_format(path)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.detected_by == "content_probe"
     assert info.corroborated is True
 
@@ -251,7 +252,7 @@ def test_disagreeing_extension_does_not_corroborate(tmp_path: Path, name: str) -
     path.write_bytes(_probable_brotli_probe_only_residual())
     # The name points away from Brotli, so only probing everything reaches the probe.
     info = detect_format(path, config=PROBE_ALL)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.detected_by == "content_probe"
     assert info.corroborated is False
 
@@ -274,10 +275,10 @@ def test_extension_corroborates_rejects_cross_container_stream_match() -> None:
     )
     # Still true for what it is for.
     assert (
-        _extension_corroborates((ArchiveFormat.BROTLI, "br"), ArchiveFormat.BROTLI)
+        _extension_corroborates((moved_formats.BROTLI, "br"), moved_formats.BROTLI)
         is True
     )
-    assert _extension_corroborates((TAR_BROTLI, "tar.br"), ArchiveFormat.BROTLI) is True
+    assert _extension_corroborates((TAR_BROTLI, "tar.br"), moved_formats.BROTLI) is True
 
 
 @requires("brotli")
@@ -339,7 +340,7 @@ def test_probe_only_clean_read_stays_success() -> None:
 
     data = brotli.compress(b"payload " * 40)
     info = detect_format(io.BytesIO(data), config=PROBE_ALL)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == moved_formats.BROTLI
     assert info.detected_by == "content_probe"
     assert info.corroborated is False
     with open_archive(io.BytesIO(data), config=PROBE_ALL) as reader:

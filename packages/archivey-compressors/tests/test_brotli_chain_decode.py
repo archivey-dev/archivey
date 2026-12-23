@@ -18,9 +18,16 @@ import random
 from dataclasses import replace
 from pathlib import Path
 
+import archivey_compressors
 import pytest
+from archivey_compressors.brotli_framing import (
+    CHAIN_DECODE_MARGIN,
+    BrotliBlock,
+    parse_metablock,
+    walk_chain,
+)
 
-from archivey import ArchiveFormat, ArchiveyConfig, FormatDetectionError, detect_format
+from archivey import ArchiveyConfig, FormatDetectionError, detect_format
 from archivey.config import ProcessIsolation
 from archivey.detection import DetectionConfidence
 from archivey.detection_cost import (
@@ -35,12 +42,6 @@ from archivey.internal.detection_workspace import (
 )
 from archivey.internal.streams.codecs import stream_codec_for_format
 from archivey.internal.streams.codecs.base import ForwardProbeSample
-from archivey.internal.streams.codecs.brotli_framing import (
-    CHAIN_DECODE_MARGIN,
-    BrotliBlock,
-    parse_metablock,
-    walk_chain,
-)
 from archivey.types import StreamFormat
 from tests.conftest import requires
 from tests.detection_cost_util import within_budget
@@ -65,7 +66,7 @@ _PYC_SIZE = 295_412  # pyparsing/core.cpython-311.pyc, one of the claimed files
 # blobs here do: a weak one, which a name that says Brotli raises (``graded``).
 _WEAK_MATCH = DetectionConfidence.GUESS
 # Core's table entry for Brotli, whose probe is the handler's.
-_BROTLI = stream_codec_for_format(StreamFormat.BROTLI)
+_BROTLI = stream_codec_for_format(StreamFormat("br"))
 
 
 def _read_at(blob: bytes):
@@ -221,7 +222,7 @@ def test_real_stream_with_a_long_uncompressed_first_block_is_kept(
     # The decode ran, and reached past the compressed block's header.
     assert charged == [min(compressed_at + CHAIN_DECODE_MARGIN, len(data))]
     info = _detect_named(tmp_path, data)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == archivey_compressors.BROTLI
     assert info.detected_by == "content_probe"
 
 
@@ -232,7 +233,7 @@ def test_real_stream_with_a_long_metadata_first_block_is_kept(tmp_path: Path) ->
     _passes_the_earlier_checks(data)
     assert _probe(data) is _WEAK_MATCH
     info = _detect_named(tmp_path, data)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == archivey_compressors.BROTLI
     assert info.detected_by == "content_probe"
 
 
@@ -309,7 +310,7 @@ def test_fast_budget_cannot_cover_the_decode_and_says_so(tmp_path: Path) -> None
     # The pyc shape needs 270 KiB of decoding; FAST allows 64 KiB for the whole call.
     blob = _pyc_like_blob()
     info = _detect_named(tmp_path, blob, budget=FAST_BUDGET)
-    assert info.format == ArchiveFormat.BROTLI
+    assert info.format == archivey_compressors.BROTLI
     assert info.detected_by == "content_probe"
     assert TierSkip("content_probe_decode", TierSkipReason.BUDGET_EXHAUSTED) in (
         info.unavailable_tiers

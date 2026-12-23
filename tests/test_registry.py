@@ -36,6 +36,7 @@ from archivey.types import (
     MagicSignature,
     MissingComponent,
 )
+from tests import moved_formats
 from tests.conftest import requires
 from tests.sample_archives import (
     CORPUS,
@@ -528,7 +529,7 @@ def test_the_streaming_hint_still_follows_the_install_hint(
     )
     with pytest.raises(PackageNotInstalledError):
         open_archive(
-            _NonSeekable(bytes(64)), format=ArchiveFormat.TAR_LZ4, streaming=False
+            _NonSeekable(bytes(64)), format=moved_formats.TAR_LZ4, streaming=False
         )
 
 

@@ -44,6 +44,7 @@ from archivey import (
     open_stream,
 )
 from archivey.types import ContainerFormat
+from tests import moved_formats
 from tests.conftest import requires, requires_for, requires_zstd, zstd_backend
 from tests.streams_util import (
     DOT_Z,
@@ -106,7 +107,7 @@ _CODECS = [
         _zstd, ArchiveFormat.ZST, ArchiveFormat.TAR_ZST, id="zst", marks=requires_zstd()
     ),
     pytest.param(
-        _lz4, ArchiveFormat.LZ4, ArchiveFormat.TAR_LZ4, id="lz4", marks=requires("lz4")
+        _lz4, moved_formats.LZ4, moved_formats.TAR_LZ4, id="lz4", marks=requires("lz4")
     ),
     pytest.param(bz2.compress, ArchiveFormat.BZ2, ArchiveFormat.TAR_BZ2, id="bz2"),
     pytest.param(lzma.compress, ArchiveFormat.XZ, ArchiveFormat.TAR_XZ, id="xz"),
@@ -132,7 +133,7 @@ _ALL_CODECS = [
         id="lzma",
     ),
     pytest.param(zlib.compress, ArchiveFormat.ZLIB, id="zz"),
-    pytest.param(_brotli, ArchiveFormat.BROTLI, id="br", marks=requires("brotli")),
+    pytest.param(_brotli, moved_formats.BROTLI, id="br", marks=requires("brotli")),
     pytest.param(make_unix_compress, DOT_Z, id="Z", marks=requires("ncompress")),
 ]
 
@@ -243,7 +244,7 @@ def test_brotli_probe_does_not_wait_for_a_distant_header(
     with _held_open_pipe(payload, buffered=buffered) as (stream, closed):
         info = detect_format(stream, config=config)
         assert not closed.is_set(), "the Brotli probe waited for a distant header"
-        assert info.format == ArchiveFormat.BROTLI
+        assert info.format == moved_formats.BROTLI
 
 
 @requires("brotli")
@@ -263,15 +264,14 @@ def test_complete_brotli_detection_does_not_wait_for_pipe_eof(
         assert not closed.is_set(), (
             "detection waited for optional bytes after Brotli's end"
         )
-        assert info.format == ArchiveFormat.BROTLI
+        assert info.format == moved_formats.BROTLI
 
 
 @requires("brotli")
 @pytest.mark.parametrize("buffered", [False, True])
 def test_pipe_chain_decode_stops_at_a_complete_compressed_block(buffered: bool) -> None:
     import brotli
-
-    from archivey.internal.streams.codecs.brotli_framing import (
+    from archivey_compressors.brotli_framing import (
         CHAIN_DECODE_MARGIN,
         walk_chain,
     )
@@ -288,7 +288,7 @@ def test_pipe_chain_decode_stops_at_a_complete_compressed_block(buffered: bool) 
     assert len(payload) < walk.compressed_at + CHAIN_DECODE_MARGIN
     config = ArchiveyConfig(always_probe_content=True, detection_budget="thorough")
     with _held_open_pipe(payload, buffered=buffered) as (stream, closed):
-        assert detect_format(stream, config=config).format == ArchiveFormat.BROTLI
+        assert detect_format(stream, config=config).format == moved_formats.BROTLI
         assert not closed.is_set(), "the finished trial decoder waited for pipe closure"
 
 

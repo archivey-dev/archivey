@@ -6,12 +6,6 @@ inside the data, so the decompressor holds the input and decodes it when the inp
 ends (``end_input()``). A block is decoded by the decoder ``lzop_codec`` picks for a
 ``.lzo`` file: archivey-speedups' LZO1X kernel, else compress-utils when it is installed
 and built with LZO1X, else archivey's decoder in Python.
-
-This module uses public archivey names only, as a codec outside archivey would: it
-leaves core with lzop in the compressors package (``openspec/changes/plugin-platform``).
-Until the manifest exists, core's codec table names :class:`Lzo1xHandler` for the
-``LZO`` method and loads it on the first decode
-(``internal/streams/codecs/core_handler.py``).
 """
 
 from __future__ import annotations
@@ -26,8 +20,8 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import CodecCall, CodecHandler
-from archivey.internal.streams.codecs.lzo_decoder import LzoError
-from archivey.internal.streams.codecs.lzop_codec import block_decoder
+from archivey_compressors.lzo_decoder import LzoError
+from archivey_compressors.lzop_codec import block_decoder
 
 # ``typing.override`` (Python 3.12) where there is one. A codec written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -117,10 +111,9 @@ class Lzo1xHandler(CodecHandler):
     passes its block size, which a file's last block decodes to less than.
     """
 
-    # No ``stream_format``: raw LZO1X is not a file format. Core's table gives its
-    # method (``Codec.LZO``, ``CompressionAlgorithm.LZO``).
+    # No ``stream_format``: raw LZO1X is not a file format.
     concatenated = False
-    native = "archivey.internal.streams.codecs.lzop_worker:LzoNative"
+    native = "archivey_compressors.lzop_worker:LzoNative"
     native_errors = ("CompressError",)
     speedups = ("compress_utils",)
 

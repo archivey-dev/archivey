@@ -4407,8 +4407,8 @@ _ONE_STREAM_FORMATS = frozenset(
         StreamFormat.XZ,
         StreamFormat.LZMA_ALONE,
         StreamFormat.ZSTD,
-        StreamFormat.LZ4,
-        StreamFormat.BROTLI,
+        StreamFormat("lz4"),
+        StreamFormat("br"),
     }
 )
 

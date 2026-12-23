@@ -15,11 +15,12 @@ import struct
 from typing import Any
 
 import pytest
+from archivey_compressors import bzip3_codec
 
 from archivey.config import ProcessIsolation
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.config import StreamConfig
-from archivey.internal.streams.codecs import Codec, bzip3_codec, open_codec_stream
+from archivey.internal.streams.codecs import Codec, open_codec_stream
 from archivey.internal.streams.codecs.framed_decoder import BlockState
 from archivey.internal.streams.decompressor_stream import DecompressorStream, SeekPoint
 from tests.conftest import requires

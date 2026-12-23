@@ -76,6 +76,9 @@ recommended = [
     "archivey-legacy-formats~=0.6.3.dev0",
     # ISO and other CD and DVD images, and SquashFS images.
     "archivey-disk-images~=0.6.3.dev0",
+    # LZ4, Brotli, lzop, bzip3, Snappy and mozlz4 files, and 7z and SquashFS data in LZ4,
+    # Brotli or LZO.
+    "archivey-compressors~=0.6.3.dev0",
     # Apple disk images (.dmg).
     "archivey-dmg~=0.6.3.dev0",
     # RPM, Debian and macOS packages, and other installers.
@@ -135,6 +138,8 @@ seekable = [
 # NONE, as PPMd: libbzip3 had seven memory-safety CVEs in 2023 (fixed in 1.2.3).
 # >=0.1.10: bundles libbzip3 1.5.3, whose block decoder checks the sizes it is given.
 bzip3 = [
+    # The reader; the library alone would open nothing.
+    "archivey-compressors~=0.6.3.dev0",
     "bzip3>=0.1.10",
 ]
 # The measured subset that leaves sys._is_gil_enabled() False after import on a
@@ -154,6 +159,7 @@ free-threaded = [
     "archivey-legacy-formats~=0.6.3.dev0",
     # ISO and other CD and DVD images, and SquashFS images.
     "archivey-disk-images~=0.6.3.dev0",
+    "archivey-compressors~=0.6.3.dev0",
     # Apple disk images (.dmg).
     "archivey-dmg~=0.6.3.dev0",
     "archivey-package-formats~=0.6.3.dev0",
@@ -214,8 +220,8 @@ dev = [
     "backports.zstd>=1.0.0; python_version < '3.14'",
     "lz4>=4.4.5",
     "brotli>=1.2.1",
-    # The [bzip3] extra, so tests/test_bzip3.py runs in the default dev env. 0.1.10 has
-    # wheels for CPython 3.11 to 3.14 on Linux and Windows only, and no sdist, so the
+    # The [bzip3] extra, so archivey-compressors' test_bzip3.py runs in the default dev
+    # env. 0.1.10 has wheels for CPython 3.11 to 3.14 on Linux and Windows only, and no sdist, so the
     # markers keep `uv sync` working on macOS, PyPy and 3.15; the tests skip there.
     "bzip3>=0.1.10; sys_platform != 'darwin' and platform_python_implementation == 'CPython' and python_version < '3.15'",
     # pycdlib writes the ISO images the tests read, and is the oracle the native ISO
@@ -279,11 +285,12 @@ fuzz = [
 # The format packages come from this tree, installed in place by `uv sync` when an extra
 # asks for them. The other packages/ folders are projects of their own.
 [tool.uv.workspace]
-members = ["packages/archivey-dmg", "packages/archivey-disk-images", "packages/archivey-legacy-formats", "packages/archivey-package-formats"]
+members = ["packages/archivey-dmg", "packages/archivey-compressors", "packages/archivey-disk-images", "packages/archivey-legacy-formats", "packages/archivey-package-formats"]
 
 [tool.uv.sources]
 archivey = { workspace = true }
 archivey-dmg = { workspace = true }
+archivey-compressors = { workspace = true }
 archivey-disk-images = { workspace = true }
 archivey-legacy-formats = { workspace = true }
 archivey-package-formats = { workspace = true }
@@ -344,8 +351,8 @@ extend-immutable-calls = [
 "scripts/investigations/exploration/brotli_probe_field_survey.py" = ["UP"]
 
 [tool.pyrefly]
-search-path = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-dmg/src"]
-project-includes = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-dmg/src"]
+search-path = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-compressors/src", "packages/archivey-dmg/src"]
+project-includes = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-compressors/src", "packages/archivey-dmg/src"]
 python_version = "3.11"
 
 [tool.ty]
@@ -353,13 +360,13 @@ python_version = "3.11"
 # is kept clean on both ty and Pyrefly.
 [tool.ty.environment]
 python-version = "3.11"
-root = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-dmg/src"]
+root = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-compressors/src", "packages/archivey-dmg/src"]
 
 [tool.ty.src]
 # Type-check the library, mirroring pyrefly's
 # `project-includes`, so a bare `uv run ty check` is the gate with no path arguments.
 # Each format package under packages/ is in both lists, and in both tools' search paths.
-include = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-dmg/src"]
+include = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src", "packages/archivey-disk-images/src", "packages/archivey-compressors/src", "packages/archivey-dmg/src"]
 
 [tool.ty.rules]
 # Every method that overrides one of a base class carries ``@override``
@@ -389,7 +396,7 @@ exclude_also = [
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests", "."]
-testpaths = ["tests", "packages/archivey-package-formats/tests", "packages/archivey-legacy-formats/tests", "packages/archivey-disk-images/tests", "packages/archivey-dmg/tests", "scripts/tests"]
+testpaths = ["tests", "packages/archivey-package-formats/tests", "packages/archivey-legacy-formats/tests", "packages/archivey-disk-images/tests", "packages/archivey-compressors/tests", "packages/archivey-dmg/tests", "scripts/tests"]
 # --timeout: a hung test fails fast (with a traceback of all threads) instead of stalling
 # the whole job until the CI hard limit. 60s is far above any real test here (all run in
 # milliseconds), so only a genuine hang trips it.

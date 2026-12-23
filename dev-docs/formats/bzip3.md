@@ -128,9 +128,9 @@ on crafted blocks). archivey's answer, ruled by davi when the format was added:
 
 ## 6. Verify
 
-- `tests/test_bzip3.py`: tool-written fixtures under every isolation mode, forged block
+- `packages/archivey-compressors/tests/test_bzip3.py`: tool-written fixtures under every isolation mode, forged block
   headers, truncation, memory cap, detection limits, the package missing or excluded.
-- `tests/test_bzip3_seek.py`: block seek points, the header walk and where it stops, one
+- `packages/archivey-compressors/tests/test_bzip3_seek.py`: block seek points, the header walk and where it stops, one
   block decoded per seek under every isolation mode.
 - Fixtures: `tests/fixtures/external/bzip3/`, written by the `bzip3` 1.4.0 tool.
 

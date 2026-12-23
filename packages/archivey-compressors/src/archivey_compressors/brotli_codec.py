@@ -8,11 +8,6 @@ The decoder is ``brotli.Decompressor``, which the handler names as its native ob
 (``brotli_worker.BrotliNative``), so the caller's process isolation can put it in a
 decoder child; the package is imported only there, because it re-enables the GIL on a
 free-threaded build.
-
-This module uses public archivey names only, as a codec outside archivey would: it
-leaves core with the compressors package (``openspec/changes/plugin-platform``). Until
-the manifest exists, core's codec table names :class:`BrotliHandler` and loads it on
-the first decode or probe (``internal/streams/codecs/core_handler.py``).
 """
 
 from __future__ import annotations
@@ -21,10 +16,11 @@ import typing
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, BinaryIO
 
+from archivey import StreamFormat
 from archivey.detection import DetectionConfidence
 from archivey.exceptions import ArchiveyError, CorruptionError
 from archivey.formats import CodecCall, CodecHandler, NativeError, ProbeContext
-from archivey.internal.streams.codecs.brotli_framing import (
+from archivey_compressors.brotli_framing import (
     CHAIN_DECODE_MARGIN,
     BrotliBlock,
     first_block_overruns_source,
@@ -425,13 +421,14 @@ def _close(native: object) -> None:
 class BrotliHandler(CodecHandler):
     """Raw Brotli streams, with no magic and no checksum."""
 
-    # No ``stream_format``: Brotli keeps the built-in ``StreamFormat.BROTLI``, which
-    # a handler cannot declare and ``register_codec`` would refuse. Core's table gives
-    # it, with the ``.brotli`` alias and the brotli requirement (``core_handler``).
+    stream_format = StreamFormat("br")
+    extension_aliases = (".brotli",)
     probe = probe_brotli
     # One stream: no magic tells a further one.
     concatenated = False
-    native = "archivey.internal.streams.codecs.brotli_worker:BrotliNative"
+    requires = ("brotli",)
+    install_hint = "pip install archivey[recommended]"
+    native = "archivey_compressors.brotli_worker:BrotliNative"
     native_errors = ("error",)
 
     @override

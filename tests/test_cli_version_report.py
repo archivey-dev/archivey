@@ -26,6 +26,7 @@ from archivey.types import (
     MissingComponent,
     OptionalLibrary,
 )
+from tests import moved_formats
 
 
 @pytest.fixture(autouse=True)
@@ -120,7 +121,7 @@ def test_missing_and_slower_are_grouped_by_command(
             return FormatAvailability(
                 fmt, FormatSupport.PARTIAL, (MissingComponent("pyppmd", hint),)
             )
-        if fmt == ArchiveFormat.LZOP:
+        if fmt == moved_formats.LZOP:
             return FormatAvailability(
                 fmt,
                 FormatSupport.FULL,
@@ -325,7 +326,7 @@ def test_report_prints_the_cli_package_hint(
     real = version_report.format_availability
 
     def fake(fmt: ArchiveFormat) -> FormatAvailability:
-        if fmt == ArchiveFormat.LZOP:
+        if fmt == moved_formats.LZOP:
             return FormatAvailability(
                 fmt,
                 FormatSupport.FULL,
@@ -349,10 +350,10 @@ def test_packages_line_uses_pypi_names(
     hint = "pip install archivey[bzip3]"
 
     def fake(fmt: ArchiveFormat) -> FormatAvailability:
-        if fmt == ArchiveFormat.BZIP3:
+        if fmt == moved_formats.BZIP3:
             missing = (MissingComponent(OptionalLibrary.BZIP3, hint),)
             return FormatAvailability(fmt, FormatSupport.NONE, missing)
-        if fmt == ArchiveFormat.SNAPPY:
+        if fmt == moved_formats.SNAPPY:
             faster = (MissingComponent(OptionalLibrary.GOOGLE_CRC32C, "pip install x"),)
             return FormatAvailability(fmt, FormatSupport.FULL, faster_with=faster)
         return FormatAvailability(fmt, real(fmt).support)
@@ -404,9 +405,9 @@ def test_report_counts_a_package_that_fails_to_import_as_absent(
 def test_a_combination_row_names_packages_as_pip_does() -> None:
     hint = "pip install archivey[bzip3]"
     availability = FormatAvailability(
-        ArchiveFormat.BZIP3,
+        moved_formats.BZIP3,
         FormatSupport.NONE,
         (MissingComponent(OptionalLibrary.BZIP3, hint),),
     )
-    line = version_report._format_line(ArchiveFormat.BZIP3, availability)
+    line = version_report._format_line(moved_formats.BZIP3, availability)
     assert line == ["  bz3: none (missing bzip3)"]

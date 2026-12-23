@@ -151,8 +151,9 @@ def test_what_the_enums_did_still_works_and_warns() -> None:
         ),
         "len(StreamFormat)": (
             lambda: len(StreamFormat),
-            # The constants of pbzx and .Z count too, for the same release.
-            len(core_names(StreamFormat)) + 2,
+            # The constants of the eight that moved to a package count too, for the same
+            # release.
+            len(core_names(StreamFormat)) + 8,
         ),
         "ContainerFormat['SEVEN_Z']": (
             lambda: ContainerFormat["SEVEN_Z"],

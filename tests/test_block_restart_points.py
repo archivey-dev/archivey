@@ -14,16 +14,21 @@ import random
 from typing import Any
 
 import pytest
+from archivey_compressors.lz4_codec import LEGACY_MAGIC
 
 from archivey.exceptions import CorruptionError
 from archivey.internal.config import StreamConfig
 from archivey.internal.streams.codecs import Codec, open_codec_stream
-from archivey.internal.streams.codecs.lz4_codec import LEGACY_MAGIC
-from archivey.internal.streams.codecs.snappy_framed import MAX_CHUNK_DATA
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from tests.conftest import requires
 from tests.lzop_build import make_lzop
-from tests.test_snappy_framed import _data_chunk, _frame, stored_frame, written_frame
+from tests.snappy_build import (
+    MAX_CHUNK_DATA,
+    data_chunk,
+    frame,
+    stored_frame,
+    written_frame,
+)
 
 BLOCK = 3000
 DATA = random.Random(7).randbytes(BLOCK * 5 + 123)
@@ -134,7 +139,7 @@ SNAPPY_STARTS = list(range(0, len(SNAPPY_DATA), MAX_CHUNK_DATA))
 
 
 @pytest.mark.parametrize("build", [stored_frame, written_frame], ids=["stored", "raw"])
-def test_snappy_resumes_at_a_data_chunk(build: Any) -> None:
+def test_snappy_resumes_at_adata_chunk(build: Any) -> None:
     with _open(Codec.SNAPPY, build(SNAPPY_DATA)) as stream:
         assert stream.read() == SNAPPY_DATA
         assert _points(stream) == SNAPPY_STARTS
@@ -175,7 +180,7 @@ def test_one_lz4_frame_has_no_point_but_the_origin() -> None:
 def test_an_empty_snappy_chunk_is_no_point() -> None:
     # It would share its output offset with the next chunk, with another state.
     first, last = SNAPPY_DATA[:1000], SNAPPY_DATA[1000:61000]
-    raw = _frame(_data_chunk(first), _data_chunk(b""), _data_chunk(last))
+    raw = frame(data_chunk(first), data_chunk(b""), data_chunk(last))
     with _open(Codec.SNAPPY, raw) as stream:
         assert stream.read() == first + last
         assert _points(stream) == [0, 1000]

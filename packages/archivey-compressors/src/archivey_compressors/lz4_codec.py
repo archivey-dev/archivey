@@ -25,11 +25,6 @@ before decoding a byte. A size over the bound is not a block here, so the compre
 input held for one block never exceeds about 8 MiB, and each block decodes into an
 8 MiB buffer whatever its header says. Both numbers are the format's, not the
 archive's, so there is nothing for :class:`~archivey.config.DecoderLimits` to cap.
-
-This module uses public archivey names only, as a codec outside archivey would: it
-leaves core with the compressors package (``openspec/changes/plugin-platform``). Until
-the manifest exists, core's codec table names :class:`Lz4Handler` and loads it on the
-first decode (``internal/streams/codecs/core_handler.py``).
 """
 
 from __future__ import annotations
@@ -38,6 +33,7 @@ import typing
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from archivey import StreamFormat
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -290,10 +286,7 @@ class Lz4Decompressor:
 class Lz4Handler(CodecHandler):
     """LZ4 frames and legacy streams, in any order, with skippable frames between."""
 
-    # No ``stream_format``: LZ4 keeps the built-in ``StreamFormat.LZ4``, which a
-    # handler cannot declare and ``register_codec`` would refuse. Core's table gives
-    # it, with the lz4 requirement and the check for a payload behind a shell script
-    # (``core_handler``).
+    stream_format = StreamFormat("lz4")
     magic = (
         Magic(0, LZ4_FRAME_MAGIC),
         # The legacy stream ``lz4 -l`` writes, and Linux kernel images use.
@@ -307,7 +300,9 @@ class Lz4Handler(CodecHandler):
     # start at any block. A frame reports none: a decode that starts inside a frame
     # could not check its xxHash32 checksums.
     restart_points = True
-    native = "archivey.internal.streams.codecs.lz4_worker:lz4_native"
+    requires = ("lz4",)
+    install_hint = "pip install archivey[recommended]"
+    native = "archivey_compressors.lz4_worker:lz4_native"
     native_errors = ("RuntimeError", "LZ4BlockError")
 
     @override
