@@ -1,38 +1,28 @@
 name: Publish
 
 # TEMPORARY BRANCH, never merged. The normal workflow of this name (on main) publishes
-# archivey and archivey-cli. This one claims the names of the five format packages with
-# empty 0.0.0 releases, built from placeholders/.
+# archivey and archivey-cli. This one claims the name of a format package with an
+# empty 0.0.0 release, built from placeholders/.
 #
-# PyPI takes one pending publisher per (repository, workflow, environment) at a time, so
-# the publishers are added one after another, in the order below. The job waits for each:
-# it tries the upload every 30 seconds until the index accepts it, then goes on.
+# Only archivey-package-formats is left: the other four are there. The job waits until its
+# pending publisher exists: it tries the upload every 30 seconds until PyPI accepts it.
 
 on:
   workflow_dispatch:
-    inputs:
-      target:
-        description: Index to publish to
-        required: true
-        default: testpypi
-        type: choice
-        options: [testpypi, pypi]
 
 permissions:
   contents: read
 
 jobs:
   claim:
-    name: Claim the names on ${{ inputs.target }}
+    name: Claim archivey-package-formats on PyPI
     if: github.repository == 'archivey-dev/archivey'
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    environment: ${{ inputs.target }}
+    environment: pypi
     permissions:
       contents: read
       id-token: write  # OIDC token for Trusted Publishing
-    env:
-      UPLOAD_URL: ${{ inputs.target == 'pypi' && 'https://upload.pypi.org/legacy/' || 'https://test.pypi.org/legacy/' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,20 +32,16 @@ jobs:
           enable-cache: false
       - name: Build and check
         run: |
-          for package in placeholders/*; do
-            uv build "$package" --out-dir "dist/$(basename "$package")"
-          done
-          uvx twine check --strict dist/*/*
-      - name: Upload each package once its publisher exists
+          uv build placeholders/archivey-package-formats --out-dir dist
+          uvx twine check --strict dist/*.whl dist/*.tar.gz
+      - name: Upload once its publisher exists
         run: |
-          for name in package-formats legacy-formats disk-images dmg compressors; do
-            package="archivey-$name"
-            echo "Waiting for the publisher of $package"
-            until uv publish --trusted-publishing always --publish-url "$UPLOAD_URL" \
-                "dist/$package"/*.whl "dist/$package"/*.tar.gz > upload.log 2>&1; do
-              tail -n 3 upload.log
-              sleep 30
-            done
-            cat upload.log
-            echo "::notice::$package 0.0.0 is on ${{ inputs.target }}"
+          # --check-url skips a file an earlier try has uploaded.
+          until uv publish --trusted-publishing always \
+              --check-url https://pypi.org/simple/ \
+              dist/*.whl dist/*.tar.gz > upload.log 2>&1; do
+            tail -n 3 upload.log
+            sleep 30
           done
+          cat upload.log
+          echo "::notice::archivey-package-formats 0.0.0 is on PyPI"
