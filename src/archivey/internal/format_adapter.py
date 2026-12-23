@@ -38,6 +38,7 @@ import functools
 import io
 import logging
 import lzma
+import sys
 import threading
 import weakref
 from collections.abc import Callable, Generator, Iterator, Mapping
@@ -4503,9 +4504,16 @@ class _SourceRaised(BaseException):
 def source_read(read: Callable[_P, _T]) -> Callable[_P, _T]:
     """``read`` for a plugin's check to call: what the source raises (a stop of the
     caller's, a closed file) is no failure of the check, and ends the detection as in
-    any other read (:func:`source_errors_out`)."""
+    any other read (:func:`source_errors_out`). An argument that is no offset or length
+    is the check's own mistake, refused before the read."""
 
     def carried(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        for value in (*args, *kwargs.values()):
+            if not isinstance(value, int) or not 0 <= value <= sys.maxsize:
+                raise ArchiveyUsageError(
+                    "a detection read takes offsets and lengths of 0 or more, "
+                    f"got {value!r}"
+                )
         try:
             return read(*args, **kwargs)
         except Exception as exc:  # noqa: BLE001 - carried to source_errors_out()
