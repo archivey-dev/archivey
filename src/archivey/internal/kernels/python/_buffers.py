@@ -48,7 +48,9 @@ def decompress_sized(
 ) -> bytes:
     """``data`` through ``decode``, which takes the most bytes it may give: exactly
     ``out_size`` bytes, or at most ``max_size``. Exactly one of the two is given (else
-    ``TypeError``, naming ``kernel``)."""
+    ``TypeError``, naming ``kernel``), in the range :func:`sizes` checks. With
+    ``out_size``, a result of another length raises ``CorruptionError`` (``the {noun}
+    decodes to N bytes, not M``)."""
     out_size, max_size = sizes(out_size, max_size)
     limit = max_size if out_size is None else out_size
     if limit is None or (out_size is not None and max_size is not None):
