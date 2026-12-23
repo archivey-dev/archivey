@@ -625,20 +625,21 @@ record can be damaged too, and then a record in a member's data covers it as the
 archive's record covers one in its comment. So the search decides only what the bytes
 show: a covered record is in a comment when an archive starts where it says, or, when it
 names no directory, when the covering record's archive starts at byte 0. Otherwise the
-end record is found from the members, as below. 0xFFFF in a disk or count field with no
-ZIP64 record is taken as it is, in this check as in the read. The search goes back from
-the last signature, one covering record at a time, and never takes a record inside the
-span of the archive it holds: that one is in a member's data. If the comment it declares
-would hold the record taken, it is reported all the same, since a span is only what a
-record claims and one in a comment can claim to reach back over the archive's own
-record. A stored ZIP is silent, because its record's comment ends inside the member. A
-read from a pipe is past the members when it looks, so it reports only records in the
-comment. A ZIP64 locator with no ZIP64 record right before it or where it points claims
-no span. Checking a record against the directory it names can cost a read, so the search
-spends at most 32 (`_MAX_RECORD_CHECK_READS`). Past that, which only a crafted comment
-or stub reaches, the end record is found by going over the members and the directory
-from the front, as when a long tail hides it. At most 32 records of its comment are then
-checked, and a comment that holds more is reported.
+end record is found from the members, as below, which reads every member's header. An
+archive behind a stub whose comment holds the signature opens that way. 0xFFFF in a disk
+or count field with no ZIP64 record is taken as it is, in this check as in the read. The
+search goes back from the last signature, one covering record at a time, and never takes
+a record inside the span of the archive it holds: that one is in a member's data. If the
+comment it declares would hold the record taken, it is reported all the same, since a
+span is only what a record claims and one in a comment can claim to reach back over the
+archive's own record. A stored ZIP is silent, because its record's comment ends inside
+the member. A read from a pipe is past the members when it looks, so it reports only
+records in the comment. A ZIP64 locator with no ZIP64 record right before it or where it
+points claims no span. Checking a record against the directory it names can cost a read,
+so the search spends at most 32 (`_MAX_RECORD_CHECK_READS`). Past that, which only a
+crafted comment or stub reaches, the end record is found by going over the members and
+the directory from the front, as when a long tail hides it. At most 32 records of its
+comment are then checked, and a comment that holds more is reported.
 
 **A digital signature record is passed over.** APPNOTE 4.3.13 puts it (`PK\x05\x05`, a
 length and the data) between the directory's headers and the end records. The

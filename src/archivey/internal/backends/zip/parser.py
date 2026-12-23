@@ -472,9 +472,9 @@ def locate_classic_record(read_at: ReadAt, file_size: int) -> ClassicRecord | No
 
     ``None`` also when :data:`_MAX_RECORD_CHECK_READS` runs out, and when the bytes
     do not tell whether a covered record is in the archive's comment or is the archive's
-    own, damaged. The callers then go from the
-    members to the end record behind them (:func:`step_over_directory`), which no record
-    in a comment or in a member can mislead.
+    own, damaged. The callers then go from the members to the end record behind them
+    (:func:`step_over_directory`), which no record in a comment or in a member can
+    mislead.
 
     A comment-less record at the end of the file whose directory ends right before it
     and whose offsets count from byte 0 is taken without reading the window: it closes
@@ -534,8 +534,8 @@ def locate_classic_record(read_at: ReadAt, file_size: int) -> ClassicRecord | No
     # in a span whose comment would hold the one taken.
     replaced: int | None = None
     inside: int | None = None
-    # The first record that covers the one taken and names no directory, and the first
-    # of those whose comment ends the file.
+    # The earliest record in the file that covers the one taken and names no directory,
+    # and the earliest of those whose comment ends the file.
     skipped: int | None = None
     whole: int | None = None
     at = last
@@ -570,8 +570,11 @@ def locate_classic_record(read_at: ReadAt, file_size: int) -> ClassicRecord | No
         # damaged, and this one is in a member's data. It is in the comment for sure
         # when an archive starts where it says, or, a mere signature in a text, when
         # this one's archive accounts for the file from its first byte. Else, and when a
-        # record between the two may be the archive's own, go from the members.
-        if skipped is not None and (taken_start is None or skipped < taken_start):
+        # record between the two may be the archive's own, go from the members. Over a
+        # mere signature that is one whose comment ends the file: a text can hold the
+        # signature twice.
+        between = whole if taken_start is None else skipped
+        if between is not None and (taken_start is None or between < taken_start):
             return None
         if taken_start is None:
             if window_start + start or _ends_at(window, taken):

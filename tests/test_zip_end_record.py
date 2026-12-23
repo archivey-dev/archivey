@@ -531,14 +531,26 @@ def test_a_damaged_record_that_ends_the_comment_is_reported(pipe: bool) -> None:
     )
 
 
-def test_a_comment_costs_no_read_outside_the_window() -> None:
-    """The directory is larger than the search window, so a look at its start would be
-    one more request on a remote file."""
+@pytest.mark.parametrize(
+    ("comment", "looks"),
+    [
+        (b"release notes", 0),
+        (b"PK\x05\x06 in a text longer than an end record is", 2),
+        (b"PK\x05\x06 in a text longer than an end record is" * 2, 2),
+        (b"PK\x05\x06 in a text longer than an end record is" * 5, 2),
+    ],
+    ids=["none", "one", "two", "five"],
+)
+def test_a_comment_costs_two_looks_at_the_directory_at_most(
+    comment: bytes, looks: int
+) -> None:
+    """The directory is larger than the search window, so a look at its start is one
+    more request on a remote file. How often a text holds the signature does not count."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as zf:
         for i in range(2000):
             zf.writestr(f"member-{i:04}", b"")
-        zf.comment = b"release notes"
+        zf.comment = comment
     data = buffer.getvalue()
     reads = []
 
@@ -548,8 +560,10 @@ def test_a_comment_costs_no_read_outside_the_window() -> None:
 
     found = locate_classic_record(read_at, len(data))
     assert found is not None
-    assert (found.offset, found.other_offset) == (len(data) - 13 - 22, None)
-    assert reads == [len(data) - 22, len(data) - EOCD_SEARCH_WINDOW]
+    end = len(data) - len(comment) - 22
+    assert (found.offset, found.other_offset) == (end, None)
+    assert reads[:2] == [len(data) - 22, len(data) - EOCD_SEARCH_WINDOW]
+    assert len(reads) == 2 + looks
 
 
 def _shifted_zip(by: int) -> bytes:
