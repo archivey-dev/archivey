@@ -322,6 +322,10 @@ are added.)
   `wsusscn2.cab`), and the signature follows `cbCabinet`. The reader skips exactly that
   span, so bytes before or after the signature are still reported. Rejected: skipping
   everything after a signed cabinet, which would hide what is appended to one.
+  `cbCabinet` is otherwise unused, so it is checked where a wrong one would mislead:
+  past the end of the file, or before a non-zero byte. The end is then that of the last
+  folder's data blocks. A `cbCabinet` that is too large but inside the file is believed:
+  finding it wrong would read every block header of the folder on each listing.
 - **A name listed twice is reported as unexpected, and `STRICT` refuses it.** The
   maintainer's call (davi, 2026-11-11). A cabinet has no append, update or file
   versions, so no writer lists a name twice, unlike TAR (`tar -r`) or cabal sdists,

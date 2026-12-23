@@ -302,9 +302,67 @@ class CabReader(IndexedReader[_Location]):
             ) from None
 
     def _report_trailing_data(self, signature: tuple[int, int] | None) -> None:
-        """Report a non-zero byte after the end the header declares (``cbCabinet``),
-        except in ``signature``, the span the header gives for a signature after it."""
+        """Report a non-zero byte after the cabinet's end, except in ``signature``,
+        the span the header gives for a signature after it.
+
+        The end is the one the header declares (``cbCabinet``). Nothing else reads that
+        field, so it is checked where it would give a wrong answer: when it is past the
+        end of the file, and would hide what is appended, or when a non-zero byte
+        follows it, which may be the cabinet's own. The end is then where the last
+        folder's data blocks end, whose headers are read only here."""
         end = self._size
+        if self._past_the_file(end):
+            end = self._data_end()
+        found = self._first_after(end, signature)
+        if found is not None and end == self._size and self._data_end() > end:
+            end = self._data_end()
+            found = self._first_after(end, signature)
+        if found is None:
+            return
+        self._context.report(
+            DiagnosticCode.ARCHIVE_TRAILING_DATA,
+            f"The cabinet ends at byte {end}, and a non-zero byte at {found} belongs "
+            "to nothing it names (this file may hold something appended to the "
+            "cabinet)",
+            ArchiveEofContext(
+                format="cab",
+                expected_marker="zeros_to_eof",
+                observed_bytes=found - end,
+                observed_kind="nonzero",
+            ),
+        )
+
+    def _past_the_file(self, end: int) -> bool:
+        size = self._source.size
+        if size is not None:
+            return end > size
+        return end > 0 and not self._source.read_at(end - 1, 1)
+
+    def _data_end(self) -> int:
+        """Where the data blocks of the folder that starts last end, or the file table
+        when no folder has any. Only a folder that holds files counts: a read of them
+        finds blocks that run off the file, and nothing would find another's."""
+        last = max(
+            (
+                (folder.start, index)
+                for index, folder in enumerate(self._folders)
+                if folder.blocks and (self._extents is None or index in self._extents)
+            ),
+            default=None,
+        )
+        if last is None:
+            return self._table_end
+        start, index = last
+        table = self._block_table(index)
+        blocks = table.blocks
+        end = blocks[-1].payload + blocks[-1].stored if blocks else start
+        if not table.complete and table.refused is None:
+            # The file is cut inside the next block's header: nothing follows it.
+            end += _DATA.size + self._data_reserve
+        return max(end, self._table_end)
+
+    def _first_after(self, end: int, signature: tuple[int, int] | None) -> int | None:
+        """The first non-zero byte after ``end`` that is not in ``signature``."""
         spans = [(end, None)]
         if signature is not None and signature[0] >= end:
             spans = [(end, signature[0]), (signature[1], None)]
@@ -313,21 +371,9 @@ class CabReader(IndexedReader[_Location]):
             if stop is not None:
                 length = min(length, stop - start)
             found = self._source.first_nonzero(start, length) if length else None
-            if found is None:
-                continue
-            self._context.report(
-                DiagnosticCode.ARCHIVE_TRAILING_DATA,
-                f"The cabinet's header says it ends at byte {end}, and a non-zero byte "
-                f"at {found} belongs to nothing the header names (this file may hold "
-                "something appended to the cabinet)",
-                ArchiveEofContext(
-                    format="cab",
-                    expected_marker="zeros_to_eof",
-                    observed_bytes=found - end,
-                    observed_kind="nonzero",
-                ),
-            )
-            return
+            if found is not None:
+                return found
+        return None
 
     def _read_folders(self, pos: int, count: int, reserve: int) -> tuple[_Folder, ...]:
         record = _FOLDER.size + reserve
@@ -361,6 +407,7 @@ class CabReader(IndexedReader[_Location]):
         vouched for their offsets.
         """
         table = _Cursor(self, self._files_at)
+        self._table_end = self._files_at
         ranges: dict[int, list[tuple[int, int]]] = {}
         complete = True
         try:
@@ -369,6 +416,7 @@ class CabReader(IndexedReader[_Location]):
                     table.read(_FILE.size, "a file record")
                 )
                 table.read_name()
+                self._table_end = table.tell()
                 if folder >= len(self._folders):
                     complete = False  # the listing refuses it at this record
                     break
@@ -801,6 +849,9 @@ class _Cursor:
             self._buf = self._buf[self._at :] + chunk
             self._at = 0
             self._pos += len(chunk)
+
+    def tell(self) -> int:
+        return self._pos - (len(self._buf) - self._at)
 
     def read(self, n: int, what: str) -> bytes:
         self._fill(n)

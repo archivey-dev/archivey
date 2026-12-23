@@ -180,6 +180,9 @@ not gzip), `application/x-bzip2`, `application/x-lzma` (LZMA Alone) and
   20 for SHA-1), and they are the first bytes of the compressed TOC; exactly those are
   skipped. Seen with bsdtar 3.7.2, and in every archive of
   `tests/fixtures/external/xar_bsdtar`.
+- **Ranges that say where the heap ends.** Only those of `<data>`, `<checksum>`, `<ea>`,
+  `<signature>` and `<x-signature>`. The last three are read by nothing, so one that
+  runs past the end of the file is left out: it would hide what is appended, unnoticed.
 - **Shared heap data.** Several files may name one heap range: `xar --coalesce-heap`
   stores identical files once. Each is read as its own member, and each counts in the
   archive-wide ratio, so a TOC of many files over one range stops at `max_ratio` times
