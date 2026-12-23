@@ -233,7 +233,9 @@ Support SHALL be computed across the format backend and codecs/tools:
   it can use is present.
 - PARTIAL for available multi-codec containers with missing optional codecs/tools.
 - ZIP follows the same rule: FULL with every optional member-codec package (Deflate64,
-  Zstd, PPMd) installed, PARTIAL when any is missing.
+  Zstd, PPMd, and `archivey-legacy-formats` for Shrink, Reduce, Implode and DCL Implode)
+  installed, PARTIAL when any is missing. A package that brings several of a container's
+  member codecs is one entry in `missing`, whose `unlocks` names them all.
 - The optional member codecs of 7z are PPMd, Deflate64, Zstd, Brotli and LZ4: every
   codec in its method table that needs a package. A test pins the list against that
   table, and ZIP's against its own.
@@ -318,6 +320,7 @@ conservative answer.
 | RAR with a usable RARLAB `unrar` on `PATH` | FULL; no missing components |
 | ZIP with every optional member codec installed | FULL; no missing components |
 | ZIP missing deflate64 and/or zstd packages | PARTIAL; missing names absent codec packages; stored/deflate members still list/read |
+| ZIP without `archivey-legacy-formats` | PARTIAL; `missing` holds one entry for it, whose `unlocks` names `shrink`, `implode`, `reduce` and `dcl_implode` |
 | `format_availability(StreamFormat.ZSTD)` | `ArchiveyUsageError`; no `FormatAvailability` returned |
 | `format_availability(ArchiveFormat.UNKNOWN)` | `NONE` with an empty `missing` — a hintless NONE is an answer, not a fabrication |
 
@@ -336,9 +339,6 @@ conservative answer.
 | `required_source <= reader.cost.stream_capability` for a format opened successfully from that source | `True` for every format/source pair the library accepts |
 
 #### Scenario: Speed-up packages are reported apart from missing ones
-
-When one missing package would bring several of a container's member codecs, `missing`
-SHALL hold one entry for it, whose `unlocks` names them all.
 
 `faster_with` SHALL list the optional packages that are not installed and would only
 make reading the format faster: archivey reads the same data without them. They never
