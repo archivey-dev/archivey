@@ -280,6 +280,19 @@ read when it opens the file. `extra["deb.package"]` is one: it is in a compresse
 package. Those keys are filled in as the archive is listed, so read `archive.info` after
 `archive.members()`, or after your loop over the members has finished.
 
+To get them without listing the whole package, loop over `archive.stream_members()` and stop once
+`"deb.package"` is in `archive.info.extra`:
+
+```python
+with archivey.open_archive("package.deb") as archive:
+    for member, stream in archive.stream_members():
+        if "deb.package" in archive.info.extra:
+            break
+    print(archive.info.extra.get("deb.package"), archive.info.extra.get("deb.version"))
+```
+
+These details are near the start of the package, so the loop stops before it unpacks the files.
+
 ## macOS sidecar files
 
 A ZIP or TAR made on a Mac often holds AppleDouble sidecars: a `._name` file with the extended
