@@ -1,5 +1,5 @@
 diff --git a/src/archivey/internal/extraction.py b/src/archivey/internal/extraction.py
-index 48e9b89..15a7bfc 100644
+index 48e9b89..fbc2b56 100644
 --- a/src/archivey/internal/extraction.py
 +++ b/src/archivey/internal/extraction.py
 @@ -489,6 +489,19 @@ def _is_entry_at(path: Path, landed: Path) -> bool:
@@ -43,7 +43,7 @@ index 48e9b89..15a7bfc 100644
          self._refuse_through_run_link(transformed, target)
  
          if original.is_anti:
-@@ -2923,6 +2940,33 @@ def _write_member(
+@@ -2923,6 +2940,60 @@ def _write_member(
              result_index=result_index,
          )
  
@@ -56,23 +56,50 @@ index 48e9b89..15a7bfc 100644
 +
 +    def _joined(self, text: str) -> str:
 +        state = self._state
++        dirs = state.spelled_dirs
 +        parent, name = os.path.split(text)
-+        if len(parent) >= len(state.dest_prefix):
-+            known = state.spelled_dirs.get(parent)
-+            if known is None:
-+                known = state.spelled_dirs[parent] = self._joined(parent)
-+        else:
-+            known = parent
-+        key = known + "/" + (name.lower() if name.isascii() and name[-1:] not in ". " else _entry_fold(name))
-+        first = state.spelled.get(key)
-+        if first is None:
-+            state.spelled[key] = name
-+        elif first != name:
-+            if _one_entry(Path(known), first, name):
-+                name = first
-+            elif not os.path.lexists(long_path(Path(known, first))):
-+                state.spelled[key] = name
-+        return text if known == parent and text.endswith(name) else os.path.join(known, name)
++        settled = dirs.get(parent)
++        if settled is not None:
++            spelling = self._first_spelling(settled, name)
++            if spelling == name and settled == parent:
++                return text
++            return os.path.join(settled, spelling)
++        # Up to the nearest folder already settled, then down again: a loop, since a
++        # path can be deeper than the recursion limit.
++        pending: list[tuple[str, str]] = []
++        path = text
++        while True:
++            parent, name = os.path.split(path)
++            pending.append((parent, name))
++            if len(parent) < len(state.dest_prefix) or not parent or parent == path:
++                known = parent
++                break
++            settled = dirs.get(parent)
++            if settled is not None:
++                known = settled
++                break
++            path = parent
++        while pending:
++            parent, name = pending.pop()
++            dirs[parent] = known
++            known = os.path.join(known, self._first_spelling(known, name))
++        return known
++
++    def _first_spelling(self, folder: str, name: str) -> str:
++        spelled = self._state.spelled
++        folded = (
++            name.lower()
++            if name.isascii() and name[-1:] not in ". "
++            else _entry_fold(name)
++        )
++        key = folder + "/" + folded
++        first = spelled.setdefault(key, name)
++        if first != name:
++            if _one_entry(Path(folder), first, name):
++                return first
++            if not os.path.lexists(long_path(Path(folder, first))):
++                spelled[key] = name
++        return name
 +
      def _settle_placement(
          self,
