@@ -1866,7 +1866,9 @@ class ReaderContext:
         archivey normalizes every name a reader yields, and every hard link's
         ``link_target``, so a reader yields names as the archive stores them. It
         calls this only to match a name from elsewhere in the archive with the name
-        a member is listed by: a checksum list that names files, say.
+        a member is listed by: a checksum list that names files, say. Match names that
+        are not UTF-8 by their stored bytes (``raw_name``), decoded the same way on both
+        sides: with ``fallback_encoding="auto"`` a member's ``name`` is a guess.
         """
         return normalize_member_name(name, member_type, backslash_is_separator=False)
 

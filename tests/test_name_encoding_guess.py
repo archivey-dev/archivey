@@ -118,6 +118,25 @@ def test_a_name_the_fixed_codec_cannot_decode_is_left_to_the_fallback() -> None:
     assert guess.decode(b"bad\x81\x20name.txt") is None
 
 
+@pytest.mark.parametrize("raw", [b"foo\x81", b"foo\x81bar"])
+def test_an_undefined_byte_in_a_single_byte_codec_is_no_cut(raw: bytes) -> None:
+    guess = NameEncodingGuess()
+    clear = "Größenänderung für Übungsblätter.txt"
+    assert guess.decode(clear.encode("cp1252")) == (clear, "cp1252")
+    assert guess.decode(raw) is None
+
+
+def test_no_long_name_is_kept_once_the_evidence_is_closed() -> None:
+    # White box: both would hold the names' bytes for the life of the reader.
+    guess = NameEncodingGuess()
+    guess.decode("日本語の資料フォルダ".encode("cp932") * 10_000)
+    assert guess._frozen and not guess._early
+    guess = NameEncodingGuess()
+    text = "日本語の資料" * 10_000
+    guess.note_utf8(text.encode(), text)
+    assert not guess._utf8_seen
+
+
 def test_a_name_cut_inside_its_last_character_keeps_the_cut_byte() -> None:
     guess = NameEncodingGuess()
     clear = "日本語の資料フォルダ"

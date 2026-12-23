@@ -1651,10 +1651,12 @@ a file SHALL give the same names (except in a ZIP whose local and central header
 disagree on a name's bytes or UTF-8 flag, where each read guesses from the header it
 reads), a `max_members` limit SHALL NOT change a name, and a second walk SHALL give the
 names the first gave. Until the evidence settles a codec, a name SHALL decode as with
-`fallback_encoding=None`. The evidence kept SHALL be bounded, however many names the
-archive holds. The stored name of a ZIP member that a Unicode Path field names SHALL
-still count as evidence, since a pipe may meet the field last. A RAR 1.5-4 header that
-fails its CRC SHALL be neither evidence nor guessed.
+`fallback_encoding=None`, and so SHALL a name the settled codec cannot decode, except
+that a multi-byte character cut at the end of a name leaves its byte as a lone
+surrogate. The evidence kept SHALL be bounded, however many names the archive holds. The
+stored name of a ZIP member that a Unicode Path field names SHALL still count as
+evidence, since a pipe may meet the field last. A RAR 1.5-4 header that fails its CRC
+SHALL be neither evidence nor guessed.
 
 A guessed name SHALL be reported as a name decoded by a caller-named codec is:
 `name_encoding` and `MEMBER_NAME_FALLBACK_ENCODING` name the guessed codec, and
@@ -1674,6 +1676,8 @@ from its own names.
 | A folder with a two-character name, then files that settle the codec | The folder keeps the format's fallback; the files are guessed; the same from a pipe |
 | A ZIP with a Unicode Path field for its first name in the central directory only, then a short name | The short name is guessed alike from a pipe and from a file |
 | A RAR 1.5-4 header with a bad CRC before undamaged ones | The undamaged names are guessed without it |
+| cp1252 settled, then a name with the byte `0x81`, which cp1252 leaves undefined | The format's fallback for that name, wherever the byte is |
+| A `.deb` whose data files and `md5sums` name them in cp932 | Each file has its MD5, as with `fallback_encoding="cp932"` |
 | A name whose cp949 bytes are also valid UTF-8, among cp949 names | Read as UTF-8 |
 | UTF-8 names, one of them cut inside a character | No guess |
 | A ZIP comment stored as cp932 beside cp932 names | cp437, whether read before or after the listing |

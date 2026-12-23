@@ -117,17 +117,17 @@ sequence; so is an overlong form, or a lead byte from `F8`, which it never write
 A RAR 1.5-4
 name stored only as 8-bit bytes records no code page. The system SHALL try strict UTF-8
 first, with or without the Unicode flag. When the bytes are not valid UTF-8 it SHALL
-decode them with the caller's `fallback_encoding` when one is set (or the codec guessed
-under `"auto"`, `archive-reading` "Guess an undeclared name encoding on request"), and
-without one with cp437 (the OEM code page WinRAR writes) for a member whose host is
-MS-DOS, OS/2 or Win32, and windows-1252 for any other host, with `surrogateescape` for
-the bytes the codec leaves undefined. A member whose 8-bit name is not valid UTF-8, and
-so went through that fallback, SHALL carry `MEMBER_NAME_FALLBACK_ENCODING` naming the
-codec used, as in ZIP and TAR. The system MUST NOT decode an 8-bit name as UTF-16LE.
-`raw_name` SHALL be the stored bytes in every case, and RAR SHALL NOT emit
-`ENCODING_ARGUMENT_UNUSED`. How a name is decoded SHALL NOT change which member a read
-returns: a read gives `unrar` the member through a synthetic archive under a placeholder
-name, or the stored name itself only when it is plain
+decode them with the caller's `fallback_encoding` when one is set (under `"auto"`, with
+the guessed codec for the names it can decode: `archive-reading`, "Guess an undeclared
+name encoding on request"), and without one with cp437 (the OEM code page WinRAR writes)
+for a member whose host is MS-DOS, OS/2 or Win32, and windows-1252 for any other host,
+with `surrogateescape` for the bytes the codec leaves undefined. A member whose 8-bit
+name is not valid UTF-8, and so went through that fallback, SHALL carry
+`MEMBER_NAME_FALLBACK_ENCODING` naming the codec used, as in ZIP and TAR. The system
+MUST NOT decode an 8-bit name as UTF-16LE. `raw_name` SHALL be the stored bytes in every
+case, and RAR SHALL NOT emit `ENCODING_ARGUMENT_UNUSED`. How a name is decoded SHALL NOT
+change which member a read returns: a read gives `unrar` the member through a synthetic
+archive under a placeholder name, or the stored name itself only when it is plain
 (`Keep the original archive for a large plainly named member of a path source`), never a
 mask built from the decoded text. A RAR 1.5-4 UTF-16 field SHALL decode with
 `surrogatepass`: a surrogate without its partner stays in `name` as that code unit, and

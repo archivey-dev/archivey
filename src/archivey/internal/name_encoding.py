@@ -161,7 +161,7 @@ def _hypotheses() -> tuple[tuple[_SingleByte, ...], tuple[_MultiByte, ...]]:
         log_continue = math.log(continues)
         log_stop = math.log(1 - continues)
         for codec in codecs:
-            if len("あ".encode(codec, "ignore")) == 2 or codec == "euc_jp":
+            if codec in _MULTI_BYTE:
                 multi.setdefault(codec, _MultiByte(codec)).languages.append(
                     (scores, floor, log_continue, log_stop)
                 )
@@ -193,12 +193,14 @@ def _decode_cut(raw: bytes, codec: str) -> str | None:
     """``raw`` decoded strictly, or ``None``.
 
     A name cut inside its last character (a 100-byte ustar field, a tool that cuts by
-    bytes) decodes up to the cut, and the cut byte becomes a lone surrogate.
+    bytes) decodes up to the cut, and the cut byte becomes a lone surrogate. Only a
+    multi-byte codec has such a cut; a byte a single-byte one leaves undefined refutes
+    it.
     """
     try:
         return raw.decode(codec)
     except UnicodeDecodeError as error:
-        if 0 < error.start >= len(raw) - 1:
+        if codec in _MULTI_BYTE and 0 < error.start >= len(raw) - 1:
             try:
                 return raw[: error.start].decode(codec) + raw[error.start :].decode(
                     "ascii", "surrogateescape"
@@ -446,9 +448,14 @@ class NameEncodingGuess:
         # and bounds the names held here.
         if not self._frozen and self._utf8_bonus < _UTF8_VALID_CAP:
             with self._lock:
+                if self._frozen or self._utf8_bonus >= _UTF8_VALID_CAP:
+                    return
                 if raw not in self._utf8_seen:
                     self._utf8_seen.add(raw)
                     self._utf8_bonus += _UTF8_VALID * (len(raw) - len(text))
+                if self._utf8_bonus >= _UTF8_VALID_CAP:
+                    # Nothing reads the names again: the bonus is at its cap.
+                    self._utf8_seen.clear()
 
     def decode(self, raw: bytes) -> tuple[str, str] | None:
         """``(text, codec)`` for a name that is not valid UTF-8, or ``None`` to leave
@@ -474,18 +481,19 @@ class NameEncodingGuess:
                 evidence = self._evidence = _Evidence()
             evidence.add(raw)
             codec, margin, twin_margin = evidence.leader(self._utf8_bonus)
-            answer: str | None = None
-            if margin >= _COMMIT and twin_margin >= _COMMIT_TWIN:
-                answer = self._codec = codec
-                self._frozen = True
-            elif margin >= _SOFT:
-                answer = codec
-            if evidence.names >= _MAX_NAMES or evidence.size >= _MAX_BYTES:
-                # No more evidence: what decodes this name decodes the rest.
+            answer = codec if margin >= _SOFT else None
+            if (
+                (margin >= _COMMIT and twin_margin >= _COMMIT_TWIN)
+                or evidence.names >= _MAX_NAMES
+                or evidence.size >= _MAX_BYTES
+            ):
+                # No more evidence: what decodes this name decodes the rest. So the
+                # name, which can be very long, is not kept in ``early``.
                 self._codec = answer
-                self._frozen = True
-            if self._frozen:
                 self._evidence = None
                 self._utf8_seen.clear()
-            early[raw] = answer
+                # Last: from here on the fields are read without the lock.
+                self._frozen = True
+            else:
+                early[raw] = answer
             return answer
