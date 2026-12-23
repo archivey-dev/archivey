@@ -338,7 +338,8 @@ Examples: ZIP file → `INDEXED`+`DIRECT`+`SEEKABLE`; plain tar file →
 `REQUIRES_SCANNING`+`DIRECT`+`SEEKABLE`; tar on pipe → same + `FORWARD_ONLY`; ZIP on
 pipe → `REQUIRES_SCANNING`+`DIRECT`+`FORWARD_ONLY` (members found by local headers);
 `.tar.gz` file → `REQUIRES_DECOMPRESSION`+`SOLID`+`SEEKABLE`; solid 7z →
-`INDEXED`+`SOLID`+`SEEKABLE` with `solid_block_count` = folder count.
+`INDEXED`+`SOLID`+`SEEKABLE` with `solid_block_count` = the number of folders that hold
+more than one member.
 
 #### Scenario: cost receipt matrix
 
@@ -349,7 +350,7 @@ pipe → `REQUIRES_SCANNING`+`DIRECT`+`FORWARD_ONLY` (members found by local hea
 | ZIP on a pipe, `pipe=True` | `listing_cost=REQUIRES_SCANNING`, `access_cost=DIRECT`, `stream_capability=FORWARD_ONLY` |
 | `.tar.gz` | `REQUIRES_DECOMPRESSION` + `SOLID` |
 | Same plain tar: file vs pipe | `stream_capability` SEEKABLE vs FORWARD_ONLY; `access_cost=DIRECT` both |
-| Solid 7z, multiple folders | `info.is_solid`, `access_cost=SOLID`, `solid_block_count` = folder count |
+| Solid 7z, multiple folders | `info.is_solid`, `access_cost=SOLID`, `solid_block_count` = folders with more than one member |
 
 #### Scenario: stream capability ordering matrix
 

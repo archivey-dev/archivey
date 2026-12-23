@@ -1752,8 +1752,8 @@ for itself. A backend that hands the file to an external program (`unrar`) appli
 to its own checks only.
 
 An explicit `format=` that bypasses detection retains each backend’s own
-start-offset / SFX rules (`format-rar`, `format-7z`). For a backend whose format can carry
-a stub (RAR, 7z, ZIP), on a seekable source, `open_archive` SHALL read the
+start-offset / SFX rules (`format-rar`, 7z's handbook page). For a backend whose format
+can carry a stub (RAR, 7z, ZIP), on a seekable source, `open_archive` SHALL read the
 source's first 4096 bytes and, when they are a PE whose layout parses, SHALL pass the
 payload end derived from them with the PE layout helper detection uses. A volume set is
 read as its joined bytes, as detection reads it, so the last part's table ends the join.
