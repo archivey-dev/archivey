@@ -12,24 +12,34 @@ from __future__ import annotations
 import gzip
 import io
 import random
+import struct
 import tarfile
 import threading
 import zipfile
+import zlib
 from dataclasses import replace
-from typing import Any
+from typing import Any, BinaryIO, cast
 
 import pytest
 
 import archivey
 from archivey import (
+    ArchiveFormat,
     ArchiveyConfig,
     ArchiveyUsageError,
     ResourceLimitError,
     UnsupportedFeatureError,
 )
-from archivey.config import DecoderLimits, ListingLimits
-from archivey.internal.nesting import MAX_NESTED_DEPTH, NestAccount, NestDraws
+from archivey.config import AcceleratorMode, DecoderLimits, ListingLimits
+from archivey.exceptions import CorruptionError
+from archivey.internal.nesting import (
+    CAPPED_STEP,
+    MAX_NESTED_DEPTH,
+    NestAccount,
+    NestDraws,
+)
 from tests.conftest import requires, requires_binary
+from tests.streams_util import NonSeekableBytesIO
 
 _MEMBER = 100_000
 
@@ -274,10 +284,11 @@ def test_a_nested_crossing_read_passes_the_cap_by_its_own_bytes() -> None:
     assert cap < budget.decoded_bytes <= cap + step + 1
 
 
-def test_a_nest_three_levels_deep_decodes_at_most_twice_its_cap() -> None:
-    """Every read is sized against what is left when it starts, and the first draw past
-    the cap raises, so one ``read()`` at the bottom of three levels counts at most
-    twice the cap, plus the crossing byte: a level does not add its own overshoot."""
+@pytest.mark.parametrize("count", [-1, 8_000_000, 200_000])
+def test_a_nest_three_levels_deep_passes_its_cap_by_one_step(count: int) -> None:
+    """A read goes in steps, and the first draw past the cap raises, so however much
+    one read at the bottom of three levels asks for, the nest passes its cap by at most
+    one step: a level does not add its own overshoot."""
     middle = _stored_zip({"bottom.zip": _stored_zip({"p.bin": bytes(8_000_000)})})
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -295,8 +306,82 @@ def test_a_nest_three_levels_deep_decodes_at_most_twice_its_cap() -> None:
             with budget.open(bottom_stream, pipe=True) as bottom:
                 for _, stream in bottom.stream_members():
                     assert stream is not None
-                    stream.read()
-    assert cap < budget.decoded_bytes <= 2 * cap + 1
+                    while stream.read(count):
+                        pass
+    assert cap < budget.decoded_bytes <= cap + CAPPED_STEP + 1
+
+
+def _reads(data: bytes, cap: int | None, count: int) -> list[bytes | str]:
+    """What each ``read(count)`` of the member returns or raises, eight at most."""
+    limits = DecoderLimits(max_ratio=None, max_nest_decoded_bytes=cap)
+    seen: list[bytes | str] = []
+    with (
+        archivey.open_archive(
+            io.BytesIO(data), config=ArchiveyConfig(decoder_limits=limits)
+        ) as reader,
+        reader.open(reader.members()[0]) as stream,
+    ):
+        for _ in range(8):
+            try:
+                seen.append(stream.read(count))
+            except archivey.ArchiveyError as exc:
+                seen.append(type(exc).__name__)
+    return seen
+
+
+@pytest.mark.parametrize("count", [1_000_000, 100_000, 70_000, CAPPED_STEP])
+@pytest.mark.parametrize("keep", [0.5, 0.9])
+@pytest.mark.parametrize("damage", ["cut", "flip"])
+def test_a_cap_no_read_reaches_changes_nothing_on_damaged_data(
+    count: int, keep: float, damage: str
+) -> None:
+    """The steps a cap splits a read into are not visible: the bytes before the damage
+    come back short, and the next read raises."""
+    plain = random.Random(7).randbytes(40_000) * 8
+    whole = gzip.compress(plain, 6)
+    at = int(len(whole) * keep)
+    data = (
+        whole[:at] if damage == "cut" else whole[:at] + b"\xff" * 64 + whole[at + 64 :]
+    )
+    capped = _reads(data, _UNREACHED, count)
+    assert capped == _reads(data, None, count)
+    assert any(isinstance(item, str) for item in capped)
+
+
+class _FailsAfterOneStep(io.RawIOBase):
+    """Decodes one step, then raises once and goes on (a read of a flaky source)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1, /) -> bytes:
+        self.reads += 1
+        if self.reads == 2:
+            raise OSError("flaky")
+        return b"x" * n
+
+
+def test_a_failure_between_two_steps_is_raised_by_the_next_read() -> None:
+    """The first step's bytes come back short, and the failure is not lost, though the
+    decoder would not raise it again."""
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    nest = _Nest(max_decoded_bytes=_UNREACHED)
+    draws = NestDraws(
+        NestAccount(lambda: None),
+        root=nest.config,
+        own=nest.config,
+        judges_ratio=False,
+    )
+    stream = BudgetDrawStream(cast("BinaryIO", _FailsAfterOneStep()), draws)
+    assert len(stream.read(3 * CAPPED_STEP)) == CAPPED_STEP
+    with pytest.raises(OSError, match="flaky"):
+        stream.read(10)
+    assert stream.read(10) == b"x" * 10
 
 
 def test_threads_share_one_count() -> None:
@@ -376,8 +461,11 @@ def test_a_seek_to_the_end_is_held_to_the_budget() -> None:
 def test_a_refused_seek_to_a_known_target_draws_nothing() -> None:
     from archivey.internal.streams.counting import BudgetDrawStream
 
+    class Sized(io.BytesIO):
+        size = 5000
+
     budget = _Nest(max_decoded_bytes=1000)
-    stream = BudgetDrawStream(io.BytesIO(b"x" * 5000), budget.draws)
+    stream = BudgetDrawStream(Sized(b"x" * 5000), budget.draws)
     with pytest.raises(ResourceLimitError, match="a seek would decode 4000 more"):
         stream.seek(4000)
     # Refused before the inner stream moved: nothing decoded, nothing drawn, and the
@@ -556,7 +644,6 @@ def test_a_streaming_zip_member_read_is_drawn_once() -> None:
 
 
 def _open_pipe(data: bytes, budget: _Nest) -> archivey.ArchiveReader:
-    from tests.streams_util import NonSeekableBytesIO
 
     return budget.open(NonSeekableBytesIO(data), pipe=True)
 
@@ -629,7 +716,6 @@ def test_an_outer_compressed_cpio_draws_the_members_it_decodes_past() -> None:
 def test_a_tar_gz_on_a_pipe_stops_one_byte_past_the_budget(pipe: bool) -> None:
     """A buffer over a codec on a source that cannot seek fills by ``read_ahead``,
     in 1 MiB steps for member data: capped like a read, it stops one byte past."""
-    from tests.streams_util import NonSeekableBytesIO
 
     member = random.Random(3).randbytes(3_000_000)
     buf = io.BytesIO()
@@ -1204,3 +1290,319 @@ def test_a_nested_member_drained_by_the_outer_walk_is_charged_once(size: int) ->
     # drained included.
     share = int(str(raised.value).split(", ")[1].split(" of them")[0])
     assert share == decoded // 2
+
+
+def test_a_seek_past_a_members_end_draws_only_its_bytes() -> None:
+    """The gap past the end is not decoded, so it leaves the budget for other reads and
+    is not refused."""
+    blob = _stored_zip({"a.bin": b"a" * 100, "b.bin": b"b" * 100})
+    config = ArchiveyConfig(decoder_limits=DecoderLimits(max_nest_decoded_bytes=1_000))
+    with archivey.open_archive(
+        io.BytesIO(blob), config=config, seekable_members=True
+    ) as reader:
+        with reader.open("a.bin") as stream:
+            assert stream.seek(950) == 950
+            assert stream.read() == b""
+            assert stream.seek(5_000) == 5_000
+            assert stream.seek(-10, io.SEEK_END) == 90
+            assert stream.read() == b"a" * 10
+        assert reader.read("b.bin") == b"b" * 100
+
+
+@pytest.mark.parametrize(
+    "method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2]
+)
+@pytest.mark.parametrize(
+    ("offset", "whence"),
+    [(250_000, io.SEEK_SET), (1_000_000, io.SEEK_SET), (500_000, io.SEEK_END)],
+)
+def test_a_seek_past_a_compressed_members_end_draws_only_its_bytes(
+    method: int, offset: int, whence: int
+) -> None:
+    """A compressed member's size is not known until a read reaches its end, so the
+    seek reads through the gap to find how much of it is data."""
+    size = 100_000
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", method) as out:
+        out.writestr("a.bin", b"a" * size)
+        out.writestr("b.bin", b"b" * size)
+    limits = DecoderLimits(max_nest_decoded_bytes=300_000)
+    with archivey.open_archive(
+        io.BytesIO(buffer.getvalue()),
+        config=ArchiveyConfig(decoder_limits=limits),
+        seekable_members=True,
+    ) as reader:
+        account = reader._nest.account  # ty: ignore[unresolved-attribute]
+        with reader.open("a.bin") as stream:
+            expected = offset + (size if whence == io.SEEK_END else 0)
+            assert stream.seek(offset, whence) == expected
+            assert stream.read(10) == b""
+            assert stream.tell() == expected
+            assert stream.read() == b""
+            # Once, or twice where the check of a member read out of order decodes it.
+            assert account.decoded_bytes in (size, 2 * size)
+        assert reader.read("b.bin") == b"b" * size
+
+
+def test_a_seek_past_a_plain_tar_members_end_draws_only_its_bytes() -> None:
+    limits = DecoderLimits(max_nest_decoded_bytes=1_000_000)
+    with archivey.open_archive(
+        io.BytesIO(_tar_of({"a.bin": b"a" * 100, "b.bin": b"b" * 100})),
+        config=ArchiveyConfig(decoder_limits=limits),
+        seekable_members=True,
+    ) as reader:
+        account = reader._nest.account  # ty: ignore[unresolved-attribute]
+        before = account.decoded_bytes
+        with reader.open("a.bin") as stream:
+            assert stream.seek(999_950) == 999_950
+            assert stream.read(10) == b""
+        assert account.decoded_bytes - before <= 200
+        assert reader.read("b.bin") == b"b" * 100
+
+
+def test_a_seek_into_an_unsized_stream_is_drawn_by_the_seek() -> None:
+    """Whether the inner stream decodes the gap in its seek or in the next read, the
+    budget has counted it by then, and the seek stops one byte over the cap."""
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    budget = _Nest(max_decoded_bytes=10_000)
+    stream = BudgetDrawStream(io.BytesIO(bytes(50_000)), budget.draws)
+    assert stream.seek(4_000) == 4_000
+    assert budget.decoded_bytes == 4_000
+    assert len(stream.read(1_000)) == 1_000
+    stream.seek(9_000)
+    stream.seek(-4_000, io.SEEK_CUR)
+    assert len(stream.read(10)) == 10  # bytes read again count again
+    assert budget.decoded_bytes == 9_010
+    for _ in range(2):
+        with pytest.raises(ResourceLimitError, match="Nest limit reached"):
+            stream.seek(40_000)
+        assert budget.decoded_bytes == 10_001
+    with pytest.raises(ResourceLimitError, match="Nest limit reached"):
+        stream.read(1)
+    assert budget.decoded_bytes == 10_001
+
+
+def test_with_no_cap_the_next_read_draws_a_seeks_gap() -> None:
+    """Nothing is read to answer the seek, and a child's cap still sees the bytes."""
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    budget = _Nest(max_decoded_bytes=None)
+    stream = BudgetDrawStream(io.BytesIO(bytes(50_000)), budget.draws)
+    stream.seek(4_000)
+    assert budget.decoded_bytes == 0
+    assert len(stream.read(10)) == 10
+    assert budget.decoded_bytes == 4_010
+    # Past the end, with a size nobody gave.
+    stream.seek(60_000)
+    assert stream.read(10) == b""
+    assert budget.decoded_bytes == 4_010
+    # From the end, the decoder went to the end and not only to the position.
+    assert stream.seek(-10, io.SEEK_END) == 49_990
+    assert budget.decoded_bytes == 50_000
+    assert len(stream.read()) == 10
+    assert budget.decoded_bytes == 50_010
+
+
+def test_damage_in_a_seeks_gap_is_raised_by_the_next_read() -> None:
+    """As with no cap. The inner stream's own seek never runs over bytes the budget has
+    not counted: after a failure that passes, the read goes through the gap again."""
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    class Broken(io.BytesIO):
+        broken = True
+        furthest = 0
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            if self.broken and self.tell() >= 1_000:
+                raise CorruptionError("broken")
+            return super().read(min(n or 0, 1_000))
+
+        def seek(self, offset: int, whence: int = 0, /) -> int:
+            Broken.furthest = max(Broken.furthest, offset)
+            return super().seek(offset, whence)
+
+    budget = _Nest(max_decoded_bytes=10_000)
+    inner = Broken(bytes(50_000))
+    stream = BudgetDrawStream(inner, budget.draws)
+    assert stream.seek(4_000) == 4_000
+    for _ in range(2):
+        with pytest.raises(CorruptionError):
+            stream.read(1)
+        assert stream.tell() == 4_000
+    assert budget.decoded_bytes == Broken.furthest == 1_000
+    inner.broken = False
+    assert len(stream.read(1)) == 1
+    assert budget.decoded_bytes == 4_001
+
+
+@pytest.mark.parametrize("cap", [None, 100])
+@pytest.mark.parametrize("fails_at", [(7,), (2, 7)], ids=["final", "both"])
+def test_a_seek_the_inner_stream_fails_raises_with_any_cap(
+    cap: int | None, fails_at: tuple[int, ...]
+) -> None:
+    """Only a failure to read the gap waits for the next read. With a cap the seek goes
+    to the furthest offset reached (2), reads on to the end (4), then seeks past it (7)."""
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    class Unpositionable(io.BytesIO):
+        def seek(self, offset: int, whence: int = 0, /) -> int:
+            if offset in fails_at:
+                raise OSError("cannot position")
+            return super().seek(offset, whence)
+
+    stream = BudgetDrawStream(
+        Unpositionable(b"abcd"), _Nest(max_decoded_bytes=cap).draws
+    )
+    assert stream.read(2) == b"ab"
+    with pytest.raises(OSError, match="cannot position"):
+        stream.seek(7)
+    assert stream.tell() == 2
+    assert stream.read() == b"cd"
+
+
+def test_a_failed_seek_past_the_end_that_cannot_go_back_stays_at_the_end() -> None:
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    class Stuck(io.BytesIO):
+        def seek(self, offset: int, whence: int = 0, /) -> int:
+            if self.tell() == 4:
+                raise OSError("cannot position")
+            return super().seek(offset, whence)
+
+    stream = BudgetDrawStream(Stuck(b"abcd"), _Nest(max_decoded_bytes=100).draws)
+    assert stream.read(2) == b"ab"
+    with pytest.raises(OSError, match="cannot position"):
+        stream.seek(7)
+    assert stream.tell() == 4
+    assert stream.read() == b""
+
+
+@pytest.mark.parametrize("cap", [None, 10_000])
+def test_a_forward_seek_on_a_stream_that_cannot_seek_raises_with_any_cap(
+    cap: int | None,
+) -> None:
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    inner = NonSeekableBytesIO(bytes(50_000))
+    stream = BudgetDrawStream(inner, _Nest(max_decoded_bytes=cap).draws)
+    with pytest.raises(io.UnsupportedOperation):
+        stream.seek(4_000)
+    assert stream.tell() == 0
+    assert len(stream.read(10)) == 10
+
+
+@requires("rapidgzip")
+def test_a_seek_in_a_decoder_that_decodes_at_once_is_held_to_the_cap() -> None:
+    """rapidgzip's child decodes up to the target in the seek itself. The 7z start
+    header here names a header 300 MB on, past data that packs to about 300 KB."""
+    next_header = struct.pack("<QQI", 300_000_000, 100, 0)
+    head = b"7z\xbc\xaf\x27\x1c\x00\x04"
+    head += struct.pack("<I", zlib.crc32(next_header)) + next_header
+    packer = zlib.compressobj(9, zlib.DEFLATED, 31)
+    blob = packer.compress(head)
+    for _ in range(301):
+        blob += packer.compress(bytes(1_000_000))
+    blob += packer.flush()
+    cap = 1_000_000
+    config = ArchiveyConfig(
+        use_rapidgzip=AcceleratorMode.ON,
+        decoder_limits=DecoderLimits(max_nest_decoded_bytes=cap),
+    )
+    with archivey.open_archive(
+        io.BytesIO(blob),
+        format=ArchiveFormat.GZ,
+        config=config,
+        seekable_members=True,
+    ) as outer:
+        account = outer._nest.account  # ty: ignore[unresolved-attribute]
+        with (
+            outer.open(outer.members()[0]) as stream,
+            pytest.raises(ResourceLimitError, match="max_nest_decoded_bytes"),
+        ):
+            archivey.open_archive(stream, parent=outer, config=config)
+        assert account.decoded_bytes <= cap + CAPPED_STEP + 1
+
+
+def _random_members(rng: random.Random) -> dict[str, bytes]:
+    """Members over several steps long, one that deflates well and one that does not."""
+    sizes = [rng.randrange(CAPPED_STEP * 2, CAPPED_STEP * 12) for _ in range(3)]
+    data = {f"r{i}.bin": rng.randbytes(size) for i, size in enumerate(sizes[:2])}
+    return data | {"zeros.bin": _payload(sizes[2], 50)}
+
+
+def _packed(kind: str, files: dict[str, bytes]) -> bytes:
+    if kind == "stored-zip":
+        return _stored_zip(files)
+    if kind == "tar.gz":
+        return gzip.compress(_tar_of(files), mtime=0)
+    buf = io.BytesIO()
+    method = {"deflate-zip": zipfile.ZIP_DEFLATED, "bzip2-zip": zipfile.ZIP_BZIP2}
+    with zipfile.ZipFile(buf, "w", method[kind]) as zf:
+        for name, data in files.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def _read_in_parts(
+    reader: archivey.ArchiveReader, files: dict[str, bytes], rng: random.Random
+) -> None:
+    """Read each member in counts of up to eight steps, each of which must be full."""
+    seen = []
+    for member, stream in reader.stream_members():
+        assert stream is not None
+        left = files[member.name]
+        while left:
+            n = rng.randrange(1, CAPPED_STEP * 8)
+            assert stream.read(n) == left[:n], (member.name, n)
+            left = left[n:]
+        assert stream.read(1) == b""
+        seen.append(member.name)
+    assert seen == list(files)
+
+
+@pytest.mark.parametrize("kind", ["tar.gz", "deflate-zip", "bzip2-zip", "stored-zip"])
+@pytest.mark.parametrize("pipe", [False, True], ids=["seekable", "pipe"])
+@pytest.mark.parametrize("nested", [False, True], ids=["alone", "nested"])
+def test_a_cap_changes_no_read_that_stays_under_it(
+    kind: str, pipe: bool, nested: bool
+) -> None:
+    """A step bounds one call to the decoder, not what ``read(n)`` returns: a short
+    read means the end, so a member cut to one step would look truncated."""
+
+    for seed in range(6):
+        rng = random.Random(seed)
+        files = _random_members(rng)
+        blob = _packed(kind, files)
+        if nested:
+            blob = gzip.compress(_tar_of({"inner": blob}), mtime=0)
+        budget = _Nest()
+        source = NonSeekableBytesIO(blob) if pipe else io.BytesIO(blob)
+        with budget.open(source, streaming=True, pipe=pipe) as outer:
+            if not nested:
+                _read_in_parts(outer, files, rng)
+                continue
+            for _member, stream in outer.stream_members():
+                assert stream is not None
+                with budget.open(stream, streaming=True, pipe=True) as inner:
+                    _read_in_parts(inner, files, rng)
+
+
+@pytest.mark.parametrize("kind", ["tar.gz", "deflate-zip"])
+def test_a_nest_on_a_pipe_passes_its_cap_by_at_most_one_step(kind: str) -> None:
+
+    blob = _packed(kind, {"big.bin": random.Random(5).randbytes(3_000_000)})
+    blob = gzip.compress(_tar_of({"inner": blob}), mtime=0)
+    cap = 2_000_000
+    budget = _Nest(max_decoded_bytes=cap)
+    with (
+        pytest.raises(ResourceLimitError, match="Nest limit reached"),
+        budget.open(NonSeekableBytesIO(blob), streaming=True, pipe=True) as outer,
+    ):
+        for _member, stream in outer.stream_members():
+            assert stream is not None
+            with budget.open(stream, streaming=True, pipe=True) as inner:
+                for _inner_member, data in inner.stream_members():
+                    assert data is not None
+                    data.read(2_500_000)
+    assert cap < budget.decoded_bytes <= cap + CAPPED_STEP
