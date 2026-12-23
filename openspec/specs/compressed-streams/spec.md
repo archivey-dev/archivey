@@ -868,10 +868,12 @@ that is not an `Exception`) SHALL NOT be called again: the next read SHALL resta
 a seek point when the source can seek, and otherwise every later read SHALL raise
 `ArchiveyUsageError`. A source that cannot seek SHALL NOT be read again after a read of
 it raised, since that read may have taken bytes: a later read that needs more of it
-SHALL raise `ArchiveyUsageError`. After `BlockingIOError`, which says that nothing was
-ready, and over archivey's own stream, the source SHALL be read on. A decoder that no
-stream restarts (LZX and LZH in this process, rapidgzip's child) SHALL refuse the same
-way until the member is opened again or its reader restarts it for a seek back.
+SHALL raise `ArchiveyUsageError`. Two cases SHALL be read on: after a read that returned
+`None` (nothing was ready, which archivey raises as `BlockingIOError`), and over
+archivey's own stream. A `BlockingIOError` that the source itself raises is not the
+first case: a buffer over a pipe drops what it had gathered. A decoder that no stream
+restarts (LZX and LZH in this process, rapidgzip's child) SHALL refuse the same way
+until the member is opened again or its reader restarts it for a seek back.
 
 #### Scenario: lazy decoder seeks
 
@@ -885,8 +887,8 @@ way until the member is opened again or its reader restarts it for a seek back.
 | `seek(0, SEEK_END)` with no known size | Decodes to the end at the seek, from the last seek point past the decoder; a cut stream raises there |
 | A source that can seek fails once, on any of the source reads of a read | That read raises the source's error; the next read returns the bytes at `tell()` |
 | An interrupt on any line of a read, source can seek | The next read returns the bytes at `tell()` |
-| A read of a pipe raises an error other than `BlockingIOError` | That read raises it; later reads return only bytes that were decoded before it, then raise `ArchiveyUsageError` |
-| A read of a pipe raises `BlockingIOError` | The next read returns the bytes at `tell()` |
+| A read of a pipe raises an error, a `BlockingIOError` included | That read raises it; later reads return only bytes that were decoded before it, then raise `ArchiveyUsageError` |
+| A read of a pipe returns `None` | `BlockingIOError`; the next read returns the bytes at `tell()` |
 | An interrupt during a read of a pipe | Every later read raises `ArchiveyUsageError`; `tell()` does not move |
 | An index whose sizes add up to 0 over a file with content; seek forward, read, `seek(0)`, read | The content, or the error a read with no seek raises |
 

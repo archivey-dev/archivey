@@ -55,6 +55,7 @@ from tests.corruption_util import (
 )
 from tests.extract_util import open_and_extract
 from tests.streams_util import (
+    FAILED_ONCE,
     FactSizedReadRecorder,
     FailsOnce,
     NonSeekableBytesIO,
@@ -4976,7 +4977,7 @@ def test_a_streaming_read_that_raised_keeps_the_bytes_buffered_before_it(
         for _member, stream in reader.stream_members():
             assert stream is not None
             got = stream.read(25_000)
-            with pytest.raises(OSError, match="failed once"):
+            with pytest.raises(OSError, match=FAILED_ONCE):
                 stream.read(20_000)
             assert stream.tell() == len(got) == 25_000
             got += stream.read(20_000)
@@ -4996,7 +4997,7 @@ def test_a_whole_read_in_a_pass_that_raised_starts_over(suffix: str) -> None:
         for _member, stream in reader.stream_members():
             assert stream is not None
             source.arm(at=400_000)
-            with pytest.raises(OSError, match="failed once"):
+            with pytest.raises(OSError, match=FAILED_ONCE):
                 stream.read()
             assert stream.tell() == 0
             assert stream.read() == data

@@ -27,6 +27,7 @@ import pytest
 
 from archivey import ArchiveyConfig, ArchiveyUsageError, open_archive, open_stream
 from archivey.exceptions import CorruptionError
+from archivey.internal.source import ArchiveSource
 from archivey.internal.streams import decompressor_stream
 from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStream
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
@@ -312,9 +313,13 @@ def test_a_pipe_refuses_to_read_on_after_an_interrupt(
 
 
 class _FailingPipe(io.RawIOBase):
-    """A pipe whose read number ``fail_at`` takes ``taken`` bytes, then raises."""
+    """A pipe whose read number ``fail_at`` (with no ``error``, the one after it too, as
+    a buffer over the pipe hides a lone stall) takes ``taken`` bytes, then raises
+    ``error``, or returns ``None`` when there is none."""
 
-    def __init__(self, data: bytes, fail_at: int, taken: int, error: OSError) -> None:
+    def __init__(
+        self, data: bytes, fail_at: int, taken: int = 0, error: OSError | None = None
+    ) -> None:
         super().__init__()
         self._data = io.BytesIO(data)
         self._reads_left = fail_at
@@ -324,9 +329,11 @@ class _FailingPipe(io.RawIOBase):
     def readable(self) -> bool:
         return True
 
-    def readinto(self, buffer: Any, /) -> int:
+    def readinto(self, buffer: Any, /) -> int | None:
         self._reads_left -= 1
-        if self._reads_left == 0:
+        if self._error is None and self._reads_left in (0, -1):
+            return None
+        if self._reads_left == 0 and self._error is not None:
             self._data.read(self._taken)
             raise self._error
         with memoryview(buffer) as view, view[:20_000] as part:
@@ -364,20 +371,22 @@ def _one_content(kind: str, source: Any) -> Iterator[Any]:
 _PIPE_KINDS = ["gz", "tar", "tar.gz", "zip", "zip deflated"]
 
 
+@pytest.mark.parametrize("error", [TransientSourceError, BlockingIOError])
 @pytest.mark.parametrize("buffered", [False, True], ids=["raw", "buffered"])
 @pytest.mark.parametrize("kind", _PIPE_KINDS)
 def test_a_pipe_refuses_to_read_on_after_a_source_error(
-    kind: str, buffered: bool
+    kind: str, buffered: bool, error: type[OSError]
 ) -> None:
     """A read that raised may have taken bytes, and nothing can go back to them: every
     later read says so. Reading on gave wrong bytes. An ``io.BufferedReader`` loses
-    bytes even when the pipe under it does not: it drops what it had gathered."""
+    bytes even when the pipe under it does not: it drops what it had gathered, also when
+    that pipe raises ``BlockingIOError``."""
     data = random.Random(5).randbytes(300_000)
     raw = _pipe_bytes(kind, data)
     met = 0
     for fail_at in range(2, 12):
         taken = 0 if buffered else 5
-        pipe = _FailingPipe(raw, fail_at, taken, TransientSourceError("once"))
+        pipe = _FailingPipe(raw, fail_at, taken, error("once"))
         source = io.BufferedReader(pipe, 50_000) if buffered else pipe
         got = b""
         try:
@@ -385,7 +394,7 @@ def test_a_pipe_refuses_to_read_on_after_a_source_error(
                 try:
                     while chunk := stream.read(5000):
                         got += chunk
-                except TransientSourceError:
+                except error:
                     met += 1
                     # What was decoded before the failure may still come out.
                     for size in (1000, 1):
@@ -398,21 +407,24 @@ def test_a_pipe_refuses_to_read_on_after_a_source_error(
                         ):
                             stream.read(n)
                     assert stream.tell() == len(got)
-        except TransientSourceError:
+        except error:
             pass  # the open, or the walk to the member, met it
         assert data.startswith(got), fail_at
     assert met
 
 
+@pytest.mark.parametrize("buffered", [False, True], ids=["raw", "buffered"])
 @pytest.mark.parametrize("kind", _PIPE_KINDS)
-def test_a_pipe_reads_on_after_a_stall(kind: str) -> None:
-    """``BlockingIOError`` says that nothing was ready, so nothing was taken: the next
-    read goes on, from the first byte not returned."""
+def test_a_pipe_reads_on_after_a_stall(kind: str, buffered: bool) -> None:
+    """``None`` from the pipe says that nothing was ready, so nothing was taken: the
+    read raises ``BlockingIOError`` and the next one goes on from the first byte not
+    returned."""
     data = random.Random(5).randbytes(300_000)
     raw = _pipe_bytes(kind, data)
     met = 0
     for fail_at in range(2, 12):
-        source = _FailingPipe(raw, fail_at, 0, BlockingIOError("nothing yet"))
+        pipe = _FailingPipe(raw, fail_at)
+        source = io.BufferedReader(pipe, 50_000) if buffered else pipe
         got = b""
         try:
             with _one_content(kind, source) as stream:
@@ -429,6 +441,15 @@ def test_a_pipe_reads_on_after_a_stall(kind: str) -> None:
             continue  # the open, or the walk to the member, met it
         assert got == data, fail_at
     assert met
+
+
+def test_a_refused_seek_does_not_stop_the_reads_of_a_pipe() -> None:
+    """The refusal does not touch the pipe."""
+    source = ArchiveSource.for_stream(NonSeekableBytesIO(b"abc"))
+    assert source.read(1) == b"a"
+    with pytest.raises(io.UnsupportedOperation):
+        source.seek(0)
+    assert source.read() == b"bc"
 
 
 def test_an_archivey_stream_as_a_pipe_is_read_on_after_its_error() -> None:

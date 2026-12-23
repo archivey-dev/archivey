@@ -7,6 +7,7 @@ import io
 import lzma
 import os
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -916,15 +917,21 @@ class OverReadsOnce(io.RawIOBase):
         return self._data.read(n)
 
 
-def failed_once(seekable: bool) -> OSError:
-    """The error of a source that fails once and takes nothing. Of a source that cannot
-    seek, archivey believes only ``BlockingIOError`` that nothing was taken."""
-    message = "the source failed once"
-    return OSError(message) if seekable else BlockingIOError(message)
+#: The message of a failure of :class:`FailsOnce`, or of a stall.
+FAILED_ONCE = "the source failed once|returned no data without reaching EOF"
+
+
+def fail_or_stall(stalls: bool) -> Any:
+    """What a source that fails once and takes nothing does: raise, or stall, which is
+    to return ``None``. Of a source that cannot seek, archivey reads on only after a stall."""
+    if stalls:
+        return None
+    raise OSError("the source failed once")
 
 
 class FailsOnce(io.RawIOBase):
     """A source that raises one ``OSError``, as a network share does, and works again.
+    A pipe stalls instead (:func:`fail_or_stall`).
 
     :meth:`arm` says where: at the next read, or at the first read that starts at
     ``at`` (a read before it stops there, since a raw stream may return short). The
@@ -966,7 +973,7 @@ class FailsOnce(io.RawIOBase):
                 left = 0 if self._at is None else self._at - self._bytes.tell()
                 if left == 0:
                     self._armed = False
-                    raise failed_once(self._can_seek)
+                    return fail_or_stall(not self._can_seek)
                 if left > 0:
                     size = min(size, left)
             data = self._bytes.read(size)
@@ -979,15 +986,23 @@ class FailsOnceAtCall(io.BytesIO):
 
     A read that raises has taken nothing. With ``seek_moves`` a seek that raises has
     moved part of the way first, as a decoder's does when it decodes what it skips;
-    ``tell()`` is right either way.
+    ``tell()`` is right either way. With ``stalls`` a read returns ``None`` instead of
+    raising, as a pipe with nothing ready does.
     """
 
     def __init__(
-        self, data: bytes, fail_at: int, *, seekable: bool, seek_moves: bool
+        self,
+        data: bytes,
+        fail_at: int,
+        *,
+        seekable: bool,
+        seek_moves: bool,
+        stalls: bool = False,
     ) -> None:
         super().__init__(data)
         self._can_seek = seekable
         self._seek_moves = seek_moves
+        self._stalls = stalls
         self._calls = 0
         self._fail_at = fail_at
         self.failed = False
@@ -1019,12 +1034,12 @@ class FailsOnceAtCall(io.BytesIO):
                 here = super().tell()
                 target = super().seek(offset, whence)
                 super().seek((here + target) // 2)
-            raise failed_once(self._can_seek)
+            return fail_or_stall(stalls=False)
         return super().seek(offset, whence)
 
     def read(self, n: int | None = -1, /) -> bytes:
         if self._fails():
-            raise failed_once(self._can_seek)
+            return fail_or_stall(self._stalls)
         return super().read(n)
 
     def read1(self, n: int | None = -1, /) -> bytes:
@@ -1032,7 +1047,7 @@ class FailsOnceAtCall(io.BytesIO):
 
     def readinto(self, b: WriteableBuffer, /) -> int:
         if self._fails():
-            raise failed_once(self._can_seek)
+            return fail_or_stall(self._stalls)
         return super().readinto(b)
 
 
@@ -1059,6 +1074,7 @@ def check_every_failure_can_be_retried(
     *,
     seekable: bool = True,
     seek_moves: bool = False,
+    stalls: bool = False,
 ) -> int:
     """Make the inner of a stream fail once at each of its reads and seeks in turn, and
     hold the stream to INV-4 after it: the next call returns the bytes from ``tell()``
@@ -1073,7 +1089,9 @@ def check_every_failure_can_be_retried(
         inners: list[FailsOnceAtCall] = []
 
         def wrap(data: bytes) -> FailsOnceAtCall:
-            inner = FailsOnceAtCall(data, 0, seekable=seekable, seek_moves=seek_moves)
+            inner = FailsOnceAtCall(
+                data, 0, seekable=seekable, seek_moves=seek_moves, stalls=stalls
+            )
             inners.append(inner)
             return inner
 
@@ -1118,7 +1136,7 @@ def _retry_one(
         try:
             result = getattr(stream, name)(argument)
         except OSError as exc:
-            if "failed once" not in str(exc):
+            if not re.search(FAILED_ONCE, str(exc)):
                 raise
             # A stream that cannot say where it is returned nothing from this read.
             now = stream.tell() if seekable else at

@@ -813,7 +813,8 @@ class _FailsOnceMidway(io.BytesIO):
     once and takes no bytes: a transient error, gone on the next call, the way an
     interrupted read is. Not while ``armed`` is off."""
 
-    error: OSError = OSError("transient")
+    # ``None`` for a stall: the call returns ``None`` instead.
+    error: OSError | None = OSError("transient")
 
     def __init__(self, data: bytes, at: int) -> None:
         super().__init__(data)
@@ -821,19 +822,22 @@ class _FailsOnceMidway(io.BytesIO):
         self.armed = True
         self._at = at
 
-    def _fail_once(self) -> None:
+    def _stalls(self) -> bool:
+        """Whether this call stalls. One that fails raises here."""
         if self.armed and not self.failed and self._at <= self.tell() < len(DATA):
             self.failed = True
+            if self.error is None:
+                return True
             raise self.error
+        return False
 
-    def read(self, n: int | None = -1, /) -> bytes:
-        if n != 0:
-            self._fail_once()
+    def read(self, n: int | None = -1, /) -> Any:
+        if n != 0 and self._stalls():
+            return None
         return super().read(n)
 
-    def readinto(self, b: WriteableBuffer, /) -> int:
-        self._fail_once()
-        return super().readinto(b)
+    def readinto(self, b: WriteableBuffer, /) -> Any:
+        return None if self._stalls() else super().readinto(b)
 
 
 class _ShortFailsOnceMidway(_FailsOnceMidway):
@@ -990,6 +994,13 @@ def _pipe_walk_buffer(inner: BinaryIO) -> io.IOBase:
     )
 
 
+# The builds that read a pipe themselves, through an ``ArchiveSource``.
+_OVER_A_PIPE: tuple[Factory, ...] = (
+    _replaying_source,
+    _draining_source,
+    _pipe_walk_buffer,
+)
+
 # Builds the readall rows add to the matrix's: each reaches a read-to-the-end loop
 # that the matrix's own build of the class does not.
 _RETRY_ONLY: dict[str, Factory] = {
@@ -1110,7 +1121,11 @@ def test_every_failed_read_or_seek_can_be_retried(
     if seekable and not can_seek:
         pytest.skip("cannot seek over any inner")
     assert check_every_failure_can_be_retried(
-        inner, seekable=seekable, seek_moves=mode == "seek-moves"
+        inner,
+        seekable=seekable,
+        seek_moves=mode == "seek-moves",
+        # Every other stream reads a source that turns a stall into a raise.
+        stalls=not seekable and factory in _OVER_A_PIPE,
     )
 
 
@@ -1150,6 +1165,8 @@ def _check_readall_retry(
     """Read ``prefix`` bytes, then ``readall()``; on a raise, ``readall()`` again.
     The prefix moves the inner up to the failure and leaves a buffering stream
     holding bytes, so the read to the end meets the failure."""
+    if factory in _OVER_A_PIPE:
+        inner.error = None  # a pipe that raised is not read on, one that stalled is
     clean = factory(io.BytesIO(DATA))
     try:
         expected = b"".join(iter(lambda: clean.read(64), b""))
@@ -1328,23 +1345,27 @@ def test_a_program_stream_raises_its_exit_status_again_on_a_retry() -> None:
 
 class _FailsOnceFrom(io.BytesIO):
     """An inner whose first read from offset ``at`` on raises ``error`` once, taking
-    nothing."""
+    nothing, or returns ``None`` (a stall) when that is ``None``."""
 
     def __init__(self, data: bytes, at: int) -> None:
         super().__init__(data)
         self.failed = False
-        self.error = OSError("transient")
+        self.error: OSError | None = OSError("transient")
         self._at = at
 
-    def read(self, n: int | None = -1, /) -> bytes:
+    def read(self, n: int | None = -1, /) -> Any:
         if n != 0 and not self.failed and self.tell() >= self._at:
             self.failed = True
+            if self.error is None:
+                return None
             raise self.error
         return super().read(n)
 
-    def readinto(self, b: WriteableBuffer, /) -> int:
+    def readinto(self, b: WriteableBuffer, /) -> Any:
         if not self.failed and self.tell() >= self._at:
             self.failed = True
+            if self.error is None:
+                return None
             raise self.error
         return super().readinto(b)
 
@@ -1361,9 +1382,9 @@ def test_a_source_drain_that_raised_gives_its_chunks_back(
     data = bytes(range(256)) * 1024
     inner = _FailsOnceFrom(data, at=len(data) - 1000)
     if wrap is _Unseekable:
-        inner.error = BlockingIOError("transient")
+        inner.error = None
     source = ArchiveSource.for_stream(cast("BinaryIO", wrap(cast("BinaryIO", inner))))
-    with pytest.raises(OSError, match="transient"):
+    with pytest.raises(OSError, match="transient|returned no data"):
         source.read()
     assert inner.failed
     assert source.read() == data
@@ -1497,7 +1518,7 @@ def test_a_forward_rar_source_read_to_the_end_that_raised_loses_no_bytes() -> No
     data = bytes(range(256)) * (12 << 10)  # 3 MiB: three steps
     inner = _FailsOnceFrom(data, at=len(data) - 1000)
     source = ForwardSource(cast("BinaryIO", inner))
-    with pytest.raises(OSError, match="transient"):
+    with pytest.raises(OSError, match="transient|returned no data"):
         source.read()
     assert inner.failed
     assert source.tell() == 0
@@ -1813,10 +1834,10 @@ def test_a_pipe_walk_buffer_gives_back_the_short_reads_before_a_failure() -> Non
     """A sized read of the walk's buffer may take several arrived pieces from a pipe.
     When a later one raises, the read raises at once and the retry returns them all."""
     inner = _ShortFailsOnceMidway(DATA, at=300)
-    inner.error = BlockingIOError("transient")
+    inner.error = None
     stream = _pipe_walk_buffer(inner)
     assert stream.read(10) == DATA[:10]
-    with pytest.raises(OSError, match="transient"):
+    with pytest.raises(OSError, match="returned no data"):
         stream.read(500)
     assert stream.read(500) == DATA[10:510]
     assert stream.read() == DATA[510:]

@@ -69,6 +69,27 @@ _BLOCKING_READ_MESSAGE = (
 )
 
 
+def _stall(stream: object) -> BlockingIOError:
+    """The error for a ``None`` that a read of ``stream`` returned: nothing was ready,
+    and the read took nothing."""
+    stall = BlockingIOError(_BLOCKING_READ_MESSAGE)
+    # An id and not the stream, which the error would keep alive.
+    stall.__dict__[_STALL_OF] = id(stream)
+    return stall
+
+
+_STALL_OF = "_archivey_stall_of"
+
+
+def is_stall_of(exc: BaseException, stream: object) -> bool:
+    """Whether ``exc`` was raised for a ``None`` that a read of ``stream`` itself
+    returned, so that read took nothing.
+
+    A ``BlockingIOError`` that ``stream`` raised is not one, nor is a ``None`` below
+    it: an ``io.BufferedReader`` drops what it had gathered when a raw read raises."""
+    return exc.__dict__.get(_STALL_OF) == id(stream)
+
+
 def ask_resume_offset(inner: object | None, target: int) -> int | None:
     """Ask ``inner`` for the decompressed offset a seek to ``target`` would resume from.
 
@@ -258,7 +279,7 @@ def try_readinto(
         # except can verify.
         return None
     if n is None:
-        raise BlockingIOError(_BLOCKING_READ_MESSAGE)
+        raise _stall(stream)
     return n
 
 
@@ -275,7 +296,7 @@ def read_blocking(stream: ReadableStream, n: int = -1) -> bytes:
     """
     data: bytes | None = stream.read(n)
     if data is None:
-        raise BlockingIOError(_BLOCKING_READ_MESSAGE)
+        raise _stall(stream)
     return data
 
 
@@ -415,7 +436,7 @@ def read_exact(
     data: bytes | None = stream.read(n)
     if not data:
         if data is None:
-            raise BlockingIOError(_BLOCKING_READ_MESSAGE)
+            raise _stall(stream)
         return b""
 
     # Fast path, and the common one since the source boundary makes every
@@ -443,7 +464,7 @@ def read_exact(
             chunk: bytes | None = stream.read(n - gathered)
             if not chunk:
                 if chunk is None:
-                    raise BlockingIOError(_BLOCKING_READ_MESSAGE)
+                    raise _stall(stream)
                 break
             chunks.append(chunk)
             gathered += len(chunk)

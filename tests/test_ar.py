@@ -32,6 +32,7 @@ from archivey.internal.backends import ar_reader
 from archivey.internal.backends.ar_reader import ArReader
 from tests.memory_util import traced_peak
 from tests.streams_util import (
+    FAILED_ONCE,
     FailsOnce,
     NonSeekableBytesIO,
     ShortReadBytesIO,
@@ -821,7 +822,7 @@ def test_a_pass_read_that_raised_keeps_the_bytes_buffered_before_it(mode: str) -
         _, stream = next(members)
         assert stream is not None
         got = stream.read(150_000)
-        with pytest.raises(OSError, match="failed once"):
+        with pytest.raises(OSError, match=FAILED_ONCE):
             stream.read(100_000)
         assert stream.tell() == len(got) == 150_000
         assert got + stream.read() == data
@@ -857,7 +858,7 @@ def test_a_pass_read_of_many_steps_that_raised_keeps_every_step(
                     try:
                         got += stream.read(size)
                     except OSError as error:
-                        assert str(error) == "the source failed once"
+                        assert re.search(FAILED_ONCE, str(error))
                         assert stream.tell() == here
                 assert got == data
                 _, stream = next(members)
@@ -875,7 +876,7 @@ def test_a_source_error_inside_a_header_is_not_a_truncation(streaming: bool) -> 
     source = FailsOnce(_ar((b"a", bytes(first)), (b"b", b"next")))
     with open_archive(source, streaming=streaming) as reader:
         source.arm(at=buffer)
-        with pytest.raises(OSError, match="failed once"):
+        with pytest.raises(OSError, match=FAILED_ONCE):
             for _member, stream in reader.stream_members():
                 assert stream is not None
                 stream.read(1000)

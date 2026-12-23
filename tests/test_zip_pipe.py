@@ -3004,7 +3004,7 @@ class _FailsOnceFrom(io.RawIOBase):
     def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
         if not self.failed and self._inner.tell() >= self._at:
             self.failed = True
-            raise BlockingIOError("transient")
+            return None
         return self._inner.readinto(b)
 
 
@@ -3022,7 +3022,7 @@ def test_a_member_read_to_the_end_that_raised_loses_no_bytes(method: int) -> Non
     source = _FailsOnceFrom(raw, at=len(raw) * 2 // 3)
     with archivey.open_archive(source, pipe=True) as reader:
         for _member, stream in reader.stream_members():
-            with pytest.raises(OSError, match="transient"):
+            with pytest.raises(BlockingIOError):
                 stream.read()
             assert stream.read() == content
     assert source.failed
@@ -3038,7 +3038,7 @@ class _FailsTwiceFrom(_FailsOnceFrom):
     def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
         if self.failures < 2 and self._inner.tell() >= self._at:
             self.failures += 1
-            raise BlockingIOError("transient")
+            return None
         return self._inner.readinto(b)
 
 
@@ -3053,10 +3053,10 @@ def test_a_member_read_after_kept_bytes_were_returned_raises_the_held_error() ->
     source = _FailsTwiceFrom(raw, at=len(raw) * 2 // 3)
     with archivey.open_archive(source, pipe=True) as reader:
         for _member, stream in reader.stream_members():
-            with pytest.raises(OSError, match="transient"):
+            with pytest.raises(BlockingIOError):
                 stream.read()
             got = stream.read(len(content))
             assert 0 < len(got) < len(content)
-            with pytest.raises(OSError, match="transient"):
+            with pytest.raises(BlockingIOError):
                 stream.read(10)
             assert got + stream.read() == content

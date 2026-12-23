@@ -116,6 +116,7 @@ from archivey.internal.streams.streamtools import (
 from archivey.internal.streams.streamtools.binaryio import (
     OverReadError,
     ask_resume_offset,
+    is_stall_of,
     read_arrived,
     read_blocking,
     readinto_via_read,
@@ -1331,16 +1332,19 @@ class ArchiveSource(ReadOnlyIOStream):
         read whose next piece raised. Nothing tells how far it moved, so a read that
         went on could return bytes from the wrong place.
 
-        A read goes on after ``BlockingIOError``, which says that nothing was ready
-        (:class:`_GatheringReader` gives back what came before it), and over
-        archivey's own stream, whose next read starts at its position or raises.
+        A read goes on after the source answered ``None``, which says that nothing was
+        ready (:class:`_GatheringReader` gives back what came before it), and over
+        archivey's own stream, whose next read starts at its position or raises. Not
+        after a ``BlockingIOError`` that the source raised: a buffer over a raw stream
+        that raised it has dropped what it had gathered.
         """
+        if self._refusal is not None or self._reader is None:
+            return
+        read = _read_directly(self._reader)
         if (
-            self._refusal is not None
-            or self._reader is None
-            or isinstance(exc, BlockingIOError)
+            is_stall_of(exc, read)
             or from_source_callback(exc)
-            or isinstance(_read_directly(self._reader), ArchiveStreamImpl)
+            or isinstance(read, ArchiveStreamImpl)
         ):
             return
         refusal = ArchiveyUsageError(
@@ -1575,9 +1579,10 @@ class ArchiveSource(ReadOnlyIOStream):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
+        if not self._seekable:
+            # Before the ``try``: the source is not touched, so it can be read on.
+            raise io.UnsupportedOperation("seek")
         try:
-            if not self._seekable:
-                raise io.UnsupportedOperation("seek")
             pos = self._pos
             if pos != self._seek_target:
                 self._reached = max(self._reached, pos)

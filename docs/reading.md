@@ -130,8 +130,9 @@ test code meant for a pipe on a file.
 
 If a read of the pipe itself fails, open the source again and start over. The failed read may have
 taken some bytes with it, and archivey can't go back for them, so reading on raises
-`ArchiveyUsageError`. The exception is `BlockingIOError`, which a non-blocking pipe gives when
-nothing has arrived yet: nothing was taken, so read again.
+`ArchiveyUsageError`. The exception is a non-blocking pipe with nothing to read yet, one whose
+`read` returns `None`. Archivey raises `BlockingIOError` for that. Nothing was taken, so you can
+read again.
 
 What a pipe gives isn't always what a file gives, and that is why archivey doesn't switch to it on
 its own. TAR, ZIP, cpio, ar, deb, RPM and makeself archives and single compressed files can come
