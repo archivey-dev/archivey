@@ -8791,3 +8791,108 @@ def test_a_directory_that_replaces_a_file_retires_the_file_s_claim(
         )
     assert not (dest / "x").is_file()
     assert not coordinators[0]._state.placements
+
+
+def _extraction_lstats(
+    archive: bytes, dest: Path, monkeypatch: pytest.MonkeyPatch
+) -> int:
+    calls = 0
+    real_lstat = os.lstat
+
+    def counting_lstat(*args: object, **kwargs: object) -> os.stat_result:
+        nonlocal calls
+        calls += 1
+        return real_lstat(*args, **kwargs)  # type: ignore[arg-type]
+
+    with open_archive(io.BytesIO(archive)) as reader, monkeypatch.context() as m:
+        m.setattr(os, "lstat", counting_lstat)
+        reader.extract_all(dest)
+    return calls
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows resolves each directory itself")
+def test_a_new_directory_costs_the_same_lookups_at_any_depth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One file in each of 40 new sibling directories, with no member at the top of
+    the archive. Resolving a new directory's place and looking for an entry of the
+    caller's in its way start from the directory above it, not from the destination,
+    so what is left per level is the path-safety check of the member's own parent
+    (one ``lstat`` a level, never cached)."""
+
+    def lstats(depth: int) -> int:
+        above = "/".join("abcdefghijklmnop"[:depth])
+        names = [f"{above}/d{n}/f" for n in range(40)]
+        archive = _tar_bytes([("file", name, b"x") for name in names])
+        return _extraction_lstats(archive, tmp_path / f"out{depth}", monkeypatch)
+
+    shallow, deep = lstats(2), lstats(12)
+    # 40 members, 10 more levels each, one check a level, and the levels themselves.
+    assert deep - shallow <= 40 * 10 + 60, (shallow, deep)
+
+
+@pytest.mark.parametrize("missing", [0, 1, 2])
+@pytest.mark.parametrize("above", [0, 1])
+@pytest.mark.parametrize(
+    "kind", ["file", "dangling", "link-to-file", "link-to-dir", "dir"]
+)
+@pytest.mark.parametrize(
+    "overwrite",
+    [
+        OverwritePolicy.ERROR,
+        OverwritePolicy.SKIP,
+        OverwritePolicy.REPLACE,
+        OverwritePolicy.RENAME,
+    ],
+)
+def test_a_callers_entry_on_the_way_is_found_under_missing_directories(
+    tmp_path: Path, overwrite: OverwritePolicy, kind: str, above: int, missing: int
+) -> None:
+    """The caller holds an entry where the archive needs a directory, ``missing``
+    levels above the member's own parent and ``above`` real directories deep. A
+    non-directory meets the overwrite policy; a directory, or a symlink to one inside
+    the destination, is used."""
+    dest = tmp_path / "out"
+    base = dest.joinpath(*["up"] * above)
+    base.mkdir(parents=True)
+    real = dest / "real"
+    real.mkdir()
+    (dest / "kept").write_bytes(b"kept")
+    entry = base / "e"
+    if kind == "file":
+        entry.write_bytes(b"old")
+    elif kind == "dir":
+        entry.mkdir()
+    else:
+        if os.name == "nt":
+            pytest.skip("needs POSIX symlinks")
+        target = {"dangling": "gone", "link-to-file": "kept", "link-to-dir": "real"}
+        entry.symlink_to(dest / target[kind], target_is_directory=kind == "link-to-dir")
+    name = "/".join([*["up"] * above, "e", *["m"] * missing, "f"])
+    with open_archive(io.BytesIO(_tar_bytes([("file", name, b"new")]))) as reader:
+        (result,) = reader.extract_all(
+            dest, overwrite=overwrite, on_problem="continue"
+        ).results
+    assert (dest / "kept").read_bytes() == b"kept"
+    inside = ["m"] * missing + ["f"]
+    if kind in ("dir", "link-to-dir"):
+        assert result.status is ExtractionStatus.EXTRACTED
+        holder = real if kind == "link-to-dir" else entry
+        assert holder.joinpath(*inside).read_bytes() == b"new"
+        assert entry.is_symlink() == (kind == "link-to-dir")
+    elif overwrite is OverwritePolicy.ERROR:
+        assert result.status is ExtractionStatus.FAILED
+        assert "already exists" in str(result.error)
+        assert os.path.lexists(entry)
+        assert not entry.is_dir()
+    elif overwrite is OverwritePolicy.SKIP:
+        assert result.status is ExtractionStatus.NOT_OVERWRITTEN
+        assert os.path.lexists(entry)
+        assert not entry.is_dir()
+    else:
+        assert result.status is ExtractionStatus.EXTRACTED
+        renamed = overwrite is OverwritePolicy.RENAME
+        folder = base / "e (1)" if renamed else entry
+        assert folder.joinpath(*inside).read_bytes() == b"new"
+        assert os.path.lexists(entry)
+        assert entry.is_dir() is not renamed

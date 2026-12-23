@@ -375,6 +375,14 @@ def _is_regular_file(path: Path) -> bool:
         return False
 
 
+def _is_real_directory(path: Path) -> bool:
+    """Whether ``path`` is a directory itself, not a symlink to one."""
+    try:
+        return stat.S_ISDIR(os.lstat(long_path(path)).st_mode)
+    except (OSError, ValueError):
+        return False
+
+
 def _is_windows_directory_link(st: os.stat_result) -> bool:
     """Whether ``st`` (from ``lstat``) is a Windows directory symlink:
     ``os.replace`` cannot move a file over one (access denied), so it is removed
@@ -423,6 +431,16 @@ def _remove_temp(tmp: Path, *, shares_with: Path | None = None) -> None:
             os.chmod(long_path(shares_with), st.st_mode)
 
 
+_NEW_FILE_FLAGS = (
+    os.O_WRONLY
+    | os.O_CREAT
+    | os.O_EXCL
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_BINARY", 0)
+    | getattr(os, "O_NOINHERIT", 0)
+)
+
+
 def _open_new_file(path: Path, mode: int) -> int:
     """Create ``path``, which must not exist, for writing; return the open fd.
 
@@ -432,10 +450,7 @@ def _open_new_file(path: Path, mode: int) -> int:
     ``O_NOINHERIT`` matter on Windows only. The path is passed as a ``str``, so an
     error names it as a ``str`` on PyPy too, which keeps a ``Path`` there.
     """
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    for extra in ("O_NOFOLLOW", "O_BINARY", "O_NOINHERIT"):
-        flags |= getattr(os, extra, 0)
-    return os.open(os.fspath(long_path(path)), flags, mode)
+    return os.open(os.fspath(long_path(path)), _NEW_FILE_FLAGS, mode)
 
 
 def _recorded_as_spelled(path: Path, recorded: dict[Path, str]) -> bool:
@@ -1070,6 +1085,9 @@ class _RunState:
     # resolution, so each of those clears it (``_note_link_change`` and
     # ``_resolutions_changed``).
     resolved_parents: dict[str, str] = field(default_factory=dict)
+    # The last path ``_physical_rel`` answered for, and its answer: a member asks for
+    # its own destination several times. Reset with ``resolved_parents``.
+    resolved_last: tuple[Path | None, str] = (None, "")
     # Names of the run's temp files (``_new_temp_file``): a random token, then a count.
     temp_token: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     temp_count: int = 0
@@ -1124,9 +1142,13 @@ class _RunState:
     # ``_callers_parent``: built by pathlib's own join, so it agrees with pathlib's
     # spelling (``""`` for ``Path(".")``, ``"/"`` for the root, ``"C:"`` for a drive).
     dest_prefix: str = field(init=False, repr=False)
+    # The parent of a member at the top of the destination, as ``os.path.split`` spells
+    # it: ``""`` for ``Path(".")``.
+    dest_as_parent: str = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.dest_prefix = os.fspath(self.dest / "_")[:-1]
+        self.dest_as_parent = os.path.dirname(self.dest_prefix)
 
 
 class _OldEntry(Enum):
@@ -2860,12 +2882,15 @@ class ExtractionCoordinator:
         # rename, so it reports the actual (merged) path; every other outcome reports the
         # member's own intended destination, so RENAME shows up as requested_path != path.
         if prior is not None and _wrote_at_path(result):
-            result = copy_with(
-                result, requested_path=result.path, collided_with=collided_with
-            )
+            requested_path = result.path
         else:
+            requested_path = requested
+        if (
+            result.requested_path is not requested_path
+            or result.collided_with is not collided_with
+        ):
             result = copy_with(
-                result, requested_path=requested, collided_with=collided_with
+                result, requested_path=requested_path, collided_with=collided_with
             )
 
         # A REPLACE that actually landed leaves the earlier member's content gone. Revise
@@ -3018,16 +3043,23 @@ class ExtractionCoordinator:
         directory entry there would be (``_make_room_for_parents``). That keeps the
         rule across both calls: the parent's own skip check runs before it removes
         anything, and once it has replaced the parent nothing is left at
-        ``dest_path`` for ``_prepare_destination`` to skip."""
-        if not self._make_room_for_parents(
-            transformed, dest_path
+        ``dest_path`` for ``_prepare_destination`` to skip.
+
+        A parent that is a real directory, the common case, needs neither step, so one
+        ``lstat`` answers for both. ``_prepare_destination`` removes nothing above
+        ``dest_path``, so the answer holds until the write."""
+        parent = self._parent(dest_path)
+        has_parent = _is_real_directory(parent)
+        if not (
+            has_parent or self._make_room_for_parents(transformed, dest_path)
         ) or not self._prepare_destination(
             transformed, dest_path, atomic=atomic, swaps=swaps
         ):
             return ExtractionResult(
                 original, None, ExtractionStatus.NOT_OVERWRITTEN, None
             )
-        self._makedirs(self._parent(dest_path), transformed)
+        if not has_parent:
+            self._makedirs(parent, transformed)
         return None
 
     # --- collision resolution ------------------------------------------------------
@@ -3193,9 +3225,10 @@ class ExtractionCoordinator:
         if (
             parent in self._state.created_dirs
             or parent == dest
-            or os.path.isdir(long_path(parent))
+            or self._nearest_entry_is_directory(parent)
         ):
-            # The common case: a directory this run made, else one stat.
+            # The common case: a directory this run made, else one stat for each
+            # missing directory and one for the directory they go in.
             # ``created_dirs`` keeps one the run made and later removed: whatever
             # stands at that name now, the run put there, so it is not the caller's.
             return None
@@ -3218,6 +3251,31 @@ class ExtractionCoordinator:
                 return None
             return probe
         return None
+
+    def _nearest_entry_is_directory(self, path: Path) -> bool:
+        """Whether the nearest entry to ``path`` that is on disk, ``path`` itself or a
+        parent of it under the destination, is a directory or a symlink to one. Then
+        no parent of ``path`` is a non-directory: the lookup went through the ones
+        above that entry, and the ones below it do not exist. ``False`` when it is
+        anything else or cannot be looked at."""
+        top = self._state.dest_as_parent
+        directory = os.fspath(path)
+        while directory != top:
+            try:
+                mode = os.lstat(long_path(directory)).st_mode
+            except FileNotFoundError:
+                head = os.path.dirname(directory)
+                if head in ("", directory):
+                    break
+                directory = head
+                continue
+            except (OSError, ValueError):
+                return False
+            return stat.S_ISDIR(mode) or (
+                stat.S_ISLNK(mode) and os.path.isdir(long_path(directory))
+            )
+        # Nothing on the way exists: the destination does.
+        return True
 
     def _rename_callers_parent(self, requested: Path) -> Path:
         """``requested`` moved under a derived name for its parent that the caller
@@ -3643,14 +3701,18 @@ class ExtractionCoordinator:
         its parent resolved; ``None`` when that parent does not resolve inside the root.
 
         It runs several times per member, so it works on strings and caches each
-        parent's answer until a symlink changes (``_resolutions_changed``)."""
+        parent's answer, and the last path's, until a symlink changes
+        (``_resolutions_changed``)."""
+        state = self._state
+        if path is state.resolved_last[0]:
+            return state.resolved_last[1]
         parent, name = os.path.split(os.fspath(path))
-        resolved_parents = self._state.resolved_parents
+        resolved_parents = state.resolved_parents
         rel_parent = resolved_parents.get(parent)
         if rel_parent is None:
             rel_parent = self._extend_resolved_parent(parent)
         if rel_parent is None:
-            root = os.fspath(self._state.dest_root)
+            root = os.fspath(state.dest_root)
             try:
                 resolved = os.fspath(resolve_or_raise_on_loop(Path(parent)))
             except OSError:
@@ -3663,12 +3725,14 @@ class ExtractionCoordinator:
             else:
                 return None
             resolved_parents[parent] = rel_parent
-        return rel_parent + name
+        rel = rel_parent + name
+        state.resolved_last = (path, rel)
+        return rel
 
     def _extend_resolved_parent(self, parent: str) -> str | None:
-        """``_physical_rel``'s answer for the directory ``parent`` from its own
-        parent's cached answer, with one ``lstat``; ``None`` when that needs the full
-        resolution.
+        """``_physical_rel``'s answer for the directory ``parent`` from the nearest
+        directory above it with a cached answer, with one ``lstat`` per level between
+        them; ``None`` when that needs the full resolution.
 
         Resolving each directory of a deep chain from the root would cost one
         ``lstat`` per level, the depth squared for the chain (about 20 s for a member
@@ -3678,27 +3742,34 @@ class ExtractionCoordinator:
         only: on Windows the resolution also takes the spelling the volume stores."""
         if os.name == "nt":
             return None
-        head, last = os.path.split(parent)
-        if last in ("", ".", ".."):
-            return None
-        rel_head = self._state.resolved_parents.get(head)
-        if rel_head is None:
-            return None
-        try:
-            # Without a trailing "/", which would follow a symlink at ``last``.
-            mode = os.lstat(
-                long_path(os.path.join(self._state.dest_root, rel_head + last))
-            ).st_mode
-        except (FileNotFoundError, NotADirectoryError):
-            pass
-        except OSError:
-            return None
-        else:
-            if stat.S_ISLNK(mode):
+        resolved_parents = self._state.resolved_parents
+        # The destination is resolved once per run (``_RunState.dest_root``), so the
+        # walk up ends there at the latest.
+        resolved_parents.setdefault(self._state.dest_as_parent, "")
+        # ``parent`` and the directories above it with no answer yet, nearest first.
+        unknown: list[tuple[str, str]] = []
+        directory = parent
+        while (rel := resolved_parents.get(directory)) is None:
+            head, last = os.path.split(directory)
+            if last in ("", ".", ".."):
                 return None
-        rel_parent = f"{rel_head}{last}/"
-        self._state.resolved_parents[parent] = rel_parent
-        return rel_parent
+            unknown.append((directory, last))
+            directory = head
+        root = os.fspath(self._state.dest_root)
+        for directory, last in reversed(unknown):
+            try:
+                # Without a trailing "/", which would follow a symlink at ``last``.
+                mode = os.lstat(long_path(os.path.join(root, rel + last))).st_mode
+            except (FileNotFoundError, NotADirectoryError):
+                pass
+            except OSError:
+                return None
+            else:
+                if stat.S_ISLNK(mode):
+                    return None
+            rel = f"{rel}{last}/"
+            resolved_parents[directory] = rel
+        return rel
 
     def _physical_path(self, path: Path) -> Path:
         """Where ``path`` is, under the destination as given, with its parent
@@ -3892,7 +3963,13 @@ class ExtractionCoordinator:
         # Record this FILE's path under the ORIGINAL member id so later hardlinks whose
         # link_target_member is this member can os.link against it.
         self._record_source_path(original.member_id, dest_path)
-        return ExtractionResult(original, dest_path, ExtractionStatus.EXTRACTED, None)
+        return ExtractionResult(
+            original,
+            dest_path,
+            ExtractionStatus.EXTRACTED,
+            None,
+            requested_path=self._current.requested_path,
+        )
 
     def _write_file_data(
         self,
@@ -4802,7 +4879,8 @@ class ExtractionCoordinator:
         """Replace recorded result ``index`` with ``new``. The progress tallies count
         the results, so they follow the change; a report already sent is not resent."""
         results = self._state.results
-        self._tally(results[index].status, new.status)
+        if results[index].status is not new.status:
+            self._tally(results[index].status, new.status)
         results[index] = new
 
     def _tally(
@@ -4818,13 +4896,21 @@ class ExtractionCoordinator:
 
     # --- removals, link rechecks and result revisions ------------------------------
 
-    @contextlib.contextmanager
     def _readonly_cleared(
         self, path: Path, *, ours: bool = False
-    ) -> Generator[None, None, None]:
+    ) -> contextlib.AbstractContextManager[None]:
         """Let the block replace or remove ``path`` on Windows when this run wrote it
-        read-only. ``ours`` says the caller knows this run wrote it (a parked copy
-        already taken out of ``parked``).
+        read-only (``_readonly_cleared_on_windows``). Elsewhere it does nothing."""
+        if not _WINDOWS:
+            return contextlib.nullcontext()
+        return self._readonly_cleared_on_windows(path, ours=ours)
+
+    @contextlib.contextmanager
+    def _readonly_cleared_on_windows(
+        self, path: Path, *, ours: bool
+    ) -> Generator[None, None, None]:
+        """``_readonly_cleared`` on Windows. ``ours`` says the caller knows this run
+        wrote ``path`` (a parked copy already taken out of ``parked``).
 
         Windows refuses to replace or unlink a file, or remove a directory, with the
         read-only attribute (``WinError 5``), which a stored mode without write
@@ -4843,7 +4929,7 @@ class ExtractionCoordinator:
         """
         state = self._state
         st: os.stat_result | None = None
-        if _WINDOWS and (
+        if (
             ours
             or path in state.written_paths
             or path in state.created_dirs
@@ -4967,6 +5053,7 @@ class ExtractionCoordinator:
         symlink whose resolution passed that free name, which
         ``_record_run_symlink`` checks once the link is recorded."""
         self._state.resolved_parents.clear()
+        self._state.resolved_last = (None, "")
         if not created:
             self._state.through_run_link.clear()
             self._state.links.forget_caller_walks()
@@ -5412,14 +5499,10 @@ class ExtractionCoordinator:
         (``_make_room_for_parents``), so any other failure is the filesystem's, and
         propagates unchanged.
         """
-        try:
-            if stat.S_ISDIR(os.lstat(long_path(path)).st_mode):
-                # Already a directory, the common case: ``os.makedirs`` would create
-                # nothing, and nothing below would change. One ``lstat`` instead of four
-                # calls.
-                return
-        except OSError:
-            pass
+        if _is_real_directory(path):
+            # ``os.makedirs`` would create nothing, and nothing below would change. One
+            # ``lstat`` instead of four calls.
+            return
         try:
             # The directories this run creates, nearest the root first: a directory
             # member naming one later is not the caller's (``_is_callers_directory``).
@@ -5660,7 +5743,9 @@ class ExtractionCoordinator:
             self._return_failed_chunks(stream)
         try:
             try:
-                with os.fdopen(fd, "wb") as dst:
+                # The buffer size is given so that ``open`` does not ask whether the new
+                # file is a terminal.
+                with os.fdopen(fd, "wb", io.DEFAULT_BUFFER_SIZE) as dst:
                     if copy_begins is not None:
                         copy_begins()
                     # A dry run reads and verifies the body like a real one; only the
