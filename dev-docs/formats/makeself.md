@@ -89,8 +89,9 @@ outside quotes (`_read_rest`); command substitution, `${…}`, `$'…'` and `<<`
 quotes are `CorruptionError`, since a quote inside them follows other rules. `label`,
 `script` and `targetdir` get the value the shell gives them when only blanks, then a `;`
 or a comment, follow the word. Where anything else does they get none: most often it is a
-command, and the shell sets them for that command only. A redirection, `&&` or `||` gets
-none either, though the shell keeps the value there.
+command, and the shell sets them for that command only. A redirection, `&&`, `||` or
+another assignment (`label="a" b=c`) gets none either, though the shell keeps the value
+there.
 
 A used variable assigned twice, or given a plain `NAME=` where the parse does not read
 assignments (an indented line, after a `;` or `export`, after another value on its
