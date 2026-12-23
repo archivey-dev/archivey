@@ -12,7 +12,7 @@ by the reader (``RarReader._synthetic_file``, ``RarReader._solid_synthetic``).
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
 from pathlib import Path
 
@@ -289,7 +289,7 @@ class RarSyntheticFiles:
         current: _SolidStream | None,
         stream: _SolidStream,
         indices: list[int],
-        entries: list[SyntheticMember],
+        entries: Iterable[SyntheticMember],
         charge: int,
         mask: str,
     ) -> _SolidRead:

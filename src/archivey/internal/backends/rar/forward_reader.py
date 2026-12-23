@@ -109,6 +109,7 @@ from archivey.types import (
     ArchiveMember,
     HashAlgorithm,
     MemberType,
+    RarExtra,
 )
 
 #: The longest RAR 1.5-4 symlink target a pass keeps from the source, which is
@@ -1363,7 +1364,7 @@ class RarForwardReader(RarReader):
             is_encrypted=self._archive_has_encryption,
             is_multivolume=False,
             cost=self._cost_receipt(),
-            extra=ArchiveInfoExtra({"rar.volume_count": 1}),
+            extra=ArchiveInfoExtra({RarExtra.VOLUME_COUNT: 1}),
         )
 
     @override

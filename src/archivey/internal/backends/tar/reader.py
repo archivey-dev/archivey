@@ -189,6 +189,7 @@ from archivey.types import (
     MemberStreams,
     MemberType,
     StreamFormat,
+    TarExtra,
     Verification,
     _ReadOnlyDict,
 )
@@ -619,7 +620,9 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
     count: rapidgzip indexes only output its prefetch has decoded, so that seek would
     skip no decoding and would lose the proof (``restarts_follow_decoding``). Reading
     those bytes is also faster than asking the child for a restart point at every
-    member. Any other seek passes through. A forward read-through that meets the
+    member. A restart point in a later stream segment of a salvage walk
+    (``codecs.segmented``) always counts, since the standard library decodes those
+    segments. Any other seek passes through. A forward read-through that meets the
     stream's end stops there and returns where it stopped: a seek past the end
     would count bytes no decoder produced (a member size that lies past the end),
     and the ratio guard would refuse the archive for them.
@@ -632,7 +635,9 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
         self._inner = inner
         # Asked once. A standard-library takeover can replace the rapidgzip layer
         # later; the walk then reads through where it could have seeked, which is
-        # never wrong.
+        # never wrong inside one segment. A target in a later salvage segment always
+        # seeks (``_in_later_segment``): reading on through segment 1 meets its damage
+        # again.
         self._restarts_skip_decoding = not restarts_follow_decoding(inner)
 
     @override
@@ -667,11 +672,19 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
         """The restart point a seek to ``target`` would resume from, when it lies
         past where the stream stands: a point the decoder found, or one of the
         file's own index when seeking was declared (``seekable_members``)."""
-        if not self._restarts_skip_decoding:
+        if not self._restarts_skip_decoding and not self._in_later_segment(target):
             return None
         resume = ask_resume_offset(self._inner, target)
         here = self._inner.tell()
         return resume if resume is not None and resume > here else None
+
+    def _in_later_segment(self, target: int) -> bool:
+        """Whether ``target`` lies in a later stream segment of a salvage walk
+        (``codecs.segmented``). The standard library decodes those, so their restart
+        points skip decoding whatever read segment 1, and reading on through segment 1
+        would only meet the damage that ended it again."""
+        inner = self._inner
+        return isinstance(inner, SegmentedStream) and inner.segment_at(target) > 1
 
     def _read_to(self, here: int, offset: int) -> int:
         """Read the stream from ``here`` to ``offset``, or to its end if that comes
@@ -3304,7 +3317,7 @@ class TarReader(BaseArchiveReader):
         message when a device or FIFO header declares data, which is refused here."""
         # The typeflag as stored: NUL or 0 for an old-style directory, so a caller can
         # tell it from a DIRTYPE one.
-        extra = MemberExtra({"tar.type": entry.typeflag})
+        extra = MemberExtra({TarExtra.TYPE: entry.typeflag})
         special = special_file_type_from_tar_typeflag(entry.typeflag)
         if special is not None:
             if entry.size:
@@ -3325,12 +3338,12 @@ class TarReader(BaseArchiveReader):
             # The cross-format key says which kind the archive recorded (DR-25).
             extra[EXTRA_SPECIAL_FILE_TYPE] = special
         if entry.pax:
-            extra["tar.pax_headers"] = self._extra_pax_headers(entry)
+            extra[TarExtra.PAX_HEADERS] = self._extra_pax_headers(entry)
         if entry.header.devmajor is not None and entry.header.devminor is not None:
             # Set for a ustar or GNU character or block device only: a FIFO or a v7
             # header holds no device number, and GNU tar reads none there.
-            extra["tar.devmajor"] = entry.header.devmajor
-            extra["tar.devminor"] = entry.header.devminor
+            extra[TarExtra.DEVMAJOR] = entry.header.devmajor
+            extra[TarExtra.DEVMINOR] = entry.header.devminor
         return extra
 
     def _report_member_findings(

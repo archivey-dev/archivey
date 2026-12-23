@@ -543,6 +543,24 @@ def _build_wildcard_one_encrypted(rar_bin: Path, out: Path) -> None:
     print(f"wrote {_shown(out)}")
 
 
+def _build_encrypted_runs(
+    rar_bin: Path, out: Path, *, extra: tuple[str, ...] = ()
+) -> None:
+    """Eight small compressed members written by two runs, each with its password."""
+    out.parent.mkdir(exist_ok=True)
+    if out.exists():
+        out.unlink()
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        names = [f"{letter}.txt" for letter in "abcdefgh"]
+        for i, name in enumerate(names):
+            (root / name).write_text(f"member {i} " * (1 if i == 3 else 40 + i))
+        extra = (*extra, "-m5")
+        _rar_a(rar_bin, out, names[:5], cwd=root, extra=(*extra, "-pone"))
+        _rar_a_update(rar_bin, out, names[5:], cwd=root, extra=(*extra, "-ptwo"))
+    print(f"wrote {_shown(out)}")
+
+
 def _build_wildcard_ver(rar_bin: Path, out: Path) -> None:
     """Live glob member plus ``-ver`` history that the mask would also match.
 
@@ -937,6 +955,7 @@ def generate_all(*, rar5_bin: Path, rar4_bin: Path, out_dir: Path) -> None:
     _build_wildcard_one_encrypted(
         rar5_bin, out_dir / "wildcard_names_one_encrypted__.rar"
     )
+    _build_encrypted_runs(rar5_bin, out_dir / "encrypted_runs" / "rar5.rar")
     _build_wildcard_ver(rar5_bin, out_dir / "wildcard_ver__.rar")
     _build_xtime(rar5_bin, out_dir / "xtime__.rar")
     # Solid, with the second member stored (``-msbin``): rar sets that member's own
@@ -1141,6 +1160,9 @@ def generate_all(*, rar5_bin: Path, rar4_bin: Path, out_dir: Path) -> None:
         print(f"wrote {_shown(vol0)}")
         print(f"wrote {_shown(vol1)}")
 
+    _build_encrypted_runs(
+        rar4_bin, out_dir / "encrypted_runs" / "rar4.rar", extra=("-ma4",)
+    )
     _build_xtime(rar4_bin, out_dir / "xtime__rar4.rar", extra=("-ma4",))
     build(rar4_bin, "basic_nonsolid__rar4.rar", _BASIC, extra=("-ma4", "-m0"))
     build(rar4_bin, "basic_solid__rar4.rar", _BASIC, extra=("-ma4", "-s", "-m3"))

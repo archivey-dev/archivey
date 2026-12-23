@@ -136,19 +136,21 @@ pytest tests/test_zip.py` stays one process.
 
 CI also matrixes supported **Python versions** (3.11–3.15 on Linux; 3.11/3.15 on
 macOS/Windows, plus an allowed-to-fail 3.16 prerelease leg). A pull request push runs a
-reduced set (Linux 3.11 and 3.15, one core-only leg, Windows 3.15, free-threaded 3.13t, the benchmark and plugin jobs); the
-merge queue adds macOS 3.15, 3.15 core-only, the 3.16 prerelease, 3.15t, PyPy and the
-distribution unar packages, plus the minimum-versions leg when the change touches
-`pyproject.toml`, `uv.lock`, `.python-version` or `ci.yml`, and a failure there takes the
-pull request out of the queue. Linux 3.12–3.14 and macOS and Windows 3.11 run only on the
-daily run and a dispatched run, so the release gate's dispatch is their last run before
-a release; Atheris runs nightly and in the release gates. `python-distributions.yml`
-runs the suite daily on python.org, Ubuntu 22.04, Fedora and conda-forge Pythons, whose
-liblzma, zlib and bzip2 differ from the ones uv's Pythons bundle. A queued
-change that touches no path on `FULL` in `scripts/ci/ci_scope.py` (the library, the
-library tests and the files they read, the benchmarks, the dependencies, the CI, and
-every script outside the folders its `NOT_FULL` lists,
-[`scripts/README.md`](scripts/README.md)) runs only the pull request
+reduced set (Linux 3.11 and 3.15, one core-only leg, Windows 3.15, free-threaded 3.13t,
+the benchmark and plugin jobs); a stacked pull request, whose base is another pull
+request's branch, runs only lint, Linux 3.15 and the benchmark job, and gets no new run
+when its base becomes `main`. The merge queue adds macOS 3.15, 3.15 core-only, the 3.16
+prerelease, 3.15t, PyPy and the distribution unar packages, plus the minimum-versions
+leg when the change touches `pyproject.toml`, `uv.lock`, `.python-version` or `ci.yml`,
+and a failure there takes the pull request out of the queue. Linux 3.12–3.14 and macOS
+and Windows 3.11 run only on the daily run and a dispatched run, so the release gate's
+dispatch is their last run before a release; Atheris runs nightly and in the release
+gates. `python-distributions.yml` runs the suite daily on python.org, Ubuntu 22.04,
+Fedora and conda-forge Pythons, whose liblzma, zlib and bzip2 differ from the ones uv's
+Pythons bundle. A queued change that touches no path on `FULL` in
+`scripts/ci/ci_scope.py` (the library, the library tests and the files they read, the
+benchmarks, the dependencies, the CI, and every script outside the folders its
+`NOT_FULL` lists, [`scripts/README.md`](scripts/README.md)) runs only the pull request
 set plus the free-threaded 3.15t leg there. On a pull request
 push, such a change runs the lint job alone (it runs the script tests); the library
 legs wait for the queue. `ci.yml` does not

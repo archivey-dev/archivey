@@ -83,10 +83,9 @@ member whose data fails its CRC-32 when the member is not garbled or its passwor
 `CONFIRMED`. A garbled member read under an `INCONCLUSIVE` password (one password, no
 full check) whose data fails its CRC-32 or its decoder SHALL raise the
 wrong-password-or-damage `EncryptionError` instead. It SHALL raise `TruncatedError` for
-a file that ends inside a header or a member's data, garbled or not. A member split
-across volumes, a method past 4, and a garbled member of an archive whose main header
-names the GOST cipher (encryption version 2 or later) SHALL raise
-`UnsupportedFeatureError` when read.
+a file that ends inside a header or a member's data, garbled or not. A method past 4,
+and a garbled member of an archive whose main header names the GOST cipher (encryption
+version 2 or later) SHALL raise `UnsupportedFeatureError` when read.
 
 #### Scenario: ARJ refusals
 
@@ -96,8 +95,37 @@ names the GOST cipher (encryption version 2 or later) SHALL raise
 | A member's data changed | `CorruptionError` |
 | The file cut inside a member | `TruncatedError` |
 | A garbled member, encryption version 2 | Listed, `is_encrypted`; `UnsupportedFeatureError` on read |
-| Volume flag `0x04` or `0x08` | `UnsupportedFeatureError` on read |
 | Method 9 | Listed as `UNKNOWN`; `UnsupportedFeatureError` on read |
+
+### Requirement: Read an ARJ volume set as one archive
+
+Volumes back to back SHALL be read as one archive: where a volume's main header has flag
+`0x04`, the listing SHALL go on at the main header after its end header. A member split
+across volumes (flag `0x04` on a part that goes on, `0x08` on one that continues) SHALL
+be listed once, with the first part's metadata, the parts' sizes added up and no CRC-32,
+and read as its parts in order, each held to its own size and CRC-32 and degarbled with
+its own modifier. A part continues a member only as the first member of the next volume,
+with the same name and, where the header has it, the start the parts so far add up to.
+
+A part that is not there SHALL leave the member listed with no size, and reading it
+SHALL raise `TruncatedError`. A set with a volume or a part missing SHALL raise
+`TruncatedError` after the members of the volumes there are listed.
+
+A path `name.arj`, `name.a01` … `name.a99` or `name.100` … `name.999` SHALL find its set
+beside it (`archive-reading`): the files with those names that start as an ARJ archive
+does, in the order of their numbers, up to the first whose main header says no volume
+follows. A number with no file, the `.arj` included, SHALL be passed over. A gap between
+two whole members SHALL be told from the volume names in the main headers.
+
+Basis: the maintainer's request for ARJ volume sets; DR-2 (a missing volume: list
+everything in the volumes present, then raise); the format, which stores no CRC-32 of a
+whole split member.
+
+#### Scenario: an ARJ set that cannot say it is incomplete
+
+- **WHEN** the last volume of a set is opened alone and no member goes on into it
+- **THEN** its members are listed with no error, since nothing in it says that it is a
+  volume
 
 ### Requirement: Read garbled members with the caller's password
 

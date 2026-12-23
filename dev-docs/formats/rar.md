@@ -78,8 +78,8 @@ Everything about that boundary is a consequence:
   archive of those reads end to end with no subprocess (§2.3). A stored, encrypted
   member in one part is decrypted from the same slice.
 - **`unrar` seeks the archive, so it cannot be piped one** — which is why a stream source
-  is copied to a temp file the first time a member cannot be read directly, the whole
-  archive. `CostReceipt.notes` states that caveat at open. There is no
+  is copied to temp files: the packed bytes of the member read, or of its solid stream
+  up to it (§2.3). `CostReceipt.notes` states that caveat at open. There is no
   "stream it through" option and never was; the only question a stream source poses is
   *where* the seekable copy lives and *how much* of the archive it holds (§2.3, §7).
 - **A member name becomes an argv token**, which makes the name a parsing surface for a
@@ -169,9 +169,9 @@ cut, prints "Unexpected end of archive" and exits nonzero. Until then archivey r
 body", and the RAR5 equivalents) and listed nothing. Only a file that ends before the
 header's declared bytes counts as a cut: a declared size that is invalid while the bytes
 are present (a RAR3 size below 7, a RAR5 size vint over 3 bytes, the RAR5 note's limit,
-which keeps a header under 2 MiB) stays `CorruptionError`. A cut exactly at a header
-boundary lists the members before the cut, then warns: RAR5 writers always close a
-volume with `ENDARC`, so a RAR5 walk that reaches end of file without one emits
+which keeps a header under 2 MiB) is a damaged header, not a cut (§4). A cut exactly at
+a header boundary lists the members before the cut, then warns: RAR5 writers always
+close a volume with `ENDARC`, so a RAR5 walk that reaches end of file without one emits
 `ARCHIVE_EOF_MARKER_MISSING` (`expected_marker="end_of_archive_block"`, `format="rar"`,
 `observed_kind="absent"`) once per archive after the members, naming the volumes that
 lacked it. That is TAR's missing-trailer rule: the listing completes, and
@@ -389,8 +389,15 @@ check, because they give the bytes the CRC covers, so a parse error in a header 
 CRC also fails counts as the same damage. With the fields unparsed the true CRC range is
 unknown, so that check uses the whole header, a deliberate approximation: it is exact
 except for a header with old comment subblocks (`FILE_COMMENT`), whose CRC stops before
-them. A bad declared size, and an invalid field under a matching CRC, still fail the
-open.
+them. An invalid field under a matching CRC still fails the open.
+
+*A header size that cannot be one* (RAR 1.5-4: under 7 bytes, or too small for the
+packed size its flags declare; RAR5: a size vint over 3 bytes) is read before the CRC
+that covers it, so it is the same damage: the members before it list, then the
+`CorruptionError` follows (`_RarHeaderSizeError`). There is no size to follow, so the
+walk stops there. Until 2026-12-22 it failed the open, though `unrar lb` 7.00 lists the
+members before it and a size one bit away, too large for the file, listed them as a cut.
+In a main header it still fails the open.
 
 *Volume sets.* The damaged header's size is not needed to find the next volume: its
 first header is at offset 0 of a separate file. So `needs_next_volume` is whatever the
@@ -1183,12 +1190,13 @@ conclusion — `-si[name]` is documented as "Read data from standard input", and
 An anonymous seekable `memfd` is therefore the one door left open, and it does not survive
 multi-volume (§2.2); bounding the copy rather than relocating it is §7.
 
-So the first member that cannot be read directly triggers a copy of the **entire archive**
-to `tempfile.mkstemp(suffix=".rar")` — mode `0600`, removed on reader close. For a
-non-path stream, `CostReceipt.notes` states that caveat **at open** (§7) —
-including when only stored members are read and the copy never happens. There is still
-no diagnostic. The copy itself is per-member, so a stored member costs nothing and the
-next compressed member in the same archive costs a full copy.
+So a member that cannot be read directly is copied to a synthetic archive in a temp file
+(mode `0600`): its packed bytes, or those of its solid stream up to it. The **entire
+archive** is copied only in the cases `CostReceipt.notes` lists, and for `unar`. For a
+non-path stream those notes state the caveat **at open** (§7), including when only
+stored members are read and nothing is copied. There is still no diagnostic. Measured
+over a source that counts reads (a 3.9 MB solid RAR of six members): the first member
+read 14 % of the archive, the third 47 %, the last all of it.
 
 **Explicit stream volumes wait for the same trigger.**
 `RarSpool._materialize_stream_volumes()` runs from `RarSpool.ensure_archive_path()` too,
@@ -1376,7 +1384,7 @@ the seekable reader's member building, verification and solid-pass demultiplexin
 - **Measured** (15 damage kinds each, members read back byte-exact; pinned in
   `tests/test_rar_salvage.py`): `many_list_store_nonsolid__.rar` 2 607 default, 2 608
   `unrar x`, 3 356 salvage; `many_list_store__.rar` 10 442 / 10 443 / 14 484; the same
-  256 files as RAR 2.9, 2 217 / 2 586 / 3 342.
+  256 files as RAR 2.9, 2 445 / 2 586 / 3 342.
 
 ## 3. In the wild
 
@@ -1573,7 +1581,7 @@ RAR-specific only. General extraction and name hazards are §2.4.
   files of a run, and keeps them last when a later run appends files, so only the file
   links have data after them in an archive `rar` wrote. The residual is future kinds
   whose emission `is_payload_file()` gets wrong.
-- **A stream source materializes the archive to disk.** The temp file is `0600` and the temp
+- **A stream source puts packed bytes on disk.** The temp file is `0600` and the temp
   volume directory `0700`, and both are removed on close; the exposure is disk space and
   lifetime, not readability by other users. `CostReceipt.notes` carries the caveat at open
   (§7).
@@ -1594,7 +1602,7 @@ RAR-specific only. General extraction and name hazards are §2.4.
 | Listing an archive works on a machine where reading it fails | **format** | The compressor is proprietary and its reference tool is non-free, so no distribution installs it by default and no pip extra can ship it (§1, §3). `PackageNotInstalledError` names it and names the lookalikes that will not be accepted |
 | `seekable_members=True` on a sequential solid pass is still a pipe | **archivey** | Random `open()` of an `unrar`-backed member respawns the process on a backward seek, the same reopen the other backends use. `stream_members()` is never seekable by design: those handles are a single-pass decode, and seeking would break it. The `seekable_members=True` you declared still holds — it promises what random `open()` can do |
 | Reading one member of a solid archive out of order decodes the whole archive, and doing it twice decodes it twice | **format** / **archivey** | No per-block boundaries to resume from (§1), and nothing caches the decode (§2.4). `AccessCost.SOLID` is the signal |
-| Handing over **any non-path stream** — a `BytesIO`, a file object, a network-backed reader — may write a full-size copy of the archive to `/tmp`; `cost.notes` says so at open | **archivey** | The RARLAB decompressor needs a path (§1). The copy waits for the first member `unrar` has to read, so listing writes nothing and a stored member (decrypted by archivey, if encrypted) is free; the next member the program has to read, such as a compressed one, is not. Open volume streams behave the same way and copy the whole set (§2.3). Bounding the copy to one member rather than moving it is §7 |
+| Handing over **any non-path stream** — a `BytesIO`, a file object, a network-backed reader — writes the packed bytes of the members `unrar` reads to `/tmp`; `cost.notes` says so at open | **archivey** | The RARLAB decompressor needs a path (§1). The copy waits for the first member `unrar` has to read, so listing writes nothing and a stored member (decrypted by archivey, if encrypted) is free; the next member the program has to read, such as a compressed one, is not. A read copies that member, or its solid stream up to it, and the whole archive only in the fallbacks §2.3 lists and for `unar`. How the copy got small is §7 |
 | A corrupt encrypted member can be reported as a wrong password | **library** / **archivey** | `unrar` reports both as exit 2/3 with empty output on RAR4 and exposes no signal to separate them — that half is upstream's. Resolving the ambiguity toward `EncryptionError` is ours and is reversible (§2.3) |
 | A 7-Zip SFX stub sitting beside a numbered split (`vol.exe` next to `vol.exe.001` / `vol.7z.001` / `vol.zip.001`) | **archivey** | Opening the stub follows that first volume. The stub is still not a sibling. An old-scheme SFX first volume (`name.exe` + `.r00`) is discovered as volume 1 of that `.rNN` set |
 | A RAR from a pipe or socket needs RARLAB `unrar` 7.00 or later, one volume, and one password for the pass; a RAR5 file copy is refused, and a failed member ends the data of the pass | **archivey** | §2.6: the source is read once, so nothing can be read again; nothing is buffered for you (ADR [0010](../decisions/0010-no-silent-buffer-nonseekable.md)) |
@@ -1827,11 +1835,32 @@ settled by reading more code. Distinct from §5, which is behaviour a caller alr
   (deprecated, no effect) went with the name model. An out-of-order solid `open()` still
   decodes the stream ahead of the member, which `AccessCost.SOLID` advertises.
 
+- **Batches of encrypted members (2026-12-22).** A nonsolid pass reads consecutive
+  encrypted members that share a password with one `unrar` run, as it does plaintext
+  ones (`_nonsolid_pass_batches`). `rar` writes one salt per archiving run, and `unrar`
+  derives the key once per salt and process, so 200 members of 27 KB took 6.2 s one at a
+  time and 0.27 s in one run (RAR 1.5-4: 3.5 s and 0.21 s). A run given a wrong password
+  prints nothing or garbage, which only a member's own read can tell from damage, so a
+  run starts only with a proven password. The proof is the RAR5 PswCheck, an `-hp`
+  archive's headers, or, in RAR 1.5-4, the CRC32 of the batch's smallest member, decoded
+  once. Without it the members are read one at a time and fail as `open()` does. A RAR5
+  record with no usable PswCheck is never batched. `unrar` prints plaintext, so a
+  tweaked RAR5 CRC32 is compared after `ConvertHashToMAC`.
+- **A password with a line break stays refused (maintainer, 2026-12-22, decision card in
+  the project thread of PR 2236).** `unrar` reads the password as one line. Decrypting
+  the packed bytes natively before writing the synthetic archive would read these
+  members, and any other. Measured, it is faster only for many small RAR5 members opened
+  one by one (100 members: 2.7 s to 0.7 s). It gains nothing from about 20 MB up, and
+  RAR 1.5-4 is slower, as the native key derivation takes about 110 ms. That is too
+  little for a second decryption path. A user with such a password, or another use for
+  decrypting first, would reopen it.
 - **Settled (0.4.0): the stream-source copy is small.** A read copies the member's
   packed bytes (nonsolid) or its solid stream up to the member into a synthetic archive
   with placeholder names (`internal/backends/rar/synthetic.py`); a pass copies batches
-  or runs of streams, and the whole archive only in the fallbacks §2.3 lists. Every copy
-  is charged to `SpoolLimits.max_bytes`. Design and measurements:
+  or runs of streams, and the whole archive only in the fallbacks §2.3 lists. Each
+  header is read again right before its data is copied: reading all the headers first
+  made a remote source fetch the archive twice. Every copy is charged to
+  `SpoolLimits.max_bytes`. Design and measurements:
   `openspec/changes/archive/2026-11-27-rar-synthetic-archives` (PR 1151). With `unrar`
   7.00 or later, the copies that would be whole (over 64 MiB, a member or solid chain
   the limit has no room for, a stream-source solid pass of several runs or whose whole

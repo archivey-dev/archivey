@@ -107,13 +107,13 @@ Seven codecs have magic at offset 0, declared on their codec descriptor in
 `internal/streams/codecs/` and aggregated by the detector: gzip `1f 8b`, bzip2 `BZh`,
 xz `fd 37 7a 58 5a 00`, lzip `LZIP`, zstd `28 b5 2f fd`, LZ4 `04 22 4d 18` (and its legacy
 stream `02 21 4c 18`), `.Z` `1f 9d`.
-zstd also matches behind a run of skippable frames ([`zstd-lz4.md`](zstd-lz4.md) §2.1).
-The other three have none that is safe to trust, and are found by a **content probe**
-that decodes a bounded sample: LZMA Alone, then zlib, then Brotli, in that order. The
-steps run strongest signal first — near magic, the SFX scan, far magic, content probes,
-extension — so a probe only sees what nothing stronger claimed. By default a probe runs
-only when the source's extension names its format; `always_probe_content=True` and
-`open_stream` run them all
+zstd and LZ4 (frame or legacy stream) also match behind a run of skippable frames
+([`zstd-lz4.md`](zstd-lz4.md) §2.1). The other three have none that is safe to trust,
+and are found by a **content probe** that decodes a bounded sample: LZMA Alone, then
+zlib, then Brotli, in that order. The steps run strongest signal first — near magic, the
+SFX scan, far magic, content probes, extension — so a probe only sees what nothing
+stronger claimed. By default a probe runs only when the source's extension names its
+format; `always_probe_content=True` and `open_stream` run them all
 ([`topics/detection.md`](../topics/detection.md) §2.6).
 [`topics/detection.md`](../topics/detection.md) has the order and why.
 
@@ -241,6 +241,33 @@ the bound that holds.
 `ArchiveInfo` has `member_count=1`, `format_version=None`, `comment=None` and
 `is_solid=False`.
 
+**In salvage mode a damaged stream can list more than one member**
+(`ArchiveyConfig(salvage=SalvageLimits())`, bzip2 and xz so far;
+`backends/single_file_salvage.py`). The default member comes first, unchanged. Then each
+run of units that decode after a gap (a *segment*, `streams/codecs/segments.py`) is a
+member of its own, `data.txt.segment-0002` for the first, flagged `MEMBER_NAME_UNKNOWN`
+with the segment's number and, when the xz index gives it, its decoded offset. The
+listing ends in the default member's error.
+
+- Finding segment `n + 1` takes decoding segment `n` to its end, so the listing cost is
+  `REQUIRES_DECOMPRESSION`, `member_count` is `None`, and an intact stream is decoded
+  once by `members()`. That decode counts toward `ListingLimits.max_decoded_bytes`.
+  `stream_members()` and extraction share their decode with the listing, except where an
+  accelerator read the segment, since it does not say which unit failed.
+- A segment's `size` is `None` when its end was damage and no structure gives the size.
+- A first unit that fails the open's one-byte probe does not raise when the codec's
+  magic is intact: the default member then holds no bytes. When the magic is gone too
+  and the format came from `format=` or the file's extension, there is no default
+  member, and the first one found is `.segment-0002`. When nothing is found, the open
+  raises as usual.
+- A first unit that does not decode also hides a TAR, CPIO or ar archive from detection,
+  which answers with the bare codec. In salvage mode a name such as `x.tar.bz2` then
+  decides (`detection._resolve_single_file_or_tar`), so the file lists its members and
+  not one segment of archive bytes. A stream with no name still lists the segment.
+  Damage that a unit's check finds only at its end can give a head of wrong bytes that
+  decodes; detection then keeps the bare codec, and `format=` names the container.
+- The other codecs read as the default and record `SALVAGE_UNAVAILABLE`.
+
 ### 2.3 Member data
 
 **The codec layer.** `open_codec_stream(codec, source, config=…)` returns an
@@ -343,10 +370,10 @@ trailer, zlib's Adler-32, the end of an xz stream, lzip member or LZMA Alone pay
 and the end the bzip2, zstd and LZ4 libraries report for one stream. For bzip2, LZMA
 Alone, zstd and LZ4, `FramedDecoder` in `internal/streams/codecs/framed_decoder.py` runs one
 library decompressor per stream and starts another only when the next bytes are that
-codec's magic (a zstd skippable frame counts), so a concatenated file still reads as one
-payload. LZMA Alone has no magic; the next bytes start a stream when the header's
-properties byte is one liblzma decodes and byte 13, the range coder's first byte, is
-zero, which every LZMA encoder writes and text almost never has. That is how
+codec's magic (a skippable frame counts, for zstd and LZ4), so a concatenated file still
+reads as one payload. LZMA Alone has no magic; the next bytes start a stream when the
+header's properties byte is one liblzma decodes and byte 13, the range coder's first
+byte, is zero, which every LZMA encoder writes and text almost never has. That is how
 `lzma.LZMAFile` reads a concatenated `.lzma` too, and a second stream's dictionary is
 checked against `max_decoder_memory` like the first. Past the end, zero bytes are
 padding, as `tar` pads its records, only when they run to the end of the file; the first

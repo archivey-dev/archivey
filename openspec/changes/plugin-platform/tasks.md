@@ -189,6 +189,8 @@
   "has an outer stream" property in place of the CLI's container list, the speed-up
   codecs and "may be replaced" as entry fields; a test that core's source names no
   moved format outside the hint table
+  (done: the policy's two tables, the speed-up codecs and "may be replaced", all read
+  from `format_table`; left: the two public queries and the source test)
 - [ ] 2.1 `ContainerFormat`, `StreamFormat`, `OptionalLibrary` as open string types and
   `CompressionAlgorithm` as an open non-string type, with core's constants;
   construction checks spelling only and touches no registry; membership is checked
@@ -210,7 +212,7 @@
 - [ ] 2.1g `format="ZIP"`, a mixed-case extension and a spelling alias still resolve,
   on an explicit open and in `format_availability()`
 - [ ] 2.2 Remove `PluginContainer`, `PluginStream` and the `Literal` spelling lists
-- [ ] 2.2a `ExtraKey` and the generic overloads on `MemberExtra` and
+- [x] 2.2a `ExtraKey` and the generic overloads on `MemberExtra` and
   `ArchiveInfoExtra`; key constants for every format; the 62 per-key overloads
   removed; the conformance check that a reader sets only declared keys (R3); the two
   `get()` overloads ahead of the `str` ones, under both type checkers; the `EXTRA_*`
