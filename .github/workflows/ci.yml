@@ -591,7 +591,7 @@ jobs:
     # One was cut off at 72% of the main test step after 17m40s (about 26 minutes
     # projected for the whole job); the other passed that step in 17m00s and was cut
     # off in the PPMd step. Passing runs that day took about 5 to 19 minutes. Linux keeps 20.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 35 || 20 }}
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos-') && 35 || 20 }}
     # Prerelease legs (matrix.prerelease) report but cannot fail the run: a CPython
     # release candidate, or a dependency with no wheel for it yet, is not a regression.
     # A row without the key compares null to true, which GitHub evaluates as false, so
@@ -613,7 +613,11 @@ jobs:
           - { os: ubuntu-latest, python-version: "3.16", install: core-only, prerelease: true }
           # macOS on the max Python (cross-platform path/symlink/junction surface; `test`
           # has Windows on the max, `test-daily` both on the min).
-          - { os: macos-latest, python-version: "3.15", install: all }
+          # On Intel: on 2026-12-22 GitHub was short of Apple silicon (macos-latest)
+          # runners. 10 of the queue's 25 runs of this leg got none ("The job was not
+          # acquired by Runner of type hosted"), and each failed its whole group. No
+          # Intel job failed that way. `test-daily` keeps a leg on macos-latest.
+          - { os: macos-15-intel, python-version: "3.15", install: all }
     # These rows have no `coverage` key: it evaluates to null, so the steps pass
     # --no-cov. actionlint reports the key as undefined here; that is expected.
     steps: *test-steps
