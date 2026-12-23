@@ -303,9 +303,10 @@ and says which in `ArchiveInfo.extra["iso.namespace"]`.
   first and reports `ARCHIVE_UNREAD_SESSION`.
 - **Damage:** ISO 9660 stores no checksums, so damaged data comes back without an error. A
   truncated image still opens when its folders survive, with the diagnostic
-  `ARCHIVE_EOF_MARKER_MISSING`, and only the files the cut reaches raise `TruncatedError`. A cut
-  that reaches the folders, or the UDF anchor at block 256, makes `open_archive` raise
-  `TruncatedError`.
+  `ARCHIVE_EOF_MARKER_MISSING`, and only the files the cut reaches raise `TruncatedError`. The
+  diagnostic stays off for raw sector images, `.cue` sheets and UDF-only images, and when only
+  padding is missing (up to 150 blocks). A cut that reaches the folders, or the UDF anchor at block
+  256, makes `open_archive` raise `TruncatedError`.
 
 Archivey also refuses folder trees that loop back on themselves. The details, and how `.cue`
 sheets and multisession discs are read, are in the

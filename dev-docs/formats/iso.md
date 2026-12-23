@@ -704,7 +704,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 
 | What you see | Where it lives | More |
 | --- | --- | --- |
-| A truncated image (an interrupted download) opens and lists, and only the files the cut reaches fail, with `TruncatedError` after the bytes that survive | **format** | Only the volume space size says how long the image should be: a shorter file is reported at open (`ARCHIVE_EOF_MARKER_MISSING`, §6), and files before the cut read normally (§4). A cut that reaches the metadata fails the open, with `TruncatedError` |
+| A truncated image (an interrupted download) opens and lists, and only the files the cut reaches fail, with `TruncatedError` after the bytes that survive | **format** | Only the volume space size says how long the image should be: a shorter file is reported at open (`ARCHIVE_EOF_MARKER_MISSING`; §6 has the exceptions), and files before the cut read normally (§4). A cut that reaches the metadata fails the open, with `TruncatedError` |
 | A damaged image returns damaged bytes | **format** | No checksum exists anywhere in ISO 9660 (§4) |
 | A zisofs2 member raises `UnsupportedFeatureError` on read | **archivey** | Only zisofs version 1 is decoded (§2.2) |
 | A symlink from genisoimage with a long target lists with `link_target=None` | **format** | genisoimage wraps the `SL` length; what follows the cut cannot be trusted (§3) |
