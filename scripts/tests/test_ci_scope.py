@@ -582,12 +582,27 @@ def test_two_linux_legs_stay_on_the_older_lts_image() -> None:
 
     assert ("ubuntu-24.04", "3.11", "all") in rows("test-pull-request")
     assert ("ubuntu-24.04", "3.11", "all-lowest") in rows("test-lowest")
-    for name in (
-        "test",
-        "test-main",
-        "test-pull-request",
-        "test-queue",
-        "test-lowest",
-        "test-daily",
-    ):
+    for name in ("test-pull-request", "test-daily"):
         assert jobs[name]["runs-on"] == "${{ matrix.os }}", name
+
+
+def test_the_queues_linux_jobs_wait_in_their_own_line() -> None:
+    """Each `runs-on` name appears to have its own line at GitHub. Pull requests ask for
+    ubuntu-latest, so every Linux job of a merge group asks for the same image by its
+    own name and does not wait behind them. Check names keep saying ubuntu-latest."""
+    yaml = pytest.importorskip("yaml")
+    jobs = yaml.safe_load(CI.read_text())["jobs"]
+    queued = {name: jobs[name] for name in ("gate", *_needs(jobs["gate"]))}
+    for file in ("docs-checks.yml", "approvals-merge-queue.yml"):
+        queued |= yaml.safe_load((CI.parent / file).read_text())["jobs"]
+    fixed = (
+        "${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}"
+    )
+    by_leg = (
+        "${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' "
+        "&& 'ubuntu-26.04' || matrix.os }}"
+    )
+    assert len(queued) > 12
+    for name, job in queued.items():
+        has_os = "os:" in yaml.safe_dump(job.get("strategy", {}))
+        assert job["runs-on"] == (by_leg if has_os else fixed), name

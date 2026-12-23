@@ -96,6 +96,14 @@ on:
 # shared (20 jobs at once, 5 of them macOS): full runs on every push kept the queue's
 # runs waiting for a runner until they timed out (2026-10-29). Dispatch this workflow on
 # a branch to run everything before queueing.
+#
+# In the merge queue, the Linux jobs ask for `ubuntu-26.04`, the image that ubuntu-latest
+# is today, by its own name. Each `runs-on` name appears to have its own line, and the
+# pull requests' jobs wait in ubuntu-latest's: in 69 merge groups from 2026-12-21 to 23,
+# the ubuntu-latest legs waited 17 minutes (median) for a runner, and the ubuntu-24.04 leg
+# created with them 1 minute. docs-checks.yml and approvals-merge-queue.yml do the same.
+# When ubuntu-latest moves to a newer image, change the name in all three.
+#
 # Pull request runs read the Actions caches saved on main, which only the daily run
 # saves now, so after a `uv.lock` change they may install cold until the next daily run
 # (or a dispatch on main).
@@ -115,7 +123,7 @@ jobs:
   # enforced.
   lint:
     name: Lint, type-check & script tests
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -150,7 +158,7 @@ jobs:
     # `test-pull-request` and the 3.11 [all-lowest] leg in `test-lowest`, which run on
     # ubuntu-24.04: the min Python and the dependency floor also keep the older LTS
     # image (GCC 13, libarchive 3.7, rpm 4) covered. Their check names say ubuntu-24.04.
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
     # Backstop for a hang outside a test (install/sync). A hung *test* fails much sooner via
     # pytest's per-test --timeout; this just bounds the whole job so it can't run for hours.
     # Windows gets 30: on 2026-11-16 the 3.15 [all] job here took 15m34s in all, and
@@ -564,7 +572,7 @@ jobs:
   scope:
     name: Scope
     if: github.event_name == 'merge_group' || github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -604,7 +612,7 @@ jobs:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
     timeout-minutes: 30 # see `test`
     env: *test-env
     strategy:
@@ -644,7 +652,7 @@ jobs:
       macos_ran: ${{ steps.macos.outputs.ran }}
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.full != 'false' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
     # On 2026-12-23 its first five queue runs on Intel took 30 to 38
     # minutes, and the three longest had stopped at a failed test with steps left to run.
     # On Apple silicon the same leg took 11 to 19 minutes.
@@ -683,7 +691,7 @@ jobs:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.lowest != 'false' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
     # 30, as in `test`: on 2026-12-22 installing p7zip took 3 minutes and the tests
     # ran slowly, so a 20-minute limit cut the main test step off at 93%, with no
     # failure up to there. The runs before took 14 to 19 minutes.
@@ -936,7 +944,7 @@ jobs:
       ${{ matrix.install == 'core' && 'core' || 'core + GIL-safe extras' }}
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -1030,7 +1038,7 @@ jobs:
     name: ${{ matrix.python }} / ${{ matrix.suite }}
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.full != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     # Two legs in parallel, each with its own limit: the suite without optional
     # packages (core-only), and with every one that installs on PyPy (extras). As one
     # job they had grown from 28 minutes (2026-11-14) to about 50 on a slow runner
@@ -1142,7 +1150,7 @@ jobs:
     name: Benchmark gate (structural) + LZO against liblzo2
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.scope.outputs.full != 'false') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -1213,7 +1221,7 @@ jobs:
       || contains(needs.*.result, 'cancelled')
       || (needs.test-queue.result != 'skipped' && needs.test-queue.outputs.macos_ran != 'true')) }}
     needs: [scope, lint, test, test-main, test-queue, test-lowest, free-threaded-concurrency, pypy, benchmark]
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: The macOS tests ran
