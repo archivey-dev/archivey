@@ -1329,18 +1329,25 @@ class PackagedCodec(PluginCodec):
                 reason="ArchiveyConfig.formats turns it off (providers= does not list "
                 "it)",
             )
+        library = (
+            StreamCodec.requirement_under(self, excluded)
+            if self.requirement is not None
+            else None
+        )
         if self.entry is None:
             from archivey.internal.autoload import missing_package
 
+            if library is not None and library.reason:
+                # The library is barred, or unusable on this interpreter: installing
+                # the package, or both, would not help.
+                return library
             missing = missing_package(self.package, self.name)
             both = self.hint.install_both if self.hint is not None else None
             if both and missing.install_hint == f"pip install {self.package}":
                 # One command brings the package and the library it decodes with.
                 missing = replace(missing, install_hint=both)
             return replace(missing, unlocks=(self.stream_name,))
-        if self.requirement is not None:
-            return StreamCodec.requirement_under(self, excluded)
-        return super().requirement_under(excluded)
+        return library or super().requirement_under(excluded)
 
 
 def _of_handler(flag: str) -> object:

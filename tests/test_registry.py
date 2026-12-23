@@ -7,6 +7,7 @@ and two simultaneous readers.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import importlib.util
 import io
@@ -19,7 +20,14 @@ from pathlib import Path
 
 import pytest
 
-from archivey import ArchiveFormat, format_availability, open_archive
+from archivey import (
+    ArchiveFormat,
+    ArchiveyConfig,
+    FormatPolicy,
+    format_availability,
+    open_archive,
+    open_stream,
+)
 from archivey.core import list_known_formats, list_supported_formats
 from archivey.cost import StreamCapability
 from archivey.exceptions import (
@@ -241,6 +249,40 @@ def test_a_package_that_brings_several_codecs_is_missing_once(
     ]
 
 
+def _lz4_unused_because(monkeypatch: pytest.MonkeyPatch, reason: str) -> None:
+    """As on an interpreter where archivey does not use lz4 for ``reason`` (PyPy), or on
+    one where it does, for ``""``."""
+    lz4 = stream_codec(codecs_module.Codec.LZ4)
+    assert lz4.requirement is not None
+    unused = dataclasses.replace(lz4.requirement, reason=reason)
+    monkeypatch.setattr(lz4, "requirement", unused)
+
+
+@pytest.mark.parametrize("why", ["policy", "interpreter"])
+def test_a_missing_package_is_not_the_advice_when_its_library_is_no_use(
+    monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """Installing archivey-compressors and lz4 fixes nothing where lz4 is turned off."""
+    monkeypatch.delitem(autoload._state.packages, "archivey-compressors", raising=False)
+    monkeypatch.setattr(autoload, "is_off", lambda: False)
+    monkeypatch.setattr(stream_codec(codecs_module.Codec.LZ4), "entry", None)
+    _lz4_unused_because(monkeypatch, "unused here" if why == "interpreter" else "")
+    config = ArchiveyConfig(
+        formats=FormatPolicy(exclude_libraries={"lz4"} if why == "policy" else ())
+    )
+    reason = "unused here" if why == "interpreter" else "exclude_libraries="
+    for fmt in (ArchiveFormat.SEVEN_Z, ArchiveFormat("raw_stream", "lz4")):
+        missing = format_availability(fmt, config=config).missing
+        (part,) = [part for part in missing if "lz4" in part.unlocks]
+        assert part.name == "lz4"
+        assert reason in part.reason
+    with pytest.raises(PackageNotInstalledError, match=reason) as raised:
+        open_stream(
+            io.BytesIO(b"\x04\x22\x4d\x18" + bytes(20)), format="lz4", config=config
+        )
+    assert "archivey-compressors" not in str(raised.value)
+
+
 def test_codecs_of_one_missing_package_share_one_command(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -249,6 +291,7 @@ def test_codecs_of_one_missing_package_share_one_command(
     monkeypatch.setattr(autoload, "is_off", lambda: False)
     for codec in (codecs_module.Codec.BROTLI, codecs_module.Codec.LZ4):
         monkeypatch.setattr(stream_codec(codec), "entry", None)
+    _lz4_unused_because(monkeypatch, "")
     parts = [
         part
         for part in format_availability(ArchiveFormat.SEVEN_Z).missing
