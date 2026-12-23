@@ -337,6 +337,9 @@ conservative answer.
 
 #### Scenario: Speed-up packages are reported apart from missing ones
 
+When one missing package would bring several of a container's member codecs, `missing`
+SHALL hold one entry for it, whose `unlocks` names them all.
+
 `faster_with` SHALL list the optional packages that are not installed and would only
 make reading the format faster: archivey reads the same data without them. They never
 change `support` and never appear in `missing`. A package is listed once, with the
