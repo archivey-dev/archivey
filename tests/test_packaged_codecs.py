@@ -51,6 +51,7 @@ from archivey.internal.registry import get_registry
 from archivey.internal.streams.codecs import registry as codec_registry
 from archivey.internal.streams.codecs.base import Codec
 from archivey.types import CompressionAlgorithm, FormatSupport
+from tests.conftest import requires
 from tests.plugin_packages import RAN, RECORD_RUN, install
 from tests.zip_legacy_build import build_zip, shrink_entry
 
@@ -570,6 +571,7 @@ def test_a_method_without_its_package_lists_and_is_refused(site: Path) -> None:
             archive.read(member)
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.usefixtures("method_hint")
 def test_the_package_s_method_decodes_the_members(site: Path) -> None:
     info = _install(site, _package(METHOD_MANIFEST))

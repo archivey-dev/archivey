@@ -14,7 +14,6 @@ import shutil
 import struct
 import subprocess
 import time
-import types
 from pathlib import Path
 from typing import Any
 
@@ -686,34 +685,17 @@ def test_the_call_says_that_a_pipe_goes_on_after_the_member(
     entry = dcl_implode_entry("a", data, coded=False, window_bits=6)
     raw = build_zip([entry], descriptor=True)
     seen: list[CodecCall] = []
-    make = zip_legacy_codec._decompressor
+    make = zip_methods._decompressor
 
     def spy(call: CodecCall, *args: Any) -> Any:
         seen.append(call)
         return make(call, *args)
 
-    monkeypatch.setattr(zip_legacy_codec, "_decompressor", spy)
+    monkeypatch.setattr(zip_methods, "_decompressor", spy)
     for source in (NonSeekableBytesIO(raw), io.BytesIO(raw)):
         with open_archive(source, pipe=isinstance(source, NonSeekableBytesIO)) as zf:
             assert [s.read() for _, s in zf.stream_members() if s] == [data]
     assert [c.input_runs_on for c in seen] == [True, False]
-
-
-@pytest.mark.parametrize("method", [8, 12, 14, 93, 98])
-def test_every_members_params_have_its_method(method: int) -> None:
-    """Each branch that sets a method's own settings, and the ones with none."""
-    from archivey.internal.backends.zip.reader import ZipReader
-
-    reader = object.__new__(ZipReader)
-    bodies = {
-        14: b"\x09\x14\x05\x00" + bytes((0x5D,)) + (1 << 16).to_bytes(4, "little")
-    }
-    bodies[98] = ((8 - 1) | (1 << 4)).to_bytes(2, "little")
-    loc = types.SimpleNamespace(flags=0x2)
-    params = reader._member_codec_params(
-        loc, io.BytesIO(bodies.get(method, b"")), method=method, size=10, keyed=False
-    )
-    assert (params.method_id, params.method_flags) == (method, 0x2)
 
 
 @pytest.mark.parametrize("method", [None, 1, 6])

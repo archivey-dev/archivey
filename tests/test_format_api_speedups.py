@@ -41,7 +41,7 @@ from archivey.internal.format_adapter import registration_scope
 from archivey.internal.streams.codecs import deps
 from archivey.speedups import SpeedupName
 from archivey.types import OptionalLibrary
-from tests.conftest import importorskip
+from tests.conftest import importorskip, requires
 from tests.test_codec_api import TOY, ToyDecompressor, ToyHandler
 from tests.test_format_api import ToyHandler as ToyaHandler, ToyReader, build_toya
 
@@ -489,6 +489,7 @@ class _DotZHandler(ToyHandler):
         return _LzwCodecDecompressor(call.speedup("lzw") or twin.Decompressor)
 
 
+@requires("archivey_legacy_formats")
 def test_the_guides_lzw_adapter_reads_a_whole_stream() -> None:
     with registration_scope():
         register_codec(_DotZHandler)
@@ -604,6 +605,7 @@ def test_a_failed_setup_closes_its_source_when_the_decoder_close_fails() -> None
     assert closed == ["decoder", "source"]
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.parametrize("cut", [2, len(_DOT_Z) - 1], ids=["header", "last-code"])
 def test_the_guides_lzw_adapter_reports_a_truncated_stream(cut: int) -> None:
     with registration_scope():
@@ -615,6 +617,7 @@ def test_the_guides_lzw_adapter_reports_a_truncated_stream(cut: int) -> None:
             stream.read()
 
 
+@requires("archivey_legacy_formats")
 def test_the_guides_lzw_adapter_keeps_the_output_before_a_truncation() -> None:
     with registration_scope():
         register_codec(_DotZHandler)
@@ -835,6 +838,7 @@ def test_first_speedup_objects_made_at_once_are_all_given_back(
     assert [c.closed for c in _FakeChild.made] == [1, 1]
 
 
+@requires("archivey_legacy_formats")
 def test_the_stateful_speedups_and_their_twins_have_close() -> None:
     from archivey_legacy_formats import unix_compress_decoder as lzw_twin
 

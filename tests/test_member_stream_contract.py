@@ -1201,7 +1201,7 @@ _UNTESTED: tuple[tuple[str, str], ...] = (
 )
 
 # archivey's own compressed forms, and its packages'.
-_STREAMS = (*core_names(StreamFormat), StreamFormat("pbzx"))
+_STREAMS = (*core_names(StreamFormat), StreamFormat("pbzx"), StreamFormat("Z"))
 _UNTESTED_FORMATS = {
     DOT_Z: "unix-compress",
     ArchiveFormat.LZMA_ALONE: "lzma-alone",

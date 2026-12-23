@@ -37,7 +37,7 @@ from archivey.exceptions import (
     ResourceLimitError,
     UnsupportedFeatureError,
 )
-from tests.conftest import requires, requires_zstd
+from tests.conftest import requires, requires_for, requires_zstd
 from tests.memory_util import traced_peak
 from tests.streams_util import DOT_Z, NonSeekableBytesIO
 
@@ -617,6 +617,7 @@ def _lzw_run_bomb(codes: int) -> bytes:
     return bytes(out)
 
 
+@requires("archivey_legacy_formats")
 def test_unix_compress_dictionary_memory_is_bounded() -> None:
     """A chunked read of a stream must not retain memory proportional to the output
     (DecoderLimits: a decoder's working set is what the cap is for; LZW's needs only
@@ -1065,6 +1066,7 @@ def _checksumless_codec(codec: str, raw: bytes) -> bytes:
     return lzma.compress(raw, format=lzma.FORMAT_ALONE)
 
 
+@requires_for("archivey_legacy_formats", "Z")
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize(
     "codec",

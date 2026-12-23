@@ -37,7 +37,7 @@ from archivey.internal.streams.codecs.bzip2_blocks import Bzip2BlockDecompressor
 from archivey.internal.streams.codecs.deflate_decoder import GzipDecoder, ZlibDecoder
 from archivey.internal.streams.decompressor_stream import probe_streams
 from archivey.internal.streams.native_memory import ZLIB_COPY_LEAKS
-from tests.conftest import requires
+from tests.conftest import requires, requires_for
 from tests.streams_util import NonSeekableBytesIO, ShortReadNonSeekable
 
 
@@ -461,6 +461,7 @@ def _shrink(data: bytes) -> bytes:
     return shrink(data)[0]
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.parametrize(
     ("codec", "compress"),
     [
@@ -674,6 +675,7 @@ def _lzop(data: bytes) -> bytes:
     return make_lzop(data)
 
 
+@requires_for("archivey_legacy_formats", "unix_compress", "shrink")
 @pytest.mark.parametrize(
     ("codec", "compress"),
     [

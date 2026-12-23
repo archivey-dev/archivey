@@ -197,6 +197,7 @@ def test_extraction_refuses_an_excluded_member(tmp_path: Path) -> None:
         reader.extract_all(tmp_path)
 
 
+@requires("archivey_legacy_formats")
 def test_the_default_policy_still_decodes_legacy_methods() -> None:
     with open_archive(io.BytesIO(_legacy_zip())) as reader:
         assert reader.read("shrunk.txt") == _DATA

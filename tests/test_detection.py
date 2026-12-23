@@ -476,6 +476,7 @@ def test_inner_tar_over_xz_is_tar_xz() -> None:
     assert info.format == ArchiveFormat.TAR_XZ
 
 
+@requires("archivey_legacy_formats")
 @requires("ncompress")
 def test_inner_tar_over_unix_compress_is_tar_z() -> None:
     """Bounded peek reader is seekable within its limit for inner-TAR upgrade."""

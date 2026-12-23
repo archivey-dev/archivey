@@ -42,7 +42,7 @@ from archivey.internal.backends.single_file_reader import SingleFileReader
 from archivey.internal.hashing import crc32_digest
 from archivey.internal.source import ArchiveSource, seeks_to_end_are_cheap
 from archivey.types import CompressionAlgorithm, CompressionMethod, HashAlgorithm
-from tests.conftest import requires, requires_zstd, zstd_backend
+from tests.conftest import requires, requires_for, requires_zstd, zstd_backend
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.lzop_build import make_lzop
 from tests.pbzx_util import make_pbzx
@@ -836,6 +836,7 @@ def test_non_seekable_gzip_streams_fine() -> None:
             assert stream.read() == b"streamed payload"
 
 
+@requires("archivey_legacy_formats")
 @requires("ncompress")
 def test_unix_compress_non_seekable_requires_streaming_mode() -> None:
     """Random access still needs a seekable source — same rule as gzip."""
@@ -844,6 +845,7 @@ def test_unix_compress_non_seekable_requires_streaming_mode() -> None:
         open_archive(NonSeekableBytesIO(data), format=DOT_Z)
 
 
+@requires("archivey_legacy_formats")
 @requires("ncompress")
 def test_unix_compress_non_seekable_streams_fine() -> None:
     data = make_unix_compress(b"lzw payload")
@@ -853,6 +855,7 @@ def test_unix_compress_non_seekable_streams_fine() -> None:
             assert stream.read() == b"lzw payload"
 
 
+@requires("archivey_legacy_formats")
 @requires("ncompress")
 def test_unix_compress_seekable_reads(tmp_path: Path) -> None:
     path = tmp_path / "data.Z"
@@ -1188,6 +1191,7 @@ def _codec_params(*, decode_only: bool = False) -> list:
     ]
 
 
+@requires_for("archivey_legacy_formats", ".Z")
 @pytest.mark.parametrize("contents", sorted(_NOT_A_STREAM))
 @pytest.mark.parametrize("suffix", _codec_params(decode_only=True))
 @pytest.mark.parametrize("seekable_members", [False, True])
@@ -1223,6 +1227,7 @@ def _assert_zeros_read_as_empty_lzma(
         assert not ar.diagnostics.counts
 
 
+@requires_for("archivey_legacy_formats", ".Z")
 @pytest.mark.parametrize("suffix", _codec_params())
 def test_undecodable_bytesio_raises_at_open(suffix: str) -> None:
     # A seekable stream source takes the SharedSource branch rather than the path one.
@@ -1236,6 +1241,7 @@ def test_undecodable_bytesio_raises_at_open(suffix: str) -> None:
         open_archive(io.BytesIO(b"\x00" * 40_000), format=fmt)
 
 
+@requires_for("archivey_legacy_formats", ".Z")
 @pytest.mark.parametrize("suffix", _codec_params())
 @pytest.mark.parametrize("seekable_members", [False, True])
 def test_valid_empty_stream_still_opens_and_reads_empty(
@@ -1555,6 +1561,7 @@ def test_a_standard_library_decompressor_source_is_not_peeked() -> None:
 _DEFLATE = (CompressionMethod(CompressionAlgorithm.DEFLATE),)
 
 
+@requires_for("archivey_legacy_formats", "Z")
 @pytest.mark.parametrize(
     ("make", "config", "expected"),
     [

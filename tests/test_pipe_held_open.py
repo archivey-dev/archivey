@@ -44,7 +44,7 @@ from archivey import (
     open_stream,
 )
 from archivey.types import ContainerFormat
-from tests.conftest import requires, requires_zstd, zstd_backend
+from tests.conftest import requires, requires_for, requires_zstd, zstd_backend
 from tests.streams_util import (
     DOT_Z,
     brotli_declared_metablock_header,
@@ -393,6 +393,7 @@ def _reads_to_the_last_byte_before_the_close(
     assert head + rest == data
 
 
+@requires_for("archivey_legacy_formats", "Z")
 @pytest.mark.parametrize("buffered", [False, True], ids=["raw", "buffered"])
 @pytest.mark.parametrize(("compress", "bare"), _ALL_CODECS)
 def test_a_compressed_file_reads_to_its_last_byte_before_the_writer_closes(
@@ -408,6 +409,7 @@ def test_a_compressed_file_reads_to_its_last_byte_before_the_writer_closes(
     )
 
 
+@requires_for("archivey_legacy_formats", "Z")
 @pytest.mark.parametrize(("compress", "bare"), _ALL_CODECS)
 def test_open_stream_reads_to_the_last_byte_before_the_writer_closes(
     compress: Callable[[bytes], bytes],
@@ -704,6 +706,7 @@ def test_a_detected_compressed_tar_yields_its_first_member_at_once(
     _first_member_reads_before_the_close(payload, None)
 
 
+@requires_for("archivey_legacy_formats", "Z")
 @pytest.mark.parametrize("buffered", [False, True], ids=["raw", "buffered"])
 @pytest.mark.parametrize(("compress", "bare"), _ALL_CODECS)
 def test_a_short_compressed_tar_yields_its_first_member_at_once(

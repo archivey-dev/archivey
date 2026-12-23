@@ -395,7 +395,7 @@ def test_registration_refuses_clashes(clean_registry: None) -> None:
     # built-in format.
     for container in map(
         ContainerFormat,
-        ("zip", "toya", "TOYA", "Zip", "xz", "raw-stream", "seven_z", "unix_compress"),
+        ("zip", "toya", "TOYA", "Zip", "xz", "raw-stream", "seven_z", "gzip"),
     ):
         plugin = type(
             "Clash",
@@ -1388,7 +1388,10 @@ def _compress(method: CompressionAlgorithm, data: bytes) -> bytes:
         pytest.param(CompressionAlgorithm.ZSTD, marks=requires_zstd()),
         pytest.param(CompressionAlgorithm.LZ4, marks=requires("lz4")),
         pytest.param(CompressionAlgorithm.BROTLI, marks=requires("brotli")),
-        pytest.param(CompressionAlgorithm.LZW, marks=requires("ncompress")),
+        pytest.param(
+            CompressionAlgorithm.LZW,
+            marks=requires("ncompress", "archivey_legacy_formats"),
+        ),
         pytest.param(CompressionAlgorithm.BZIP3, marks=requires("bz3")),
     ],
 )

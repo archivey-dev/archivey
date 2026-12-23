@@ -690,6 +690,7 @@ def test_an_lzw_state_refuses_every_call_after_a_panic(
     assert _FakeLzw.calls == 1
 
 
+@requires("archivey_legacy_formats")
 @requires("ncompress")
 def test_a_panic_in_a_z_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake(monkeypatch, lzw=1)
@@ -1265,6 +1266,7 @@ def _fake_zip_legacy(
     return built
 
 
+@requires("archivey_legacy_formats")
 def test_legacy_zip_methods_read_through_the_kernel_unless_switched_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1286,6 +1288,7 @@ def test_legacy_zip_methods_read_through_the_kernel_unless_switched_off(
     assert built == []
 
 
+@requires("archivey_legacy_formats")
 def test_a_panic_in_the_zip_legacy_kernel_is_corruption_caused_by_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1460,6 +1463,7 @@ def test_z_seeks_back_through_clear_points_with_the_kernel() -> None:
                 assert stream.read(1000) == data[at : at + 1000]
 
 
+@requires("archivey_legacy_formats")
 @requires("ncompress")
 @pytest.mark.parametrize("twin", [False, True], ids=["kernel", "twin"])
 def test_a_finished_z_decoder_is_not_fed_again(twin: bool) -> None:
@@ -1567,6 +1571,7 @@ def _params(fn: Callable[..., object]) -> list[tuple[str, object, object]]:
     ]
 
 
+@requires("archivey_legacy_formats")
 def test_the_switch_gives_the_same_signature_on_both_sides() -> None:
     """A constructor from the switch has its parameters, names, kinds and defaults,
     whichever side it is: a wrong keyword fails on both."""
@@ -1621,6 +1626,7 @@ def _z_with_a_bad_last_code() -> tuple[bytes, bytes]:
     return bytes(raw), data
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.parametrize("twin", [False, True], ids=["kernel", "twin"])
 def test_a_bad_code_met_by_the_final_pass_still_raises(
     twin: bool, tmp_path: Path
@@ -1673,7 +1679,7 @@ def _z_points(make: Callable[..., object], raw: bytes) -> tuple[bytes, list]:
 
 
 @needs_speedups
-@requires("ncompress")
+@requires("ncompress", "archivey_legacy_formats")
 def test_z_clear_points_match_and_restart_with_the_kernel() -> None:
     rng = random.Random(3)
     # Text, then random bytes: the ratio drops, so compress writes CLEAR codes.
@@ -1723,7 +1729,7 @@ def _drive_lzw(d: kernels.LzwDecompressor, data: bytes, cap: int) -> tuple:
 
 
 @needs_speedups
-@requires("ncompress")
+@requires("ncompress", "archivey_legacy_formats")
 def test_lzw_bad_code_inside_flush_raises_from_the_next_call() -> None:
     """A bad code met by ``flush()`` after some output: ``flush()`` returns that
     output and the next call raises, in the kernel and its Python twin alike."""
@@ -1748,6 +1754,7 @@ def test_lzw_bad_code_inside_flush_raises_from_the_next_call() -> None:
     assert inside_flush > 0
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.parametrize("twin", [False, True], ids=["kernel", "twin"])
 def test_lzw_drained_to_eof_raises_a_bad_code_one_flush_returns(twin: bool) -> None:
     """The archivey-speedups README's example: ``flush()`` called until ``eof`` raises
@@ -2437,6 +2444,7 @@ def test_dmg_in_the_child_reads_the_same(name: str, child_builds: list[str]) -> 
 
 
 @needs_speedups
+@requires("archivey_legacy_formats")
 def test_legacy_zip_members_read_the_same_through_the_zip_legacy_kernel(
     child_builds: list[str],
 ) -> None:
