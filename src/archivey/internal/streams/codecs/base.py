@@ -780,11 +780,11 @@ class StreamCodec:
         """Whether this codec's exact magic sits behind a structural prefix it defines.
 
         Default: this codec's magic, if it has one, starts at the offset the magic table
-        declares. zstd overrides this — a run of skippable frames may legally precede its
-        first regular frame, and their declared sizes make the walk exact arithmetic over
-        already-peeked bytes (see ``zstd_framing``). A hit is an exact magic match, so
-        detection reports it as one; it is not a magic-table entry because the structural
-        prefix alone must not be claimed as the format.
+        declares. zstd and LZ4 override this: a run of skippable frames may legally
+        precede their first real frame, and their declared sizes make the walk exact
+        arithmetic over already-peeked bytes (see ``skippable_frames``). A hit is an
+        exact magic match, so detection reports it as one; it is not a magic-table entry
+        because the structural prefix alone must not be claimed as the format.
         """
         return False
 

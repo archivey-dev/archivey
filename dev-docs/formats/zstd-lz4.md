@@ -69,15 +69,13 @@ of it is read, so a legacy `.tar.lz4` whose first block compresses to more than 
 (incompressible data at the start of the tar) stays bare `LZ4` unless its name says
 `.tar.lz4`. A frame's blocks decode as they arrive, so no frame file is affected.
 
-For zstd, detection also walks a leading run of skippable frames
-(`streams/codecs/zstd_framing.py`): each declares its size, so the next frame's offset is
-arithmetic, with nothing decoded. A regular frame must follow. A source of only skippable
+Detection also walks a leading run of skippable frames, for both formats
+(`streams/codecs/skippable_frames.py`): each declares its size, so the next frame's
+offset is arithmetic, with nothing decoded. A real frame must follow (or a legacy LZ4
+stream), and its magic says which format this is. A source of only skippable
 frames has no payload and is not claimed, since claiming it would open a fabricated empty
 member. The walk stays inside the peeked prefix: a skippable frame larger than that ends it
 with no answer rather than extending the read.
-
-LZ4 has no such walk, so an LZ4 file that starts with a skippable frame is not detected by
-content; named `.lz4`, it opens through the extension.
 
 ### 2.2 Open and list
 
@@ -176,7 +174,7 @@ Measured with the tools listed on [`single-file.md`](single-file.md) §3.
 | `lz4`, `lz4 -BD`, two frames concatenated | Reads |
 | `lz4 --content-size` | Reads; `size=None` |
 | An LZ4 file followed by `junk` | Reads, then `ARCHIVE_TRAILING_DATA` |
-| An LZ4 frame behind a skippable frame, no extension | Not detected |
+| An LZ4 frame or `lz4 -l` output behind a skippable frame, no extension | Detected and read, as `lz4 -dc` does |
 | `lz4 -l` of a tar starting with 3 MiB of incompressible data, no extension | `LZ4`, not `TAR_LZ4`: the first block is over the inner-TAR probe's 1 MiB (§2.1) |
 | `lz4 -l` (legacy frame, magic `02 21 4c 18`), one block and several | Detected and read |
 | `lz4 -l` output, a modern frame and another `lz4 -l` output concatenated | Reads, as `lz4 -dc` does |
@@ -258,7 +256,6 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | `member.size` is `None` although the frame header has a content size | **archivey** | One frame's size is not the file's (§1, §7) |
 | A damaged `lz4 -l` file can read with no error | **format** | The legacy stream has no checksum (§2.3) |
 | An `lz4 -l` file cut between two blocks reads short with no error | **format** | The legacy stream has no end mark (§2.3) |
-| An LZ4 file starting with a skippable frame is not detected by content | **archivey** | The skippable-frame walk is zstd's only |
 | A damaged `--no-check` file reads with no error | **format** | No checksum (§1) |
 | A file `zstd -t` refuses reads, with `ARCHIVE_TRAILING_DATA` | **archivey** | Bytes after the last frame are reported, not refused ([`single-file.md`](single-file.md) §6); `DiagnosticPolicy.STRICT` raises |
 | A backward seek in a single-frame zstd or LZ4 file re-decodes from the start | **format** / **archivey** | zstd: nothing in the stream to resume from. LZ4: a frame's blocks are not used as points, so its checksums stay checked (§2.3) |
@@ -269,7 +266,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | Choice | Why | Rejected |
 | --- | --- | --- |
 | zstd through `compression.zstd`, with `backports.zstd` before Python 3.14 (PR #24, ADR 0009) | The standard library's API, so the backport disappears with 3.13; truncation raises; backward seeks work | `zstandard`, which returned a short read with no error on a cut frame and could not seek backward; `pyzstd`, whose API became `compression.zstd` |
-| Walk skippable frames at detection, but require a regular frame (PR #270) | The seekable-zstd format puts a skippable frame first; a file of only skippable frames has no content | Registering the sixteen skippable magics as zstd, which would claim an empty file |
+| Walk skippable frames at detection, but require a regular frame (PR #270) | The seekable-zstd format puts a skippable frame first; a file of only skippable frames has no content | Registering the sixteen skippable magics as zstd or LZ4, which would claim an empty file |
 | Keep the walk inside the peeked prefix | A skippable frame can declare 4 GiB, and seeing past it is not worth a longer read | Extending the peek |
 | LZ4 through `lz4.frame` | The maintained binding | Writing a frame decoder |
 | The legacy LZ4 stream through `lz4.block`, framed in archivey | Its framing is a magic and a size per block, and `lz4.block` is in the package already installed | Refusing it with `UnsupportedFeatureError`, which would leave kernel images unreadable |
@@ -298,7 +295,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | --- |
 | Both read as one member |
 | A cut zstd frame is `TruncatedError` |
-| Skippable frames before a regular frame; alone they are not a claim; the walk stays in the prefix |
+| Skippable frames before a zstd or LZ4 frame; alone they are not a claim; the walk stays in the prefix |
 | Backward seeks re-decode and are reported |
 | Frame starts and the seekable-zstd table give resume points and the size; a bad table degrades; the table is trusted |
 | zstd as a ZIP method |
@@ -306,8 +303,6 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | A frame after zero bytes is trailing data, and strict refuses it; zeros at the end and frames with nothing between them stay silent |
 | The legacy LZ4 stream: detection, blocks, concatenation, padding, the size bound, corruption and truncation |
 | `pyzstd` is not a runtime dependency |
-
-The LZ4 skippable-frame gap has no test; it was measured with the tools in §3.
 
 **Building fixtures.** `compression.zstd` or `backports.zstd` and `lz4.frame` write both
 formats; `tests/streams_util.py::make_seekable_zstd` adds a seek table. `zstd`, `pzstd` and `lz4` install from the distribution.
@@ -322,7 +317,8 @@ formats; `tests/streams_util.py::make_seekable_zstd` adds a seek table. `zstd`, 
   [ADR 0008](../decisions/0008-single-accelerator-rapidgzip.md) ·
   [`library-analysis.md`](../library-analysis.md) §zstd, §lz4
 - Code: `internal/streams/codecs/zstd_codec.py` (`ZstdCodec`), `lz4_codec.py`
-  (`Lz4Handler`, public names only) · `internal/streams/codecs/zstd_framing.py` ·
+  (`Lz4Handler`, public names only) · `internal/streams/codecs/skippable_frames.py` ·
+  `internal/streams/codecs/zstd_framing.py` ·
   `internal/streams/codecs/zstd_seek_table.py` · `internal/streams/codecs/lz4_worker.py`
   · `internal/streams/codecs/mozlz4_codec.py` ·
   `internal/streams/codecs/mozlz4_worker.py`

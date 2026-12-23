@@ -38,6 +38,7 @@ from archivey.internal.streams.codecs.lzo_decoder import (
     lzo1x_decompress_python,
     parse_lzop_header,
 )
+from archivey.types import LzopExtra
 
 if TYPE_CHECKING:
     from archivey.speedups import BlockDecompress
@@ -182,6 +183,7 @@ class LzopHandler(CodecHandler):
     # handler cannot declare and ``register_codec`` would refuse. Core's table gives
     # it (``core_handler``).
     magic = (Magic(0, LZOP_MAGIC),)
+    extra_keys = (LzopExtra.ORIGINAL_FILENAME,)
     # A further file may follow the first's end block, as ``lzop -d`` reads it.
     concatenated = True
     # lzop compresses every block on its own: a decode can start at any block.
@@ -214,7 +216,7 @@ class LzopHandler(CodecHandler):
         return StoredMetadata(
             name=name,
             name_encoding="latin-1" if name and latin1 else None,
-            name_key="lzop.original_filename" if name else None,
+            name_key=LzopExtra.ORIGINAL_FILENAME if name else None,
             # 0 is what lzop writes for standard input. lzop 0x0940 and later store
             # 64 bits.
             modified=_unix_time(header.mtime) if header.mtime > 0 else None,

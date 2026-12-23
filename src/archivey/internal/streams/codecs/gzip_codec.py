@@ -37,6 +37,7 @@ from archivey.internal.timestamps import unix32_to_datetime
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
+    GzipExtra,
     MagicSignature,
     StreamFormat,
 )
@@ -253,7 +254,7 @@ class GzipCodec(_DeflateFamilyCodec):
         # A file shorter than header + trailer has no trailer to read.
         trailer = ctx.peek_trailer(_GZIP_MIN_MEMBER)
         if trailer is not None:
-            member.extra["gzip.isize"] = int.from_bytes(trailer[-4:], "little")
+            member.extra[GzipExtra.ISIZE] = int.from_bytes(trailer[-4:], "little")
         flg = header[3]
         mtime = int.from_bytes(header[4:8], "little")
         if mtime != 0:
@@ -272,4 +273,4 @@ class GzipCodec(_DeflateFamilyCodec):
             if end != -1:
                 name_bytes = header[pos:end]
                 member.raw_name = name_bytes
-                member.extra["gzip.original_filename"] = name_bytes.decode("latin-1")
+                member.extra[GzipExtra.ORIGINAL_FILENAME] = name_bytes.decode("latin-1")
