@@ -13,7 +13,7 @@ from __future__ import annotations
 import typing
 from typing import TYPE_CHECKING
 
-from archivey.exceptions import ArchiveyError, UnsupportedFeatureError
+from archivey.exceptions import UnsupportedFeatureError
 from archivey.formats import CodecCall, CodecHandler
 from archivey.speedups import ZipLegacyFactory
 from archivey_legacy_formats.zip_methods_decoder import (
@@ -32,16 +32,11 @@ else:
 
 class _LegacyHandler(CodecHandler):
     """What the four share: a member method only, decoded forward only, where a corrupt
-    code raises only once the bytes before it are handed out."""
+    code raises only once the bytes before it are handed out. Both decoders raise
+    archivey's own exceptions, so there is none to translate."""
 
     concatenated = False
     holds_back_errors = True
-
-    @override
-    def translate_exception(self, exc: Exception) -> ArchiveyError | None:
-        # Both decoders raise archivey's own exceptions.
-        del exc
-        return None
 
 
 def _decompressor(

@@ -141,6 +141,8 @@ _PAYLOAD_EVAL = re.compile(
 # ``eval`` of the script's own variables (``"$script" $scriptargs``), not a command.
 _VARIABLE_EVAL = (b"$", b"\\$", b'\\"')
 
+# These four, spelled and not constants of ``StreamFormat``: their codecs leave archivey
+# for packages too, and a constant that leaves is deprecated.
 _UNIX_COMPRESS = StreamFormat("Z")
 _COMPRESSORS: dict[bytes, StreamFormat] = {
     b"gzip -cd": StreamFormat.GZIP,

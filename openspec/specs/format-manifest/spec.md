@@ -92,9 +92,9 @@ A plugin SHALL add and never take over:
   has SHALL be refused, and the package's other formats kept;
 - an extension that is taken, alone or in a compressed pair of a sequential format,
   SHALL be left out, and the format kept;
-- a format MAY refine only a format of the same manifest (`refines`, a check by dotted
-  path). A check that raises SHALL count as no and log a warning that names it, and the
-  file stays the wider format;
+- a format MAY refine only an earlier format of the same manifest (`refines`, a check by
+  dotted path). A check that raises SHALL count as no and log a warning that names it,
+  and the file stays the wider format;
 - detection SHALL ask core's signals first, then each package's in the order of
   registration, and a longer signature goes ahead only of the same package's, inside a
   compression stream too.
@@ -220,9 +220,10 @@ Finding packages SHALL import and run nothing of them.
 
 The manifest SHALL state the plugin API it needs, `api = "MAJOR.MINOR"`. archivey
 accepts it when its own major is equal and its own minor is not lower. The `api` line
-and the names of the formats, codecs and methods SHALL be read for any version; the rest only for an
-accepted one, where an unknown key or a value of the wrong shape SHALL make the manifest
-unreadable. Every dotted path in a manifest SHALL begin with the manifest's own package.
+and the names of the formats, codecs and methods SHALL be read for any version; the rest
+only for an accepted one, where an unknown key or a value of the wrong shape SHALL make
+the manifest unreadable. Every dotted path in a manifest SHALL begin with the manifest's
+own package.
 
 Each package SHALL have one outcome, with a reason for every outcome but the first. One
 package's fault SHALL NOT change another's outcome, nor raise.

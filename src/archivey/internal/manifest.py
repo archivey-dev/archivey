@@ -132,13 +132,17 @@ def read_manifest(data: bytes, *, package: str) -> Manifest:
     if not names:
         raise ManifestError("it lists no [[format]], [[codec]] or [[method]]")
     formats = tuple(_format(t, package=package, api=api) for t in tables["format"])
+    earlier: list[ArchiveFormat] = []
     for entry in formats:
         for base, _check in entry.refines:
-            if base == entry.format or base.container not in envelope.names:
+            # Formats are registered in this order, and a check goes with the wider
+            # format's entry, which has to be there by then.
+            if base not in earlier:
                 raise ManifestError(
                     f"format {entry.format.container.value!r}: refines names "
-                    f"{base.container.value!r}, which is no other format of this file"
+                    f"{base.container.value!r}, which is no earlier format of this file"
                 )
+        earlier.append(entry.format)
     return Manifest(
         api,
         envelope.names,

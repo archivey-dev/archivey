@@ -1321,8 +1321,9 @@ with open_archive("a.zip", config=MY_ZIP) as reader:
 The replacement is an indexed plugin whose `format` is the built-in one, here
 `ArchiveFormat.ZIP`, and it declares no `extensions`, `magic` or `probe`: the file is
 found by the built-in detection, which does not change. `reader.format` is the built-in
-format and `format_info.provider` is `"archivey"`. ZIP, 7z, RAR, ISO, SquashFS, XAR, CAB, LHA, ARJ
-and DMG can be replaced. `FormatPolicy` checks the plugin when it is built, so a plugin that does
+format and `format_info.provider` is `"archivey"`, or for XAR and CAB the package that reads them,
+`"archivey-package-formats"`. ZIP, 7z, RAR, ISO, SquashFS, XAR, CAB, LHA, ARJ and DMG can be
+replaced. `FormatPolicy` checks the plugin when it is built, so a plugin that does
 not fit fails there, before any open.
 
 The replacement gets what any indexed plugin gets: a source that can seek, from the
@@ -1890,18 +1891,18 @@ The other keys of a format are optional:
 
 `refines` is for a narrower format, whose files another format of your package would also match: a
 `.zoopkg` that is a `.zoo` archive with a certain first member. `format` names the wider one, which
-has to be in the same manifest, and `check` is the path of a function `(peek, name) -> bool`.
-`peek(end)` returns the first `end` bytes of the file, or fewer if it is short or can't seek, and
-`name` is the file's name or `None`. It runs every time the wider format's signature matches, so
-keep what it reads small.
+has to come before it in the same manifest, and `check` is the path of a function
+`(peek, name) -> bool`. `peek(end)` returns the first `end` bytes of the file, or fewer if it is
+short or can't seek, and `name` is the file's name or `None`. It runs every time the wider format's
+signature matches, so keep what it reads small.
 
 archivey goes by the manifest. The handler needs only `format`, and may leave the other attributes
 at their defaults. If it does set one, the manifest has to say it too: archivey refuses to open the
 file otherwise, and the error names the key. A key archivey doesn't know is an error, so a typo
 doesn't go unnoticed. Don't call `register_format()` for the same format too: it is taken by then.
 
-A [codec](#adding-a-codec), a type of compressed file, goes in a `[[codec]]` table, and a manifest
-may have both kinds:
+A [codec](#adding-a-compression-format), a type of compressed file, goes in a `[[codec]]` table, and
+a manifest may have both kinds:
 
 ```toml
 [[codec]]
