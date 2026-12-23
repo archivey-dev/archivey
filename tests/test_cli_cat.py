@@ -382,7 +382,6 @@ def test_cat_blames_a_failed_stdout_write_on_the_output(
     assert lines == ["archivey: No space left on device"]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
 class _ShortWrites(io.RawIOBase):
     """A raw stdout, as under ``PYTHONUNBUFFERED=1``: a write takes at most ``most``
     bytes and returns how many. Once ``room`` bytes are in, it acts as ``when_full``."""
@@ -396,7 +395,7 @@ class _ShortWrites(io.RawIOBase):
     def writable(self) -> bool:
         return True
 
-    def write(self, data: Buffer) -> int | None:  # type: ignore[override]
+    def write(self, data: Buffer) -> int | None:
         left = self._room - len(self.data)
         if not left:
             if self._when_full is not None:
@@ -451,6 +450,7 @@ def test_cat_fails_when_stdout_takes_only_part_of_the_data(
     assert err.getvalue() == f"archivey: {message}\n"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
 def test_cat_into_a_closed_pipe_exits_141(tmp_path: Path) -> None:
     path = tmp_path / "big.gz"
     path.write_bytes(gzip.compress(b"y\n" * 4_000_000, compresslevel=1))

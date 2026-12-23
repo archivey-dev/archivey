@@ -426,7 +426,8 @@ def _run_cat(args: argparse.Namespace, common: _Common) -> int:
     out = common["out"]
     buffer = getattr(out, "buffer", None)
     if buffer is None:
-        # An in-process caller's text-only stream (a StringIO): no bytes can go there.
+        # An in-process caller's text-only stream (a StringIO), or no stdout at all
+        # (`>&-`, `_MissingStdout`): no bytes can go there.
         raise CliError("cat needs a binary standard output", code=EXIT_USAGE)
     # Nothing is written to the text layer first, but flush it anyway so its bytes
     # could never land after the binary ones.
