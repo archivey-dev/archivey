@@ -464,7 +464,7 @@ forthcoming without implementing them.
 | Case | Expected |
 | --- | --- |
 | `t` | Means `test` (integrity), not create |
-| Unknown verb `hash` / `create` / `convert` before implementation | Usage error naming the verb as unavailable (not a silent fallthrough to `list`) |
+| Unknown verb `hash` / `create` / `convert` before implementation, with any arguments | Usage error naming the verb as unavailable (not a silent fallthrough to `list`) |
 
 ### Requirement: exit codes are argparse-aligned with a policy-refusal code
 
@@ -511,6 +511,7 @@ a failure and MUST NOT assume `1` is the only failure code.
 | `archivey extract --abort-on name-sanitized <archive>` that blocks a member, then stops on a rewritten name | No report is returned, so the `WARNING: Skipping …` line for the blocked member is printed before the stop line, and the stop counts it as blocked |
 | Ctrl-C during `archivey test` or `archivey extract`, including between members of the read pass | Prints `interrupted`; exit `130` |
 | Any verb whose stdout or stderr pipe closes while it writes (`archivey t big.zip 2>&1 \| head -1`) | Stops without a message or traceback; exit `141`, so a `test` that had not finished verifying does not report success |
+| A verb started with stdout or stderr closed (`archivey t a.zip >&-`) | Runs as usual when it has nothing to write there, or stderr is the one closed; output with no stdout to go to is a failure, exit `1` (`cat`: `2`). argparse's help and usage text go to stderr instead, and with neither stream open they are dropped and the exit code is unchanged |
 | `archivey --help \| true`, or a usage error whose stderr pipe is closed | No message or traceback; exit `141` (not `0` or `2`) |
 
 ### Requirement: read-once paths open in streaming mode

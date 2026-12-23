@@ -214,6 +214,7 @@ from archivey.types import (
     MemberExtra,
     MemberStreams,
     MemberType,
+    SevenZExtra,
     SpecialFileType,
     Verification,
 )
@@ -2982,7 +2983,7 @@ class SevenZipReader(BaseArchiveReader):
             stream_capability=StreamCapability.SEEKABLE,
             solid_block_count=solid_blocks if self._archive.is_solid else None,
         )
-        info_extra = ArchiveInfoExtra({"7z.volume_count": self._volume_count})
+        info_extra = ArchiveInfoExtra({SevenZExtra.VOLUME_COUNT: self._volume_count})
         return ArchiveInfo(
             format=ArchiveFormat.SEVEN_Z,
             format_version=f"{self._archive.major_version}.{self._archive.minor_version}",

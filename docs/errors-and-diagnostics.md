@@ -446,8 +446,8 @@ the archive:
 - `MEMBER_NAME_DUPLICATE` and `MEMBER_READERS_DISAGREE` report shapes that ordinary archives have
   and that other tools read differently, such as two members with one name. They matter when you
   compare archivey with another reader.
-- `SOURCE_CHANGE_UNDETECTABLE` is recorded each time you open a remote archive whose store can't
-  pin a version.
+- `SOURCE_CHANGE_UNDETECTABLE` is recorded each time you open a remote archive and archivey can't
+  tell whether the file is replaced while it reads.
 - `SALVAGE_UNAVAILABLE` says how archivey took your salvage request, not what the archive holds.
 
 `logging.basicConfig()` and the `archivey` command without `-v` show only warnings, so these print

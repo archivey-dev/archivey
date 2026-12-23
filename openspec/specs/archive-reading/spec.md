@@ -233,7 +233,8 @@ re-decode from block start) stays under `AccessCost` / `solid_block_count` /
 logical `ArchiveReader`:
 
 - **Single path in a volume set** (e.g. `name.7z.001`, `name.exe.001`,
-  `name.tar.gz.part01`, `name.part1.rar`, `name.part1.sfx`, `name.rar` + `name.r00`…, or
+  `name.tar.gz.part01`, `name.part1.rar`, `name.part1.sfx`, `name.rar` + `name.r00`…,
+  `name.arj` + `name.a01`… (`format-arj`), or
   an old-scheme SFX first volume `name.exe` / `name.sfx` + `name.r00`): discover
   siblings in natural order. When two files carry the same part number in different zero
   padding (`q.part2.rar` and `q.part02.rar`, `x.7z.002` and `x.7z.0002`, `x.tar.part2`
@@ -312,7 +313,7 @@ header and no label anywhere, `UnsupportedFeatureError`); a set in GNU tar's POS
 format
 (`g` headers with `GNU.volume.*` records) SHALL raise `UnsupportedFeatureError`. Any
 other list of two or more sources that are not named parts of one byte-slice set
-SHALL be read only as a multi-volume format (7z, RAR, ZIP), and any other detected
+SHALL be read only as a multi-volume format (7z, RAR, ZIP, ARJ), and any other detected
 format SHALL raise `UnsupportedFeatureError`, since nothing says the sources are one
 file. RAR parses self-describing volumes in order and stitches
 boundary-spanning members. Incomplete/out-of-order sets SHALL raise
@@ -1063,10 +1064,8 @@ advancing a closed pass SHALL end the iteration. Closing a pass that is executin
 logic; `open()` SHALL keep returning `ArchiveStream` after following.
 
 **Hardlinks (positional):** most recent matching target **strictly before** the
-link (TAR/RAR5 model). Malformed later-only source: RA falls back to the later
-member (extraction recovers — see `format-tar`); streaming cannot resolve forward
-and fails per `OnError`. Modes SHALL agree on hardlink resolution for the same
-archive.
+link (TAR/RAR5 model). A link whose only such member comes later has no target.
+Modes SHALL agree on hardlink resolution for the same archive.
 
 **Symlinks:** RA → the current matching target (the last overall, except where
 `get()` says otherwise); streaming → latest seen so far
@@ -1125,7 +1124,7 @@ that one `open()` operation.
 | Hardlink → `../a` or `/../a`, archive holds a member of that name | Resolves to that member |
 | Duplicate names, hardlink | Most recent occurrence strictly before the link |
 | Duplicate names, symlink (RA) | The current occurrence (the last overall, except as for `get()`) |
-| Hardlink source only later | No target in either mode, in every format (`LinkTargetNotFoundError`): a hardlink refers to an earlier member, as `tar(1)` and `unrar` treat it (`format-tar`, `format-rar`) |
+| Hardlink source only later | No target in either mode, in every format (`LinkTargetNotFoundError`): a hardlink refers to an earlier member, as `tar(1)` and `unrar` treat it |
 | Two distinct same-named members on one chain | Not a cycle (id-based tracking) |
 
 ### Requirement: Context-manager and close lifecycle

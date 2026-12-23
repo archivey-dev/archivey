@@ -217,12 +217,57 @@ def test_type_checker_refuses_random_access_on_a_streaming_reader(
     assert "`members`" in diagnostics[0], diagnostics
 
 
+_EXTRA_KEY_TYPING_SAMPLE = """\
+from collections.abc import Mapping
+from typing import assert_type
+
+from archivey import ArchiveInfo, ArchiveMember
+from archivey.types import (
+    EXTRA_IS_JUNCTION,
+    EXTRA_SPECIAL_FILE_TYPE,
+    DebExtra,
+    ExtraKey,
+    SpecialFileType,
+    TarExtra,
+    ZipExtra,
+)
+
+
+class ZooExtra:
+    GENERATION = ExtraKey[int]("zoo.generation")
+
+
+def check(member: ArchiveMember, info: ArchiveInfo) -> None:
+    assert_type(member.extra[ZipExtra.COMPRESS_TYPE], int)
+    assert_type(member.extra[TarExtra.PAX_HEADERS], Mapping[str, str])
+    assert_type(member.extra[EXTRA_IS_JUNCTION], bool)
+    assert_type(member.extra[EXTRA_SPECIAL_FILE_TYPE], SpecialFileType)
+    assert_type(member.extra[ZooExtra.GENERATION], int)
+    assert_type(info.extra[DebExtra.PACKAGE], str)
+    assert_type(info.extra.get(DebExtra.PACKAGE), str | None)
+    name: str = info.extra.get(DebExtra.PACKAGE, "")
+    either: int | str = member.extra.get(ZipExtra.COMPRESS_TYPE, name)
+    assert_type(member.extra["zip.compress_type"], object)
+    assert_type(member.extra.get("zip.compress_type"), object)
+    assert_type(member.extra.get("zip.compress_type", either), object)
+    member.extra["zoo.generation"] = 3
+    plain: dict[str, object] = member.extra
+    plain.clear()
+"""
+
+
+@pytest.mark.parametrize("checker", ["ty", "pyrefly"])
+def test_type_checkers_know_an_extra_key_s_value_type(
+    checker: str, tmp_path: Path
+) -> None:
+    assert _checker_diagnostics(checker, _EXTRA_KEY_TYPING_SAMPLE, tmp_path) == []
+
+
 _STRING_SPELLING_TYPING_SAMPLE = """\
 from typing import assert_type
 
 from archivey import ArchiveFormat, ArchiveyConfig, ContainerFormat, StreamFormat
 from archivey.config import AcceleratorMode, ProcessIsolation, RarDecompressor, RarOptions
-from archivey.types import PluginContainer, PluginStream
 from archivey.detection_cost import DetectionBudget
 
 
@@ -241,10 +286,12 @@ def check() -> None:
     assert_type(config.detection_budget, DetectionBudget)
     fmt = ArchiveFormat("raw_stream", "gz")
     ArchiveFormat("tar", "Z")
-    assert_type(fmt.container, ContainerFormat | PluginContainer)
-    assert_type(fmt.stream, StreamFormat | PluginStream)
+    assert_type(ArchiveFormat("zoo"), ArchiveFormat)
+    assert_type(ContainerFormat.ZIP, ContainerFormat)
+    assert_type(StreamFormat("lzham"), StreamFormat)
+    assert_type(fmt.container, ContainerFormat)
+    assert_type(fmt.stream, StreamFormat)
     ArchiveyConfig(process_isolation="nonee")
-    ArchiveFormat("raw_stream", "gzz")
     ArchiveyConfig(format_options=[RarOptions(decompressor="UNAR")])
 """
 
@@ -257,16 +304,16 @@ def test_type_checker_takes_the_documented_string_spellings(
 
     The docs set these fields by their strings (``process_isolation="none"``,
     ``ArchiveFormat("raw_stream", "gz")``), so a typed caller copying the docs must get
-    no diagnostic, while the attribute still reads as the enum alone. The input types are
-    ``Literal`` lists, not ``str``, so the only diagnostics are the three calls at the
-    end: two misspellings, and the member name ``"UNAR"``, which the runtime accepts but
+    no diagnostic, while the attribute still reads as the enum alone. The enums' input
+    types are ``Literal`` lists, not ``str`` (a format's names are open, so they take
+    any), so the only diagnostics are the two calls at the end: a misspelling, and the
+    member name ``"UNAR"``, which the runtime accepts but
     no ``Literal`` lists.
     """
     sample = _STRING_SPELLING_TYPING_SAMPLE
     diagnostics = _checker_diagnostics(checker, sample, tmp_path)
     refused = [
         _line_of(sample, '    ArchiveyConfig(process_isolation="nonee")'),
-        _line_of(sample, '    ArchiveFormat("raw_stream", "gzz")'),
         # Valid at runtime (a member name), but no Literal lists it: the spec says it
         # still gets a diagnostic.
         _line_of(

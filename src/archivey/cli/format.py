@@ -9,7 +9,11 @@ from datetime import datetime
 
 from archivey.cli.sources import http_error_text, redact, remote_error_text
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
-from archivey.exceptions import ArchiveyError, ArchiveyUsageError
+from archivey.exceptions import (
+    ArchiveyError,
+    ArchiveyUsageError,
+    FormatDetectionError,
+)
 from archivey.terminal import display_path, escape_control_chars
 from archivey.types import (
     ArchiveFormat,
@@ -83,6 +87,14 @@ def escape_path(path: str | os.PathLike[str]) -> str:
     (:func:`archivey.terminal.display_path`).
     """
     return escape_control_chars(display_path(path))
+
+
+def probe_content_hint(exc: BaseException) -> str | None:
+    """The line that follows ``exc`` when its message names the config field that
+    ``--probe-content`` sets: what the command line spells it. Else ``None``."""
+    if isinstance(exc, FormatDetectionError) and "always_probe_content" in str(exc):
+        return "archivey: on the command line, pass --probe-content"
+    return None
 
 
 def format_error_detail(exc: BaseException) -> str:

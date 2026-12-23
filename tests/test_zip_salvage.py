@@ -18,6 +18,7 @@ from archivey import (
     ArchiveFormat,
     ArchiveMember,
     ArchiveyConfig,
+    ContainerFormat,
     StreamFormat,
     open_archive,
 )
@@ -54,7 +55,6 @@ from archivey.internal.backends.zip.salvage import (
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.salvage import QuietSalvageState, requesting_salvage
 from archivey.internal.source import ArchiveSource
-from archivey.types import PluginContainer
 from tests.salvage_util import SALVAGE
 from tests.test_format_api_nested import BoxesHandler, _boxes
 
@@ -652,12 +652,8 @@ class _GzBoxReader(SequentialReader):
         yield from self._context.open_nested(inner, ArchiveFormat.ZIP)
 
 
-class _GzBoxContainer(PluginContainer):
-    GZBOX = "gzbox"
-
-
 class _GzBoxHandler(SequentialFormatHandler):
-    format = ArchiveFormat(_GzBoxContainer.GZBOX, StreamFormat.UNCOMPRESSED)
+    format = ArchiveFormat(ContainerFormat("gzbox"), StreamFormat.UNCOMPRESSED)
     extensions = (".gzbox",)
     magic = (Magic(0, b"GZBOX"),)
 

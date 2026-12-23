@@ -139,7 +139,7 @@ The stop points of the two walks, and where the search starts at each:
 | --- | --- | --- | --- |
 | It fails its CRC and step 1 cannot follow it | Members before it, `CorruptionError` | D | P |
 | Its type reads as `ENDARC`, and it is not taken as the end block | Same | D | P |
-| Its declared size is invalid: RAR5 size vint longer than 3 bytes, RAR 1.5-4 `HEAD_SIZE` under 7 | `CorruptionError` at open (§16, F1) | D | P |
+| Its declared size is invalid: RAR5 size vint longer than 3 bytes, RAR 1.5-4 `HEAD_SIZE` under 7 | Members before it, `CorruptionError` | D | P |
 | It runs past the end of the volume | Members before it, `TruncatedError` | D | P |
 | The data of the last member runs past the end of the volume | Same | nothing (the member claims to the end) | P |
 | MAIN fails its CRC | `CorruptionError` at open | lost start after the signature (§8.2) | same |
@@ -576,12 +576,12 @@ Three default-mode gaps. Each is its own change (`needs-minor`), not this one: Q
 salvage from changing what the default gives. Under salvage, F1 and F2 become search
 points (§2, §8.3). F3 does not change under salvage.
 
-- **F1. An invalid header size after MAIN refuses the archive at open.** RAR 1.5-4, a
-  4 KiB zeroed region gives `HEAD_SIZE` 0: archivey lists nothing ("Invalid RAR3 header
-  size: 0"), and `unrar lb` lists the 77 members before it. RAR5: 3 of 40 copies with
-  512 random bytes gave a size vint over 2 MiB, and the open raised. The step-1 spec
-  keeps "a declared header size that is invalid" as `CorruptionError` at open, so this
-  is as specified. It loses every member before the damage (DR-2).
+- **F1. An invalid header size after MAIN refuses the archive at open.** Fixed by #2235.
+  RAR 1.5-4, a 4 KiB zeroed region gives `HEAD_SIZE` 0: archivey lists nothing ("Invalid
+  RAR3 header size: 0"), and `unrar lb` lists the 77 members before it. RAR5: 3 of 40
+  copies with 512 random bytes gave a size vint over 2 MiB, and the open raised. The
+  step-1 spec keeps "a declared header size that is invalid" as `CorruptionError` at
+  open, so this is as specified. It loses every member before the damage (DR-2).
 - **F2. A later volume whose start is damaged refuses the whole set at open.** The first
   1 KiB of `part3` zeroed: archivey lists nothing, and `unrar x` writes the 118 members
   of `part1` and `part2`.
@@ -603,9 +603,9 @@ Each question below is one no ruling settles. The recommendation comes first.
 - **Q-B. A search in RAR5 `-hp` archives.** Feasible (§10). *Recommend:* a later step,
   when a caller asks for it, after measuring the whole search. The salvage design's
   reason for "no search" (an unknown IV) holds for RAR 1.5-4 only.
-- **Q-C. F1 in the default.** *Recommend:* a default-mode change that handles an
-  invalid header size after MAIN as a CRC failure that step 1 cannot follow: the members
-  before it, then `CorruptionError` (DR-2, and `unrar`).
+- **Q-C. F1 in the default.** Done as recommended by #2235. *Recommend:* a default-mode
+  change that handles an invalid header size after MAIN as a CRC failure that step 1
+  cannot follow: the members before it, then `CorruptionError` (DR-2, and `unrar`).
 - **Q-D. F2 in the default.** *Recommend:* a default-mode change that lists the volumes
   before a later volume whose signature or MAIN is damaged, then raises, as the
   2026-10-06 ruling does for a missing volume.

@@ -43,6 +43,63 @@ _UNSATISFIED_RANGE = re.compile(r"bytes \*/(\d{1,20})", re.ASCII | re.IGNORECASE
 
 
 @dataclass(frozen=True)
+class Validator:
+    """What an answer says about which version of the object it holds (RFC 9110,
+    section 8.8)."""
+
+    address: str
+    """The URL that answered, after redirects, without its query (a redirect to a
+    signed URL signs each one anew)."""
+    etag: str | None
+    modified: str | None
+    """The ``Last-Modified`` header."""
+
+    def differs(self, earlier: Validator) -> bool:
+        """Whether this answer, from the same address as ``earlier``, holds another
+        version: every header both answers have differs.
+
+        One that matches is enough to say nothing changed. Servers behind one address
+        can give one file different ``ETag`` values (Apache can build it from the inode
+        number) and the same ``Last-Modified``."""
+        pairs = [
+            (mine, theirs)
+            for mine, theirs in (
+                (self.etag, earlier.etag),
+                (self.modified, earlier.modified),
+            )
+            if mine is not None and theirs is not None
+        ]
+        return bool(pairs) and all(mine != theirs for mine, theirs in pairs)
+
+
+def validator_of(
+    address: str, etag: str | None, modified: str | None
+) -> Validator | None:
+    """The :class:`Validator` of an answer from ``address`` with these headers, or
+    ``None`` when it names no version."""
+    # A weak ETag (``W/"x"``) is compared as a strong one: Apache marks a new file's
+    # weak for a second, then sends the same tag strong.
+    etag = (etag or "").strip().removeprefix("W/") or None
+    modified = (modified or "").strip() or None
+    if etag is None and modified is None:
+        return None
+    return Validator(address.partition("?")[0], etag, modified)
+
+
+def asked_address(url: Any) -> str:
+    """The :attr:`Validator.address` of an answer to ``url`` with no redirect. ``url``
+    is what the request sends: the file system's ``encode_url``."""
+    return str(url).partition("#")[0].partition("?")[0]
+
+
+def _validator(response: Any) -> Validator | None:
+    headers = response.headers
+    return validator_of(
+        str(response.url), headers.get("ETag"), headers.get("Last-Modified")
+    )
+
+
+@dataclass(frozen=True)
 class HttpAnswer:
     """What one range request over HTTP gave (:func:`bounded_http_cat`)."""
 
@@ -56,6 +113,8 @@ class HttpAnswer:
     total: int | None = None
     """The object's size the answer named, when it named one: a ``206`` or ``416`` in
     ``Content-Range``, a ``200`` in ``Content-Length``."""
+    validator: Validator | None = None
+    """Which version of the object ``data`` is from, when the answer said so."""
 
 
 # The most one read of an answer's body asks for.
@@ -94,6 +153,7 @@ class _Body:
     length: int | None
     """A ``206``'s declared length, which the body must match."""
     total: int | None
+    validator: Validator | None
 
     @property
     def complete(self) -> int:
@@ -112,7 +172,7 @@ class _Body:
                 f"from {start} in Content-Range and sent "
                 f"{'more' if len(data) > self.length else len(data)}"
             )
-        return HttpAnswer(data, self.kind, self.total)
+        return HttpAnswer(data, self.kind, self.total, self.validator)
 
 
 def content_range(
@@ -207,11 +267,11 @@ def bounded_http_cat(fs: Any) -> RangeRequest | None:
             length, total = content_range(
                 url, r.headers.get("Content-Range"), start, end
             )
-            return _Body(r, context, "range", length + 1, length, total)
+            return _Body(r, context, "range", length + 1, length, total, _validator(r))
         # The range was ignored: the body is the whole object from byte 0.
         if start > 0:
             return HttpAnswer(b"", "ignored")
-        return _Body(r, context, "whole", end, None, r.content_length)
+        return _Body(r, context, "whole", end, None, r.content_length, _validator(r))
 
     async def read_chunk(body: _Body, n: int) -> bytes:
         """Up to ``n`` bytes of the body: fewer only at its end. aiohttp hands over
