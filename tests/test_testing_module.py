@@ -7,6 +7,7 @@ import io
 import os
 import tarfile
 import tempfile
+import weakref
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -242,6 +243,38 @@ def test_a_limit_the_reader_hides_is_found() -> None:
             self._count = min(self._count, limit or self._count)
 
     _fails("limits", "2 members are listed", Reader)
+
+
+@pytest.mark.parametrize("check", ["reads", "short_reads", "pipe"])
+def test_a_file_listed_twice_is_found(check: str) -> None:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("note.txt", b"hello")
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            archive.writestr("note.txt", b"hello")
+    sample = FormatSample(out.getvalue(), "zip", {"note.txt": b"hello"})
+    with pytest.raises(AssertionError, match=r"\['note.txt', 'note.txt'\]"):
+        SAMPLE_CHECKS[check](sample)
+
+
+def test_a_reader_that_fails_to_close_with_a_stream_open_is_found() -> None:
+    class Reader(ToyReader):
+        def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
+            super().__init__(source, context)
+            self.streams: list[weakref.ref[object]] = []
+
+        def open_member(
+            self, member: ArchiveMember, locator: tuple[int, int]
+        ) -> MemberData:
+            data = super().open_member(member, locator)
+            self.streams.append(weakref.ref(data.stream))
+            return data
+
+        def close(self) -> None:
+            if any(stream() is not None for stream in self.streams):
+                raise RuntimeError("a stream is open")
+
+    _fails("early_close", "with a file open raised RuntimeError", Reader)
 
 
 def test_a_reader_that_cannot_be_closed_early_is_found() -> None:
