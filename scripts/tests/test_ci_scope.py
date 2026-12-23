@@ -418,6 +418,10 @@ def test_every_queued_leg_says_that_it_ran() -> None:
         else:
             line = "done" if "done" in outputs.values() else "$RUNNER_OS"
         assert last["run"] == f'echo "{line}=true" >> "$GITHUB_OUTPUT"', name
+        if line == "$RUNNER_OS":
+            # Windows runs a step in PowerShell unless it says otherwise, and there
+            # neither variable is set.
+            assert last["shell"] == "bash", name
     # One output per leg: two legs on one system would hide each other.
     for name in ("test", "test-main", "test-queue", "test-lowest"):
         rows = jobs[name]["strategy"]["matrix"]["include"]
