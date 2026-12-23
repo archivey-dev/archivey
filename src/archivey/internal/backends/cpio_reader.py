@@ -76,7 +76,14 @@ from archivey.formats import (
 )
 from archivey.internal.salvage import HeaderSearch, WalkSalvage, walk_salvage
 from archivey.terminal import quoted
-from archivey.types import ArchiveFormat, ArchiveInfoExtra, ArchiveMember, MemberType
+from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
+    ArchiveFormat,
+    ArchiveInfoExtra,
+    ArchiveMember,
+    CpioExtra,
+    MemberType,
+)
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -346,7 +353,7 @@ class CpioReader(SequentialReader):
         variant = self._variant
         extra = ArchiveInfoExtra({})
         if variant is not None:
-            extra["cpio.variant"] = variant.value
+            extra[CpioExtra.VARIANT] = variant.value
         # A header variant is not a version: like TAR's, it is not in format_version.
         return ReaderArchiveInfo(extra=extra)
 
@@ -793,7 +800,7 @@ class CpioReader(SequentialReader):
         )
         context.set_unix_time(member, "modified", header.mtime, source="cpio")
         if special is not None:
-            member.extra["special_file_type"] = special
+            member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
         if special == "unknown":
             kind = header.mode & _S_IFMT
             context.report(
@@ -876,6 +883,7 @@ class CpioHandler(SequentialFormatHandler):
     """CPIO archives in the binary, odc, newc and crc variants: ``.cpio``."""
 
     format = ArchiveFormat.CPIO
+    extra_keys = (CpioExtra.VARIANT,)
     extensions = (".cpio",)
     magic = (
         Magic(0, _ODC),

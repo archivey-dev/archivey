@@ -66,6 +66,7 @@ from archivey.types import (
     ArchiveInfoExtra,
     ArchiveMember,
     ContainerFormat,
+    DebExtra,
     HashAlgorithm,
     MemberType,
     StreamFormat,
@@ -167,11 +168,11 @@ class DebReader(SequentialReader):
         fields = self._fields
         extra = ArchiveInfoExtra()
         if b"package" in fields:
-            extra["deb.package"] = fields[b"package"]
+            extra[DebExtra.PACKAGE] = fields[b"package"]
         if b"version" in fields:
-            extra["deb.version"] = fields[b"version"]
+            extra[DebExtra.VERSION] = fields[b"version"]
         if b"architecture" in fields:
-            extra["deb.architecture"] = fields[b"architecture"]
+            extra[DebExtra.ARCHITECTURE] = fields[b"architecture"]
         return ReaderArchiveInfo(
             is_solid=True, format_version=self._version, extra=extra
         )
@@ -597,6 +598,11 @@ class DebHandler(SequentialFormatHandler):
     symbols' ``.ddeb``, which share the layout."""
 
     format = ArchiveFormat.DEB
+    extra_keys = (
+        DebExtra.PACKAGE,
+        DebExtra.VERSION,
+        DebExtra.ARCHITECTURE,
+    )
     extensions = (".deb", ".udeb", ".ddeb")
     magic = tuple(Magic(0, m) for m in MAGIC)
     uses_encoding = True
