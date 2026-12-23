@@ -145,6 +145,7 @@ class SegmentSearch:
             config=config,
             failed_decoded=failed_decoded,
             failed_output=failed_output,
+            draw_again=self._reader._draw_listing_bytes,
         )
         if segment is not None and segment.trial_output:
             # A read of the segment decodes its first unit again: the ratio is about

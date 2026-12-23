@@ -5071,12 +5071,7 @@ class BaseArchiveReader(ArchiveReader):
         which they bring to ``position``, the archive-wide ratio."""
         from archivey.internal.bomb_tracker import refuse_past_archive_ratio
 
-        budget = self._stage_draws
-        if budget is not None and not (
-            isinstance(budget, NestDraws) and budget.max_decoded_bytes is None
-        ):
-            budget._check_bytes_left()
-            budget._draw_bytes(count)
+        self._draw_listing_bytes(count)
         limits = self._ratio_limits()
         if limits.max_ratio is None:
             return
@@ -5088,6 +5083,17 @@ class BaseArchiveReader(ArchiveReader):
             counted="the archive decoded",
             owner=self._nest.refusal_stamp,
         )
+
+    def _draw_listing_bytes(self, count: int) -> None:
+        """Count ``count`` bytes a listing decode produced toward
+        ``ListingLimits.max_decoded_bytes`` alone: a salvage search decoded again what
+        the archive-wide ratio counted before."""
+        budget = self._stage_draws
+        if budget is not None and not (
+            isinstance(budget, NestDraws) and budget.max_decoded_bytes is None
+        ):
+            budget._check_bytes_left()
+            budget._draw_bytes(count)
 
     # --- Public API: listing ----------------------------------------------------------
 

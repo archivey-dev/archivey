@@ -285,6 +285,7 @@ class StructuredCodec(SegmentCodec, Protocol):
         memo: dict[str, Any],
         charge: Callable[[int, int, int], bool],
         failed_output: int = 0,
+        draw_again: Callable[[int], None] | None = None,
     ) -> tuple[Trial, int | None] | None:
         """The trial of the unit the stream's structure puts after the unit that
         failed at ``failed_byte``, and the decoded offset the structure gives it;
@@ -293,6 +294,8 @@ class StructuredCodec(SegmentCodec, Protocol):
         read once there, not once per search. ``failed_output``: the bytes the failed
         unit handed out before it failed, as far as the caller knows (at least that
         many), for a unit made of smaller ones (an LZ4 frame's blocks).
+        ``draw_again`` takes the place of ``draw`` for output the failed unit handed
+        out before, which the step decodes again.
 
         A step that tries several units calls ``charge(work, start, end)`` after each
         that failed, before it builds the next decoder: the trial's ``work``, and where
@@ -349,6 +352,7 @@ def find_next_segment(
     config: StreamConfig | None = None,
     failed_decoded: int | None = None,
     failed_output: int = 0,
+    draw_again: Callable[[int], None] | None = None,
 ) -> StreamSegment | None:
     """The next segment of the codec's input after the unit that failed at
     ``after_bit``, or ``None`` when no unit passes before the input ends or the
@@ -360,7 +364,9 @@ def find_next_segment(
     stream's start is lost: the search starts at bit 0, and the region record at byte
     0. ``number`` is the number the segment found gets. ``draw`` counts a trial's
     output toward the listing's decoded bytes and may raise a limit error, which this
-    raises. ``config`` gives the trial its decoder limits and process isolation.
+    raises; ``draw_again`` (``draw`` when not given) counts output that the failed
+    unit's reader counted before, decoded again. ``config`` gives the trial its
+    decoder limits and process isolation.
     ``failed_output``: the bytes that unit handed out (:meth:`StructuredCodec.jump`).
     ``failed_decoded``: the offset in the decoded stream where the failed unit's
     output starts, when known (``DecompressorStream.damaged_unit_offset`` plus the
@@ -472,6 +478,7 @@ def find_next_segment(
             memo=memo,
             charge=charge,
             failed_output=failed_output,
+            draw_again=draw_again or draw,
         )
         if jumped is not None:
             trial, decoded = jumped
@@ -1078,6 +1085,7 @@ class _XzSegments:
         memo: dict[str, Any],
         charge: Callable[[int, int, int], bool],
         failed_output: int = 0,
+        draw_again: Callable[[int], None] | None = None,
     ) -> tuple[Trial, int | None] | None:
         # The index walk reads the input's end once per layer; it counts as searched
         # and stops at the budget, as a trial's reads do.

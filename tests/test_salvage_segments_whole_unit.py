@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from archivey import ArchiveFormat, ArchiveyConfig, DiagnosticCode, open_archive
-from archivey.config import DecoderLimits, SalvageLimits
+from archivey.config import DecoderLimits, ListingLimits, SalvageLimits
 from archivey.diagnostics import Diagnostic, SalvageScanContext
 from archivey.exceptions import (
     CorruptionError,
@@ -206,6 +206,7 @@ def _search(
     draw: Callable[[int], None] | None = None,
     failed_decoded: int | None = None,
     failed_output: int = 0,
+    draw_again: Callable[[int], None] | None = None,
     read_at: Callable[[int, int], bytes] | None = None,
 ) -> tuple[Any, SalvageState]:
     from archivey.internal.diagnostics_collector import DiagnosticCollector
@@ -228,6 +229,7 @@ def _search(
         draw=draw,
         failed_decoded=failed_decoded,
         failed_output=failed_output,
+        draw_again=draw_again,
     )
     return segment, state
 
@@ -651,6 +653,22 @@ def _lz4_file(data: bytes = BLOCKS_DATA, **options: Any) -> _Lz4File:
     return _Lz4File(blob, blocks, at)
 
 
+def _short_blocks(parts: list[bytes]) -> tuple[bytes, list[int]]:
+    """One frame of independent blocks, one per part, whose largest block may be 4 MiB;
+    and where each block starts."""
+    import lz4.frame
+
+    with lz4.frame.LZ4FrameCompressor(
+        block_size=lz4.frame.BLOCKSIZE_MAX4MB, block_linked=False, auto_flush=True
+    ) as writer:
+        blob = writer.begin()
+        starts = []
+        for part in parts:
+            starts.append(len(blob))
+            blob += writer.compress(part)
+        return blob + writer.flush(), starts
+
+
 def _blocks(first: int, end: int | None = None) -> bytes:
     return BLOCKS_DATA[first * BLOCK : None if end is None else end * BLOCK]
 
@@ -948,6 +966,42 @@ class TestLz4:
                 assert stream.read(4 * BLOCK) == _blocks(4, 8)
                 with pytest.raises(CorruptionError):
                     stream.read(1)
+
+    def test_blocks_decoded_again_count_toward_the_listing(
+        self, tmp_path: Path
+    ) -> None:
+        """A frame may hold blocks far smaller than its largest, so its good blocks
+        cannot be passed over by their count: they are decoded again, which counts
+        toward ``max_decoded_bytes`` and not a second time toward the ratio."""
+        small = 100 << 10
+        blob, starts = _short_blocks([bytes(small)] * 15 + [_text(small, 5)] * 2)
+        out = bytearray(blob)
+        out[starts[15] + 4 : starts[15] + 404] = b"\xff" * 400
+        drawn: list[int] = []
+        again: list[int] = []
+        segment, _ = _search(
+            LZ4,
+            bytes(out),
+            0,
+            failed_output=15 * small,
+            draw=drawn.append,
+            draw_again=again.append,
+        )
+        assert segment.compressed_start == starts[16]
+        assert sum(drawn) == small
+        assert sum(again) >= 10 * small
+
+        path = _write(tmp_path, LZ4, bytes(out))
+        for limit in (2 << 20, 8 << 20):
+            config = replace(
+                SALVAGE, listing_limits=ListingLimits(max_decoded_bytes=limit)
+            )
+            with open_archive(path, config=config) as reader:
+                if limit == 2 << 20:
+                    with pytest.raises(ResourceLimitError, match="max_decoded_bytes"):
+                        reader.members_report()
+                else:
+                    assert len(reader.members_report().members) == 2
 
     def test_the_search_limit_counts_the_blocks(self) -> None:
         file = _lz4_file()

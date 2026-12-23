@@ -171,6 +171,7 @@ class WholeUnitSegments(ABC):
         memo: dict[str, Any],
         charge: Callable[[int, int, int], bool],
         failed_output: int = 0,
+        draw_again: Callable[[int], None] | None = None,
     ) -> tuple[Trial, int | None] | None:
         """No structure says where the next unit starts."""
         return None
