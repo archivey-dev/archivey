@@ -62,16 +62,12 @@ same way it does for a built-in format: it normalizes member names, checks them,
 the listing limits, resolves links, checks each member's size and checksum as it is read,
 and extracts safely.
 
-Two complete readers in the repository, the built-in CPIO reader
-([`cpio_reader.py`](https://github.com/archivey-dev/archivey/blob/main/src/archivey/internal/backends/cpio_reader.py))
-and the built-in ar reader
-([`ar_reader.py`](https://github.com/archivey-dev/archivey/blob/main/src/archivey/internal/backends/ar_reader.py)),
-each read an archive in one pass. Each imports only `archivey.formats` and archivey's
-public names, apart from the call that registers it as a built-in format, so they read
-as a plugin would.
-[`squashfs_reader.py`](https://github.com/archivey-dev/archivey/blob/main/src/archivey/internal/backends/squashfs_reader.py)
-shows a format with an index through the same API, but it also uses archivey's internal
-lz4 handling, which a plugin cannot import.
+Two complete readers to look at are in `archivey-package-formats`, a plugin package of archivey's
+own. The RPM reader
+([`rpm.py`](https://github.com/archivey-dev/archivey/blob/main/packages/archivey-package-formats/src/archivey_package_formats/rpm.py))
+reads an archive in one pass, and the CAB reader
+([`cab.py`](https://github.com/archivey-dev/archivey/blob/main/packages/archivey-package-formats/src/archivey_package_formats/cab.py))
+reads a format with an index. Both import only archivey's public names, as your package would.
 
 ## A complete example
 
@@ -1890,6 +1886,7 @@ The other keys of a format are optional:
 | `install_hint` | string | `install_hint` |
 | `non_seekable_reason` | string | `non_seekable_reason` |
 | `refines` | list of `{ format, check }` | No attribute |
+| `salvage` | boolean | No attribute. For archivey's own packages only: the reader searches past damage |
 
 `refines` is for a narrower format, whose files another format of your package would also match: a
 `.zoopkg` that is a `.zoo` archive with a certain first member. `format` names the wider one, which

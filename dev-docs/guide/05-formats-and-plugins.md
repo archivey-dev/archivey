@@ -76,7 +76,8 @@ There are two reader shapes, because archive formats come in two shapes:
 The `locator` is anything the reader needs to find a member again (an offset pair, a
 directory record). archivey stores it and hands it back; it never looks inside.
 
-A concrete example is the ar reader, `internal/backends/ar_reader.py`, about 250 lines.
+A concrete example is the ar reader, `ar.py` in
+`packages/archivey-package-formats/src/archivey_package_formats/`, about 250 lines.
 Its `walk()` reads the magic, then loops: read a 60-byte header, work out the name (two
 dialects store long names differently), skip the symbol table, and
 `yield MemberSpan(member, size)`. That is all it does. It never reads a member's data,

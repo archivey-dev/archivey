@@ -846,8 +846,9 @@ class ReadBackend(ABC):
     # The distribution that has the reader, when this class only stands in for it: the
     # format is recognised and not read (``format_table.HINTED_FORMATS``).
     READS_FOR: str | None = None
-    # Whether ``CONTENT_PROBES`` is archivey's own check of a format that a package reads
-    # (``hint_checks``). It then runs on every install and under every provider policy.
+    # Whether ``CONTENT_PROBES`` is archivey's own check of a format that a package
+    # reads (``hint_checks``). It then runs on every install and under every provider
+    # policy.
     CORE_PROBES: ClassVar[bool] = False
     # The installed package whose manifest the backend comes from, or None.
     PROVIDER: ClassVar[str | None] = None

@@ -4738,6 +4738,12 @@ def register_found(
 
     if registry.hinted_package(entry.format.container) == provider:
         return _register_hinted(registry, who, entry, provider=provider, load=load)
+    if entry.salvage:
+        # The search has no public name yet, so the claim would be false.
+        raise ArchiveyUsageError(
+            f"{who}: 'salvage' is for archivey's own packages, since the search it "
+            f"promises is not public"
+        )
     _check_entry(who, entry)
     taken = {(sig.offset, sig.magic): sig.format for sig in registry.magic_entries()}
     for offset, data in entry.magic:

@@ -68,7 +68,7 @@ fails to import SHALL raise.
 | --- | --- |
 | `import archivey` | No module that core's table names is imported (no reader module) |
 | First use of the registry | Only the `BaseArchiveReader` modules are imported |
-| Opening an ar archive in a fresh process | `ar_reader` is the only handler module imported |
+| Opening an ISO in a fresh process | `iso_reader` is the only handler module imported |
 | A ZIP, a `.tar.gz` or a file that is no archive, opened in a fresh process | No handler module is imported |
 | Eight threads use the registry first at the same time | Each sees all of core's formats |
 | Ctrl-C during the first registration | The next use registers the whole table |
@@ -169,6 +169,16 @@ package's check cannot run (the package is missing, or `providers=` leaves it ou
 name with the narrower format's extension SHALL decide, and any other file is the wider
 one, whose refusal names the same package.
 
+A format of the table that has no signature strong enough MAY keep a probe of core's own
+(`internal/hint_checks.py`), today the binary CPIO header's. Core SHALL run it where any
+probe runs and under every policy, whether the package is installed or not, so the file
+is the same format everywhere. The package SHALL name no probe of its own. Such a check
+is arithmetic on the bytes detection holds: it decodes nothing and reads nothing.
+
+`salvage` in a manifest, which says that the reader searches past damage, SHALL be
+accepted only for a format of the table. The search has no public names, so in any other
+package the claim would be false, and the format is refused.
+
 Only the distribution the table names SHALL fill the place, unless the caller chooses a
 replacement (`FormatPolicy(replace=)`) for a format the table marks as replaceable. A
 signature or an extension that its manifest has and the table does not SHALL be left out
@@ -192,6 +202,8 @@ and reported.
 | `FormatPolicy(replace=)` gives a replaceable format a handler, and the package is missing | The handler reads it; `format_info.provider` is the distribution |
 | The same, and `providers=` leaves the distribution out | Refused, as without the replacement |
 | Another distribution claims its extension | The extension is left out and the format kept |
+| A binary `.cpio`, or an unnamed gzip of one with `always_probe_content`, the package installed, missing or left out | CPIO, alone or inside gzip; without the package, the open names it |
+| Another distribution's format says `salvage = true` | Refused; its other formats are kept |
 | A macOS `.pkg` and the same file unnamed, the package missing | PKG and XAR; both opens name the same package |
 | A codec's package is missing | Its file is recognised, alone or around a TAR; the open names `pip install <distribution>` |
 | A method's package is missing | The archive opens and lists; reading the member names `pip install <distribution>` |

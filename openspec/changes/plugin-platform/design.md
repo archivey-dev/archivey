@@ -512,14 +512,14 @@ to no data phase, and its rule is today's, kept:
   bytes (the two-byte magic, and a name of the declared size that ends in NUL). Core
   runs it wherever the package's probe would run, so recognition is the same on every
   install and under every provider policy, and a missing or barred package means a
-  refusal with the hint, never another reading and never a good file refused. The
-  package's handler names the same function, published in `archivey.formats`, so
-  there is one implementation. The bar for such a check is high: arithmetic over the
-  bytes detection already holds, no decoding, no reading, a few lines, and only where
-  the alternative is a second reading of the same file. Brotli does not qualify (its
-  probe decodes) and does not need it (nothing else reads an unnamed Brotli stream).
-  UDIF needs none: its `koly` trailer and encrypted headers are data, declared by the
-  DMG reader today and listed in the hint table after the move.
+  refusal with the hint, never another reading and never a good file refused. As built,
+  core keeps its probe in place when the package fills the format, so the package names
+  none and there is one implementation, with no public name. The bar for such a check is
+  high: arithmetic over the bytes detection already holds, no decoding, no reading, a
+  few lines, and only where the alternative is a second reading of the same file. Brotli
+  does not qualify (its probe decodes) and does not need it (nothing else reads an
+  unnamed Brotli stream). UDIF needs none: its `koly` trailer and encrypted headers are
+  data, declared by the DMG reader today and listed in the hint table after the move.
 
 **Detect first, judge after (ruling R9).** Every format of an allowed provider takes
 part in detection, whatever the format policy says, and the format policy judges the

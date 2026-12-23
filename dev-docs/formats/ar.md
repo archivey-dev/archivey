@@ -4,18 +4,21 @@ Current maintainer truth for Unix ar archives: static libraries (`.a`, Windows `
 the outer layer of a `.deb` package. The format is a magic and then one header after
 another, with no index, so archivey reads it in one forward pass, from a pipe and inside a
 compression stream too. The reader is written against `archivey.formats`, the API a
-format added from outside uses, and is registered as a built-in the way ISO is.
+format added from outside uses, and ships in
+[`archivey-package-formats`](../../packages/archivey-package-formats/README.md), as
+RPM's does ([RPM](rpm.md) says what archivey itself keeps). Its salvage search is
+archivey's, which has no public name yet (`archivey.internal.salvage`).
 
 ## At a glance
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/ar_reader.py`, an `ArHandler` (`SequentialFormatHandler`) and an `ArReader` (`SequentialReader`), registered from core's format table |
+| Read | Yes. `archivey_package_formats/ar.py`, an `ArHandler` (`SequentialFormatHandler`) and an `ArReader` (`SequentialReader`), named by the package's `archivey-manifest.toml` |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
 | Source | A file, a stream that can seek, or a pipe (`pipe=True`). Inside any single-file compression stream (`.a.gz`, `.ar.xz`, …), as TAR is |
 | Listing cost | `REQUIRES_SCANNING`, header by header; inside a compression stream, `REQUIRES_DECOMPRESSION`, as a compressed TAR is |
 | Access cost | `DIRECT` from a source that can seek; inside a compression stream, `SOLID`, as a compressed TAR is |
-| Core dependencies | None |
+| Dependencies | archivey |
 | Encryption | None |
 | Checksums | None. Damage shows only as a header that does not parse |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
@@ -191,7 +194,7 @@ None are open.
 ## 8. Verify
 
 ```bash
-./scripts/test.sh tests/test_ar.py tests/test_salvage_cpio_ar.py
+./scripts/test.sh packages/archivey-package-formats/tests/test_{ar,salvage_cpio_ar}.py
 ```
 
 The fixtures in `tests/fixtures/ar/` were written by GNU ar 2.42, bsdtar 3.7.2 and

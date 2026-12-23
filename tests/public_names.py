@@ -56,8 +56,8 @@ _SFX_NAMES = frozenset(
 # What archivey's own packages import that is not public, by module file. For 0.7 alone:
 # in 0.8 these get public names, and this goes (plugin-platform task 5.1b; maintainer
 # ruling, 2026-12-23). Within 0.7, a package installed beside a later archivey needs
-# these names to stay as they are; ``scripts/ci/check_format_packages.py`` tries the oldest
-# one.
+# these names to stay as they are; ``scripts/ci/check_format_packages.py`` tries the
+# oldest one.
 _SALVAGE = "archivey.internal.salvage"
 _WALK = ((_SALVAGE, "WalkSalvage"), (_SALVAGE, "walk_salvage"))
 OUR_PACKAGES_USE = {

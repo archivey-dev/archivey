@@ -20,8 +20,8 @@ archivey/
 ├── packages/
 │   ├── archivey-cli/    a package with no code: installs the `archivey` command
 │                        together with archivey[recommended]
-│   └── archivey-package-formats/   RPM, XAR, macOS packages, CAB and
-│                        makeself: a plugin package of our own
+│   └── archivey-package-formats/   RPM, deb, ar, CPIO, XAR, macOS packages,
+│                        CAB and makeself: a plugin package of our own
 ├── tests/               ~330 files; one declarative corpus built in every format
 ├── benchmarks/          the cost harness: seeks, bytes read, decodes; baselines per PR
 ├── scripts/             check.sh / test.sh (the gates), fixture builders,
@@ -127,8 +127,7 @@ data:
 | Directory | `directory_reader.py`: a folder on disk read as if it were an archive | internal |
 | DMG | `udif.py`: recognized so detection can name it, then refused | internal |
 | ISO, SquashFS | `<fmt>_reader.py`, each an `IndexedReader` | `archivey.formats` |
-| CPIO, ar, deb | `<fmt>_reader.py`, each a `SequentialReader` | `archivey.formats` |
-| RPM, makeself | `rpm.py` and `makeself.py` in `packages/archivey-package-formats/src/archivey_package_formats/`, each a `SequentialReader` | `archivey.formats` |
+| RPM, deb, ar, CPIO, makeself | `<fmt>.py` in `packages/archivey-package-formats/src/archivey_package_formats/`, each a `SequentialReader` | `archivey.formats` |
 | XAR and macOS packages, CAB | `xar.py`, `pkg.py` and `cab.py` in the same package, each an `IndexedReader` | `archivey.formats` |
 
 The "tier" column is the most important split in the backends, and it has its own

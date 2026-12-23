@@ -132,7 +132,7 @@ What to do per package if its upstream stops for good:
 | `backports.zstd` | recommended, Python < 3.14 | Zstandard on 3.11 to 3.13 | zstd members raise on those Pythons | Nothing: 3.14+ has `compression.zstd` in the stdlib, and 3.13 reaches end of life in 2029 |
 | `brotli` | recommended | Brotli single files and 7z Brotli | Brotli members raise | Marker fix; `brotlicffi` has the same API and could replace it |
 | `lz4` | recommended | LZ4 single files and 7z LZ4 | LZ4 members raise | Marker fix |
-| `archivey-package-formats` | recommended, free-threaded | RPM and macOS installer packages, XAR, CAB, makeself | opening one raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |
+| `archivey-package-formats` | recommended, free-threaded | RPM, Debian and macOS installer packages, ar, CPIO, XAR, CAB, makeself | opening one raises `PackageNotInstalledError` | It is ours (`packages/`), released with archivey |
 | `cryptography` | recommended | AES for 7z, RAR and WinZip AES | AES-encrypted members raise; a header-encrypted RAR or 7z cannot be opened at all; ZipCrypto still works (pure Python) | Very unlikely to stop. If it did: `pycryptodome` covers AES-CBC and AES-CTR |
 | `google-crc32c` | recommended, CPython | the CRC-32C of Snappy (`.sz`) chunks; under `NATIVE_DECODERS` in the Snappy child process | nothing breaks: `crc32c` if installed, else archivey's Python CRC (about 20 MB/s) | Drop it from `[recommended]`; `crc32c` (LGPL-2.1+) has the same use and wider wheels |
 | `tqdm` | recommended | CLI progress bars | no progress bars | Drop it; the CLI already works without it |

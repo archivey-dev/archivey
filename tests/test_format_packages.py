@@ -63,7 +63,8 @@ def _module(name: str) -> str:
 @each_package
 def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
     """archivey recognises the format from its own copy where the package is missing, so
-    the copy has to be right. ``speedup_codecs`` is archivey's alone, and so is ``probe``,
+    the copy has to be right. ``speedup_codecs`` is archivey's alone, and so is
+    ``probe``,
     a check of its own that stands in for a signature."""
     module = _module(name)
     path = PACKAGES[name] / "src" / module / "archivey-manifest.toml"
