@@ -1158,8 +1158,8 @@ class SevenZipReader(BaseArchiveReader):
         ) = None
         # The decoder of the folder the last ``open()`` read, for an open of a member
         # further on (``_take_folder``). At most one, and any other folder decode
-        # closes it first, so a reader never holds more decoders than it has open
-        # streams, or one when it has none.
+        # closes it first. Under ``concurrent_operations`` it can exist beside one
+        # decoder for each stream still open.
         self._kept_folder: _KeptFolder | None = None
         self._kept_folder_lock = threading.Lock()
         # A member's or coder's compressed data is the codec's whole input, so a
