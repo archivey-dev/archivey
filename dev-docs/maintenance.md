@@ -66,6 +66,10 @@ whoever asks. Then read the diff yourself.
      [A dependency broke](#a-dependency-broke-or-stopped-shipping-wheels).
    - **The `3.16` prerelease leg** (allowed to fail). Read it, but it blocks nothing; see
      [A new CPython](#a-new-cpython-release).
+   - **`CI gate` failed at its step "The macOS tests ran"** (merge queue only). If the
+     macOS job shows as cancelled with no steps, GitHub had no machine for it, and nothing
+     in the PR caused that: add the PR to the queue again. If the job failed or ran out of
+     time, read its log.
 3. For an agent: "CI failed on PR N in archivey-dev/archivey. Read the failed job log, decide
    whether the PR caused it, and fix it or say why not. Follow `.claude/skills/steward`."
 
