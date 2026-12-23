@@ -236,8 +236,9 @@ def resolves_through_itself(path: Path) -> bool:
     """Whether the way ``path`` is spelled passes through an entry inside the
     directory it resolves to: ``out/L/..`` where ``out/L`` is a directory or a link to
     one in ``out``, ``out/L`` where that is a link to ``out``, or a symlink to either.
-    Such a spelling names another directory once that entry is replaced. Raises
-    ``OSError`` as :func:`resolve_or_raise_on_loop` does.
+    Such a spelling names another directory once that entry is replaced. An entry that
+    does not exist counts too, so the answer is the same before and after ``path`` is
+    created. Raises ``OSError`` as :func:`resolve_or_raise_on_loop` does.
 
     Windows drops ``name/..`` by text and resolves links itself, so there only the
     names of ``path`` are looked at, not those inside a link's target."""
@@ -251,14 +252,7 @@ def resolves_through_itself(path: Path) -> bool:
             if name.name
         ]
     else:
-
-        def note(name: str, _st: os.stat_result) -> bool:
-            passed.append(name)
-            return False
-
-        root = _realpath_posix(
-            os.path.join(os.getcwd(), path), str(path), replaced=note
-        )
+        root = _realpath_posix(os.path.join(os.getcwd(), path), str(path), seen=passed)
     prefix = os.path.normcase(os.path.join(root, ""))
     return any(os.path.normcase(name).startswith(prefix) for name in passed)
 
@@ -270,13 +264,15 @@ def _realpath_posix(
     start: str = "",
     replaced: Callable[[str, os.stat_result], bool] | None = None,
     replacement: str = "",
+    seen: list[str] | None = None,
 ) -> str:
     """``os.path.realpath(path)`` that raises instead of guessing (see
     :func:`resolve_or_raise_on_loop`). ``path`` is absolute; ``asked`` is the path
     the caller passed, for the error. With ``start``, an absolute path already
     resolved, ``path`` is relative to it and the walk begins there. With
     ``replaced``, a name it accepts is a symlink to ``replacement``
-    (:func:`resolve_as_replaced`)."""
+    (:func:`resolve_as_replaced`). ``seen`` gets each name the walk looks at, missing
+    ones included."""
     rest = path.split("/")[::-1]
     resolved = start.rstrip("/")
     follows = 0
@@ -288,6 +284,8 @@ def _realpath_posix(
             resolved = resolved[: resolved.rfind("/")]
             continue
         candidate = f"{resolved}/{name}"
+        if seen is not None:
+            seen.append(candidate)
         try:
             # Every filesystem call under the destination goes through ``long_path``
             # (identity on POSIX; ``test_filesystem_calls_take_the_long_path_form``

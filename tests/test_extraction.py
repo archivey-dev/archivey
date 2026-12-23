@@ -9018,3 +9018,18 @@ def test_a_destination_not_spelled_through_itself_keeps_its_spelling(
     with open_archive(io.BytesIO(_tar_bytes([("file", "x", b"1")]))) as reader:
         (result,) = reader.extract_all(dest).results
     assert str(result.path) == str(dest / "x")
+
+
+@pytest.mark.parametrize("spelled", ["o2/a/..", "o2/../o3", "o2"])
+def test_a_dry_run_spells_a_missing_destination_as_the_real_run_does(
+    tmp_path: Path, spelled: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real run looks at the destination after creating it, the dry run before."""
+    monkeypatch.chdir(tmp_path)
+    archive = _tar_bytes([("file", "x", b"1")])
+    paths = []
+    for dry_run in (True, False):
+        with open_archive(io.BytesIO(archive)) as reader:
+            (result,) = reader.extract_all(spelled, dry_run=dry_run).results
+        paths.append(str(result.path))
+    assert paths[0] == paths[1]
