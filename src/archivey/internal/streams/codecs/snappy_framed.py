@@ -41,8 +41,9 @@ read or what they read to.
 
 **Process isolation.** Under ``ProcessIsolation.NATIVE_DECODERS`` the same packages
 run in a decoder child held for the stream, and the framing and every check stay here.
-archivey-speedups' block decoder takes a decoder child for each block, and its CRC runs
-here, as every checksum of its does.
+archivey-speedups' block decoder also keeps one child for the stream's blocks, which
+goes back when the stream closes. Its CRC runs in the caller's process, as its other
+checksums do.
 
 **CRC-32C.** The standard library has no CRC-32C (``zlib.crc32`` is a different
 polynomial). ``google-crc32c`` (only with its C extension), else ``crc32c``, is used

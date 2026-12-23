@@ -3199,8 +3199,8 @@ def children(monkeypatch: pytest.MonkeyPatch) -> list[DecoderChild]:
     taken: list[DecoderChild] = []
     start = kernel_child._start
 
-    def spy() -> DecoderChild:
-        taken.append(start())
+    def spy(**kwargs: bool) -> DecoderChild:
+        taken.append(start(**kwargs))
         return taken[-1]
 
     monkeypatch.setattr(kernel_child, "_start", spy)
@@ -3226,6 +3226,50 @@ def test_a_block_kernel_keeps_one_child_for_its_blocks(
     assert decompress(block, max_size=64) == plain
     assert len(children) == 2
     assert not children[1].takes_requests()
+
+
+@needs_speedups
+def test_a_block_kernel_runs_no_earlier_block_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A child that served an earlier decoder is replaced when a call fails, and a
+    stateful decoder's calls are run again in the new one. No block needs another, so
+    a clean stream costs one request a block, however long, and only a refused block
+    runs twice."""
+    plain = random.Random(3).randbytes(1 << 16)
+    block = b"\x80\x80\x04\xf4\xff\xff" + plain
+    lease = kernels.KernelLease()
+    decompress: Any = kernels.for_plugin(
+        "snappy", frozenset(), isolated=True, lease=lease
+    )
+    # Leaves a child in the pool that has served.
+    assert decompress(block, max_size=1 << 16) == plain
+    lease.release()
+
+    requests: list[int] = []
+    fresh: list[bool] = []
+    exchange, take = DecoderChild._exchange, decoder_child.POOL.take
+
+    def spy_exchange(self: DecoderChild, tag: int, *args: Any) -> Any:
+        if tag == decoder_child.CALL:
+            requests.append(tag)
+        return exchange(self, tag, *args)
+
+    def spy_take(**kwargs: bool) -> Any:
+        fresh.append(kwargs.get("fresh", False))
+        return take(**kwargs)
+
+    monkeypatch.setattr(DecoderChild, "_exchange", spy_exchange)
+    monkeypatch.setattr(decoder_child.POOL, "take", spy_take)
+    decompress = kernels.for_plugin("snappy", frozenset(), isolated=True, lease=lease)
+    blocks = 2 * decoder_child.REPLAY_LIMIT // len(block)
+    for _ in range(blocks):
+        assert decompress(block, max_size=1 << 16) == plain
+    assert (len(requests), fresh) == (blocks, [False])
+    with pytest.raises(CorruptionError):
+        decompress(block[:-1], max_size=1 << 16)
+    assert (len(requests), fresh) == (blocks + 2, [False, True])
+    lease.release()
 
 
 @needs_speedups

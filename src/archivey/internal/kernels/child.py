@@ -73,7 +73,7 @@ _ERRORS: dict[tuple[str, str], type[Exception]] = {
 }
 
 
-def _start() -> DecoderChild:
+def _start(*, stateless: bool = False) -> DecoderChild:
     """A decoder child holding archivey-speedups, or ``ResourceUnavailableError`` when
     none can start: one started already (:func:`open_kernels`), so a later one failing
     is an environment fault, reported as for the other decoders."""
@@ -81,7 +81,7 @@ def _start() -> DecoderChild:
     if reason is not None:
         raise isolation_error(reason)
     try:
-        return DecoderChild(_CODEC, known=_ERRORS)
+        return DecoderChild(_CODEC, known=_ERRORS, stateless=stateless)
     except DecoderChildStartError as exc:
         raise isolation_error(str(exc)) from exc
 
@@ -293,12 +293,12 @@ class ChildBlockDecompress:
         try:
             child = self._idle.pop()
         except IndexError:
-            return _start()
+            return _start(stateless=True)
         if child.takes_requests():
             return child
         # The child of the process this one was forked from.
         child.close()
-        return _start()
+        return _start(stateless=True)
 
     def close(self) -> None:
         """Give the kept children back. A later call works, and keeps none."""
