@@ -256,7 +256,6 @@ cannot:
 | A symbol the model has no room for | Stops: `TruncatedError` | `CorruptionError` |
 | PPMd7 whose declared size cuts a few symbols | Reads clean when they need no more input | Input after the end, unless the range code is zero |
 | Damage inside PPMd8's end mark | Reads clean | `CorruptionError`: no end mark |
-| A PPMd8 member of size 0 with no data after its header | `TruncatedError` | `CorruptionError`: no end mark |
 
 A model the system refuses to allocate is `ResourceUnavailableError` with both. So is
 every PPMd member under `NATIVE_DECODERS` when no child can start, pyppmd installed or

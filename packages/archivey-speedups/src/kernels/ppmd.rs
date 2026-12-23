@@ -267,12 +267,8 @@ impl PpmdDecoder {
             return Ok(());
         }
         const NO_END: &str = "PPMd8 stream has no end mark after its declared size";
-        let symbol = match self.start() {
-            Ok(()) => self.engine.symbol(),
-            Err(DecodeError::Truncated(_)) => Symbol::Cut,
-            Err(err) => return Err(err),
-        };
-        match symbol {
+        self.start()?;
+        match self.engine.symbol() {
             Symbol::EndMark => self.finish(0),
             Symbol::Byte(_) => self.finish(CODE_BYTES),
             Symbol::Cut | Symbol::Bad => return Err(DecodeError::Corrupt(NO_END.into())),
