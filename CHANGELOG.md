@@ -55,8 +55,9 @@ line. How to write the entry: see
   the `archivey.plugins` group and an `archivey-manifest.toml` file say what it adds.
   archivey reads the file and runs the package's code only when a call that allows the
   package needs it. A package can add codecs the same way (`[[codec]]`).
-  `archivey.formats.list_providers()` and `archivey --version -v` list
-  the packages found and what was refused. `ARCHIVEY_PLUGIN_AUTOLOAD=0` or
+  `archivey.formats.list_providers()` and `archivey --version -v` list the packages
+  found, the formats and compression methods (`ProviderInfo.methods`) of each, and what
+  was refused. `ARCHIVEY_PLUGIN_AUTOLOAD=0` or
   `archivey.formats.disable_autoload()` turns this off, and
   `archivey.formats.load_provider()` then loads one package by name.
 - ARJ volume sets (`.arj`, `.a01`, `.a02` …) open from any one volume, or from a list of

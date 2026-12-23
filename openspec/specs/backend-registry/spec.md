@@ -652,10 +652,10 @@ used_for, path)`, in the order each was first used, without repeats. It is
 experimental.
 
 - The format reader SHALL come first: `("reader", "archivey", <format>)` for a reader
-  archivey ships, including one built on the plugin interface (CAB, XAR, ISO), and
-  `("reader", "module.QualName", <format>)` for a plugin, a `replace=` one included.
-  The packages a handler reads with (`OPTIONAL_DEPENDENCY`, a plugin's `requires`) SHALL
-  follow as `"library"` entries.
+  archivey ships, including one built on the plugin interface (ISO, LHA), and
+  `("reader", "module.QualName", <format>)` for a plugin, a `replace=` one and one of
+  archivey's own packages included. The packages a handler reads with
+  (`OPTIONAL_DEPENDENCY`, a plugin's `requires`) SHALL follow as `"library"` entries.
 - An optional package SHALL be listed as `("library", <import name>, <what>)` once it
   decodes: a codec's package (the zstd module in use, `pyppmd`, `lz4`, `brotli`, …),
   the rapidgzip accelerator when a child decodes, `compress_utils` when chosen (a

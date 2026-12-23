@@ -4,7 +4,7 @@ Current maintainer truth for LHA (also called LZH): what LHarc, LHA for DOS, UNL
 LHa for UNIX, Amiga LhA, LHARK, PMarc and LArc write. An LHA archive is a run of members,
 each a header and then its data, ended by a zero byte. There is no index, and each member
 is compressed on its own. The reader is written against `archivey.formats` and registered
-as a built-in, as CAB, XAR and ar are.
+as a built-in, as ISO's is.
 
 ## At a glance
 

@@ -2684,8 +2684,8 @@ def test_an_old_kernel_in_the_child_is_not_used(
 def test_a_plugin_lookup_without_the_package_loads_no_python_decoder() -> None:
     """``for_plugin`` answers ``None`` without loading a Python twin: the twins of
     ``crc16_arc``, ``lzw`` and ``lzh`` leave core with their formats, as ``lzx``'s did,
-    so core must not import them to learn that the package is off. (Today core still imports
-    every reader at start-up, so the test counts what the lookups add.)"""
+    so core must not import them to learn that the package is off. (Today core still
+    imports every reader at start-up, so the test counts what the lookups add.)"""
     script = """
 import sys
 from typing import get_args
