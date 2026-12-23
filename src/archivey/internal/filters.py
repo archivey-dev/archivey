@@ -247,7 +247,25 @@ def resolves_through_itself(path: Path) -> bool:
     else:
         root = _realpath_posix(os.path.join(os.getcwd(), path), str(path), seen=passed)
     prefix = os.path.normcase(os.path.join(root, ""))
-    return any(os.path.normcase(name).startswith(prefix) for name in passed)
+    if any(os.path.normcase(name).startswith(prefix) for name in passed):
+        return True
+    # One directory can have two spellings that no text rule sees as one: ``OUT`` and
+    # ``out`` on a case-insensitive volume, or a bind mount. So it is asked by identity.
+    identity = _directory_identity(root)
+    return identity is not None and any(
+        _directory_identity(folder) == identity
+        for folder in {os.fspath(up) for name in passed for up in Path(name).parents}
+    )
+
+
+def _directory_identity(path: str) -> tuple[int, int] | None:
+    """``(st_dev, st_ino)`` of the directory at ``path``, or ``None`` where it cannot be
+    read or the filesystem has no inode numbers."""
+    try:
+        st = os.stat(long_path(path))
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino) if st.st_ino else None
 
 
 def _names_passed_on_windows(path: Path) -> list[str]:

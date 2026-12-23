@@ -27,7 +27,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -56,6 +56,7 @@ from archivey.internal.filters import (
     check_universal,
     parent_resolves_within_root,
     resolve_or_raise_on_loop,
+    resolves_through_itself,
     transform_standard,
     transform_strict,
 )
@@ -9085,3 +9086,56 @@ def test_the_windows_walk_sees_the_names_inside_link_targets(tmp_path: Path) -> 
     assert inside in walk(root / "two")
     assert inside in walk(out / "L")
     assert inside not in walk(root / "plain")
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+@pytest.mark.parametrize("dotdot", [False, True])
+def test_a_destination_spelled_in_another_case_stays_put(
+    tmp_path: Path, dotdot: bool
+) -> None:
+    """On a case-insensitive volume ``OUT/L`` passes through ``out``, so the member
+    ``L`` must not move the destination."""
+    out = tmp_path / "out"
+    (out / "sub").mkdir(parents=True)
+    if not (tmp_path / "OUT").exists():
+        pytest.skip("the filesystem is case-sensitive")
+    (out / "sub" / "x").write_bytes(b"caller")
+    (out / "L").symlink_to(out, target_is_directory=True)
+    dest = tmp_path / "OUT" / "L"
+    if dotdot:
+        dest = dest / "sub" / ".."
+    archive = _tar_bytes([("sym", "L", "sub"), ("file", "x", b"1")])
+    with open_archive(io.BytesIO(archive)) as reader:
+        reader.extract_all(dest, overwrite=OverwritePolicy.REPLACE)
+    assert (out / "x").read_bytes() == b"1"
+    assert (out / "sub" / "x").read_bytes() == b"caller"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the walk is the POSIX one")
+@pytest.mark.parametrize("folds", [False, True])
+def test_the_destination_check_compares_directories_not_spellings(
+    tmp_path: Path, folds: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``OUT/L`` is a link to ``out``. Where the volume folds case, ``OUT`` is ``out``
+    and the link is inside the destination; elsewhere they are two directories. The
+    folding is modeled, so both run on any system."""
+    root = tmp_path.resolve() / "case"
+    (root / "out").mkdir(parents=True)
+    holder = root / "out"
+    if not folds:
+        if (root / "OUT").exists():
+            pytest.skip("the filesystem folds case")
+        holder = root / "OUT"
+        holder.mkdir()
+    (holder / "L").symlink_to(root / "out", target_is_directory=True)
+    if folds:
+        for name in ("lstat", "stat", "readlink"):
+            real = getattr(os, name)
+
+            def folded(path: Any, *args: Any, _real: Any = real, **kwargs: Any) -> Any:
+                if isinstance(path, (str, os.PathLike)):
+                    path = os.fspath(path).replace("OUT", "out")
+                return _real(path, *args, **kwargs)
+
+            monkeypatch.setattr(os, name, folded)
+    assert resolves_through_itself(root / "OUT" / "L") is folds
