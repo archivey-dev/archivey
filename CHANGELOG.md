@@ -80,6 +80,10 @@ line. How to write the entry: see
 
 ### Changed
 
+- An initramfs lists all of its files. CPIO archives written one after another in one
+  file now read as one, including a compressed archive after a plain one, which is how
+  Linux distributions build these images. Before, archivey listed the first archive,
+  often only the CPU microcode, and reported the rest as trailing data.
 - Bytes after the end of a cabinet, a XAR or a macOS `.pkg` are reported as
   `ARCHIVE_TRAILING_DATA`, so `DiagnosticPolicy.STRICT` refuses such a file. The
   signature of a signed cabinet and the ticket stapled to a notarized package are not

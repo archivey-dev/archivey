@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import bz2
 import gzip
 import io
 import lzma
@@ -28,7 +29,11 @@ from archivey import (
     open_archive,
 )
 from archivey.detection import DetectionConfidence
-from archivey.diagnostics import DiagnosticCode, SpecialFileDataContext
+from archivey.diagnostics import (
+    ArchiveEofContext,
+    DiagnosticCode,
+    SpecialFileDataContext,
+)
 from archivey.formats import SequentialReader
 from archivey.internal.backends.cpio_reader import (
     MAX_NAME_BYTES,
@@ -36,7 +41,9 @@ from archivey.internal.backends.cpio_reader import (
     CpioReader,
 )
 from archivey.internal.listing_limits import member_metadata_bytes
-from tests.streams_util import ShortReadBytesIO, open_mode
+from tests.conftest import requires, requires_zstd, zstd_backend
+from tests.lzop_build import make_lzop
+from tests.streams_util import NonSeekableBytesIO, ShortReadBytesIO, open_mode
 
 CPIO = archivey.ArchiveFormat.CPIO
 DATA = Path(__file__).parent / "fixtures" / "cpio"
@@ -478,17 +485,150 @@ def test_data_after_the_trailer_is_reported(tmp_path: Path) -> None:
         assert DiagnosticCode.ARCHIVE_TRAILING_DATA not in reader.diagnostics.counts
 
 
-def test_a_second_archive_after_the_trailer_is_reported_not_listed(
-    tmp_path: Path,
+def _lz4_legacy(data: bytes) -> bytes:
+    import lz4.block
+
+    body = lz4.block.compress(data, store_size=False)
+    return b"\x02\x21\x4c\x18" + len(body).to_bytes(4, "little") + body
+
+
+_COMPRESS: dict[str, Callable[[bytes], bytes]] = {
+    "gzip": lambda data: gzip.compress(data, mtime=0),
+    "bzip2": bz2.compress,
+    "xz": lzma.compress,
+    "lzma": lambda data: lzma.compress(data, format=lzma.FORMAT_ALONE),
+    "zstd": lambda data: zstd_backend().compress(data),
+    "lz4": _lz4_legacy,
+    "lzop": make_lzop,
+}
+
+
+def _padded(data: bytes, to: int = 512) -> bytes:
+    return data + bytes(-len(data) % to)
+
+
+def _all(reader: archivey.ArchiveReader) -> dict[str, bytes | None]:
+    return {
+        member.name: stream.read() if stream is not None else None
+        for member, stream in reader.stream_members()
+    }
+
+
+def test_archives_one_after_another_are_all_listed(tmp_path: Path) -> None:
+    """Each archive's inode numbers are its own, so a link names a file of its own
+    archive, and each may be another ASCII variant, after any zero padding."""
+    first = _newc((b"early", _FILE, 7, 2, b"x"), (b"early-link", _FILE, 7, 2, b""))
+    second = _newc((b"main-link", _FILE, 7, 2, b""), (b"main", _FILE, 7, 2, b"main"))
+    third = _odc_member(b"old", b"old data", ino=1) + _odc_trailer()
+    data = _padded(first) + second + bytes(3) + third + bytes(700)
+    with open_archive(_archive(tmp_path, data)) as reader:
+        assert [(m.name, m.link_target) for m in reader.members()] == [
+            ("early", None),
+            ("early-link", "early"),
+            ("main", None),
+            ("main-link", "main"),
+            ("old", None),
+        ]
+        assert reader.read("old") == b"old data"
+        assert reader.read("main-link") == b"main"
+        assert reader.info.extra["cpio.variant"] == "newc"
+        assert reader.cost.access_cost is archivey.cost.AccessCost.DIRECT
+        assert reader.diagnostics.total_count == 0
+    with open_archive(_archive(tmp_path, data + b"junk")) as reader:
+        assert len(reader.members()) == 5
+        (record,) = reader.diagnostics.retained
+        assert record.code is DiagnosticCode.ARCHIVE_TRAILING_DATA
+        assert isinstance(record.context, ArchiveEofContext)
+        assert record.context.observed_bytes == 700
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "gzip",
+        "bzip2",
+        "xz",
+        "lzma",
+        "lzop",
+        pytest.param("zstd", marks=requires_zstd()),
+        pytest.param("lz4", marks=requires("lz4")),
+    ],
+)
+@pytest.mark.parametrize("mode", ["file", "pipe"])
+def test_an_initramfs_lists_its_compressed_main_archive(
+    tmp_path: Path, method: str, mode: str
 ) -> None:
-    """An initramfs often holds two archives back to back: the listing ends at the
-    first trailer."""
-    first = _newc((b"early", _FILE, 1, 1, b"x"))
-    first += bytes(-len(first) % 512)
-    path = _archive(tmp_path, first + _newc((b"main", _FILE, 1, 1, b"y")))
+    """What Linux distributions write: CPU microcode in a plain archive, sometimes
+    more plain ones, then the main archive, compressed."""
+    main = b"main data " * 5000
+    data = (
+        _padded(_newc((b"microcode", _FILE, 1, 1, b"m")))
+        + _padded(_newc((b"module.ko", _FILE, 1, 1, b"k")))
+        + _COMPRESS[method](
+            _newc((b"init", _FILE, 1, 1, main), (b"z", _FILE, 2, 1, b"z"))
+        )
+    )
+    expected = {"microcode": b"m", "module.ko": b"k", "init": main, "z": b"z"}
+    if mode == "pipe":
+        with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
+            assert _all(reader) == expected
+        return
+    with open_archive(_archive(tmp_path, data)) as reader:
+        # Nothing says so before the listing reaches it.
+        assert reader.cost.listing_cost is archivey.cost.ListingCost.REQUIRES_SCANNING
+        assert [m.name for m in reader.members()] == list(expected)
+        for name in ("z", "module.ko", "init", "microcode"):
+            assert reader.read(name) == expected[name]
+        cost = reader.info.cost
+        assert cost.listing_cost is archivey.cost.ListingCost.REQUIRES_DECOMPRESSION
+        assert cost.access_cost is archivey.cost.AccessCost.SOLID
+        assert reader.info.is_solid
+        assert reader.diagnostics.total_count == 0
+
+
+def test_a_compressed_archive_may_hold_several(tmp_path: Path) -> None:
+    a, b = (_padded(_newc((name, _FILE, 1, 1, name))) for name in (b"a", b"b"))
+    with open_archive(_archive(tmp_path, a + gzip.compress(b + a))) as reader:
+        assert [m.name for m in reader.members()] == ["a", "b", "a"]
+
+
+def test_what_follows_a_compressed_archive_is_reported(tmp_path: Path) -> None:
+    a = _padded(_newc((b"a", _FILE, 1, 1, b"a")))
+    b = gzip.compress(_newc((b"b", _FILE, 1, 1, b"b")))
+    path = _archive(tmp_path, a + b + bytes(-len(b) % 4) + a)
     with open_archive(path) as reader:
-        assert [m.name for m in reader.members()] == ["early"]
+        assert [m.name for m in reader.members()] == ["a", "b"]
         counts = reader.diagnostics.counts
+    assert counts == {DiagnosticCode.ARCHIVE_TRAILING_DATA: 1}
+
+
+def test_a_later_archive_that_is_damaged_fails_after_the_first(tmp_path: Path) -> None:
+    first = _padded(_newc((b"early", _FILE, 1, 1, b"x")))
+    main = _newc((b"main", _FILE, 1, 1, b"y" * 5000))
+    for rest, error in (
+        (gzip.compress(main)[:-30], TruncatedError),
+        (gzip.compress(b"not a CPIO archive"), CorruptionError),
+        (main[:-200], TruncatedError),
+        (b"070701" + b"z" * 200, CorruptionError),
+    ):
+        names = []
+        with (
+            open_archive(_archive(tmp_path, first + rest)) as reader,
+            pytest.raises(error),
+        ):
+            for member in reader:
+                names.append(member.name)
+        assert names[0] == "early"
+
+
+def test_a_second_binary_archive_is_reported(tmp_path: Path) -> None:
+    """Two bytes of magic do not tell a binary header from other data."""
+    data = (DATA / "gnu-bin.cpio").read_bytes()
+    with open_archive(_archive(tmp_path, data + data)) as reader:
+        count = len(reader.members())
+        counts = reader.diagnostics.counts
+    with open_archive(_archive(tmp_path, data)) as reader:
+        assert len(reader.members()) == count
     assert counts[DiagnosticCode.ARCHIVE_TRAILING_DATA] == 1
 
 

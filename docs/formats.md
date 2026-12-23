@@ -569,6 +569,10 @@ compressor (`.cpio.gz`, …) one after another, as in a compressed TAR.
 - **Supported:** the binary (either byte order), odc, newc and crc variants, plain or inside any
   compressor a TAR can be in. `ArchiveInfo.extra["cpio.variant"]` names the variant as GNU cpio's
   `-H` option does. In crc, each file's checksum is checked as it is read.
+- **Initramfs images:** CPIO archives written one after another in one file are listed as one
+  archive, including a compressed one at the end. That is how Linux distributions build an
+  initramfs. `reader.info` says that reading needs decompression once the listing has reached the
+  compressed part.
 - **Detection:** a binary archive (GNU cpio's default) has only a 2-byte magic, so it is found
   only by a name ending in `.cpio` (or `.cpio.gz`, …), or with `format="cpio"` or
   `always_probe_content=True`.
@@ -580,7 +584,7 @@ compressor (`.cpio.gz`, …) one after another, as in a compressed TAR.
 
 The [CPIO development
 docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/cpio.md) cover afio's
-large headers, detection inside a compressor, and data after the trailer.
+large headers, detection inside a compressor, and data after the last trailer.
 
 ### ar
 
