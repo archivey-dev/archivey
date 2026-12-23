@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import io
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -84,7 +85,9 @@ def _oldest() -> str | None:
     ``None`` when there is none before this version."""
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     major, minor, patch = version["project"]["version"].split(".")[:3]
-    if (int(major), int(minor)) < FIRST_MINOR or patch == "0":
+    # The digits only: 0.7.0rc1 comes before 0.7.0, which is not on PyPI yet.
+    first = re.match(r"\d+", patch)
+    if (int(major), int(minor)) < FIRST_MINOR or first is None or int(first[0]) == 0:
         return None
     return f"{PACKAGE.name}=={major}.{minor}.0"
 

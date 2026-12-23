@@ -43,9 +43,9 @@ application" normally means exercising the library API:
 `archivey.open_archive(path)` / `reader.extract_all(dest)` plus the detection
 helpers (`detect_format`, `format_availability`, `list_supported_formats`).
 All backends ship: ZIP, TAR, **7z**, **RAR**, ISO, SquashFS, LHA, ARJ, directory, and
-single-file-compressed (gz/bz2/xz/lzip/LZMA Alone/zstd/lz4/zlib/Brotli/.Z). RPM, ar, deb,
-CPIO, XAR, macOS packages, CAB and makeself ship in `packages/archivey-package-formats`,
-which `[recommended]` installs.
+single-file-compressed (gz/bz2/xz/lzip/LZMA Alone/zstd/lz4/zlib/Brotli/.Z). RPM, ar,
+deb, CPIO, XAR, macOS packages, CAB and makeself ship in
+`packages/archivey-package-formats`, which `[recommended]` installs.
 
 7z and RAR are read with **native** parsers, not `py7zr` / `rarfile`, which are test
 oracles only; RAR member data goes through an external `unrar` (or `unar`). ADRs 0001 and

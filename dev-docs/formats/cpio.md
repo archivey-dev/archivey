@@ -247,9 +247,8 @@ header can ask for:
 
 ## 6. Decisions
 
-- **Built in, not a separate package.** The maintainer's call (2026-10-28), as for ar.
-  The reader still imports only public names (core's format table
-  registers its handler).
+- **In a package of archivey's own, not in core,** as ar is, and with the same use of
+  the private salvage search for 0.7 ([ar's decision](ar.md#6-decisions)).
 - **The variant goes in `extra["cpio.variant"]`, not `format_version`.** A header
   variant is not a version; TAR and ar report `format_version=None` for the same reason.
 - **In newc and crc, the link with the data is listed first, as the `FILE`**
