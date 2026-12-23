@@ -385,6 +385,7 @@ def test_an_installed_package_that_was_not_loaded_says_so(
     ("change", "reason"),
     [
         ({}, "keeps the name 'zoo' for the package archivey-zoo"),
+        ({'"zoo"': '"zoo"\nsalvage = true'}, "keeps the name 'zoo'"),
         ({'"zoo"': '"menagerie"'}, "signature"),
     ],
 )
