@@ -460,6 +460,22 @@ def test_extended_attributes_in_the_heap_are_part_of_the_archive() -> None:
     assert _trailing(raw + b"ATTRJUNK") == [0]
 
 
+@pytest.mark.parametrize(
+    "element",
+    [
+        "<x-unknown><offset>0</offset><length>{n}</length></x-unknown>",
+        "<x-unknown><offset>0</offset><length>30</length></x-unknown>",
+        '<signature style="RSA"><offset>0</offset><size>{n}</size></signature>',
+    ],
+    ids=["unknown", "unknown-in-the-file", "signature"],
+)
+def test_a_range_that_holds_nothing_does_not_hide_trailing_data(element: str) -> None:
+    head = element.format(n=4_000_000_000)
+    raw = write_xar([XarFile("a", data=b"alpha")], toc_head=head)
+    assert _trailing(raw) == []
+    assert _trailing(raw + b"JUNK" * 10) == [0]
+
+
 def test_what_bsdtar_leaves_after_the_heap_is_not_trailing_data() -> None:
     raw = (BSDTAR / "gzip.xar").read_bytes()
     with _open(raw + b"JUNK") as reader:
