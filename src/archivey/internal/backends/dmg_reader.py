@@ -70,9 +70,11 @@ from archivey.internal.backends.udif import (
 )
 from archivey.terminal import quoted
 from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
+    DmgExtra,
     MemberType,
 )
 
@@ -881,19 +883,19 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
             filesystem = "APFS" if isinstance(self._parts[0], _Container) else "HFS+"
         extra = ArchiveInfoExtra(
             {
-                "dmg.filesystem": filesystem,
-                "dmg.partition_scheme": self._scheme,
-                "dmg.run_codecs": sorted(self._image.run_codecs),
-                "dmg.volumes": labels,
-                "dmg.code_signature": self._image.code_signature,
+                DmgExtra.FILESYSTEM: filesystem,
+                DmgExtra.PARTITION_SCHEME: self._scheme,
+                DmgExtra.RUN_CODECS: sorted(self._image.run_codecs),
+                DmgExtra.VOLUMES: labels,
+                DmgExtra.CODE_SIGNATURE: self._image.code_signature,
             }
         )
         if apfs_names:
-            extra["dmg.apfs_volumes"] = apfs_names
+            extra[DmgExtra.APFS_VOLUMES] = apfs_names
         if self._encryption is not None:
-            extra["dmg.encryption"] = self._encryption
+            extra[DmgExtra.ENCRYPTION] = self._encryption
         if len(labels) == 1:
-            extra["dmg.volume_name"] = labels[0]
+            extra[DmgExtra.VOLUME_NAME] = labels[0]
         return ReaderArchiveInfo(
             format_version="UDIF 4",  # the koly signature holds version 4
             is_encrypted=self._encrypted,
@@ -1191,7 +1193,7 @@ class _VolumeWalk:
             return MemberRecord(member, None)
         if kind == hfsplus.SPECIAL:
             member.type = MemberType.OTHER
-            member.extra["special_file_type"] = special
+            member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
             self._add_xattrs(member, entry.cnid, compressed=False)
             return MemberRecord(member, None)
         return MemberRecord(member, self._file_data(member, entry))
@@ -1246,7 +1248,7 @@ class _VolumeWalk:
             member.size = hfsplus.data_fork(entry.record).size
             rsrc = hfsplus.resource_fork(entry.record).size
             if rsrc:
-                member.extra["dmg.resource_fork_size"] = rsrc
+                member.extra[DmgExtra.RESOURCE_FORK_SIZE] = rsrc
             return FileData(self._index, entry.cnid, entry.record, None)
         attribute = self._attrs.get(entry.cnid, {}).get(hfsplus.DECMPFS)
         problem = None
@@ -1339,7 +1341,7 @@ class _VolumeWalk:
                 if value is not None and len(value) > hfsplus.XATTR_VALUE_MAX:
                     xattrs[name] = None
             if xattrs:
-                member.extra["dmg.xattrs"] = xattrs
+                member.extra[DmgExtra.XATTRS] = xattrs
 
 
 _S_IFMT = 0o170000
@@ -1547,7 +1549,7 @@ class _ApfsWalk:
         if kind != _S_IFREG:
             first[oid] = path
             member.type = MemberType.OTHER
-            member.extra["special_file_type"] = hfsplus.SPECIAL_FILES.get(
+            member.extra[EXTRA_SPECIAL_FILE_TYPE] = hfsplus.SPECIAL_FILES.get(
                 kind, f"0o{kind:o}"
             )
             self._add_xattrs(member, oid, compressed=False)
@@ -1572,7 +1574,7 @@ class _ApfsWalk:
             member.size = inode.size
             rsrc = tree.xattrs.get(oid, {}).get(apfs.RESOURCE_FORK_XATTR)
             if rsrc is not None and rsrc.size:
-                member.extra["dmg.resource_fork_size"] = rsrc.size
+                member.extra[DmgExtra.RESOURCE_FORK_SIZE] = rsrc.size
             try:
                 _, sparse = apfs.stream_reader(
                     self._volume, tree, inode.stream, inode.size, what
@@ -1707,7 +1709,7 @@ class _ApfsWalk:
             if name not in hidden
         }
         if xattrs:
-            member.extra["dmg.xattrs"] = xattrs
+            member.extra[DmgExtra.XATTRS] = xattrs
 
 
 class _Orphan:
@@ -1721,6 +1723,18 @@ class DmgHandler(IndexedFormatHandler):
     """UDIF disk images (``.dmg``) holding HFS+ or HFSX volumes."""
 
     format = ArchiveFormat.DMG
+    extra_keys = (
+        DmgExtra.XATTRS,
+        DmgExtra.RESOURCE_FORK_SIZE,
+        DmgExtra.FILESYSTEM,
+        DmgExtra.VOLUME_NAME,
+        DmgExtra.VOLUMES,
+        DmgExtra.APFS_VOLUMES,
+        DmgExtra.PARTITION_SCHEME,
+        DmgExtra.RUN_CODECS,
+        DmgExtra.CODE_SIGNATURE,
+        DmgExtra.ENCRYPTION,
+    )
     # No ``.dmg`` extension: many files named so are raw disks or renamed zips. The
     # ``koly`` block is the claim, not the name.
     extensions = ()
