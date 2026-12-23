@@ -867,8 +867,8 @@ outside `_INFO_LOG_CODES`.
 ### Requirement: Report every read of a member listed from a damaged header
 
 When a member walk lists a member from a header that failed its own check and resumes
-past it on a position the format's checks confirm (`format-rar`,
-`format-tar`, and LHA's handbook page), every read, open, stream or extraction of that
+past it on a position the format's checks confirm (`format-tar`, and the
+handbook pages of RAR and LHA), every read, open, stream or extraction of that
 member SHALL emit `MEMBER_HEADER_DAMAGED` before any of its bytes are returned. Listing
 the member SHALL NOT emit it, so that a policy that raises on the code refuses that
 member's read and no other: the listing, the other members and the `CorruptionError`
