@@ -343,9 +343,9 @@ An uncompressed image of an ISO 9660 disk is read as that ISO.
 - **Not supported:** a `.dmg` that is a raw disk (`hdiutil` UDRW, which has no UDIF trailer) is not
   recognised as a disk image; an encrypted one is, and with its password raises
   `UnsupportedFeatureError`. Segmented images, images encrypted before macOS 10.5 or locked by a
-  certificate, and HFS+ volumes whose journal still holds changes raise `UnsupportedFeatureError`.
+  certificate raise `UnsupportedFeatureError`. HFS+ volumes whose journal still holds changes,
   APFS volumes encrypted by APFS itself or sealed (macOS system volumes), and APFS Fusion
-  containers, raise it too when nothing else in the image can be read; beside a volume archivey
+  containers raise it too when nothing else in the image can be read; beside a volume archivey
   reads, they are left out and reported as `ARCHIVE_UNLISTED_DATA`. APFS snapshots are not listed:
   you get the live files.
 - **Several volumes:** an image with one volume lists its files at the top. With several, each

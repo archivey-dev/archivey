@@ -120,12 +120,14 @@ same way, so the check is the same in both.
 
 The walk then hands the rest of the file to `ForwardStream.decompress()` with the codec
 `PAYLOADCOMPRESSOR` names, which decodes nothing yet. With no such tag the payload is
-read uncompressed: rpm's `ufdio` writes none. It then yields every member from the
-header, in the order rpm writes the entries (§1), before any payload byte is read: the
-reader sets `SequentialReader.data_on_demand`, and each `FILE` member's
-`MemberSpan.data` finds the file's entry in the payload only when it is read (§2.3).
-Listing an RPM is reading its two headers. The member's metadata comes from the header,
-as `rpm` installs it.
+read uncompressed: rpm's `ufdio` writes none. A compressor archivey has no codec for is
+not decoded either: the walk still yields every member, and each file's read raises
+`UnsupportedFeatureError` before it reads the payload (Refusals and damage). The walk
+then yields every member from the header, in the order rpm writes the entries (§1),
+before any payload byte is read: the reader sets `SequentialReader.data_on_demand`, and
+each `FILE` member's `MemberSpan.data` finds the file's entry in the payload only when
+it is read (§2.3). Listing an RPM is reading its two headers. The member's metadata
+comes from the header, as `rpm` installs it.
 
 Members are named as the payload stores them, `./usr/bin/x`, so `usr/bin/x` once
 normalized: what `rpm2cpio | cpio -i` extracts, relative to the directory given. The
