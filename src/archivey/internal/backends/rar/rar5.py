@@ -86,6 +86,7 @@ from archivey.internal.backends.rar.headers import (
     _RarEndBlockCrcError,
     _RarHeaderCrcError,
     _RarHeaderCutError,
+    _RarHeaderSizeError,
     _RarSalvage,
     _read_comment,
     _Readable,
@@ -1256,15 +1257,15 @@ class _Rar5Walk:
                         header_start,
                     )
                 return None
+            if self._main_passed and (
+                isinstance(exc, _RarHeaderSizeError) or self._can_salvage()
+            ):
+                # No size to follow, so the walk stops; salvage searches on.
+                self._stop_at_damage(self._damage_text(exc, header_start), header_start)
+                return None
             if self._can_salvage():
-                # An invalid header size, or a MAIN that fails: by default these
-                # refuse the archive at open. Salvage searches on past them.
-                if not self._main_passed:
-                    self._lose_damaged_main(exc, header_start)
-                else:
-                    self._stop_at_damage(
-                        self._damage_text(exc, header_start), header_start
-                    )
+                # A MAIN that fails: by default it refuses the archive at open.
+                self._lose_damaged_main(exc, header_start)
                 return None
             raise
         if block is None:
@@ -1649,7 +1650,7 @@ def _read_rar5_block(fd: _Readable) -> _Rar5Block | None:
     # also keeps a crafted run of 0x80 bytes from driving a long byte-at-a-time read.
     while head[-1] & 0x80:
         if len(head) - 4 >= RAR5_HEADER_SIZE_VINT_MAX_BYTES:
-            raise CorruptionError(
+            raise _RarHeaderSizeError(
                 "Invalid RAR5 header size (variable-length integer longer than "
                 f"{RAR5_HEADER_SIZE_VINT_MAX_BYTES} bytes)"
             )
