@@ -14,15 +14,17 @@ import zipfile
 
 import pytest
 
-from archivey import open_archive
+from archivey import ArchiveFormat, open_archive
 from archivey.config import ArchiveyConfig
 from archivey.diagnostics import (
     ArchiveEofContext,
+    ArchiveStructureContext,
     DiagnosticCode,
     DiagnosticPolicy,
     DiagnosticSummary,
 )
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError
+from tests.streams_util import NonSeekableBytesIO
 
 _STRICT = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
 _EOCD = b"PK\x05\x06"
@@ -210,15 +212,138 @@ def test_central_directory_field_past_the_directory_is_damage(
     assert f"'s {field} runs" in str(report.error)
 
 
-def test_decoy_end_record_in_comment_lists_empty() -> None:
-    """The checks use the record stdlib chose; a decoy signature in the comment is
-    a self-consistent empty record, so the archive lists as empty with no end-record
-    finding (Info-ZIP unzip likewise; 7-Zip searches further back)."""
-    data = _zip(comment=b"junk" + _EOCD + b"\x00" * 30)
-    names, summary = _list(bytes(data))
-    assert names == []
-    assert _end_record_contexts(summary) == []
-    assert [d.code for d in summary.retained] == [DiagnosticCode.EMPTY_ARCHIVE]
+def _names_and_reports(
+    data: bytes, *, pipe: bool = False
+) -> tuple[list[str], list[tuple[str, int]]]:
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with open_archive(source, pipe=pipe, format=ArchiveFormat.ZIP) as reader:
+        names = [member.name for member, _ in reader.stream_members()]
+        assert [m.name for m in reader.members_report().members] == names
+        reports = []
+        for record in reader.diagnostics.retained:
+            context = record.context
+            assert isinstance(context, ArchiveStructureContext)
+            reports.append((context.structure, context.offset))
+    return names, reports
+
+
+def _other_zip() -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("inner.txt", b"inner")
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize(
+    "comment",
+    [
+        _EOCD + bytes(18),
+        b"junk" + _EOCD + bytes(30),
+        _other_zip(),
+        b"see: " + _other_zip() + b".",
+    ],
+    ids=["empty-record", "empty-record-inside", "archive", "archive-inside"],
+)
+def test_an_end_record_in_the_comment_does_not_hide_the_members(
+    comment: bytes, pipe: bool
+) -> None:
+    """The bytes a record's comment covers are the comment, an end record included
+    (7-Zip reads it so; Info-ZIP unzip and stdlib take the last record). The second
+    reading is reported, and ``STRICT`` refuses it."""
+    data = bytes(_zip(comment=comment))
+    names, reports = _names_and_reports(data, pipe=pipe)
+    assert names == ["a.txt", "b.txt", "c.txt"]
+    assert reports == [("end_record", data.rindex(_EOCD))]
+    with pytest.raises(DiagnosticRaisedError):
+        open_archive(io.BytesIO(data), config=_STRICT)
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_signature_in_the_comment_that_is_no_record_is_silent(pipe: bool) -> None:
+    text = b"a PK\x05\x06 in a text that is longer than an end record is"
+    assert _names_and_reports(bytes(_zip(comment=text)), pipe=pipe) == (
+        ["a.txt", "b.txt", "c.txt"],
+        [],
+    )
+
+
+def test_an_end_record_in_the_comment_before_trailing_data() -> None:
+    """The comment need not reach the end of the file to cover the last signature."""
+    text = b"a PK\x05\x06 in a text that is longer than an end record is"
+    names, summary = _list(bytes(_zip(comment=text)) + b"JUNK")
+    assert names == ["a.txt", "b.txt", "c.txt"]
+    assert [d.code for d in summary.retained] == [DiagnosticCode.ARCHIVE_TRAILING_DATA]
+
+
+def test_an_end_record_in_a_members_data_does_not_replace_the_archives() -> None:
+    """A crafted record inside a member claims the rest of the file, the archive's own
+    end included, as its comment. The archive that spans it keeps its record."""
+    other = _other_zip()
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("a.txt", b"one")
+        zf.writestr("b.bin", other)
+        zf.comment = b"note"
+    data = buffer.getvalue()
+    record = data.index(_EOCD)
+    claimed = struct.pack("<H", len(data) - record - 22)
+    data = data[: record + 20] + claimed + data[record + 22 :]
+    names, reports = _names_and_reports(data)
+    assert names == ["a.txt", "b.bin"]
+    assert reports == [("end_record", record)]
+
+
+def test_a_zip_stored_in_a_zip_reports_nothing() -> None:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("a.zip", _other_zip())
+        zf.comment = b"note"
+    assert _names_and_reports(buffer.getvalue()) == (["a.zip"], [])
+
+
+@pytest.mark.parametrize("behind", ["", "stub"])
+@pytest.mark.parametrize("counted", [False, True], ids=["not-counted", "counted"])
+def test_a_digital_signature_record_is_passed_over(counted: bool, behind: str) -> None:
+    """APPNOTE 4.3.13. 7-Zip and Info-ZIP unzip list such a file too, with the
+    directory's size counting the record or not."""
+    data = _zip(comment=b"note")
+    eocd = data.rindex(_EOCD)
+    signature = b"PK\x05\x05" + struct.pack("<H", 300) + b"PK\x05\x05" + bytes(296)
+    if counted:
+        (cd_size,) = struct.unpack_from("<L", data, eocd + 12)
+        struct.pack_into("<L", data, eocd + 12, cd_size + len(signature))
+    data[eocd:eocd] = signature
+    names, reports = _names_and_reports(behind.encode() * 100 + bytes(data))
+    assert names == ["a.txt", "b.txt", "c.txt"]
+    assert reports == []
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_counted_signature_record_before_zip64_records_is_passed_over(
+    pipe: bool,
+) -> None:
+    data = _with_zip64_count(3)
+    record_at = data.index(b"PK\x06\x06")
+    signature = b"PK\x05\x05" + struct.pack("<H", 3) + b"sig"
+    body = bytearray(data[:record_at] + signature + data[record_at:])
+    zip64 = record_at + len(signature)
+    (cd_size,) = struct.unpack_from("<Q", body, zip64 + 40)
+    struct.pack_into("<Q", body, zip64 + 40, cd_size + len(signature))
+    struct.pack_into("<Q", body, zip64 + 56 + 8, zip64)
+    names, reports = _names_and_reports(bytes(body), pipe=pipe)
+    assert (names, reports) == (["a.txt", "b.txt", "c.txt"], [])
+
+
+def test_a_signature_record_with_a_wrong_length_is_damage() -> None:
+    data = _zip()
+    eocd = data.rindex(_EOCD)
+    data[eocd:eocd] = b"PK\x05\x05" + struct.pack("<H", 9) + b"sig"
+    with (
+        open_archive(io.BytesIO(data)) as reader,
+        pytest.raises(CorruptionError),
+    ):
+        reader.members()
 
 
 def test_clean_archive_with_comment_reports_nothing() -> None:

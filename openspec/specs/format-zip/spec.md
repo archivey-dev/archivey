@@ -642,7 +642,12 @@ SHALL emit one `ARCHIVE_TRAILING_DATA` with `format="zip"`,
 `expected_marker="zeros_to_eof"`, `observed_kind="nonzero"` and `observed_bytes` the
 offset of that byte past the end. It is a warning by default and raises under
 `DiagnosticPolicy.STRICT` (DR-3). Zero bytes after the end SHALL be silent. Bytes inside
-the declared comment are the comment, whatever they hold. The end record is searched for
+the declared comment are the comment, whatever they hold: an end record inside the
+comment of an earlier end record that names a directory SHALL NOT be taken as the
+archive's. When both could be read, the reader SHALL report
+`ARCHIVE_STRUCTURE_INCONSISTENT` with `format="zip"`, `structure="end_record"` and
+`offset` the one not used. A comment-less end record at the end of the file whose
+archive fills the file is taken without that check. The end record is searched for
 in the last 65 558 bytes before the payload end (`archive-reading`, *Honour detection
 payload_offset at open*), which is the end of the file when there is none. A forced
 `format=ZIP` is passed the same end (`archive-reading`), so it searches the same span and
@@ -657,11 +662,18 @@ then read as one the search found. Each local header the walk meets SHALL count 
 after its pass. A stub before the archive moves nothing. 7-Zip 23.01 warns on any tail;
 Info-ZIP `unzip` says nothing.
 
+A digital signature record (`PK\x05\x05`) between the directory and the end record SHALL
+be passed over, whether or not the end record's directory size counts it. With ZIP64 end
+records it is passed over only when that size counts it.
+
 #### Scenario: ZIP trailing bytes
 
 | Archive | Expected |
 | --- | --- |
 | Ends at its end record, with or without a comment | No diagnostic |
+| A comment that holds an end record, or a whole ZIP | The outer archive's members; one `ARCHIVE_STRUCTURE_INCONSISTENT`; `STRICT` refuses |
+| A comment that holds `PK\x05\x06` in a text | The members; no diagnostic |
+| A digital signature record before the end record | The members; no diagnostic |
 | 4096 zero bytes after the end record | No diagnostic; `STRICT` opens it |
 | 0, 100 or 60 000 zero bytes then `JUNK` after the end record or its comment | One `ARCHIVE_TRAILING_DATA`, `observed_bytes` 0, 100 or 60 000; members list and read |
 | A 1000-byte stub before the archive, 7 zero bytes and `JUNK` after it | `observed_bytes` 7 |

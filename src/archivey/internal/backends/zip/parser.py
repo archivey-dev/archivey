@@ -5,6 +5,7 @@ Layout this parser assumes::
     [ prefix? ]
     [ local file header · data · data descriptor? ] × n   # PK\\x03\\x04
     [ central directory header ] × n                      # PK\\x01\\x02
+    [ digital signature record ]?                         # PK\\x05\\x05
     [ ZIP64 end record · ZIP64 locator ]?                 # PK\\x06\\x06, PK\\x06\\x07
     [ end of central directory record · comment ]         # PK\\x05\\x06
 
@@ -26,11 +27,12 @@ and the parser adds that part's start, so what it returns are offsets in the joi
 for a single-disk archive (:func:`read_end_record`).
 
 The ZIP64 record checks and the stub offset (``base``) follow stdlib ``zipfile``
-(3.13). The end-record search is stdlib's older window, one byte wider than 3.13's
-(see ``EOCD_SEARCH_WINDOW``), so a prefixed or commented archive resolves to the record
-stdlib reads whenever stdlib finds one. The walk tolerates more than stdlib does: it does not refuse
-the archive for an extra field cut short or a version-needed it does not know, and it
-yields every entry before a damaged one.
+(3.13). The end-record search covers stdlib's older window, one byte wider than 3.13's
+(see ``EOCD_SEARCH_WINDOW``), and takes the last record in it, as stdlib does, except
+that a record inside another record's comment does not replace it
+(:func:`locate_classic_record`). The walk tolerates more than stdlib does: it does not
+refuse the archive for an extra field cut short or a version-needed it does not know,
+and it yields every entry before a damaged one.
 """
 
 from __future__ import annotations
@@ -75,7 +77,12 @@ CENTRAL_HEADER_SIGNATURE = b"PK\x01\x02"
 # Strong Encryption has encrypted (APPNOTE §4.3.11, §7.3).
 ARCHIVE_EXTRA_DATA_SIGNATURE = b"PK\x06\x08"
 
+# Digital signature record: a uint16 length and that many bytes, right after the
+# directory's headers (APPNOTE §4.3.13).
+DIGITAL_SIGNATURE_SIGNATURE = b"PK\x05\x05"
+
 EOCD_SIZE = 22
+DIGITAL_SIGNATURE_SIZE = 6
 ZIP64_LOCATOR_SIZE = 20
 ZIP64_EOCD_SIZE = 56
 CENTRAL_HEADER_SIZE = 46
@@ -164,6 +171,9 @@ class EndRecord:
     #: already counts from the joined source's start then, and the walk adds an
     #: entry's part start to its offset.
     disk_starts: tuple[int, ...] = ()
+    #: Position of a second usable end record, which this one was preferred to
+    #: (``ClassicRecord.other_offset``); the reader reports it.
+    other_offset: int | None = None
 
     @property
     def cd_start(self) -> int:
@@ -244,11 +254,7 @@ def find_end_record(
 ) -> EndRecord:
     """Locate and read the end record, and the ZIP64 records when there are some.
 
-    The search is stdlib's older one: a comment-less record ending at end of file, then
-    the last ``PK\\x05\\x06`` in the final 65 558 bytes. Newer stdlib's window (3.13,
-    later 3.12 releases) is one byte shorter; the wider one finds the same record
-    whenever the shorter one finds any. A decoy signature earlier in the file, in the
-    comment or in the record's own fields therefore cannot make the two disagree.
+    The search is :func:`locate_classic_record`'s, over the final 65 558 bytes.
 
     When the search finds none (more trailing bytes than the window holds),
     ``members_end`` is called for where the members end, which the caller knows from a
@@ -282,7 +288,7 @@ def locate_end_record(
     file_size: int,
     *,
     members_end: Callable[[], int | None] | None = None,
-) -> tuple[tuple[int, bytes, bytes] | None, int | None]:
+) -> tuple[ClassicRecord | None, int | None]:
     """``(offset, record, comment)`` of the end record :func:`find_end_record`
     reads, or ``None`` when neither the search nor the step finds one; and where the
     step over the directory stopped (:func:`step_over_directory`), ``None`` when no
@@ -298,7 +304,7 @@ def locate_end_record(
 def read_end_record(
     read_at: ReadAt,
     file_size: int,
-    found: tuple[int, bytes, bytes],
+    found: ClassicRecord,
     *,
     disk_starts: Sequence[int] = (),
 ) -> EndRecord:
@@ -311,7 +317,7 @@ def read_end_record(
     :class:`SpannedPartsError`. A joined set whose record names disk 0 is 7-Zip's
     ``-v`` byte split of an ordinary archive, and its part starts are not used.
     """
-    eocd_offset, record, comment = found
+    eocd_offset, record, comment, other_offset = found
     (
         _sig,
         this_disk,
@@ -361,6 +367,8 @@ def read_end_record(
             )
         spanned = _spanned_disk_starts(last_disk, disk_starts, eocd_offset)
         cd_offset += spanned[cd_disk]
+    if cd_size:
+        records_start = _before_signature_record(read_at, records_start, cd_size)
     base = records_start - cd_size - cd_offset
     end = EndRecord(
         eocd_offset=eocd_offset,
@@ -374,6 +382,7 @@ def read_end_record(
         trailing=max(file_size - (eocd_offset + EOCD_SIZE + comment_declared), 0),
         zip64_damage=zip64_damage,
         disk_starts=spanned,
+        other_offset=other_offset,
     )
     if end.cd_start < 0:
         raise CorruptionError("Bad offset for central directory")
@@ -412,7 +421,7 @@ def spanned_disk_count(read_at: ReadAt, file_size: int) -> int:
         found = locate_classic_record(read_at, file_size)
         if found is None:
             return 1
-        eocd_offset, record, _comment = found
+        eocd_offset, record = found.offset, found.record
         this_disk = _EOCD.unpack(record)[1]
         locator = _read_locator(read_at, eocd_offset)
         if locator is not None:
@@ -424,30 +433,175 @@ def spanned_disk_count(read_at: ReadAt, file_size: int) -> int:
     return this_disk + 1
 
 
-def locate_classic_record(
-    read_at: ReadAt, file_size: int
-) -> tuple[int, bytes, bytes] | None:
-    """``(offset, record, comment)`` of the classic end record, or ``None``."""
+class ClassicRecord(NamedTuple):
+    """The classic end record :func:`locate_end_record` finds."""
+
+    #: Where the record starts.
+    offset: int
+    #: Its fixed part, ``EOCD_SIZE`` bytes.
+    record: bytes
+    #: The comment, cut at the end of the file.
+    comment: bytes
+    #: Where a second usable end record starts that is not the one taken; ``None``
+    #: when there is only one.
+    other_offset: int | None = None
+
+
+#: How many end records :func:`_enclosing_record` checks against the directory they
+#: name, each a read outside the search window at most: a bound on what a crafted
+#: tail full of records costs. A real comment has one record in front of it.
+_MAX_ENCLOSING_CHECKS = 16
+
+
+def locate_classic_record(read_at: ReadAt, file_size: int) -> ClassicRecord | None:
+    """The classic end record, or ``None``.
+
+    The last signature in the search window is the record, as in stdlib ``zipfile``,
+    unless it lies inside the comment of an earlier record that names a directory
+    (:func:`_enclosing_record`): then the earlier one is the archive's, as 7-Zip reads
+    it, and the bytes after it are its comment, whatever they hold. When the last
+    record is usable too, it is a second reading of the file, and ``other_offset``
+    says so. An archive whose own span holds the earlier record (one crafted into a
+    member's data) keeps its last record, and ``other_offset`` is the earlier one.
+
+    A comment-less record at the end of the file whose directory ends right before it
+    and whose offsets count from byte 0 is taken without reading the window: it closes
+    an archive that fills the file, and most files are one, so an open costs one small
+    read. An archive written into another's comment with its offsets moved to count
+    from the outer file's start has that shape too. It is the one read, as everywhere
+    else but in 7-Zip, and ``other_offset`` does not tell.
+    """
     if file_size < EOCD_SIZE:
         return None
     tail = read_at(file_size - EOCD_SIZE, EOCD_SIZE)
-    if (
-        len(tail) == EOCD_SIZE
-        and tail[:4] == EOCD_SIGNATURE
-        and tail[-2:] == b"\x00\x00"
-    ):
-        return file_size - EOCD_SIZE, tail, b""
+    if tail.startswith(EOCD_SIGNATURE) and tail.endswith(b"\0\0"):
+        cd_size, cd_offset = struct.unpack_from("<LL", tail, 12)
+        if cd_size + cd_offset == file_size - EOCD_SIZE and (cd_size or not cd_offset):
+            return ClassicRecord(file_size - EOCD_SIZE, tail, b"")
     window_start = max(file_size - EOCD_SEARCH_WINDOW, 0)
     window = read_at(window_start, file_size - window_start)
-    idx = window.rfind(EOCD_SIGNATURE)
-    if idx < 0:
+    last = window.rfind(EOCD_SIGNATURE)
+    # A comment-less record at the end of the file, whose own fields may hold the
+    # signature's bytes.
+    at_end = len(window) - EOCD_SIZE
+    if window.startswith(EOCD_SIGNATURE, at_end) and window.endswith(b"\0\0"):
+        last = at_end
+    if last < 0:
         return None
-    record = window[idx : idx + EOCD_SIZE]
-    if len(record) != EOCD_SIZE:
+
+    def read(offset: int, n: int) -> bytes:
+        if offset >= window_start:
+            at = offset - window_start
+            return window[at : at + n]
+        return read_at(offset, n)
+
+    def record_at(at: int, other: int | None = None) -> ClassicRecord:
+        record = window[at : at + EOCD_SIZE]
+        (declared,) = struct.unpack_from("<H", record, 20)
+        comment = window[at + EOCD_SIZE : at + EOCD_SIZE + declared]
+        other_offset = None if other is None else window_start + other
+        return ClassicRecord(window_start + at, record, comment, other_offset)
+
+    last_whole = last + EOCD_SIZE <= len(window)
+    enclosing = _enclosing_record(read, window, window_start, last)
+    if enclosing is None:
+        return record_at(last) if last_whole else None
+    last_start = (
+        _archive_start(read, window_start + last, window[last : last + EOCD_SIZE])
+        if last_whole
+        else None
+    )
+    if last_start is None:
+        return record_at(enclosing)
+    if last_start <= window_start + enclosing:
+        return record_at(last, enclosing)
+    return record_at(enclosing, last)
+
+
+def _enclosing_record(
+    read_at: ReadAt, window: bytes, window_start: int, last: int
+) -> int | None:
+    """Where in ``window`` the first end record starts whose declared comment holds
+    the signature at ``last`` and ends within the file, and which names a directory
+    (:func:`_archive_start`), or ``None``."""
+    checks = 0
+    at = window.find(EOCD_SIGNATURE, 0, last)
+    while 0 <= at <= last - EOCD_SIZE:
+        (declared,) = struct.unpack_from("<H", window, at + 20)
+        if last + 4 <= at + EOCD_SIZE + declared <= len(window):
+            record = window[at : at + EOCD_SIZE]
+            if _archive_start(read_at, window_start + at, record) is not None:
+                return at
+            checks += 1
+            if checks == _MAX_ENCLOSING_CHECKS:
+                return None
+        at = window.find(EOCD_SIGNATURE, at + 1, last)
+    return None
+
+
+def _archive_start(read_at: ReadAt, eocd_offset: int, record: bytes) -> int | None:
+    """Where the archive the end ``record`` at ``eocd_offset`` closes starts, going by
+    the sizes and offsets it stores, or ``None`` when it names no directory: the bytes
+    of a signature in a text, say.
+
+    A ZIP64 locator before it is taken at its word. Without one, the directory must
+    fit before the record and start with a central header. A record of an empty
+    archive starts it.
+    """
+    locator = _read_locator(read_at, eocd_offset)
+    if locator is not None:
+        return max(locator.offset - ZIP64_EOCD_SIZE - locator.record_offset, 0)
+    if classic_record_saturated(record):
         return None
-    (comment_declared,) = struct.unpack_from("<H", record, 20)
-    comment = window[idx + EOCD_SIZE : idx + EOCD_SIZE + comment_declared]
-    return window_start + idx, record, comment
+    entries, cd_size, cd_offset = struct.unpack_from("<HLL", record, 10)
+    if not entries and not cd_size:
+        return eocd_offset
+    if not cd_size or cd_size + cd_offset > eocd_offset:
+        return None
+    directory_end = _before_signature_record(read_at, eocd_offset, cd_size)
+    if read_at(directory_end - cd_size, 4) != CENTRAL_HEADER_SIGNATURE:
+        return None
+    return max(directory_end - cd_size - cd_offset, 0)
+
+
+def _before_signature_record(read_at: ReadAt, records_start: int, cd_size: int) -> int:
+    """Where a directory of ``cd_size`` bytes ends, before the end records that start
+    at ``records_start``: there, or at the start of a digital signature record that
+    lies between the two and that ``cd_size`` does not count.
+
+    Looked for only when no central header is where the directory would start without
+    one, and taken only when one is where it starts with it. A record that ``cd_size``
+    counts is met by the walk instead.
+    """
+    if cd_size > records_start:
+        return records_start
+    if read_at(records_start - cd_size, 4) == CENTRAL_HEADER_SIGNATURE:
+        return records_start
+    start = max(records_start - DIGITAL_SIGNATURE_SIZE - 0xFFFF, cd_size)
+    if start >= records_start:
+        return records_start
+    data = read_at(start, records_start - start)
+    # The length leaves one place for each value of the field, so the first record
+    # that ends exactly at the end records is nearly always the only one.
+    at = data.find(DIGITAL_SIGNATURE_SIGNATURE)
+    while at >= 0:
+        if _is_signature_record(data, at, len(data)):
+            found = start + at
+            if read_at(found - cd_size, 4) == CENTRAL_HEADER_SIGNATURE:
+                return found
+            return records_start
+        at = data.find(DIGITAL_SIGNATURE_SIGNATURE, at + 1)
+    return records_start
+
+
+def _is_signature_record(data: bytes, at: int, end: int) -> bool:
+    """Whether a digital signature record starts at ``data[at]`` and ends at ``end``."""
+    if end - at < DIGITAL_SIGNATURE_SIZE or not data.startswith(
+        DIGITAL_SIGNATURE_SIGNATURE, at
+    ):
+        return False
+    (length,) = struct.unpack_from("<H", data, at + 4)
+    return at + DIGITAL_SIGNATURE_SIZE + length == end
 
 
 #: The bytes :func:`confirm_tail_record` reads past its search span: the fixed part of
@@ -506,21 +660,20 @@ def confirm_tail_record(
 
 def step_over_directory(
     read_at: ReadAt, file_size: int, directory_at: int
-) -> tuple[tuple[int, bytes, bytes] | None, int]:
+) -> tuple[ClassicRecord | None, int]:
     """``(offset, record, comment)`` of the classic end record that follows the
     directory starting at ``directory_at``, or ``None``; and where the step stopped:
     the end record's offset, or that of the bytes it could not step over.
 
     Steps over what may lie between the members and the end record, in the order
-    APPNOTE §4.3.6 gives: the directory's headers, a ZIP64 end record and its
-    locator. Each step reads a length field, so only the records' fixed parts are
-    read, not searched. ``None`` when anything else comes first, a record comes out of
-    that order, or the file ends before the end record. A digital signature record
-    (``PK\\x05\\x05``) is not stepped over: the directory walk does not read past
-    one either, wherever the end record is found.
+    APPNOTE §4.3.6 gives: the directory's headers, a digital signature record, a ZIP64
+    end record and its locator. Each step reads a length field, so only the records'
+    fixed parts are read, not searched. ``None`` when anything else comes first, a
+    record comes out of that order, or the file ends before the end record.
     """
     order = (
         CENTRAL_HEADER_SIGNATURE,
+        DIGITAL_SIGNATURE_SIGNATURE,
         ZIP64_EOCD_SIGNATURE,
         ZIP64_LOCATOR_SIGNATURE,
         EOCD_SIGNATURE,
@@ -548,6 +701,12 @@ def step_over_directory(
             if len(header) != CENTRAL_HEADER_SIZE:
                 return None, pos
             pos += _central_entry_size(header, 0)
+        elif sig == DIGITAL_SIGNATURE_SIGNATURE:
+            header = fixed(pos, DIGITAL_SIGNATURE_SIZE)
+            if len(header) != DIGITAL_SIGNATURE_SIZE:
+                return None, pos
+            (length,) = struct.unpack_from("<H", header, 4)
+            pos += DIGITAL_SIGNATURE_SIZE + length
         elif sig == ZIP64_EOCD_SIGNATURE:
             header = fixed(pos, 12)
             if len(header) != 12:
@@ -568,7 +727,8 @@ def step_over_directory(
             if len(record) != EOCD_SIZE:
                 return None, pos
             (comment_declared,) = struct.unpack_from("<H", record, 20)
-            return (pos, record, read_at(pos + EOCD_SIZE, comment_declared)), pos
+            comment = read_at(pos + EOCD_SIZE, comment_declared)
+            return ClassicRecord(pos, record, comment), pos
     return None, pos
 
 
@@ -1125,7 +1285,10 @@ class CentralDirectoryWalk:
         index = 0
         follower = _ChainFollower(read_at, end)
         sig = CENTRAL_HEADER_SIGNATURE
-        while pos < cd_size:
+        # The directory's size may count a digital signature record after the last
+        # entry.
+        at_signature_record = False
+        while pos < cd_size and not at_signature_record:
             ensure(pos, pos + CENTRAL_HEADER_SIZE)
             off = pos - data_start
             if len(data) - off < CENTRAL_HEADER_SIZE:
@@ -1215,7 +1378,13 @@ class CentralDirectoryWalk:
             if entry_end < cd_size:
                 ensure(pos, entry_end + 4)
                 at = entry_end - data_start
-                if data[at : at + 4] != sig:
+                if data[at : at + 4] == DIGITAL_SIGNATURE_SIGNATURE:
+                    ensure(pos, entry_end + DIGITAL_SIGNATURE_SIZE)
+                    at = entry_end - data_start
+                    at_signature_record = _is_signature_record(
+                        data, at, cd_size - data_start
+                    )
+                if data[at : at + 4] != sig and not at_signature_record:
                     self._check_cut_name(entry)
                     # The name agrees, but a length is wrong: the comment, the
                     # entry's last field, may be cut. The extra field is checked
