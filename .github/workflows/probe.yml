@@ -1,0 +1,44 @@
+name: casefold probe
+on: push
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Make a case-ignoring disk
+        run: |
+          uname -r
+          truncate -s 6G /tmp/ci.img
+          mkfs.ext4 -q -O casefold -E encoding=utf8 /tmp/ci.img
+          sudo mkdir /mnt/ci && sudo mount -o loop /tmp/ci.img /mnt/ci
+          sudo mkdir /mnt/ci/t && sudo chattr +F /mnt/ci/t && sudo chown "$USER" /mnt/ci/t
+          touch /mnt/ci/t/a && ls /mnt/ci/t/A
+      - run: sudo apt-get install -y p7zip-full unrar >/dev/null; uv sync --python 3.13 --group dev --extra all
+      - name: Case fuzz
+        run: mkdir /tmp/cs; uv run --no-sync python probe/casefuzz.py /tmp/cs /mnt/ci/t 12000 1
+      - name: Link parity soak
+        if: always()
+        env: { TMPDIR: /mnt/ci/t, ARCHIVEY_LINK_PARITY_EXAMPLES: "8000" }
+        run: uv run --no-sync pytest tests/test_link_parity_property.py -q --no-cov -p no:randomly 2>&1 | tail -60
+      - name: Whole suite on it
+        if: always()
+        env: { TMPDIR: /mnt/ci/t }
+        run: time uv run --no-sync pytest tests/ -q -n auto --no-cov -rs 2>&1 | grep -vE "^\.+|passed.*%|^$" | grep -E "insensit|one entry|joins|^FAILED|^ERROR|passed|failed" | cut -c1-300 | tail -80
+      - name: Extraction tests only
+        if: always()
+        env: { TMPDIR: /mnt/ci/t }
+        run: time uv run --no-sync pytest tests/test_extraction*.py tests/test_*link*.py tests/test_cross_os_extraction.py tests/test_dry_run*.py tests/test_cli*.py -q -n auto --no-cov 2>&1 | tail -5
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --python 3.13 --group dev
+      - name: Case fuzz
+        run: |
+          hdiutil create -size 2g -fs "Case-sensitive APFS" -volname cs /tmp/cs.dmg && hdiutil attach /tmp/cs.dmg
+          mkdir /Volumes/cs/t /tmp/cit
+          uv run --no-sync python probe/casefuzz.py /Volumes/cs/t /tmp/cit 6000 1
