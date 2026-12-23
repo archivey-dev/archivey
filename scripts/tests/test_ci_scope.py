@@ -33,11 +33,20 @@ PR_LIBRARY = (
 )
 #: The pull request leg that the merge queue leaves to the daily run.
 NOT_QUEUED = "test-pull-request"
-#: When the queue's macOS leg had to run and did not (the `CI gate` job).
-MACOS_NEVER_RAN = (
-    "needs.test-queue.result != 'skipped' "
-    "&& needs.test-queue.outputs.macos_ran != 'true'"
-)
+#: The output each queued leg sets in its last step, per job in the gate's `needs:`.
+#: `scope` has none: when it never ran, every job runs.
+LEG_RAN = {
+    "lint": {"ran": "done"},
+    "test": {"ran": "Linux"},
+    "test-main": {"linux_ran": "Linux", "windows_ran": "Windows"},
+    "free-threaded-concurrency": {"core_ran": "core", "extras_ran": "extras"},
+    "benchmark": {"ran": "done"},
+    "test-queue": {"ran": "macOS"},
+    "test-lowest": {"ran": "Linux"},
+    "pypy": {"ran": "done"},
+}
+#: The jobs `scope` can skip in the merge queue.
+SKIPPABLE = ("test-queue", "test-lowest", "pypy")
 #: The ones of those that a stacked pull request skips.
 NOT_STACKED = ("test-main", "test-pull-request", "free-threaded-concurrency")
 
@@ -390,20 +399,32 @@ def test_a_stacked_pull_request_runs_one_library_leg() -> None:
     ]
 
 
-def test_the_gate_refuses_a_group_whose_macos_tests_never_ran() -> None:
-    """A leg that gets no runner leaves its job's result green (2026-12-22), so the
-    macOS leg reports that it ran in an output, and the gate asks for it unless `scope`
-    skipped the job."""
+def test_every_queued_leg_says_that_it_ran() -> None:
+    """A leg that gets no runner can leave its job's result green (2026-12-22), so each
+    one reports that it ran, and the gate asks for every report."""
     yaml = pytest.importorskip("yaml")
     jobs = yaml.safe_load(CI.read_text())["jobs"]
-    queue = jobs["test-queue"]
-    assert queue["outputs"] == {"macos_ran": "${{ steps.macos.outputs.ran }}"}
-    # The last step, so a leg that failed or was cut off never gets to it.
-    last = queue["steps"][-1]
-    assert (last["id"], last["if"]) == ("macos", "runner.os == 'macOS'")
-    assert "ran=true" in last["run"]
-    asks = [step.get("if", "") for step in jobs["gate"]["steps"]]
-    assert f"${{{{ {MACOS_NEVER_RAN} }}}}" in asks
+    assert set(_needs(jobs["gate"])) == {"scope", *LEG_RAN}
+    for name, outputs in LEG_RAN.items():
+        assert jobs[name]["outputs"] == {
+            key: f"${{{{ steps.ran.outputs.{leg} }}}}" for key, leg in outputs.items()
+        }, name
+        # The last step, with no condition: a leg that failed or was cut off never
+        # gets to it.
+        last = jobs[name]["steps"][-1]
+        assert last["id"] == "ran" and "if" not in last, name
+        if name == "free-threaded-concurrency":
+            line = "${{ matrix.install }}"
+        else:
+            line = "done" if "done" in outputs.values() else "$RUNNER_OS"
+        assert last["run"] == f'echo "{line}=true" >> "$GITHUB_OUTPUT"', name
+    # One output per leg: two legs on one system would hide each other.
+    for name in ("test", "test-main", "test-queue", "test-lowest"):
+        rows = jobs[name]["strategy"]["matrix"]["include"]
+        names = {"ubuntu": "Linux", "windows": "Windows", "macos": "macOS"}
+        assert sorted(names[row["os"].split("-")[0]] for row in rows) == sorted(
+            LEG_RAN[name].values()
+        ), name
 
 
 def test_the_gate_takes_a_machine_only_to_fail() -> None:
@@ -413,11 +434,17 @@ def test_the_gate_takes_a_machine_only_to_fail() -> None:
     a failed job: without it the gate would be skipped, and pass, exactly then."""
     yaml = pytest.importorskip("yaml")
     gate = yaml.safe_load(CI.read_text())["jobs"]["gate"]
+    asks = [
+        f"|| (needs.{job}.result != 'skipped' && needs.{job}.outputs.{key} != 'true')"
+        if job in SKIPPABLE
+        else f"|| needs.{job}.outputs.{key} != 'true'"
+        for job, outputs in LEG_RAN.items()
+        for key in outputs
+    ]
     assert " ".join(gate["if"].split()) == (
         "${{ always() && github.event_name == 'merge_group' && ("
         "contains(needs.*.result, 'failure') "
-        "|| contains(needs.*.result, 'cancelled') "
-        f"|| ({MACOS_NEVER_RAN})) }}}}"
+        "|| contains(needs.*.result, 'cancelled') " + " ".join(asks) + ") }}"
     )
     # Once it runs, it always fails: the last step has no condition.
     last = gate["steps"][-1]
