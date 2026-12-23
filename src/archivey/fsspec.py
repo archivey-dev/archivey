@@ -290,8 +290,9 @@ class _Tree:
 
         ``collision_key`` folds each segment on its own, so a path's key is its
         directory's key followed by the key of the rest. It drops separators only at
-        the end of the whole path: a last component of only backslashes drops them,
-        and then the empty segments before it.
+        the end of the whole path: a last component of only backslashes, where the
+        policy reads them as separators (:meth:`_segments`), drops them, and then the
+        empty segments before it.
         """
         key = self._dir_key(parent)
         for part in missing:
@@ -318,9 +319,10 @@ class _Tree:
     def _segments(self, part: str) -> list[str]:
         """The key of the component ``part`` inside a longer path, split at ``/``.
 
-        ``collision_key`` reads a backslash as a separator, so one component can give
-        several segments. The ``/x`` keeps a trailing one, which ``collision_key``
-        drops only at the end of the whole path, and is cut off again.
+        ``collision_key`` reads a backslash as a separator, except under ``TRUSTED``
+        outside Windows, so one component can give several segments. The ``/x`` keeps a
+        trailing one, which ``collision_key`` drops only at the end of the whole path,
+        and is cut off again.
         """
         return collision_key(part + "/x", self._policy)[:-2].split("/")
 

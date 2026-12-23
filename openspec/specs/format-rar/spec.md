@@ -605,7 +605,8 @@ it as an independent file, as `unrar` does. A copy with no such source SHALL rai
 `link_target` from the redirect and resolved by the format-independent link-following
 layer. The target of a Windows symlink or junction SHALL be normalized as a ZIP or 7z
 reparse buffer's is: `\` becomes `/`, a leading `\??\` or `/??/` is dropped, and
-`UNC\` after it becomes `//`. A Unix symlink's target SHALL be kept as stored.
+`UNC\` after it becomes `//`; before a name that is neither a drive path nor `UNC\` it
+is kept as `//?/`. A Unix symlink's target SHALL be kept as stored.
 Redirect members MUST NOT appear in the solid `unrar p` demux size map. A redirect of a
 type other than 0 to 5, which no RAR version writes, SHALL be `MemberType.OTHER` with no
 `size` and no `link_target`, carry no data, and be reported once at listing with

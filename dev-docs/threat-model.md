@@ -315,13 +315,13 @@ bytes. The outcome is the same on every platform. ADR
   passes through (`foo\x` and `foo. /x` both become `foo/x`), and the first check saw
   only the stored spelling, so a `foo` symlink in the destination that leaves it was
   not checked on the path actually written.
-- `collision_key` casefolds, NFC-normalizes and trims a trailing dot or space from each
-  segment. The coordinator (`_register_collision_key`, `_resolve_collision`,
-  `_derive_free_name`) treats a collision as an event: `OverwritePolicy` applies,
-  `RENAME` writes `photo (1).jpg`, and a `REPLACE` revises the clobbered member's
-  result to `OVERWRITTEN` (`_mark_overwritten`) so the merge is visible.
-  `ExtractionReport.results` is the only record.
-  The deprecated `abort_on={AbortOn.NAME_COLLISION}` makes any collision fatal, and
+- `collision_key` ignores case and Unicode normalization (`folded_name`) and trims a
+  trailing dot or space from each segment. The coordinator (`_register_collision_key`,
+  `_resolve_collision`, `_derive_free_name`) treats a collision as an event:
+  `OverwritePolicy` applies, `RENAME` writes `photo (1).jpg`, and a `REPLACE` revises
+  the clobbered member's result to `OVERWRITTEN` (`_mark_overwritten`) so the merge is
+  visible. `ExtractionReport.results` is the only record. The deprecated
+  `abort_on={AbortOn.NAME_COLLISION}` makes any collision fatal, and
   `abort_on={AbortOn.NAME_SANITIZED}` refuses any rewritten name, until 0.7.0.
 - A name the filter accepted but the filesystem refuses at write (`EILSEQ` on APFS,
   `ENAMETOOLONG`, Windows `winerror` 123 and 206) is translated to a typed
