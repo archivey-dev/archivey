@@ -466,22 +466,27 @@ The system SHALL let a package outside archivey add a read-only format by subcla
 
 | Case | Expected |
 | --- | --- |
-| An LHA plugin is registered; `open_archive("a.lha")` | Reader with `format.container` the plugin's `PluginContainer` member; `members()`, `open()`, `stream_members()`, `extract_all()` work |
+| An LHA plugin is registered; `open_archive("a.lha")` | Reader with `format.container` the plugin's name; `members()`, `open()`, `stream_members()`, `extract_all()` work |
 | Same, `detect_format("a.lha")` | The plugin format |
 | Same, `format_availability("lha")` | `FULL` |
 | No plugin registered, `open_archive("a.lha")` | `FormatDetectionError`, as today |
 
-### Requirement: Plugin containers subclass PluginContainer
+### Requirement: A plugin's names are its own
 
-`ArchiveFormat.container` SHALL accept a member of a `PluginContainer` subclass and keep
-it unchanged. `register_format()` SHALL refuse with `ArchiveyUsageError` a container
-value equal to a built-in or registered one, and an extension a built-in format claims.
+A plugin SHALL name its container or stream with a `ContainerFormat` or `StreamFormat`
+archivey has no constant for. Containers and streams share one namespace, because
+`FormatPolicy` holds both in one set and they compare as strings. `register_format()`
+and `register_codec()` SHALL refuse with `ArchiveyUsageError` a name that equals a
+built-in or registered container or stream, or that `ArchiveFormat()` would read as one:
+one that differs only in case or in `-` for `_`, or is a constant's name (`seven_z`).
+`register_format()` SHALL refuse an extension a built-in format claims.
 
 #### Scenario: registration refusals
 
 | Case | Expected |
 | --- | --- |
-| Plugin container value `"zip"` | `ArchiveyUsageError` |
+| Plugin container named `"zip"`, `"Zip"`, `"xz"`, `"raw-stream"` or `"seven_z"` | `ArchiveyUsageError` |
+| Plugin codec named `"zip"` or `"z"` (`"Z"` is a built-in stream) | `ArchiveyUsageError` |
 | Plugin extension `".tar"` | `ArchiveyUsageError` |
 | Same plugin registered twice | `ArchiveyUsageError` |
 
@@ -590,9 +595,9 @@ is set.
 
 | Case | Expected |
 | --- | --- |
-| `x.lha.gz` from a file, a sequential plugin for LHA registered; `detect_format` | `ArchiveFormat(LhaContainer.LHA, StreamFormat.GZIP)` |
+| `x.lha.gz` from a file, a sequential plugin for LHA registered; `detect_format` | `ArchiveFormat("lha", StreamFormat.GZIP)` |
 | No plugin registered; `x.lha.gz` | Detects as `GZ`, as today |
-| A sequential LHA plugin with a probe and no magic; gzip of an archive it matches, named `x.lha.gz` | `ArchiveFormat(LhaContainer.LHA, StreamFormat.GZIP)` |
+| A sequential LHA plugin with a probe and no magic; gzip of an archive it matches, named `x.lha.gz` | `ArchiveFormat("lha", StreamFormat.GZIP)` |
 | The same bytes named `x.gz`, default config | `GZ`: the name does not let the probe run |
 
 ### Requirement: FormatInfo marks plugin formats
@@ -609,8 +614,8 @@ and false for every built-in format.
 
 ### Requirement: A package adds a compression format through register_codec
 
-`archivey.formats` SHALL provide `CodecHandler`, `PluginStream` and `register_codec()`.
-A handler declares a `PluginStream` member as its `stream_format`, and its
+`archivey.formats` SHALL provide `CodecHandler` and `register_codec()`.
+A handler declares a `StreamFormat` of its own as its `stream_format`, and its
 `decompressor(call)` returns a decoder with the interface of `bz2.BZ2Decompressor`.
 The `CodecCall` it is given SHALL carry the `size` and `properties` a format reader
 passed to `ReaderContext.decompress()`, the caller's `DecoderLimits`, and, during a
@@ -628,15 +633,15 @@ codec off, and `FormatInfo.from_plugin` SHALL be true for a format that uses it.
 
 | Case | Expected |
 | --- | --- |
-| `x.toy` with the codec's magic; `open_archive` | `ArchiveFormat(RAW_STREAM, ToyStream.TOY)`, one member, decoded bytes |
-| A TAR inside the codec, no name | `ArchiveFormat(TAR, ToyStream.TOY)` by the inner probe |
-| The same, `FormatPolicy(only={TAR, ToyStream.TOY})` | `ArchiveFormat(TAR, ToyStream.TOY)`: the policy allows a pair with the codec, so its magic stays |
-| A sequential plugin registered after the codec; `x.lha.toy` | `ArchiveFormat(LhaContainer.LHA, ToyStream.TOY)` |
+| `x.toy` with the codec's magic; `open_archive` | `ArchiveFormat(RAW_STREAM, "toy")`, one member, decoded bytes |
+| A TAR inside the codec, no name | `ArchiveFormat(TAR, "toy")` by the inner probe |
+| The same, `FormatPolicy(only={TAR, StreamFormat("toy")})` | `ArchiveFormat(TAR, "toy")`: the policy allows a pair with the codec, so its magic stays |
+| A sequential plugin registered after the codec; `x.lha.toy` | `ArchiveFormat("lha", "toy")` |
 | The stream cut short | `TruncatedError` |
-| `ReaderContext.decompress(data, ToyStream.TOY, size=n, properties=p)` | the decoder's `CodecCall` has `size=n`, `properties=p` and the caller's limits |
+| `ReaderContext.decompress(data, StreamFormat("toy"), size=n, properties=p)` | the decoder's `CodecCall` has `size=n`, `properties=p` and the caller's limits |
 | The inner-TAR probe decodes the codec | `CodecCall.probe_bound` set; `None` on a read |
 | A module in `requires` missing | `FormatSupport.NONE` with the handler's install hint |
-| `open_stream(format=ToyStream.TOY)` before `register_codec()` | `UnsupportedFeatureError` naming `register_codec`, as `open_archive` refuses an unregistered format |
+| `open_stream(format=StreamFormat("toy"))` before `register_codec()` | `ArchiveyUsageError` before the source is read, as `open_archive` refuses an unregistered format |
 | `stream_format = StreamFormat.GZIP`, or a value a built-in uses | `ArchiveyUsageError` at registration |
 
 ### Requirement: A codec whose stream is a run of blocks restarts a seek at a block

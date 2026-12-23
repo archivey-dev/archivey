@@ -19,9 +19,8 @@ and it is not public.
     `archivey.formats` is experimental and outside the
     [stability policy](how-it-is-built.md#versioning-and-stability): any release, a patch
     release included, may change or remove it with no deprecation warning first. So may
-    the names that exist only for it: `PluginContainer`, `PluginStream`,
-    `FormatPolicy.replace` and `FormatInfo.from_plugin`. Pin the exact archivey version
-    your plugin is tested with (`archivey==X.Y.Z`).
+    the names that exist only for it: `FormatPolicy.replace` and `FormatInfo.from_plugin`. Pin the
+    exact archivey version your plugin is tested with (`archivey==X.Y.Z`).
 
 A format reader reads one of two kinds of format:
 
@@ -81,8 +80,8 @@ members comes after the index. All numbers are little-endian.
 ```python
 from collections.abc import Iterator
 
-from archivey import ArchiveFormat, ArchiveMember, MemberType, StreamFormat
-from archivey.types import HashAlgorithm, PluginContainer
+from archivey import ArchiveFormat, ArchiveMember, MemberType
+from archivey.types import HashAlgorithm
 from archivey.formats import (
     IndexedFormatHandler,
     IndexedReader,
@@ -95,11 +94,7 @@ from archivey.formats import (
 )
 
 
-class ToyContainer(PluginContainer):
-    TOYA = "toya"
-
-
-TOYA = ArchiveFormat(ToyContainer.TOYA, StreamFormat.UNCOMPRESSED)
+TOYA = ArchiveFormat("toya")
 
 # Where a member's data is: (offset, length).
 Locator = tuple[int, int]
@@ -168,15 +163,21 @@ whatever its name is.
 
 ## The format's identity
 
-A format is an `ArchiveFormat`, a pair of a container and a stream. A plugin defines its
-container as a member of its own `PluginContainer` subclass, and uses
-`StreamFormat.UNCOMPRESSED` as the stream. The container's value and its member name are
-the format's names in `format=` and on the command line, so neither may already name a
-format: not a built-in one (`"zip"`, `"tar.gz"`, `"TAR_GZ"` and the others) and not
-another plugin's. `register_format()` refuses a plugin whose name is taken.
+A format is an `ArchiveFormat`, a pair of a container and a stream. A plugin names its
+container with a string of its own, in ASCII letters, digits, `.`, `_` and `-`, and leaves
+the stream out: `ArchiveFormat("toya")` has `StreamFormat.UNCOMPRESSED`. The name is what
+`format=` and the command line take too, so it may not already name a format or a
+compression: not a built-in one (`"zip"`, `"gz"`, `"TAR_GZ"` and the others) and not
+another plugin's. Another case, or `-` for `_`, does not make a name free.
+`register_format()` refuses a plugin whose name is taken.
 
-Code that matches on `ArchiveFormat.container` needs a default case once a plugin is
-registered, because the set of containers is no longer only `ContainerFormat`.
+A program can build `ArchiveFormat("toya")` before the plugin is registered, to read it
+from a config file for example. A call that uses it then raises `ArchiveyUsageError`
+until the plugin is there. Compare a plugin's name with `==`: only archivey's own
+constants, such as `ContainerFormat.ZIP`, are single objects that `is` can test.
+
+Code that matches on `ArchiveFormat.container` needs a default case: `ContainerFormat` has
+a constant for each container archivey reads, and takes any other name.
 
 ## Listing members
 
@@ -605,7 +606,7 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
 The returned stream holds the decoded bytes, and its `offset` counts them from 0. The
 members the walk yields after the call are read from those bytes, from a pipe too, with
 random access to them on a file. archivey decodes with its own codecs, a codec added
-with `register_codec()` included (pass its `PluginStream` member), under the
+with `register_codec()` included (pass its `stream_format`), under the
 caller's decoder limits and the decompression-ratio guard. The stream the walk called
 `decompress()` on refuses further reads. archivey cannot know the archive holds a
 compression stream before the walk reaches it, so have `archive_info()` return
@@ -1354,17 +1355,15 @@ closes. No other stream format is served yet.
 ```python
 import lzham  # a stand-in for the library that decodes the format
 
-from archivey import CorruptionError
-from archivey.types import PluginStream
+from archivey import CorruptionError, StreamFormat
 from archivey.formats import CodecHandler, Magic, register_codec
 
 
-class LzhamStream(PluginStream):
-    LZHAM = "lzham"  # the file extension, without the dot
+LZHAM = StreamFormat("lzham")  # the file extension, without the dot
 
 
 class LzhamHandler(CodecHandler):
-    stream_format = LzhamStream.LZHAM
+    stream_format = LZHAM
     magic = (Magic(0, b"LZH0"),)
     requires = ("lzham",)
     install_hint = "pip install lzham"
@@ -1384,11 +1383,11 @@ register_codec(LzhamHandler)
 After the call, archivey reads the format everywhere it reads its own compressors:
 
 - a single compressed file, `ArchiveFormat(ContainerFormat.RAW_STREAM,
-  LzhamStream.LZHAM)`, from `.lzham` and from its magic;
+  LZHAM)`, from `.lzham` and from its magic;
 - a TAR inside it (`.tar.lzham`), found by the TAR header in the decoded bytes too;
 - each [format read in one pass](#inside-a-compression-stream) inside it, whether that
   format is registered before the codec or after it;
-- `open_stream()`, and `ReaderContext.decompress(data, LzhamStream.LZHAM)` in a format
+- `open_stream()`, and `ReaderContext.decompress(data, LZHAM)` in a format
   reader;
 - `detect_format`, `format_availability`, the format lists and `format="lzham"`.
 
@@ -1434,9 +1433,9 @@ raises. The open then raises the exception unchanged.
 `extension_aliases` adds other file extensions, and `probe` recognises a format that
 has no exact signature, as a format reader's `probe` does. A missing module in
 `requires` makes each format the codec is part of report `FormatSupport.NONE`.
-Registration refuses a `stream_format` that is not a `PluginStream` member, a value
-that a built-in or another codec uses, and an extension that is already claimed,
-`.tar.<value>` included.
+Registration refuses a `stream_format` that is not a `StreamFormat`, a name that a
+built-in format or another plugin uses (another case, or `-` for `_`, does not make it free), and
+an extension that is already claimed, `.tar.<value>` included.
 
 A decoder that meets bad data may first return every good byte before the damage and
 raise only on a later call. Set `holds_back_errors` on the handler when it does: on a
