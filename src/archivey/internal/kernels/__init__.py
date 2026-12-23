@@ -46,8 +46,6 @@ from archivey.speedups import (
     LzwDecompressor,
     LzwFactory,
     SpeedupName,
-    ZipLegacyDecompressor,
-    ZipLegacyFactory,
 )
 from archivey.types import OptionalLibrary
 
@@ -76,9 +74,6 @@ __all__ = [
     "ZipCrypto",
     "ZipCryptoDecryptor",
     "ZipCryptoFactory",
-    "ZipLegacy",
-    "ZipLegacyDecompressor",
-    "ZipLegacyFactory",
     "adc",
     "bcj2",
     "caused_by_panic",
@@ -92,7 +87,6 @@ __all__ = [
     "lzvn",
     "lzw",
     "panic_of",
-    "zip_legacy",
     "zipcrypto",
 ]
 
@@ -229,14 +223,6 @@ class Lzh:
 
 
 @dataclass(frozen=True, slots=True)
-class ZipLegacy:
-    """``archivey_speedups.zip_legacy``."""
-
-    Decompressor: ZipLegacyFactory
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
 class Bcj2:
     """``archivey_speedups.bcj2``."""
 
@@ -315,29 +301,14 @@ def lzo1x(excluded: LibrariesOff, *, isolated: bool) -> Lzo1x:
 
 def lzw(excluded: LibrariesOff, *, isolated: bool) -> LzwFactory | None:
     """``lzw.Decompressor`` (Unix ``compress``), or ``None`` when the package's cannot
-    run. Its Python twin lives with the ``.Z`` codec, which leaves core
-    (:mod:`archivey.internal.streams.codecs.unix_compress_decoder`), so core never
-    loads it: the codec calls its own when this is ``None``."""
+    run. Its Python twin lives with the ``.Z`` codec, in the package
+    ``archivey-legacy-formats``: the codec calls its own when this is ``None``."""
     module = decoding_kernels("lzw", excluded, isolated=isolated)
     if module is None:
         return None
     from archivey.internal.kernels import rust
 
     return _bind(rust.LzwDecompressor, module)
-
-
-def zip_legacy(excluded: LibrariesOff, *, isolated: bool) -> ZipLegacy:
-    """``zip_legacy`` (ZIP's Shrink, Reduce, Implode and DCL Implode)."""
-    module = decoding_kernels("zip_legacy", excluded, isolated=isolated)
-    if module is None:
-        from archivey.internal.kernels.python import zip_legacy as twin
-
-        return ZipLegacy(Decompressor=twin.Decompressor, library=None)
-    from archivey.internal.kernels import rust
-
-    return ZipLegacy(
-        Decompressor=_bind(rust.ZipLegacyDecompressor, module), library=_CODECS
-    )
 
 
 def lzh(excluded: LibrariesOff, *, isolated: bool) -> Lzh:

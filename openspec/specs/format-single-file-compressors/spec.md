@@ -11,7 +11,8 @@ name is inferred from the source filename.
 This capability is the standalone-stream side of `compressed-streams`. Raw
 Deflate and raw LZMA1/LZMA2 are not standalone formats because they lack
 self-framing; they appear only inside containers such as ZIP or 7z. Unix-compress
-(`.Z`, LZW) is decoded natively in core, streams from non-seekable sources under
+(`.Z`, LZW) is decoded natively, by the package `archivey-legacy-formats`
+(`packaging-and-extras`), streams from non-seekable sources under
 `streaming=True`, and cannot signal truncation because the format has no length or
 checksum trailer.
 

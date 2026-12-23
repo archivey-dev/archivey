@@ -6,9 +6,9 @@ methods (``getstate``, ``from_state``, and ``copy`` where no call site needs it)
 left out. The twins raise archivey's errors, as the package's kernels do through
 :mod:`archivey.internal.kernels.rust`.
 
-Three kernels have no twin here: ``crc16_arc``, ``lzw`` and ``lzx``. Each one's Python
-decoder lives with its format, which leaves core with it
-(:func:`archivey.internal.backends.lha_reader.crc16_arc`,
-:mod:`archivey.internal.streams.codecs.unix_compress_decoder`, and ``lzx_decoder`` in the
-package ``archivey-package-formats``).
+Four kernels have no twin here: ``crc16_arc``, ``lzw``, ``lzx`` and ``zip_legacy``. Each
+one's Python decoder lives with its format
+(:func:`archivey.internal.backends.lha_reader.crc16_arc`; ``unix_compress_decoder`` and
+``zip_methods_decoder`` in the package ``archivey-legacy-formats``, ``lzx_decoder`` in
+``archivey-package-formats``).
 """

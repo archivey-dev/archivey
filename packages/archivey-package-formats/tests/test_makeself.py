@@ -502,7 +502,7 @@ def test_cksum_matches_posix() -> None:
         (
             b"(type compress >/dev/null 2>&1 && compress -fcd || gzip -cd)",
             b"",
-            (StreamFormat.UNIX_COMPRESS, None),
+            (StreamFormat("Z"), None),
         ),
         (b"cat", b"base64 --decode", (StreamFormat.UNCOMPRESSED, "base64")),
         (
@@ -909,4 +909,4 @@ def test_the_compress_check_takes_only_the_flags_compress_writes(
     flags: int, taken: bool
 ) -> None:
     start = b"\x1f\x9d" + bytes([flags]) + bytes(13)
-    assert makeself._starts_payload(start, StreamFormat.UNIX_COMPRESS) is taken
+    assert makeself._starts_payload(start, StreamFormat("Z")) is taken

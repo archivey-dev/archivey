@@ -6,8 +6,8 @@ recreate / index discovery) — not by subclassing the stream.
 
 The decoders live next to their codec in :mod:`archivey.internal.streams.codecs`, as
 ``<name>_decoder.py`` (``deflate_decoder``, ``ppmd_decoder``,
-``xz_decoder``, ``lzip_decoder``, ``unix_compress_decoder``, …), with
-``framed_decoder`` for the one-shot decompressors (bzip2, zstd, LZ4).
+``xz_decoder``, ``lzip_decoder``, …), with ``framed_decoder`` for the one-shot
+decompressors (bzip2, zstd, LZ4).
 
 ``codecs.StreamCodec.open`` wires those into an ``ArchiveStream``; this module is
 only the shared engine underneath. One exception: above :class:`SeekPoint` sit the

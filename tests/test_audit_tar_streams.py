@@ -39,7 +39,7 @@ from archivey.exceptions import (
 )
 from tests.conftest import requires, requires_zstd
 from tests.memory_util import traced_peak
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import DOT_Z, NonSeekableBytesIO
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -633,7 +633,7 @@ def test_unix_compress_dictionary_memory_is_bounded() -> None:
             # The run is a bomb by ratio; this test is about the dictionary's memory.
             open_archive(
                 io.BytesIO(data),
-                format=ArchiveFormat.Z,
+                format=DOT_Z,
                 config=ArchiveyConfig(decoder_limits=DecoderLimits(max_ratio=None)),
             ) as ar,
             ar.open(ar.members()[0]) as stream,

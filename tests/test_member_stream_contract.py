@@ -55,6 +55,7 @@ from tests.sample_archives import (
     skip_unless_runnable,
 )
 from tests.streams_util import (
+    DOT_Z,
     NonSeekableBytesIO,
     assert_non_integer_read_is_type_error,
     assert_non_integer_seek_is_type_error,
@@ -1202,10 +1203,10 @@ _UNTESTED: tuple[tuple[str, str], ...] = (
 # archivey's own compressed forms, and its packages'.
 _STREAMS = (*core_names(StreamFormat), StreamFormat("pbzx"))
 _UNTESTED_FORMATS = {
-    ArchiveFormat.Z: "unix-compress",
+    DOT_Z: "unix-compress",
     ArchiveFormat.LZMA_ALONE: "lzma-alone",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZMA_ALONE): "tar-lzma-alone",
-    ArchiveFormat(ContainerFormat.TAR, StreamFormat.UNIX_COMPRESS): "tar-unix-compress",
+    ArchiveFormat(ContainerFormat.TAR, StreamFormat("Z")): "tar-unix-compress",
     ArchiveFormat.DMG: "udif",
     ArchiveFormat.MOZLZ4: "mozlz4",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.MOZLZ4): "mozlz4",

@@ -29,7 +29,7 @@ from archivey.internal.streams.streamtools import source_name
 from archivey.types import MagicSignature, StreamFormat
 from tests.conftest import requires, requires_binary, requires_zstd, zstd_backend
 from tests.detection_cost_util import within_budget
-from tests.streams_util import NonSeekableBytesIO
+from tests.streams_util import DOT_Z, NonSeekableBytesIO
 
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
@@ -484,7 +484,7 @@ def test_inner_tar_over_unix_compress_is_tar_z() -> None:
 
     data = make_unix_compress(_tar_bytes())
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat(ContainerFormat.TAR, StreamFormat.UNIX_COMPRESS)
+    assert info.format == ArchiveFormat(ContainerFormat.TAR, StreamFormat("Z"))
     assert info.confidence == DetectionConfidence.PROBABLE
     assert info.detected_by == "content_probe"
 
@@ -495,7 +495,7 @@ def test_unix_compress_without_inner_tar_stays_bare_z() -> None:
 
     data = make_unix_compress(b"just some bytes, definitely not a tar header region")
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.Z
+    assert info.format == DOT_Z
     assert info.detected_by == "magic"
 
 
@@ -516,7 +516,7 @@ def test_detect_format_atheris_z_clear_collisions_do_not_assert(hex_blob: str) -
     """Atheris: hostile .Z with consecutive CLEARs must not crash detect_format."""
     data = bytes.fromhex(hex_blob)
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.Z
+    assert info.format == DOT_Z
     assert info.detected_by == "magic"
 
 

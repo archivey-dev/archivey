@@ -1,5 +1,5 @@
 //! The DOS-era ZIP methods: Shrink (1), Reduce (2 to 5), Implode (6) and PKWARE DCL
-//! Implode (10). A port of archivey's `zip_legacy_decoder.py`, with the same checks,
+//! Implode (10). A port of `archivey_legacy_formats/zip_methods_decoder.py`, with the same checks,
 //! the same messages and the same calls:
 //!
 //! - `decompress` decodes as far as the input given goes and stops at the first

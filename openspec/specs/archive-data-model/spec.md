@@ -29,9 +29,10 @@ and `StreamFormat` names the outer single-stream codec (`gz`, `xz`, ... or
 
 `StreamFormat` SHALL cover every standalone outer codec Archivey can read:
 `UNCOMPRESSED`, `GZIP`, `BZIP2`, `XZ`, `ZSTD`, `LZ4`, `LZIP`, `LZMA_ALONE`,
-`ZLIB`, `BROTLI`, and `UNIX_COMPRESS`. Standalone raw-stream constants SHALL
-exist for `GZ`, `BZ2`, `XZ`, `ZST`, `LZ4`, `LZIP`, `LZMA_ALONE`, `ZLIB`,
-`BROTLI`, and `Z`. Uncommon container-codec pairs such as `tar.lz` and
+`ZLIB`, and `BROTLI`, and `StreamFormat("Z")` the Unix-compress streams that a package
+of archivey's own reads (`packaging-and-extras`). Standalone raw-stream constants SHALL
+exist for `GZ`, `BZ2`, `XZ`, `ZST`, `LZ4`, `LZIP`, `LZMA_ALONE`, `ZLIB`
+and `BROTLI`. Uncommon container-codec pairs such as `tar.lz` and
 `tar.lzma` SHALL be constructed on demand as `ArchiveFormat(container, stream)`
 rather than receiving named constants; their `display_name` SHALL be derived as
 `CONTAINER_STREAM` from the two names (for example `TAR_LZIP`), so

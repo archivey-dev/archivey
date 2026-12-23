@@ -13,23 +13,25 @@ import random
 from collections.abc import Iterator
 
 import pytest
-
-from archivey import ArchiveyConfig, FormatPolicy, StreamFormat, open_stream
-from archivey.exceptions import CorruptionError
-from archivey.formats import BlockStart, CodecCall, CodecHandler, Decompressor
-from archivey.internal import kernels
-from archivey.internal.streams.codecs import deps
-from archivey.internal.streams.codecs.registry import single_file_codec
-from archivey.internal.streams.codecs.unix_compress_codec import (
+from archivey_legacy_formats import Z
+from archivey_legacy_formats.unix_compress import (
     UnixCompressDecompressor,
     UnixCompressHandler,
 )
-from archivey.internal.streams.codecs.unix_compress_decoder import (
+from archivey_legacy_formats.unix_compress_decoder import (
     Decompressor as PythonLzw,
 )
+
+from archivey import ArchiveyConfig, FormatPolicy, open_stream
+from archivey.exceptions import CorruptionError
+from archivey.formats import BlockStart, CodecCall, CodecHandler, Decompressor
+from archivey.internal import kernels
+from archivey.internal.registry import get_registry
+from archivey.internal.streams.codecs import deps
+from archivey.internal.streams.codecs.registry import single_file_codec
 from tests.conftest import requires
+from tests.lzw_util import lzw_compress
 from tests.streams_util import make_unix_compress
-from tests.test_codecs import _lzw_compress
 
 # The Rust kernel when archivey-speedups is installed, and the Python twin.
 _KERNEL = ArchiveyConfig()
@@ -61,11 +63,12 @@ def _cleared(seed: int = 3) -> tuple[bytes, bytes]:
 def test_the_core_entry_declares_what_the_handler_does() -> None:
     """Core's entry holds the handler's declarations, so detection needs no import of
     the handler: they must agree."""
-    entry = single_file_codec(StreamFormat.UNIX_COMPRESS)
+    get_registry()  # adds this package's codecs
+    entry = single_file_codec(Z.stream)
     assert entry is not None
     handler = UnixCompressHandler
     assert issubclass(handler, CodecHandler)
-    assert entry.stream_format is StreamFormat.UNIX_COMPRESS
+    assert entry.stream_format == Z.stream == handler.stream_format
     assert [(m.offset, m.magic) for m in entry.magic] == [
         (m.offset, m.data) for m in handler.magic
     ]
@@ -80,9 +83,7 @@ def test_a_read_decodes_with_the_public_handler(
     config: ArchiveyConfig, restarts: list[BlockStart | None]
 ) -> None:
     data, raw = _cleared()
-    with open_stream(
-        io.BytesIO(raw), format=StreamFormat.UNIX_COMPRESS, config=config
-    ) as stream:
+    with open_stream(io.BytesIO(raw), format=Z.stream, config=config) as stream:
         assert stream.read() == data
     assert restarts == [None]
 
@@ -96,7 +97,7 @@ def test_a_backward_seek_restarts_at_a_clear(
     target = len(data) - 50_000
     with open_stream(
         io.BytesIO(raw),
-        format=StreamFormat.UNIX_COMPRESS,
+        format=Z.stream,
         config=config,
         seekable=True,
     ) as stream:
@@ -127,10 +128,10 @@ def test_a_nine_bit_stream_reports_the_same_blocks_however_it_is_read(
     data = b"".join(
         bytes(rng.choices(b"abcd", k=3000)) + rng.randbytes(600) for _ in range(8)
     )
-    raw = _lzw_compress(data, 9, block_mode=True, clear_every=700, nine_bit_widens=True)
+    raw = lzw_compress(data, 9, block_mode=True, clear_every=700, nine_bit_widens=True)
     with open_stream(
         io.BytesIO(raw),
-        format=StreamFormat.UNIX_COMPRESS,
+        format=Z.stream,
         config=config,
         seekable=True,
     ) as stream:
@@ -150,12 +151,10 @@ def test_a_nine_bit_stream_reports_the_same_blocks_however_it_is_read(
 
 @pytest.mark.parametrize("config", _ENGINES)
 def test_a_bad_code_raises_after_the_bytes_before_it(config: ArchiveyConfig) -> None:
-    raw = bytearray(_lzw_compress(b"abcabcabd" * 200, 12, block_mode=True))
+    raw = bytearray(lzw_compress(b"abcabcabd" * 200, 12, block_mode=True))
     raw[-1] = 0xFF
     raw[-2] = 0xFF
-    with open_stream(
-        io.BytesIO(bytes(raw)), format=StreamFormat.UNIX_COMPRESS, config=config
-    ) as stream:
+    with open_stream(io.BytesIO(bytes(raw)), format=Z.stream, config=config) as stream:
         got = bytearray()
         with pytest.raises(CorruptionError):
             while chunk := stream.read(100):
@@ -213,7 +212,7 @@ def test_a_nine_bit_stream_reports_its_clears_with_its_layout(
     data = b"".join(
         bytes(rng.choices(b"abcd", k=3000)) + rng.randbytes(600) for _ in range(8)
     )
-    raw = _lzw_compress(
+    raw = lzw_compress(
         data, 9, block_mode=True, clear_every=clear_every, nine_bit_widens=True
     )
     results = [_blocks(raw, chunk, make) for chunk in (1, 997, len(raw))]
@@ -254,7 +253,7 @@ def _nine_bit_eras(eras: list[int], tail: bytes = b"") -> bytes:
     return bytes(out)
 
 
-_FILLED_BODY = _lzw_compress(
+_FILLED_BODY = lzw_compress(
     bytes(range(200)) * 6, 9, block_mode=True, clear_every=300, nine_bit_widens=True
 )[3:]
 
@@ -301,7 +300,7 @@ def test_a_seek_among_clears_before_the_fill_decodes_from_the_start(
     data = b"x" * (50 * 79) + tail
     with open_stream(
         io.BytesIO(raw),
-        format=StreamFormat.UNIX_COMPRESS,
+        format=Z.stream,
         config=config,
         seekable=True,
     ) as stream:

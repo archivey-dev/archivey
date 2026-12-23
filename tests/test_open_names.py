@@ -63,7 +63,7 @@ def test_a_constant_is_the_one_object_of_its_value(cls: type, name: Any) -> None
     "name",
     [
         ContainerFormat.ZIP,
-        StreamFormat.UNIX_COMPRESS,
+        StreamFormat("Z"),
         ContainerFormat("a.b-c"),
         OptionalLibrary.BACKPORTS_ZSTD,
         OptionalLibrary("PIL"),
@@ -146,8 +146,8 @@ def test_what_the_enums_did_still_works_and_warns() -> None:
         ),
         "len(StreamFormat)": (
             lambda: len(StreamFormat),
-            # pbzx's constant counts too, for the same release.
-            len(core_names(StreamFormat)) + 1,
+            # The constants of pbzx and .Z count too, for the same release.
+            len(core_names(StreamFormat)) + 2,
         ),
         "ContainerFormat['SEVEN_Z']": (
             lambda: ContainerFormat["SEVEN_Z"],
@@ -250,7 +250,7 @@ def test_every_pair_of_constants_keeps_its_display_name() -> None:
                 assert fmt.display_name == f"{container.name}_{stream.name}"
     # Two by value: these come from the constant's name, not the value.
     assert ArchiveFormat("tar", "lz").display_name == "TAR_LZIP"
-    assert ArchiveFormat("cpio", "Z").display_name == "CPIO_UNIX_COMPRESS"
+    assert ArchiveFormat("cpio", "Z").display_name == "CPIO_Z"
 
 
 def test_a_plugins_display_name_is_capitals_once_registered() -> None:

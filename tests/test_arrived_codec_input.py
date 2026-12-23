@@ -42,6 +42,7 @@ from archivey.exceptions import ArchiveyError
 from archivey.types import ContainerFormat
 from tests.conftest import requires, requires_zstd, zstd_backend
 from tests.streams_util import (
+    DOT_Z,
     NonSeekableBytesIO,
     ShortReadNonSeekable,
     make_lzip_member,
@@ -92,7 +93,7 @@ _CODECS: dict[str, tuple[Callable[[bytes], bytes], ArchiveFormat, bool, tuple]] 
     "zst": (_zstd, ArchiveFormat.ZST, True, (requires_zstd(),)),
     "lz4": (_lz4, ArchiveFormat.LZ4, True, (requires("lz4"),)),
     "br": (_brotli, ArchiveFormat.BROTLI, False, (requires("brotli"),)),
-    "Z": (make_unix_compress, ArchiveFormat.Z, False, (requires("ncompress"),)),
+    "Z": (make_unix_compress, DOT_Z, False, (requires("ncompress"),)),
 }
 
 

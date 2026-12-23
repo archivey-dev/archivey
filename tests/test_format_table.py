@@ -134,7 +134,7 @@ def test_the_method_each_whole_file_compression_runs() -> None:
         s.MOZLZ4: m.LZ4,
         s.BROTLI: m.BROTLI,
         s.LZOP: m.LZO,
-        s.UNIX_COMPRESS: m.LZW,
+        s("Z"): m.LZW,
         s.BZIP3: m.BZIP3,
         s.SNAPPY: m.SNAPPY,
         s("pbzx"): m.XZ,

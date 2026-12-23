@@ -7,20 +7,20 @@ checks through archivey's public API that they work together.
 needs ``uv`` and the network. It builds the wheels, then makes one new environment for
 each form:
 
-- ``extra``: ``archivey[free-threaded]`` from its wheel, which brings the package's
-  wheel;
-- ``editable``: both from this tree with ``-e``;
-- ``zip``: nothing installed, the two wheels on ``PYTHONPATH`` as zip files;
+- ``extra``: ``archivey[free-threaded]`` from its wheel, which brings the packages'
+  wheels;
+- ``editable``: all from this tree with ``-e``;
+- ``zip``: nothing installed, the wheels on ``PYTHONPATH`` as zip files;
 - ``absent``: archivey's wheel alone;
-- ``oldest``: archivey's wheel with the first package of the same minor from PyPI, which
-  may be installed beside any later archivey of that minor and uses names of archivey
-  that are not public (``OUR_PACKAGES_USE`` in ``tests/public_names.py``). There is
-  nothing to try before that minor's first release.
+- ``oldest``: archivey's wheel with the first packages of the same minor from PyPI,
+  which may be installed beside any later archivey of that minor and use names of
+  archivey that are not public (``OUR_PACKAGES_USE`` in ``tests/public_names.py``).
+  There is nothing to try before that minor's first release.
 
 In each it runs this file again with ``--probe``, which imports nothing but archivey and
-the standard library. In ``extra`` it then runs the package's own tests, against the
+the standard library. In ``extra`` it then runs the packages' own tests, against the
 installed wheels: this tree's ``src/`` is not on the path. A test run in the development
-environment proves none of this, since archivey and the package are both imported from
+environment proves none of this, since archivey and the packages are all imported from
 the tree there.
 """
 
@@ -37,8 +37,9 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKAGE = ROOT / "packages" / "archivey-package-formats"
-MODULE = "archivey_package_formats"
+LEGACY = "archivey-legacy-formats"
+PACKAGE = "archivey-package-formats"
+PACKAGES = (LEGACY, PACKAGE)
 FIXTURES = ROOT / "tests" / "fixtures" / "rpm"
 # zstd is not among them: it needs a package before Python 3.14.
 PAYLOADS = ("gzip", "bzip2", "xz", "lzma", "none")
@@ -53,6 +54,15 @@ OTHERS = {
     "deb": (ROOT / "tests" / "fixtures" / "deb" / "hello-xz.deb", 14),
     "makeself": (ROOT / "tests" / "fixtures" / "makeself" / "gzip-2.2.0.run", 6),
 }
+# "compress\n" three times, as Unix compress stores it.
+DOT_Z = bytes.fromhex("1f9d9063deb48123a7cc9c390a020e2c7830a14082061102")
+# A ZIP whose one member zlib's blast example fills (method 10, DCL Implode).
+DCL_ZIP = bytes.fromhex(
+    "504b0304140000000a000000210090866b50080000000d00000001000000610004822425"
+    "8f807f504b01021400140000000a000000210090866b50080000000d0000000100000000"
+    "0000000000000000000000000061504b050600000000010001002f000000270000000000"
+)
+DCL_TEXT = b"AIAIAIAIAIAIA"
 FORMS = ("extra", "editable", "zip", "absent", "oldest")
 # The first minor whose packages are on PyPI.
 FIRST_MINOR = (0, 7)
@@ -79,56 +89,68 @@ def _install(python: Path, *what: str | Path) -> None:
     _run("uv", "pip", "install", "--quiet", "--python", python, *what)
 
 
-def _oldest() -> str | None:
-    """The first release of the package that this archivey may be installed beside, or
-    ``None`` when there is none before this version."""
+def _folder(package: str) -> Path:
+    return ROOT / "packages" / package
+
+
+def _module(package: str) -> str:
+    return package.replace("-", "_")
+
+
+def _oldest() -> list[str]:
+    """The first release of each package that this archivey may be installed beside, or
+    nothing when there is none before this version."""
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     major, minor, patch = version["project"]["version"].split(".")[:3]
     if (int(major), int(minor)) < FIRST_MINOR or patch == "0":
-        return None
-    return f"{PACKAGE.name}=={major}.{minor}.0"
+        return []
+    return [f"{package}=={major}.{minor}.0" for package in PACKAGES]
 
 
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="format-packages-") as name:
         work = Path(name)
         wheels = work / "wheels"
-        for project in (ROOT, PACKAGE):
+        for project in (ROOT, *map(_folder, PACKAGES)):
             _run("uv", "build", "--quiet", "--wheel", project, "--out-dir", wheels)
         [core] = wheels.glob("archivey-*.whl")
-        [package] = wheels.glob(f"{MODULE}-*.whl")
+        built = {
+            package: next(wheels.glob(f"{_module(package)}-*.whl"))
+            for package in PACKAGES
+        }
         for form in FORMS:
             print(f"\n=== {form}", flush=True)
-            oldest = _oldest() if form == "oldest" else None
-            if form == "oldest" and oldest is None:
+            oldest = _oldest() if form == "oldest" else []
+            if form == "oldest" and not oldest:
                 print("nothing older in this minor")
                 continue
             python = _environment(work / form)
             env = {}
             if form == "extra":
                 wanted = f"archivey[free-threaded] @ {core.as_uri()}"
-                # A constraint, so it is still the extra that asks for the package, and
+                # A constraint, so it is still the extra that asks for a package, and
                 # this tree's wheel that answers: never an index's newer upload.
                 ours = work / "ours.txt"
                 ours.write_text(
-                    f"archivey-package-formats @ {package.as_uri()}\n", encoding="utf-8"
+                    "".join(f"{n} @ {w.as_uri()}\n" for n, w in built.items()),
+                    encoding="utf-8",
                 )
                 _install(python, "--constraint", ours, wanted)
             elif form == "editable":
-                _install(python, "-e", ROOT, "-e", PACKAGE)
+                editable = (part for p in PACKAGES for part in ("-e", _folder(p)))
+                _install(python, "-e", ROOT, *editable)
             elif form == "zip":
-                env["PYTHONPATH"] = os.pathsep.join(map(str, (core, package)))
-            elif oldest is not None:
-                _install(python, core, oldest)
+                env["PYTHONPATH"] = os.pathsep.join(map(str, (core, *built.values())))
             else:
-                _install(python, core)
+                _install(python, core, *oldest)
             _run(python, Path(__file__).resolve(), "--probe", form, env=env)
             if form == "extra":
                 _install(python, "pytest", "pytest-timeout")
-                _run(
-                    python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-                    "-c", PACKAGE / "pyproject.toml", PACKAGE / "tests",
-                )  # fmt: skip
+                for folder in map(_folder, PACKAGES):
+                    _run(
+                        python, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                        "-c", folder / "pyproject.toml", folder / "tests",
+                    )  # fmt: skip
     return 0
 
 
@@ -136,7 +158,9 @@ def main() -> int:
 
 
 def _loaded() -> list[str]:
-    return [name for name in sys.modules if name.split(".")[0] == MODULE]
+    return [
+        name for name in sys.modules if name.split(".")[0] in map(_module, PACKAGES)
+    ]
 
 
 def _expect(what: bool, message: object) -> None:
@@ -176,25 +200,40 @@ def probe(form: str) -> None:
             try:
                 archivey.open_archive(path)
             except archivey.PackageNotInstalledError as exc:
-                _expect("pip install archivey-package-formats" in str(exc), exc)
+                _expect(f"pip install {PACKAGE}" in str(exc), exc)
             else:
                 raise SystemExit(f"FAILED: {path.name} opened without the package")
+        try:
+            archivey.open_archive(io.BytesIO(DOT_Z))
+        except archivey.PackageNotInstalledError as exc:
+            _expect(f"pip install {LEGACY}" in str(exc), exc)
+        else:
+            raise SystemExit("FAILED: a .Z opened without the package")
+        with archivey.open_archive(io.BytesIO(DCL_ZIP)) as reader:
+            [member] = reader.members()
+            try:
+                reader.read(member)
+            except archivey.PackageNotInstalledError as exc:
+                _expect(f"pip install {LEGACY}" in str(exc), exc)
+            else:
+                raise SystemExit("FAILED: DCL Implode data read without the package")
         return
 
     # Found, and none of its code run by what does not need it.
-    [provider] = list_providers()
-    _expect(provider.name == "archivey-package-formats", provider)
-    _expect(provider.status is ProviderStatus.LOADED, provider)
-    _expect(provider.problems == (), provider)
+    providers = {provider.name: provider for provider in list_providers()}
+    _expect(set(providers) == set(PACKAGES), providers)
+    for provider in providers.values():
+        _expect(provider.status is ProviderStatus.LOADED, provider)
+        _expect(provider.problems == (), provider)
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as out:
         out.writestr("a.txt", b"a")
     archive.seek(0)
     with archivey.open_archive(archive) as reader:
         _expect(reader.read("a.txt") == b"a", "a ZIP reads")
-    version = importlib.metadata.version("archivey-package-formats")
-    if form != "oldest":
-        _expect(version == archivey.__version__, f"the package is {version}")
+    for package in PACKAGES if form != "oldest" else ():
+        version = importlib.metadata.version(package)
+        _expect(version == archivey.__version__, f"{package} is {version}")
     known = archivey.format_availability("rpm")
     _expect(archivey.detect_format(rpm).format == known.format, "an RPM is detected")
     _expect(_loaded() == [], f"archivey imported {_loaded()} without an RPM to read")
@@ -225,6 +264,13 @@ def probe(form: str) -> None:
             for member in members:
                 if member.is_file:
                     reader.read(member)
+
+    with archivey.open_archive(io.BytesIO(DOT_Z)) as reader:
+        [member] = reader.members()
+        _expect(reader.read(member) == b"compress\n" * 3, "a .Z reads")
+    with archivey.open_archive(io.BytesIO(DCL_ZIP)) as reader:
+        [member] = reader.members()
+        _expect(reader.read(member) == DCL_TEXT, "DCL Implode data reads")
 
     # The salvage search, which the package reaches through names that are not public.
     # A later header is zeroed: the one ``marker`` starts, or ends 58 bytes in.

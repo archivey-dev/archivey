@@ -6,10 +6,7 @@ the handler sets ``restart_points``, and its decompressor reports each CLEAR as 
 :class:`~archivey.formats.BlockStart`. A backward seek then decodes from the nearest
 CLEAR archivey kept, not from the start of the file.
 
-This module uses public archivey names only, as a codec outside archivey would: it
-leaves core with the legacy formats (``openspec/changes/plugin-platform``). Until the
-manifest exists, core's codec table names :class:`UnixCompressHandler` and loads it on
-the first decode (``internal/streams/codecs/core_handler.py``).
+This module uses public archivey names only.
 """
 
 from __future__ import annotations
@@ -19,10 +16,9 @@ from typing import TYPE_CHECKING, cast
 
 from archivey.exceptions import TruncatedError
 from archivey.formats import BlockStart, CodecCall, CodecHandler, Magic
-from archivey.internal.streams.codecs.unix_compress_decoder import (
-    Decompressor as PythonLzw,
-)
 from archivey.speedups import LzwDecompressor, LzwFactory
+from archivey_legacy_formats import Z
+from archivey_legacy_formats.unix_compress_decoder import Decompressor as PythonLzw
 
 # ``typing.override`` (Python 3.12) where there is one. A codec written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -42,9 +38,7 @@ _HEADER_SIZE = 3
 class UnixCompressHandler(CodecHandler):
     """``.Z``: archivey-speedups' ``lzw`` kernel, else the Python decoder."""
 
-    # No ``stream_format``: ``.Z`` keeps the built-in ``StreamFormat.UNIX_COMPRESS``,
-    # which a handler cannot declare and ``register_codec`` would refuse. Core's table
-    # gives it (``core_handler``).
+    stream_format = Z.stream
     magic = (Magic(0, b"\x1f\x9d"),)
     # The stream ends with its input, so nothing can follow it.
     concatenated = False

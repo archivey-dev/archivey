@@ -1,5 +1,5 @@
 //! Unix `compress` (.Z) LZW: a port of archivey's `LzwState`
-//! (`internal/streams/codecs/unix_compress_decoder.py`), including its 9-bit layout
+//! (`archivey_legacy_formats/unix_compress_decoder.py`), including its 9-bit layout
 //! probe, CLEAR realignment, padding bookkeeping, truncation evidence and the
 //! "hand back what decoded, raise on the next call" rule. The code table is the
 //! classic prefix/suffix one rather than the Python flat-or-link entries; the bytes

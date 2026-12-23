@@ -18,8 +18,12 @@ from typing import BinaryIO, Self
 
 import pytest
 
+from archivey import ArchiveFormat, ContainerFormat, StreamFormat
 from archivey.internal.streams.streamtools.binaryio import is_seekable
 from tests.conftest import CPYTHON
+
+DOT_Z = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("Z"))
+"""A Unix-compress file, as core knows it without the package that reads it."""
 
 
 def open_mode(source: object, *, streaming: bool) -> dict[str, bool]:

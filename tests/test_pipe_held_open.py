@@ -46,6 +46,7 @@ from archivey import (
 from archivey.types import ContainerFormat
 from tests.conftest import requires, requires_zstd, zstd_backend
 from tests.streams_util import (
+    DOT_Z,
     brotli_declared_metablock_header,
     make_lzip_member,
     make_unix_compress,
@@ -132,9 +133,7 @@ _ALL_CODECS = [
     ),
     pytest.param(zlib.compress, ArchiveFormat.ZLIB, id="zz"),
     pytest.param(_brotli, ArchiveFormat.BROTLI, id="br", marks=requires("brotli")),
-    pytest.param(
-        make_unix_compress, ArchiveFormat.Z, id="Z", marks=requires("ncompress")
-    ),
+    pytest.param(make_unix_compress, DOT_Z, id="Z", marks=requires("ncompress")),
 ]
 
 

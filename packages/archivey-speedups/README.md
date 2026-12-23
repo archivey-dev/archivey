@@ -14,13 +14,13 @@ what archivey calls, plus the saved-state methods its seek points will use.
 | --- | --- | --- |
 | `crc16_arc` | LHA data and header checks | `backends.lha_reader.crc16_arc` |
 | `lzo1x.decompress` | `.lzo` files, LZO SquashFS images | `kernels.python.lzo1x` |
-| `lzw.Decompressor` | Unix `compress` (`.Z`, `.tar.Z`) | `streams.codecs.unix_compress_decoder` |
+| `lzw.Decompressor` | Unix `compress` (`.Z`, `.tar.Z`) | `archivey_legacy_formats.unix_compress_decoder` |
 | `zipcrypto.Decryptor` | ZIP members with traditional encryption | `kernels.python.zipcrypto` |
 | `filters.Arm64Decoder`, `filters.RiscvDecoder` | 7z ARM64 and RISC-V branch filters | `kernels.python.filters` |
 | `lzx.Decompressor` | LZX folders in Microsoft cabinets | `archivey_package_formats.lzx_decoder` |
 | `bcj2.Decompressor` | 7z BCJ2 (four-stream x86 filter) | `kernels.python.bcj2` |
 | `lzh.Decompressor` | LHA's `-lh1-`, `-lh4-` to `-lh7-`, `-lhx-`, `-lk7-`, `-lzs-` and `-lz5-` members, ARJ methods 1 to 4 | `kernels.python.lzh` |
-| `zip_legacy.Decompressor` | ZIP members stored with Shrink (1), Reduce (2 to 5), Implode (6) or PKWARE DCL Implode (10) | `kernels.python.zip_legacy` |
+| `zip_legacy.Decompressor` | ZIP members stored with Shrink (1), Reduce (2 to 5), Implode (6) or PKWARE DCL Implode (10) | `archivey_legacy_formats.zip_methods_decoder` |
 | `adc.decompress` | ADC runs in old DMG images | `kernels.python.adc` |
 | `lzfse.decompress`, `lzvn.decompress` | LZFSE runs in DMG images, LZFSE and LZVN compressed files on HFS+ | `kernels.python.lzfse`, `kernels.python.lzvn` |
 

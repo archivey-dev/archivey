@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from archivey_legacy_formats import zip_methods
+from archivey_legacy_formats.zip_methods_decoder import ShrinkDecompressor
 
 from archivey import open_archive
 from archivey.exceptions import (
@@ -28,9 +30,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import CodecCall
-from archivey.internal.streams.codecs import zip_legacy_codec
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
-from archivey.internal.streams.codecs.zip_legacy_decoder import ShrinkDecompressor
 from archivey.types import CompressionAlgorithm
 from tests.conftest import run_7z
 from tests.memory_util import traced_peak
@@ -48,7 +48,7 @@ from tests.zip_legacy_build import (
 )
 from tests.zipcrypto import build_zipcrypto_zip
 
-_README = (Path(__file__).parent.parent / "README.md").read_bytes()
+_README = (Path(__file__).parents[3] / "README.md").read_bytes()
 
 _DATA = {
     "empty": b"",
@@ -468,17 +468,17 @@ def test_long_shrink_entries_are_stored_not_walked(
     below; restoring the parent walk makes it 0). Stored flat, the strings would hold
     the whole output; as links the table stays small.
     """
-    from archivey.internal.streams.codecs import zip_legacy_decoder
+    from archivey_legacy_formats import zip_methods_decoder
 
     expands = 0
-    real_expand = zip_legacy_decoder._expand
+    real_expand = zip_methods_decoder._expand
 
     def counting_expand(*args: object) -> bytes:
         nonlocal expands
         expands += 1
         return real_expand(*args)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(zip_legacy_decoder, "_expand", counting_expand)
+    monkeypatch.setattr(zip_methods_decoder, "_expand", counting_expand)
     out = BitWriter()
     width = 9
     total = 0
@@ -573,17 +573,17 @@ def test_partial_clears_among_long_links_match_a_plain_decoder(
 ) -> None:
     """A clear never frees a stored link's base (it is an ancestor of a live slot),
     so the lookups after each clear give what a decoder that walks every code gives."""
-    from archivey.internal.streams.codecs import zip_legacy_decoder
+    from archivey_legacy_formats import zip_methods_decoder
 
     expands = 0
-    real_expand = zip_legacy_decoder._expand
+    real_expand = zip_methods_decoder._expand
 
     def counting_expand(*args: object) -> bytes:
         nonlocal expands
         expands += 1
         return real_expand(*args)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(zip_legacy_decoder, "_expand", counting_expand)
+    monkeypatch.setattr(zip_methods_decoder, "_expand", counting_expand)
     data = _clears_among_long_links()
     expected = unshrink_reference(data, 2**62)
     assert _decode_or_error(data, 1 << 20, -1) == expected
@@ -651,13 +651,13 @@ def test_the_call_carries_the_zip_method_and_flags(
         implode_entry("d", data, large_window=False, literal_tree=True),
     ]
     seen: list[CodecCall] = []
-    make = zip_legacy_codec._decompressor
+    make = zip_methods._decompressor
 
     def spy(call: CodecCall, *args: Any) -> Any:
         seen.append(call)
         return make(call, *args)
 
-    monkeypatch.setattr(zip_legacy_codec, "_decompressor", spy)
+    monkeypatch.setattr(zip_methods, "_decompressor", spy)
     raw = build_zip(entries)
     source = NonSeekableBytesIO(raw) if pipe else io.BytesIO(raw)
     with open_archive(source, pipe=pipe) as reader:
@@ -678,13 +678,11 @@ def test_the_call_carries_the_zip_method_and_flags(
 @pytest.mark.parametrize("method", [None, 1, 6])
 def test_reduce_needs_its_method_number(method: int | None) -> None:
     with pytest.raises(UnsupportedFeatureError, match="method number"):
-        zip_legacy_codec.ReduceHandler().decompressor(
-            CodecCall(size=10, method_id=method)
-        )
+        zip_methods.ReduceHandler().decompressor(CodecCall(size=10, method_id=method))
 
 
 def test_shrink_without_a_size_needs_an_input_that_ends() -> None:
-    handler = zip_legacy_codec.ShrinkHandler()
+    handler = zip_methods.ShrinkHandler()
     assert handler.decompressor(CodecCall(method_id=1)) is not None
     with pytest.raises(UnsupportedFeatureError, match="no end marker"):
         handler.decompressor(CodecCall(method_id=1, input_runs_on=True))

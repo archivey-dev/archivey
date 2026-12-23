@@ -160,7 +160,7 @@ The system SHALL decompress supported codecs through these default backends:
 | zstd | stdlib `compression.zstd` (3.14+) / `backports.zstd` (<3.14) | optional `[recommended]` before 3.14; core on 3.14+ |
 | lz4 | `lz4` | optional `[recommended]` |
 | Brotli | `brotli` | optional `[recommended]` |
-| unix-compress `.Z` | native LZW `DecompressorStream` | core |
+| unix-compress `.Z` | native LZW `DecompressorStream` | `archivey-legacy-formats`, in `[recommended]` |
 | PPMd var.H | `pyppmd` | optional `[recommended]` |
 | Deflate64 | `inflate64` | optional `[recommended]` |
 | AES-256 decrypt stage | wrapped crypto backend | optional `[recommended]` |
@@ -179,7 +179,7 @@ raw LZMA1/LZMA2 remain container-only.
 | Standalone `.lzma` / Alone stream | `lzma` in `FORMAT_ALONE` mode |
 | 7z folder LZMA2 raw stream | `lzma` in `FORMAT_RAW` mode |
 | Default unix-compress `.Z` stream | native LZW stream; no `uncompresspy` import |
-| Core-only install opens `.Z` | Succeeds without optional extras |
+| Core-only install opens `.Z` | `PackageNotInstalledError` with `pip install archivey-legacy-formats` |
 
 ### Requirement: AES decryption is one wrapped pipeline stage
 

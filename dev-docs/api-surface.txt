@@ -42,7 +42,7 @@ attribute archivey.ArchiveFormat.UNKNOWN = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.UU = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.XAR = <_MovedConstant>
 attribute archivey.ArchiveFormat.XZ = ArchiveFormat(...)
-attribute archivey.ArchiveFormat.Z = ArchiveFormat(...)
+attribute archivey.ArchiveFormat.Z = <_MovedConstant>
 attribute archivey.ArchiveFormat.ZIP = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.ZLIB = ArchiveFormat(...)
 attribute archivey.ArchiveFormat.ZST = ArchiveFormat(...)
@@ -342,7 +342,6 @@ value archivey.StreamFormat.LZIP = 'lz'
 value archivey.StreamFormat.LZMA_ALONE = 'lzma'
 value archivey.StreamFormat.ZLIB = 'zz'
 value archivey.StreamFormat.BROTLI = 'br'
-value archivey.StreamFormat.UNIX_COMPRESS = 'Z'
 value archivey.StreamFormat.LZOP = 'lzo'
 value archivey.StreamFormat.BZIP3 = 'bz3'
 value archivey.StreamFormat.MOZLZ4 = 'mozlz4'
@@ -350,6 +349,7 @@ value archivey.StreamFormat.SNAPPY = 'sz'
 value archivey.StreamFormat.UU = 'uu'
 value archivey.StreamFormat.BASE64 = 'b64'
 attribute archivey.StreamFormat.PBZX = <_MovedConstant>
+attribute archivey.StreamFormat.UNIX_COMPRESS = <_MovedConstant>
 property archivey.StreamFormat.name: str
 property archivey.StreamFormat.value: str
 class archivey.TruncatedError(CorruptionError)

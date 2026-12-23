@@ -444,14 +444,18 @@ CORE_CODECS: tuple[CodecEntry, ...] = (
     ),
     CodecEntry(Codec.BROTLI, _M.BROTLI, _S.BROTLI, extensions=(".brotli",)),
     CodecEntry(
-        Codec.UNIX_COMPRESS, _M.LZW, _S.UNIX_COMPRESS, magic=((0, b"\x1f\x9d"),)
+        Codec.UNIX_COMPRESS,
+        _M.LZW,
+        _S("Z"),
+        magic=((0, b"\x1f\x9d"),),
+        package="archivey-legacy-formats",
     ),
     CodecEntry(Codec.PPMD, _M.PPMD),
     CodecEntry(Codec.DEFLATE64, _M.DEFLATE64),
-    CodecEntry(Codec.SHRINK, _M.SHRINK),
-    CodecEntry(Codec.IMPLODE, _M.IMPLODE),
-    CodecEntry(Codec.REDUCE, _M.REDUCE),
-    CodecEntry(Codec.DCL_IMPLODE, _M.DCL_IMPLODE),
+    CodecEntry(Codec.SHRINK, _M.SHRINK, package="archivey-legacy-formats"),
+    CodecEntry(Codec.IMPLODE, _M.IMPLODE, package="archivey-legacy-formats"),
+    CodecEntry(Codec.REDUCE, _M.REDUCE, package="archivey-legacy-formats"),
+    CodecEntry(Codec.DCL_IMPLODE, _M.DCL_IMPLODE, package="archivey-legacy-formats"),
     CodecEntry(Codec.LZOP, _M.LZO, _S.LZOP, magic=((0, b"\x89LZO\x00\r\n\x1a\n"),)),
     CodecEntry(
         Codec.MOZLZ4,

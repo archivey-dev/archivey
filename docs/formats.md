@@ -17,12 +17,13 @@ read.
 
 | Format | Install |
 |---|---|
-| [ZIP](#zip) (`.zip`, `.jar`, `.whl`, `.apk`) | Core. `[recommended]` adds Deflate64, PPMd, WinZip AES, and Zstandard* |
+| [ZIP](#zip) (`.zip`, `.jar`, `.whl`, `.apk`) | Core. `[recommended]` adds Deflate64, PPMd, the old PKZIP methods, WinZip AES, and Zstandard* |
 | [TAR](#tar-and-compressed-tar) (`.tar`) | Core |
 | [Compressed TAR](#tar-and-compressed-tar) (`.tar.gz` or `.tgz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`, …) | What its compressor needs (below) |
 | [7z](#7z) (`.7z`) | Core. `[recommended]` adds PPMd, Deflate64, Brotli, LZ4, AES, and Zstandard* |
 | [RAR](#rar) (`.rar`) | Core lists it and reads uncompressed members. Compressed members need the `unrar` program, and encrypted headers need `[recommended]` |
-| [gzip](#single-file-compressors) (`.gz`), bzip2 (`.bz2`), xz (`.xz`), lzip (`.lz`), LZMA Alone (`.lzma`), zlib (`.zz`), Unix compress (`.Z`), lzop (`.lzo`), Snappy (`.sz`) | Core. `[recommended]` makes `.lzo` and `.sz` faster |
+| [gzip](#single-file-compressors) (`.gz`), bzip2 (`.bz2`), xz (`.xz`), lzip (`.lz`), LZMA Alone (`.lzma`), zlib (`.zz`), lzop (`.lzo`), Snappy (`.sz`) | Core. `[recommended]` makes `.lzo` and `.sz` faster |
+| [Unix compress](#single-file-compressors) (`.Z`) | `[recommended]`, or the package `archivey-legacy-formats` alone |
 | [Zstandard](#single-file-compressors) (`.zst`) | Core on Python 3.14 and later, `[recommended]` before |
 | [LZ4](#single-file-compressors) (`.lz4`), Firefox's mozlz4 (`.jsonlz4`, `.mozlz4`), Brotli (`.br`) | `[recommended]` |
 | [bzip3](#single-file-compressors) (`.bz3`) | `[bzip3]` |
@@ -66,10 +67,12 @@ credits them.
 Archivey reads the index at the end of the file, so listing is quick and every member can be read
 directly.
 
-- **Supported:** every compression method in common use, the old PKZIP ones included.
-  ZipCrypto, and WinZip AES with `[recommended]`. Sets split by 7-Zip (`name.zip.001`, `.002`, …)
-  or spanned by `zip -s` or WinZip (`name.z01`, `.z02`, …, `name.zip`), opened from any part when
-  all parts are in one folder. Archives over 4 GiB that macOS Finder wrote without ZIP64.
+- **Supported:** every compression method in common use, and with `[recommended]` the old PKZIP ones
+  too (Shrink, Reduce, Implode and DCL Implode). The package `archivey-legacy-formats` reads those,
+  and you can install it alone. ZipCrypto, and WinZip AES with `[recommended]`. Sets split by 7-Zip
+  (`name.zip.001`, `.002`, …) or spanned by `zip -s` or WinZip (`name.z01`, `.z02`, …, `name.zip`),
+  opened from any part when all parts are in one folder. Archives over 4 GiB that macOS Finder wrote
+  without ZIP64.
 - **Not supported:** WinZip's JPEG, WavPack and MP3 methods and IBM's mainframe methods. A member
   that uses one is listed normally, and reading it raises `UnsupportedFeatureError`. PKWARE Strong
   Encryption.

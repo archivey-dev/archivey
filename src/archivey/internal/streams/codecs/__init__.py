@@ -62,7 +62,7 @@ The package, one module per codec plus the shared pieces:
   and frame format, with messages of its own. ``callers_source`` marks an exception that
   the caller's own source raised, so no layer translates it.
 - The engines: ``<name>_decoder`` (``deflate``, ``ppmd``, ``deflate64``,
-  ``xz``, ``lzip``, ``lzo``, ``unix_compress``, ``lzma_filter`` and ``zip_legacy``)
+  ``xz``, ``lzip``, ``lzo`` and ``lzma_filter``)
   and ``framed_decoder`` for the libraries that decode one stream at a time.
 - Framing, seek indexes and resume helpers: ``skippable_frames``, ``zstd_framing``,
   ``brotli_framing``, ``zstd_seek_table``, ``bgzf_index``, ``bzip2_blocks``,

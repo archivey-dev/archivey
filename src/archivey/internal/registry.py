@@ -163,7 +163,15 @@ _CONTAINER_OPTIONAL_CODECS: dict[ContainerFormat, tuple[Codec, ...]] = {
         Codec.BROTLI,
         Codec.LZ4,
     ),
-    ContainerFormat.ZIP: (Codec.DEFLATE64, Codec.ZSTD, Codec.PPMD),
+    ContainerFormat.ZIP: (
+        Codec.DEFLATE64,
+        Codec.ZSTD,
+        Codec.PPMD,
+        Codec.SHRINK,
+        Codec.IMPLODE,
+        Codec.REDUCE,
+        Codec.DCL_IMPLODE,
+    ),
 }
 
 

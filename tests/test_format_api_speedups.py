@@ -484,7 +484,7 @@ class _DotZHandler(ToyHandler):
     checks_content = False
 
     def decompressor(self, call: CodecCall) -> _LzwCodecDecompressor:  # type: ignore[override]
-        from archivey.internal.streams.codecs import unix_compress_decoder as twin
+        from archivey_legacy_formats import unix_compress_decoder as twin
 
         return _LzwCodecDecompressor(call.speedup("lzw") or twin.Decompressor)
 
@@ -836,7 +836,8 @@ def test_first_speedup_objects_made_at_once_are_all_given_back(
 
 
 def test_the_stateful_speedups_and_their_twins_have_close() -> None:
-    from archivey.internal.streams.codecs import unix_compress_decoder as lzw_twin
+    from archivey_legacy_formats import unix_compress_decoder as lzw_twin
+
     from archivey.speedups import LzwDecompressor, LzxDecompressor
 
     assert "close" in LzwDecompressor.__dict__

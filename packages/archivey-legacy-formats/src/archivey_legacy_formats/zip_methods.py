@@ -2,13 +2,10 @@
 (1), Reduce (2 to 5), Implode (6), DCL Implode (10).
 
 Each decodes through archivey-speedups' ``zip_legacy`` kernel when it can run, else
-through the Python decoders of :mod:`~.zip_legacy_decoder`, which give the same bytes
+through the Python decoders of :mod:`~.zip_methods_decoder`, which give the same bytes
 and errors.
 
-This module uses public archivey names only, as a codec outside archivey would: it
-leaves core with the legacy formats (``openspec/changes/plugin-platform``). Until the
-manifest lists codecs, core's codec table names these handlers and loads them on the
-first decode (``internal/streams/codecs/core_handler.py``).
+This module uses public archivey names only.
 """
 
 from __future__ import annotations
@@ -18,12 +15,12 @@ from typing import TYPE_CHECKING
 
 from archivey.exceptions import ArchiveyError, UnsupportedFeatureError
 from archivey.formats import CodecCall, CodecHandler
-from archivey.internal.streams.codecs.zip_legacy_decoder import (
+from archivey.speedups import ZipLegacyFactory
+from archivey_legacy_formats.zip_methods_decoder import (
     IMPLODE_LARGE_WINDOW,
     IMPLODE_LITERAL_TREE,
     decompressor as python_decompressor,
 )
-from archivey.speedups import ZipLegacyFactory
 
 if TYPE_CHECKING:
     from typing_extensions import override

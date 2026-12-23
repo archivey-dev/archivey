@@ -47,6 +47,7 @@ from tests.corruption_util import raises_corruption_not_truncation
 from tests.lzop_build import make_lzop
 from tests.pbzx_util import make_pbzx
 from tests.streams_util import (
+    DOT_Z,
     MemberSeek,
     NonSeekableBytesIO,
     ShortReadBytesIO,
@@ -840,15 +841,13 @@ def test_unix_compress_non_seekable_requires_streaming_mode() -> None:
     """Random access still needs a seekable source — same rule as gzip."""
     data = make_unix_compress(b"lzw payload")
     with pytest.raises(StreamNotSeekableError):
-        open_archive(NonSeekableBytesIO(data), format=ArchiveFormat.Z)
+        open_archive(NonSeekableBytesIO(data), format=DOT_Z)
 
 
 @requires("ncompress")
 def test_unix_compress_non_seekable_streams_fine() -> None:
     data = make_unix_compress(b"lzw payload")
-    with open_archive(
-        NonSeekableBytesIO(data), format=ArchiveFormat.Z, pipe=True
-    ) as ar:
+    with open_archive(NonSeekableBytesIO(data), format=DOT_Z, pipe=True) as ar:
         for _member, stream in ar.stream_members():
             assert stream is not None
             assert stream.read() == b"lzw payload"
@@ -859,7 +858,7 @@ def test_unix_compress_seekable_reads(tmp_path: Path) -> None:
     path = tmp_path / "data.Z"
     path.write_bytes(make_unix_compress(b"lzw payload"))
     with open_archive(path) as ar:
-        assert ar.format == ArchiveFormat.Z
+        assert ar.format == DOT_Z
         assert ar.read(ar.members()[0]) == b"lzw payload"
 
 

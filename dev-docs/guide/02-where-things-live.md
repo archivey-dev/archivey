@@ -20,8 +20,10 @@ archivey/
 ├── packages/
 │   ├── archivey-cli/    a package with no code: installs the `archivey` command
 │                        together with archivey[recommended]
+│   ├── archivey-legacy-formats/   Unix compress (.Z) and ZIP's old methods:
+│                        a plugin package of our own
 │   └── archivey-package-formats/   RPM, deb, ar, CPIO, XAR, macOS packages,
-│                        CAB and makeself: a plugin package of our own
+│                        CAB and makeself: another
 ├── tests/               ~330 files; one declarative corpus built in every format
 ├── benchmarks/          the cost harness: seeks, bytes read, decodes; baselines per PR
 ├── scripts/             check.sh / test.sh (the gates), fixture builders,
@@ -123,7 +125,7 @@ data:
 | TAR | `tar/parser.py` (headers, PAX, GNU long names, sparse maps, `TarWalker`), `tar/reader.py` | internal |
 | 7z | `sevenzip/parser.py`, `sevenzip/pipeline.py` (the coder graph), `sevenzip/reader.py`, `sevenzip/methods.py`, `sevenzip/aes.py`, `sevenzip/detect.py` | internal |
 | RAR | `rar/parser.py` (drives the header walks), `rar/rar3.py` and `rar/rar5.py` (the walks for RAR 1.5-4 and RAR5), `rar/headers.py` (what both walks share), `rar/crypto.py` (key derivation), `rar/diagnostics.py` (the reader's diagnostic emitters), `rar/reader.py`, `rar/unrar.py` and `rar/unar.py` (the external programs), `rar/synthetic.py`, `rar/copy_sources.py`, `rar/detect.py` | internal |
-| Single compressed file | `single_file_reader.py`: one backend for `.gz`, `.xz`, `.zst` and every other codec | internal |
+| Single compressed file | `single_file_reader.py`: one backend for `.gz`, `.xz`, `.zst` and every other codec, a package's too (`.Z`) | internal |
 | Directory | `directory_reader.py`: a folder on disk read as if it were an archive | internal |
 | DMG | `udif.py`: recognized so detection can name it, then refused | internal |
 | ISO, SquashFS | `<fmt>_reader.py`, each an `IndexedReader` | `archivey.formats` |

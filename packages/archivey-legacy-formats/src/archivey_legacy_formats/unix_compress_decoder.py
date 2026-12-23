@@ -1,5 +1,5 @@
 """Unix ``compress`` (``.Z``, LZW) decoded in Python: the decoder
-:class:`~.unix_compress_codec.UnixCompressHandler` uses when archivey-speedups' ``lzw``
+:class:`~.unix_compress.UnixCompressHandler` uses when archivey-speedups' ``lzw``
 kernel cannot run (``CodecCall.speedup``), and archivey-speedups' Python twin.
 
 :class:`Decompressor` has the kernel's interface
@@ -8,8 +8,7 @@ interface plus ``flush()``, since the format has no end marker, and the CLEAR co
 passed. :class:`LzwState` decodes. ZIP's Shrink decoder shares the long-entry layout
 (:func:`_expand`).
 
-This module uses public archivey names only, as a codec outside archivey would: it
-leaves core with the ``.Z`` codec (``openspec/changes/plugin-platform``).
+This module uses public archivey names only.
 
 The LZW kernel is adapted from `uncompresspy` (https://github.com/kYwzor/uncompresspy),
 Copyright (c) 2025 Tiago Gomes, used under the BSD 3-Clause License (see the notice at

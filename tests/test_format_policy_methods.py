@@ -32,10 +32,10 @@ from archivey import (
     open_archive,
 )
 from archivey.format_policy import excluded_method_refusal
-from archivey.internal.streams.codecs import lzma_codec, xz_decoder, zip_legacy_codec
+from archivey.internal.streams.codecs import lzma_codec, xz_decoder
 from archivey.types import CompressionAlgorithm, CompressionMethod
-from tests.conftest import requires, requires_for
-from tests.streams_util import NonSeekableBytesIO
+from tests.conftest import has_package, requires, requires_for
+from tests.streams_util import DOT_Z, NonSeekableBytesIO
 from tests.zip_legacy_build import (
     LegacyEntry,
     build_zip,
@@ -56,7 +56,10 @@ def no_legacy_decoders(monkeypatch: pytest.MonkeyPatch) -> None:
     def _fail(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("an excluded method's decoder was started")
 
-    monkeypatch.setattr(zip_legacy_codec, "_decompressor", _fail)
+    if has_package("archivey_legacy_formats"):
+        from archivey_legacy_formats import zip_methods
+
+        monkeypatch.setattr(zip_methods, "_decompressor", _fail)
 
 
 def _legacy_zip(*, descriptor: bool = False) -> bytes:
@@ -277,7 +280,7 @@ def test_the_common_preset_is_pinned() -> None:
         (ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BZIP2), True),
         (ArchiveFormat.ISO, False),
         (ArchiveFormat("cab"), False),
-        (ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.UNIX_COMPRESS), False),
+        (DOT_Z, False),
         (ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZ4), False),
         (ArchiveFormat(ContainerFormat.DIRECTORY, StreamFormat.UNCOMPRESSED), False),
     ],
@@ -309,7 +312,7 @@ def test_the_common_preset_refuses_legacy_zip_members() -> None:
         (A.LZMA, ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZIP)),
         (A.LZ4, ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.MOZLZ4)),
         (A.LZO, ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZOP)),
-        (A.LZW, ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.UNIX_COMPRESS)),
+        (A.LZW, DOT_Z),
         (A.BZIP3, ArchiveFormat(ContainerFormat.TAR, StreamFormat.BZIP3)),
     ],
     ids=lambda v: v.display_name if isinstance(v, ArchiveFormat) else v.name,
@@ -321,8 +324,7 @@ def test_a_method_entry_refuses_a_file_compressed_with_it(
     assert not policy.allows(fmt)
     assert policy._refusal(fmt) == (
         f"ArchiveyConfig.formats does not allow {fmt.display_name}: exclude= lists "
-        f"CompressionAlgorithm.{method.name}, which StreamFormat.{fmt.stream.name} "
-        "decodes with."
+        f"CompressionAlgorithm.{method.name}, which {fmt.stream!r} decodes with."
     )
 
 

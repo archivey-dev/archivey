@@ -1,7 +1,7 @@
 """Decompressors for the DOS-era ZIP methods: Shrink (1), Reduce (2 to 5), Implode (6)
 and PKWARE DCL Implode (10).
 
-Opened via the codecs in :mod:`~.zip_legacy_codec`, which ``FramedDecoder`` drives. All
+Opened via the codecs in :mod:`~.zip_methods`, which ``FramedDecoder`` drives. All
 are pure Python (DR-20). Only archives from PKZIP 1.x, PKZIP 0.9x and DCL-based writers
 use them, so the decoders favour plain code over speed.
 
@@ -38,7 +38,7 @@ from collections.abc import Generator
 from typing import TYPE_CHECKING
 
 from archivey.exceptions import CorruptionError, TruncatedError
-from archivey.internal.streams.codecs.unix_compress_decoder import (
+from archivey_legacy_formats.unix_compress_decoder import (
     _MAX_ENTRY_TAIL,
     _MAX_FLAT_ENTRY,
     _Entry,

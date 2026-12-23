@@ -72,7 +72,9 @@ archivey = "archivey.fsspec:ArchiveyFileSystem"
 # that version or a later patch of the same minor, as each asks for archivey.
 # scripts/release/release.py moves these, and tests/test_format_packages.py checks them.
 recommended = [
-    # RPM packages.
+    # .Z files and the DOS-era ZIP methods.
+    "archivey-legacy-formats~=0.6.3.dev0",
+    # RPM, Debian and macOS packages, and other installers.
     "archivey-package-formats~=0.6.3.dev0",
     # >=1.3.3: 1.1.x/1.2.0 return silently wrong bytes on chunked bounded PPMd
     # decodes (premature eof mid-stream); 1.3.2 fixes the crashes on damaged data
@@ -145,6 +147,7 @@ bzip3 = [
 # on 3.13t — documented in docs/install.md, not worked around.
 free-threaded = [
     # Pure Python, as every format package is.
+    "archivey-legacy-formats~=0.6.3.dev0",
     "archivey-package-formats~=0.6.3.dev0",
     "lz4>=4.4.5",
     "tqdm>=4.67.0",
@@ -268,10 +271,11 @@ fuzz = [
 # The format packages come from this tree, installed in place by `uv sync` when an extra
 # asks for them. The other packages/ folders are projects of their own.
 [tool.uv.workspace]
-members = ["packages/archivey-package-formats"]
+members = ["packages/archivey-legacy-formats", "packages/archivey-package-formats"]
 
 [tool.uv.sources]
 archivey = { workspace = true }
+archivey-legacy-formats = { workspace = true }
 archivey-package-formats = { workspace = true }
 
 # The sdist carries what a build needs, plus the changelog. Without this list hatch
@@ -330,8 +334,8 @@ extend-immutable-calls = [
 "scripts/investigations/exploration/brotli_probe_field_survey.py" = ["UP"]
 
 [tool.pyrefly]
-search-path = ["src", "packages/archivey-package-formats/src"]
-project-includes = ["src", "packages/archivey-package-formats/src"]
+search-path = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src"]
+project-includes = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src"]
 python_version = "3.11"
 
 [tool.ty]
@@ -339,13 +343,13 @@ python_version = "3.11"
 # is kept clean on both ty and Pyrefly.
 [tool.ty.environment]
 python-version = "3.11"
-root = ["src", "packages/archivey-package-formats/src"]
+root = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src"]
 
 [tool.ty.src]
 # Type-check the library, mirroring pyrefly's
 # `project-includes`, so a bare `uv run ty check` is the gate with no path arguments.
 # Each format package under packages/ is in both lists, and in both tools' search paths.
-include = ["src", "packages/archivey-package-formats/src"]
+include = ["src", "packages/archivey-package-formats/src", "packages/archivey-legacy-formats/src"]
 
 [tool.ty.rules]
 # Every method that overrides one of a base class carries ``@override``
@@ -375,7 +379,7 @@ exclude_also = [
 
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests", "."]
-testpaths = ["tests", "packages/archivey-package-formats/tests", "scripts/tests"]
+testpaths = ["tests", "packages/archivey-package-formats/tests", "packages/archivey-legacy-formats/tests", "scripts/tests"]
 # --timeout: a hung test fails fast (with a traceback of all threads) instead of stalling
 # the whole job until the CI hard limit. 60s is far above any real test here (all run in
 # milliseconds), so only a genuine hang trips it.

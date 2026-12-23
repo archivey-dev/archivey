@@ -28,6 +28,7 @@ from archivey import (
 )
 from archivey.internal.format_table import CORE_CODECS, HINTED_FORMATS, HandlerEntry
 from archivey.internal.manifest import read_manifest
+from archivey.types import CompressionAlgorithm
 from tests.conftest import has_package
 from tests.rpm_builder import RpmFile, RpmPackage, build_rpm
 
@@ -38,6 +39,7 @@ XAR = ArchiveFormat("xar")
 PKG = ArchiveFormat("pkg")
 CAB = ArchiveFormat("cab")
 PBZX = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("pbzx"))
+DOT_Z = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("Z"))
 
 
 def _project(path: Path) -> dict[str, Any]:
@@ -97,7 +99,7 @@ def test_the_codec_table_says_what_the_manifest_says(name: str) -> None:
     hinted = [
         (row.stream, row.extensions, row.magic)
         for row in CORE_CODECS
-        if row.package == name
+        if row.package == name and row.stream is not None
     ]
     declared = [
         (codec.name, codec.extensions, codec.magic)
@@ -107,9 +109,26 @@ def test_the_codec_table_says_what_the_manifest_says(name: str) -> None:
     assert hinted == declared
 
 
+@each_package
+def test_the_codec_table_has_each_method_of_the_manifest(name: str) -> None:
+    """A method with no file of its own to find: its row and its table say only whose
+    it is."""
+    module = _module(name)
+    path = PACKAGES[name] / "src" / module / "archivey-manifest.toml"
+    manifest = read_manifest(path.read_bytes(), package=module)
+    hinted = [
+        row.method for row in CORE_CODECS if row.package == name and row.stream is None
+    ]
+    assert hinted == [
+        codec.name
+        for codec in manifest.codecs
+        if isinstance(codec.name, CompressionAlgorithm)
+    ]
+
+
 def test_every_hinted_format_has_a_package_here() -> None:
-    assert {hint.handler for hint in HINTED_FORMATS} == set(PACKAGES)
-    assert {row.package for row in CORE_CODECS if row.package} <= set(PACKAGES)
+    hinted = {hint.handler for hint in HINTED_FORMATS}
+    assert hinted | {row.package for row in CORE_CODECS if row.package} == set(PACKAGES)
 
 
 def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
@@ -118,6 +137,8 @@ def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
     on a name) would be a rule no other plugin gets."""
     names = {hint.format.container.value for hint in HINTED_FORMATS}
     names |= {row.stream.value for row in CORE_CODECS if row.package and row.stream}
+    # A letter says too little to look for: volumes.py has it of a split ZIP's .Z01.
+    names -= {"Z"}
     found = []
     for path in sorted((REPO_ROOT / "src" / "archivey").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -193,6 +214,8 @@ def test_an_rpm_without_the_package_is_refused_by_name(tmp_path: Path) -> None:
         (lambda: ContainerFormat.CAB, CAB.container, 'ContainerFormat("cab")'),
         (lambda: ArchiveFormat.PBZX, PBZX, "archivey_package_formats.PBZX"),
         (lambda: StreamFormat.PBZX, PBZX.stream, 'StreamFormat("pbzx")'),
+        (lambda: ArchiveFormat.Z, DOT_Z, "archivey_legacy_formats.Z"),
+        (lambda: StreamFormat.UNIX_COMPRESS, DOT_Z.stream, 'StreamFormat("Z")'),
     ],
 )
 def test_a_moved_constant_works_and_warns(
@@ -201,7 +224,8 @@ def test_a_moved_constant_works_and_warns(
     with pytest.warns(DeprecationWarning, match=re.escape(instead)) as caught:
         assert read() == value
     [warning] = caught
-    assert "archivey-package-formats" in str(warning.message)
+    package = "legacy" if value in (DOT_Z, DOT_Z.stream) else "package"
+    assert f"archivey-{package}-formats" in str(warning.message)
     assert warning.filename == __file__
 
 

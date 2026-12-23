@@ -364,15 +364,15 @@
 - [ ] 4.3 Tests: a vacant slot with and without its provider; an unrelated
   distribution claiming a higher priority for a stock method; a test wheel that
   the name's owner lists, and its fallback; an allow-list keeps its decoder set
-- [ ] 4.4 ZIP legacy methods through `("zip", n)`; the ZIP reader's legacy table gone;
+- [x] 4.4 ZIP legacy methods through `("zip", n)`; the ZIP reader's legacy table gone;
   `CodecCall` carries the method id, the container flags and whether the input runs
   on; the entry says whether the decoder rejects random input; Implode with both
   window sizes, Reduce at each factor, and a password list on an encrypted legacy
-  member stay as fast as before. *Done so far:* the four methods are
-  `CodecHandler` classes on public names (`zip_legacy_codec.py`), and `CodecCall` has
+  member stay as fast as before. The four methods are
+  `CodecHandler` classes on public names (`zip_methods.py`), and `CodecCall` has
   `method_id`, `method_flags` and `input_runs_on`. `[[method]]` binds them from a
-  package (4.1); they move with 5.2
-- [ ] 4.4a `format_availability(ZIP)` counts core's and the hint table's methods
+  package (4.1), and they are in `archivey-legacy-formats`
+- [x] 4.4a `format_availability(ZIP)` counts core's and the hint table's methods
 - [ ] 4.6a Process isolation for package codecs (R4): `native` on a codec entry (the
   Python declaration and `call.native(...)` are from 0.3a), the child loading each part
   of an allowed dotted path from the origin the parent checked and sent, the error mapping; a
@@ -414,6 +414,8 @@
   probe: core runs its own check on every install, so there is one copy and no public
   name for it
 - [ ] 5.2 `packages/archivey-legacy-formats`: LHA, ARJ, the legacy ZIP methods, `.Z`
+  - [x] the legacy ZIP methods, `.Z`
+  - [ ] LHA, ARJ, with 4.8
 - [ ] 5.3 `packages/archivey-disk-images`: ISO, UDF, CD images, SquashFS
 - [ ] 5.3a `packages/archivey-dmg`: DMG with HFS+, APFS and encryption
 - [ ] 5.3b `packages/archivey-compressors` (R11): lz4, mozlz4, Brotli, lzop,

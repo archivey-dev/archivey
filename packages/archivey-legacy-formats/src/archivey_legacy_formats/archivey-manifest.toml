@@ -1,0 +1,25 @@
+# What archivey reads to find this package's codecs, before it runs any of its code.
+# archivey itself holds the same data for each, to recognise a file or a member where
+# this package is missing; tests/test_format_packages.py keeps the two equal.
+api = "1.0"
+
+[[codec]]
+name = "Z"
+signatures = [{ offset = 0, hex = "1f9d" }]
+handler = "archivey_legacy_formats.unix_compress:UnixCompressHandler"
+
+[[method]]
+name = "shrink"
+handler = "archivey_legacy_formats.zip_methods:ShrinkHandler"
+
+[[method]]
+name = "implode"
+handler = "archivey_legacy_formats.zip_methods:ImplodeHandler"
+
+[[method]]
+name = "reduce"
+handler = "archivey_legacy_formats.zip_methods:ReduceHandler"
+
+[[method]]
+name = "dcl_implode"
+handler = "archivey_legacy_formats.zip_methods:DclImplodeHandler"

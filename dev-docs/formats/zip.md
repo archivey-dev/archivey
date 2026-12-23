@@ -883,7 +883,8 @@ the ZIP method id to the shared codec layer.
 The reason is coverage and uniformity, in that order. `ZipExtFile` handles STORED, DEFLATE,
 BZIP2 and LZMA; the codec layer adds Deflate64 (9), Zstd (93, and 20 from APPNOTE 6.3.7)
 and PPMd (98), which the registry already advertised for ZIP, and XZ (95), Shrink (1),
-Reduce (2 to 5), Implode (6) and DCL Implode (10), which are core. It also puts ZIP
+Reduce (2 to 5), Implode (6) and DCL Implode (10), which archivey decodes itself (these
+four methods in the package `archivey-legacy-formats`). It also puts ZIP
 member reads on the same `VerifyingStream` and the same exception translation as every
 other backend, so a corrupt body raises `CorruptionError` and a cut-short one raises
 `TruncatedError` through shared code — and it is what lets a ZIP member use the
@@ -931,20 +932,20 @@ declared size is their end too: the bits left in the last byte are padding, and 
 byte after it is input after the end, as for LZMA. A member whose size is only in a data
 descriptor (bit 3) therefore reads from a file, where the central directory has the size,
 and is `UnsupportedFeatureError` from a pipe. PKZIP 1.x, the only writer of either,
-predates bit 3. Their decoders (`codecs/zip_legacy_decoder.py`) follow 7-Zip's
-`ShrinkDecoder` and Info-ZIP's `unshrink.c` / `explode.c`: a partial clear can free the
-code just read, which stays the parent of the next entry (7-Zip's "orphan"), and a Shrink
-table that fills with no clear is refused, as both tools refuse it; where the two differ
-(an unknown control code, a code that names a free slot) the decoder refuses as 7-Zip
-does, and `unshrink` would leave it to the CRC-32. An Implode copy from before the start
-of the output reads zeros, as both read it. The test-only encoders in
-`tests/zip_legacy_build.py` make the fixtures, checked with `unzip` and 7-Zip 26.05;
-Commons Compress's five PKZIP archives match it in the corpus test. A partial clear
-makes no output, so no limit sees it: the decoder keeps a child count per slot and the
-set of leaves, and a clear costs the slots it frees, not a walk over the table.
-Shrink stores each slot's string as unix-compress's LZW decoder does (flat up to 256
-bytes, then links with 128-byte tails, its `_expand`), so a code is one lookup, not a
-walk up its parents; only a slot added under a free parent (an orphan) and the slots
+predates bit 3. Their decoders (`zip_methods_decoder.py` in `archivey_legacy_formats`)
+follow 7-Zip's `ShrinkDecoder` and Info-ZIP's `unshrink.c` / `explode.c`: a partial
+clear can free the code just read, which stays the parent of the next entry (7-Zip's
+"orphan"), and a Shrink table that fills with no clear is refused, as both tools refuse
+it; where the two differ (an unknown control code, a code that names a free slot) the
+decoder refuses as 7-Zip does, and `unshrink` would leave it to the CRC-32. An Implode
+copy from before the start of the output reads zeros, as both read it. The test-only
+encoders in `tests/zip_legacy_build.py` make the fixtures, checked with `unzip` and
+7-Zip 26.05; Commons Compress's five PKZIP archives match it in the corpus test. A
+partial clear makes no output, so no limit sees it: the decoder keeps a child count per
+slot and the set of leaves, and a clear costs the slots it frees, not a walk over the
+table. Shrink stores each slot's string as unix-compress's LZW decoder does (flat up to
+256 bytes, then links with 128-byte tails, its `_expand`), so a code is one lookup, not
+a walk up its parents; only a slot added under a free parent (an orphan) and the slots
 below it walk, since that parent slot can be taken over. That and an inline bit loop
 made it 1.5 to 1.9x faster on text and about 36x on long runs (3 to 6 MB/s on text, about
 half the unix-compress decoder's speed). The caps bound the memory: a full 13-bit table

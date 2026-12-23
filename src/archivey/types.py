@@ -211,8 +211,11 @@ class StreamFormat(OpenName):
     ZLIB: ClassVar[StreamFormat] = core_name("zz")
     BROTLI: ClassVar[StreamFormat] = core_name("br")
     """Brotli has no signature, so archivey detects it by the file name."""
-    UNIX_COMPRESS: ClassVar[StreamFormat] = core_name("Z")
-    """The Unix ``compress`` format."""
+    UNIX_COMPRESS: ClassVar[StreamFormat] = moved_name(
+        "Z", package="archivey-legacy-formats", instead='StreamFormat("Z")'
+    )
+    """Deprecated: the package ``archivey-legacy-formats`` decodes Unix ``compress``
+    files. Write ``StreamFormat("Z")`` here."""
     LZOP: ClassVar[StreamFormat] = core_name("lzo")
     """The ``.lzo`` file format ``lzop`` writes: LZO1X blocks behind a header.
     archivey decodes LZO1X with ``compress-utils`` when it is installed, else in Python,
@@ -433,7 +436,12 @@ ArchiveFormat.LZMA_ALONE = ArchiveFormat(
 )
 ArchiveFormat.ZLIB = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.ZLIB)
 ArchiveFormat.BROTLI = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BROTLI)
-ArchiveFormat.Z = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.UNIX_COMPRESS)
+ArchiveFormat.Z = moved_constant(
+    "ArchiveFormat.Z",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("Z")),
+    package="archivey-legacy-formats",
+    instead="archivey_legacy_formats.Z",
+)
 ArchiveFormat.LZOP = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZOP)
 ArchiveFormat.MOZLZ4 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.MOZLZ4)
 ArchiveFormat.SNAPPY = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.SNAPPY)
@@ -903,7 +911,7 @@ class CompressionAlgorithm(OpenValue):
     which is the archive format."""
     LZW: ClassVar[CompressionAlgorithm] = core_name("lzw")
     """LZW as the Unix ``compress`` tool writes it, the method of a ``.Z`` file
-    (``StreamFormat.UNIX_COMPRESS``)."""
+    (``StreamFormat("Z")``)."""
     BZIP3: ClassVar[CompressionAlgorithm] = core_name("bzip3")
     """bzip3's block-sorting compression, the method of a ``.bz3`` file
     (``StreamFormat.BZIP3``). Not the same as ``BZIP2``."""

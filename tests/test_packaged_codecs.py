@@ -45,7 +45,7 @@ from archivey.formats import (
     register_codec,
 )
 from archivey.internal import autoload, discovery
-from archivey.internal.codec_adapter import register_codec_hint
+from archivey.internal.codec_adapter import PackagedCodec, register_codec_hint
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.registry import get_registry
 from archivey.internal.streams.codecs import registry as codec_registry
@@ -124,7 +124,7 @@ name = "shrink"
 handler = "toz_plugin.shrink:Shrink"
 """
 METHOD = """
-from archivey.internal.streams.codecs.zip_legacy_codec import ShrinkHandler
+from archivey_legacy_formats.zip_methods import ShrinkHandler
 
 
 class Shrink(ShrinkHandler):
@@ -184,6 +184,8 @@ def _vacate(codec: Codec) -> None:
     codec_registry._STREAM_CODECS.remove(held)
     if held.stream_format is not None:
         del codec_registry._BY_STREAM_FORMAT[held.stream_format]
+    if isinstance(held, PackagedCodec):
+        del get_registry()._hinted_codecs[held.name]
 
 
 @pytest.fixture

@@ -16,6 +16,10 @@ import traceback
 from pathlib import Path
 
 import pytest
+from archivey_legacy_formats.zip_methods_decoder import (
+    DclImplodeDecompressor,
+    ReduceDecompressor,
+)
 
 from archivey import open_archive
 from archivey.exceptions import (
@@ -23,10 +27,6 @@ from archivey.exceptions import (
     EncryptionError,
     TruncatedError,
     UnsupportedFeatureError,
-)
-from archivey.internal.streams.codecs.zip_legacy_decoder import (
-    DclImplodeDecompressor,
-    ReduceDecompressor,
 )
 from archivey.types import CompressionAlgorithm
 from tests.streams_util import NonSeekableBytesIO
@@ -41,8 +41,10 @@ from tests.zip_legacy_build import (
 )
 from tests.zipcrypto import build_zipcrypto_zip
 
-_FIXTURES = Path(__file__).parent / "fixtures" / "external" / "reduce_pkzip092"
-_TEXT = (Path(__file__).parent.parent / "README.md").read_bytes()[:4000]
+_FIXTURES = (
+    Path(__file__).parents[3] / "tests" / "fixtures" / "external" / "reduce_pkzip092"
+)
+_TEXT = (Path(__file__).parents[3] / "README.md").read_bytes()[:4000]
 
 _DATA = {
     "empty": b"",

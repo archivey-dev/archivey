@@ -236,19 +236,6 @@ def core_handler_codec(
     return type(f"{name}Codec", (CoreHandlerCodec,), attrs)()
 
 
-def unix_compress() -> CoreHandlerCodec:
-    """``.Z``, Unix ``compress``."""
-    return core_handler_codec(
-        "archivey.internal.streams.codecs.unix_compress_codec:UnixCompressHandler",
-        codec=Codec.UNIX_COMPRESS,
-        stream_format=StreamFormat.UNIX_COMPRESS,
-        magic=(b"\x1f\x9d",),
-        concatenated=False,
-        restart_points=True,
-        holds_back_errors=True,
-    )
-
-
 def lz4() -> CoreHandlerCodec:
     """LZ4 frames and legacy streams, which need lz4."""
     from archivey.internal.streams.codecs.script_payload import check_lz4
@@ -370,28 +357,6 @@ def lzo1x() -> CoreHandlerCodec:
         holds_back_errors=False,
         # Core's own text and install hint.
         missing_speedups=speedups.missing_lzo_native,
-    )
-
-
-def zip_legacy() -> tuple[CoreHandlerCodec, ...]:
-    """ZIP's DOS-era methods: Shrink, Implode, Reduce and DCL Implode. No package needed;
-    archivey-speedups' kernel, when installed, needs no hint of its own."""
-    return tuple(
-        core_handler_codec(
-            f"archivey.internal.streams.codecs.zip_legacy_codec:{handler}",
-            codec=codec,
-            stream_format=None,
-            magic=(),
-            concatenated=False,
-            restart_points=False,
-            holds_back_errors=True,
-        )
-        for codec, handler in (
-            (Codec.SHRINK, "ShrinkHandler"),
-            (Codec.IMPLODE, "ImplodeHandler"),
-            (Codec.REDUCE, "ReduceHandler"),
-            (Codec.DCL_IMPLODE, "DclImplodeHandler"),
-        )
     )
 
 

@@ -57,7 +57,6 @@ from archivey.internal.streams.codecs import (
     decoder_worker,
     deps,
     lzop_codec,
-    unix_compress_decoder as lzw_twin,
 )
 from archivey.internal.streams.codecs.adc_decoder import adc_decompress
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
@@ -85,20 +84,21 @@ from archivey.internal.streams.codecs.lzo_decoder import (
     lzo1x_decompress_python,
 )
 from archivey.internal.streams.codecs.riscv_filter import FILTER_RISCV
-from archivey.internal.streams.codecs.unix_compress_codec import (
-    UnixCompressDecompressor,
-)
-from archivey.internal.streams.codecs.zip_legacy_decoder import (
-    decompressor as zip_legacy_decompressor,
-)
 from archivey.speedups import LzwFactory
 from archivey.types import OptionalLibrary
 from tests.bcj2_util import bcj2_encode
 from tests.cab_util import CabFile, CabFolder, LzxEncoder, write_cab
-from tests.conftest import CPYTHON, requires
+from tests.conftest import CPYTHON, has_package, requires
 from tests.lha_util import Member, archive
 from tests.streams_util import make_unix_compress
 from tests.zipcrypto import build_stored_zipcrypto_zip, build_zipcrypto_zip
+
+if has_package("archivey_legacy_formats"):
+    from archivey_legacy_formats import unix_compress_decoder as lzw_twin
+    from archivey_legacy_formats.unix_compress import UnixCompressDecompressor
+    from archivey_legacy_formats.zip_methods_decoder import (
+        decompressor as zip_legacy_decompressor,
+    )
 
 EXCLUDED = frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS})
 TWIN_BRANCHES = (filters_twin.Arm64Decoder, filters_twin.RiscvDecoder)
@@ -697,7 +697,7 @@ def test_a_panic_in_a_z_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -> N
     raw = make_unix_compress(data)
     with (
         pytest.raises(CorruptionError, match="LZW decoder failed") as info,
-        open_stream(io.BytesIO(raw), format=StreamFormat.UNIX_COMPRESS) as stream,
+        open_stream(io.BytesIO(raw), format=StreamFormat("Z")) as stream,
     ):
         stream.read()
     assert isinstance(info.value.__cause__, PanicException)
@@ -706,7 +706,7 @@ def test_a_panic_in_a_z_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -> N
     for config in (OFF, isolated):
         _FakeLzw.built = 0
         with open_stream(
-            io.BytesIO(raw), format=StreamFormat.UNIX_COMPRESS, config=config
+            io.BytesIO(raw), format=StreamFormat("Z"), config=config
         ) as stream:
             assert stream.read() == data
         assert _FakeLzw.built == 0
@@ -1402,7 +1402,7 @@ def _read_z(raw: bytes, config: ArchiveyConfig | None, piece: int) -> tuple:
     """All of ``raw`` read in ``piece``-byte reads, then the error, if any."""
     out = bytearray()
     with open_stream(
-        io.BytesIO(raw), format=StreamFormat.UNIX_COMPRESS, config=config
+        io.BytesIO(raw), format=StreamFormat("Z"), config=config
     ) as stream:
         try:
             while chunk := stream.read(piece):
@@ -1450,7 +1450,7 @@ def test_z_seeks_back_through_clear_points_with_the_kernel() -> None:
     for config in (None, OFF):
         with open_stream(
             io.BytesIO(raw),
-            format=StreamFormat.UNIX_COMPRESS,
+            format=StreamFormat("Z"),
             seekable=True,
             config=config,
         ) as stream:
@@ -1485,7 +1485,7 @@ def test_a_finished_z_decoder_is_not_fed_again(twin: bool) -> None:
     assert not decoder.needs_input
     config = OFF if twin else None
     with open_stream(
-        io.BytesIO(raw), format=StreamFormat.UNIX_COMPRESS, config=config
+        io.BytesIO(raw), format=StreamFormat("Z"), config=config
     ) as stream:
         assert stream.read() == data
         assert stream.read() == b""
@@ -1613,10 +1613,10 @@ def _z_with_a_bad_last_code() -> tuple[bytes, bytes]:
     """A widening 9-bit ``.Z`` stream whose last code is bad, and its clean data. The
     table fills near the end, so the bad code is met by the final pass, after it has
     decoded the bytes before it."""
-    from tests.test_codecs import _lzw_compress
+    from tests.lzw_util import lzw_compress
 
     data = random.Random(8).randbytes(280)
-    raw = bytearray(_lzw_compress(data, 9, block_mode=True, nine_bit_widens=True))
+    raw = bytearray(lzw_compress(data, 9, block_mode=True, nine_bit_widens=True))
     raw[-1] ^= 0x80
     return bytes(raw), data
 
@@ -1640,7 +1640,7 @@ def test_a_bad_code_met_by_the_final_pass_still_raises(
         d.flush()
     config = OFF if twin else None
     with open_stream(
-        io.BytesIO(raw), format=StreamFormat.UNIX_COMPRESS, config=config
+        io.BytesIO(raw), format=StreamFormat("Z"), config=config
     ) as stream:
         got = b""
         with pytest.raises(CorruptionError, match="invalid code"):
