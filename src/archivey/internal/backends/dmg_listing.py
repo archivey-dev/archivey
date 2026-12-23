@@ -10,9 +10,8 @@ A walk yields what it can of a damaged volume and keeps the error in ``failure``
 from __future__ import annotations
 
 import stat
-import typing
 from collections.abc import Container, Iterator, Mapping
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 
 from archivey.diagnostics import (
     ArchiveStructureContext,
@@ -43,14 +42,6 @@ from archivey.types import (
     DmgExtra,
     MemberType,
 )
-
-if TYPE_CHECKING:
-    from typing_extensions import override
-
-else:
-    # ``typing.override`` (Python 3.12) where there is one. A format written outside
-    # archivey carries the same lines, so the module imports no internal name for it.
-    override = getattr(typing, "override", lambda method: method)
 
 
 class FileData(NamedTuple):

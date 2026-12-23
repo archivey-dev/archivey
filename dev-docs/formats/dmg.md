@@ -23,7 +23,7 @@ The `.dmg` suffix is not registered: many files with that name are raw disks
 
 ## 1. Shape
 
-Three layers, one module each:
+The layers, one module each:
 
 ```
 udif.py             koly block (last 512 bytes, or the first in an old layout)
@@ -40,9 +40,10 @@ apfs.py             APFS container: block 0, the checkpoint ring, the container 
 dmg_listing.py      the members of an HFS+ volume's catalog or an APFS volume's tree
 ```
 
-`dmg_reader.py` ties them: `DmgReader` opens the image and each volume, and lists the
-catalogs and filesystem trees. The decmpfs decoding (`hfsplus.decmpfs_reader`) is
-shared: HFS+ hands it a resource fork, APFS its `com.apple.ResourceFork` attribute.
+`dmg_reader.py` ties them: `DmgReader` opens the image and each volume, and runs the
+`dmg_listing` walks at the first listing. The decmpfs decoding
+(`hfsplus.decmpfs_reader`) is shared: HFS+ hands it a resource fork, APFS its
+`com.apple.ResourceFork` attribute.
 
 A run's stored bytes start at the data fork offset plus the table's data offset plus
 the run's own offset. A raw run stores exactly its sectors; a compressed run decodes to
