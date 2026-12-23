@@ -109,8 +109,10 @@ from archivey.diagnostics import (
 )
 from archivey.exceptions import (
     ArchiveyError,
+    CorruptionError,
     FormatDetectionError,
     ResourceLimitError,
+    TruncatedError,
     UnsupportedFeatureError,
 )
 from archivey.format_policy import FormatPolicy
@@ -766,6 +768,13 @@ def _decode_inner_head(
             ),
         ) as stream:
             head = stream.read(INNER_CONTAINER_PROBE_BYTES)
+            if workspace is not None and workspace.salvage and head:
+                # The bytes before the damage come first; the next read raises it.
+                while len(head) < INNER_CONTAINER_PROBE_BYTES:
+                    more = stream.read(INNER_CONTAINER_PROBE_BYTES - len(head))
+                    if not more:
+                        break
+                    head += more
     except ResourceLimitError as exc:
         raise_recarried(exc)  # a caller's stop its stream object let pass
         # The decoder is over the caller's ``max_decoder_memory`` (or a probe ceiling),
@@ -790,7 +799,12 @@ def _decode_inner_head(
     except (ArchiveyError, OSError, ValueError) as exc:
         raise_recarried(exc)  # the caller's ``on_source_read`` stopped the read
         # Not decodable as this codec, or truncated before a full block: no inner
-        # container.
+        # container. A salvage open asks whether it was damage. A truncation is not:
+        # the probe's own bound on its input can cause one.
+        if workspace is not None and workspace.salvage:
+            workspace.inner_head_damaged = isinstance(
+                exc, CorruptionError
+            ) and not isinstance(exc, TruncatedError)
     except Exception as exc:
         raise_recarried(exc)  # defensive: no known input reaches it with a stop
         # A plugin decoder that raises what its translate_exception does not map is no
@@ -1100,10 +1114,28 @@ def _resolve_single_file_or_tar(
             "content_probe",
             corroborated=True,
         )
+    if (
+        workspace is not None
+        and workspace.inner_head_damaged
+        and ext_match is not None
+        and _is_deferred_inner_container(ext_match[0], fmt)
+        and _salvages(ext_match[0])
+    ):
+        # Salvage mode, and the first bytes that would name the container are damaged.
+        # The name says which it is, as it does for a stream whose start is lost, so
+        # the container's search runs (design §10 of
+        # ``openspec/changes/salvage-stream-segments``).
+        return FormatInfo(ext_match[0], DetectionConfidence.GUESS, "extension")
     corroborated = base_detected_by == "content_probe" and _extension_corroborates(
         ext_match, fmt
     )
     return FormatInfo(fmt, base_confidence, base_detected_by, corroborated=corroborated)
+
+
+def _salvages(fmt: ArchiveFormat) -> bool:
+    """Whether ``fmt``'s reader searches for members in salvage mode."""
+    backend = get_registry().registered_reader(fmt)
+    return backend is not None and backend.SUPPORTS_SALVAGE
 
 
 def _is_deferred_inner_container(
@@ -1834,6 +1866,7 @@ def _detect_source_into(
                 isolation=effective_config.process_isolation,
                 formats=effective_config.formats,
                 decoder_limits=effective_config.decoder_limits,
+                salvage=effective_config.salvage is not None,
             )
         except FormatDetectionError:
             alt = _first_volume_beside_stub(source) if follow_stub_volumes else None
@@ -1852,6 +1885,7 @@ def _detect_source_into(
                     isolation=effective_config.process_isolation,
                     formats=effective_config.formats,
                     decoder_limits=effective_config.decoder_limits,
+                    salvage=effective_config.salvage is not None,
                 )
     diagnostics = (
         collector.snapshot()
@@ -1885,6 +1919,7 @@ def _detect_format_body(
     isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
     formats: FormatPolicy,
     decoder_limits: DecoderLimits = DecoderLimits(),
+    salvage: bool = False,
 ) -> FormatInfo:
     """One detection pass over ``source``: the steps in the module docstring, in order.
 
@@ -1912,6 +1947,7 @@ def _detect_format_body(
         decoder_limits=decoder_limits,
         collector=collector,
         name=name,
+        salvage=salvage,
     ) as workspace:
         for tier in candidates.off_tiers:
             workspace.record_skip(tier, TierSkipReason.NOT_ENABLED_BY_POLICY)
