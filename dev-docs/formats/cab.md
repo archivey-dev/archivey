@@ -161,7 +161,9 @@ needs. This is the one place that lists the conditions.
    set. `ArchiveyConfig(discover_volumes=False)` turns the search off.
 2. Cabinets whose files were renamed are not found, and are read from a list, in order.
    So is a remote set. A list out of order, or with a cabinet of another set, raises
-   `CorruptionError` at the open. Zeros between two cabinets are passed over.
+   `CorruptionError` at the open. Zeros between two cabinets are
+   passed over, and so is a cabinet's signature; other bytes before a signature are
+   reported as `ARCHIVE_TRAILING_DATA`.
 3. The last folder of a cabinet goes on as the first folder of the next one when a file
    of either is marked as crossing over. A file that crosses is in the table of each
    cabinet it touches and is listed once, where it first comes.
@@ -362,9 +364,9 @@ are added.)
   of 2026-12-23. Until then a cabinet of a set was refused at the open. `makecab` lets
   the author name each cabinet freely, so no pattern in the names finds the others, and
   the headers do. The names come from the archive, so they pick only among the files of
-  the same folder, and only a cabinet of the same set. Rejected: guessing from numbers in
-  the names when no file has the name in the header, since nothing then says which file
-  is meant; the caller's list says it.
+  the same folder, and only a cabinet of the same set. Rejected: guessing from numbers
+  in the names when no file has the name in the header, since nothing then says which
+  file is meant; the caller's list says it.
 - **A name listed twice is reported as unexpected, and `STRICT` refuses it.** The
   maintainer's call (davi, 2026-11-11). A cabinet has no append, update or file
   versions, so no writer lists a name twice, unlike TAR (`tar -r`) or cabal sdists,
