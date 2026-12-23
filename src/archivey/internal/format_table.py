@@ -142,19 +142,6 @@ class ModuleEntry:
 
 
 CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
-    HandlerEntry(
-        f"{_BACKENDS}.arj_reader:ArjHandler",
-        ArchiveFormat.ARJ,
-        uses_encoding=True,
-        non_seekable_reason="archivey finds each member by seeking past the one before",
-        extensions=(".arj",),
-        magic=((0, b"\x60\xea"),),
-        supports_password=True,
-        behind_stub=True,
-        stub_validator="archivey.internal.hint_checks:arj_main_header",
-        stub_parser_scans=True,
-        replaceable=True,
-    ),
     ModuleEntry(f"{_BACKENDS}.directory_reader:DirectoryReadBackend"),
     HandlerEntry(
         f"{_BACKENDS}.dmg_reader:DmgHandler",
@@ -193,38 +180,6 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
             (0, b"\0" + b"\xff" * 10 + b"\0"),
         ),
         before_open=f"{_BACKENDS}.iso_reader:check_raw_sectors",
-        replaceable=True,
-    ),
-    HandlerEntry(
-        f"{_BACKENDS}.lha_reader:LhaHandler",
-        ArchiveFormat.LHA,
-        uses_encoding=True,
-        non_seekable_reason="archivey finds each member by seeking past the one before",
-        extensions=(".lzh", ".lha"),
-        magic=tuple(
-            (2, f"-{method}-".encode())
-            for method in (
-                "lh0",
-                "lh1",
-                "lh2",
-                "lh3",
-                "lh4",
-                "lh5",
-                "lh6",
-                "lh7",
-                "lhx",
-                "lhd",
-                "lzs",
-                "lz4",
-                "lz5",
-                "pm0",
-                "pm1",
-                "pm2",
-            )
-        ),
-        behind_stub=True,
-        stub_validator="archivey.internal.hint_checks:lha_member",
-        stub_parser_scans=True,
         replaceable=True,
     ),
     ModuleEntry(
@@ -344,11 +299,57 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         sequential=True,
         salvage=True,
     ),
+    HandlerEntry(
+        "archivey-legacy-formats",
+        ArchiveFormat("lha"),
+        uses_encoding=True,
+        non_seekable_reason="archivey finds each member by seeking past the one before",
+        extensions=(".lzh", ".lha"),
+        magic=tuple(
+            (2, f"-{method}-".encode())
+            for method in (
+                "lh0",
+                "lh1",
+                "lh2",
+                "lh3",
+                "lh4",
+                "lh5",
+                "lh6",
+                "lh7",
+                "lhx",
+                "lhd",
+                "lzs",
+                "lz4",
+                "lz5",
+                "pm0",
+                "pm1",
+                "pm2",
+            )
+        ),
+        behind_stub=True,
+        stub_validator="archivey.internal.hint_checks:lha_member",
+        stub_parser_scans=True,
+        replaceable=True,
+    ),
+    HandlerEntry(
+        "archivey-legacy-formats",
+        ArchiveFormat("arj"),
+        uses_encoding=True,
+        non_seekable_reason="archivey finds each member by seeking past the one before",
+        extensions=(".arj",),
+        magic=((0, b"\x60\xea"),),
+        supports_password=True,
+        behind_stub=True,
+        stub_validator="archivey.internal.hint_checks:arj_main_header",
+        stub_parser_scans=True,
+        replaceable=True,
+    ),
 )
 """The formats whose readers left archivey for a package of their own (the hint table,
 design.md §4). ``handler`` holds the name of that distribution. The rest is data, except
-``probe``: a check of archivey's own (``hint_checks``), for a format whose signatures do
-not cover it. The package lists none for that format.
+``probe`` and ``stub_validator``: checks of archivey's own (``hint_checks``), for a format
+whose signatures do not cover it, and for one that may sit behind a self-extracting stub.
+The package lists none for that format.
 
 Core keeps the format's name, its signatures, its extensions and the packages it reads
 with, so the file is recognised on every install. Where the package is missing,

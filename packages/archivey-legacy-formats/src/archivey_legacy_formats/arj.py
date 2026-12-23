@@ -19,8 +19,8 @@ writes with a ``U`` extended header naming what it is: a symlink and its target,
 hard link and the earlier member it names, a FIFO or a device.
 
 The methods are 0 (stored), 1 to 3 (LHA's static-Huffman stream with a 26 624-byte
-dictionary, :mod:`~archivey.internal.streams.codecs.lzh_decoder`) and 4 (a plain LZ77,
-:mod:`~archivey.internal.streams.codecs.arj_fast_decoder`). Garbled (password-protected)
+dictionary, :mod:`~archivey_legacy_formats.lzh_decoder`) and 4 (a plain LZ77,
+:mod:`~archivey_legacy_formats.arj_fast_decoder`). Garbled (password-protected)
 members are read with ``password=``: the original garble XORs each stored byte with the
 password, so only the member's CRC-32 tells a wrong one. ARJ's later GOST cipher is
 listed and refused when read. The handbook page is ``dev-docs/formats/arj.md``.
@@ -32,11 +32,9 @@ from one volume's end header to the next one's main header. A member that did no
 split into parts, one per volume, each with a header of its own and compressed and
 checksummed on its own (:class:`_SplitStream`).
 
-This module uses public archivey names only, as a format outside archivey would: it
-leaves core with LHA's decoders in the legacy-formats package
-(``openspec/changes/plugin-platform``). The exception is ``file_offset``, which has no
-public name yet. archivey finds an archive behind a self-extracting stub itself, and
-hands the reader the archive alone (``hint_checks.arj_main_header``).
+archivey finds an archive behind a self-extracting stub itself, and hands the reader the
+archive alone. This module uses public archivey names only, but for ``file_offset``, which
+has none yet.
 """
 
 from __future__ import annotations
@@ -75,12 +73,10 @@ from archivey.formats import (
     ReaderSource,
 )
 from archivey.internal.sfx import file_offset
-from archivey.internal.streams.codecs.lzh_decoder import LzhReads, decompressor
 from archivey.speedups import LzhFactory
 from archivey.terminal import quoted
 from archivey.types import (
     EXTRA_SPECIAL_FILE_TYPE,
-    ArchiveFormat,
     ArchiveMember,
     ArjExtra,
     CompressionAlgorithm,
@@ -89,6 +85,8 @@ from archivey.types import (
     HashAlgorithm,
     MemberType,
 )
+from archivey_legacy_formats import ARJ
+from archivey_legacy_formats.lzh_decoder import LzhReads, decompressor
 
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
@@ -1127,7 +1125,7 @@ class _Degarbled(io.RawIOBase):
 class ArjHandler(IndexedFormatHandler):
     """ARJ archives: ``.arj``."""
 
-    format = ArchiveFormat.ARJ
+    format = ARJ
     extra_keys = (
         ArjExtra.METHOD,
         ArjExtra.FILE_TYPE,

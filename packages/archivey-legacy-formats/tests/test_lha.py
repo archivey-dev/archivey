@@ -13,10 +13,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from archivey_legacy_formats import LHA, lha
+from archivey_legacy_formats.lharc_decoder import DECODERS
+from archivey_legacy_formats.lzh_decoder import LzhDecoder
 
 import archivey
 from archivey import (
-    ArchiveFormat,
     ArchiveyError,
     ArchiveyUsageError,
     CorruptionError,
@@ -30,10 +32,7 @@ from archivey import (
 from archivey.config import ArchiveyConfig, FormatPolicy
 from archivey.cost import ListingCost
 from archivey.internal import hint_checks
-from archivey.internal.backends import lha_reader
 from archivey.internal.sfx import PeekSource
-from archivey.internal.streams.codecs.lharc_decoder import DECODERS
-from archivey.internal.streams.codecs.lzh_decoder import LzhDecoder
 from archivey.types import (
     CompressionAlgorithm,
     CreateSystem,
@@ -52,7 +51,7 @@ from tests.lha_util import (
 from tests.pe_build import pe_file
 from tests.streams_util import ShortReadBytesIO
 
-LHASA = Path(__file__).parent / "fixtures" / "external" / "lha_lhasa"
+LHASA = Path(__file__).parents[3] / "tests" / "fixtures" / "external" / "lha_lhasa"
 _RNG = random.Random(11)
 TEXT = b"".join(
     b"line %d: %s\n" % (i, bytes(_RNG.choice(b"abcdefgh ") for _ in range(i % 40)))
@@ -72,7 +71,7 @@ def _members(method: str, level: int) -> list[Member]:
 
 
 def _open(raw: bytes, **kwargs: object) -> archivey.ArchiveReader:
-    return open_archive(io.BytesIO(raw), format=ArchiveFormat.LHA, **kwargs)  # type: ignore[arg-type]
+    return open_archive(io.BytesIO(raw), format=LHA, **kwargs)  # type: ignore[arg-type]
 
 
 def _one(member: Member, **kwargs: object) -> bytes:
@@ -88,7 +87,7 @@ def _one(member: Member, **kwargs: object) -> bytes:
 def test_every_method_and_level_reads(method: str, level: int) -> None:
     raw = archive(_members(method, level))
     with open_archive(io.BytesIO(raw)) as reader:
-        assert reader.format == ArchiveFormat.LHA
+        assert reader.format == LHA
         assert reader.info.is_solid is False
         read = {}
         for member, stream in reader.stream_members():
@@ -260,7 +259,7 @@ _NO_END_BYTE = frozenset({"generated_lzs.lzs", "larc333_initial.lzs"})
 def test_lhasa_fixtures(fixture: str) -> None:
     got: dict[str, str] = {}
     with open_archive(LHASA / fixture) as reader:
-        assert reader.format == ArchiveFormat.LHA
+        assert reader.format == LHA
         for member in reader.members():
             if member.type is MemberType.FILE:
                 try:
@@ -304,7 +303,7 @@ def test_os9_permissions_become_a_unix_mode() -> None:
         (member,) = reader.members()
     assert member.mode == 0o711
     assert member.extra["lha.os_id"] == "K"
-    assert lha_reader._os9_mode(0x80 | 0x01 | 0x08) == 0o40444
+    assert lha._os9_mode(0x80 | 0x01 | 0x08) == 0o40444
 
 
 def test_lhark_reads_as_its_own_method() -> None:
@@ -497,10 +496,10 @@ def test_the_macbinary_probe_decodes_only_the_header(
 
 def _cut_stream(cut: int) -> io.RawIOBase:
     wrapped = _macbinary()
-    locator = lha_reader._Location(
+    locator = lha._Location(
         0, len(wrapped), "-lh0-", crc16(wrapped), len(wrapped), len(_HELLO)
     )
-    return lha_reader._MacBinaryStream(io.BytesIO(wrapped[:cut]), locator)
+    return lha._MacBinaryStream(io.BytesIO(wrapped[:cut]), locator)
 
 
 @pytest.mark.parametrize(
@@ -683,7 +682,7 @@ def test_a_name_decodes_with_encoding() -> None:
 
 def test_detection() -> None:
     raw = archive(_members("-lh5-", 1))
-    assert detect_format(io.BytesIO(raw)).format == ArchiveFormat.LHA
+    assert detect_format(io.BytesIO(raw)).format == LHA
 
 
 def test_listing_is_a_header_walk() -> None:
@@ -695,7 +694,7 @@ def test_listing_is_a_header_walk() -> None:
 
 
 def test_format_is_listed() -> None:
-    assert ArchiveFormat.LHA in archivey.core.list_supported_formats()
+    assert LHA in archivey.core.list_supported_formats()
 
 
 def test_a_pipe_is_refused() -> None:
@@ -712,7 +711,7 @@ def test_a_pipe_is_refused() -> None:
             return len(chunk)
 
     with pytest.raises(archivey.exceptions.StreamNotSeekableError):
-        open_archive(Pipe(archive(_members("-lh5-", 2))), format=ArchiveFormat.LHA)
+        open_archive(Pipe(archive(_members("-lh5-", 2))), format=LHA)
 
 
 # ── Self-extracting archives ───────────────────────────────────────────────────────
@@ -738,9 +737,9 @@ def test_an_archive_behind_a_stub(stub: str, forced: bool) -> None:
     data = head + _sfx_archive()
     if not forced:
         info = detect_format(io.BytesIO(data))
-        assert info.format == ArchiveFormat.LHA
+        assert info.format == LHA
         assert info.payload_offset == len(head)
-    fmt = ArchiveFormat.LHA if forced else None
+    fmt = LHA if forced else None
     with open_archive(io.BytesIO(data), format=fmt) as reader:
         assert {m.name: reader.read(m) for m in reader.members()} == FILES
         assert not reader.diagnostics.retained
@@ -765,7 +764,7 @@ def test_an_archive_inside_the_stub_is_passed_over(forced: bool) -> None:
     data = head + _sfx_archive()
     if not forced:
         assert detect_format(io.BytesIO(data)).payload_offset == len(head)
-    fmt = ArchiveFormat.LHA if forced else None
+    fmt = LHA if forced else None
     with open_archive(io.BytesIO(data), format=fmt) as reader:
         assert [m.name for m in reader.members()] == list(FILES)
 
@@ -788,7 +787,7 @@ def test_a_header_whose_next_header_does_not_read_is_passed_over(forced: bool) -
     data = head + _sfx_archive()
     if not forced:
         assert detect_format(io.BytesIO(data)).payload_offset == len(head)
-    fmt = ArchiveFormat.LHA if forced else None
+    fmt = LHA if forced else None
     with open_archive(io.BytesIO(data), format=fmt) as reader:
         assert [m.name for m in reader.members()] == list(FILES)
 
@@ -984,7 +983,7 @@ def test_level_1_extended_headers_longer_than_the_data_are_refused() -> None:
 def test_a_level_1_chain_over_the_cap_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(lha_reader, "_HEADER_MAX", 16)
+    monkeypatch.setattr(lha, "_HEADER_MAX", 16)
     raw = _level_1((0x3F, b"note one"), (0x3F, b"note two"))
     with pytest.raises(CorruptionError, match="pass 16 bytes"):
         _open(bytes(raw))
@@ -1019,7 +1018,7 @@ def test_a_cut_archive_is_truncated() -> None:
 
 def _outcome(source: object) -> object:
     try:
-        with open_archive(source, format=ArchiveFormat.LHA) as reader:  # type: ignore[arg-type]
+        with open_archive(source, format=LHA) as reader:  # type: ignore[arg-type]
             return [m.name for m in reader.members()]
     except archivey.ArchiveyError as exc:
         return type(exc)
@@ -1204,7 +1203,7 @@ def test_damaged_old_methods_raise_an_archivey_error(fixture: str, seed: int) ->
     raw = bytearray((LHASA / fixture).read_bytes())
     for _ in range(1 + seed % 4):
         raw[rng.randrange(60, len(raw) - 1)] ^= 1 << rng.randrange(8)
-    with open_archive(io.BytesIO(bytes(raw)), format=ArchiveFormat.LHA) as reader:
+    with open_archive(io.BytesIO(bytes(raw)), format=LHA) as reader:
         try:
             reader.read(reader.members()[0])
         except ArchiveyError:
@@ -1245,8 +1244,8 @@ def test_an_error_behind_a_stub_names_the_offset_in_the_file(forced: bool) -> No
         return int(match.group(1))
 
     with pytest.raises(archivey.TruncatedError) as plain:
-        open_archive(io.BytesIO(cut), format=ArchiveFormat.LHA).members()
-    fmt = ArchiveFormat.LHA if forced else None
+        open_archive(io.BytesIO(cut), format=LHA).members()
+    fmt = LHA if forced else None
     with pytest.raises(archivey.TruncatedError) as behind:
         open_archive(io.BytesIO(head + cut), format=fmt).members()
     assert offset(behind) == offset(plain) + len(head)

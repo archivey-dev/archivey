@@ -164,15 +164,18 @@ class ContainerFormat(OpenName):
     """Deprecated: the package ``archivey-package-formats`` reads Microsoft cabinets and
     has their constant, ``archivey_package_formats.CAB``. Write
     ``ContainerFormat("cab")`` here."""
-    LHA: ClassVar[ContainerFormat] = core_name("lha")
-    """An LHA archive (``.lzh``, ``.lha``), from DOS, the Amiga and Japanese PCs.
-    Header levels 0 to 3 are read, with stored members (``-lh0-``, ``-lz4-``,
-    ``-pm0-``) and the ``-lh1-``, ``-lh4-`` to ``-lh7-``, ``-lhx-``, ``-lk7-``,
-    ``-lzs-`` and ``-lz5-`` methods; needs a source that can seek."""
-    ARJ: ClassVar[ContainerFormat] = core_name("arj")
-    """An ARJ archive (``.arj``), from DOS and ARJ for Unix. Methods 0 to 4 are read;
-    garbled (password-protected) members and members split across volumes are listed
-    but not read. Needs a source that can seek."""
+    LHA: ClassVar[ContainerFormat] = moved_name(
+        "lha", package="archivey-legacy-formats", instead='ContainerFormat("lha")'
+    )
+    """Deprecated: the package ``archivey-legacy-formats`` reads LHA archives and has
+    their constant, ``archivey_legacy_formats.LHA``. Write ``ContainerFormat("lha")``
+    here."""
+    ARJ: ClassVar[ContainerFormat] = moved_name(
+        "arj", package="archivey-legacy-formats", instead='ContainerFormat("arj")'
+    )
+    """Deprecated: the package ``archivey-legacy-formats`` reads ARJ archives and has
+    their constant, ``archivey_legacy_formats.ARJ``. Write ``ContainerFormat("arj")``
+    here."""
     DMG: ClassVar[ContainerFormat] = core_name("dmg")
     """An Apple disk image. archivey recognises one so that opening it can refuse it by
     name, but cannot read it."""
@@ -510,8 +513,18 @@ ArchiveFormat.CAB = moved_constant(
     package="archivey-package-formats",
     instead="archivey_package_formats.CAB",
 )
-ArchiveFormat.LHA = ArchiveFormat(ContainerFormat.LHA, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.ARJ = ArchiveFormat(ContainerFormat.ARJ, StreamFormat.UNCOMPRESSED)
+ArchiveFormat.LHA = moved_constant(
+    "ArchiveFormat.LHA",
+    ArchiveFormat("lha"),
+    package="archivey-legacy-formats",
+    instead="archivey_legacy_formats.LHA",
+)
+ArchiveFormat.ARJ = moved_constant(
+    "ArchiveFormat.ARJ",
+    ArchiveFormat("arj"),
+    package="archivey-legacy-formats",
+    instead="archivey_legacy_formats.ARJ",
+)
 ArchiveFormat.DMG = ArchiveFormat(ContainerFormat.DMG, StreamFormat.UNCOMPRESSED)
 ArchiveFormat.DIRECTORY = ArchiveFormat(
     ContainerFormat.DIRECTORY, StreamFormat.UNCOMPRESSED

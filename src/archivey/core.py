@@ -1274,7 +1274,7 @@ def _refuse_unopenable_format(
             ContainerFormat.SEVEN_Z,
             ContainerFormat.RAR,
             ContainerFormat.ZIP,
-            ContainerFormat.ARJ,
+            ContainerFormat("arj"),
         )
     ):
         raise UnsupportedFeatureError(

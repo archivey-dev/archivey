@@ -33,6 +33,7 @@ sys.path.insert(0, str(HERE.parents[2] / "tests"))
 
 import ncompress  # noqa: E402
 import wrappers  # noqa: E402
+from archivey_legacy_formats.lzh_decoder import LzhDecoder, LzhReads  # noqa: E402
 from archivey_package_formats.lzx_decoder import FRAME_SIZE, LzxDecoder  # noqa: E402
 from bindings import LibarchiveError, decode_all  # noqa: E402
 from cab_util import CabFolder, _folder_blocks  # noqa: E402
@@ -42,7 +43,6 @@ from zipcrypto import _encrypt  # noqa: E402
 import archivey  # noqa: E402
 from archivey.exceptions import ArchiveyError  # noqa: E402
 from archivey.internal.kernels.python.zipcrypto import Decryptor as ZipCryptoKeys  # noqa: E402
-from archivey.internal.streams.codecs.lzh_decoder import LzhDecoder, LzhReads  # noqa: E402
 
 logging.disable(logging.CRITICAL)
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 500

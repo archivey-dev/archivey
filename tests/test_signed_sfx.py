@@ -46,11 +46,11 @@ def _zip() -> bytes:
 
 
 def _payload(fmt: ArchiveFormat) -> bytes:
-    if fmt is ArchiveFormat.ZIP:
+    if fmt == ArchiveFormat.ZIP:
         return _zip()
-    if fmt is ArchiveFormat.SEVEN_Z:
+    if fmt == ArchiveFormat.SEVEN_Z:
         return _stored_7z()
-    if fmt is ArchiveFormat.LHA:
+    if fmt == ArchiveFormat("lha"):
         return lha_archive([Member(b"f.txt", b"hello\n", method="-lh0-", level=2)])
     return _RAR_FIXTURE.read_bytes()
 
@@ -59,11 +59,11 @@ _FORMATS = [
     ArchiveFormat.ZIP,
     ArchiveFormat.SEVEN_Z,
     ArchiveFormat.RAR,
-    ArchiveFormat.LHA,
+    ArchiveFormat("lha"),
 ]
 _IDS = ["zip", "7z", "rar", "lha"]
 # LHA counts trailing data from its end byte, the last byte of its payload.
-_FROM_END = {ArchiveFormat.LHA: 1}
+_FROM_END = {ArchiveFormat("lha"): 1}
 
 
 def _open(
@@ -95,7 +95,7 @@ def test_detection_reports_the_certificate_start(fmt: ArchiveFormat) -> None:
     payload = _payload(fmt)
     data = pe_file(_IMAGE, payload=payload, certificate_size=0x800)
     info = detect_format(io.BytesIO(data))
-    assert info.format is fmt
+    assert info.format == fmt
     assert info.detected_by == "sfx_scan"
     assert info.prefixed
     assert info.payload_offset == _OVERLAY

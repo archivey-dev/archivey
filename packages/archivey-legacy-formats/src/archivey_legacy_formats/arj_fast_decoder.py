@@ -1,7 +1,7 @@
 """ARJ method 4, "fastest", decoded in Python.
 
 ARJ's other methods (1 to 3) are LHA's static-Huffman stream
-(:mod:`~archivey.internal.streams.codecs.lzh_decoder`); method 4 is a plain LZ77 with
+(:mod:`~archivey_legacy_formats.lzh_decoder`); method 4 is a plain LZ77 with
 no tables. Each command opens with a length code: unary bits counting a width from
 0 to 7, then that many bits. A length of 0 is a literal, its 8 bits next; a length
 ``n`` is a match of ``n + 2`` bytes, whose distance less one is coded the same way
@@ -20,7 +20,7 @@ import typing
 from typing import TYPE_CHECKING
 
 from archivey.exceptions import CorruptionError
-from archivey.internal.streams.codecs.lzh_decoder import LhaPushDecoder
+from archivey_legacy_formats.lzh_decoder import LhaPushDecoder
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -40,7 +40,7 @@ COMMAND_BITS = 32
 
 class ArjFastDecoder(LhaPushDecoder):
     """Decodes one method-4 member, ``size`` bytes of output, with the push interface
-    of :class:`~archivey.internal.streams.codecs.lzh_decoder.LhaPushDecoder`: the
+    of :class:`~archivey_legacy_formats.lzh_decoder.LhaPushDecoder`: the
     Python twin of ``archivey_speedups.lzh.Decompressor("arj4", size)``."""
 
     def __init__(self, size: int) -> None:

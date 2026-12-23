@@ -14,8 +14,9 @@ import struct
 from pathlib import Path
 
 import pytest
+from archivey_legacy_formats import LHA
 
-from archivey import ArchiveFormat, ArchiveyConfig, DiagnosticPolicy, open_archive
+from archivey import ArchiveyConfig, DiagnosticPolicy, open_archive
 from archivey.diagnostics import DiagnosticCode, MemberHeaderDamageContext
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError
 from tests.lha_util import Member, archive, member_bytes
@@ -47,7 +48,7 @@ def _flip(data: bytes, at: int) -> bytes:
 
 
 def _open(raw: bytes, **kwargs: object):  # type: ignore[no-untyped-def]
-    return open_archive(io.BytesIO(raw), format=ArchiveFormat.LHA, **kwargs)  # type: ignore[arg-type]
+    return open_archive(io.BytesIO(raw), format=LHA, **kwargs)  # type: ignore[arg-type]
 
 
 def _damage_codes(reader: object) -> list[MemberHeaderDamageContext]:

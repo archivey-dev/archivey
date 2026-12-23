@@ -73,9 +73,6 @@ from archivey.internal.streams.codecs.lzfse_decoder import (
     lzfse_decompress,
     lzvn_decompress,
 )
-from archivey.internal.streams.codecs.lzh_decoder import (
-    decompressor as lzh_decompressor,
-)
 from archivey.internal.streams.codecs.lzma_filter_decoder import (
     branch_maker,
 )
@@ -95,6 +92,7 @@ from tests.zipcrypto import build_stored_zipcrypto_zip, build_zipcrypto_zip
 
 if has_package("archivey_legacy_formats"):
     from archivey_legacy_formats import unix_compress_decoder as lzw_twin
+    from archivey_legacy_formats.lzh_decoder import decompressor as lzh_decompressor
     from archivey_legacy_formats.unix_compress import UnixCompressDecompressor
     from archivey_legacy_formats.zip_methods_decoder import (
         decompressor as zip_legacy_decompressor,
@@ -491,9 +489,11 @@ def test_a_panic_in_an_lha_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -
     _fake(monkeypatch, crc16_arc=1)
     raw = archive([Member(b"a.txt", b"hello")])
     with pytest.raises(CorruptionError, match="CRC-16 decoder failed"):
-        open_archive(io.BytesIO(raw), format=ArchiveFormat.LHA)
+        open_archive(io.BytesIO(raw), format=ArchiveFormat("lha"))
     # The switch turns the kernel off: the Python CRC reads the same archive.
-    with open_archive(io.BytesIO(raw), format=ArchiveFormat.LHA, config=OFF) as reader:
+    with open_archive(
+        io.BytesIO(raw), format=ArchiveFormat("lha"), config=OFF
+    ) as reader:
         assert reader.read("a.txt") == b"hello"
 
 
@@ -1321,7 +1321,7 @@ def test_lha_uses_the_kernel_and_reads_the_same() -> None:
     results = []
     for config in (None, OFF):
         with open_archive(
-            io.BytesIO(raw), format=ArchiveFormat.LHA, config=config
+            io.BytesIO(raw), format=ArchiveFormat("lha"), config=config
         ) as reader:
             results.append({m.name: reader.read(m) for m in reader.members()})
     assert results[0] == results[1]
@@ -1331,7 +1331,7 @@ def test_lha_uses_the_kernel_and_reads_the_same() -> None:
     errors = []
     for config in (None, OFF):
         with open_archive(
-            io.BytesIO(bytes(bad)), format=ArchiveFormat.LHA, config=config
+            io.BytesIO(bytes(bad)), format=ArchiveFormat("lha"), config=config
         ) as reader:
             try:
                 for m in reader.members():

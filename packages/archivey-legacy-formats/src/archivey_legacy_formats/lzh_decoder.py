@@ -651,8 +651,8 @@ def decompressor(method: str, size: int) -> LhaPushDecoder:
     if method in METHODS:
         return LzhDecoder(method, size)
     # The older methods build on this module.
-    from archivey.internal.streams.codecs.arj_fast_decoder import ArjFastDecoder
-    from archivey.internal.streams.codecs.lharc_decoder import DECODERS
+    from archivey_legacy_formats.arj_fast_decoder import ArjFastDecoder
+    from archivey_legacy_formats.lharc_decoder import DECODERS
 
     if method == "arj4":
         return ArjFastDecoder(size)

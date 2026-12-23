@@ -27,8 +27,8 @@ Amiga LHA's directories stored as an empty ``-lh0-`` member with no name, LHARK'
 ``-lh7-`` (read as ``-lk7-``), OS-9/68k's level-2 size, and MacLHA's MacBinary wrapper,
 stripped so a Mac file reads as its data fork. The methods decoded are
 ``-lh0-``, ``-lz4-`` and ``-pm0-`` (stored), ``-lh4-`` to ``-lh7-``, ``-lhx-`` and
-``-lk7-`` (:mod:`~archivey.internal.streams.codecs.lzh_decoder`), and ``-lh1-``,
-``-lzs-`` and ``-lz5-`` (:mod:`~archivey.internal.streams.codecs.lharc_decoder`).
+``-lk7-`` (:mod:`~archivey_legacy_formats.lzh_decoder`), and ``-lh1-``,
+``-lzs-`` and ``-lz5-`` (:mod:`~archivey_legacy_formats.lharc_decoder`).
 PMarc's methods and any other are listed and refused when read. The handbook page is
 ``dev-docs/formats/lha.md``.
 """
@@ -71,23 +71,23 @@ from archivey.formats import (
     unix_member_type,
 )
 from archivey.internal.sfx import file_offset
-from archivey.internal.streams.codecs.lharc_decoder import DECODERS as _OLD_DECODERS
-from archivey.internal.streams.codecs.lzh_decoder import (
-    METHODS as _LZH_METHODS,
-    LzhReads,
-    decompressor,
-)
 from archivey.speedups import Crc16, LzhFactory
 from archivey.terminal import quoted
 from archivey.types import (
     EXTRA_SPECIAL_FILE_TYPE,
-    ArchiveFormat,
     ArchiveMember,
     CompressionAlgorithm,
     CompressionMethod,
     CreateSystem,
     LhaExtra,
     MemberType,
+)
+from archivey_legacy_formats import LHA
+from archivey_legacy_formats.lharc_decoder import DECODERS as _OLD_DECODERS
+from archivey_legacy_formats.lzh_decoder import (
+    METHODS as _LZH_METHODS,
+    LzhReads,
+    decompressor,
 )
 
 if TYPE_CHECKING:
@@ -1175,7 +1175,7 @@ class _MacBinaryStream(io.RawIOBase):
 class LhaHandler(IndexedFormatHandler):
     """LHA archives: ``.lzh``, ``.lha``."""
 
-    format = ArchiveFormat.LHA
+    format = LHA
     extra_keys = (
         LhaExtra.METHOD,
         LhaExtra.HEADER_LEVEL,

@@ -65,16 +65,23 @@ def _module(name: str) -> str:
 @each_package
 def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
     """archivey recognises the format from its own copy where the package is missing, so
-    the copy has to be right. ``speedup_codecs`` is archivey's alone, and so is
-    ``probe``,
-    a check of its own that stands in for a signature."""
+    the copy has to be right. ``speedup_codecs`` is archivey's alone, and so are
+    ``probe``, a check of its own that stands in for a signature, and the search behind
+    a stub, which archivey runs itself."""
     module = _module(name)
     path = PACKAGES[name] / "src" / module / "archivey-manifest.toml"
     manifest = read_manifest(path.read_bytes(), package=module)
     assert manifest.compatible
     hinted = [
         dataclasses.replace(
-            hint, handler="", probe=None, speedup_codecs=(), replaceable=False
+            hint,
+            handler="",
+            probe=None,
+            speedup_codecs=(),
+            behind_stub=False,
+            stub_validator=None,
+            stub_parser_scans=False,
+            replaceable=False,
         )
         for hint in HINTED_FORMATS
         if hint.handler == name
@@ -133,7 +140,8 @@ def test_every_hinted_format_has_a_package_here() -> None:
 
 def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
     """The format table is that place, with the deprecated constants and the ``Codec``
-    keys of its codec rows (``base.py``). A second one (a list of containers, a check
+    keys of its codec rows (``base.py``). ``core.py`` and ``volumes.py`` know how an ARJ
+    volume set is named, which no package can say yet. Any other (a list of containers, a check
     on a name) would be a rule no other plugin gets."""
     names = {hint.format.container.value for hint in HINTED_FORMATS}
     names |= {row.stream.value for row in CORE_CODECS if row.package and row.stream}
@@ -147,7 +155,13 @@ def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
                 and node.attr in {name.upper() for name in names}
             ):
                 found.append(path.name)
-    assert sorted(set(found)) == ["base.py", "format_table.py", "types.py"]
+    assert sorted(set(found)) == [
+        "base.py",
+        "core.py",
+        "format_table.py",
+        "types.py",
+        "volumes.py",
+    ]
 
 
 # -- an archivey without the package ---------------------------------------------------

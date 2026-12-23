@@ -21,7 +21,7 @@ that ends first raises ``TruncatedError``; no code here can name a byte outside 
 window, so there is no other damage to catch before the CRC.
 
 Each decoder has the push interface of
-:class:`~archivey.internal.streams.codecs.lzh_decoder.LhaPushDecoder`, and is the Python
+:class:`~archivey_legacy_formats.lzh_decoder.LhaPushDecoder`, and is the Python
 twin of ``archivey_speedups.lzh.Decompressor`` for its method: a command starts only
 with as many bits at hand as the longest reads.
 """
@@ -32,7 +32,7 @@ import typing
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from archivey.internal.streams.codecs.lzh_decoder import LhaPushDecoder
+from archivey_legacy_formats.lzh_decoder import LhaPushDecoder
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.

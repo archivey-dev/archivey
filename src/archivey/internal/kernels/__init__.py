@@ -64,7 +64,6 @@ __all__ = [
     "Crc16",
     "Filters",
     "KernelLease",
-    "Lzh",
     "LzhDecompressor",
     "LzhFactory",
     "Lzo1x",
@@ -82,7 +81,6 @@ __all__ = [
     "for_plugin",
     "is_panic",
     "lzfse",
-    "lzh",
     "lzo1x",
     "lzvn",
     "lzw",
@@ -215,14 +213,6 @@ class AppleLz:
 
 
 @dataclass(frozen=True, slots=True)
-class Lzh:
-    """``archivey_speedups.lzh``."""
-
-    Decompressor: LzhFactory
-    library: OptionalLibrary | None
-
-
-@dataclass(frozen=True, slots=True)
 class Bcj2:
     """``archivey_speedups.bcj2``."""
 
@@ -242,9 +232,8 @@ def _bind(cls: Callable[..., Any], module: object) -> Any:
 
 def crc16_arc(excluded: LibrariesOff) -> Crc16 | None:
     """``crc16_arc``: the package's when it is installed and ``excluded`` leaves it
-    on, else ``None``. Its Python twin lives with the LHA reader, which leaves core
-    (:func:`archivey.internal.backends.lha_reader.crc16_arc`), so core never loads
-    it: the reader calls its own when this is ``None``."""
+    on, else ``None``. Its Python twin lives with the LHA reader, in the package
+    ``archivey-legacy-formats``: the reader calls its own when this is ``None``."""
     module = kernels("crc16_arc", excluded)
     if module is None:
         return None
@@ -309,18 +298,6 @@ def lzw(excluded: LibrariesOff, *, isolated: bool) -> LzwFactory | None:
     from archivey.internal.kernels import rust
 
     return _bind(rust.LzwDecompressor, module)
-
-
-def lzh(excluded: LibrariesOff, *, isolated: bool) -> Lzh:
-    """``lzh`` (every LHA and ARJ method archivey decodes)."""
-    module = decoding_kernels("lzh", excluded, isolated=isolated)
-    if module is None:
-        from archivey.internal.kernels.python import lzh as twin
-
-        return Lzh(Decompressor=twin.Decompressor, library=None)
-    from archivey.internal.kernels import rust
-
-    return Lzh(Decompressor=_bind(rust.LzhDecompressor, module), library=_CODECS)
 
 
 def bcj2(excluded: LibrariesOff, *, isolated: bool) -> Bcj2:

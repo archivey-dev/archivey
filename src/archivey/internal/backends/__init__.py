@@ -30,9 +30,6 @@ added from outside would be: a ``*Handler`` declares the format and opens a
 - :mod:`.iso_reader` — ISO 9660, Joliet, Rock Ridge (:mod:`.iso9660`) and UDF
   (:mod:`.udf`)
 - :mod:`.squashfs_reader` — SquashFS 4.0
-- :mod:`.lha_reader` — LHA (header levels 0-3; stored, ``-lh1-``, ``-lh4-`` to
-  ``-lh7-``, ``-lhx-``, ``-lk7-``, ``-lzs-``, ``-lz5-``)
-- :mod:`.arj_reader` — ARJ (methods 0 to 4)
 - :mod:`.dmg_reader` — Apple disk images (``.dmg``): UDIF (:mod:`.udif`), the
   partition map (:mod:`.disk_partitions`), HFS+ volumes (:mod:`.hfsplus`) and APFS
   containers (:mod:`.apfs`)

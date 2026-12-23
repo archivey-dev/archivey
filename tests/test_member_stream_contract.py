@@ -1227,8 +1227,8 @@ _UNTESTED_FORMATS = {
     ArchiveFormat("xar"): "xar",
     ArchiveFormat("pkg"): "pkg",
     ArchiveFormat("cab"): "cab",
-    ArchiveFormat.LHA: "lha",
-    ArchiveFormat.ARJ: "arj",
+    ArchiveFormat("lha"): "lha",
+    ArchiveFormat("arj"): "arj",
     **{ArchiveFormat("rpm", s): "rpm" for s in _STREAMS},
     **{ArchiveFormat("makeself", s): "makeself" for s in _STREAMS},
 }

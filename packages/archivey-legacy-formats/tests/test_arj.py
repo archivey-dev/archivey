@@ -1,4 +1,4 @@
-"""ARJ archives (``ContainerFormat.ARJ``).
+"""ARJ archives (``archivey_legacy_formats.ARJ``).
 
 The fixtures in ``tests/fixtures/external/arj_310`` were written by ARJ 3.10 for Linux
 (``arj`` in Debian and Ubuntu), plus two of Commons Compress's archives, one from ARJ
@@ -19,10 +19,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from archivey_legacy_formats import ARJ
+from archivey_legacy_formats.arj import ArjReader, _Location
 
 import archivey
 from archivey import (
-    ArchiveFormat,
     ArchiveMember,
     ArchiveyConfig,
     MemberType,
@@ -41,14 +42,14 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import PasswordConfirmVerdict
-from archivey.internal.backends.arj_reader import ArjReader, _Location
 from archivey.internal.measurement import enable_measurement
 from archivey.internal.password import is_unverified_data_error
 from archivey.types import CompressionAlgorithm, CreateSystem
+from tests.arj_util import archive as _archive, block as _block, header as _header
 from tests.pe_build import elf_file, pe_file
 from tests.streams_util import NonSeekableBytesIO, ShortReadBytesIO
 
-_FIXTURES = Path(__file__).parent / "fixtures" / "external" / "arj_310"
+_FIXTURES = Path(__file__).parents[3] / "tests" / "fixtures" / "external" / "arj_310"
 
 # The files the ARJ 3.10 fixtures hold: (size, SHA-256).
 _CONTENTS = {
@@ -80,7 +81,7 @@ def _read_all(path: Path | io.BytesIO) -> dict[str, bytes]:
 def test_each_method_decodes(method: int) -> None:
     path = _FIXTURES / f"method{method}.arj"
     with open_archive(path) as reader:
-        assert reader.format == ArchiveFormat.ARJ
+        assert reader.format == ARJ
         members = {m.name: m for m in reader.members()}
         for name, member in members.items():
             data = reader.read(member)
@@ -322,7 +323,7 @@ def test_the_gost_cipher_is_refused() -> None:
 
 def test_detection_by_content() -> None:
     data = (_FIXTURES / "method1.arj").read_bytes()
-    assert detect_format(io.BytesIO(data)).format == ArchiveFormat.ARJ
+    assert detect_format(io.BytesIO(data)).format == ARJ
     # Anything else that starts with the two magic bytes fails at open.
     with pytest.raises(CorruptionError):
         open_archive(io.BytesIO(b"\x60\xea" + bytes(60)))
@@ -331,72 +332,10 @@ def test_detection_by_content() -> None:
 def test_a_pipe_is_refused() -> None:
     data = (_FIXTURES / "stored.arj").read_bytes()
     with pytest.raises(StreamNotSeekableError):
-        open_archive(NonSeekableBytesIO(data), format=ArchiveFormat.ARJ)
+        open_archive(NonSeekableBytesIO(data), format=ARJ)
 
 
 # --- damaged archives, from a test-only writer --------------------------------------
-
-
-def _block(body: bytes) -> bytes:
-    return struct.pack("<H", len(body)) + body + struct.pack("<I", zlib.crc32(body))
-
-
-def _header(
-    name: bytes,
-    *,
-    file_type: int,
-    method: int = 0,
-    flags: int = 0,
-    stored: int = 0,
-    size: int = 0,
-    crc: int = 0,
-    extended: tuple[bytes, ...] = (),
-    host: int = 0,  # MS-DOS
-    modified: int = 0x5A6E_5000,  # a DOS time in 2025
-    mode: int = 0x20,
-    part_start: int | None = None,
-) -> bytes:
-    fixed = struct.pack(
-        "<BBBBBBBBIIIIHHBB",
-        30 if part_start is None else 34,
-        11,
-        1,
-        host,
-        flags,
-        method,
-        file_type,
-        0,
-        modified,
-        stored,
-        size,
-        crc,
-        0,
-        mode,
-        0,
-        0,
-    )
-    if part_start is not None:
-        fixed += struct.pack("<I", part_start)
-    out = b"\x60\xea" + _block(fixed + name + b"\0" + b"\0")
-    for ext in extended:
-        out += _block(ext)
-    return out + b"\0\0"
-
-
-def _archive(*members: tuple[bytes, bytes], tail: bytes = b"", **options: int) -> bytes:
-    """An ARJ archive of stored members (name, data), from MS-DOS."""
-    out = _header(b"test.arj", file_type=2)
-    for name, data in members:
-        out += _header(
-            name,
-            file_type=0,
-            stored=len(data),
-            size=len(data),
-            crc=zlib.crc32(data),
-            **options,
-        )
-        out += data
-    return out + b"\x60\xea\0\0" + tail
 
 
 def test_the_writer_makes_a_readable_archive() -> None:
@@ -892,7 +831,7 @@ def _bits(*fields: str) -> bytes:
 
 
 def _fast(stream: bytes, size: int) -> bytes:
-    from archivey.internal.streams.codecs.arj_fast_decoder import ArjFastDecoder
+    from archivey_legacy_formats.arj_fast_decoder import ArjFastDecoder
 
     decoder = ArjFastDecoder(size)
     return decoder.decompress(stream) + decoder.flush()
@@ -1001,9 +940,9 @@ def test_a_self_extractor_from_arj_for_unix() -> None:
     # ``arj a -je1``: ARJ's ARJSFXJR stub, an ELF program, then the archive.
     path = _FIXTURES / "sfx_junior"
     info = detect_format(path)
-    assert info.format == ArchiveFormat.ARJ
+    assert info.format == ARJ
     assert info.payload_offset == 23_104
-    for fmt in (None, ArchiveFormat.ARJ):
+    for fmt in (None, ARJ):
         with open_archive(path, format=fmt) as reader:
             (member,) = reader.members()
             data = reader.read(member)
@@ -1040,9 +979,9 @@ def test_an_archive_behind_a_stub(stub: str, forced: bool) -> None:
     data = head + _archive((b"a.txt", b"alpha"))
     if not forced:
         info = detect_format(io.BytesIO(data))
-        assert info.format == ArchiveFormat.ARJ
+        assert info.format == ARJ
         assert info.payload_offset == len(head)
-    fmt = ArchiveFormat.ARJ if forced else None
+    fmt = ARJ if forced else None
     with open_archive(io.BytesIO(data), format=fmt) as reader:
         assert {m.name: reader.read(m) for m in reader.members()} == {"a.txt": b"alpha"}
         assert not reader.diagnostics.retained
@@ -1050,20 +989,18 @@ def test_an_archive_behind_a_stub(stub: str, forced: bool) -> None:
 
 def test_a_forced_open_of_a_file_with_no_archive_is_corruption() -> None:
     with pytest.raises(CorruptionError, match="Not an ARJ archive"):
-        open_archive(io.BytesIO(b"MZ" + bytes(512)), format=ArchiveFormat.ARJ)
+        open_archive(io.BytesIO(b"MZ" + bytes(512)), format=ARJ)
     # With only decoys, the scan falls back to the first, as the RAR and 7z scans do,
     # and the error names what is wrong there.
     with pytest.raises(CorruptionError, match="ARJ header"):
-        open_archive(
-            io.BytesIO(b"MZ" + _decoys() + bytes(512)), format=ArchiveFormat.ARJ
-        )
+        open_archive(io.BytesIO(b"MZ" + _decoys() + bytes(512)), format=ARJ)
 
 
 def test_a_stub_cut_inside_the_main_header_is_truncated() -> None:
     main = _header(b"test.arj", file_type=2)
     data = b"MZ" + bytes(0x3E) + main[:20]
     with pytest.raises(TruncatedError):
-        open_archive(io.BytesIO(data), format=ArchiveFormat.ARJ)
+        open_archive(io.BytesIO(data), format=ARJ)
 
 
 def _secured(envelope: bytes, *, at_end: bool = True, stub: bytes = b"") -> bytes:
@@ -1101,7 +1038,7 @@ def test_a_security_envelope_behind_a_stub_is_not_trailing_data(forced: bool) ->
     # Behind a stub, the size field still counts from the main header, and only the
     # CRC field counts from the start of the file.
     data = _secured(b"\xa5" * 120, stub=_STUBS["dos"])
-    fmt = ArchiveFormat.ARJ if forced else None
+    fmt = ARJ if forced else None
     with open_archive(io.BytesIO(data), format=fmt) as reader:
         assert [m.name for m in reader.members()] == ["a.txt"]
         assert not reader.diagnostics.retained
@@ -1137,7 +1074,7 @@ def test_an_error_behind_a_stub_names_the_offset_in_the_file(forced: bool) -> No
     cut = _archive((b"a.txt", b"alpha"))[:-6]
     with pytest.raises(TruncatedError) as plain:
         open_archive(io.BytesIO(cut)).members()
-    fmt = ArchiveFormat.ARJ if forced else None
+    fmt = ARJ if forced else None
     with pytest.raises(TruncatedError) as behind:
         open_archive(io.BytesIO(head + cut), format=fmt).members()
     assert _offset_in(behind) == _offset_in(plain) + len(head)
@@ -1146,7 +1083,5 @@ def test_an_error_behind_a_stub_names_the_offset_in_the_file(forced: bool) -> No
 def test_a_damaged_header_behind_decoys_is_named_where_it_is_in_the_file() -> None:
     # The scan falls back to the first candidate, the bare magic right after ``MZ``.
     with pytest.raises(CorruptionError) as exc:
-        open_archive(
-            io.BytesIO(b"MZ" + _decoys() + bytes(512)), format=ArchiveFormat.ARJ
-        )
+        open_archive(io.BytesIO(b"MZ" + _decoys() + bytes(512)), format=ARJ)
     assert _offset_in(exc) == 2

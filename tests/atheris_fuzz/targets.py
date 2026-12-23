@@ -338,7 +338,7 @@ def lha_open_one(data: bytes) -> None:
     extended headers, then stored or LZH data and its CRC-16."""
     try:
         with open_archive(
-            io.BytesIO(data), format=ArchiveFormat.LHA, config=_FUZZ_CONFIG
+            io.BytesIO(data), format=ArchiveFormat("lha"), config=_FUZZ_CONFIG
         ) as arc:
             _sample_seekable(
                 arc, max_reads=_MAX_MEMBER_READS, max_bytes=_MAX_ZIP_READ_BYTES
@@ -352,7 +352,7 @@ def arj_open_one(data: bytes) -> None:
     the Unix special headers, then stored, LZH or method-4 data and its CRC-32."""
     try:
         with open_archive(
-            io.BytesIO(data), format=ArchiveFormat.ARJ, config=_FUZZ_CONFIG
+            io.BytesIO(data), format=ArchiveFormat("arj"), config=_FUZZ_CONFIG
         ) as arc:
             _sample_seekable(
                 arc, max_reads=_MAX_MEMBER_READS, max_bytes=_MAX_ZIP_READ_BYTES

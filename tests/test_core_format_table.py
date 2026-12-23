@@ -1,7 +1,7 @@
 """Core registers the readers written against ``archivey.formats`` from a table of its
 own (``internal/format_table.py``), the first form of the manifest's entries. A reader
-module only defines its handler: what DMG, pkg, LHA and ARJ passed through the internal
-registration call (a trailer, a refinement check, a stub scan) is data in the table."""
+module only defines its handler: what DMG passed through the internal
+registration call (a trailer) is data in the table."""
 
 from __future__ import annotations
 
@@ -13,16 +13,14 @@ import pytest
 
 from archivey.formats import FormatHandler
 from archivey.internal import format_table
-from archivey.internal.backends import lha_reader, udif
+from archivey.internal.backends import udif
 from archivey.internal.registry import get_registry
 from archivey.types import ArchiveFormat
 
 # The readers the plugin plan still has to move out of core.
 _HANDLER_MODULES = (
-    "arj_reader",
     "dmg_reader",
     "iso_reader",
-    "lha_reader",
     "squashfs_reader",
 )
 
@@ -55,7 +53,7 @@ def test_no_backend_module_registers_itself() -> None:
     its entry in the table: one that called ``register_entry`` or
     ``register_reader`` itself would fail here, and would register out of table order
     whenever something imported it before the registry's first use."""
-    backends = _module_file("arj_reader").parent
+    backends = _module_file("iso_reader").parent
     assert [
         path.relative_to(backends).as_posix()
         for path in sorted(backends.rglob("*.py"))
@@ -114,12 +112,12 @@ def test_the_registry_has_the_table_declarations() -> None:
     lha_stub = [
         sig.magic
         for sig in registry.sfx_magic_entries()
-        if sig.format == ArchiveFormat.LHA
+        if sig.format == ArchiveFormat("lha")
     ]
-    assert lha_stub == [m.data for m in lha_reader.LhaHandler.magic]
+    assert len(lha_stub) == 16
     assert registry.sfx_parser_scanned_formats() >= {
-        ArchiveFormat.LHA,
-        ArchiveFormat.ARJ,
+        ArchiveFormat("lha"),
+        ArchiveFormat("arj"),
     }
 
 

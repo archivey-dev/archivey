@@ -25,10 +25,6 @@ from tests.public_names import assert_only_public_archivey, foreign_private_read
 # request that ports it, and comes out when it moves to a package under packages/, whose
 # modules are all held to the rule (``PACKAGE_MODULES``).
 PUBLIC_ONLY_MODULES = (
-    "archivey.internal.backends.lha_reader",
-    "archivey.internal.streams.codecs.lzh_decoder",
-    "archivey.internal.streams.codecs.lharc_decoder",
-    "archivey.internal.streams.codecs.arj_fast_decoder",
     "archivey.internal.streams.codecs.mozlz4_codec",
     "archivey.internal.streams.codecs.mozlz4_worker",
     "archivey.internal.streams.codecs.lz4_codec",
@@ -60,7 +56,6 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.streams.codecs.brotli_codec",
     "archivey.internal.streams.codecs.brotli_framing",
     "archivey.internal.streams.codecs.brotli_worker",
-    "archivey.internal.backends.arj_reader",
 )
 
 # Modules that leave core in one package, as the plan's packages group them. A module
@@ -89,15 +84,6 @@ SAME_PACKAGE = (
         "archivey.internal.backends.cd_sectors",
         "archivey.internal.backends.cd_sessions",
         "archivey.internal.backends.cue_sheet",
-    ),
-    (
-        # archivey-legacy-formats: LHA and ARJ.
-        "archivey.internal.backends.lha_reader",
-        "archivey.internal.streams.codecs.lzh_decoder",
-        "archivey.internal.streams.codecs.lharc_decoder",
-        # ARJ's method 4: built by lzh_decoder's ``decompressor`` with LHA's methods.
-        "archivey.internal.streams.codecs.arj_fast_decoder",
-        "archivey.internal.backends.arj_reader",
     ),
     (
         "archivey.internal.streams.codecs.mozlz4_codec",
