@@ -306,9 +306,8 @@ offsets the image declares:
 
 ## 6. Decisions
 
-- **Built in, not a separate package.** The maintainer's call (2026-10-28), as for ar
-  and CPIO. It moves to the disk-images package with the plugin split
-  (`openspec/changes/plugin-platform`): it uses public names only, and its LZ4 blocks
+- **In `archivey-disk-images`, beside ISO.** Built in until 0.7, when the plugin split
+  (`openspec/changes/plugin-platform`) moved it. It uses public names only, and its LZ4 blocks
   go through `ReaderContext.decompress_block`, so they follow the PyPy rule,
   `exclude_libraries` and process isolation as every other lz4 use does.
 - **SquashFS 4 only.** Big-endian images from SquashFS 3 and older have another layout;

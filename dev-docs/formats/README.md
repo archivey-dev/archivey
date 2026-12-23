@@ -18,7 +18,7 @@ Formats:
 - [`7z.md`](7z.md) — the format whose header is a decode program.
 - [`tar.md`](tar.md) — no index, archivey's own header walker, and how archivey decides
   why a walk ended.
-- [`iso.md`](iso.md) — a filesystem read through a library written to author it.
+- [`iso.md`](iso.md) — ISO 9660, UDF and raw CD images, read by archivey's own parser in `archivey-disk-images`.
 - [`squashfs.md`](squashfs.md) — a compressed filesystem image, its index after the
   data, its blocks decoded by archivey's codecs.
 - [`cpio.md`](cpio.md) — initramfs and RPM payloads, four header variants, and hard
