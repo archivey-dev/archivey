@@ -14,7 +14,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 # Brotli decoder in safe Rust: without the "unsafe" feature the crate forbids it.
-# Pinned: src/kernels/brotli.rs sets two of its internal fields after an error.
+# Pinned: src/kernels/brotli.rs reads and sets two of its internal fields after an error.
 brotli-decompressor = { version = "=6.4.2", default-features = false }
 # 7-Zip's PPMd decoders in Rust, vendored for one patch (vendor/ppmd-rust/ARCHIVEY.md).
 ppmd-rust = { path = "vendor/ppmd-rust" }
