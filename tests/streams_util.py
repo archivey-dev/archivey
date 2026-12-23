@@ -14,7 +14,7 @@ import sys
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import BinaryIO, Self
+from typing import Any, BinaryIO, Self
 
 import pytest
 
@@ -911,3 +911,33 @@ class OverReadsOnce(io.RawIOBase):
             self._broken = False
             return self._data.read(n + 1)
         return self._data.read(n)
+
+
+class SourceStop(Exception):
+    """Raised by the caller's own source."""
+
+
+class StoppingSource(io.RawIOBase):
+    """A seekable source that raises :class:`SourceStop` for a read that ends past
+    ``stop_at``."""
+
+    def __init__(self, data: bytes, stop_at: int) -> None:
+        self._data = io.BytesIO(data)
+        self._stop_at = stop_at
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        return self._data.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._data.tell()
+
+    def readinto(self, buffer: Any) -> int:
+        if self._data.tell() + len(buffer) > self._stop_at:
+            raise SourceStop
+        return self._data.readinto(buffer)
