@@ -436,7 +436,28 @@ archivey checks every member stream against what the listing said.
 
 Whichever way a checksum archivey has no name for gets checked, keep the stored value in
 `member.extra` under a key named after your format, such as `"toya.sha1"`, so callers can
-see it.
+see it. Give the key a constant, and list it in the handler's `extra_keys`:
+
+```python
+from typing import Final
+
+from archivey.types import ExtraKey
+
+
+class ToyaExtra:
+    SHA1: Final = ExtraKey[bytes]("toya.sha1")
+
+
+class ToyHandler(IndexedFormatHandler):
+    extra_keys = (ToyaExtra.SHA1,)
+    ...
+```
+
+`ToyaExtra.SHA1` is the string `"toya.sha1"`, so `member.extra[ToyaExtra.SHA1]` and
+`member.extra["toya.sha1"]` read the same value, and with the constant a type checker knows
+it is `bytes`. Do the same for any other value of your own in `extra`. `extra_keys` leaves
+out the keys every format shares (`EXTRA_IS_JUNCTION` and the others without a dot) and
+those a nested archive's reader sets.
 
 ## Formats read in one pass
 
@@ -1567,7 +1588,9 @@ the one every single file gets, from the source's own name, so a stored name can
 place the file elsewhere. The stored name goes to `raw_name` and, decoded with
 `name_encoding` (UTF-8 by default, other bytes kept as surrogates), to
 `extra[name_key]`. Set `size` only when your decoder raises unless the data decodes to
-exactly that size. `extra` holds more values under the format's own keys.
+exactly that size. `extra` holds more values under the format's own keys. List each key the
+record can set, `name_key` included, in the handler's `extra_keys`, as a format reader does
+(`ExtraKey` constants, as [above](#what-archivey-checks)).
 
 A damaged header adds nothing: raise an `ArchiveyError`, or an error your
 `translate_exception` maps, and the read raises for the damage. A stored name that

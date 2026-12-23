@@ -138,11 +138,13 @@ from archivey.internal.backends.udf import (
 )
 from archivey.terminal import quoted
 from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
     CompressionAlgorithm,
     CompressionMethod,
+    IsoExtra,
     MemberExtra,
     MemberType,
     StreamFormat,
@@ -1660,7 +1662,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             member_type = MemberType.OTHER
         extra = MemberExtra()
         if special is not None:
-            extra["special_file_type"] = special
+            extra[EXTRA_SPECIAL_FILE_TYPE] = special
         invalid: list[tuple[str, str, str]] = []
 
         def convert(raw: bytes | None, field: str) -> datetime | None:
@@ -1740,7 +1742,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         member_type = self._member_type(entry, rr, raw_mode, special)
         name, version = self._member_name(ns_path, member_type, superseded)
         extra = (
-            MemberExtra({"iso.version": version})
+            MemberExtra({IsoExtra.VERSION: version})
             if version is not None
             else MemberExtra()
         )
@@ -1748,7 +1750,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             # Only a mode that names a special or unknown file type: a non-regular mode
             # that is a directory's (``S_IFDIR`` on a file record) still makes OTHER
             # in ``_member_type`` but recorded no special file, so it gets no key.
-            extra["special_file_type"] = special
+            extra[EXTRA_SPECIAL_FILE_TYPE] = special
 
         modified, accessed, created, ctime, invalid_dates = self._timestamps(entry, rr)
         mode = stat.S_IMODE(raw_mode) if raw_mode is not None else None
@@ -2270,7 +2272,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             return ReaderArchiveInfo(
                 format_version=None,
                 comment=self._udf.volume_identifier or None,
-                extra=ArchiveInfoExtra({"iso.namespace": self._namespace}),
+                extra=ArchiveInfoExtra({IsoExtra.NAMESPACE: self._namespace}),
             )
         assert self._volume is not None
         # The standard allows d-characters only, but writers store the -V text as it
@@ -2286,7 +2288,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             # ISO 9660 stores no interchange level.
             format_version=None,
             comment=volume_id or None,
-            extra=ArchiveInfoExtra({"iso.namespace": self._namespace}),
+            extra=ArchiveInfoExtra({IsoExtra.NAMESPACE: self._namespace}),
         )
 
     def _release_archive_handles(self) -> None:
@@ -2408,7 +2410,7 @@ def _report_special_file_has_data(
 ) -> None:
     """Report ``MEMBER_SPECIAL_FILE_HAS_DATA`` for a ``FILE`` whose stored type is a
     device, FIFO or socket (``extra["special_file_type"]`` is set)."""
-    special = member.extra.get("special_file_type")
+    special = member.extra.get(EXTRA_SPECIAL_FILE_TYPE)
     assert isinstance(special, str)
     size = member.size
     stored = "data" if size is None else f"{size} bytes"
@@ -2437,6 +2439,10 @@ class IsoHandler(IndexedFormatHandler):
     ``archivey.formats``; no optional package."""
 
     format = ArchiveFormat.ISO
+    extra_keys = (
+        IsoExtra.VERSION,
+        IsoExtra.NAMESPACE,
+    )
     # A .cue sheet is text with no magic: it is found by its name, and the disc it
     # describes is read from the track files beside it (cue_sheet.py).
     extensions = (".iso", ".cue")
