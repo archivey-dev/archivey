@@ -2158,6 +2158,14 @@ class IndexedReader(FormatReader, Generic[LocatorT]):
     """``True`` when the member list is read from an index without a scan of the
     archive; ``False`` when :meth:`iter_members` walks headers through the file."""
 
+    listing_decompresses: ClassVar[bool] = False
+    """``True`` when :meth:`iter_members` decompresses the archive's data to find the
+    members (a macOS package, whose files are inside compressed payloads). The cost
+    receipt then says the listing needs decompression, whatever
+    :attr:`member_list_upfront` is, and archivey does not treat the list as cheap to
+    read. A reader that decompresses only an index, or that reads headers lying between
+    compressed data, leaves it ``False``."""
+
     @abstractmethod
     def iter_members(
         self,

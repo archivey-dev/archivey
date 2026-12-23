@@ -1502,6 +1502,7 @@ class archivey.formats.IndexedReader(FormatReader, Generic[LocatorT])
 method archivey.formats.IndexedReader.archive_info(self) -> ReaderArchiveInfo
 method archivey.formats.IndexedReader.close(self) -> None
 method archivey.formats.IndexedReader.iter_members(self) -> Iterator[MemberRecord[LocatorT]] | Generator[MemberRecord[LocatorT] | NeedsPassword[Any, Any], Any, None]
+attribute archivey.formats.IndexedReader.listing_decompresses = False
 attribute archivey.formats.IndexedReader.member_list_upfront = True
 method archivey.formats.IndexedReader.open_member(self, member: ArchiveMember, locator: LocatorT) -> MemberData | NeedsPassword[Any, MemberData]
 method archivey.formats.IndexedReader.translate_exception(self, exc: Exception) -> ArchiveyError | None

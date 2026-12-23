@@ -221,7 +221,9 @@ it is, so `open_member()` gets a `tuple[int, int]` and not an `object`.
 
 Set `member_list_upfront = False` on the reader when `iter_members()` reads headers from
 all through the file, not from one index. archivey then reports the listing as needing a
-scan in `archive.cost`.
+scan in `archive.cost`. When `iter_members()` has to decompress the archive's data to find
+the members, as a macOS package does, set `listing_decompresses = True` instead, and
+archivey reports that.
 
 ## Reading member data
 

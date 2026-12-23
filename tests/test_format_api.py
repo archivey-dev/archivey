@@ -1002,6 +1002,24 @@ def test_archive_info_fields(toya: ArchiveFormat, tmp_path: Path) -> None:
         assert reader.info.cost.listing_cost is archivey.cost.ListingCost.INDEXED
 
 
+@pytest.mark.parametrize("upfront", [True, False])
+def test_a_listing_that_decompresses_says_so(
+    clean_registry: None, tmp_path: Path, upfront: bool
+) -> None:
+    class Decompressing(ToyReader):
+        member_list_upfront = upfront
+        listing_decompresses = True
+
+    _plugin_with("decompressing", reader=Decompressing)
+    path = _write(tmp_path, build_toya(_ENTRIES), "t.decompressing")
+    with open_archive(path, format="decompressing") as reader:
+        cost = reader.info.cost
+        assert cost.listing_cost is archivey.cost.ListingCost.REQUIRES_DECOMPRESSION
+        assert cost.access_cost is archivey.cost.AccessCost.DIRECT
+        # Not listed by a peek, which must stay cheap.
+        assert reader.members_report_if_available() is None
+
+
 def test_archive_info_errors_are_translated(
     clean_registry: None, tmp_path: Path
 ) -> None:

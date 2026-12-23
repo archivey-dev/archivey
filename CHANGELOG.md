@@ -80,6 +80,9 @@ line. How to write the entry: see
 
 ### Changed
 
+- A macOS package (`.pkg`, `.xip`) reports `ListingCost.REQUIRES_DECOMPRESSION`, where
+  it reported `REQUIRES_SCANNING`: listing one decompresses every payload. A format
+  plugin says the same of itself with `IndexedReader.listing_decompresses = True`.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
   memory, the rest in a temporary file, removed when the stream closes. Seeking back

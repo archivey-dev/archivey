@@ -337,8 +337,8 @@ kinds of work, not strengths of the same resource.
 Examples: ZIP file → `INDEXED`+`DIRECT`+`SEEKABLE`; plain tar file →
 `REQUIRES_SCANNING`+`DIRECT`+`SEEKABLE`; tar on pipe → same + `FORWARD_ONLY`; ZIP on
 pipe → `REQUIRES_SCANNING`+`DIRECT`+`FORWARD_ONLY` (members found by local headers);
-`.tar.gz` file → `REQUIRES_DECOMPRESSION`+`SOLID`+`SEEKABLE`; solid 7z →
-`INDEXED`+`SOLID`+`SEEKABLE` with `solid_block_count` = folder count.
+`.tar.gz` file and macOS package → `REQUIRES_DECOMPRESSION`+`SOLID`+`SEEKABLE`; solid 7z
+→ `INDEXED`+`SOLID`+`SEEKABLE` with `solid_block_count` = folder count.
 
 #### Scenario: cost receipt matrix
 
@@ -348,6 +348,8 @@ pipe → `REQUIRES_SCANNING`+`DIRECT`+`FORWARD_ONLY` (members found by local hea
 | ZIP | `listing_cost=INDEXED`, `access_cost=DIRECT` |
 | ZIP on a pipe, `pipe=True` | `listing_cost=REQUIRES_SCANNING`, `access_cost=DIRECT`, `stream_capability=FORWARD_ONLY` |
 | `.tar.gz` | `REQUIRES_DECOMPRESSION` + `SOLID` |
+| macOS package (`.pkg`) | `REQUIRES_DECOMPRESSION` + `SOLID`: its files are listed from inside compressed payloads |
+| An `IndexedReader` plugin with `listing_decompresses = True`, whatever its `member_list_upfront` | `REQUIRES_DECOMPRESSION`; no member list from a peek before a pass has listed them |
 | Same plain tar: file vs pipe | `stream_capability` SEEKABLE vs FORWARD_ONLY; `access_cost=DIRECT` both |
 | Solid 7z, multiple folders | `info.is_solid`, `access_cost=SOLID`, `solid_block_count` = folder count |
 
