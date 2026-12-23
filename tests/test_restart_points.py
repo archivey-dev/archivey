@@ -16,7 +16,7 @@ from typing import Any, ClassVar
 import pytest
 
 from archivey.diagnostics import DiagnosticCode
-from archivey.exceptions import ArchiveyUsageError, CorruptionError
+from archivey.exceptions import CorruptionError, PluginError
 from archivey.internal.config import StreamConfig
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.overrides import override
@@ -247,7 +247,7 @@ def test_a_decompressor_that_does_not_match_restart_points_is_refused(
     """A codec with ``restart_points`` whose decompressor reports no blocks, or one
     without it whose decompressor does, is a programming error: its blocks would
     never be seek points."""
-    with pytest.raises(ArchiveyUsageError, match="restart_points"):
+    with pytest.raises(PluginError, match="restart_points"):
         _open(codec, _blocks(b"abc")).read()
 
 
