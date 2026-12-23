@@ -139,8 +139,8 @@ macOS/Windows, plus an allowed-to-fail 3.16 prerelease leg). A pull request push
 reduced set (Linux 3.11 and 3.15, one core-only leg, Windows 3.15, free-threaded 3.13t,
 the benchmark and plugin jobs); a stacked pull request, whose base is another pull
 request's branch, runs only lint, Linux 3.15, the benchmark job and the format packages,
-and gets no new run when its base becomes `main`. The merge queue adds macOS 3.15, 3.15 core-only, the 3.16
-prerelease, 3.15t, PyPy and the distribution unar packages, plus the minimum-versions
+and gets no new run when its base becomes `main`. The merge queue adds macOS 3.15, 3.15
+core-only, the 3.16 prerelease, 3.15t, PyPy and the distribution unar packages, plus the minimum-versions
 leg when the change touches `pyproject.toml`, `uv.lock`, `.python-version` or `ci.yml`,
 and a failure there takes the pull request out of the queue. Linux 3.12–3.14 and macOS
 and Windows 3.11 run only on the daily run and a dispatched run, so the release gate's
