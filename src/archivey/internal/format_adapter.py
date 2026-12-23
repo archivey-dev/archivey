@@ -4747,13 +4747,11 @@ def register_found(
                 f"{who}: its signature 0x{data.hex()} at offset {offset} is "
                 f"{owner.display_name}'s"
             )
-    clashes = _taken_extensions(entry)
     left_out: dict[str, ArchiveFormat] = {}
     for ext in entry.extensions:
-        for full, owner in clashes.items():
-            # ``.zoo``, or a pair made from it (``.zoo.gz``).
-            if full == ext or full.startswith(f"{ext}."):
-                left_out.setdefault(ext, owner)
+        # ``.zoo``, or a pair made from it (``.zoo.gz``).
+        for owner in _taken_extensions(replace(entry, extensions=(ext,))).values():
+            left_out.setdefault(ext, owner)
     entry = replace(
         entry, extensions=tuple(e for e in entry.extensions if e not in left_out)
     )
