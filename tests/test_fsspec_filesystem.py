@@ -20,9 +20,9 @@ import time
 import warnings
 import weakref
 import zipfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import pytest
 
@@ -43,6 +43,8 @@ from archivey.internal.reader_state import LifecycleState  # noqa: E402
 from tests.conftest import case_sensitive  # noqa: E402
 from tests.memory_util import traced_peak  # noqa: E402
 
+T = TypeVar("T")
+
 
 def _collect() -> None:
     """Collect garbage. PyPy can need more than one collection to free a cycle that
@@ -50,6 +52,17 @@ def _collect() -> None:
     references to it."""
     for _ in range(3):
         gc.collect()
+
+
+def _made_with_no_garbage_around(make: Callable[[], T]) -> T:
+    """``make()``, once the garbage other tests left is collected.
+
+    A collection that starts while ``make()`` runs calls their finalizers from its
+    frame. When one raises, pytest keeps the exception until the test ends, and its
+    traceback keeps ``make()``'s frame with every local in it, so what ``make()``
+    dropped would never be collected."""
+    _collect()
+    return make()
 
 
 @pytest.fixture
@@ -1576,7 +1589,7 @@ def test_a_file_system_closed_during_a_read_and_held_by_its_callback_is_collecte
         assert not worker.is_alive()
         return weakref.ref(fs), fs.reader._state  # type: ignore[attr-defined]
 
-    fs_ref, state = make()
+    fs_ref, state = _made_with_no_garbage_around(make)
     assert state.lifecycle is LifecycleState.TEARDOWN_COMPLETE
     _collect()
     assert fs_ref() is None
@@ -1595,7 +1608,7 @@ def test_a_closed_file_system_held_by_its_callback_is_collected(memfs: Any) -> N
         fs.close()
         return weakref.ref(fs)
 
-    fs_ref = make()
+    fs_ref = _made_with_no_garbage_around(make)
     _collect()
     assert fs_ref() is None
 
@@ -1704,7 +1717,7 @@ def test_a_close_retried_after_an_interrupt_past_teardown_frees_the_file_system(
         fs.close()  # the retry
         return weakref.ref(fs)
 
-    fs_ref = make()
+    fs_ref = _made_with_no_garbage_around(make)
     _collect()
     assert fs_ref() is None
 

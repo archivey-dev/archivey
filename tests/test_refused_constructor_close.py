@@ -283,6 +283,9 @@ _CLOSE_STATE_FIRST = {
     "archivey.internal.backends.sevenzip.reader._FolderEndCheck": (
         "no __init__ of its own; close() is DelegatingStream's"
     ),
+    "archivey.internal.backends.sevenzip.reader._LentFolder": (
+        "assigns every field close() reads before DelegatingStream.__init__"
+    ),
     "archivey.internal.backends.rar.reader._SolidPassPipe": (
         "assigns every field close() reads before ReadOnlyIOStream.__init__"
     ),
