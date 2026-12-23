@@ -58,6 +58,7 @@ PACKAGES_SRC = [
         "archivey-package-formats",
         "archivey-legacy-formats",
         "archivey-disk-images",
+        "archivey-dmg",
     )
 ]
 """The formats that archivey's own packages read, whose keys core declares."""

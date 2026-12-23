@@ -274,10 +274,11 @@ would do. A patch release is §1 to §5 and these four commands.
    makes is lightweight; `publish.yml` and `git describe --tags` need only the ref, so an
    annotated tag is not required. For a release PR that `start` did not open, pass its
    branch with `--branch`, and start each gate on that branch yourself first.
-4. Confirm `archivey`, `archivey-disk-images`, `archivey-dmg`, `archivey-legacy-formats`,
-   `archivey-package-formats` and `archivey-cli` are on PyPI at `X.Y.Z`, and that each
-   file shows provenance (an attestation) on its PyPI page. The upload action skips the
-   attestation with only a warning when Trusted Publishing is not in use.
+4. Confirm `archivey`, `archivey-disk-images`, `archivey-dmg`,
+   `archivey-legacy-formats`, `archivey-package-formats` and `archivey-cli` are on PyPI
+   at `X.Y.Z`, and that each file shows provenance (an attestation) on its PyPI page.
+   The upload action skips the attestation with only a warning when Trusted Publishing
+   is not in use.
 
 ---
 

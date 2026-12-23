@@ -1,6 +1,7 @@
 """Core registers its formats from a table of its own (``internal/format_table.py``), with
 a hint for each format that a package of archivey's own reads. A reader module only
-defines its handler: what DMG passed through the internal registration call (a trailer) is
+defines its handler: what DMG passed through the internal registration call (a trailer)
+is
 data in the table."""
 
 from __future__ import annotations

@@ -1322,8 +1322,8 @@ The replacement is an indexed plugin whose `format` is the built-in one, here
 `ArchiveFormat.ZIP`, and it declares no `extensions`, `magic` or `probe`: the file is
 found by the built-in detection, which does not change. `reader.format` is the built-in
 format and `format_info.provider` is `"archivey"`, or the package that reads the format:
-`"archivey-package-formats"` for XAR and CAB, `"archivey-disk-images"` for ISO and SquashFS, `"archivey-dmg"` for DMG,
-`"archivey-legacy-formats"` for LHA and ARJ. ZIP, 7z,
+`"archivey-package-formats"` for XAR and CAB, `"archivey-disk-images"` for ISO and SquashFS,
+`"archivey-dmg"` for DMG, `"archivey-legacy-formats"` for LHA and ARJ. ZIP, 7z,
 RAR, ISO, SquashFS, XAR, CAB, LHA, ARJ and DMG can be replaced. `FormatPolicy` checks the plugin
 when it is built, so a plugin that does not fit fails there, before any open.
 

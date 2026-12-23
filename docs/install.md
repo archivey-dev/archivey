@@ -24,9 +24,9 @@ to use instead. There's no extra per format, because ZIP, 7z and TAR share their
 methods. Some formats are read by a package of archivey's own, which `[recommended]` brings and
 which you can also install by its name: `pip install archivey-package-formats` for RPM, Debian and
 macOS packages, CPIO, ar, CAB, XAR and makeself, `pip install archivey-disk-images` for ISO, CD
-and SquashFS images, `pip install archivey-dmg` for macOS disk images, and `pip install archivey-legacy-formats` for LHA, ARJ and `.Z` files and the
-methods of old ZIP archives. Installing one is all it takes, and each has
-archivey's version number.
+and SquashFS images, `pip install archivey-dmg` for macOS disk images, and
+`pip install archivey-legacy-formats` for LHA, ARJ and `.Z` files and the methods of old ZIP
+archives. Installing one is all it takes, and each has archivey's version number.
 
 | You install | It reads |
 | --- | --- |

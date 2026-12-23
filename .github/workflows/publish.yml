@@ -2,9 +2,10 @@ name: Publish
 
 # Build the sdist + wheel and publish to PyPI, triggered by pushing a version tag
 # (`vX.Y.Z`, including pre-releases like `v0.2.0a1`). Each run publishes `archivey`; the
-# format packages, `archivey-disk-images`, `archivey-legacy-formats` and
-# `archivey-package-formats`, whose readers `archivey[recommended]` depends on; and `archivey-cli` (no code, depends on
-# `archivey[recommended]` at the same version, so `uvx archivey-cli` gets the full CLI).
+# format packages, `archivey-disk-images`, `archivey-dmg`, `archivey-legacy-formats` and
+# `archivey-package-formats`, whose readers `archivey[recommended]` depends on; and
+# `archivey-cli` (no code, depends on `archivey[recommended]` at the same version, so
+# `uvx archivey-cli` gets the full CLI).
 # Each but the first is in the folder of its name under packages/.
 # Ported from the v1/dev repo's `deploy-pypi.yml` and modernised:
 #   - builds with `uv build` (the repo's standard tooling) instead of bare hatch;

@@ -373,8 +373,9 @@ A format or a codec MAY be read by a distribution of archivey's own, a plugin pa
 under `packages/` that core finds through its manifest (`format-manifest`). Today these
 are `archivey-package-formats`, for RPM, Debian packages, ar, CPIO, XAR, macOS installer
 packages, pbzx, CAB and makeself, `archivey-disk-images`, for ISO 9660, UDF and CD
-images and SquashFS, `archivey-dmg`, for Apple disk images, and `archivey-legacy-formats`, for LHA, ARJ, `.Z` and ZIP's Shrink,
-Reduce, Implode and DCL Implode methods. Such a package:
+images and SquashFS, `archivey-dmg`, for Apple disk images, and
+`archivey-legacy-formats`, for LHA, ARJ, `.Z` and ZIP's Shrink, Reduce, Implode and DCL
+Implode methods. Such a package:
 
 - SHALL use only archivey's public names and depend on archivey and nothing else. In 0.7
   it MAY also use the salvage search (`archivey.internal.salvage`) and the call that

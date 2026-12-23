@@ -45,8 +45,9 @@ helpers (`detect_format`, `format_availability`, `list_supported_formats`).
 All backends ship: ZIP, TAR, **7z**, **RAR**, directory, and
 single-file-compressed (gz/bz2/xz/lzip/LZMA Alone/zstd/lz4/zlib/Brotli). RPM, ar, deb,
 CPIO, XAR, macOS packages, CAB and makeself ship in `packages/archivey-package-formats`,
-ISO and SquashFS in `packages/archivey-disk-images`, DMG in `packages/archivey-dmg`, and LHA, ARJ, `.Z` and the old ZIP
-methods in `packages/archivey-legacy-formats`; `[recommended]` installs all four.
+ISO and SquashFS in `packages/archivey-disk-images`, DMG in `packages/archivey-dmg`, and
+LHA, ARJ, `.Z` and the old ZIP methods in `packages/archivey-legacy-formats`;
+`[recommended]` installs all four.
 
 7z and RAR are read with **native** parsers, not `py7zr` / `rarfile`, which are test
 oracles only; RAR member data goes through an external `unrar` (or `unar`). ADRs 0001 and

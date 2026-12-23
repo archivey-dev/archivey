@@ -4,8 +4,9 @@ Current maintainer truth for Apple's disk images. archivey reads UDIF images tha
 HFS+, HFSX or APFS volumes, encrypted ones (`hdiutil -encryption`) included with their
 password. The reader ships in [`archivey-dmg`](../../packages/archivey-dmg/README.md), a
 package of archivey's own that `[recommended]` installs. Without it archivey still
-recognises an image and refuses it with `pip install archivey-dmg`. The plan is `openspec/changes/archive/2026-11-27-dmg-reader/`. Detection's
-trailer step is on [`topics/detection.md`](../topics/detection.md) §2.4. This page is
+recognises an image and refuses it with `pip install archivey-dmg`. The plan is
+`openspec/changes/archive/2026-11-27-dmg-reader/`. Detection's trailer step is on
+[`topics/detection.md`](../topics/detection.md) §2.4. This page is
 the format.
 
 ## At a glance
