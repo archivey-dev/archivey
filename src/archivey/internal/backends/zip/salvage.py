@@ -269,15 +269,17 @@ class _Descriptors:
         checks = 0
         index = self._head
         while True:
-            if index >= len(self._held) and not self._scan(entry.offset):
-                self._failed_checks += checks
-                return None
+            more = index < len(self._held) or self._scan(entry.offset)
+            # A scan the budget cuts short still leaves the signatures it paid for.
             if index < len(self._held):
                 checks += 1
                 found = self._ending_at(self._held[index], entry)
                 if found is not None:
                     return found
                 index += 1
+            elif not more:
+                self._failed_checks += checks
+                return None
 
     def _drop_before(self, offset: int) -> None:
         held = self._held
@@ -374,9 +376,10 @@ class LocalHeaderSalvage:
         self._checked_to = max(self._checked_to, data_end)
         return "its data matches its CRC-32" if matches else None
 
-    def finds_a_header(self) -> bool:
-        """Whether the file holds a local header at all."""
-        return self._next_header(0, self.size, SearchLookahead()) is not None
+    def finds_a_header(self, start: int) -> bool:
+        """Whether the file holds a local header at all from ``start``, the archive's
+        first byte."""
+        return self._next_header(start, self.size, SearchLookahead()) is not None
 
     def search(
         self,

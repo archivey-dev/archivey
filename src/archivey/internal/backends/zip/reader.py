@@ -608,7 +608,8 @@ class _FoundMembers:
     #: The position of the first one (``_ZipLocator.index``): after every listed one.
     first_index: int
     #: The positions of the listed members whose read always fails: no local header
-    #: there, or one the overlap guard or the walk stops at.
+    #: there, one with a damaged signature, or one the overlap guard or the walk
+    #: stops at.
     unreadable: frozenset[int]
     #: Whether the archive is otherwise whole, so each is one its directory leaves out.
     hidden: bool
@@ -1157,7 +1158,7 @@ class ZipReader(BaseArchiveReader):
             archive_name=self._archive_name,
             format_name=self._format.display_name,
         )
-        return self._header_salvage(quiet).finds_a_header()
+        return self._header_salvage(quiet).finds_a_header(self._origin)
 
     def _missing_end_record(
         self, walked: _WalkedMembers, stopped: int, file_size: int
@@ -1616,6 +1617,12 @@ class ZipReader(BaseArchiveReader):
             claims += self._walked_claims(salvage, past.walked)
             if past.cut is not None:
                 unreadable.add(past.cut)
+            first = len(past.offsets) - len(past.positions)
+            unreadable.update(
+                first + i
+                for i, position in enumerate(past.positions)
+                if position in past.walked.damaged_signatures
+            )
         if entries or end.cd_size == 0:
             claims.append((end.cd_start, end.eocd_offset))
         # With no entry read, what the end record calls the directory may be members.
@@ -2067,12 +2074,11 @@ class ZipReader(BaseArchiveReader):
         if record is not None:
             stopped = record[0] + EOCD_SIZE + len(record[2])
         claims.append((members_end, stopped))
+        unreadable = set(walked.damaged_signatures)
+        if walked.cut is not None:
+            unreadable.add(walked.cut)
         return self._search_unclaimed(
-            salvage,
-            claims,
-            walked.offsets,
-            set() if walked.cut is None else {walked.cut},
-            damaged=True,
+            salvage, claims, walked.offsets, unreadable, damaged=True
         )
 
     def _walked_error(
