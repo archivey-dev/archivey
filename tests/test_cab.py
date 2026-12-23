@@ -27,7 +27,7 @@ from archivey import (
     detect_format,
     open_archive,
 )
-from archivey.config import DecoderLimits
+from archivey.config import DecoderLimits, ListingLimits
 from archivey.cost import AccessCost
 from archivey.diagnostics import ArchiveEofContext, UnexpectedNameDuplicateContext
 from archivey.exceptions import DiagnosticRaisedError
@@ -328,6 +328,16 @@ def test_a_wrong_cabinet_size_neither_hides_nor_invents_trailing_data(
             data = bytes(raw) + tail
             source = io.BytesIO(data) if sized else ShortReadBytesIO(data)
             assert _trailing(source) == expected, (size, tail)
+
+
+def test_the_check_for_trailing_data_raises_no_limit() -> None:
+    raw = write_cab([CabFile("a", bytes(200_000))], [CabFolder("none")])
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=1000))
+    with open_archive(io.BytesIO(raw + b"JUNK"), config=config) as reader:
+        (record,) = reader.diagnostics.retained
+        assert record.code is DiagnosticCode.ARCHIVE_TRAILING_DATA
+        with pytest.raises(ResourceLimitError):
+            reader.read("a")
 
 
 def test_a_cut_cabinet_has_no_trailing_data() -> None:

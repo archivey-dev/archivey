@@ -466,8 +466,10 @@ def test_extended_attributes_in_the_heap_are_part_of_the_archive() -> None:
         "<x-unknown><offset>0</offset><length>{n}</length></x-unknown>",
         "<x-unknown><offset>0</offset><length>30</length></x-unknown>",
         '<signature style="RSA"><offset>0</offset><size>{n}</size></signature>',
+        "<x-unknown><data><offset>0</offset><length>{n}</length></data></x-unknown>",
+        "<x-unknown><checksum><offset>0</offset><size>{n}</size></checksum></x-unknown>",
     ],
-    ids=["unknown", "unknown-in-the-file", "signature"],
+    ids=["unknown", "unknown-in-the-file", "signature", "stray-data", "stray-checksum"],
 )
 def test_a_range_that_holds_nothing_does_not_hide_trailing_data(element: str) -> None:
     head = element.format(n=4_000_000_000)
