@@ -232,13 +232,13 @@ def test_check_universal_rejects_a_file_named_as_the_root_in_several_segments(
 
 @pytest.mark.parametrize("name", [".\\.", ".\\"])
 def test_a_backslash_name_is_the_root_only_where_a_backslash_separates(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+    monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     monkeypatch.setattr(filters_module, "_BACKSLASH_SEPARATES", False)
-    check_universal(_member(name), tmp_path)
+    filters_module.check_name_shape(_member(name))
     monkeypatch.setattr(filters_module, "_BACKSLASH_SEPARATES", True)
     with pytest.raises(FilterRejectionError, match="extraction root"):
-        check_universal(_member(name), tmp_path)
+        filters_module.check_name_shape(_member(name))
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a backslash is a separator on Windows")
