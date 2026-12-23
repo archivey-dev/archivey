@@ -70,7 +70,6 @@ from archivey.types import (
     MagicSignature,
     MissingComponent,
     OptionalLibrary,
-    PluginStream,
     StreamFormat,
 )
 
@@ -134,9 +133,7 @@ class Codec(Enum):
 
 # What names a codec: a built-in :class:`Codec`, or the stream format of a codec a
 # plugin registered (``archivey.formats.register_codec``), which has no ``Codec``.
-CodecId = Codec | PluginStream
-# A compression stream around a container, built-in or a plugin's.
-AnyStreamFormat = StreamFormat | PluginStream
+CodecId = Codec | StreamFormat
 
 
 # liblzma raw-filter ids for the filter-only codecs. Each one but ARM64 and RISC-V can
@@ -495,7 +492,7 @@ class StreamCodec:
     # The single-file/TAR StreamFormat this codec decodes, when it is a stream format at all
     # (raw container coders such as DEFLATE/LZMA have none). This drives the derived
     # single-file format + extension below.
-    stream_format: ClassVar[AnyStreamFormat | None] = None
+    stream_format: ClassVar[StreamFormat | None] = None
     # Exact magic signals for the standalone format, aggregated by the detector.
     magic: ClassVar[tuple[MagicSignature, ...]] = ()
     # The optional-dependency requirement (package / extra / hint + unlocked capability);
@@ -780,11 +777,11 @@ class StreamCodec:
         """Whether this codec's exact magic sits behind a structural prefix it defines.
 
         Default: this codec's magic, if it has one, starts at the offset the magic table
-        declares. zstd overrides this — a run of skippable frames may legally precede its
-        first regular frame, and their declared sizes make the walk exact arithmetic over
-        already-peeked bytes (see ``zstd_framing``). A hit is an exact magic match, so
-        detection reports it as one; it is not a magic-table entry because the structural
-        prefix alone must not be claimed as the format.
+        declares. zstd and LZ4 override this: a run of skippable frames may legally
+        precede their first real frame, and their declared sizes make the walk exact
+        arithmetic over already-peeked bytes (see ``skippable_frames``). A hit is an
+        exact magic match, so detection reports it as one; it is not a magic-table entry
+        because the structural prefix alone must not be claimed as the format.
         """
         return False
 

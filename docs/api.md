@@ -9,8 +9,8 @@ and policy types, and the errors you are most likely to catch. Every other name 
 submodule, such as `from archivey.config import DecoderLimits`. Until 0.6.0, 67 of those names
 also came from `archivey`. For 65 of them that spelling still works in the 0.6 releases, with a
 `DeprecationWarning` that names the new import. The other two, the experimental
-`PluginContainer` and `PluginStream`, left `archivey` at once: import them from
-`archivey.types`.
+`PluginContainer` and `PluginStream`, are gone: a plugin's format is a `ContainerFormat` or a
+`StreamFormat` too.
 
 ## Opening
 
@@ -58,13 +58,32 @@ name](opening.md#members-with-the-same-name).
 ::: archivey.ArchiveInfo
 ::: archivey.types.HashAlgorithm
 ::: archivey.types.MemberExtra
-    options:
-      members:
-        - __getitem__
 ::: archivey.types.ArchiveInfoExtra
-    options:
-      members:
-        - __getitem__
+::: archivey.types.ExtraKey
+::: archivey.types.EXTRA_IS_JUNCTION
+::: archivey.types.EXTRA_IS_REPARSE_POINT
+::: archivey.types.EXTRA_IS_FILE_COPY
+::: archivey.types.EXTRA_ALTERNATE_RAW_NAME
+::: archivey.types.EXTRA_SIZE_MOD_2_32
+::: archivey.types.EXTRA_SPECIAL_FILE_TYPE
+::: archivey.types.EXTRA_RAR_EXTRACT_VERSION
+::: archivey.types.ArExtra
+::: archivey.types.ArjExtra
+::: archivey.types.CpioExtra
+::: archivey.types.DebExtra
+::: archivey.types.DmgExtra
+::: archivey.types.GzipExtra
+::: archivey.types.IsoExtra
+::: archivey.types.LhaExtra
+::: archivey.types.LzopExtra
+::: archivey.types.MakeselfExtra
+::: archivey.types.RarExtra
+::: archivey.types.RpmExtra
+::: archivey.types.SevenZExtra
+::: archivey.types.SquashfsExtra
+::: archivey.types.TarExtra
+::: archivey.types.UuExtra
+::: archivey.types.ZipExtra
 
 ## Formats and member types
 
@@ -72,9 +91,7 @@ See [Format](opening.md#format).
 
 ::: archivey.ArchiveFormat
 ::: archivey.ContainerFormat
-::: archivey.types.PluginContainer
 ::: archivey.StreamFormat
-::: archivey.types.PluginStream
 ::: archivey.MemberType
 ::: archivey.types.CompressionMethod
 ::: archivey.types.CompressionAlgorithm

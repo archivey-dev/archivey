@@ -21,6 +21,10 @@ line. How to write the entry: see
   to. The members an undamaged index leaves out carry the new
   `DiagnosticCode.MEMBER_HIDDEN`, and nothing is raised for them; members past damage
   carry `MEMBER_FOUND_BY_SCAN`, as for the other formats.
+- Salvage mode reads a damaged `.bz2` or multi-block `.xz` file past the damage: each
+  part that decodes again is listed as its own member (`data.txt.segment-0002`), flagged
+  `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too,
+  as the format its name gives (`.tar.bz2`).
 - `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
   (the totals of `parent=`), with no `seekable_members` at any level and no copy up
   front. When the inner archive seeks back in a member that has to be decoded (a
@@ -45,6 +49,9 @@ line. How to write the entry: see
   not see it either, in a set without `-V` labels: it both started and ended between
   files or among the headers before a file's data, or it ended inside a stored TAR and
   the next volume opens on a long name in it.
+- ARJ volume sets (`.arj`, `.a01`, `.a02` …) open from any one volume, or from a list of
+  them, as one archive, with the files split across volumes joined. One volume of a set
+  opened without the others now raises `TruncatedError` once its files are listed.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
@@ -76,9 +83,26 @@ line. How to write the entry: see
   `CodecHandler.probe` with a keyword-only `context` parameter gets an
   `archivey.formats.ProbeContext`. `CodecCall.reopen_input()` lets a decoder read its
   input a second time, from its first byte, when the data can be read twice.
+- `archivey.types.ExtraKey` and a constant for every key of `ArchiveMember.extra` and
+  `ArchiveInfo.extra`: `ZipExtra.COMPRESS_TYPE`, `DebExtra.PACKAGE` and so on in
+  `archivey.types`. A type checker knows the value's type from a subscript and, new,
+  from `.get()`. A plugin makes its own and lists them in its handler's `extra_keys`.
 
 ### Changed
 
+- **Breaking:** `ContainerFormat` and `StreamFormat` are open string types instead of
+  enums, so a plugin's format is a name like any other: `ArchiveFormat("zoo")`. The
+  constants keep their values and still work with `is`, `==`, `match`, `.name`,
+  `.value`, `str()` and `pickle`. What changes: `isinstance(x, enum.Enum)` is false,
+  `repr()` is `ContainerFormat.ZIP`, and a misspelled name is no longer refused when it
+  is built (`ContainerFormat("zpi")`, `ArchiveFormat("zpi")`) but by the call that uses
+  it, with `ArchiveyUsageError`, which is a `ValueError` too. Iterating over the types,
+  `len()`, `ContainerFormat["ZIP"]` and `__members__` work for this minor release with a
+  `DeprecationWarning`; `archivey.core.list_known_formats()` lists the formats.
+- **Breaking:** A `format=` or a `FormatPolicy` naming a format or codec no plugin has
+  registered raises `ArchiveyUsageError` when the call starts. `format=` raised
+  `UnsupportedFeatureError`, and the policy was accepted.
+- `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
   memory, the rest in a temporary file, removed when the stream closes. Seeking back
@@ -123,15 +147,29 @@ line. How to write the entry: see
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
+- **Breaking:** For type checkers only, `extra["zip.compress_type"]` with a string
+  literal now reads as `object`. Use the key's constant for the value's type:
+  `extra[ZipExtra.COMPRESS_TYPE]` is an `int`. The dictionaries hold the same keys and
+  values as before.
+- A file replaced on an HTTP server while archivey reads it raises `SourceChangedError`
+  when the new one has the same length too, if the server sends an `ETag` or
+  `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at
+  open, unless the server redirects.
 
 ### Removed
 
+- **Breaking:** The experimental `PluginContainer` and `PluginStream` are gone. A plugin
+  declares `format = ArchiveFormat("zoo")`, a codec `stream_format =
+  StreamFormat("lzham")`. A name a built-in or another plugin's container or
+  compression has, in any case, is refused at registration.
 - **Breaking:** `OptionalLibrary.PYCDLIB` is gone, as 0.6.0 announced. ISO images have
   needed no optional package since 0.6.0; a policy that names `"pycdlib"` now raises a
   usage error instead of a `DeprecationWarning`.
 
 ### Fixed
 
+- Listing a damaged `.tar.bz2` in salvage mode with rapidgzip in use (by default for a
+  file of 1 MiB or more on Linux and macOS) no longer runs forever.
 - A `.cue` sheet opened through fsspec or from a stream raises `UnsupportedFeatureError`
   saying a sheet is read only from a local path (its track files are found beside it),
   where it was read as an ISO image and failed as cut short.
@@ -139,9 +177,14 @@ line. How to write the entry: see
   it would replace and then fail. Its checks run before anything is removed, so a link
   refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will
   not create without Developer Mode leaves the old file there, still `EXTRACTED`.
+- `extract_all()` with a `members=` predicate on a solid RAR no longer keeps the data of
+  files whose copies the predicate did not select (since 0.6.2).
 
 ### Performance
 
+- Files of a `.deb` or makeself archive opened out of order no longer decode everything
+  before them each time: 20 files of a 100 MB package in a random order went from 4 s to
+  0.1 s. A `--base64` or encrypted makeself payload reads as before.
 - `import archivey` no longer imports any format's reader: they load on the first call
   that needs the format list (an open, `detect_format`, `format_availability`). The
   import loads about 90 fewer modules and takes about a third less time. A format
@@ -151,6 +194,8 @@ line. How to write the entry: see
   archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
   old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,
   `speedup("zip_legacy")` and `speedup("adc")`.
+- A pass over a remote RAR whose members need `unrar`, and a read far into a remote
+  solid RAR, download the members once. They fetched most of the archive twice.
 
 ## [0.6.2] - 2026-12-15
 

@@ -19,14 +19,14 @@ assert _spec is not None and _spec.loader is not None
 hook = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(hook)
 
-MOVED = {"DecoderLimits": "archivey.config", "PluginStream": "archivey.types"}
+MOVED = {"DecoderLimits": "archivey.config", "HashAlgorithm": "archivey.types"}
 
 
 def test_an_entry_and_its_members_get_their_old_ids() -> None:
     html = (
         '<div class="doc"><h3 id="archivey.config.DecoderLimits">DecoderLimits</h3>'
         '<h4 id="archivey.config.DecoderLimits.max_ratio">max_ratio</h4></div>'
-        '<h3 id="archivey.types.PluginStream">PluginStream</h3>'
+        '<h3 id="archivey.types.HashAlgorithm">HashAlgorithm</h3>'
     )
     out = hook.add_old_anchors(html, MOVED)
     assert out == (
@@ -34,8 +34,8 @@ def test_an_entry_and_its_members_get_their_old_ids() -> None:
         '<h3 id="archivey.config.DecoderLimits">DecoderLimits</h3>'
         '<span id="archivey.DecoderLimits.max_ratio"></span>'
         '<h4 id="archivey.config.DecoderLimits.max_ratio">max_ratio</h4></div>'
-        '<span id="archivey.PluginStream"></span>'
-        '<h3 id="archivey.types.PluginStream">PluginStream</h3>'
+        '<span id="archivey.HashAlgorithm"></span>'
+        '<h3 id="archivey.types.HashAlgorithm">HashAlgorithm</h3>'
     )
 
 
@@ -54,14 +54,14 @@ def test_an_id_already_on_the_page_is_not_added_again() -> None:
 
 
 def test_the_hook_covers_every_name_that_left_the_root() -> None:
-    """The hook's table is the root shim's plus the two experimental names, which is
-    every name ``archivey.__all__`` listed in 0.5 and no longer lists, and the API page
+    """The hook's table is the root shim's, which is every name ``archivey.__all__``
+    listed in 0.5 and no longer lists (bar the removed plugin enums), and the API page
     documents each one under the module the table gives, where the hook looks; the
     names deprecated in 0.6.0 too, so their old links land while they still work."""
     import archivey
 
-    covered = {**vars(archivey)["_MOVED_IN_0_6"], **hook.EXPERIMENTAL_MOVED}
-    assert len(covered) == 67
+    covered = vars(archivey)["_MOVED_IN_0_6"]
+    assert len(covered) == 65
     assert not set(covered) & set(archivey.__all__)
     page = (ROOT / "docs" / "api.md").read_text(encoding="utf-8").splitlines()
     for name, module in covered.items():

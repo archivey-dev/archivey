@@ -4,7 +4,7 @@ The decoder is the standard library's ``compression.zstd`` on Python 3.14+, else
 ``backports.zstd``, driven one frame at a time by ``FramedDecoder``. Under seek demand
 every regular frame is a seek point, and a Seekable Zstandard table at the end of the
 file lists them all without decoding (``zstd_seek_table``). Detection also finds a
-frame behind a run of skippable frames (``zstd_framing``).
+frame behind a run of skippable frames (``skippable_frames``).
 """
 
 from __future__ import annotations
@@ -40,11 +40,13 @@ from archivey.internal.streams.codecs.framed_decoder import (
     stream_magic,
 )
 from archivey.internal.streams.codecs.script_payload import check_zstd
+from archivey.internal.streams.codecs.skippable_frames import (
+    magic_behind_skippable_frames,
+)
 from archivey.internal.streams.codecs.zstd_framing import (
     FRAME_MAGIC as ZSTD_FRAME_MAGIC,
     MAX_FRAME_HEADER_SIZE,
     frame_window_size,
-    regular_frame_behind_skippable_frames,
 )
 from archivey.internal.streams.codecs.zstd_seek_table import build_seek_table_index
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
@@ -262,4 +264,4 @@ class ZstdCodec(StreamCodec):
 
     @override
     def magic_behind_prefix(self, prefix: bytes) -> bool:
-        return regular_frame_behind_skippable_frames(prefix)
+        return magic_behind_skippable_frames(prefix, (ZSTD_FRAME_MAGIC,))

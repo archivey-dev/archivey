@@ -51,6 +51,11 @@ chain of more than nine archives, the outermost included and readers opened with
 `open_archive(..., parent=)` counted too (`MAX_NESTED_DEPTH` is 8 levels below the
 outermost), SHALL be refused with `UnsupportedFeatureError`.
 
+When `data` is a `take` stream over a seekable source and random access, the inner
+reader SHALL read it with random access. A member opened after the listing SHALL then
+be reached without starting the outer walk again, when an idle walk is still inside
+that member's inner archive.
+
 #### Scenario: nested reads
 
 - **WHEN** a call is made as each row says
@@ -60,6 +65,7 @@ outermost), SHALL be refused with `UnsupportedFeatureError`.
 | --- | --- |
 | A walk yields the spans of a `.tar` and a `.tar.xz`, renamed, read from a pipe | The renamed members, their bytes, no diagnostics |
 | The same with random access, members opened out of order | The same bytes |
+| A `.deb` or makeself file, gzip inside, its files opened in a random order after the listing | The files' bytes; one walk after the listing's; each jump back reads what it reads in the `.tar.gz` alone |
 | An inner TAR header with an unknown type, third member listed | One `MEMBER_TYPE_UNKNOWN`, `member_id` 2, attached to that member |
 | The same name twice across two inner archives | One `MEMBER_NAME_DUPLICATE` |
 | An inner archive shorter than its `take` | The walk resumes after the taken bytes |
@@ -306,32 +312,6 @@ the first non-zero byte at or after `start`, within `length` bytes
 | A local file | `max_read_hints == 0` |
 | A `.cue` sheet read with `on_source_read` | each track file's reads reported |
 
-### Requirement: A reader source joins spans, scans past the end and passes hints
-
-`ReaderSource.view_spans(spans)` SHALL return one seekable stream reading each
-`(offset, length)` span in turn, `length` zero bytes for an offset of `None`, and
-closing it SHALL close the views it made. A span that runs past the source's end SHALL
-end the stream there (on a source of unknown size, reading into it SHALL raise
-`TruncatedError` instead); no byte SHALL show at another span's place.
-`ReaderSource.first_nonzero(start, length)` SHALL return the position in the source of
-the first non-zero byte at or after `start`, within `length` bytes
-(`archivey.formats.DEFAULT_TRAILING_SCAN`, 1 MiB, by default), or `None`.
-`ReaderSource.max_read_hints` SHALL be 0 on a source that acts on no hint, and
-`will_read(start, end)` SHALL then do nothing. `read_progress(name, size)` SHALL return
-`None` when the caller passed no `on_source_read`.
-
-#### Scenario: source helpers
-
-| Case | Expected |
-| --- | --- |
-| `view_spans([(10, 4), (None, 3)])` | bytes 10 to 13, then 3 zero bytes |
-| `view_spans([])` | an empty stream |
-| `view_spans([(0, 3), (size - 4, 10), (0, 2)])`, size known | the first 3 bytes, then the last 4, then the end |
-| A view fails part-way | the views already made are closed |
-| `first_nonzero` over zeros to the end | `None` |
-| A local file | `max_read_hints == 0` |
-| A `.cue` sheet read with `on_source_read` | each track file's reads reported |
-
 ### Requirement: A block format decodes a block it holds whole
 
 `ReaderContext.decompress_block(data, method, max_size=, one_stream=False)` SHALL decode
@@ -486,22 +466,27 @@ The system SHALL let a package outside archivey add a read-only format by subcla
 
 | Case | Expected |
 | --- | --- |
-| An LHA plugin is registered; `open_archive("a.lha")` | Reader with `format.container` the plugin's `PluginContainer` member; `members()`, `open()`, `stream_members()`, `extract_all()` work |
+| An LHA plugin is registered; `open_archive("a.lha")` | Reader with `format.container` the plugin's name; `members()`, `open()`, `stream_members()`, `extract_all()` work |
 | Same, `detect_format("a.lha")` | The plugin format |
 | Same, `format_availability("lha")` | `FULL` |
 | No plugin registered, `open_archive("a.lha")` | `FormatDetectionError`, as today |
 
-### Requirement: Plugin containers subclass PluginContainer
+### Requirement: A plugin's names are its own
 
-`ArchiveFormat.container` SHALL accept a member of a `PluginContainer` subclass and keep
-it unchanged. `register_format()` SHALL refuse with `ArchiveyUsageError` a container
-value equal to a built-in or registered one, and an extension a built-in format claims.
+A plugin SHALL name its container or stream with a `ContainerFormat` or `StreamFormat`
+archivey has no constant for. Containers and streams share one namespace, because
+`FormatPolicy` holds both in one set and they compare as strings. `register_format()`
+and `register_codec()` SHALL refuse with `ArchiveyUsageError` a name that equals a
+built-in or registered container or stream, or that `ArchiveFormat()` would read as one:
+one that differs only in case or in `-` for `_`, or is a constant's name (`seven_z`).
+`register_format()` SHALL refuse an extension a built-in format claims.
 
 #### Scenario: registration refusals
 
 | Case | Expected |
 | --- | --- |
-| Plugin container value `"zip"` | `ArchiveyUsageError` |
+| Plugin container named `"zip"`, `"Zip"`, `"xz"`, `"raw-stream"` or `"seven_z"` | `ArchiveyUsageError` |
+| Plugin codec named `"zip"` or `"z"` (`"Z"` is a built-in stream) | `ArchiveyUsageError` |
 | Plugin extension `".tar"` | `ArchiveyUsageError` |
 | Same plugin registered twice | `ArchiveyUsageError` |
 
@@ -610,9 +595,9 @@ is set.
 
 | Case | Expected |
 | --- | --- |
-| `x.lha.gz` from a file, a sequential plugin for LHA registered; `detect_format` | `ArchiveFormat(LhaContainer.LHA, StreamFormat.GZIP)` |
+| `x.lha.gz` from a file, a sequential plugin for LHA registered; `detect_format` | `ArchiveFormat("lha", StreamFormat.GZIP)` |
 | No plugin registered; `x.lha.gz` | Detects as `GZ`, as today |
-| A sequential LHA plugin with a probe and no magic; gzip of an archive it matches, named `x.lha.gz` | `ArchiveFormat(LhaContainer.LHA, StreamFormat.GZIP)` |
+| A sequential LHA plugin with a probe and no magic; gzip of an archive it matches, named `x.lha.gz` | `ArchiveFormat("lha", StreamFormat.GZIP)` |
 | The same bytes named `x.gz`, default config | `GZ`: the name does not let the probe run |
 
 ### Requirement: FormatInfo marks plugin formats
@@ -629,8 +614,8 @@ and false for every built-in format.
 
 ### Requirement: A package adds a compression format through register_codec
 
-`archivey.formats` SHALL provide `CodecHandler`, `PluginStream` and `register_codec()`.
-A handler declares a `PluginStream` member as its `stream_format`, and its
+`archivey.formats` SHALL provide `CodecHandler` and `register_codec()`.
+A handler declares a `StreamFormat` of its own as its `stream_format`, and its
 `decompressor(call)` returns a decoder with the interface of `bz2.BZ2Decompressor`.
 The `CodecCall` it is given SHALL carry the `size` and `properties` a format reader
 passed to `ReaderContext.decompress()`, the caller's `DecoderLimits`, and, during a
@@ -648,15 +633,15 @@ codec off, and `FormatInfo.from_plugin` SHALL be true for a format that uses it.
 
 | Case | Expected |
 | --- | --- |
-| `x.toy` with the codec's magic; `open_archive` | `ArchiveFormat(RAW_STREAM, ToyStream.TOY)`, one member, decoded bytes |
-| A TAR inside the codec, no name | `ArchiveFormat(TAR, ToyStream.TOY)` by the inner probe |
-| The same, `FormatPolicy(only={TAR, ToyStream.TOY})` | `ArchiveFormat(TAR, ToyStream.TOY)`: the policy allows a pair with the codec, so its magic stays |
-| A sequential plugin registered after the codec; `x.lha.toy` | `ArchiveFormat(LhaContainer.LHA, ToyStream.TOY)` |
+| `x.toy` with the codec's magic; `open_archive` | `ArchiveFormat(RAW_STREAM, "toy")`, one member, decoded bytes |
+| A TAR inside the codec, no name | `ArchiveFormat(TAR, "toy")` by the inner probe |
+| The same, `FormatPolicy(only={TAR, StreamFormat("toy")})` | `ArchiveFormat(TAR, "toy")`: the policy allows a pair with the codec, so its magic stays |
+| A sequential plugin registered after the codec; `x.lha.toy` | `ArchiveFormat("lha", "toy")` |
 | The stream cut short | `TruncatedError` |
-| `ReaderContext.decompress(data, ToyStream.TOY, size=n, properties=p)` | the decoder's `CodecCall` has `size=n`, `properties=p` and the caller's limits |
+| `ReaderContext.decompress(data, StreamFormat("toy"), size=n, properties=p)` | the decoder's `CodecCall` has `size=n`, `properties=p` and the caller's limits |
 | The inner-TAR probe decodes the codec | `CodecCall.probe_bound` set; `None` on a read |
 | A module in `requires` missing | `FormatSupport.NONE` with the handler's install hint |
-| `open_stream(format=ToyStream.TOY)` before `register_codec()` | `UnsupportedFeatureError` naming `register_codec`, as `open_archive` refuses an unregistered format |
+| `open_stream(format=StreamFormat("toy"))` before `register_codec()` | `ArchiveyUsageError` before the source is read, as `open_archive` refuses an unregistered format |
 | `stream_format = StreamFormat.GZIP`, or a value a built-in uses | `ArchiveyUsageError` at registration |
 
 ### Requirement: A codec whose stream is a run of blocks restarts a seek at a block
