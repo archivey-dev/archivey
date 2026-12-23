@@ -1,0 +1,75 @@
+diff --git a/src/archivey/internal/extraction.py b/src/archivey/internal/extraction.py
+index 48e9b89..a8f08ae 100644
+--- a/src/archivey/internal/extraction.py
++++ b/src/archivey/internal/extraction.py
+@@ -489,6 +489,19 @@ def _is_entry_at(path: Path, landed: Path) -> bool:
+         return True
+ 
+ 
++def _one_entry(folder: Path, name: str, other: str) -> bool:
++    try:
++        a = os.lstat(long_path(folder / name))
++        b = os.lstat(long_path(folder / other))
++    except OSError:
++        return False
++    if not a.st_ino or (a.st_dev, a.st_ino) != (b.st_dev, b.st_ino):
++        return False
++    if stat.S_ISDIR(a.st_mode) or a.st_nlink == 1:
++        return True
++    return _folder_joins(folder, name, other)
++
++
+ def _folder_joins(folder: Path, name: str, other: str) -> bool:
+     """Whether ``folder``'s filesystem makes ``name`` and ``other`` one entry.
+ 
+@@ -1012,6 +1025,8 @@ class _RunState:
+     # replaced or parked path is forgotten before the Windows read-only clear looks for
+     # its other names, and those names are still on this source.
+     forgotten_source: dict[Path, int] = field(default_factory=dict)
++    spelled: dict[str, str] = field(default_factory=dict)
++    spelled_dirs: dict[str, str] = field(default_factory=dict)
+     # The entries this run has written under ``dest``.
+     written_paths: set[Path] = field(default_factory=set)
+     # O2 collision claims (``Placements``): which result owns each non-directory
+@@ -2873,6 +2888,7 @@ def _write_member(
+         target = self._follow_renamed_dirs(
+             requested, is_dir=transformed.type == MemberType.DIRECTORY
+         )
++        target = self._as_the_disk_joins(target)
+         self._refuse_through_run_link(transformed, target)
+ 
+         if original.is_anti:
+@@ -2923,6 +2939,33 @@ def _write_member(
+             result_index=result_index,
+         )
+ 
++    def _as_the_disk_joins(self, path: Path) -> Path:
++        """``path`` with each name spelled as this run first spelled that entry, when
++        the disk makes the two spellings one entry."""
++        text = os.fspath(path)
++        joined = self._joined(text)
++        return path if joined == text else Path(joined)
++
++    def _joined(self, text: str) -> str:
++        state = self._state
++        parent, name = os.path.split(text)
++        if len(parent) >= len(state.dest_prefix):
++            known = state.spelled_dirs.get(parent)
++            if known is None:
++                known = state.spelled_dirs[parent] = self._joined(parent)
++        else:
++            known = parent
++        key = known + "/" + (name.lower() if name.isascii() and name[-1:] not in ". " else _entry_fold(name))
++        first = state.spelled.get(key)
++        if first is None:
++            state.spelled[key] = name
++        elif first != name:
++            if _one_entry(Path(known), first, name):
++                name = first
++            elif not os.path.lexists(long_path(Path(known, first))):
++                state.spelled[key] = name
++        return text if known == parent and text.endswith(name) else os.path.join(known, name)
++
+     def _settle_placement(
+         self,
+         result: ExtractionResult,
