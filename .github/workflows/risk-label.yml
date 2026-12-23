@@ -23,7 +23,11 @@ permissions:
   issues: write
 
 concurrency:
-  group: risk-label-${{ github.event.pull_request.number }}
+  # A newer push replaces the run of an older one. The job skips a title or body edit,
+  # but that run would still cancel the push's run in a shared group, before it labelled
+  # anything, so each such edit has a group of its own. Its condition is the job's `if`.
+  group: >-
+    risk-label-${{ github.event.pull_request.number }}${{ github.event.action == 'edited' && github.event.changes.base == null && format('-edit-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
