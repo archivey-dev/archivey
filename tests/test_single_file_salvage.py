@@ -10,6 +10,7 @@ error the default member's read raises.
 from __future__ import annotations
 
 import bz2
+import contextlib
 import functools
 import gzip
 import io
@@ -388,6 +389,24 @@ def test_listing_twice_gives_the_same_members(tmp_path: Path) -> None:
         assert report.members[0] is first
         assert reader.members_report().members == report.members
         assert reader.diagnostics.counts[DiagnosticCode.MEMBER_NAME_UNKNOWN] == 1
+
+
+@pytest.mark.parametrize("start", ["lost", "damaged"])
+def test_the_decoder_of_an_unreadable_start_is_let_go(
+    start: str, tmp_path: Path
+) -> None:
+    """No watch outlives the walk: each holds the decoder it watched."""
+    blob = _bz2_damaged(0) if start == "damaged" else _clean()[_starts()[1] // 8 - 20 :]
+    with open_archive(_write(tmp_path, blob), config=SALVAGE) as reader:
+        segments: Any = reader._segments  # ty: ignore[unresolved-attribute]
+        if start == "lost":
+            assert segments._watches == {}
+        with pytest.raises(CorruptionError):
+            for _member, stream in reader.stream_members():
+                assert stream is not None
+                with contextlib.suppress(CorruptionError):
+                    stream.read()
+        assert segments._watches == {}
 
 
 # -- lost start -------------------------------------------------------------------------
