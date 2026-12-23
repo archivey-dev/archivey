@@ -9,6 +9,7 @@ cabinets after it.
 from __future__ import annotations
 
 import io
+import re
 import struct
 
 import pytest
@@ -198,8 +199,11 @@ def test_a_program_cut_inside_its_cabinet(forced: bool) -> None:
     ) as reader:
         members = reader.members()
         assert [member.name for member in members] == list(_READ)
-        with pytest.raises(TruncatedError):
+        with pytest.raises(TruncatedError, match=r"at offset \d+") as caught:
             reader.read(members[-1])
+    offset = re.search(r"at offset (\d+)", str(caught.value))
+    assert offset is not None
+    assert len(pe_file()) < int(offset[1]) < len(data)
 
 
 def test_a_message_counts_from_the_start_of_the_file() -> None:

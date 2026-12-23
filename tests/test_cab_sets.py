@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import random
 import shutil
+import struct
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -24,6 +25,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.internal.backends import cab_reader
 from tests.cab_util import CabFile, CabFolder, write_cab, write_cab_set
 
 _RNG = random.Random(20261223)
@@ -232,6 +234,78 @@ def test_data_after_a_cabinet_of_the_set() -> None:
         reader.members()
         counts = reader.diagnostics.counts
         assert counts[DiagnosticCode.ARCHIVE_TRAILING_DATA] == 1
+
+
+def _signed(cab: bytes, gap: bytes) -> bytes:
+    """``cab``, which has no reserve area, given one that places a signature after
+    ``gap``."""
+    added = 24
+    raw = bytearray(cab)
+    (size, files_at, folders, flags) = (
+        *struct.unpack_from("<I4xI", raw, 8),
+        *struct.unpack_from("<H2xH", raw, 26),
+    )
+    assert not flags & 4
+    struct.pack_into("<I4xI", raw, 8, size + added, files_at + added)
+    struct.pack_into("<H", raw, 30, flags | 4)
+    for at in range(files_at - 8 * folders, files_at, 8):
+        (start,) = struct.unpack_from("<I", raw, at)
+        struct.pack_into("<I", raw, at, start + added)
+    signature = b"PKCS7"
+    raw[36:36] = struct.pack(
+        "<HBBIIIQ", 20, 0, 0, 0x00100000, len(raw) + added + len(gap), len(signature), 0
+    )
+    return bytes(raw) + gap + signature
+
+
+@pytest.mark.parametrize("number", [0, 1, 2])
+@pytest.mark.parametrize(("gap", "found"), [(b"", []), (bytes(3), []), (b"\0gap", [1])])
+def test_bytes_before_a_signature_in_the_set_are_reported(
+    gap: bytes, found: list[int], number: int
+) -> None:
+    cabs = _set()
+    cabs[number] = _signed(cabs[number], gap)
+    with open_archive([io.BytesIO(cab) for cab in cabs]) as reader:
+        assert {m.name: reader.read(m) for m in reader.members()} == _CONTENTS
+        contexts = [d.context for d in reader.diagnostics.retained]
+    assert [getattr(context, "observed_bytes", None) for context in contexts] == found
+
+
+def test_a_block_in_many_pieces_is_read_in_linear_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A small file can cut one block over tens of thousands of cabinets."""
+    count = 300
+    data = bytes(range(256)) * 2
+    cabs = write_cab_set(
+        [CabFile("a", data)], [CabFolder("none")], cuts=range(1, count)
+    )
+    steps = {"pieces": 0, "folders": 0}
+    stored = cab_reader._Piece.stored
+    replace = cab_reader._Folder._replace
+
+    def counted(piece: cab_reader._Piece) -> int:
+        steps["pieces"] += 1
+        return stored.__get__(piece)  # type: ignore[attr-defined]
+
+    def copied(folder: cab_reader._Folder, **changes: object) -> cab_reader._Folder:
+        steps["folders"] += 1
+        return replace(folder, **changes)
+
+    monkeypatch.setattr(cab_reader._Piece, "stored", property(counted))
+    monkeypatch.setattr(cab_reader._Folder, "_replace", copied)
+    assert _read([io.BytesIO(cab) for cab in cabs]) == {"a": data}
+    assert steps["pieces"] <= 4 * count
+    assert steps["folders"] <= 4
+
+
+def test_the_slices_of_one_cabinet_are_not_a_set(tmp_path: Path) -> None:
+    """``split`` made them, so the archive has the name before the slices' suffix."""
+    data = write_cab(_FILES)
+    paths = _write(tmp_path, [data[:700], data[700:]], ["x.cab.part1", "x.cab.part2"])
+    with open_archive(paths[0]) as reader:
+        assert {m.name: reader.read(m) for m in reader.members()} == _CONTENTS
+        assert Path(str(reader._archive_name)).name == "x.cab"
 
 
 def test_the_records_of_a_set_are_weighed() -> None:

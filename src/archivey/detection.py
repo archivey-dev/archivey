@@ -132,8 +132,7 @@ class FormatInfo:
     name (``detected_by="extension"``) did no search on a file whose first bytes give
     no such cue, and on an executable it comes only after a search that was turned
     off or found nothing. The ZIP, 7z, RAR, LHA, ARJ and CAB readers then find an
-    archive
-    behind a prefix themselves."""
+    archive behind a prefix themselves."""
 
     payload_end: int | None = None
     """Where the archive's region of the source ends, when detection identified what

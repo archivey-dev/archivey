@@ -329,7 +329,7 @@ class CabReader(IndexedReader[_Location]):
         # record: the members before it then read unchecked.
         self._extents: dict[int, int] | None = None
         self._check_file_layout()
-        self._report_trailing_data(self._cabinets[-1])
+        self._report_trailing_data()
 
     # ── Header ───────────────────────────────────────────────────────────────────────
 
@@ -445,6 +445,9 @@ class CabReader(IndexedReader[_Location]):
             self._folder_of = [tuple(range(len(cabinets[0].folders)))]
             return cabinets[0].folders
         folders: list[_Folder] = []
+        # Each one's parts, put together at the end: a folder may run through every
+        # cabinet of the set.
+        parts: list[list[_Part]] = []
         crossed_out = False
         for number, cabinet in enumerate(cabinets):
             crosses_in, crosses_out = self._crossings(cabinet)
@@ -461,7 +464,7 @@ class CabReader(IndexedReader[_Location]):
                         f"the last folder of cabinet {number} goes on in cabinet "
                         f"{number + 1}, whose first folder has another compression"
                     )
-                folders[-1] = left._replace(parts=left.parts + right.parts)
+                parts[-1] += right.parts
                 first -= 1
             else:
                 if crossed_out and last is not None:
@@ -469,11 +472,15 @@ class CabReader(IndexedReader[_Location]):
                 if own and crosses_in:
                     own[0] = own[0]._replace(before=cabinet.previous)
             folders += own
+            parts += [list(folder.parts) for folder in own]
             self._folder_of.append(tuple(range(first, first + len(cabinet.folders))))
             crossed_out = crosses_out and bool(cabinet.folders)
         if crossed_out:
             folders[-1] = folders[-1]._replace(after=cabinets[-1].next)
-        return tuple(folders)
+        return tuple(
+            folder._replace(parts=tuple(own))
+            for folder, own in zip(folders, parts, strict=True)
+        )
 
     def _crossings(self, cabinet: _Cabinet) -> tuple[bool, bool]:
         """Whether a file of ``cabinet``'s table comes from the cabinet before, and
@@ -513,15 +520,22 @@ class CabReader(IndexedReader[_Location]):
             "with, or pass them all as a list, in order"
         )
 
-    def _report_trailing_data(self, cabinet: _Cabinet) -> None:
-        """Report a non-zero byte after the end the header declares (``cbCabinet``),
-        except in the span the header gives for a signature after it, and what belongs
-        to the program the cabinet is stored in."""
-        end = cabinet.end
-        spans: list[tuple[int, int | None]] = [(end, None)]
-        if cabinet.signature is not None:
-            spans = [(end, cabinet.signature[0]), (cabinet.signature[1], None)]
-        for start, stop in spans:
+    def _report_trailing_data(self) -> None:
+        """Report a non-zero byte after the end a header declares (``cbCabinet``),
+        except in the span the header gives for a signature after it. What follows a
+        cabinet that is not the last, up to the next one, is only zeros and such a
+        signature, so only the bytes before the signature are left to check there.
+        What belongs to the program the cabinet is stored in is not reported either."""
+        last = self._cabinets[-1]
+        spans: list[tuple[int, int, int | None]] = []
+        for cabinet in self._cabinets:
+            end = cabinet.end
+            if cabinet.signature is not None:
+                spans.append((end, end, cabinet.signature[0]))
+                end = cabinet.signature[1]
+            if cabinet is last:
+                spans.append((cabinet.end, end, None))
+        for end, start, stop in spans:
             length = DEFAULT_TRAILING_SCAN
             if stop is not None:
                 length = min(length, stop - start)
@@ -800,9 +814,11 @@ class CabReader(IndexedReader[_Location]):
         refused: str | None = None
         first_unchecked: int | None = None
         max_meta = self._max_meta
-        # Headers read, and the pieces read of a block split between cabinets.
+        # Headers read, and the pieces read of a block split between cabinets, with the
+        # bytes they store: a block may be split over every cabinet of the set.
         read = 0
-        split: tuple[_Piece, ...] = ()
+        split: list[_Piece] = []
+        split_stored = 0
         for part, last_part, number in _headers_of(folder):
             if not number:
                 pos = part.start
@@ -822,7 +838,7 @@ class CabReader(IndexedReader[_Location]):
                 complete = False
                 break
             checksum, stored, decoded = _DATA.unpack(raw)
-            total = stored + sum(piece.stored for piece in split)
+            total = stored + split_stored
             if total > _INPUT_MAX or decoded > _BLOCK_MAX:
                 refused = (
                     f"data block {len(blocks)} of folder {index} stores {total} bytes "
@@ -832,7 +848,8 @@ class CabReader(IndexedReader[_Location]):
             elif not decoded and number == part.blocks - 1 and not last_part:
                 # The next cabinet's first block of the folder holds the rest, and
                 # what the whole decodes to.
-                split += (_Piece(pos + header, stored, checksum, part.reserve),)
+                split.append(_Piece(pos + header, stored, checksum, part.reserve))
+                split_stored = total
                 continue
             elif not decoded and number == part.blocks - 1 and folder.after is not None:
                 break
@@ -849,9 +866,11 @@ class CabReader(IndexedReader[_Location]):
             ):
                 first_unchecked = len(blocks)
             blocks.append(
-                _Block(pos + header, stored, decoded, checksum, part.reserve, split)
+                _Block(
+                    pos + header, stored, decoded, checksum, part.reserve, tuple(split)
+                )
             )
-            split = ()
+            split, split_stored = [], 0
             output.append(output[-1] + decoded)
             pos += header + stored
         table = _BlockTable(
@@ -1387,8 +1406,9 @@ def validate_stub_hit(
     header gives, the file's with a name and a folder the cabinet has.
 
     No checksum covers these fields, and a program that unpacks cabinets can hold the
-    signature in its code. A cabinet the source ends inside is ``VALID`` too: its table
-    comes first, so it lists, and the members before the cut read.
+    signature in its code. A cabinet the source ends inside, after the name of its first
+    file, is ``VALID`` too: the members before the cut read. One cut before that gives
+    too little to tell.
     """
     source = PeekSource(peek_more, remaining)
     try:

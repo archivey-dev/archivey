@@ -162,7 +162,9 @@ needs. This is the one place that lists the conditions.
    set. `ArchiveyConfig(discover_volumes=False)` turns the search off.
 2. Cabinets whose files were renamed are not found, and are read from a list, in order.
    So is a remote set. A list out of order, or with a cabinet of another set, raises
-   `CorruptionError` at the open. Zeros between two cabinets are passed over.
+   `CorruptionError` at the open. Zeros between two cabinets are
+   passed over, and so is a cabinet's signature; other bytes before a signature are
+   reported as `ARCHIVE_TRAILING_DATA`.
 3. The last folder of a cabinet goes on as the first folder of the next one when a file
    of either is marked as crossing over. A file that crosses is in the table of each
    cabinet it touches and is listed once, where it first comes.
@@ -313,8 +315,9 @@ Detection's stub scan finds it (`cab_reader.validate_stub_hit`, [prefixed
 archives](../topics/prefixed-archives.md)), and the reader runs the same scan for a
 forced `format=`. No checksum covers a cabinet's header, so the check is on its fields:
 version 1.3, a folder and a file at least, the first record of each inside the size the
-header gives, and a file name. A cabinet cut short is taken, since its table comes first
-and lists. The bytes after the cabinet are the program's when `ProgramResources` says
+header gives, and a file name. A cabinet cut after the name of its first
+file is taken, since its table comes first and lists; one cut before that is not found
+by detection. The bytes after the cabinet are the program's when `ProgramResources` says
 so.
 
 A WiX bundle's payload cabinets are not joined to the first one: the program's own
@@ -394,16 +397,16 @@ are added.)
   file is meant; the caller's list says it.
 - **A name stored twice is reported as unexpected, and `STRICT` refuses it.** The
   maintainer's call (davi, 2026-11-11; narrowed to names stored with the same bytes on
-  2026-12-23). A cabinet has no append, update or file
-  versions, so a repeat has no meaning in it, unlike TAR (`tar -r`) or cabal sdists,
-  where the generic `MEMBER_NAME_DUPLICATE` stays advisory and out of `STRICT`. The
-  reader compares the stored bytes of each name with the earlier ones
-  (`CabReader._repeated_names`) and reports `MEMBER_NAME_DUPLICATE_UNEXPECTED` on
-  each later entry, as the **Member order and repeated names** rows of Guarantees say.
-  That code is in `ARCHIVE_INTEGRITY_CODES`, which is how `STRICT` comes to refuse the
-  cabinet; the default policy lists it. Each such entry also reports
-  `MEMBER_NAME_DUPLICATE`, from the check every format runs: accepted, since that code
-  carries the earlier member's id and a caller who already raises on it keeps working.
+  2026-12-23). A cabinet has no append, update or file versions, so a repeat has no
+  meaning in it, unlike TAR (`tar -r`) or cabal sdists, where the generic
+  `MEMBER_NAME_DUPLICATE` stays advisory and out of `STRICT`. The reader compares the
+  stored bytes of each name with the earlier ones (`CabReader._repeated_names`) and
+  reports `MEMBER_NAME_DUPLICATE_UNEXPECTED` on each later entry, as the **Member order
+  and repeated names** rows of Guarantees say. That code is in
+  `ARCHIVE_INTEGRITY_CODES`, which is how `STRICT` comes to refuse the cabinet; the
+  default policy lists it. Each such entry also reports `MEMBER_NAME_DUPLICATE`, from
+  the check every format runs: accepted, since that code carries the earlier member's id
+  and a caller who already raises on it keeps working.
   `MEMBER_NAME_DUPLICATE_UNEXPECTED` is not CAB's own: XAR reports it too. Rejected:
   dropping the generic report for CAB (its spec says every format reports it), and
   putting `MEMBER_NAME_DUPLICATE` itself in `STRICT` (that refuses appended tarballs).

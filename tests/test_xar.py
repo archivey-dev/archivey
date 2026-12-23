@@ -509,6 +509,20 @@ def test_a_directory_listed_twice_is_not_reported() -> None:
         assert reader.diagnostics.total_count == 0
 
 
+@pytest.mark.parametrize("types", [("directory", "file"), ("file", "directory")])
+def test_a_file_and_a_directory_under_one_name_are_reported(
+    types: tuple[str, str],
+) -> None:
+    raw = write_xar([XarFile("a", type=kind) for kind in types])
+    with _open(raw) as reader:
+        first, second = reader.members()
+    assert not first.diagnostics
+    assert {d.code for d in second.diagnostics} == {
+        DiagnosticCode.MEMBER_NAME_DUPLICATE,
+        DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED,
+    }
+
+
 def test_a_hard_link_written_before_its_original_waits_for_it() -> None:
     files = [
         XarFile("link.txt", type="hardlink", type_attrs=' link="7"'),

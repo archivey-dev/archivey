@@ -1012,8 +1012,12 @@ def _cab_volume(path: Path) -> _CabVolume | None:
 
 
 def is_cab_set(volumes: Sequence[Path]) -> bool:
-    """Whether discovered ``volumes`` are a cabinet set (:func:`_cab_set`)."""
-    return len(volumes) > 1 and _cab_volume(volumes[0]) is not None
+    """Whether discovered ``volumes`` are a cabinet set (:func:`_cab_set`), and not the
+    byte slices of one cabinet, whose header names no neighbour."""
+    if len(volumes) < 2:
+        return False
+    first = _cab_volume(volumes[0])
+    return first is not None and bool(first.previous or first.next)
 
 
 def is_spanned_zip_set(volumes: Sequence[Path]) -> bool:
