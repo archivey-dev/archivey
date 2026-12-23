@@ -813,6 +813,8 @@ class _FailsOnceMidway(io.BytesIO):
     once and takes no bytes: a transient error, gone on the next call, the way an
     interrupted read is. Not while ``armed`` is off."""
 
+    error: OSError = OSError("transient")
+
     def __init__(self, data: bytes, at: int) -> None:
         super().__init__(data)
         self.failed = False
@@ -822,7 +824,7 @@ class _FailsOnceMidway(io.BytesIO):
     def _fail_once(self) -> None:
         if self.armed and not self.failed and self._at <= self.tell() < len(DATA):
             self.failed = True
-            raise OSError("transient")
+            raise self.error
 
     def read(self, n: int | None = -1, /) -> bytes:
         if n != 0:
@@ -1335,13 +1337,13 @@ class _FailsOnceFrom(io.BytesIO):
     def read(self, n: int | None = -1, /) -> bytes:
         if n != 0 and not self.failed and self.tell() >= self._at:
             self.failed = True
-            raise OSError("transient")
+            raise BlockingIOError("transient")
         return super().read(n)
 
     def readinto(self, b: WriteableBuffer, /) -> int:
         if not self.failed and self.tell() >= self._at:
             self.failed = True
-            raise OSError("transient")
+            raise BlockingIOError("transient")
         return super().readinto(b)
 
 
@@ -1806,6 +1808,7 @@ def test_a_pipe_walk_buffer_gives_back_the_short_reads_before_a_failure() -> Non
     """A sized read of the walk's buffer may take several arrived pieces from a pipe.
     When a later one raises, the read raises at once and the retry returns them all."""
     inner = _ShortFailsOnceMidway(DATA, at=300)
+    inner.error = BlockingIOError("transient")
     stream = _pipe_walk_buffer(inner)
     assert stream.read(10) == DATA[:10]
     with pytest.raises(OSError, match="transient"):

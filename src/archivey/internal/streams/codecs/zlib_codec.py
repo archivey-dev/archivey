@@ -281,7 +281,8 @@ class _ZlibAdlerCheckStream(_EndCheckStream):
         try:
             self._pos = self._inner.seek(offset, whence)
         except BaseException:
-            # It may have moved part of the way, and the next read is summed at ``_pos``.
+            # It may have moved part of the way, and the next read is summed at
+            # ``_pos``.
             with suppress(Exception):
                 self._pos = self._inner.tell()
             raise

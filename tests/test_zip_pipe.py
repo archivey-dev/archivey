@@ -2990,7 +2990,7 @@ def test_an_overrun_under_a_crc_of_the_declared_bytes_never_verifies(
 
 
 class _FailsOnceFrom(io.RawIOBase):
-    """A pipe whose first read from offset ``at`` on fails once, taking nothing."""
+    """A pipe whose first read from offset ``at`` on stalls once, taking nothing."""
 
     def __init__(self, data: bytes, at: int) -> None:
         super().__init__()
@@ -3004,7 +3004,7 @@ class _FailsOnceFrom(io.RawIOBase):
     def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
         if not self.failed and self._inner.tell() >= self._at:
             self.failed = True
-            raise OSError("transient")
+            raise BlockingIOError("transient")
         return self._inner.readinto(b)
 
 
@@ -3038,7 +3038,7 @@ class _FailsTwiceFrom(_FailsOnceFrom):
     def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
         if self.failures < 2 and self._inner.tell() >= self._at:
             self.failures += 1
-            raise OSError("transient")
+            raise BlockingIOError("transient")
         return self._inner.readinto(b)
 
 

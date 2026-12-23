@@ -2334,8 +2334,8 @@ class BaseArchiveReader(ArchiveReader):
         return ReadAheadStream(
             SharedView(self._track_source_seeks(source), lock=nullcontext()),
             buffer_size,
-            # No ``rewind_oversize``: a pass reads each byte of its source once, which on
-            # a remote one is a range request saved per large member.
+            # No ``rewind_oversize``: a pass reads each byte of its source once, which
+            # on a remote one is a range request saved per large member.
             holds_errors=False,
         )
 

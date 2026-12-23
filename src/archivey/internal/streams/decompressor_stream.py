@@ -1956,13 +1956,15 @@ class DecompressorStream(ReadOnlyIOStream):
         """Settle what the next read finds after a public call that raised ``exc``.
 
         The stream reads on as it is when ``exc`` is the error it keeps, and when only a
-        feed read raised: the decoder had returned from every call, and all
-        its output is buffered. Otherwise the decoder is not where this stream says: an
-        interrupt can land in the middle of a decoder call, or between the call and the
-        line that takes its output, and a ``MemoryError`` can lose output too. Then a
-        source that can seek gets a restart at the next read, from the seek point
-        nearest to the position. Any other source has given its bytes away, so every
-        later read raises :class:`ArchiveyUsageError`, as the decoder processes do
+        feed read raised: the decoder had returned from every call, and all its output
+        is buffered. On a source that cannot seek, that read took nothing or the source
+        refuses the next one (``ArchiveSource._refuse_after``). Otherwise the decoder is
+        not where this stream says: an interrupt can land in the middle of a decoder
+        call, or between the call and the line that takes its output, and a
+        ``MemoryError`` can lose output too. Then a source that can seek gets a restart
+        at the next read, from the seek point nearest to the position. Any other source
+        has given its bytes away, so every later read raises
+        :class:`ArchiveyUsageError`, as the decoder processes do
         (``dev-docs/topics/process-isolation.md``); that includes an interrupted feed
         read, since nothing tells whether it came before or after the source gave its
         bytes.

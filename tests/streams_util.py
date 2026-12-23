@@ -916,6 +916,13 @@ class OverReadsOnce(io.RawIOBase):
         return self._data.read(n)
 
 
+def failed_once(seekable: bool) -> OSError:
+    """The error of a source that fails once and takes nothing. Of a source that cannot
+    seek, archivey believes only ``BlockingIOError`` that nothing was taken."""
+    message = "the source failed once"
+    return OSError(message) if seekable else BlockingIOError(message)
+
+
 class FailsOnce(io.RawIOBase):
     """A source that raises one ``OSError``, as a network share does, and works again.
 
@@ -959,7 +966,7 @@ class FailsOnce(io.RawIOBase):
                 left = 0 if self._at is None else self._at - self._bytes.tell()
                 if left == 0:
                     self._armed = False
-                    raise OSError("the source failed once")
+                    raise failed_once(self._can_seek)
                 if left > 0:
                     size = min(size, left)
             data = self._bytes.read(size)
@@ -1012,12 +1019,12 @@ class FailsOnceAtCall(io.BytesIO):
                 here = super().tell()
                 target = super().seek(offset, whence)
                 super().seek((here + target) // 2)
-            raise OSError("the source failed once")
+            raise failed_once(self._can_seek)
         return super().seek(offset, whence)
 
     def read(self, n: int | None = -1, /) -> bytes:
         if self._fails():
-            raise OSError("the source failed once")
+            raise failed_once(self._can_seek)
         return super().read(n)
 
     def read1(self, n: int | None = -1, /) -> bytes:
@@ -1025,7 +1032,7 @@ class FailsOnceAtCall(io.BytesIO):
 
     def readinto(self, b: WriteableBuffer, /) -> int:
         if self._fails():
-            raise OSError("the source failed once")
+            raise failed_once(self._can_seek)
         return super().readinto(b)
 
 

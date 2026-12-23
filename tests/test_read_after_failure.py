@@ -16,6 +16,7 @@ import random
 import sys
 import tarfile
 import threading
+import zipfile
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -310,15 +311,138 @@ def test_a_pipe_refuses_to_read_on_after_an_interrupt(
         assert stream.tell() == 10
 
 
-def test_a_pipe_reads_on_after_a_source_error() -> None:
-    """A failed read of a pipe takes nothing from it, so the retry goes on."""
-    data = random.Random(5).randbytes(800_000)  # past two read buffers
+class _FailingPipe(io.RawIOBase):
+    """A pipe whose read number ``fail_at`` takes ``taken`` bytes, then raises."""
 
-    class _Pipe(FailsAfter, NonSeekableBytesIO):
-        pass
+    def __init__(self, data: bytes, fail_at: int, taken: int, error: OSError) -> None:
+        super().__init__()
+        self._data = io.BytesIO(data)
+        self._reads_left = fail_at
+        self._taken = taken
+        self._error = error
 
-    source = _Pipe(gzip.compress(data))
-    with open_stream(source) as stream:
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any, /) -> int:
+        self._reads_left -= 1
+        if self._reads_left == 0:
+            self._data.read(self._taken)
+            raise self._error
+        with memoryview(buffer) as view, view[:20_000] as part:
+            return self._data.readinto(part)
+
+
+def _pipe_bytes(kind: str, data: bytes) -> bytes:
+    out = io.BytesIO()
+    if kind == "gz":
+        return gzip.compress(data)
+    if kind.startswith("tar"):
+        with tarfile.open(fileobj=out, mode="w") as tar:
+            info = tarfile.TarInfo("a")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        return gzip.compress(out.getvalue()) if kind == "tar.gz" else out.getvalue()
+    method = zipfile.ZIP_DEFLATED if kind == "zip deflated" else zipfile.ZIP_STORED
+    with zipfile.ZipFile(out, "w", method) as zf:
+        zf.writestr("a", data)
+    return out.getvalue()
+
+
+@contextmanager
+def _one_content(kind: str, source: Any) -> Iterator[Any]:
+    if kind == "gz":
+        with open_stream(source) as stream:
+            yield stream
+        return
+    with open_archive(source, pipe=True) as reader:
+        for _member, stream in reader.stream_members():
+            yield stream
+            return  # the rest of the pipe is not asked for
+
+
+_PIPE_KINDS = ["gz", "tar", "tar.gz", "zip", "zip deflated"]
+
+
+@pytest.mark.parametrize("buffered", [False, True], ids=["raw", "buffered"])
+@pytest.mark.parametrize("kind", _PIPE_KINDS)
+def test_a_pipe_refuses_to_read_on_after_a_source_error(
+    kind: str, buffered: bool
+) -> None:
+    """A read that raised may have taken bytes, and nothing can go back to them: every
+    later read says so. Reading on gave wrong bytes. An ``io.BufferedReader`` loses
+    bytes even when the pipe under it does not: it drops what it had gathered."""
+    data = random.Random(5).randbytes(300_000)
+    raw = _pipe_bytes(kind, data)
+    met = 0
+    for fail_at in range(2, 12):
+        taken = 0 if buffered else 5
+        pipe = _FailingPipe(raw, fail_at, taken, TransientSourceError("once"))
+        source = io.BufferedReader(pipe, 50_000) if buffered else pipe
+        got = b""
+        try:
+            with _one_content(kind, source) as stream:
+                try:
+                    while chunk := stream.read(5000):
+                        got += chunk
+                except TransientSourceError:
+                    met += 1
+                    # What was decoded before the failure may still come out.
+                    for size in (1000, 1):
+                        with pytest.raises(ArchiveyUsageError, match="seek back"):
+                            while chunk := stream.read(size):
+                                got += chunk
+                    for n in (10, -1):
+                        with pytest.raises(
+                            ArchiveyUsageError, match="cannot seek back"
+                        ):
+                            stream.read(n)
+                    assert stream.tell() == len(got)
+        except TransientSourceError:
+            pass  # the open, or the walk to the member, met it
+        assert data.startswith(got), fail_at
+    assert met
+
+
+@pytest.mark.parametrize("kind", _PIPE_KINDS)
+def test_a_pipe_reads_on_after_a_stall(kind: str) -> None:
+    """``BlockingIOError`` says that nothing was ready, so nothing was taken: the next
+    read goes on, from the first byte not returned."""
+    data = random.Random(5).randbytes(300_000)
+    raw = _pipe_bytes(kind, data)
+    met = 0
+    for fail_at in range(2, 12):
+        source = _FailingPipe(raw, fail_at, 0, BlockingIOError("nothing yet"))
+        got = b""
+        try:
+            with _one_content(kind, source) as stream:
+                while True:
+                    try:
+                        chunk = stream.read(5000)
+                    except BlockingIOError:
+                        met += 1
+                        continue
+                    if not chunk:
+                        break
+                    got += chunk
+        except BlockingIOError:
+            continue  # the open, or the walk to the member, met it
+        assert got == data, fail_at
+    assert met
+
+
+def test_an_archivey_stream_as_a_pipe_is_read_on_after_its_error() -> None:
+    """A member stream that failed goes on from its position, so an archive read from
+    it as a pipe does too."""
+    data = random.Random(5).randbytes(300_000)
+    inner = gzip.compress(data)
+    source = FailsAfter(_pipe_bytes("tar", inner))
+    with (
+        open_archive(source) as outer,
+        outer.open("a") as member,
+        open_stream(member) as stream,
+    ):
+        assert not member.seekable()
         got = stream.read(10)
         source.fail_after = 1
         with pytest.raises(TransientSourceError):
@@ -381,7 +505,8 @@ class _Interrupt(BaseException):
 
 def _in_its_own_thread(test: Callable[..., None]) -> Callable[..., None]:
     """Run ``test`` in a new thread. CPython 3.11 keeps the exception being handled when
-    a trace function raises inside an ``except`` block's own bookkeeping, and every later
+    a trace function raises inside an ``except`` block's own bookkeeping, and every
+    later
     error in that thread then gets it as its ``__context__``, also in other tests."""
 
     @functools.wraps(test)

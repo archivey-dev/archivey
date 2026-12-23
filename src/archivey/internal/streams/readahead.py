@@ -40,9 +40,10 @@ from archivey.internal.streams.streamtools.binaryio import (
     read_blocking,
 )
 
-# Over an archive's own bytes, a read larger than the buffer also fills the buffer behind
-# it, so the next header comes with the member before it: one read of the source, or one
-# range request, for both. Past this size the copy that splits the two costs more.
+# Over an archive's own bytes, a read larger than the buffer also fills the buffer
+# behind it, so the next header comes with the member before it: one read of the source,
+# or one range request, for both. Past this size the copy that splits the two costs
+# more.
 _FILL_PAST = 64 << 10
 
 
