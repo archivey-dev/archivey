@@ -5038,7 +5038,7 @@ def _refinement_check(
         except (MemoryError, OSError):
             raise
         except Exception as exc:  # noqa: BLE001 - as for a probe
-            detection_logger.warning("refinement check %s failed: %s", path, exc)
+            detection_logger.warning("refinement check %s failed: %r", path, exc)
             return False
 
     return quiet
