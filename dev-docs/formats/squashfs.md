@@ -307,8 +307,8 @@ offsets the image declares:
 ## 6. Decisions
 
 - **In `archivey-disk-images`, beside ISO.** Built in until 0.7, when the plugin split
-  (`openspec/changes/plugin-platform`) moved it. It uses public names only, and its LZ4 blocks
-  go through `ReaderContext.decompress_block`, so they follow the PyPy rule,
+  (`openspec/changes/plugin-platform`) moved it. It uses public names only, and its LZ4
+  blocks go through `ReaderContext.decompress_block`, so they follow the PyPy rule,
   `exclude_libraries` and process isolation as every other lz4 use does.
 - **SquashFS 4 only.** Big-endian images from SquashFS 3 and older have another layout;
   they are claimed by magic (`sqsh`) so the refusal names them, from a stream too.
