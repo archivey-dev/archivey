@@ -122,9 +122,9 @@ jobs:
         # the everyday recommended install; core-only is covered by the test matrix.
         run: uv sync --group dev --extra all
       - name: Ruff lint
-        run: uv run ruff check src/ tests/ scripts/ benchmarks/ packages/archivey-package-formats/ packages/archivey-legacy-formats/
+        run: uv run ruff check src/ tests/ scripts/ benchmarks/ packages/archivey-package-formats/ packages/archivey-legacy-formats/ packages/archivey-disk-images/
       - name: Ruff format
-        run: uv run ruff format --check src/ tests/ scripts/ benchmarks/ packages/archivey-package-formats/ packages/archivey-legacy-formats/
+        run: uv run ruff format --check src/ tests/ scripts/ benchmarks/ packages/archivey-package-formats/ packages/archivey-legacy-formats/ packages/archivey-disk-images/
       - name: Pyrefly
         run: uv run pyrefly check
       - name: ty
@@ -490,7 +490,7 @@ jobs:
           PYTHONFAULTHANDLER: "1"
         run: >
           uv run --python ${{ matrix.python-version }} --no-sync
-          pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests
+          pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests packages/archivey-disk-images/tests
           --ignore=tests/test_property_safety.py
           --ignore=tests/test_rapidgzip_deflate_zlib.py
           --ignore=tests/test_accelerator_shutdown.py
@@ -950,7 +950,7 @@ jobs:
         run: >
           uv run --python ${{ matrix.python }} --no-sync
           --with pytest --with pytest-timeout --with pytest-xdist
-          pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests -q -n auto --timeout=120 -o addopts=
+          pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests packages/archivey-disk-images/tests -q -n auto --timeout=120 -o addopts=
       - name: Assert the GIL-re-enabling packages stay unimported
         if: matrix.install != 'core'
         # pyppmd, inflate64, brotli and rapidgzip re-enable the GIL when imported, so
@@ -1070,14 +1070,14 @@ jobs:
       # Pure Python and archivey's own, so a failure here is one: no table row.
       - name: Install the format packages
         if: ${{ !cancelled() && matrix.suite == 'extras' }}
-        run: uv pip install --python .venv --no-deps -e packages/archivey-package-formats -e packages/archivey-legacy-formats
+        run: uv pip install --python .venv --no-deps -e packages/archivey-package-formats -e packages/archivey-legacy-formats -e packages/archivey-disk-images
       - name: Run full suite (with what installed)
         if: ${{ !cancelled() && matrix.suite == 'extras' }}
         env:
           PYTHONFAULTHANDLER: "1"
         run: >
           uv run --python ${{ matrix.python }} --no-sync
-          pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests -q -n auto --timeout=300 -o addopts= --tb=no -p no:warnings
+          pytest tests/ packages/archivey-package-formats/tests packages/archivey-legacy-formats/tests packages/archivey-disk-images/tests -q -n auto --timeout=300 -o addopts= --tb=no -p no:warnings
           -m 'not ppmd_native_stress' --junitxml=pypy-extras.xml -o junit_family=xunit1
       - name: Failures (with what installed), one line each
         if: ${{ !cancelled() && matrix.suite == 'extras' }}

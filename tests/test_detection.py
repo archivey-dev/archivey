@@ -694,7 +694,7 @@ def test_iso_detected_via_extended_window() -> None:
     iso.write_fp(out)
     iso.close()
     info = detect_format(io.BytesIO(out.getvalue()))
-    assert info.format == ArchiveFormat.ISO
+    assert info.format == ArchiveFormat("iso")
     assert info.confidence == DetectionConfidence.CERTAIN
     assert info.detected_by == "magic"
 
@@ -1133,7 +1133,7 @@ def test_bootable_iso_is_not_claimed_by_the_content_probe() -> None:
     length = len(_iso_bytes(b"\x00" * _ISO_SYSTEM_AREA))
     data = _iso_bytes(_system_area_the_brotli_probe_accepts(length))
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.ISO
+    assert info.format == ArchiveFormat("iso")
     assert info.detected_by == "magic"
     assert info.confidence == DetectionConfidence.CERTAIN  # pre-ledger
 
@@ -1145,7 +1145,7 @@ def test_zeroed_system_area_iso_still_detected() -> None:
     # before any probe runs.
     data = _iso_bytes(b"\x00" * _ISO_SYSTEM_AREA)
     info = detect_format(io.BytesIO(data))
-    assert info.format == ArchiveFormat.ISO
+    assert info.format == ArchiveFormat("iso")
     assert info.detected_by == "magic"
     assert info.confidence == DetectionConfidence.CERTAIN  # pre-ledger
 

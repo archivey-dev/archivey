@@ -54,7 +54,11 @@ from tests.pkg_samples import PRODUCT as _PRODUCT
 REPO_SRC = Path(__file__).resolve().parents[1] / "src" / "archivey"
 PACKAGES_SRC = [
     REPO_SRC.parents[1] / "packages" / name / "src"
-    for name in ("archivey-package-formats", "archivey-legacy-formats")
+    for name in (
+        "archivey-package-formats",
+        "archivey-legacy-formats",
+        "archivey-disk-images",
+    )
 ]
 """The formats that archivey's own packages read, whose keys core declares."""
 REPO_TESTS = Path(__file__).resolve().parents[0]

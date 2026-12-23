@@ -38,6 +38,8 @@ MAKESELF = ArchiveFormat("makeself")
 XAR = ArchiveFormat("xar")
 PKG = ArchiveFormat("pkg")
 CAB = ArchiveFormat("cab")
+ISO = ArchiveFormat("iso")
+SQUASHFS = ArchiveFormat("squashfs")
 PBZX = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("pbzx"))
 DOT_Z = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("Z"))
 
@@ -66,8 +68,8 @@ def _module(name: str) -> str:
 def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
     """archivey recognises the format from its own copy where the package is missing, so
     the copy has to be right. ``speedup_codecs`` is archivey's alone, and so are
-    ``probe``, a check of its own that stands in for a signature, and the search behind
-    a stub, which archivey runs itself."""
+    ``probe``, a check of its own that stands in for a signature, the search behind a
+    stub, which archivey runs itself, and what it says of a replacement reader."""
     module = _module(name)
     path = PACKAGES[name] / "src" / module / "archivey-manifest.toml"
     manifest = read_manifest(path.read_bytes(), package=module)
@@ -82,6 +84,7 @@ def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
             stub_validator=None,
             stub_parser_scans=False,
             replaceable=False,
+            refused_for_replacement=None,
         )
         for hint in HINTED_FORMATS
         if hint.handler == name
@@ -229,6 +232,14 @@ def test_an_rpm_without_the_package_is_refused_by_name(tmp_path: Path) -> None:
         (lambda: ArchiveFormat.PBZX, PBZX, "archivey_package_formats.PBZX"),
         (lambda: StreamFormat.PBZX, PBZX.stream, 'StreamFormat("pbzx")'),
         (lambda: ArchiveFormat.Z, DOT_Z, "archivey_legacy_formats.Z"),
+        (lambda: ArchiveFormat.ISO, ISO, "archivey_disk_images.ISO"),
+        (lambda: ContainerFormat.ISO, ISO.container, 'ContainerFormat("iso")'),
+        (lambda: ArchiveFormat.SQUASHFS, SQUASHFS, "archivey_disk_images.SQUASHFS"),
+        (
+            lambda: ContainerFormat.SQUASHFS,
+            SQUASHFS.container,
+            'ContainerFormat("squashfs")',
+        ),
         (lambda: StreamFormat.UNIX_COMPRESS, DOT_Z.stream, 'StreamFormat("Z")'),
     ],
 )
@@ -238,8 +249,13 @@ def test_a_moved_constant_works_and_warns(
     with pytest.warns(DeprecationWarning, match=re.escape(instead)) as caught:
         assert read() == value
     [warning] = caught
-    package = "legacy" if value in (DOT_Z, DOT_Z.stream) else "package"
-    assert f"archivey-{package}-formats" in str(warning.message)
+    if value in (DOT_Z, DOT_Z.stream):
+        package = "archivey-legacy-formats"
+    elif value in (ISO, ISO.container, SQUASHFS, SQUASHFS.container):
+        package = "archivey-disk-images"
+    else:
+        package = "archivey-package-formats"
+    assert package in str(warning.message)
     assert warning.filename == __file__
 
 

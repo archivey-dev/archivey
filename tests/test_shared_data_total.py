@@ -118,7 +118,7 @@ _BUILDERS = {
 _FORMATS = {
     "xar-stored": ArchiveFormat("xar"),
     "xar-gzip": ArchiveFormat("xar"),
-    "iso": ArchiveFormat.ISO,
+    "iso": ArchiveFormat("iso"),
     "rpm": ArchiveFormat("rpm"),
     "tar-hardlinks": ArchiveFormat.TAR_GZ,
     "tar-symlinks": ArchiveFormat.TAR_GZ,

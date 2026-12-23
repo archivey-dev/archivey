@@ -313,7 +313,7 @@ def _sfx_zip() -> bytes:
         pytest.param(
             _hybrid_iso,
             Magic(510, b"\x55\xaa"),
-            ArchiveFormat.ISO,
+            ArchiveFormat("iso"),
             id="far-magic",
             marks=requires("pycdlib"),
         ),

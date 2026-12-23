@@ -62,6 +62,7 @@ from archivey.internal.format_table import replaceable_containers
 from archivey.internal.open_names import core_names
 from archivey.types import OptionalLibrary
 from tests.conftest import requires
+from tests.iso_util import raw_image as _raw_sector_image
 from tests.pkg_samples import PRODUCT as _PKG
 from tests.test_codec_api import TAR_TOY, TOY, ToyHandler, toy_compress
 from tests.test_format_api import _ENTRIES, _MAGIC, _plugin_with, build_toya
@@ -72,7 +73,6 @@ from tests.test_format_api_sequential import (
     ToysReader,
     build_toys,
 )
-from tests.test_iso_raw_sectors import _image as _raw_sector_image
 from tests.test_sfx import _pe_stub
 
 C = ContainerFormat
@@ -194,8 +194,8 @@ def test_archivey_config_refuses_a_policy_of_the_wrong_type() -> None:
         ),
         (
             {"exclude": {C.RAR}, "providers": {"archivey"}},
-            [ArchiveFormat.ZIP, ArchiveFormat.ISO],
-            [ArchiveFormat.RAR],
+            [ArchiveFormat.ZIP, ArchiveFormat.DMG],
+            [ArchiveFormat.RAR, ArchiveFormat("iso")],
         ),
     ],
 )
@@ -903,7 +903,7 @@ def test_unused_arguments_name_the_replacement_not_the_format(tmp_path: Path) ->
 
 
 class _RecordingIsoPlugin(IndexedFormatHandler):
-    format = ArchiveFormat.ISO
+    format = ArchiveFormat("iso")
 
     def open(self, source: ReaderSource, context: ReaderContext) -> _StdlibZipReader:
         _opened.append(type(self).__name__)
@@ -913,7 +913,9 @@ class _RecordingIsoPlugin(IndexedFormatHandler):
 def test_a_replacement_is_not_given_a_raw_sector_image(tmp_path: Path) -> None:
     path = tmp_path / "disc.bin"
     path.write_bytes(_raw_sector_image(mode=1))
-    config = ArchiveyConfig(formats=FormatPolicy(replace={C.ISO: _RecordingIsoPlugin}))
+    config = ArchiveyConfig(
+        formats=FormatPolicy(replace={C("iso"): _RecordingIsoPlugin})
+    )
     # A Mode 1 image, which the built-in reader opens: a replacement is refused it.
     with pytest.raises(
         UnsupportedFeatureError,
@@ -929,18 +931,18 @@ def test_the_containers_a_plugin_can_replace() -> None:
         C.ZIP,
         C.SEVEN_Z,
         C.RAR,
-        C.ISO,
-        C.SQUASHFS,
+        C("iso"),
+        C("squashfs"),
         C("xar"),
         C("cab"),
-        C.LHA,
-        C.ARJ,
+        C("lha"),
+        C("arj"),
         C.DMG,
     }
 
 
 class _RecordingSquashfsPlugin(IndexedFormatHandler):
-    format = ArchiveFormat.SQUASHFS
+    format = ArchiveFormat("squashfs")
 
     def open(self, source: ReaderSource, context: ReaderContext) -> _StdlibZipReader:
         _opened.append(type(self).__name__)
@@ -949,7 +951,7 @@ class _RecordingSquashfsPlugin(IndexedFormatHandler):
 
 def test_a_squashfs_image_reaches_its_replacement() -> None:
     config = ArchiveyConfig(
-        formats=FormatPolicy(replace={C.SQUASHFS: _RecordingSquashfsPlugin})
+        formats=FormatPolicy(replace={C("squashfs"): _RecordingSquashfsPlugin})
     )
     image = Path(__file__).parent / "fixtures" / "squashfs" / "gzip.sqfs"
     with pytest.raises(AssertionError, match="reached"):

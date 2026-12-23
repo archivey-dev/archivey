@@ -12,9 +12,9 @@ import io
 from pathlib import Path
 
 import pytest
+from archivey_disk_images import ISO
 
 from archivey import (
-    ArchiveFormat,
     CorruptionError,
     DiagnosticCode,
     TruncatedError,
@@ -23,45 +23,11 @@ from archivey import (
     open_archive,
 )
 from tests.conftest import requires
+from tests.iso_util import (
+    raw_image as _image,
+    to_raw,
+)
 from tests.streams_util import hold_views
-
-_SYNC = b"\x00" + b"\xff" * 10 + b"\x00"
-
-
-def _sector(index: int, *, mode: int, form2: bool = False, size: int = 2352) -> bytes:
-    """One raw sector: sync, BCD MSF address, mode byte, payload, zeroed EDC/ECC."""
-    lba = index + 150  # the two-second pregap every MSF address counts from
-    minute, rest = divmod(lba, 75 * 60)
-    second, frame = divmod(rest, 75)
-    msf = bytes(int(str(v), 16) for v in (minute, second, frame))
-    header = _SYNC + msf + bytes([mode])
-    if mode == 2:
-        submode = 0x20 if form2 else 0x08
-        body = bytes([0, 0, submode, 0]) * 2 + b"D" * (2324 if form2 else 2048)
-    else:
-        body = b"D" * 2048
-    sector = header + body
-    sector += b"\x00" * (2352 - len(sector))
-    return sector + b"\x00" * (size - 2352)
-
-
-def _image(
-    *, mode: int, form2: bool = False, size: int = 2352, count: int = 4
-) -> bytes:
-    return b"".join(_sector(i, mode=mode, form2=form2, size=size) for i in range(count))
-
-
-def to_raw(iso: bytes, *, mode: int = 1, size: int = 2352, first: int = 0) -> bytes:
-    """``iso`` written as a raw sector image: each 2048-byte block in a whole sector,
-    the first one at address ``first``."""
-    out = []
-    for index in range(0, len(iso), 2048):
-        sector = bytearray(_sector(first + index // 2048, mode=mode, size=size))
-        offset = 16 if mode == 1 else 24
-        sector[offset : offset + 2048] = iso[index : index + 2048].ljust(2048, b"\0")
-        out.append(bytes(sector))
-    return b"".join(out)
-
 
 _CASES = [
     pytest.param(
@@ -108,22 +74,14 @@ def test_raw_sector_image_is_detected_as_iso(tmp_path: Path) -> None:
     path = tmp_path / "disc.bin"
     path.write_bytes(_image(mode=1))
     info = detect_format(path)
-    assert info.format == ArchiveFormat.ISO
+    assert info.format == ISO
     assert info.detected_by == "magic"
 
 
 def test_explicit_iso_format_refuses_too() -> None:
     data = _image(mode=7)
     with pytest.raises(UnsupportedFeatureError, match="raw CD sector image"):
-        open_archive(io.BytesIO(data), format=ArchiveFormat.ISO)
-
-
-def test_the_probe_restores_the_stream_position() -> None:
-    from archivey.internal.backends.iso_reader import raw_layout_of
-
-    stream = io.BytesIO(b"\x00" * 4096)
-    assert raw_layout_of(stream) is None
-    assert stream.tell() == 0
+        open_archive(io.BytesIO(data), format=ISO)
 
 
 def test_a_mode_2_form_2_image_is_refused_by_name(tmp_path: Path) -> None:
@@ -182,7 +140,7 @@ def test_a_data_image_reads_like_the_plain_iso(
     assert _contents(raw) == expected
     assert _contents(io.BytesIO(raw.read_bytes())) == expected
     with open_archive(raw) as archive:
-        assert archive.format == ArchiveFormat.ISO
+        assert archive.format == ISO
         assert archive.diagnostics.retained == ()
 
 
@@ -247,7 +205,7 @@ def test_a_cut_image_fails_the_member_at_the_cut(tmp_path: Path) -> None:
 
 
 def test_raw_ranges_cover_whole_sectors() -> None:
-    from archivey.internal.backends.cd_sectors import RawSectorLayout
+    from archivey_disk_images.cd_sectors import RawSectorLayout
 
     layout = RawSectorLayout(mode=1, form2=False, sector_size=2352)
     assert layout.raw_range(0, 1) == (0, 2352)
@@ -263,7 +221,7 @@ def test_a_cooked_view_releases_its_views_of_the_buffer(
     dropped view only at a collection, so a view still alive makes the resize raise
     ``BufferError``. ``hold_views`` keeps every view alive, the cast one included,
     which shows that on CPython too."""
-    from archivey.internal.backends import cd_sectors
+    from archivey_disk_images import cd_sectors
 
     held = hold_views(monkeypatch, cd_sectors)
     data = bytes(range(256)) * 8

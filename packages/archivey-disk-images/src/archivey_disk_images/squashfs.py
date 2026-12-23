@@ -68,7 +68,6 @@ from archivey.formats import (
 from archivey.terminal import quoted
 from archivey.types import (
     EXTRA_SPECIAL_FILE_TYPE,
-    ArchiveFormat,
     ArchiveInfoExtra,
     ArchiveMember,
     CompressionAlgorithm,
@@ -76,6 +75,7 @@ from archivey.types import (
     SquashfsExtra,
     StreamFormat,
 )
+from archivey_disk_images import SQUASHFS
 
 MAGIC = b"hsqs"
 _SWAPPED_MAGIC = b"sqsh"  # big-endian images, written by SquashFS 3 and older
@@ -1119,7 +1119,7 @@ class _MetadataCursor:
 class SquashfsHandler(IndexedFormatHandler):
     """SquashFS 4.0 images: ``.squashfs``, ``.sqfs`` and snap packages."""
 
-    format = ArchiveFormat.SQUASHFS
+    format = SQUASHFS
     extra_keys = (
         SquashfsExtra.COMPRESSOR,
         SquashfsExtra.BLOCK_SIZE,

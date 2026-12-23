@@ -16,13 +16,13 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from archivey_disk_images.cd_sectors import raw_sector_layout, sector_address
+from archivey_disk_images.cd_sessions import last_session_source
 
 from archivey import DiagnosticCode, open_archive
 from archivey.formats import ReaderSource
-from archivey.internal.backends.cd_sectors import raw_sector_layout, sector_address
-from archivey.internal.backends.cd_sessions import last_session_source
 from tests.conftest import requires, requires_binary
-from tests.test_iso_raw_sectors import _sector, to_raw
+from tests.iso_util import raw_sector as _sector, to_raw
 
 _FIRST_GAP = 11_400
 _LATER_GAP = 6_900

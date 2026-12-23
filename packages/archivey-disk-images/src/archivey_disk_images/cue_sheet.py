@@ -46,7 +46,9 @@ from typing import TYPE_CHECKING, BinaryIO, Protocol
 
 from archivey.exceptions import CorruptionError, TruncatedError, UnsupportedFeatureError
 from archivey.formats import ReaderSource
-from archivey.internal.backends.cd_sectors import (
+from archivey.terminal import quoted
+from archivey_disk_images import ISO
+from archivey_disk_images.cd_sectors import (
     HEADER_SIZE,
     LEAD_IN_SECTORS,
     USER_DATA_SIZE,
@@ -56,8 +58,6 @@ from archivey.internal.backends.cd_sectors import (
     data_sector_address,
     load_sectors,
 )
-from archivey.terminal import quoted
-from archivey.types import ArchiveFormat
 
 if TYPE_CHECKING:
     from archivey.formats import ReadProgress
@@ -186,7 +186,7 @@ def parse_cue(text: str) -> list[CueFile]:
                 raise UnsupportedFeatureError(
                     f"the .cue sheet has a track of mode {quoted(parts[1])}, which archivey "
                     "does not know",
-                    source_format=ArchiveFormat.ISO,
+                    source_format=ISO,
                 )
             previous = track_number
             track_number = int(parts[0])
@@ -247,7 +247,7 @@ class _TrackFile:
                 raise UnsupportedFeatureError(
                     f"the .cue sheet names {quoted(path.name)}, which is not a "
                     "regular file",
-                    source_format=ArchiveFormat.ISO,
+                    source_format=ISO,
                 )
         except BaseException:
             os.close(fd)
@@ -361,7 +361,7 @@ class DiscSource(ReaderSource):
                 f"CD sector {physical} is in no data track of the "
                 f"{'image' if self.hints else '.cue sheet'} (an audio track, a "
                 "pregap, or the gap between sessions)",
-                source_format=ArchiveFormat.ISO,
+                source_format=ISO,
                 archive_name=self._archive_name,
             )
         count = min(end - first, extent.lba + extent.count - physical)
@@ -377,7 +377,7 @@ class DiscSource(ReaderSource):
         if not data:
             raise TruncatedError(
                 f"{quoted(track_file.name)} ends inside track {extent.track}",
-                source_format=ArchiveFormat.ISO,
+                source_format=ISO,
                 archive_name=self._archive_name,
             )
         return data
@@ -449,7 +449,7 @@ def read_cue_text(path: Path, archive_name: str | None = None) -> str:
     if len(raw) > MAX_CUE_SIZE:
         raise UnsupportedFeatureError(
             f"{quoted(path.name)} is over {MAX_CUE_SIZE} bytes: not a .cue sheet",
-            source_format=ArchiveFormat.ISO,
+            source_format=ISO,
             archive_name=archive_name,
         )
     try:
@@ -471,7 +471,7 @@ def _open_files(cue_path: Path, files: list[CueFile]) -> list[_TrackFile]:
                 raise UnsupportedFeatureError(
                     f"the .cue sheet names {quoted(cue_file.name)}; only a file beside the "
                     "sheet is read",
-                    source_format=ArchiveFormat.ISO,
+                    source_format=ISO,
                 )
             path = _beside(cue_path.parent, cue_file.name)
             try:
@@ -488,7 +488,7 @@ def _open_files(cue_path: Path, files: list[CueFile]) -> list[_TrackFile]:
                 # error) propagate as they do for the archive's own path.
                 raise TruncatedError(
                     f"the .cue sheet names {quoted(cue_file.name)}, which is not beside it",
-                    source_format=ArchiveFormat.ISO,
+                    source_format=ISO,
                 ) from None
     except BaseException:
         _close_all(opened)
@@ -522,7 +522,7 @@ def _layout_extents(
         if len(sizes) > 1:
             raise UnsupportedFeatureError(
                 f"{quoted(cue_file.name)} holds tracks of different sector sizes",
-                source_format=ArchiveFormat.ISO,
+                source_format=ISO,
             )
         size = sizes.pop() if sizes else 2352
         file_sectors = track_file.size // size
@@ -615,7 +615,7 @@ def disc_source(
             raise UnsupportedFeatureError(
                 "the .cue sheet lists no data track (an audio CD): there is no "
                 "filesystem to list",
-                source_format=ArchiveFormat.ISO,
+                source_format=ISO,
                 archive_name=archive_name,
             )
         data_tracks = {e.track for e in extents}

@@ -247,7 +247,7 @@ def test_comparing_a_deep_tree_renders_no_path_per_directory(
 ) -> None:
     """Only a reported file's path is rendered, from its parent links; a path per
     directory of the unlisted tree made a deep chain quadratic."""
-    from archivey.internal.backends.iso_reader import IsoReader
+    from archivey_disk_images.iso import IsoReader
 
     real = IsoReader._joliet_text
     calls = 0

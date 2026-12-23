@@ -132,11 +132,13 @@ def test_what_the_enums_did_still_works_and_warns() -> None:
                 *(
                     ContainerFormat(name)
                     for name in (
+                        "iso",
                         "ar",
                         "deb",
                         "cpio",
                         "rpm",
                         "makeself",
+                        "squashfs",
                         "xar",
                         "pkg",
                         "cab",

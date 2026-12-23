@@ -10,11 +10,11 @@ import pytest
 fsspec = pytest.importorskip("fsspec")
 pycdlib = pytest.importorskip("pycdlib")
 
+from archivey_disk_images import iso9660  # noqa: E402
 from fsspec.implementations.memory import MemoryFileSystem  # noqa: E402
 
 from archivey import ArchiveyConfig, open_archive  # noqa: E402
 from archivey.internal import remote  # noqa: E402
-from archivey.internal.backends import iso9660  # noqa: E402
 
 
 def _image(directories: int) -> bytes:

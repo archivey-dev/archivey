@@ -75,6 +75,7 @@ jobs:
         # One folder per project, so each uploads in its own step (see the publish jobs).
         run: |
           uv build --out-dir dist/archivey
+          uv build packages/archivey-disk-images --out-dir dist/archivey-disk-images
           uv build packages/archivey-legacy-formats --out-dir dist/archivey-legacy-formats
           uv build packages/archivey-package-formats --out-dir dist/archivey-package-formats
           uv build packages/archivey-cli --out-dir dist/archivey-cli
@@ -115,6 +116,7 @@ jobs:
             fi
           }
           check dist/archivey/archivey-*.tar.gz ".gitignore CHANGELOG.md LICENSE PKG-INFO README.md pyproject.toml src"
+          check dist/archivey-disk-images/archivey_disk_images-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml src"
           check dist/archivey-legacy-formats/archivey_legacy_formats-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml src"
           check dist/archivey-package-formats/archivey_package_formats-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml src"
           check dist/archivey-cli/archivey_cli-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml"
@@ -154,6 +156,12 @@ jobs:
       # pins today's default. It still needs Trusted Publishing (no password:) and a
       # pypi.org URL: without either the action only warns, skips the attestation and
       # uploads anyway. The release checklist checks the provenance on PyPI.
+      - name: Publish archivey-disk-images
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/archivey-disk-images/
+          skip-existing: true
+          attestations: true
       - name: Publish archivey-legacy-formats
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
@@ -196,6 +204,13 @@ jobs:
         with:
           name: dist
           path: dist/
+      - name: Publish archivey-disk-images
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/archivey-disk-images/
+          skip-existing: true
+          attestations: true
       - name: Publish archivey-legacy-formats
         uses: pypa/gh-action-pypi-publish@release/v1
         with:

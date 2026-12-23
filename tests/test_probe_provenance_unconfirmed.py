@@ -269,7 +269,8 @@ def test_extension_corroborates_rejects_cross_container_stream_match() -> None:
         _extension_corroborates((ArchiveFormat.TAR, "tar"), ArchiveFormat.ZIP) is False
     )
     assert (
-        _extension_corroborates((ArchiveFormat.RAR, "rar"), ArchiveFormat.ISO) is False
+        _extension_corroborates((ArchiveFormat.RAR, "rar"), ArchiveFormat("iso"))
+        is False
     )
     # Still true for what it is for.
     assert (

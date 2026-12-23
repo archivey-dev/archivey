@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, BinaryIO
 
 from archivey.exceptions import CorruptionError, UnsupportedFeatureError
 from archivey.formats import ReaderSource
-from archivey.types import ArchiveFormat
+from archivey_disk_images import ISO
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -201,14 +201,14 @@ class _SectorChecker:
                 f"{self.where} {index} is a Mode 2 Form 2 sector (video or audio, as "
                 "on a Video CD or in a CD-XA file); its payload is not ISO 9660 data, "
                 "and reading it is not supported.",
-                source_format=ArchiveFormat.ISO,
+                source_format=ISO,
                 archive_name=self.archive_name,
             )
         raise CorruptionError(
             f"{self.where} {index} is not a {self.layout.describe()} data sector: "
             f"{problem}. The data track may end before this point (a later track "
             "needs the .cue sheet), or the image is damaged.",
-            source_format=ArchiveFormat.ISO,
+            source_format=ISO,
             archive_name=self.archive_name,
         )
 

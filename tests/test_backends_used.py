@@ -73,7 +73,7 @@ def test_a_replacement_plugin_is_named_by_its_class(tmp_path: Path) -> None:
 
 
 def test_a_handler_archivey_ships_is_archivey() -> None:
-    from archivey.internal.backends.iso_reader import IsoHandler
+    from archivey_disk_images.iso import IsoHandler
 
     assert handler_name(IsoHandler) == "archivey"
     assert handler_name(StdlibZipPlugin()) == "tests.test_format_policy.StdlibZipPlugin"

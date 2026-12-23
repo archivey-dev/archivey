@@ -65,13 +65,13 @@ def test_set_project_version_on_the_real_files() -> None:
         new = release.set_project_version(text, "9.8.7")
         assert release.project_version(new) == "9.8.7"
         # Only the version line and the requirements on the release's packages change:
-        # two packages in archivey's two extras, or the other package's one.
+        # three packages in archivey's two extras, or the other package's one.
         changed = [
             (a, b)
             for a, b in zip(text.splitlines(), new.splitlines(), strict=True)
             if a != b
         ]
-        assert len(changed) == (5 if path == release.ROOT_PYPROJECT else 2)
+        assert len(changed) == (7 if path == release.ROOT_PYPROJECT else 2)
     cli = release.set_project_version(
         release.CLI_PYPROJECT.read_text(encoding="utf-8"), "9.8.7"
     )
@@ -326,6 +326,7 @@ def test_dry_run_start_prints_the_steps_in_order(
     assert steps == [
         ["git", "switch"],
         ["write", "pyproject.toml"],
+        ["write", "packages/archivey-disk-images/pyproject.toml"],
         ["write", "packages/archivey-legacy-formats/pyproject.toml"],
         ["write", "packages/archivey-package-formats/pyproject.toml"],
         ["write", "packages/archivey-cli/pyproject.toml"],

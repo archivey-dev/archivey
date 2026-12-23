@@ -72,7 +72,7 @@ class _OptionalPresentBackend(ReadBackend):
 
 
 class _OptionalMissingBackend(ReadBackend):
-    FORMATS = (ArchiveFormat.ISO,)
+    FORMATS = (ArchiveFormat("iso"),)
     OPTIONAL_DEPENDENCY = "a_package_that_does_not_exist_xyz"
     INSTALL_HINT = "pip install archivey[recommended]"
 
@@ -110,10 +110,10 @@ def test_optional_missing_backend_is_known_but_unavailable(
     registry: BackendRegistry,
 ) -> None:
     # Registered regardless of its dependency: present in "known", absent from "supported".
-    assert ArchiveFormat.ISO in registry.list_known_formats()
-    assert ArchiveFormat.ISO not in registry.list_supported_formats()
+    assert ArchiveFormat("iso") in registry.list_known_formats()
+    assert ArchiveFormat("iso") not in registry.list_supported_formats()
 
-    avail = registry.format_availability(ArchiveFormat.ISO)
+    avail = registry.format_availability(ArchiveFormat("iso"))
     assert avail.support is FormatSupport.NONE
     assert len(avail.missing) == 1
     assert avail.missing[0].name == "a_package_that_does_not_exist_xyz"
@@ -142,7 +142,7 @@ def test_reader_for_missing_dependency_raises_with_hint(
     registry: BackendRegistry,
 ) -> None:
     with pytest.raises(PackageNotInstalledError) as excinfo:
-        registry.reader_for_format(ArchiveFormat.ISO)
+        registry.reader_for_format(ArchiveFormat("iso"))
     msg = str(excinfo.value)
     assert "a_package_that_does_not_exist_xyz" in msg
     assert "archivey[recommended]" in msg
@@ -303,10 +303,10 @@ def test_iso_needs_no_optional_package(monkeypatch: pytest.MonkeyPatch) -> None:
     from archivey.internal import registry as registry_module
 
     monkeypatch.setattr(registry_module, "_optional", lambda name: None)
-    avail = format_availability(ArchiveFormat.ISO)
+    avail = format_availability(ArchiveFormat("iso"))
     assert avail.support is FormatSupport.FULL
     assert not avail.missing
-    assert ArchiveFormat.ISO in list_supported_formats()
+    assert ArchiveFormat("iso") in list_supported_formats()
 
 
 # ---------------------------------------------------------------------------
@@ -430,7 +430,7 @@ def test_required_source_survives_a_missing_dependency(
     monkeypatch.setattr(
         "archivey.internal.registry._optional", lambda name: None, raising=True
     )
-    availability = format_availability(ArchiveFormat.ISO)
+    availability = format_availability(ArchiveFormat("iso"))
     assert availability.required_source is StreamCapability.SEEKABLE
 
 
@@ -457,7 +457,7 @@ def test_a_piped_iso_with_no_optional_package_is_refused_as_a_pipe(
     image = bytes(0x8001) + b"CD001" + bytes(0x1000)
     with pytest.raises(StreamNotSeekableError, match="in any mode") as ei:
         open_archive(_NonSeekable(image), streaming=streaming)
-    assert ei.value.source_format == ArchiveFormat.ISO
+    assert ei.value.source_format == ArchiveFormat("iso")
 
 
 @pytest.mark.parametrize("fmt", _SEEK_ONLY_FORMATS, ids=lambda f: f.display_name)
@@ -476,7 +476,7 @@ def test_the_read_once_refusal_does_not_depend_on_optional_packages(
     ("fmt", "reason"),
     [
         (ArchiveFormat.SEVEN_Z, "its index is at the end of the file"),
-        (ArchiveFormat.ISO, "at absolute offsets in the image"),
+        (ArchiveFormat("iso"), "at absolute offsets in the image"),
     ],
     ids=["7z", "ISO"],
 )
@@ -619,7 +619,7 @@ def test_availability_of_a_missing_extra_does_not_reimport_per_call(
     try:
         for _ in range(5):
             registry.list_supported_formats()
-            registry.format_availability(ArchiveFormat.ISO)
+            registry.format_availability(ArchiveFormat("iso"))
         assert calls.count("a_package_that_does_not_exist_xyz") == 1
     finally:
         registry_module._optional.cache_clear()

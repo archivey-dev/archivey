@@ -316,7 +316,10 @@ def test_a_zisofs_block_decoder_gives_its_child_back(
     """Each zisofs block gets a decoder of its own, used once and dropped; each gives
     its child back when the block is read."""
     pytest.importorskip("pycdlib")
-    from tests.test_iso import _ZISOFS_PLAIN, _zisofs_image
+    from tests.iso_util import (
+        ZISOFS_PLAIN as _ZISOFS_PLAIN,
+        zisofs_image as _zisofs_image,
+    )
 
     made = _keep_every_child(monkeypatch)
     config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)

@@ -79,11 +79,11 @@ def _legacy_zip(*, descriptor: bool = False) -> bytes:
 
 
 def test_exclude_takes_compression_methods() -> None:
-    policy = FormatPolicy(exclude={A.IMPLODE, ContainerFormat.ISO})
-    assert policy.exclude == frozenset({A.IMPLODE, ContainerFormat.ISO})
+    policy = FormatPolicy(exclude={A.IMPLODE, ContainerFormat("iso")})
+    assert policy.exclude == frozenset({A.IMPLODE, ContainerFormat("iso")})
     # A method is about members, not the file opened.
     assert policy.allows(ArchiveFormat.ZIP)
-    assert not policy.allows(ArchiveFormat.ISO)
+    assert not policy.allows(ArchiveFormat("iso"))
 
 
 @pytest.mark.parametrize(
@@ -279,7 +279,7 @@ def test_the_common_preset_is_pinned() -> None:
         (ArchiveFormat.SEVEN_Z, True),
         (ArchiveFormat.RAR, True),
         (ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BZIP2), True),
-        (ArchiveFormat.ISO, False),
+        (ArchiveFormat("iso"), False),
         (ArchiveFormat("cab"), False),
         (DOT_Z, False),
         (ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZ4), False),

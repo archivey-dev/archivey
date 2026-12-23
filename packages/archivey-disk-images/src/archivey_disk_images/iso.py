@@ -60,6 +60,7 @@ from typing import (
     TYPE_CHECKING,
     BinaryIO,
     Literal,
+    NoReturn,
     TypeVar,
     cast,
 )
@@ -99,7 +100,20 @@ from archivey.formats import (
     str_retained_bytes,
     unix_member_type,
 )
-from archivey.internal.backends.cd_sectors import (
+from archivey.terminal import quoted
+from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
+    ArchiveInfoExtra,
+    ArchiveMember,
+    CompressionAlgorithm,
+    CompressionMethod,
+    IsoExtra,
+    MemberExtra,
+    MemberType,
+    StreamFormat,
+)
+from archivey_disk_images import ISO
+from archivey_disk_images.cd_sectors import (
     PROBE_SIZE,
     RAW_SECTOR_SYNC,
     USER_DATA_SIZE,
@@ -108,14 +122,14 @@ from archivey.internal.backends.cd_sectors import (
     cooked_source,
     raw_sector_layout,
 )
-from archivey.internal.backends.cd_sessions import last_session_source
-from archivey.internal.backends.cue_sheet import (
+from archivey_disk_images.cd_sessions import last_session_source
+from archivey_disk_images.cue_sheet import (
     DiscSource,
     disc_source,
     parse_cue,
     read_cue_text,
 )
-from archivey.internal.backends.iso9660 import (
+from archivey_disk_images.iso9660 import (
     JOLIET_TREE,
     PRIMARY_TREE,
     IsoEntry,
@@ -128,26 +142,13 @@ from archivey.internal.backends.iso9660 import (
     date_value,
     iter_tree,
 )
-from archivey.internal.backends.udf import (
+from archivey_disk_images.udf import (
     Span,
     UdfEntry,
     UdfName,
     UdfVolume,
     has_volume_recognition,
     udf_timestamp,
-)
-from archivey.terminal import quoted
-from archivey.types import (
-    EXTRA_SPECIAL_FILE_TYPE,
-    ArchiveFormat,
-    ArchiveInfoExtra,
-    ArchiveMember,
-    CompressionAlgorithm,
-    CompressionMethod,
-    IsoExtra,
-    MemberExtra,
-    MemberType,
-    StreamFormat,
 )
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
@@ -718,7 +719,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         self._context = context
         self._source = source
         self._archive_name = context.archive_name
-        self._format = ArchiveFormat.ISO
+        self._format = ISO
         encoding = context.encoding
         config = context.config
         self._encoding = encoding
@@ -2311,53 +2312,13 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         self._release_archive_handles()
 
 
-def raw_layout_of(source: BinaryIO) -> RawSectorLayout | None:
-    """The layout of a raw CD sector image, or ``None`` if ``source`` is not one.
+def _refuse_raw_sectors(layout: RawSectorLayout, archive_name: str | None) -> NoReturn:
+    """Raise ``UnsupportedFeatureError`` for a raw CD sector image that cannot be read.
 
-    ``source`` is left at the position it was handed in at.
+    Mode 1 and Mode 2 Form 1 images are read, through ``cd_sectors.cooked_source``. A
+    Form 2 image holds no filesystem, and an unknown mode or an image too short to show
+    its sector size is not read.
     """
-    start = source.tell()
-    try:
-        head = source.read(PROBE_SIZE)
-    finally:
-        source.seek(start)
-    return raw_sector_layout(head)
-
-
-def check_raw_sectors(
-    source: BinaryIO, archive_name: str | None, replaced: bool
-) -> str | None:
-    """The ISO entry's ``before_open`` check (``format_table.HandlerEntry``): for a
-    replacement reader (``replaced``), ``"a raw CD sector image"`` when ``source`` is
-    one, which ``open_archive`` refuses, since only this reader strips the sectors;
-    for this reader, :func:`refuse_raw_sector_image`."""
-    if replaced:
-        return None if raw_layout_of(source) is None else "a raw CD sector image"
-    refuse_raw_sector_image(source, ArchiveFormat.ISO, archive_name)
-    return None
-
-
-def refuse_raw_sector_image(
-    source: BinaryIO,
-    format: ArchiveFormat,
-    archive_name: str | None,
-) -> None:
-    """Raise ``UnsupportedFeatureError`` if ``source`` is a raw CD sector image that
-    cannot be read.
-
-    Mode 1 and Mode 2 Form 1 images are read by the built-in reader, through
-    ``cd_sectors.cooked_source``. A Form 2 image holds no filesystem, and an unknown
-    mode or an image too short to show its sector size is not read.
-
-    Called by :func:`check_raw_sectors`, the ISO entry's ``before_open`` check, which
-    ``open_archive`` runs on a seekable source resolved as ISO before the backend opens
-    it, so the refusal names the layout rather than a structure the reader cannot
-    find. For a replacement reader, ``check_raw_sectors`` reports any raw image
-    instead and ``open_archive`` refuses it.
-    """
-    layout = raw_layout_of(source)
-    if layout is None or layout.readable:
-        return
     if layout.form2:
         what = (
             "Its sectors carry video or audio, not an ISO 9660 filesystem, so there is "
@@ -2372,7 +2333,7 @@ def refuse_raw_sector_image(
     raise UnsupportedFeatureError(
         f"The file is a raw CD sector image ({layout.describe()}), not an ISO 9660 "
         f"image. {what}",
-        source_format=format,
+        source_format=ISO,
         archive_name=archive_name,
     )
 
@@ -2438,7 +2399,7 @@ class IsoHandler(IndexedFormatHandler):
     """ISO 9660 images (plain, Joliet, Rock Ridge and UDF), read through
     ``archivey.formats``; no optional package."""
 
-    format = ArchiveFormat.ISO
+    format = ISO
     extra_keys = (
         IsoExtra.VERSION,
         IsoExtra.NAMESPACE,
@@ -2461,8 +2422,8 @@ class IsoHandler(IndexedFormatHandler):
         # Sequence with "BEA01" where an ISO 9660 image has its primary descriptor.
         Magic(32769, b"BEA01"),
         # A raw CD sector dump (a ``.bin``). Mode 1 and Mode 2 Form 1 are read through
-        # ``cooked_source``; other layouts are refused by name in open_archive (see
-        # refuse_raw_sector_image) rather than failing detection.
+        # ``cooked_source``; other layouts are refused by name (``_refuse_raw_sectors``)
+        # rather than failing detection.
         Magic(0, RAW_SECTOR_SYNC),
     )
     uses_encoding = True  # for Rock Ridge and plain names that are not valid UTF-8
@@ -2474,14 +2435,7 @@ class IsoHandler(IndexedFormatHandler):
     def open(self, source: ReaderSource, context: ReaderContext) -> IsoReader:
         layout = raw_sector_layout(source.read_at(0, PROBE_SIZE))
         if layout is not None and not layout.readable:
-            # open_archive refuses these first; this covers a caller that reaches
-            # the handler some other way.
-            raise UnsupportedFeatureError(
-                f"The file is a raw CD sector image ({layout.describe()}) that "
-                "cannot be read as an ISO 9660 image.",
-                source_format=ArchiveFormat.ISO,
-                archive_name=context.archive_name,
-            )
+            _refuse_raw_sectors(layout, context.archive_name)
         cue = _cue_for(source.path, layout is not None)
         if (
             cue is None
@@ -2497,7 +2451,7 @@ class IsoHandler(IndexedFormatHandler):
                 "A .cue sheet is read only from a local path: its track files are "
                 "found on disk beside it. Open the .cue by its path, or open the "
                 "track file itself.",
-                source_format=ArchiveFormat.ISO,
+                source_format=ISO,
                 archive_name=context.archive_name,
             )
         if cue is not None:

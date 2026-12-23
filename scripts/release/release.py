@@ -45,7 +45,11 @@ ROOT = Path(__file__).resolve().parents[2]
 ROOT_PYPROJECT = ROOT / "pyproject.toml"
 FORMATS_PYPROJECTS = tuple(
     ROOT / "packages" / name / "pyproject.toml"
-    for name in ("archivey-legacy-formats", "archivey-package-formats")
+    for name in (
+        "archivey-disk-images",
+        "archivey-legacy-formats",
+        "archivey-package-formats",
+    )
 )
 CLI_PYPROJECT = ROOT / "packages" / "archivey-cli" / "pyproject.toml"
 CHANGELOG = ROOT / "CHANGELOG.md"
@@ -63,7 +67,7 @@ _PROJECT_VERSION_RE = re.compile(r'^(version = ")([^"]+)(")$', re.MULTILINE)
 #: The requirements between the packages released together: the CLI's on archivey, and
 #: archivey's extras and the format packages on each other.
 _PIN_RE = re.compile(
-    r'("archivey(?:\[recommended\]==|(?:-(?:legacy|package)-formats)?~=))([^"]+)(")'
+    r'("archivey(?:\[recommended\]==|(?:-(?:disk-images|(?:legacy|package)-formats))?~=))([^"]+)(")'
 )
 _UNRELEASED_RE = re.compile(r"^## \[Unreleased\][^\n]*\n", re.MULTILINE)
 _HEADING_RE = re.compile(r"^## \[", re.MULTILINE)

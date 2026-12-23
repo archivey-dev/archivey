@@ -62,7 +62,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from typing import NamedTuple, Protocol
 
 from archivey.exceptions import CorruptionError, TruncatedError
-from archivey.types import ArchiveFormat
+from archivey_disk_images import ISO
 
 # ECMA-119 6.2.1 and 8.1: the volume descriptors start at sector 16 and take one
 # 2048-byte sector each, whatever the logical block size.
@@ -338,7 +338,7 @@ class IsoVolume:
     def _corrupt(self, detail: str) -> CorruptionError:
         return CorruptionError(
             f"Error reading ISO image: {detail}",
-            source_format=ArchiveFormat.ISO,
+            source_format=ISO,
             archive_name=self._archive_name,
         )
 
@@ -358,7 +358,7 @@ class IsoVolume:
         return TruncatedError(
             f"Error reading ISO image: the image ends before its own structures do: "
             f"{sizes} ({what} is cut short)",
-            source_format=ArchiveFormat.ISO,
+            source_format=ISO,
             archive_name=self._archive_name,
         )
 

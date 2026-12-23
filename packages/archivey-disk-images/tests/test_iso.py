@@ -15,9 +15,12 @@ from pathlib import Path
 from typing import IO, Any
 
 import pytest
+from archivey_disk_images import ISO
+from archivey_disk_images.iso import (
+    _strip_version,
+)
 
 from archivey import (
-    ArchiveFormat,
     DiagnosticCode,
     MemberType,
     detect_format,
@@ -35,9 +38,6 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.iso_reader import (
-    _strip_version,
-)
 from archivey.internal.format_adapter import IndexedReaderAdapter
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.streamtools import (
@@ -47,6 +47,17 @@ from archivey.internal.streams.streamtools import (
 from archivey.types import CompressionAlgorithm, CompressionMethod, FormatSupport
 from tests.conftest import requires, requires_binary
 from tests.corruption_util import raises_corruption_not_truncation
+from tests.iso_util import (
+    UNKNOWN_ENTRY as _UNKNOWN_ENTRY,
+    ZISOFS_PLAIN as _ZISOFS_PLAIN,
+    build_iso as _build_iso,
+    build_rr_iso as _build_rr_iso,
+    latin1_names_with_joliet_image as _latin1_names_with_joliet_image,
+    replace_tf as _replace_tf,
+    zf_entry as _zf_entry,
+    zisofs as _zisofs,
+    zisofs_image as _zisofs_image,
+)
 from tests.streams_util import (
     FactSizedReadRecorder,
     NonSeekableBytesIO,
@@ -55,51 +66,6 @@ from tests.streams_util import (
 )
 
 pytestmark = requires("pycdlib")
-
-
-def _build_iso(*, rock_ridge: bool, joliet: bool) -> bytes:
-    """Build a small ISO with a file, a nested file, a directory, and (RR) a symlink."""
-    import pycdlib
-
-    iso = pycdlib.PyCdlib()
-    kwargs = {}
-    if rock_ridge:
-        kwargs["rock_ridge"] = "1.09"
-    if joliet:
-        kwargs["joliet"] = 3
-    iso.new(interchange_level=3, **kwargs)
-    iso.add_fp(
-        io.BytesIO(b"hello world"),
-        11,
-        "/FILE.TXT;1",
-        rr_name="file.txt" if rock_ridge else None,
-        joliet_path="/file.txt" if joliet else None,
-    )
-    iso.add_fp(
-        io.BytesIO(b""),
-        0,
-        "/EMPTY.TXT;1",
-        rr_name="empty.txt" if rock_ridge else None,
-        joliet_path="/empty.txt" if joliet else None,
-    )
-    iso.add_directory(
-        "/DIR",
-        rr_name="subdir" if rock_ridge else None,
-        joliet_path="/subdir" if joliet else None,
-    )
-    iso.add_fp(
-        io.BytesIO(b"nested!"),
-        7,
-        "/DIR/N.TXT;1",
-        rr_name="n.txt" if rock_ridge else None,
-        joliet_path="/subdir/n.txt" if joliet else None,
-    )
-    if rock_ridge:
-        iso.add_symlink("/SYM.TXT;1", "sym", "file.txt")
-    out = io.BytesIO()
-    iso.write_fp(out)
-    iso.close()
-    return out.getvalue()
 
 
 @pytest.fixture
@@ -116,7 +82,7 @@ def rock_ridge_iso(tmp_path: Path) -> Path:
 
 def test_iso_detected_by_extended_window() -> None:
     info = detect_format(io.BytesIO(_build_iso(rock_ridge=True, joliet=False)))
-    assert info.format == ArchiveFormat.ISO
+    assert info.format == ISO
     assert info.detected_by == "magic"  # CD001 at offset 32 769
 
 
@@ -127,7 +93,7 @@ def test_iso_detected_by_extended_window() -> None:
 
 def test_iso_cost(rock_ridge_iso: Path) -> None:
     with open_archive(rock_ridge_iso) as ar:
-        assert ar.format == ArchiveFormat.ISO
+        assert ar.format == ISO
         assert ar.cost.listing_cost == ListingCost.INDEXED
         assert ar.cost.access_cost == AccessCost.DIRECT
         assert ar.cost.stream_capability == StreamCapability.SEEKABLE
@@ -323,7 +289,7 @@ def test_password_is_accepted_and_recorded(rock_ridge_iso: Path) -> None:
 def test_non_seekable_iso_rejected() -> None:
     data = _build_iso(rock_ridge=True, joliet=False)
     with pytest.raises(StreamNotSeekableError):
-        open_archive(NonSeekableBytesIO(data), format=ArchiveFormat.ISO)
+        open_archive(NonSeekableBytesIO(data), format=ISO)
 
 
 # ---------------------------------------------------------------------------
@@ -431,7 +397,7 @@ def test_an_image_cut_inside_its_first_descriptor_is_truncated() -> None:
 
     truncated = _build_iso(rock_ridge=True, joliet=False)[:32780]
     with pytest.raises(TruncatedError, match="ends before"):
-        open_archive(io.BytesIO(truncated), format=ArchiveFormat.ISO)
+        open_archive(io.BytesIO(truncated), format=ISO)
 
 
 def test_a_path_table_that_does_not_parse_does_not_refuse_the_image() -> None:
@@ -444,7 +410,7 @@ def test_a_path_table_that_does_not_parse_does_not_refuse_the_image() -> None:
     # And a size larger than the whole image.
     struct.pack_into("<I", image, 16 * 2048 + 132, len(image) * 4)
     struct.pack_into(">I", image, 16 * 2048 + 136, len(image) * 4)
-    with open_archive(io.BytesIO(bytes(image)), format=ArchiveFormat.ISO) as ar:
+    with open_archive(io.BytesIO(bytes(image)), format=ISO) as ar:
         assert ar.read("file.txt") == b"hello world"
 
 
@@ -453,7 +419,7 @@ def test_a_cut_image_names_what_is_cut() -> None:
 
     truncated = _build_iso(rock_ridge=True, joliet=False)[:32780]
     with pytest.raises(TruncatedError) as excinfo:
-        open_archive(io.BytesIO(truncated), format=ArchiveFormat.ISO)
+        open_archive(io.BytesIO(truncated), format=ISO)
     assert "(volume descriptor is cut short)" in str(excinfo.value)
 
 
@@ -503,7 +469,7 @@ def test_a_directory_cycle_does_not_hang(
         byte_before_flip=byte_before_flip,
     )
     with pytest.raises(CorruptionError, match=_ISO_LOOP):
-        open_archive(io.BytesIO(image), format=ArchiveFormat.ISO)
+        open_archive(io.BytesIO(image), format=ISO)
 
 
 def _udf_file_identifiers(data: bytes | bytearray) -> list[int]:
@@ -571,7 +537,7 @@ def test_a_udf_directory_cycle_is_refused_at_open() -> None:
     """
     image = _udf_directory_cycle_image()
     with pytest.raises(CorruptionError, match=_UDF_LOOP):
-        open_archive(io.BytesIO(image), format=ArchiveFormat.ISO)
+        open_archive(io.BytesIO(image), format=ISO)
 
 
 def _udf_image_with_links(count: int) -> bytes:
@@ -695,7 +661,7 @@ def test_filesystem_oserror_propagates_unwrapped(tmp_path: Path) -> None:
     # unchanged, not be reclassified as CorruptionError (error-handling spec).
     missing = tmp_path / "does-not-exist.iso"
     with pytest.raises(FileNotFoundError):
-        open_archive(missing, format=ArchiveFormat.ISO)
+        open_archive(missing, format=ISO)
 
 
 # ---------------------------------------------------------------------------
@@ -704,7 +670,7 @@ def test_filesystem_oserror_propagates_unwrapped(tmp_path: Path) -> None:
 
 
 def test_iso_full_support_with_pycdlib() -> None:
-    assert format_availability(ArchiveFormat.ISO).support == FormatSupport.FULL
+    assert format_availability(ISO).support == FormatSupport.FULL
 
 
 def test_open_from_mid_positioned_stream(rock_ridge_iso: Path) -> None:
@@ -713,7 +679,7 @@ def test_open_from_mid_positioned_stream(rock_ridge_iso: Path) -> None:
     junk = b"J" * 51
     stream = io.BytesIO(junk + rock_ridge_iso.read_bytes())
     stream.seek(len(junk))
-    with open_archive(stream, format=ArchiveFormat.ISO) as ar:
+    with open_archive(stream, format=ISO) as ar:
         assert any(m.is_file for m in ar.members())
 
 
@@ -766,7 +732,7 @@ def test_directory_data_length_does_not_drive_the_allocation(length: str) -> Non
     )
 
     with raises_corruption_not_truncation():
-        open_archive(source, format=ArchiveFormat.ISO)
+        open_archive(source, format=ISO)
 
     assert source.requested, "the source was never read"
     # As in the TAR equivalent: a raw source sits under a ``BufferedReader`` whose
@@ -860,7 +826,7 @@ def test_a_refused_path_source_does_not_hold_its_handle(
 
     with _recording_opens(path, monkeypatch) as opened:
         with raises_corruption_not_truncation() as excinfo:
-            open_archive(path, format=ArchiveFormat.ISO)
+            open_archive(path, format=ISO)
         # The traceback is what pinned the handle; assert it is still here, so this
         # test cannot pass by the exception having been collected instead.
         assert excinfo.value.__traceback__ is not None
@@ -874,7 +840,7 @@ def test_a_failure_after_the_parse_releases(
     """The release guard covers the whole constructor, not just the parse: a raise
     from the trailing-data check, after the trees are parsed, still closes the
     reader's view. Injected, as no image reaches it."""
-    from archivey.internal.backends.iso_reader import IsoReader
+    from archivey_disk_images.iso import IsoReader
 
     def boom(self: object) -> None:
         raise CorruptionError("injected")
@@ -883,7 +849,7 @@ def test_a_failure_after_the_parse_releases(
 
     with _recording_opens(rock_ridge_iso, monkeypatch) as opened:
         with raises_corruption_not_truncation() as excinfo:
-            open_archive(rock_ridge_iso, format=ArchiveFormat.ISO)
+            open_archive(rock_ridge_iso, format=ISO)
         assert excinfo.value.__traceback__ is not None
         assert opened, "the reader did not open the path itself"
         assert [fp for fp in opened if not fp.closed] == []
@@ -933,19 +899,6 @@ def test_a_clean_image_is_unaffected(rock_ridge_iso: Path) -> None:
 
 
 # --- listing follows records, not names ----------------------------------------------
-
-
-def _build_rr_iso(populate: Callable[[Any], None]) -> bytes:
-    """A Rock Ridge image whose contents ``populate(iso)`` adds."""
-    import pycdlib
-
-    iso = pycdlib.PyCdlib()
-    iso.new(interchange_level=3, rock_ridge="1.09")
-    populate(iso)
-    out = io.BytesIO()
-    iso.write_fp(out)
-    iso.close()
-    return out.getvalue()
 
 
 def _two_rr_files(iso: Any) -> None:
@@ -1404,7 +1357,7 @@ def test_rock_ridge_long_form_tf_time_is_read() -> None:
     names were read."""
     from datetime import datetime, timedelta, timezone
 
-    from archivey.internal.backends.iso9660 import RawDate, date_value
+    from archivey_disk_images.iso9660 import RawDate, date_value
 
     # 2024-03-05 06:07:08.09, offset +8 (15-minute units: UTC+2).
     long_form = RawDate(b"2024030506070809" + struct.pack("=b", 8), True)
@@ -1968,7 +1921,7 @@ def _iso_cut_points(*, udf: bool) -> dict[str, int]:
     }
     if udf:
         assert image[18 * block + 1 : 18 * block + 6] == b"BEA01"
-        from archivey.internal.backends.udf import UdfVolume
+        from archivey_disk_images.udf import UdfVolume
 
         volume = UdfVolume(
             lambda offset, n: image[offset : offset + n],
@@ -2037,7 +1990,7 @@ def test_an_image_cut_inside_its_metadata_is_truncated(udf: bool, point: str) ->
     image = _three_file_image(udf=udf)
     cut = _iso_cut_points(udf=udf)[point]
     with pytest.raises(TruncatedError, match="ends before"):
-        open_archive(io.BytesIO(image[:cut]), format=ArchiveFormat.ISO)
+        open_archive(io.BytesIO(image[:cut]), format=ISO)
 
 
 @pytest.mark.parametrize("point", ["udf-last-anchor", "udf-file-data"])
@@ -2051,7 +2004,7 @@ def test_a_udf_image_cut_past_its_tree_opens(point: str) -> None:
 
     image = _three_file_image(udf=True)
     cut = _iso_cut_points(udf=True)[point]
-    with open_archive(io.BytesIO(image[:cut]), format=ArchiveFormat.ISO) as reader:
+    with open_archive(io.BytesIO(image[:cut]), format=ISO) as reader:
         assert reader.info.extra["iso.namespace"] == "udf"
         files = [m for m in reader.members() if m.is_file]
         assert [m.name for m in files] == ["d/f0", "d/f1", "d/f2"]
@@ -2106,7 +2059,7 @@ def test_a_cut_image_whose_root_points_past_its_volume_space_is_corruption() -> 
     cut = 70_000
     assert cut < len(image)
     with raises_corruption_not_truncation(match="directory at offset"):
-        open_archive(io.BytesIO(bytes(image[:cut])), format=ArchiveFormat.ISO)
+        open_archive(io.BytesIO(bytes(image[:cut])), format=ISO)
 
 
 def test_a_full_length_udf_image_declaring_a_larger_volume_space_opens() -> None:
@@ -2117,7 +2070,7 @@ def test_a_full_length_udf_image_declaring_a_larger_volume_space_opens() -> None
     image = bytearray(_three_file_image(udf=True))
     (space_size,) = struct.unpack_from("<I", image, _VOLUME_SPACE_SIZE)
     _set_extent(image, _VOLUME_SPACE_SIZE, space_size + 10)
-    with open_archive(io.BytesIO(bytes(image)), format=ArchiveFormat.ISO) as reader:
+    with open_archive(io.BytesIO(bytes(image)), format=ISO) as reader:
         files = [m for m in reader.members() if m.is_file]
         assert [reader.read(m)[:1] for m in files] == [b"A", b"B", b"C"]
 
@@ -2154,7 +2107,7 @@ def test_a_damaged_image_of_full_length_is_corruption_not_truncation(
     image = bytearray(_three_file_image(udf=False))
     damage(image, 2048)
     with raises_corruption_not_truncation():
-        open_archive(io.BytesIO(bytes(image)), format=ArchiveFormat.ISO)
+        open_archive(io.BytesIO(bytes(image)), format=ISO)
 
 
 def test_damaged_directory_padding_lists_every_file_and_is_reported() -> None:
@@ -2162,14 +2115,14 @@ def test_damaged_directory_padding_lists_every_file_and_is_reported() -> None:
     byte; archivey lists every record and reports the block, which ``STRICT`` refuses,
     since a record whose length byte was damaged to zero would be lost there."""
     image = bytearray(_three_file_image(udf=False))
-    clean = open_archive(io.BytesIO(bytes(image)), format=ArchiveFormat.ISO)
+    clean = open_archive(io.BytesIO(bytes(image)), format=ISO)
     with clean:
         expected = {m.name: clean.read(m) for m in clean.members() if m.is_file}
     (root,) = struct.unpack_from("<I", image, 16 * 2048 + 156 + 2)
     damaged_at = root * 2048 + 2047
     _damage_directory_padding(image, 2048)
 
-    with open_archive(io.BytesIO(bytes(image)), format=ArchiveFormat.ISO) as reader:
+    with open_archive(io.BytesIO(bytes(image)), format=ISO) as reader:
         got = {m.name: reader.read(m) for m in reader.members() if m.is_file}
         reports = [
             d
@@ -2190,7 +2143,7 @@ def test_damaged_directory_padding_lists_every_file_and_is_reported() -> None:
 
     strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
     with pytest.raises(DiagnosticRaisedError):
-        open_archive(io.BytesIO(bytes(image)), format=ArchiveFormat.ISO, config=strict)
+        open_archive(io.BytesIO(bytes(image)), format=ISO, config=strict)
 
 
 def test_format_version_is_not_pycdlibs_guess(rock_ridge_iso: Path) -> None:
@@ -2203,94 +2156,11 @@ def test_format_version_is_not_pycdlibs_guess(rock_ridge_iso: Path) -> None:
 # --- System Use entries pycdlib refuses: zisofs, unknown entries, a malformed tail ----
 
 
-def _zisofs(
-    data: bytes,
-    *,
-    log2_block_size: int = 15,
-    mangle: Callable[[bytes], bytes] = lambda chunk: chunk,
-) -> bytes:
-    """``data`` as ``mkzftree`` stores it: a header, block pointers, zlib blocks.
-
-    A block of zeros is stored as two equal pointers, as ``mkzftree`` writes it.
-    ``mangle`` rewrites each stored zlib block, and the pointers follow it.
-    """
-    import zlib
-
-    block_size = 1 << log2_block_size
-    blocks = [data[i : i + block_size] for i in range(0, len(data), block_size)]
-    header = (
-        b"\x37\xe4\x53\x96\xc9\xdb\xd6\x07"
-        + struct.pack("<I", len(data))
-        + bytes([4, log2_block_size, 0, 0])
-    )
-    offset = len(header) + 4 * (len(blocks) + 1)
-    pointers = [offset]
-    packed = b""
-    for block in blocks:
-        chunk = b"" if block == bytes(len(block)) else mangle(zlib.compress(block))
-        packed += chunk
-        pointers.append(pointers[-1] + len(chunk))
-    return header + b"".join(struct.pack("<I", p) for p in pointers) + packed
-
-
-def _zf_entry(
-    size: int,
-    *,
-    tag: bytes = b"ZF",
-    version: int = 1,
-    algorithm: bytes = b"pz",
-    header_size: int = 16,
-    log2_block_size: int = 15,
-) -> bytes:
-    return (
-        tag
-        + b"\x10"
-        + bytes([version])
-        + algorithm
-        + bytes([header_size // 4, log2_block_size])
-        + struct.pack("<I", size)
-        + struct.pack(">I", size)
-    )
-
-
-def _replace_tf(data: bytes, name: bytes, entries: bytes) -> bytes:
-    """Replace the 26-byte ``TF`` entry after Rock Ridge name ``name`` by ``entries``."""
-    at = data.index(b"NM" + bytes([5 + len(name)]) + b"\x01\x00" + name)
-    tf = data.index(b"TF\x1a\x01", at)
-    assert len(entries) == 26
-    return data[:tf] + entries + data[tf + 26 :]
-
-
 # A SUSP entry of a type nobody defines, which SUSP has a reader skip.
-_UNKNOWN_ENTRY = b"XX\x0a\x01" + b"\x00" * 6
-
-
-def _zisofs_image(
-    plain: bytes,
-    *,
-    short: bool = False,
-    mangle: Callable[[bytes], bytes] = lambda chunk: chunk,
-    **zf: Any,
-) -> bytes:
-    """``plain`` stored as zisofs, with a ``ZF`` entry built from ``zf``; ``short``
-    cuts the entry to 12 bytes, which cannot hold the fields. ``mangle`` as for
-    ``_zisofs``."""
-    stored = _zisofs(plain, mangle=mangle)
-
-    def populate(iso: Any) -> None:
-        iso.add_fp(io.BytesIO(stored), len(stored), "/ZZZ.;1", rr_name="zzz")
-        iso.add_fp(io.BytesIO(b"BBBB"), 4, "/BBB.;1", rr_name="bbb")
-
-    data = _build_rr_iso(populate)
-    entry = _zf_entry(len(plain), **zf)
-    if short:
-        entry = entry[:2] + b"\x0c" + entry[3:12] + b"XX\x04\x01"
-    return _replace_tf(data, b"zzz", entry + _UNKNOWN_ENTRY)
 
 
 # Four 32 KiB blocks: text, text then zeros, all zeros (block 2, which ``_zisofs``
 # stores as no data), zeros then ``tail``.
-_ZISOFS_PLAIN = (b"zisofs block data " * 3000) + bytes(70_000) + b"tail"
 
 
 def test_a_zisofs_member_lists_its_decoded_size_and_reads_decoded(
@@ -2360,8 +2230,8 @@ def test_the_zisofs_stream_refuses_a_negative_absolute_seek_and_a_bad_whence() -
     """The member contract above goes through ``ArchiveStream.seek``, which refuses
     both before the zisofs stream sees them. The stream refuses them itself too, with
     the caller's ``ValueError`` and without moving."""
-    from archivey.internal.backends.iso9660 import Zisofs
-    from archivey.internal.backends.iso_reader import _ZisofsStream
+    from archivey_disk_images.iso import _ZisofsStream
+    from archivey_disk_images.iso9660 import Zisofs
 
     entry = Zisofs(b"ZF", 1, b"pz", 16, 15, len(_ZISOFS_PLAIN))
     stored = _zisofs(_ZISOFS_PLAIN)
@@ -2794,61 +2664,6 @@ def test_a_latin1_rock_ridge_name_decodes_with_encoding() -> None:
         assert DiagnosticCode.ENCODING_ARGUMENT_UNUSED not in ar.diagnostics.counts
 
 
-def _latin1_names_with_joliet_image() -> bytes:
-    """Rock Ridge names in Latin-1 beside a Joliet tree that has them right, as
-    ``genisoimage -R -J -input-charset iso8859-1`` writes. ``#`` stands for the
-    Latin-1 byte in each Rock Ridge name, swapped in after pycdlib writes the image."""
-    import pycdlib
-
-    iso = pycdlib.PyCdlib()
-    iso.new(interchange_level=3, rock_ridge="1.09", joliet=3)
-    iso.add_directory("/REP", rr_name="r#pertoire", joliet_path="/répertoire")
-    iso.add_fp(
-        io.BytesIO(b"naive"),
-        5,
-        "/REP/NAIVE.TXT;1",
-        rr_name="na#ve.txt",
-        joliet_path="/répertoire/naïve.txt",
-    )
-    iso.add_directory("/ONLY", rr_name="only#", joliet_path="/onlyé")
-    iso.add_directory("/ONLY/INNER", rr_name="inner", joliet_path="/onlyé/inner")
-    iso.add_fp(
-        io.BytesIO(b"f"),
-        1,
-        "/ONLY/INNER/F.TXT;1",
-        rr_name="f.txt",
-        joliet_path="/onlyé/inner/f.txt",
-    )
-    iso.add_fp(
-        io.BytesIO(b"cafe"),
-        4,
-        "/CAFE.TXT;1",
-        rr_name="caf#.txt",
-        joliet_path="/café.txt",
-    )
-    iso.add_fp(io.BytesIO(b""), 0, "/EMPTY.;1", rr_name="empty#", joliet_path="/emptyé")
-    iso.add_fp(io.BytesIO(b""), 0, "/OTHER.;1", rr_name="other", joliet_path="/other")
-    iso.add_symlink("/LNK.;1", rr_symlink_name="lnk", rr_path="caf#.txt")
-    iso.add_symlink("/REP/UP.;1", rr_symlink_name="up", rr_path="../caf#.txt")
-    iso.add_symlink("/DOWN.;1", rr_symlink_name="down", rr_path="r#pertoire/na#ve.txt")
-    iso.add_symlink("/ABS.;1", rr_symlink_name="abs", rr_path="/caf#.txt")
-    # A Joliet name cut short, as writers cut them at 64 characters.
-    iso.add_fp(
-        io.BytesIO(b"long"),
-        4,
-        "/LONG.TXT;1",
-        rr_name="long#name.txt",
-        joliet_path="/longé",
-    )
-    out = io.BytesIO()
-    iso.write_fp(out)
-    iso.close()
-    data = out.getvalue()
-    for name in (b"r#pertoire", b"only#", b"caf#.txt", b"empty#", b"long#name"):
-        data = data.replace(name, name.replace(b"#", b"\xe9"))
-    return data.replace(b"na#ve.txt", b"na\xefve.txt")
-
-
 def test_a_latin1_rock_ridge_name_takes_its_joliet_name() -> None:
     """Without ``encoding=``, a Rock Ridge name that is not UTF-8 takes the Joliet name
     of the same file or directory, and says so; ``raw_name`` stays the stored bytes."""
@@ -2938,7 +2753,7 @@ def test_following_link_targets_reads_each_directory_once(
     """Link targets are looked up through a per-directory index, so the number of
     directory walks does not grow with the number of links in a directory; a scan
     per target component made listing one wide directory quadratic."""
-    from archivey.internal.backends import iso_reader
+    from archivey_disk_images import iso as iso_reader
 
     real = iso_reader._sorted_children
     calls = 0
@@ -2984,7 +2799,7 @@ def test_a_link_target_through_one_directory_many_times_sorts_it_once(
     Joliet counterpart. Each directory's sorted entries are kept, so
     a target such as ``d\\xe9/../d\\xe9/..`` does not sort ``d\\xe9`` once per
     component; that made a 1 MiB image take a minute to list."""
-    from archivey.internal.backends import iso_reader
+    from archivey_disk_images import iso as iso_reader
 
     real = iso_reader._sorted_children
     calls = 0
@@ -3010,7 +2825,7 @@ def test_each_directory_is_sorted_once(monkeypatch: pytest.MonkeyPatch) -> None:
     entries; the reader sorts each directory once and keeps the result. Many
     non-UTF-8 directories whose ``CL`` placeholders point at one wide directory
     otherwise sorted it once each."""
-    from archivey.internal.backends import iso_reader
+    from archivey_disk_images import iso as iso_reader
 
     real = iso_reader._sorted_children
     sorted_ids: list[int] = []
@@ -3033,8 +2848,7 @@ def test_empty_files_sharing_an_extent_are_matched_in_linear_time(
     and name together; matching each Rock Ridge name against every file at the extent
     made listing N empty Latin-1 files quadratic."""
     import pycdlib
-
-    from archivey.internal.backends import iso_reader
+    from archivey_disk_images import iso as iso_reader
 
     real = iso_reader._ascii_runs_match
     calls = 0

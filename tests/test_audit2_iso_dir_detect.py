@@ -344,7 +344,7 @@ def test_iso_on_a_block_device_opens(tmp_path: Path) -> None:
     try:
         # The ArchiveSource shape table lists "path (block device)" as a seekable
         # source; /dev/sr0 and loop devices are where ISO images live.
-        assert detect_format(device).format == ArchiveFormat.ISO
+        assert detect_format(device).format == ArchiveFormat("iso")
         with open_archive(device) as archive:
             assert archive.read("f") == b"on a device"
     finally:

@@ -1213,7 +1213,7 @@ _UNTESTED_FORMATS = {
     **{ArchiveFormat(ContainerFormat("ar"), stream): "ar" for stream in _STREAMS},
     **{ArchiveFormat(ContainerFormat("cpio"), s): "cpio" for s in _STREAMS},
     **{ArchiveFormat(ContainerFormat("deb"), s): "deb" for s in _STREAMS},
-    ArchiveFormat.SQUASHFS: "squashfs",
+    ArchiveFormat("squashfs"): "squashfs",
     ArchiveFormat.BZIP3: "bzip3",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.BZIP3): "bzip3",
     ArchiveFormat.SNAPPY: "snappy",

@@ -23,13 +23,10 @@ on a bullet are that reader's helpers:
   data; ``rar.unar`` — the RAR refusals and pipe layout for the opt-in ``unar`` data
   path
 
-These are written against the public plugin API, ``archivey.formats``, as a format
+This one is written against the public plugin API, ``archivey.formats``, as a format
 added from outside would be: a ``*Handler`` declares the format and opens a
 ``*Reader``, and ``internal/format_adapter.py`` makes a backend of the handler:
 
-- :mod:`.iso_reader` — ISO 9660, Joliet, Rock Ridge (:mod:`.iso9660`) and UDF
-  (:mod:`.udf`)
-- :mod:`.squashfs_reader` — SquashFS 4.0
 - :mod:`.dmg_reader` — Apple disk images (``.dmg``): UDIF (:mod:`.udif`), the
   partition map (:mod:`.disk_partitions`), HFS+ volumes (:mod:`.hfsplus`) and APFS
   containers (:mod:`.apfs`)

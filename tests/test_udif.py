@@ -214,5 +214,5 @@ def test_an_iso_payload_with_a_koly_trailer_is_the_iso() -> None:
     data[32768] = 1
     data[32769:32774] = b"CD001"
     info = detect_format(io.BytesIO(_udif(bytes(data))))
-    assert info.format is ArchiveFormat.ISO
+    assert info.format == ArchiveFormat("iso")
     assert info.detected_by == "magic"

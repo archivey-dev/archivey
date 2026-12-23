@@ -18,6 +18,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from archivey_disk_images import ISO
+from archivey_disk_images.udf import (
+    Span,
+    UdfEntry,
+    UdfVolume,
+    _crc_itu,
+    _Partition,
+    decode_dstring,
+    udf_timestamp,
+)
 
 from archivey import detect_format, open_archive
 from archivey.config import ArchiveyConfig, ListingLimits
@@ -33,16 +43,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.internal.backends.udf import (
-    Span,
-    UdfEntry,
-    UdfVolume,
-    _crc_itu,
-    _Partition,
-    decode_dstring,
-    udf_timestamp,
-)
-from archivey.types import ArchiveFormat, MemberType
+from archivey.types import MemberType
 from tests.conftest import (
     requires,
     requires_binary,
@@ -102,8 +103,8 @@ def test_a_udf_only_image_is_detected_as_iso(tmp_path: Path) -> None:
     """A UDF-only image has ``BEA01`` where an ISO 9660 image has ``CD001``."""
     path = tmp_path / "disc.img"
     path.write_bytes(_udf_only())
-    assert detect_format(path).format is ArchiveFormat.ISO
-    assert detect_format(io.BytesIO(path.read_bytes())).format is ArchiveFormat.ISO
+    assert detect_format(path).format == ISO
+    assert detect_format(io.BytesIO(path.read_bytes())).format == ISO
     with open_archive(path) as reader:
         assert reader.info.extra["iso.namespace"] == "udf"
         assert reader.info.comment == "UDFTEST"

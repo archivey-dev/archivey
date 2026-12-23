@@ -92,7 +92,7 @@ def _ar() -> bytes:
 
 
 def _zisofs() -> bytes:
-    from tests.test_iso import _zisofs_image
+    from tests.iso_util import zisofs_image as _zisofs_image
 
     return _zisofs_image(_DATA)
 

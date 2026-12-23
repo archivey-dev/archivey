@@ -164,10 +164,10 @@ FORMAT_KEYS: dict[str, ArchiveFormat] = {
     "tar.br": ArchiveFormat(ContainerFormat.TAR, StreamFormat.BROTLI),
     "tar.lzo": ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZOP),
     "dir": ArchiveFormat.DIRECTORY,
-    "iso": ArchiveFormat.ISO,
+    "iso": ArchiveFormat("iso"),
     # Same format, second builder variant (as gz-meta is to gz): Joliet names with no
     # Rock Ridge, so the reader's Joliet fallback branch is exercised.
-    "iso-joliet": ArchiveFormat.ISO,
+    "iso-joliet": ArchiveFormat("iso"),
     "gz": ArchiveFormat.GZ,
     "gz-meta": ArchiveFormat.GZ,
     "bz2": ArchiveFormat.BZ2,

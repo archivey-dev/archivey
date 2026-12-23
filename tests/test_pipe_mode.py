@@ -480,7 +480,7 @@ def test_pipe_reports_a_remote_object_that_changes_mid_pass() -> None:
         archivey.ArchiveFormat.DIRECTORY,
         archivey.ArchiveFormat.SEVEN_Z,
         archivey.ArchiveFormat.ZIP,
-        archivey.ArchiveFormat.ISO,
+        archivey.ArchiveFormat("iso"),
     ],
 )
 def test_pipe_on_a_missing_path_raises_file_not_found(
@@ -606,8 +606,8 @@ def test_the_seekable_refusal_retry_works_from_the_archive_start() -> None:
     stream = io.BytesIO(data)
     stream.seek(33)
     with pytest.raises(StreamNotSeekableError) as info:
-        archivey.open_archive(stream, format=archivey.ArchiveFormat.ISO, pipe=True)
+        archivey.open_archive(stream, format=archivey.ArchiveFormat("iso"), pipe=True)
     assert "where the stream was when this call began" in str(info.value)
     stream.seek(33)
-    with archivey.open_archive(stream, format=archivey.ArchiveFormat.ISO) as reader:
+    with archivey.open_archive(stream, format=archivey.ArchiveFormat("iso")) as reader:
         assert reader.members()

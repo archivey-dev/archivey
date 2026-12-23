@@ -13,6 +13,8 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from archivey_disk_images import SQUASHFS, squashfs as squashfs_reader
+from archivey_disk_images.squashfs import SquashfsReader
 
 import archivey
 from archivey import (
@@ -31,16 +33,13 @@ from archivey import (
 from archivey.config import ListingLimits
 from archivey.cost import AccessCost, ListingCost
 from archivey.exceptions import StreamNotSeekableError
-from archivey.internal.backends import squashfs_reader
-from archivey.internal.backends.squashfs_reader import SquashfsReader
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
 from archivey.internal.listing_limits import member_metadata_bytes
 from archivey.internal.streams.codecs import Codec, deps, lzop_codec, registry
 from archivey.types import CompressionAlgorithm, OptionalLibrary
 from tests.memory_util import traced_peak
 
-SQUASHFS = archivey.ArchiveFormat.SQUASHFS
-DATA = Path(__file__).parent / "fixtures" / "squashfs"
+DATA = Path(__file__).parents[3] / "tests" / "fixtures" / "squashfs"
 
 # The tree make-images.sh writes, as ``archivey`` lists it.
 CONTENT = {
@@ -164,7 +163,7 @@ def test_a_damaged_lzo_block(tmp_path: Path, lzo_decoder: str) -> None:
 def test_detected_by_magic_and_by_name(tmp_path: Path) -> None:
     info = detect_format(DATA / "gzip.sqfs")
     assert info.format == SQUASHFS
-    assert info.provider == "archivey"
+    assert info.provider == "archivey-disk-images"
     renamed = _image(tmp_path, (DATA / "gzip.sqfs").read_bytes(), "image.bin")
     assert detect_format(renamed).format == SQUASHFS
 

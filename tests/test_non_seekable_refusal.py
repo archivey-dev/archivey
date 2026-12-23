@@ -35,7 +35,7 @@ from tests.streams_util import NonSeekableBytesIO
 
 # Trailing index or offset-addressed: no forward-only pass exists for these.
 _NEEDS_SEEK = (
-    ArchiveFormat.ISO,
+    ArchiveFormat("iso"),
     ArchiveFormat.SEVEN_Z,
     # Its file table points at folders anywhere in the file.
     ArchiveFormat("cab"),
@@ -171,7 +171,7 @@ def test_seek_only_refusal_reports_an_unused_password_first() -> None:
     with pytest.raises(DiagnosticRaisedError) as excinfo:
         open_archive(
             NonSeekableBytesIO(b""),
-            format=ArchiveFormat.ISO,
+            format=ArchiveFormat("iso"),
             password="x",
             config=_PEDANTIC,
         )

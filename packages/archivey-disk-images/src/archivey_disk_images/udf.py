@@ -48,7 +48,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
-from archivey.types import ArchiveFormat
+from archivey_disk_images import ISO
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -384,7 +384,7 @@ class UdfVolume:
     def _corrupt(self, detail: str) -> CorruptionError:
         return CorruptionError(
             f"Error reading UDF volume: {detail}",
-            source_format=ArchiveFormat.ISO,
+            source_format=ISO,
             archive_name=self._archive_name,
         )
 
@@ -410,7 +410,7 @@ class UdfVolume:
                 f"Error reading UDF volume: the image ends before its {what} does: "
                 f"it needs bytes up to {offset + n} and the file holds "
                 f"{self._image_length}",
-                source_format=ArchiveFormat.ISO,
+                source_format=ISO,
                 archive_name=self._archive_name,
             )
         raise self._corrupt(f"{what} at offset {offset} lies past the end of the image")
@@ -465,7 +465,7 @@ class UdfVolume:
             raise TruncatedError(
                 "Error reading UDF volume: the image ends before its anchor at block "
                 f"256: the file holds {self._image_length} bytes",
-                source_format=ArchiveFormat.ISO,
+                source_format=ISO,
                 archive_name=self._archive_name,
             )
         raise self._corrupt("no Anchor Volume Descriptor Pointer was found")
@@ -604,7 +604,7 @@ class UdfVolume:
                     raise UnsupportedFeatureError(
                         f"UDF volume uses a {kind} partition (a rewritable or "
                         "incrementally written disc); reading it is not supported",
-                        source_format=ArchiveFormat.ISO,
+                        source_format=ISO,
                         archive_name=self._archive_name,
                     )
                 else:
@@ -852,7 +852,7 @@ class UdfVolume:
             raise UnsupportedFeatureError(
                 "UDF file entry uses extended allocation descriptors; reading them "
                 "is not supported",
-                source_format=ArchiveFormat.ISO,
+                source_format=ISO,
                 archive_name=self._archive_name,
             )
         else:

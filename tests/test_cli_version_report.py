@@ -112,7 +112,7 @@ def test_missing_and_slower_are_grouped_by_command(
     real = version_report.format_availability
 
     def fake(fmt: ArchiveFormat) -> FormatAvailability:
-        if fmt == ArchiveFormat.ISO:
+        if fmt == ArchiveFormat("iso"):
             return FormatAvailability(
                 fmt, FormatSupport.NONE, (MissingComponent("pycdlib", hint),)
             )

@@ -100,7 +100,7 @@ def test_lzo_and_snappy_report_their_python_fallbacks(
         OptionalLibrary.CRC32C,
     )
     assert _names(ArchiveFormat.LZOP) == ["compress_utils"]
-    assert _names(ArchiveFormat.SQUASHFS) == ["compress_utils"]
+    assert _names(ArchiveFormat("squashfs")) == ["compress_utils"]
     assert _names(ArchiveFormat.SNAPPY) == ["compress_utils", "google_crc32c"]
 
 

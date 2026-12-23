@@ -37,7 +37,8 @@ def test_archivey_sdist_expectation_matches_only_include() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["archivey-legacy-formats", "archivey-package-formats"]
+    "name",
+    ["archivey-disk-images", "archivey-legacy-formats", "archivey-package-formats"],
 )
 def test_format_package_sdist_expectation_matches_only_include(name: str) -> None:
     folder = REPO_ROOT / "packages" / name

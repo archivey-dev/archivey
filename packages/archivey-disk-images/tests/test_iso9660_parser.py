@@ -19,15 +19,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-from archivey.exceptions import (
-    ArchiveyError,
-    CorruptionError,
-    ResourceLimitError,
-    TruncatedError,
-)
-from archivey.internal.backends import iso9660
-from archivey.internal.backends.iso9660 import (
+from archivey_disk_images import iso9660
+from archivey_disk_images.iso9660 import (
     JOLIET_TREE,
     PRIMARY_TREE,
     IsoEntry,
@@ -36,6 +29,13 @@ from archivey.internal.backends.iso9660 import (
     date_is_invalid,
     date_value,
     iter_tree,
+)
+
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    ResourceLimitError,
+    TruncatedError,
 )
 from tests.conftest import requires, requires_binary
 

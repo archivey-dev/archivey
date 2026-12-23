@@ -152,7 +152,7 @@ def _iso_bytes() -> bytes:
     [
         ("gzip", _gzip_bytes(), ArchiveFormat.GZ),
         ("zip", _zip_bytes(), ArchiveFormat.ZIP),
-        ("iso", _iso_bytes(), ArchiveFormat.ISO),
+        ("iso", _iso_bytes(), ArchiveFormat("iso")),
     ],
     # Short ids only: the ISO fixture is ~32 KiB of NULs; pytest's default id embeds
     # repr(payload) into PYTEST_CURRENT_TEST, which exceeds Windows' 32767-char env limit.

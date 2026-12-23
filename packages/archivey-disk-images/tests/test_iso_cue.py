@@ -13,34 +13,23 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from archivey_disk_images import ISO, cue_sheet
+from archivey_disk_images.cue_sheet import parse_cue
 
 from archivey import (
-    ArchiveFormat,
     CorruptionError,
     DiagnosticCode,
     TruncatedError,
     UnsupportedFeatureError,
     open_archive,
 )
-from archivey.internal.backends import cue_sheet
-from archivey.internal.backends.cue_sheet import parse_cue
 from tests.conftest import requires, requires_binary
-from tests.test_iso_raw_sectors import _sector, to_raw
-
-_PAYLOAD = bytes(range(256)) * 40
-
-
-def _plain_iso() -> bytes:
-    import pycdlib
-
-    iso = pycdlib.PyCdlib()
-    iso.new(interchange_level=3, rock_ridge="1.09")
-    iso.add_fp(io.BytesIO(_PAYLOAD), len(_PAYLOAD), "/BIG.DAT;1", rr_name="big.dat")
-    iso.add_fp(io.BytesIO(b"hello\n"), 6, "/A.TXT;1", rr_name="a.txt")
-    out = io.BytesIO()
-    iso.write_fp(out)
-    iso.close()
-    return out.getvalue()
+from tests.iso_util import (
+    CUE_PAYLOAD as _PAYLOAD,
+    cue_iso as _plain_iso,
+    raw_sector as _sector,
+    to_raw,
+)
 
 
 def _msf(frames: int) -> str:
@@ -49,7 +38,7 @@ def _msf(frames: int) -> str:
 
 def _contents(path: Path) -> dict[str, bytes]:
     with open_archive(path) as archive:
-        assert archive.format == ArchiveFormat.ISO
+        assert archive.format == ISO
         assert archive.diagnostics.retained == ()
         return {m.name: archive.read(m) for m in archive.members() if m.is_file}
 
@@ -338,7 +327,7 @@ def test_a_track_file_is_found_without_case(tmp_path: Path) -> None:
     ids=["bom", "non-ascii-name"],
 )
 def test_a_bin_finds_its_sheet_in_utf8(stem: str, prefix: str, tmp_path: Path) -> None:
-    from archivey.internal.backends.iso_reader import _cue_for
+    from archivey_disk_images.iso import _cue_for
 
     (tmp_path / f"{stem}.bin").write_bytes(to_raw(_plain_iso()))
     cue = tmp_path / f"{stem}.cue"
@@ -529,7 +518,7 @@ def test_a_sheet_is_detected_by_its_name(tmp_path: Path) -> None:
         'FILE "disc.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n'
     )
     info = detect_format(cue)
-    assert (info.format, info.detected_by) == (ArchiveFormat.ISO, "extension")
+    assert (info.format, info.detected_by) == (ISO, "extension")
 
 
 def _iso_with(name: str, data: bytes) -> bytes:

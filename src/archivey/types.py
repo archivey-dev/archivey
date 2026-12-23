@@ -109,8 +109,12 @@ class ContainerFormat(OpenName):
     TAR: ClassVar[ContainerFormat] = core_name("tar")
     RAR: ClassVar[ContainerFormat] = core_name("rar")
     SEVEN_Z: ClassVar[ContainerFormat] = core_name("7z")
-    ISO: ClassVar[ContainerFormat] = core_name("iso")
-    """An ISO 9660 disc image."""
+    ISO: ClassVar[ContainerFormat] = moved_name(
+        "iso", package="archivey-disk-images", instead='ContainerFormat("iso")'
+    )
+    """Deprecated: the package ``archivey-disk-images`` reads CD and DVD images and has
+    their constant, ``archivey_disk_images.ISO``. Write ``ContainerFormat("iso")``
+    here."""
     AR: ClassVar[ContainerFormat] = moved_name(
         "ar", package="archivey-package-formats", instead='ContainerFormat("ar")'
     )
@@ -143,9 +147,14 @@ class ContainerFormat(OpenName):
     """Deprecated: the package ``archivey-package-formats`` reads makeself archives and
     has their constant, ``archivey_package_formats.MAKESELF``. Write
     ``ContainerFormat("makeself")`` here."""
-    SQUASHFS: ClassVar[ContainerFormat] = core_name("squashfs")
-    """A SquashFS 4.0 filesystem image: a snap package or a live system's root, for
-    example. Needs a source that can seek."""
+    SQUASHFS: ClassVar[ContainerFormat] = moved_name(
+        "squashfs",
+        package="archivey-disk-images",
+        instead='ContainerFormat("squashfs")',
+    )
+    """Deprecated: the package ``archivey-disk-images`` reads SquashFS images and has
+    their constant, ``archivey_disk_images.SQUASHFS``. Write
+    ``ContainerFormat("squashfs")`` here."""
     XAR: ClassVar[ContainerFormat] = moved_name(
         "xar", package="archivey-package-formats", instead='ContainerFormat("xar")'
     )
@@ -461,7 +470,12 @@ ArchiveFormat.SEVEN_Z = ArchiveFormat(
     ContainerFormat.SEVEN_Z, StreamFormat.UNCOMPRESSED
 )
 ArchiveFormat.RAR = ArchiveFormat(ContainerFormat.RAR, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.ISO = ArchiveFormat(ContainerFormat.ISO, StreamFormat.UNCOMPRESSED)
+ArchiveFormat.ISO = moved_constant(
+    "ArchiveFormat.ISO",
+    ArchiveFormat("iso"),
+    package="archivey-disk-images",
+    instead="archivey_disk_images.ISO",
+)
 ArchiveFormat.AR = moved_constant(
     "ArchiveFormat.AR",
     ArchiveFormat("ar"),
@@ -492,8 +506,11 @@ ArchiveFormat.MAKESELF = moved_constant(
     package="archivey-package-formats",
     instead="archivey_package_formats.MAKESELF",
 )
-ArchiveFormat.SQUASHFS = ArchiveFormat(
-    ContainerFormat.SQUASHFS, StreamFormat.UNCOMPRESSED
+ArchiveFormat.SQUASHFS = moved_constant(
+    "ArchiveFormat.SQUASHFS",
+    ArchiveFormat("squashfs"),
+    package="archivey-disk-images",
+    instead="archivey_disk_images.SQUASHFS",
 )
 ArchiveFormat.XAR = moved_constant(
     "ArchiveFormat.XAR",

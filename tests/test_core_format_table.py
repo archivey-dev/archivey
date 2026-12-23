@@ -18,11 +18,7 @@ from archivey.internal.registry import get_registry
 from archivey.types import ArchiveFormat
 
 # The readers the plugin plan still has to move out of core.
-_HANDLER_MODULES = (
-    "dmg_reader",
-    "iso_reader",
-    "squashfs_reader",
-)
+_HANDLER_MODULES = ("dmg_reader",)
 
 
 def _module_file(name: str) -> Path:
@@ -53,7 +49,7 @@ def test_no_backend_module_registers_itself() -> None:
     its entry in the table: one that called ``register_entry`` or
     ``register_reader`` itself would fail here, and would register out of table order
     whenever something imported it before the registry's first use."""
-    backends = _module_file("iso_reader").parent
+    backends = _module_file("dmg_reader").parent
     assert [
         path.relative_to(backends).as_posix()
         for path in sorted(backends.rglob("*.py"))

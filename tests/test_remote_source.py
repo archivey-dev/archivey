@@ -1289,7 +1289,7 @@ def test_a_raw_sector_images_ranges_name_raw_sectors(monkeypatch: pytest.MonkeyP
     """A raw CD image's hints name the whole raw sectors that hold the extent, not the
     extent's offsets in the user data. Red with ``IsoReader.open_member``'s mapping
     removed (the hint is the cooked range)."""
-    from tests.test_iso_raw_sectors import to_raw
+    from tests.iso_util import to_raw
 
     rng = random.Random(11)
     payload = rng.randbytes(20_000)
@@ -1343,7 +1343,7 @@ def test_a_plugin_view_is_hinted_without_ranges(
 def test_ranges_that_are_not_offset_pairs_are_a_plugin_bug(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    from archivey.internal.backends.iso_reader import IsoReader
+    from archivey_disk_images.iso import IsoReader
 
     data = _iso_bytes({"b.bin": b"x" * 100})
     original = IsoReader.open_member

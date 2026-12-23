@@ -32,6 +32,15 @@ from archivey.internal.sfx import (
 )
 
 
+def raw_cd_image(head: bytes) -> str | None:
+    """What an ISO's replacement reader (``FormatPolicy(replace=)``) cannot be given: a
+    dump of raw CD sectors is detected as ISO, and only the package's reader strips
+    them. ``head`` is the start of the file."""
+    if len(head) >= 24 and head.startswith(b"\0" + b"\xff" * 10 + b"\0"):
+        return "a raw CD sector image"
+    return None
+
+
 def binary_cpio(prefix: bytes) -> DetectionConfidence:
     """A binary CPIO header: the two-byte magic (``0o070707`` as a 16-bit word, in
     either byte order) is too weak a signature alone, so the header must also hold a

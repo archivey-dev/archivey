@@ -18,6 +18,7 @@ from typing import Any, cast
 import pytest
 
 from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
+from tests.conftest import requires
 from tests.iso_minimal import minimal_iso
 
 
@@ -68,6 +69,7 @@ def test_the_registry_loads_only_core_s_own_readers_on_first_use() -> None:
     assert loaded & _handler_modules() == set()
 
 
+@requires("archivey_disk_images")
 def test_opening_an_iso_imports_the_iso_reader_only(tmp_path: Path) -> None:
     path = tmp_path / "a.iso"
     path.write_bytes(minimal_iso())
@@ -76,7 +78,11 @@ def test_opening_an_iso_imports_the_iso_reader_only(tmp_path: Path) -> None:
         f"with open_archive({str(path)!r}) as reader:\n"
         "    reader.members()\n"
     )
-    assert loaded & _handler_modules() == {"archivey.internal.backends.iso_reader"}
+    assert loaded & _handler_modules() == set()
+    package = {m for m in loaded if m.startswith("archivey_")}
+    assert "archivey_disk_images.iso" in package
+    assert "archivey_disk_images.squashfs" not in package
+    assert {m.partition(".")[0] for m in package} == {"archivey_disk_images"}
 
 
 def test_a_pair_spelling_loads_the_registry() -> None:

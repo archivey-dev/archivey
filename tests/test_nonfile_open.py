@@ -69,7 +69,7 @@ def test_directory_backend_open_raises(tmp_path: Path) -> None:
 
 @requires("pycdlib")
 def test_iso_directory_open_raises(tmp_path: Path) -> None:
-    from tests.test_iso import _build_iso
+    from tests.iso_util import build_iso as _build_iso
 
     path = tmp_path / "rr.iso"
     path.write_bytes(_build_iso(rock_ridge=True, joliet=True))

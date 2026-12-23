@@ -91,7 +91,7 @@ def test_a_longer_signature_goes_ahead_of_the_one_it_refines() -> None:
     short = MagicSignature(0, b"!<arch>\n", ArchiveFormat("ar"))
     long = MagicSignature(0, b"!<arch>\ndebian-binary   ", ArchiveFormat("deb"))
     other = MagicSignature(0, b"xar!", ArchiveFormat("xar"))
-    later = MagicSignature(0x8001, b"CD001", ArchiveFormat.ISO)
+    later = MagicSignature(0x8001, b"CD001", ArchiveFormat("iso"))
     assert _longer_signatures_first([other, short, later, long]) == [
         other,
         long,
