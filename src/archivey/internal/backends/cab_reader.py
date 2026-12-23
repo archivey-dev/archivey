@@ -352,14 +352,20 @@ class CabReader(IndexedReader[_Location]):
         )
         if last is None:
             return self._table_end
-        start, index = last
-        table = self._block_table(index)
-        blocks = table.blocks
-        end = blocks[-1].payload + blocks[-1].stored if blocks else start
-        if not table.complete and table.refused is None:
-            # The file is cut inside the next block's header: nothing follows it.
-            end += _DATA.size + self._data_reserve
-        return max(end, self._table_end)
+        # Not ``_block_table``, which keeps what it reads and raises at a limit: this is
+        # a check on the way to a report.
+        pos, index = last
+        for _ in range(self._folders[index].blocks):
+            header = pos + _DATA.size + self._data_reserve
+            try:
+                raw = self._read(pos, _DATA.size, "a data block header")
+            except TruncatedError:
+                return header  # the file is cut here: nothing follows it
+            _checksum, stored, decoded = _DATA.unpack(raw)
+            if not decoded or stored > _INPUT_MAX or decoded > _BLOCK_MAX:
+                break  # damage, which a read that gets here raises
+            pos = header + stored
+        return max(pos, self._table_end)
 
     def _first_after(self, end: int, signature: tuple[int, int] | None) -> int | None:
         """The first non-zero byte after ``end`` that is not in ``signature``."""

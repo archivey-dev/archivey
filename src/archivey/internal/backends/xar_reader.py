@@ -140,9 +140,10 @@ _FIELDS = frozenset(
     {"type", "link", "mode", "uid", "gid", "user", "group", "mtime", "atime", "ctime"}
 )
 _DATA_FIELDS = frozenset({"length", "offset", "size"})
-# The elements whose range is bytes of the heap, and those no read of the archive uses.
-_UNREAD_ELEMENTS = frozenset({"ea", "signature", "x-signature"})
-_HEAP_ELEMENTS = _UNREAD_ELEMENTS | {"data", "checksum"}
+# The elements whose range is bytes of the heap, and, with their parents, the ones a
+# read of the archive uses.
+_HEAP_ELEMENTS = frozenset({"data", "checksum", "ea", "signature", "x-signature"})
+_READ_ELEMENTS = frozenset({("file", "data"), ("toc", "checksum")})
 # Element nesting deeper than this is refused, so the parser's stack stays small. Real
 # file nesting is bounded by PATH_MAX (4096 bytes: 2048 one-letter names and slashes),
 # which needs far fewer than 2048 elements. The cap does not bound what building the
@@ -376,7 +377,7 @@ class _TocParser:
         if name in _DATA_FIELDS:
             self._ranges.setdefault(depth, {})[name] = text
         elif self._ranges:
-            self._close_range(name, self._ranges.pop(depth + 1, None))
+            self._close_range(parent, name, self._ranges.pop(depth + 1, None))
         if name == "file" and self._files and parent in ("toc", "file"):
             self._finish_file(self._files.pop())
             return
@@ -399,7 +400,9 @@ class _TocParser:
         elif parent == "file" and name == "data":
             frame.has_data = True
 
-    def _close_range(self, name: str, fields: dict[str, str] | None) -> None:
+    def _close_range(
+        self, parent: str | None, name: str, fields: dict[str, str] | None
+    ) -> None:
         """The element ``name``, which held ``fields``, ended: the heap range they
         give, if it is one that keeps bytes there. ``<length>`` is what is stored,
         where an element has it beside ``<size>``."""
@@ -414,7 +417,7 @@ class _TocParser:
             return
         end = offset + length
         if (
-            name in _UNREAD_ELEMENTS
+            (parent, name) not in _READ_ELEMENTS
             and self._heap_size is not None
             and end > self._heap_size
         ):
