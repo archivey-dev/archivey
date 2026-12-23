@@ -615,8 +615,9 @@ jobs:
           # has Windows on the max, `test-daily` both on the min).
           # On Intel: on 2026-12-22 GitHub was short of Apple silicon (macos-latest)
           # runners. 10 of the queue's 25 runs of this leg got none ("The job was not
-          # acquired by Runner of type hosted"), and each failed its whole group. No
-          # Intel job failed that way. `test-daily` keeps a leg on macos-latest.
+          # acquired by Runner of type hosted"). That held a group up for as long as 90
+          # minutes, and `CI gate` then passed without this leg. No Intel job went
+          # without a runner. `test-daily` keeps a leg on macos-latest.
           - { os: macos-15-intel, python-version: "3.15", install: all }
     # These rows have no `coverage` key: it evaluates to null, so the steps pass
     # --no-cov. actionlint reports the key as undefined here; that is expected.
