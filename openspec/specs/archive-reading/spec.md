@@ -235,7 +235,8 @@ re-decode from block start) stays under `AccessCost` / `solid_block_count` /
 logical `ArchiveReader`:
 
 - **Single path in a volume set** (e.g. `name.7z.001`, `name.exe.001`,
-  `name.tar.gz.part01`, `name.part1.rar`, `name.part1.sfx`, `name.rar` + `name.r00`…, or
+  `name.tar.gz.part01`, `name.part1.rar`, `name.part1.sfx`, `name.rar` + `name.r00`…,
+  `name.arj` + `name.a01`… (`format-arj`), or
   an old-scheme SFX first volume `name.exe` / `name.sfx` + `name.r00`): discover
   siblings in natural order. When two files carry the same part number in different zero
   padding (`q.part2.rar` and `q.part02.rar`, `x.7z.002` and `x.7z.0002`, `x.tar.part2`
@@ -314,7 +315,7 @@ header and no label anywhere, `UnsupportedFeatureError`); a set in GNU tar's POS
 format
 (`g` headers with `GNU.volume.*` records) SHALL raise `UnsupportedFeatureError`. Any
 other list of two or more sources that are not named parts of one byte-slice set
-SHALL be read only as a multi-volume format (7z, RAR, ZIP), and any other detected
+SHALL be read only as a multi-volume format (7z, RAR, ZIP, ARJ), and any other detected
 format SHALL raise `UnsupportedFeatureError`, since nothing says the sources are one
 file. RAR parses self-describing volumes in order and stitches
 boundary-spanning members. Incomplete/out-of-order sets SHALL raise

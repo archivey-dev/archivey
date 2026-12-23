@@ -357,12 +357,19 @@ completed in place during streaming. `member_id` and the reader that listed the
 member preserve source identity (`member in reader`), convenience properties are
 derived, and `replace()` creates an edited copy. `hashes`, `diagnostics`, and
 `extra` SHALL be excluded from equality.
-`extra` SHALL be a `MemberExtra`: a `dict[str, object]` subclass whose
-`__getitem__` is overloaded once per known key, with a `str → object` fallback.
-Known keys carry their declared types on a subscript read; unknown keys
-(third-party or future) remain legal and read as `object`. Writes and `.get()`
-are not narrowed. The `EXTRA_*` constants remain the names for the keys they
-cover. A caller that uses an unknown key narrows it.
+`extra` SHALL be a `MemberExtra`, a `dict[str, object]` subclass, and
+`ArchiveInfo.extra` an `ArchiveInfoExtra` of the same shape. `ExtraKey[T]` is, to a type
+checker, a `str` subclass that carries the type of the value under its key: a subscript
+with an `ExtraKey[T]` reads as `T`, `.get()` as `T | None`, and `.get()` with a default
+of type `D` as `T | D`. At run time `ExtraKey[T]("...")` SHALL be the plain `str`, so
+that a serializer that takes no subclass of `str` as a key takes the dictionary. A plain
+string with the same spelling SHALL find the
+same value and reads as `object`, for a known key too. Every key archivey sets SHALL
+have one constant: `EXTRA_*` for a key several formats share, else an attribute of the
+format's class in `archivey.types` (`ZipExtra.COMPRESS_TYPE` for `zip.compress_type`).
+Unknown keys stay legal. Writes are not checked. A format or codec handler lists its
+own keys in `extra_keys`; the keys of a member it hands on from a nested archive are the
+inner format's and are not listed.
 
 `ArchiveMember` SHALL remain unhashable and non-frozen. The `diagnostics` tuple
 itself is immutable, but the library MAY replace it in place for later
