@@ -3405,10 +3405,23 @@ class ZipReader(BaseArchiveReader):
         size: int | None,
         keyed: bool,
     ) -> CodecParams:
-        """Read the member's codec header, if its method has one, into :class:`CodecParams`.
+        """The member's :class:`CodecParams`: the method's own settings, some of them read
+        from a header in front of its data, with the ZIP method number and flags.
 
         ``keyed`` as in :meth:`_zip_lzma_params`.
         """
+        params = self._method_params(loc, body, method=method, size=size, keyed=keyed)
+        return replace(params, method_id=method, method_flags=loc.flags)
+
+    def _method_params(
+        self,
+        loc: _ZipLocator,
+        body: BinaryIO,
+        *,
+        method: int,
+        size: int | None,
+        keyed: bool,
+    ) -> CodecParams:
         if method == 14:  # ZIP LZMA
             params = self._zip_lzma_params(body, keyed=keyed)
             # Without the EOS-marker flag the stream has no end marker (APPNOTE
@@ -3440,11 +3453,8 @@ class ZipReader(BaseArchiveReader):
         if 1 <= method <= 6:
             # Shrink, Reduce, Implode: no end marker, so the size ends them.
             known = size if size is not None and size >= 0 else None
-            # Reduce's factor is in the number, Implode's settings in the flags.
-            return CodecParams(
-                unpack_size=known, method_id=method, method_flags=loc.flags
-            )
-        return CodecParams(method_id=method, method_flags=loc.flags)
+            return CodecParams(unpack_size=known)
+        return CodecParams()
 
     def _verified_member_parts(
         self,
