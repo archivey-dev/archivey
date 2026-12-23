@@ -34,6 +34,9 @@ from archivey.internal.streams.codecs.base import (
     MetadataContext,
     StreamCodec,
 )
+from archivey.internal.streams.codecs.skippable_frames import (
+    magic_behind_skippable_frames,
+)
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
@@ -180,6 +183,7 @@ def core_handler_codec(
     | None = None,
     script_payload_check: Callable[..., Any] | None = None,
     probe: bool = False,
+    skippable_frames: bool = False,
 ) -> CoreHandlerCodec:
     """The registry's entry for ``handler``, with what detection and the stream rules
     read: each ``magic`` at offset 0, and the handler's flags. A codec that needs an
@@ -190,7 +194,9 @@ def core_handler_codec(
     core's own install hints; ``script_payload_check`` is the
     codec's test for a payload inside a shell script (LZ4). ``probe`` says the handler
     has a content probe, for a stream with no magic (Brotli): detection then runs it,
-    loading the handler. A member method that is no file format (raw LZO1X) has no
+    loading the handler. ``skippable_frames`` says skippable frames may come before the
+    first ``magic``, so detection looks behind a run of them (LZ4). A member method that
+    is no file format (raw LZO1X) has no
     ``stream_format`` and no ``magic``."""
     signatures: tuple[MagicSignature, ...] = ()
     if stream_format is not None:
@@ -222,6 +228,10 @@ def core_handler_codec(
         attrs["_backend_present"] = lambda self: backend_present()
     if probe:
         attrs["content_probe"] = _handler_probe
+    if skippable_frames:
+        attrs["magic_behind_prefix"] = lambda self, prefix: (
+            magic_behind_skippable_frames(prefix, magic)
+        )
     name = handler.rpartition(":")[2]
     return type(f"{name}Codec", (CoreHandlerCodec,), attrs)()
 
@@ -270,6 +280,7 @@ def lz4() -> CoreHandlerCodec:
         ),
         checks_frames=True,
         script_payload_check=check_lz4,
+        skippable_frames=True,
     )
 
 

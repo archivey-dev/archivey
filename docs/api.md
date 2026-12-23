@@ -59,13 +59,32 @@ name](opening.md#members-with-the-same-name).
 ::: archivey.ArchiveInfo
 ::: archivey.types.HashAlgorithm
 ::: archivey.types.MemberExtra
-    options:
-      members:
-        - __getitem__
 ::: archivey.types.ArchiveInfoExtra
-    options:
-      members:
-        - __getitem__
+::: archivey.types.ExtraKey
+::: archivey.types.EXTRA_IS_JUNCTION
+::: archivey.types.EXTRA_IS_REPARSE_POINT
+::: archivey.types.EXTRA_IS_FILE_COPY
+::: archivey.types.EXTRA_ALTERNATE_RAW_NAME
+::: archivey.types.EXTRA_SIZE_MOD_2_32
+::: archivey.types.EXTRA_SPECIAL_FILE_TYPE
+::: archivey.types.EXTRA_RAR_EXTRACT_VERSION
+::: archivey.types.ArExtra
+::: archivey.types.ArjExtra
+::: archivey.types.CpioExtra
+::: archivey.types.DebExtra
+::: archivey.types.DmgExtra
+::: archivey.types.GzipExtra
+::: archivey.types.IsoExtra
+::: archivey.types.LhaExtra
+::: archivey.types.LzopExtra
+::: archivey.types.MakeselfExtra
+::: archivey.types.RarExtra
+::: archivey.types.RpmExtra
+::: archivey.types.SevenZExtra
+::: archivey.types.SquashfsExtra
+::: archivey.types.TarExtra
+::: archivey.types.UuExtra
+::: archivey.types.ZipExtra
 
 ## Formats and member types
 

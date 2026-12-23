@@ -463,7 +463,7 @@ class BackendRegistry:
         """(format, walk) pairs for magic that may sit behind a format's own prefix frames.
 
         ``walk(prefix)`` answers "is my exact magic in there, behind structural frames I
-        define?" — today only zstd, whose skippable frames may precede the first regular
+        define?" — today zstd and LZ4, whose skippable frames may precede the first real
         frame. Declared on the codec like every other detection signal, so the detector
         stays format-agnostic; a hit is reported as the exact magic match it is.
         """
