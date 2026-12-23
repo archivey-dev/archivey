@@ -571,8 +571,9 @@ compressor (`.cpio.gz`, …) one after another, as in a compressed TAR.
   `-H` option does. In crc, each file's checksum is checked as it is read.
 - **Initramfs images:** CPIO archives written one after another in one file are listed as one
   archive, including a compressed one at the end. That is how Linux distributions build an
-  initramfs. After the listing has reached the compressed part, `reader.info` says that reading
-  needs decompression; `reader.cost` says so too once you have read `reader.info` again.
+  initramfs. `reader.cost` says from the start that reading such a file needs decompression. A
+  cut or damaged plain CPIO file may say so too. From a pipe, archivey cannot see the end of the
+  file, so `reader.info.cost` changes when the listing reaches the compressed part.
 - **Detection:** a binary archive (GNU cpio's default) has only a 2-byte magic, so it is found
   only by a name ending in `.cpio` (or `.cpio.gz`, …), or with `format="cpio"` or
   `always_probe_content=True`.

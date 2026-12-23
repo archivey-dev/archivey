@@ -132,7 +132,7 @@ from archivey.internal.salvage import (
     requesting_salvage,
 )
 from archivey.internal.salvage_segments import SalvageSegments
-from archivey.internal.source import ArchiveSource
+from archivey.internal.source import ArchiveSource, seeks_to_end_are_cheap
 from archivey.internal.streams.archive_stream import MemberStreamParts, RewindWarning
 from archivey.internal.streams.blocks import BlockStream
 from archivey.internal.streams.callers_source import from_source_callback
@@ -2798,6 +2798,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 )
             else:
                 context._salvage = self._walk_salvages.get
+        context._read_tail = functools.partial(self._read_tail, source)
         try:
             self._open_streams(source, member_streams=self._member_streams)
         except BaseException:
@@ -2837,6 +2838,26 @@ class SequentialReaderAdapter(_PluginAdapter):
                     self._shared.close()
             raise
         return reader
+
+    def _read_tail(self, source: ArchiveSource, n: int) -> bytes | None:
+        """What ``ReaderContext._read_tail`` calls."""
+        # A hint is enough: a wrong one gives other bytes, and no read is bounded by it.
+        size = source.size if source.size is not None else source.size_hint
+        if self._compressed or size is None or not seeks_to_end_are_cheap(source):
+            return None
+        if self._streaming:
+            # The walk's stream reads a view too, so it goes back to its own place.
+            assert self._walk_start is not None
+            view = SharedView(
+                self._track_source_seeks(source),
+                start=max(self._walk_start, size - n),
+                lock=nullcontext(),
+            )
+        else:
+            assert self._shared is not None
+            view = self._shared.view(max(0, size - n))
+        with view:
+            return read_blocking(view, n)
 
     def _open_streams(
         self, source: ArchiveSource, *, member_streams: MemberStreams

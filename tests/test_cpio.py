@@ -11,9 +11,11 @@ import os
 import random
 import struct
 import threading
+import zipfile
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -43,6 +45,7 @@ from archivey.internal.backends.cpio_reader import (
 from archivey.internal.listing_limits import member_metadata_bytes
 from tests.conftest import requires, requires_zstd, zstd_backend
 from tests.lzop_build import make_lzop
+from tests.salvage_util import SALVAGE
 from tests.streams_util import NonSeekableBytesIO, ShortReadBytesIO, open_mode
 
 CPIO = archivey.ArchiveFormat.CPIO
@@ -574,15 +577,13 @@ def test_an_initramfs_lists_its_compressed_main_archive(
             assert _all(reader) == expected
         return
     with open_archive(_archive(tmp_path, data)) as reader:
-        # Nothing says so before the listing reaches it.
-        assert reader.cost.listing_cost is archivey.cost.ListingCost.REQUIRES_SCANNING
+        # The test's lzop stores its data as it is, trailer included, so the end of
+        # that file looks plain (as a real one's does when its last block is stored).
+        assert _cost(reader) == (_PLAIN_COST if method == "lzop" else _COMPRESSED_COST)
         assert [m.name for m in reader.members()] == list(expected)
         for name in ("z", "module.ko", "init", "microcode"):
             assert reader.read(name) == expected[name]
-        cost = reader.info.cost
-        assert cost.listing_cost is archivey.cost.ListingCost.REQUIRES_DECOMPRESSION
-        assert cost.access_cost is archivey.cost.AccessCost.SOLID
-        assert reader.info.is_solid
+        assert _cost(reader) == _COMPRESSED_COST
         assert reader.diagnostics.total_count == 0
 
 
@@ -971,6 +972,140 @@ def test_the_cost_follows_the_compression_layer(compressed: bool) -> None:
             archivey.cost.AccessCost.DIRECT,
         )
     )
+
+
+_PLAIN_COST = (
+    archivey.cost.ListingCost.REQUIRES_SCANNING,
+    archivey.cost.AccessCost.DIRECT,
+    False,
+)
+_COMPRESSED_COST = (
+    archivey.cost.ListingCost.REQUIRES_DECOMPRESSION,
+    archivey.cost.AccessCost.SOLID,
+    True,
+)
+
+
+def _cost(reader: archivey.ArchiveReader) -> tuple[object, ...]:
+    info = reader.info
+    assert reader.cost == info.cost
+    return (info.cost.listing_cost, info.cost.access_cost, info.is_solid)
+
+
+def _drain(reader: archivey.ArchiveReader) -> None:
+    """Read the archive to its end, or to the damage it ends in."""
+    try:
+        for _, stream in reader.stream_members():
+            if stream is not None:
+                stream.read()
+    except (CorruptionError, TruncatedError):
+        pass
+
+
+_ONE = _newc((b"a", _FILE, 1, 1, b"a" * 300))
+
+
+@pytest.mark.parametrize(
+    ("data", "cost"),
+    [
+        *(
+            pytest.param((DATA / name).read_bytes(), _PLAIN_COST, id=name)
+            for name in sorted(p.name for p in DATA.glob("*.cpio"))
+        ),
+        pytest.param(_ONE, _PLAIN_COST, id="no-padding"),
+        pytest.param(_ONE + bytes(40_000), _PLAIN_COST, id="long-padding"),
+        pytest.param(_padded(_ONE) + _ONE, _PLAIN_COST, id="two-plain"),
+        # On the costly side: nothing at the end says that the file is plain.
+        pytest.param(_ONE + bytes(70_000), _COMPRESSED_COST, id="padding-past-tail"),
+        pytest.param(_ONE + b"junk", _COMPRESSED_COST, id="junk"),
+        pytest.param(_ONE[:-6], _COMPRESSED_COST, id="cut-in-the-trailer"),
+        pytest.param(_ONE[:200], _COMPRESSED_COST, id="cut-in-the-data"),
+        # A compressor may leave the trailer's name as it is, but not its header.
+        pytest.param(
+            _padded(_ONE) + gzip.compress(_ONE) + b"0" * 60 + b"TRAILER!!!\0\0",
+            _COMPRESSED_COST,
+            id="only-the-name",
+        ),
+    ],
+)
+@pytest.mark.parametrize("mode", ["path", "stream", "streaming", "salvage"])
+def test_the_cost_is_right_at_the_open_and_stays(
+    tmp_path: Path, data: bytes, cost: tuple[object, ...], mode: str
+) -> None:
+    """A caller may list a file only when that is cheap, so a cost that rises once
+    the listing is under way comes too late."""
+    source = _archive(tmp_path, data) if mode == "path" else io.BytesIO(data)
+    config = SALVAGE if mode == "salvage" else None
+    with open_archive(
+        source, format="cpio", streaming=mode == "streaming", config=config
+    ) as reader:
+        assert _cost(reader) == cost
+        _drain(reader)
+        assert _cost(reader) == cost
+
+
+class _SeekLog(io.RawIOBase):
+    """A caller's stream that counts its reads near the end, with a length or without."""
+
+    def __init__(self, data: bytes, known_size: bool) -> None:
+        self._data = io.BytesIO(data)
+        self._tail = len(data) - 64 * 1024
+        self.far_reads = 0
+        if known_size:
+            self.size = len(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        return self._data.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self._data.tell()
+
+    def readinto(self, buffer: Any, /) -> int:
+        self.far_reads += self.tell() >= self._tail
+        return self._data.readinto(buffer)
+
+
+@pytest.mark.parametrize("known_size", [True, False])
+def test_the_end_is_read_once_and_only_where_the_size_is_known(
+    known_size: bool,
+) -> None:
+    """Finding the end of a seekable stream of unknown size may cost a whole decode,
+    so its cost follows the listing, as a pipe's does."""
+    data = _padded(_ONE) + bytes(200_000) + gzip.compress(_ONE)
+    source = _SeekLog(data, known_size)
+    with open_archive(source, format="cpio") as reader:
+        assert _cost(reader) == (_COMPRESSED_COST if known_size else _PLAIN_COST)
+        assert source.far_reads == (1 if known_size else 0)
+        reader.members()
+        assert _cost(reader) == _COMPRESSED_COST
+
+
+def test_a_compressed_member_is_not_decoded_to_find_its_end(tmp_path: Path) -> None:
+    """An image inside a ZIP: its end is known, but reading it decodes all of it."""
+    data = _padded(_ONE) + gzip.compress(random.Random(1).randbytes(300_000))
+    outer = tmp_path / "outer.zip"
+    with zipfile.ZipFile(outer, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("initrd", data)
+    with (
+        open_archive(outer, seekable_members=True) as zipped,
+        zipped.open("initrd") as member,
+        open_archive(member, format="cpio") as reader,
+    ):
+        assert _cost(reader) == _PLAIN_COST
+
+
+def test_from_a_pipe_the_cost_follows_the_listing() -> None:
+    data = _padded(_ONE) + gzip.compress(_ONE)
+    with open_archive(NonSeekableBytesIO(data), pipe=True) as reader:
+        assert _cost(reader) == _PLAIN_COST
+        _drain(reader)
+        assert _cost(reader) == _COMPRESSED_COST
 
 
 def test_hostile_headers(tmp_path: Path) -> None:

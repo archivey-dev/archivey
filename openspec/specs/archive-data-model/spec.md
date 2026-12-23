@@ -572,11 +572,17 @@ archive cannot supply a count: a ZIP whose central directory walk met damage or
 stopped at `ListingLimits.max_members`. A ZIP reads its count from that walk, an index
 read rather than a scan of member data; reading `member_count` before the listing has
 walked the directory runs the walk.
-`is_solid` and `cost` SHALL hold from the open, except for a plain CPIO archive with a
-compressed one after it: there they say `False`, `REQUIRES_SCANNING` and `DIRECT` until
-the listing reaches the compressed archive, and `reader.info` read after that says
-`True`, `REQUIRES_DECOMPRESSION` and `SOLID`. `reader.cost` is the cost of the
-`reader.info` read last.
+`is_solid` and `cost` SHALL hold from the open: a caller may choose at the open to list
+an archive only when that is cheap (maintainer, 2026-12-23). A CPIO file may hold a
+compressed archive after a plain one (an initramfs). So where the end of the source can
+be read without decoding, a plain CPIO file that does not end in a trailer and zero
+padding SHALL say `True`, `REQUIRES_DECOMPRESSION` and `SOLID` from the open, which a
+cut file, or one with other data at its end, then says too. The exception is a
+compressed archive that the end does not show: from a pipe, on a stream of unknown size
+or one whose seeks decode, or before an ending that looks like a plain archive's. There
+they say `False`, `REQUIRES_SCANNING` and `DIRECT` until the listing reaches that
+archive, and `reader.info` read after that says the other three. `reader.cost` is the
+cost of the `reader.info` read last.
 
 #### Scenario: archive info matrix
 

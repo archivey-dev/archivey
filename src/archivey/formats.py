@@ -1215,6 +1215,12 @@ class ReaderContext:
     # salvage or reads that layer forward only. Internal, set by the adapter; not
     # for plugins.
     _salvage: Callable[[ForwardStream], WalkSalvage | None] | None = None
+    # ``_read_tail(n)`` gives the last ``n`` bytes of the archive's source (fewer when
+    # it is shorter), read at the reader's open without moving the walk's stream, or
+    # ``None`` where the end cannot be reached cheaply: a pipe, a stream of unknown
+    # size, one whose seeks decode, and an archive inside a compressor. Internal, set
+    # by the adapter of a sequential reader; not for plugins.
+    _read_tail: Callable[[int], bytes | None] | None = None
     # What :meth:`charge_retained_metadata` calls. Internal, set by the adapter.
     _keep_metadata: Callable[[int, str], None] | None = None
     # What :meth:`charge_retained_metadata` has counted in a context archivey did not

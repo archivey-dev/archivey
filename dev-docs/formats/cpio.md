@@ -13,7 +13,7 @@ a format added from outside uses, and is registered as a built-in the way ISO an
 | Read | Yes. `internal/backends/cpio_reader.py`, a `CpioHandler` (`SequentialFormatHandler`) and a `CpioReader` (`SequentialReader`), registered from core's format table |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
 | Source | A file, a stream that can seek, or a pipe (`pipe=True`). Inside any single-file compression stream (`.cpio.gz`, `.cpio.xz`, …), as TAR is |
-| Listing cost | `REQUIRES_SCANNING`, header by header; inside a compression stream, `REQUIRES_DECOMPRESSION`, as a compressed TAR is, and once the listing has reached a compressed later archive ([Several archives](#several-archives)) |
+| Listing cost | `REQUIRES_SCANNING`, header by header; inside a compression stream, `REQUIRES_DECOMPRESSION`, as a compressed TAR is, and for a file with a compressed later archive ([Cost of several archives](#cost-of-several-archives)) |
 | Access cost | `DIRECT` from a source that can seek; inside a compression stream, `SOLID`, as a compressed TAR is |
 | Core dependencies | None |
 | Encryption | None |
@@ -30,7 +30,8 @@ its own ([`rpm.md`](rpm.md)).
 
 What callers may rely on, as the smallest statement of each rule, with why it is worth
 keeping. The contract is these rows and the exact rules a row links to by name: today
-those are [Hard-link rules](#hard-link-rules), [Several archives](#several-archives) and
+those are [Hard-link rules](#hard-link-rules), [Several archives](#several-archives),
+[Cost of several archives](#cost-of-several-archives) and
 [Salvage rules](#salvage-rules) only. A link to a section for its reasoning does not
 make that section binding, so the rest of this page describes how the reader behaves
 today and may change. Rows also promised in the public docs (`docs/formats.md`, CPIO)
@@ -49,7 +50,7 @@ explore each row's cases.
 | `extra["cpio.variant"]` names the variant as GNU cpio's `-H` option does (`"bin"`, `"odc"`, `"newc"`, `"crc"`), and `"bin-be"` for a big-endian binary archive. An archive with afio's large header is `"odc"`. Of several archives in one file, it names the first's | A caller that writes the archive again, or hands it to a tool that wants one variant (the kernel reads only newc and crc), needs the name that tool uses |
 | `format_version` is `None` | A header variant is not a version of the format. ar and TAR report `None` for their dialects too (§6) |
 | Files that share a device and inode number and have a link count above 1 are hard links to one another: a name that is not a `FILE` is a `HARDLINK`, which always names a member listed before it. In newc and crc a name that carries data is a `FILE`, so the listing's order can differ from the archive's. [Hard-link rules](#hard-link-rules) has the exact conditions | A link that points back can be resolved, and extracted, in one forward pass, as in every format. newc stores the data with the last name, so keeping the archive's order would leave the earlier names pointing forward (§6) |
-| Plain CPIO reports `REQUIRES_SCANNING` listing and `DIRECT` access; inside a compression stream, `REQUIRES_DECOMPRESSION` and `SOLID`. A plain file whose later archive is compressed reports the first pair at the open and the second in `reader.info` after a complete listing or pass | Callers choose between one pass and lookups by these values (DR-10). They are what TAR and ar report for the same shapes. Nothing at the start of an initramfs says that a compressed archive follows, and looking for it would cost every plain archive a listing at the open |
+| Plain CPIO reports `REQUIRES_SCANNING` listing and `DIRECT` access; inside a compression stream, `REQUIRES_DECOMPRESSION` and `SOLID`. A plain file whose later archive is compressed reports the second pair from the open ([Cost of several archives](#cost-of-several-archives) has the conditions) | Callers choose between one pass and lookups by these values (DR-10). They are what TAR and ar report for the same shapes. A caller that lists a file only when that is cheap must not learn later that it was not (maintainer, davi, 2026-12-23) |
 | Archives written one after another in one file read as one archive: the members of each are listed in order, a later archive compressed as the Linux kernel allows included. [Several archives](#several-archives) has the exact conditions | An initramfs is such a file: a small plain archive of CPU microcode, then the compressed main one. A listing that ended at the first trailer left out nearly the whole system the image holds (DR-1), and the kernel's documentation defines the format so (§9) |
 
 **Checksums**
@@ -187,6 +188,26 @@ above.
 
 A later archive's file with the name of an earlier one is a later member of that name,
 as in a TAR: the last one is current, as the kernel's unpacking leaves it.
+
+#### Cost of several archives
+
+These rules are part of the guarantee on the cost receipt, with the same standing as the
+rules above.
+
+1. At the open of an uncompressed file, the last 64 KiB are read. A file that ends in a
+   whole `TRAILER!!!` header and name, then only zeros, reports the plain pair. Any
+   other reports `REQUIRES_DECOMPRESSION` and `SOLID`, and keeps it.
+2. So a plain file that is cut, has other data after its trailer, or has close to 64 KiB
+   of padding or more reports the expensive pair as well. The error is on the side that
+   makes a caller careful.
+3. The end is not read from a pipe, from a stream of unknown size, or from one whose
+   seeks decode (a deflated ZIP member). There, and where a compressed archive stands
+   before an end that looks plain, the plain pair is reported until the listing reaches
+   that archive, and the other one in `reader.info` read after that.
+
+An end that looks plain needs the trailer's header, not only its name: a compressor may
+leave the name as it is in its last bytes (LZ4 does), but not a header made mostly of
+zeros. lzop, which stores a block that does not shrink, can leave both.
 
 #### Salvage rules
 

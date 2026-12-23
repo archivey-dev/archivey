@@ -118,6 +118,7 @@ _AFIO_LARGE = b"070727"
 
 # The ASCII magics, afio's large header among them: it is an odc member's header.
 _ASCII_MAGICS = frozenset({_ODC, _AFIO_LARGE, _NEWC, _CRC})
+# The smallest ASCII header: what one read may take of a later archive.
 _ODC_SIZE = 76
 _NEWC_SIZE = 110
 _AFIO_HEADER_SIZE = 116
@@ -218,8 +219,6 @@ _BINARY_FIELDS = {
 }
 _ODC_WIDTHS = (6, 6, 6, 6, 6, 6, 6, 11, 6, 11)  # after the magic: 70 bytes
 _NEWC_FIELDS = 13  # 8 hexadecimal digits each, after the magic: 104 bytes
-# The smallest ASCII header, odc's: what one read may take of a later archive.
-_ODC_SIZE = 6 + sum(_ODC_WIDTHS)
 # afio's large header after the magic, as (offset, width, base, name), and its four
 # separator bytes: 110 bytes. The 4-byte flag at offset 84 is not read, as libarchive
 # does not read it: afio's -Z compresses each file and stores the compressed bytes
@@ -267,6 +266,17 @@ _COMPRESSORS = (
     (b"\x28\xb5\x2f\xfd", StreamFormat.ZSTD),
 )
 _READ_SIZE = 64 * 1024
+
+# How much of the file's end is read at the open to find the last trailer: room for the
+# zero padding of any usual block size (GNU cpio's is 512 bytes, and 5120 with ``-B``).
+_TAIL = 64 * 1024
+# What stands before the trailer's name: each header's size and magics.
+_TRAILER_HEADERS = (
+    (_NEWC_SIZE, (_NEWC, _CRC)),
+    (_ODC_SIZE, (_ODC,)),
+    (_AFIO_HEADER_SIZE, (_AFIO_LARGE,)),
+    (26, (_BINARY_LE, _BINARY_BE)),
+)
 
 
 @dataclass
@@ -379,8 +389,10 @@ class CpioReader(SequentialReader):
     def __init__(self, context: ReaderContext) -> None:
         self._context = context
         self._variant: Variant | None = None
-        # Set when the walk reaches a compressed archive after the first.
-        self._is_solid = False
+        # Whether a compressed archive follows the first: known at the open from the end
+        # of the file, or, where the end cannot be read cheaply (a pipe), once the walk
+        # is there.
+        self._is_solid = self._may_end_compressed()
 
     @override
     def archive_info(self) -> ReaderArchiveInfo:
@@ -390,6 +402,16 @@ class CpioReader(SequentialReader):
             extra[CpioExtra.VARIANT] = variant.value
         # A header variant is not a version: like TAR's, it is not in format_version.
         return ReaderArchiveInfo(is_solid=self._is_solid, extra=extra)
+
+    def _may_end_compressed(self) -> bool:
+        """Whether the file does not end as a plain archive does, in a trailer and zero
+        padding: a compressed archive may then follow the first one. It is said at the
+        open, since a caller may list a file only when that is cheap. A plain file that
+        is cut, or has other data after it, is taken for one too, which errs on the
+        costly side."""
+        read_tail = self._context._read_tail
+        tail = None if read_tail is None else read_tail(_TAIL)
+        return tail is not None and not _ends_in_trailer(tail)
 
     # The walk ---------------------------------------------------------------------
 
@@ -940,7 +962,8 @@ class CpioReader(SequentialReader):
         the end of ``stream``."""
         compressor = _compressor(head)
         assert compressor is not None
-        # Known only now: the cost receipt says so from here on.
+        # Known only now where the end was not read, or when a plain archive ends the
+        # file after this one.
         self._is_solid = True
         rest = cast(BinaryIO, io.BufferedReader(_Rest(head, stream), _READ_SIZE))
         yield from self._context.open_nested(
@@ -966,6 +989,22 @@ class _Rest(io.RawIOBase):
         data = data or self._stream.read(len(buffer))
         buffer[: len(data)] = data
         return len(data)
+
+
+def _ends_in_trailer(tail: bytes) -> bool:
+    """Whether ``tail``, the end of a file, is a plain archive's trailer and padding.
+
+    The trailer's header must be there whole: a compressor may leave the name as it is
+    (LZ4 does at the end of its data), but not the runs of zeros in the header.
+    """
+    tail = tail.rstrip(b"\0")
+    if not tail.endswith(TRAILER):
+        return False
+    name = len(tail) - len(TRAILER)
+    return any(
+        name >= size and tail.startswith(magics, name - size)
+        for size, magics in _TRAILER_HEADERS
+    )
 
 
 def _compressor(head: bytes) -> StreamFormat | None:
