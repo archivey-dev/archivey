@@ -37,10 +37,10 @@ each trial decode. Every decode a salvage listing does on its own (trial decodes
 segments, the single-file listing decode) SHALL count toward `max_decoded_bytes` and the
 archive-wide ratio as one running total over the listing, not one count per trial. The
 first unit of a segment, which its trial and its read both decode, SHALL count once
-toward the archive-wide ratio and twice toward `max_decoded_bytes`. The same SHALL
-hold for the good blocks of a failed LZ4 frame that the search decodes again. A limit error inside
-a trial decode SHALL end the segment search with that error; it SHALL
-NOT count as a failed candidate.
+toward the archive-wide ratio and twice toward `max_decoded_bytes`. The same SHALL hold
+for the good blocks of a failed LZ4 frame that the search decodes again. A limit error
+inside a trial decode SHALL end the segment search with that error; it SHALL NOT count
+as a failed candidate.
 
 #### Scenario: segments
 
