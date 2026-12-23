@@ -60,6 +60,7 @@ from archivey.terminal import display_path, quoted
 from archivey.types import (
     EXTRA_IS_JUNCTION,
     EXTRA_IS_REPARSE_POINT,
+    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveInfo,
     ArchiveMember,
@@ -449,7 +450,7 @@ class DirectoryReader(BaseArchiveReader):
                 member = self._make_member(rel_path, st, MemberType.OTHER, None)
                 special = special_file_type(st.st_mode)
                 if special is not None:
-                    member.extra["special_file_type"] = special
+                    member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
                 yield member
 
         pending.extend(reversed(subdirs))

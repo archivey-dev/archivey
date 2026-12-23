@@ -60,6 +60,7 @@ from archivey.formats import (
 )
 from archivey.terminal import quoted
 from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveMember,
     CompressionAlgorithm,
@@ -666,7 +667,7 @@ class XarReader(IndexedReader[_Location]):
             member.link_target = entry.target
         special = _SPECIAL.get(entry.kind)
         if special is not None:
-            member.extra["special_file_type"] = special
+            member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
         mode = fields.get("mode")
         if mode is not None:
             try:
