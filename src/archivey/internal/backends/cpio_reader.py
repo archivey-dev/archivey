@@ -964,7 +964,7 @@ class CpioReader(SequentialReader):
         self, stream: ForwardStream, head: bytes, at: int
     ) -> Iterator[MemberSpan]:
         """The members of the compressed archive that starts with ``head``, ``at`` bytes
-        into the file, and runs to the end of ``stream``."""
+        into this CPIO data, and runs to the end of ``stream``."""
         compressor = _compressor(head)
         assert compressor is not None
         # Known only now where the end was not read, or when a plain archive ends the
@@ -976,10 +976,12 @@ class CpioReader(SequentialReader):
                 rest, ArchiveFormat(ContainerFormat.CPIO, compressor)
             )
         except ArchiveyError as exc:
-            # Its offsets count in the decoded archive, not in the file.
+            # Its offsets count in the decoded archive, not in the file. This archive
+            # can itself be the decoded data of another, which adds a note of its own.
             exc.add_note(
-                f"in the compressed archive that starts at offset {at} of the file; "
-                f"an offset above counts from the start of its decoded data"
+                f"in a compressed archive that starts at offset {at} of the CPIO data "
+                f"around it; an offset in an earlier line counts from the start of its "
+                f"decoded data"
             )
             raise
 

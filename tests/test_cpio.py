@@ -623,7 +623,28 @@ def test_a_later_archive_that_is_damaged_fails_after_the_first(tmp_path: Path) -
         # The offsets of a compressed archive's errors are not the file's.
         compressed = rest[:2] == b"\x1f\x8b"
         notes = "".join(getattr(raised.value, "__notes__", []))
-        assert (f"starts at offset {len(first)} of the file" in notes) == compressed
+        assert (
+            f"starts at offset {len(first)} of the CPIO data" in notes
+        ) == compressed
+
+
+def test_each_compressed_archive_around_the_damage_is_named(tmp_path: Path) -> None:
+    cut = gzip.compress(_newc((b"late", _FILE, 1, 1, b"z"))[:50])
+    middle = _padded(_newc((b"mid", _FILE, 1, 1, b"y" * 3000)))
+    first = _padded(_newc((b"early", _FILE, 1, 1, b"x")))
+    path = _archive(tmp_path, first + gzip.compress(middle + cut))
+    names = []
+    with open_archive(path) as reader, pytest.raises(TruncatedError) as raised:
+        for member in reader:
+            names.append(member.name)
+    assert names == ["early", "mid"]
+    # From the innermost out: each offset counts in the archive the next line names.
+    assert len(first) != len(middle)
+    assert [note.split(";")[0] for note in raised.value.__notes__] == [
+        f"in a compressed archive that starts at offset {len(start)} of the CPIO data "
+        f"around it"
+        for start in (middle, first)
+    ]
 
 
 @pytest.mark.parametrize("variant", ["odc", "newc", "afio"])
