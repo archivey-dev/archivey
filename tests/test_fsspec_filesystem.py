@@ -599,7 +599,9 @@ def test_a_symlink_target_is_checked_from_the_stored_name_too(
     memfs: Any, tmp_path: Path, policy: ExtractionPolicy, kind: str
 ) -> None:
     r"""``c\d -> ../x`` leaves the destination from the name ``c\d``, and not from
-    the ``c/d`` that ``STANDARD`` writes it as. Extraction refuses it for the first."""
+    the ``c/d`` that ``STANDARD`` writes it as. Extraction refuses it for the first.
+    On Windows both names are ``c/d``, so only ``STRICT``, which takes no backslash,
+    refuses it."""
     entries: list[tuple[str, str, bytes | str]] = [("file", "x", b"hi")]
     if kind == "sym":
         entries.append(("sym", "c\\d", "../x"))
@@ -612,7 +614,23 @@ def test_a_symlink_target_is_checked_from_the_stored_name_too(
         reader.extract_all(dest, policy=policy, on_problem="continue")
     with ArchiveyFileSystem("memory://d/bs.tar", policy=policy) as fs:
         assert _listed(fs) == _written(dest)
-        assert not fs.exists("c")
+        kept = os.name == "nt" and policy is not ExtractionPolicy.STRICT
+        assert fs.exists("c") == kept
+
+
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_backslash_in_a_name_or_a_target_is_read_as_the_disk_reads_it(
+    memfs: Any, tmp_path: Path, policy: ExtractionPolicy
+) -> None:
+    data = _tar_entries(
+        [("file", "p\\q", b"hi"), ("file", "p/r", b"r"), ("sym", "l", "p\\q")]
+    )
+    memfs.pipe("/d/sep.tar", data)
+    dest = tmp_path / "out"
+    with open_archive(io.BytesIO(data)) as reader:
+        reader.extract_all(dest, policy=policy, on_problem="continue")
+    with ArchiveyFileSystem("memory://d/sep.tar", policy=policy) as fs:
+        assert _listed(fs) == _written(dest)
 
 
 def test_a_name_nested_far_past_the_recursion_limit_is_listed(memfs: Any) -> None:

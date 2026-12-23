@@ -526,6 +526,19 @@ def _info(node: _Node, name: str) -> dict[str, Any]:
     return {"name": name, **node.entry}
 
 
+def _slashed(view: ArchiveMember) -> ArchiveMember:
+    """``view`` with ``/`` as its only separator. ``TRUSTED`` keeps a backslash in a
+    name and a symlink's target, and Windows reads it as a separator there. A hard
+    link's target is a member name, not a path, and stays."""
+    name = view.name.replace(os.sep, "/")
+    target = view.link_target
+    if target is not None and view.type is MemberType.SYMLINK:
+        target = target.replace(os.sep, "/")
+    if (name, target) == (view.name, view.link_target):
+        return view
+    return view.replace(name=name, link_target=target)
+
+
 class ArchiveyFileSystem(AbstractArchiveFileSystem):
     """A read-only ``fsspec`` file system over one archive, protocol ``archivey``.
 
@@ -967,6 +980,8 @@ class ArchiveyFileSystem(AbstractArchiveFileSystem):
                     refused_ids.add(member.member_id)
                     self._report_refused(member, exc.raw_message)
                     continue
+                if os.sep != "/":
+                    view = _slashed(view)
                 name = view.name.rstrip("/")
                 if not name or name == ".":
                     continue
