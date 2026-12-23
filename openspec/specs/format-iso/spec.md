@@ -504,7 +504,7 @@ A `CL` entry SHALL keep the walk out of its directory only in a Rock Ridge tree.
 | Case | Expected |
 | --- | --- |
 | Image written by pycdlib, xorriso or genisoimage, with or without Joliet and Rock Ridge | The same records, names, modes, owners and link targets pycdlib parses |
-| Core install with no optional package | Lists and reads ISO images |
+| `archivey-disk-images` installed, and no other optional package | Lists and reads ISO images |
 | Path tables damaged, disagreeing, or past the end of a full-length image | Opens and lists as an intact image does |
 | Two primary or two Joliet descriptors | The first is read |
 | Records with Rock Ridge-shaped System Use bytes but no RRIP `ER` entry | Not Rock Ridge |
