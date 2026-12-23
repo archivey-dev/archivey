@@ -73,10 +73,11 @@ def test_a_replacement_plugin_is_named_by_its_class(tmp_path: Path) -> None:
 
 
 @requires("archivey_disk_images")
-def test_a_handler_archivey_ships_is_archivey() -> None:
+def test_a_handler_is_named_by_its_class() -> None:
+    """One of archivey's own packages is named as any other package is."""
     from archivey_disk_images.iso import IsoHandler
 
-    assert handler_name(IsoHandler) == "archivey"
+    assert handler_name(IsoHandler) == "archivey_disk_images.iso.IsoHandler"
     assert handler_name(StdlibZipPlugin()) == "tests.test_format_policy.StdlibZipPlugin"
 
 

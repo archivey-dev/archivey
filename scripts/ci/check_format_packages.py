@@ -62,8 +62,8 @@ OLD = {
     "lha": (EXTERNAL / "lha_lhasa" / "lha_unix114i_h2_subdir.lzh", 3),
     "arj": (EXTERNAL / "arj_310" / "method1.arj", 4),
 }
-# The same of the disk-image package's. The ISO is written by tests/iso_minimal.py, which
-# needs the standard library only.
+# The same of the disk-image package's. The ISO is written by tests/iso_minimal.py,
+# which needs the standard library only.
 DISKS = {
     "squashfs": (ROOT / "tests" / "fixtures" / "squashfs" / "gzip.sqfs", 12),
 }

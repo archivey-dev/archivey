@@ -430,7 +430,8 @@
   SquashFS with LZ4 or LZO, and a 7z with those methods, refused with the hint when
   the package is missing; the hint for LZ4, mozlz4 and Brotli names the package and
   the library in one command, and a core-only install that runs it reads the file
-- [x] 5.3c `VISION.md` never said that ISO comes with the bare install: nothing to change
+- [x] 5.3c `VISION.md` never said that ISO comes with the bare install: nothing to
+  change
 - [ ] 5.4 For each pack: the pilot checks, the public-imports test, and a corpus run on
   a core-only install (refused with the hint) and a full install (same results as
   before the move)
