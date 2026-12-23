@@ -960,12 +960,14 @@ def _hold_core_lock_for_fork() -> None:
     ``acquire()`` has taken the lock; the hold count tells that case apart, so the
     lock is taken exactly once (``after_in_parent`` releases it once).
     """
-    count = _core_lock_holds()
+    count: int | None = None
     while True:
         try:
+            if count is None:
+                count = _core_lock_holds()
             _core_lock.acquire()
         except BaseException:  # noqa: BLE001 - see the docstring
-            if _core_lock_holds() > count:
+            if count is not None and _core_lock_holds() > count:
                 return
             continue
         return

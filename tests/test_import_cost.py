@@ -252,9 +252,18 @@ def test_a_second_interrupt_during_the_undo_still_lets_a_retry_start_clean() -> 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_a_ctrl_c_while_a_fork_waits_for_registration_does_not_hang_the_child() -> None:
     """``os.fork()`` ignores an interrupt raised in its ``before`` hook and forks
-    anyway, so the hook must still take the lock."""
+    anyway, so the hook must still take the lock.
+
+    On a loaded machine the signal can arrive before or after the hook runs, so it
+    interrupts only a frame of the hook."""
     script = (
         "import os, signal, threading, time\n"
+        "def interrupt(signum, frame):\n"
+        "    while frame is not None:\n"
+        "        if frame.f_code.co_name == '_hold_core_lock_for_fork':\n"
+        "            raise KeyboardInterrupt\n"
+        "        frame = frame.f_back\n"
+        "signal.signal(signal.SIGINT, interrupt)\n"
         "from archivey.internal import format_table\n"
         "from archivey.core import list_supported_formats\n"
         "real = format_table.load\n"
@@ -319,6 +328,27 @@ def test_the_fork_hook_takes_the_lock_once_when_an_interrupt_follows_acquire(
     registry._hold_core_lock_for_fork()
     fake.release()
     assert cast("Any", fake.lock)._is_owned() is False
+
+
+def test_the_fork_hook_takes_the_lock_when_an_interrupt_comes_before_acquire(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from archivey.internal import registry
+
+    lock = threading.RLock()
+    counts: list[int] = []
+
+    def holds() -> int:
+        counts.append(0)
+        if len(counts) == 1:
+            raise KeyboardInterrupt
+        return cast("Any", lock)._recursion_count()
+
+    monkeypatch.setattr(registry, "_core_lock", lock)
+    monkeypatch.setattr(registry, "_core_lock_holds", holds)
+    registry._hold_core_lock_for_fork()
+    lock.release()
+    assert cast("Any", lock)._is_owned() is False
 
 
 def test_core_registers_only_in_the_shared_registry() -> None:
