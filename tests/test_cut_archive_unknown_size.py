@@ -86,6 +86,7 @@ def test_cut_archive_reads_the_same_with_and_without_a_known_size(
     assert checked > 50
 
 
+@requires("archivey_disk_images")
 @pytest.mark.parametrize("extra", [1, 256, 2**63 - 1])
 def test_a_squashfs_image_claiming_more_bytes_reads_the_same(extra: int) -> None:
     # The superblock's bytes_used names more bytes than the file holds, while every

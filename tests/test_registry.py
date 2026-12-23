@@ -298,6 +298,7 @@ def test_partial_container_does_not_lower_for_unrelated_format(
 # ---------------------------------------------------------------------------
 
 
+@requires("archivey_disk_images")
 def test_iso_needs_no_optional_package(monkeypatch: pytest.MonkeyPatch) -> None:
     import archivey.internal.backends  # noqa: F401 - ensures the ISO backend is registered
     from archivey.internal import registry as registry_module

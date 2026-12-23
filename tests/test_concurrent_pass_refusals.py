@@ -38,7 +38,7 @@ from archivey.internal.reader_state import PassKind, ReaderState
 from archivey.reader import ArchiveReader
 from archivey.types import MemberStreams
 from tests.cab_util import CabFile, CabFolder, write_cab
-from tests.conftest import requires, requires_binary
+from tests.conftest import requires, requires_binary, requires_for
 
 pytestmark = pytest.mark.concurrent_reader
 
@@ -243,6 +243,7 @@ def _lookup_calls(reader: ArchiveReader, name: str) -> list[Callable[[], object]
     ]
 
 
+@requires_for("archivey_disk_images", "iso")
 @pytest.mark.parametrize("concurrent", _MODES)
 @pytest.mark.parametrize("make", ALL_FORMATS)
 def test_lookup_calls_beside_a_pass_raise_and_leave_it_usable(

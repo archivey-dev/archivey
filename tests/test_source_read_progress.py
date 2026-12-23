@@ -1194,6 +1194,7 @@ def test_a_split_set_beside_a_stub_reports(tmp_path: Path) -> None:
     assert max(c.position for c in set_calls) == len(data)
 
 
+@requires("archivey_disk_images")
 @requires("pycdlib")
 def test_a_cue_sheet_reports_its_track_reads(tmp_path: Path) -> None:
     from tests.iso_util import CUE_PAYLOAD as _PAYLOAD, cue_iso as _plain_iso, to_raw

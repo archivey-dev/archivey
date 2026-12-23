@@ -1246,6 +1246,7 @@ def _iso_bytes(members: dict[str, bytes]) -> bytes:
     return out.getvalue()
 
 
+@requires("archivey_disk_images")
 def test_iso_reads_a_member_within_the_max_fetch_in_one_request():
     """The spec ceiling: list + 1. The ISO reader names the member's extent in
     ``MemberData.ranges``, so the read is one fetch from the extent's start rather than
@@ -1266,6 +1267,7 @@ def test_iso_reads_a_member_within_the_max_fetch_in_one_request():
     assert fs.fetches[listed:] == [(extent, extent + len(payload))]
 
 
+@requires("archivey_disk_images")
 def test_a_plugins_ranges_reach_the_range_source(monkeypatch: pytest.MonkeyPatch):
     """``MemberData.ranges`` reach the range source as hints, offsets unchanged."""
     rng = random.Random(10)
@@ -1285,6 +1287,7 @@ def test_a_plugins_ranges_reach_the_range_source(monkeypatch: pytest.MonkeyPatch
     assert hints == [(extent, extent + len(payload))]
 
 
+@requires("archivey_disk_images")
 def test_a_raw_sector_images_ranges_name_raw_sectors(monkeypatch: pytest.MonkeyPatch):
     """A raw CD image's hints name the whole raw sectors that hold the extent, not the
     extent's offsets in the user data. Red with ``IsoReader.open_member``'s mapping
@@ -1340,6 +1343,7 @@ def test_a_plugin_view_is_hinted_without_ranges(
     assert hints[listed:] == [(start, start + len(stored))]
 
 
+@requires("archivey_disk_images")
 def test_ranges_that_are_not_offset_pairs_are_a_plugin_bug(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -1358,6 +1362,7 @@ def test_ranges_that_are_not_offset_pairs_are_a_plugin_bug(
             reader.read(member)
 
 
+@requires("archivey_disk_images")
 def test_iso_extract_all_reads_members_in_growing_runs(tmp_path: Path):
     """An ISO's extents lie almost back to back (sector padding between them). Each is
     a hinted span; a pass over every member keeps one growing run. Red with each span

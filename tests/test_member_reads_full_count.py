@@ -165,6 +165,7 @@ def _built_params() -> list[object]:
     ]
 
 
+@requires_for("archivey_disk_images", "iso")
 @requires_for("archivey_package_formats", "cpio", "ar")
 @pytest.mark.parametrize("seekable_members", [False, True], ids=["plain", "seekable"])
 @pytest.mark.parametrize("key", _built_params())

@@ -37,7 +37,6 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.streams.codecs.lzop_worker",
     "archivey.internal.streams.codecs.lzo_decoder",
     "archivey.internal.streams.codecs.lzo_codec",
-    "archivey_disk_images.squashfs",
     "archivey.internal.backends.dmg_reader",
     "archivey.internal.backends.dmg_encrypted",
     "archivey.internal.backends.hfsplus",
@@ -46,12 +45,6 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.backends.disk_partitions",
     "archivey.internal.streams.codecs.adc_decoder",
     "archivey.internal.streams.codecs.lzfse_decoder",
-    "archivey_disk_images.iso",
-    "archivey_disk_images.iso9660",
-    "archivey_disk_images.udf",
-    "archivey_disk_images.cd_sectors",
-    "archivey_disk_images.cd_sessions",
-    "archivey_disk_images.cue_sheet",
     "archivey.internal.streams.codecs.lz4_block_codec",
     "archivey.internal.streams.codecs.brotli_codec",
     "archivey.internal.streams.codecs.brotli_framing",
@@ -73,17 +66,6 @@ SAME_PACKAGE = (
         # The ADC, LZFSE and LZVN decoders, archivey-speedups' Python twins.
         "archivey.internal.streams.codecs.adc_decoder",
         "archivey.internal.streams.codecs.lzfse_decoder",
-    ),
-    (
-        # archivey-disk-images: ISO with its UDF, CD-sector and cue-sheet modules,
-        # and SquashFS.
-        "archivey_disk_images.squashfs",
-        "archivey_disk_images.iso",
-        "archivey_disk_images.iso9660",
-        "archivey_disk_images.udf",
-        "archivey_disk_images.cd_sectors",
-        "archivey_disk_images.cd_sessions",
-        "archivey_disk_images.cue_sheet",
     ),
     (
         "archivey.internal.streams.codecs.mozlz4_codec",

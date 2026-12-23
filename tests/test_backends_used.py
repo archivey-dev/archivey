@@ -72,6 +72,7 @@ def test_a_replacement_plugin_is_named_by_its_class(tmp_path: Path) -> None:
     )
 
 
+@requires("archivey_disk_images")
 def test_a_handler_archivey_ships_is_archivey() -> None:
     from archivey_disk_images.iso import IsoHandler
 
@@ -109,7 +110,13 @@ def test_the_accelerator_is_listed_when_it_runs(tmp_path: Path) -> None:
 
 @requires("lz4")
 @pytest.mark.parametrize(
-    "fixture", [_FIXTURES / "sevenzip" / "lz4.7z", _FIXTURES / "squashfs" / "lz4.sqfs"]
+    "fixture",
+    [
+        _FIXTURES / "sevenzip" / "lz4.7z",
+        pytest.param(
+            _FIXTURES / "squashfs" / "lz4.sqfs", marks=requires("archivey_disk_images")
+        ),
+    ],
 )
 def test_lz4_is_listed_for_7z_and_squashfs(fixture: Path) -> None:
     with open_archive(fixture) as reader:
@@ -258,6 +265,7 @@ def test_a_unar_spawn_records_the_binary(
     assert usage.backends() == (BackendUse("program", "unar", "RAR", binary),)
 
 
+@requires("archivey_disk_images")
 def test_compress_utils_is_recorded_when_it_decodes_a_raw_lzo_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

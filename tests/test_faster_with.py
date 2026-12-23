@@ -12,7 +12,7 @@ from archivey.internal.open_names import core_names
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.deps import LazyOptional
 from archivey.types import FormatSupport, OptionalLibrary
-from tests.conftest import requires
+from tests.conftest import has_package, requires
 
 
 def _absent(monkeypatch: pytest.MonkeyPatch, *names: OptionalLibrary) -> None:
@@ -100,7 +100,8 @@ def test_lzo_and_snappy_report_their_python_fallbacks(
         OptionalLibrary.CRC32C,
     )
     assert _names(ArchiveFormat.LZOP) == ["compress_utils"]
-    assert _names(ArchiveFormat("squashfs")) == ["compress_utils"]
+    if has_package("archivey_disk_images"):
+        assert _names(ArchiveFormat("squashfs")) == ["compress_utils"]
     assert _names(ArchiveFormat.SNAPPY) == ["compress_utils", "google_crc32c"]
 
 
