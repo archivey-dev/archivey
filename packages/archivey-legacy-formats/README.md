@@ -13,6 +13,10 @@ streaming and safely extracting archives:
 pip install archivey-legacy-formats
 ```
 
+That installs archivey too, and nothing else is needed: archivey finds the package by
+itself, so there is nothing to import or register. The `archivey` command comes with it
+(`archivey list gcc-1.42.tar.Z`, `archivey extract gcc-1.42.tar.Z`).
+
 ```python
 import archivey
 
@@ -21,9 +25,8 @@ with archivey.open_archive("gcc-1.42.tar.Z") as tar:
         print(member.name)
 ```
 
-There is nothing to import or register: archivey finds the package when it is installed.
-`pip install "archivey[recommended]"` brings it too. Where a call takes a format, use
-`archivey_legacy_formats.LHA`, `.ARJ` or `.Z`.
+`pip install "archivey[recommended]"` brings this package and archivey's other optional
+parts. Where a call takes a format, use `archivey_legacy_formats.LHA`, `.ARJ` or `.Z`.
 
 It is released together with archivey, under the same version number. The [formats
 page](https://archivey-dev.github.io/archivey/formats/) says what is supported.

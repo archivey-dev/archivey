@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import io
 import os
+import re
 import runpy
 import subprocess
 import sys
@@ -62,8 +63,8 @@ OLD = {
     "lha": (EXTERNAL / "lha_lhasa" / "lha_unix114i_h2_subdir.lzh", 3),
     "arj": (EXTERNAL / "arj_310" / "method1.arj", 4),
 }
-# The same of the disk-image package's. The ISO is written by tests/iso_minimal.py, which
-# needs the standard library only.
+# The same of the disk-image package's. The ISO is written by tests/iso_minimal.py,
+# which needs the standard library only.
 DISKS = {
     "squashfs": (ROOT / "tests" / "fixtures" / "squashfs" / "gzip.sqfs", 12),
 }
@@ -125,7 +126,9 @@ def _oldest() -> list[str]:
     nothing when there is none before this version."""
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     major, minor, patch = version["project"]["version"].split(".")[:3]
-    if (int(major), int(minor)) < FIRST_MINOR or patch == "0":
+    # The digits only: 0.7.0rc1 comes before 0.7.0, which is not on PyPI yet.
+    first = re.match(r"\d+", patch)
+    if (int(major), int(minor)) < FIRST_MINOR or first is None or int(first[0]) == 0:
         return []
     return [f"{package}=={major}.{minor}.0" for package in PACKAGES]
 
@@ -249,6 +252,11 @@ def probe(form: str) -> None:
                 _expect(f"pip install {LEGACY}" in str(exc), exc)
             else:
                 raise SystemExit("FAILED: DCL Implode data read without the package")
+        # Four methods of ZIP need the package, which is named once.
+        zip_support = archivey.format_availability("zip")
+        named = [part.unlocks for part in zip_support.missing if part.name == LEGACY]
+        _expect(zip_support.support.name == "PARTIAL", zip_support)
+        _expect(named == [("shrink", "implode", "reduce", "dcl_implode")], named)
         return
 
     # Found, and none of its code run by what does not need it.

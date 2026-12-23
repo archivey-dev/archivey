@@ -34,6 +34,7 @@ in place of the registered one and is never registered itself.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import importlib
 import os
@@ -983,7 +984,7 @@ class BackendRegistry:
             if not is_codec_available(codec, excluded):
                 requirement = codec_requirement(codec, excluded)
                 assert requirement is not None  # an optional codec always declares one
-                missing.append(requirement)
+                _add_missing(missing, requirement)
         if check_programs:
             missing.extend(backend_cls.missing_programs(config))
 
@@ -1181,6 +1182,18 @@ _core_lock = threading.RLock()
 _before_core: tuple[tuple[Callable[[], None], ...], dict[str, ArchiveFormat]] | None = (
     None
 )
+
+
+def _add_missing(missing: list[MissingComponent], part: MissingComponent) -> None:
+    """Add ``part`` to ``missing``, or what it unlocks to the entry already there for the
+    same install: one package can bring several of a container's codecs."""
+    for index, entry in enumerate(missing):
+        if entry == dataclasses.replace(part, unlocks=entry.unlocks):
+            missing[index] = dataclasses.replace(
+                entry, unlocks=entry.unlocks + part.unlocks
+            )
+            return
+    missing.append(part)
 
 
 def _core_lock_holds() -> int:
