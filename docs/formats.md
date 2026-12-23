@@ -37,7 +37,7 @@ read.
 | [macOS installer packages](#macos-installer-packages) (`.pkg`, `.mpkg`, `.xip`) | `[recommended]`, or the package `archivey-package-formats` alone |
 | [CAB](#cab) (`.cab`) | `[recommended]`, or the package `archivey-package-formats` alone |
 | [makeself](#makeself) (`.run`) | `[recommended]`, or the package `archivey-package-formats` alone. The payload also needs what its compressor needs, and `--ssl-encrypt` payloads need `[recommended]` |
-| [LHA](#lha) (`.lzh`, `.lha`), [ARJ](#arj) (`.arj`) | Core |
+| [LHA](#lha) (`.lzh`, `.lha`), [ARJ](#arj) (`.arj`) | `[recommended]`, or the package `archivey-legacy-formats` alone |
 | [CPIO](#cpio) (`.cpio`), [ar](#ar) (`.a`, `.lib`) | `[recommended]`, or the package `archivey-package-formats` alone |
 | [A directory on disk](#directory) | Core |
 
@@ -523,9 +523,9 @@ cover the header forms, the encryption schemes and the limits.
 ### LHA
 
 LHA and LZH archives, from LHarc, LHA and their kin on DOS, the Amiga, OS/2, OS-9, the Atari ST
-and Japanese PCs, and from LHa for UNIX. They need nothing extra: archivey decodes the methods
-itself, in Python, at about 4 to 8 MB a second. Each member is compressed on its own and read
-directly.
+and Japanese PCs, and from LHa for UNIX. The package `archivey-legacy-formats` reads them, which
+`[recommended]` includes and you can install alone. It decodes the methods itself, in Python, at
+about 4 to 8 MB a second. Each member is compressed on its own and read directly.
 
 - **Supported:** header levels 0 to 3. Stored members and the `-lh1-`, `-lh4-` to `-lh7-`,
   `-lhx-`, `-lk7-`, `-lzs-` and `-lz5-` methods. Self-extracting programs for DOS, Windows, the
@@ -544,9 +544,10 @@ levels, the per-system fields, and how the MacLHA wrapper is recognised.
 
 ### ARJ
 
-ARJ archives, from ARJ for DOS, ARJ32 and ARJ for Unix (the `arj` command on Linux). They need
-nothing extra: archivey decodes methods 0 to 4 itself, in Python, at about 10 to 30 MB a second.
-Each member is compressed on its own and read directly.
+ARJ archives, from ARJ for DOS, ARJ32 and ARJ for Unix (the `arj` command on Linux). The package
+`archivey-legacy-formats` reads them, which `[recommended]` includes and you can install alone. It
+decodes methods 0 to 4 itself, in Python, at about 10 to 30 MB a second. Each member is compressed
+on its own and read directly.
 
 - **Supported:** methods 0 (stored) to 4. Self-extracting programs: ARJ's DOS `.EXE` modules and
   ARJ for Unix's ELF programs ([Self-extracting archives](#self-extracting-archives)).

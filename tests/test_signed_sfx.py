@@ -27,6 +27,7 @@ from archivey.exceptions import (
     FormatDetectionError,
 )
 from archivey.types import ArchiveFormat
+from tests.conftest import requires_for
 from tests.lha_util import Member, archive as lha_archive
 from tests.pe_build import FILE_ALIGNMENT, pe_file, pe_headers
 from tests.streams_util import NonSeekableBytesIO
@@ -116,6 +117,7 @@ def test_plain_archive_is_not_prefixed() -> None:
     assert info.payload_end is None
 
 
+@requires_for("archivey_legacy_formats", "lha")
 @pytest.mark.parametrize("forced", [False, True], ids=["detected", "forced"])
 @pytest.mark.parametrize("fmt", _FORMATS, ids=_IDS)
 def test_certificate_is_not_trailing_data(fmt: ArchiveFormat, forced: bool) -> None:
@@ -126,6 +128,7 @@ def test_certificate_is_not_trailing_data(fmt: ArchiveFormat, forced: bool) -> N
     assert _open(data, fmt if forced else None, config=_STRICT) == []
 
 
+@requires_for("archivey_legacy_formats", "lha")
 @pytest.mark.parametrize("forced", [False, True], ids=["detected", "forced"])
 @pytest.mark.parametrize("fmt", _FORMATS, ids=_IDS)
 def test_junk_before_the_certificate_is_still_reported(
@@ -143,6 +146,7 @@ def test_junk_before_the_certificate_is_still_reported(
         _open(data, fmt if forced else None, config=_STRICT)
 
 
+@requires_for("archivey_legacy_formats", "lha")
 @pytest.mark.parametrize("fmt", _FORMATS, ids=_IDS)
 def test_unsigned_self_extractor_tail_is_still_reported(fmt: ArchiveFormat) -> None:
     data = pe_file(_IMAGE, payload=_payload(fmt), after_payload=b"JUNK")
@@ -257,6 +261,7 @@ def test_absolute_offset_zip_inside_the_certificate(forced: bool) -> None:
         assert [member.name for member in reader.members()] == ["f.txt"]
 
 
+@requires_for("archivey_legacy_formats", "lha")
 @pytest.mark.parametrize("fmt", _FORMATS, ids=_IDS)
 def test_a_short_prefix_budget_still_finds_the_certificate(fmt: ArchiveFormat) -> None:
     # A ``max_prefix_bytes`` below the headers' span: detection reads the headers

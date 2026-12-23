@@ -485,6 +485,7 @@ def test_a_latch_keeps_a_panic_deeper_in_the_chain() -> None:
         assert kernels.caused_by_panic(info.value)
 
 
+@requires("archivey_legacy_formats")
 def test_a_panic_in_an_lha_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake(monkeypatch, crc16_arc=1)
     raw = archive([Member(b"a.txt", b"hello")])
@@ -1141,6 +1142,7 @@ def _fake_lzh(
     return built
 
 
+@requires("archivey_legacy_formats")
 def test_lha_and_arj_read_through_the_lzh_kernel_unless_switched_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1172,6 +1174,7 @@ def test_lha_and_arj_read_through_the_lzh_kernel_unless_switched_off(
         assert built == []
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.parametrize(
     "path",
     [

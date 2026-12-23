@@ -33,14 +33,13 @@ page links them rather than repeating them:
 
 ## At a glance
 
-- **Thirteen kernels, ten switches.** `kernels.crc16_arc`, `kernels.zipcrypto`,
+- **Thirteen kernels, nine switches.** `kernels.crc16_arc`, `kernels.zipcrypto`,
   `kernels.filters` (ARM64 and RISC-V, two kernels), `kernels.lzo1x`, `kernels.lzw`,
-  `kernels.lzh`, `kernels.bcj2`, `kernels.adc`,
-  `kernels.lzfse` and `kernels.lzvn`. Each takes the call's excluded libraries (and, for
-  a decoding kernel, whether the call is isolated). Most return a namespace with the
-  package module's names: `kernels.lzh(...).Decompressor`, and so on.
-  `kernels.crc16_arc` and `kernels.lzw` return the package's function or class, or
-  `None` (§2.1).
+  `kernels.bcj2`, `kernels.adc`, `kernels.lzfse` and `kernels.lzvn`. Each takes the
+  call's excluded libraries (and, for a decoding kernel, whether the call is isolated).
+  Most return a namespace with the package module's names:
+  `kernels.bcj2(...).Decompressor`, and so on. `kernels.crc16_arc` and `kernels.lzw`
+  return the package's function or class, or `None` (§2.1).
 - **Same bytes, same errors.** The package raises its own `CorruptDataError`,
   `TruncatedDataError` and `UnsupportedDataError`. archivey's wrappers raise them as
   `CorruptionError`, `TruncatedError` and `UnsupportedFeatureError` with the same
@@ -118,13 +117,13 @@ The call sites:
 
 | Kernel | Call site |
 | --- | --- |
-| `crc16_arc` | `backends/lha_reader.py` |
+| `crc16_arc` | `archivey_legacy_formats/lha.py`, through `ReaderContext.speedup` |
 | `zipcrypto` | `backends/zip/zipcrypto.py` |
 | `filters` | `streams/codecs/lzma_filter_decoder.py` (7z ARM64 and RISC-V) |
 | `lzo1x` | `streams/codecs/lzo_codec.py` (raw LZO1X, SquashFS); `streams/codecs/lzop_codec.py` (`.lzo` files, through `CodecCall.speedup`) |
 | `lzw` | `archivey_legacy_formats/unix_compress.py`, through `CodecCall.speedup` |
 | `lzx` | `archivey_package_formats/cab.py` (its folder stream's frame loop), through `ReaderContext.speedup` |
-| `lzh` | `backends/lha_reader.py`, `backends/arj_reader.py` (through `ReaderContext.speedup`, driven by `lzh_decoder.LzhReads`) |
+| `lzh` | `archivey_legacy_formats/lha.py` and `arj.py`, through `ReaderContext.speedup` (driven by `lzh_decoder.LzhReads`) |
 | `zip_legacy` | `archivey_legacy_formats/zip_methods.py` (Shrink, Reduce, Implode and DCL Implode members), through `CodecCall.speedup` |
 | `bcj2` | `streams/codecs/bcj2_filter.py` |
 | `adc`, `lzfse`, `lzvn` | `backends/udif.py` (DMG runs) and `backends/hfsplus.py` (HFS+ compressed files), through `ReaderContext.speedup` (`udif.apple_decoder`), falling back to `adc_decoder` and `lzfse_decoder` |
@@ -139,21 +138,20 @@ public names: `call.speedup("lzo1x")`, which records `archivey_speedups` itself,
 
 ### 2.2 The Python twins (`kernels/python/`)
 
-One module per package module, except `crc16_arc`, `lzw`, `lzx` and `zip_legacy`: their
-Python decoders already have the package's API and live with their formats
-(`lha_reader.crc16_arc`; `unix_compress_decoder.py` and `zip_methods_decoder.py` in
-`archivey_legacy_formats`; `lzx_decoder.py` in `archivey_package_formats`). Core never
-loads those: `kernels.crc16_arc`, `kernels.lzw` and `speedup("zip_legacy")` give `None`
-when the package cannot run, and the format calls its own. Most other twins are thin
-adapters: the decoder itself stays where it was, and the twin gives it the package's
-API.
+One module per package module, except `crc16_arc`, `lzh`, `lzw`, `lzx` and `zip_legacy`:
+their Python decoders already have the package's API and live with their formats
+(`lha.crc16_arc`, `lzh_decoder.py`, `unix_compress_decoder.py` and
+`zip_methods_decoder.py` in `archivey_legacy_formats`; `lzx_decoder.py` in
+`archivey_package_formats`). Core never loads those: `kernels.crc16_arc`, `kernels.lzw`,
+`speedup("lzh")` and `speedup("zip_legacy")` give `None` when the package cannot run,
+and the format calls its own. Most other twins are thin adapters: the decoder itself
+stays where it was, and the twin gives it the package's API.
 
 | Twin | Wraps |
 | --- | --- |
 | `python.zipcrypto` | its own cipher (the key schedule) |
 | `python.filters` | `streams/codecs/arm64_filter.py`, `riscv_filter.py` |
 | `python.lzo1x` | `streams/codecs/lzo_decoder.py` |
-| `python.lzh` | re-exports `decompressor` of `streams/codecs/lzh_decoder.py` (every LHA and ARJ method, push mode; the older methods in `lharc_decoder.py` and `arj_fast_decoder.py`), which moves with LHA and ARJ |
 | `python.bcj2` | its own decoder (the core moved into the twin) |
 | `python.adc` | `streams/codecs/adc_decoder.py` |
 | `python.lzfse`, `python.lzvn` | `streams/codecs/lzfse_decoder.py` |

@@ -4,18 +4,22 @@ Current maintainer truth for ARJ: what ARJ for DOS (Robert Jung, 1990 to 2002), 
 ARJ for Unix (open-source ARJ 3.x, the `arj` package in Debian and Ubuntu) write. An ARJ
 archive is a run of headers, each followed by its member's data, ended by an empty
 header. There is no index, and each member is compressed on its own. The reader is
-written against `archivey.formats` and registered as a built-in, as LHA and CAB are.
+written against `archivey.formats` and ships in
+[`archivey-legacy-formats`](../../packages/archivey-legacy-formats/README.md) with
+LHA's, a package of archivey's own that `[recommended]` installs. Without it archivey
+still recognises an ARJ archive, behind a self-extracting stub too, and refuses it with
+`pip install archivey-legacy-formats`.
 
 ## At a glance
 
 | | |
 | --- | --- |
-| Read | Yes. `internal/backends/arj_reader.py`, an `ArjHandler` (`IndexedFormatHandler`) and an `ArjReader` (`IndexedReader`), registered from core's format table |
+| Read | Yes. `archivey_legacy_formats/arj.py`, an `ArjHandler` (`IndexedFormatHandler`) and an `ArjReader` (`IndexedReader`), named by the package's `archivey-manifest.toml` |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
 | Source | A file or a stream that can seek, from its start or behind a self-extracting stub (§4). Not a pipe, for now: the listing seeks past each member's data to the next header |
 | Listing cost | Header by header, one read per header and a seek past the data |
 | Access cost | `DIRECT`: each member is its own stream |
-| Core dependencies | None. Methods 1 to 3 through `lzh_decoder.py` (LHA's decoder), method 4 through `arj_fast_decoder.py`, both archivey's own, in Python; with archivey-speedups, its `lzh` kernel (`speedup("lzh")`, `"arj"` and `"arj4"`) decodes the same bytes in Rust |
+| Dependencies | None but archivey. Methods 1 to 3 through `lzh_decoder.py` (LHA's decoder), method 4 through `arj_fast_decoder.py`, both archivey's own, in Python; with archivey-speedups, its `lzh` kernel (`speedup("lzh")`, `"arj"` and `"arj4"`) decodes the same bytes in Rust |
 | Encryption | "Garbling" (`-g`): listed with `is_encrypted`, read with `password=` (§5). ARJ's later GOST cipher (encryption version 2 and later) is refused when read |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding` (DOS archives are usually cp437 or cp866), then escaped, as in every format |
 | Checksums | A CRC-32 of each basic header and each extended header, checked when it is read; a CRC-32 of each member's data, checked by the read |
@@ -108,14 +112,16 @@ and file type then confirm it at open, so another file that starts with `60 EA` 
 
 **Self-extracting archives.** ARJ's `-je` writes a program with the archive after it:
 ARJSFX, ARJSFXV or ARJSFXJR, DOS `MZ` programs (no PE header) from ARJ for DOS, ELF ones
-from ARJ for Unix. No DOS ARJ module is a `.COM`. The backend declares `60 EA` at offset 0
-as SFX magic (`SFX_PARSER_SCANS`), with `validate_stub_hit`: the header there must
-pass its size bounds, its CRC-32, its layout and its extended headers' CRC-32s, and be
-file type 2. The CRC-32 leaves a stub's stray `60 EA` a chance of 1 in 2^32, so, unlike
-LHA, the validator does not walk on to the members. A main header the source ends inside
-is `DAMAGED`. When byte 0 is not `60 EA`, `_payload` runs the same scan (overlay start
-first), so `format=ARJ` opens what detection finds; a scan that finds only decoys falls
-back to the first, as RAR and 7z do, and the error names what is wrong there.
+from ARJ for Unix. No DOS ARJ module is a `.COM`. The needle is `60 EA` at offset 0, and
+`arj_main_header` (`internal/hint_checks.py`) the check: the header there must pass its
+size bounds and its CRC-32, have a fixed part that fits, and be file type 2. Its
+extended headers are the reader's to check. The CRC-32 leaves a stub's stray `60 EA` a
+chance of 1 in 2^32, so, unlike LHA's, the check does not walk on to the members. A main
+header the source ends inside is `DAMAGED`. The scan is archivey's, not the package's,
+as for [LHA](lha.md#26-self-extracting-archives): when byte 0 is not `60 EA`, archivey
+runs it (overlay start first) before it opens the reader, so `format="arj"` opens what
+detection finds; a scan that finds only decoys falls back to the first, as RAR and 7z
+do, and the error names what is wrong there.
 
 Measured once (2026-11-11): ARJ 2.41a's own distribution, `arj241a.exe` (a DOS ARJSFX
 stub, the archive at byte 16 959, an ARJ-SECURITY envelope after it, from the IF Archive),
@@ -173,9 +179,11 @@ other volume as a set with its first one missing; a list of its volumes is read 
 
 ## 7. Tests and fixtures
 
-- `tests/test_arj.py`: `tests/fixtures/external/arj_310` (ARJ 3.10 for Linux: each method,
+- `tests/test_arj.py` in `packages/archivey-legacy-formats`:
+  `tests/fixtures/external/arj_310` (ARJ 3.10 for Linux: each method,
   links, a FIFO, a directory, a garbled member, a `-je1` self-extractor) and two of Commons Compress's archives
   (one from ARJ for Windows); a two-volume set, plain and garbled; damaged archives and
   volume sets with a volume missing from a test-only writer of stored members.
 - The Commons Compress corpus test matches CC on its three ARJ archives.
+- `tests/test_hint_checks.py`: what archivey does with an ARJ file without the package.
 - Fuzz target `arj` (`tests/atheris_fuzz`).

@@ -386,6 +386,7 @@ def test_a_xar_name_reports_the_codec_of_its_deepest_decoded_component(
     assert _fallbacks(data, config=config) == expected
 
 
+@requires("archivey_legacy_formats")
 def test_an_lha_symlink_reports_the_codec_of_its_name_and_target() -> None:
     """LHA stores a symlink as ``name|target`` and decodes the two together: the report
     names the codec that decoded them, not one that the name's bytes alone take."""
@@ -417,6 +418,7 @@ def _name_and_codec(data: bytes, raw_name: bytes, config: ArchiveyConfig):
     return member.name, member.name_encoding, reported
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.parametrize(
     ("stored", "codec", "raw_name", "target"),
     [

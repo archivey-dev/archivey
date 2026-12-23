@@ -1,6 +1,6 @@
 //! LHA's and ARJ's methods: the static-Huffman LZ77 methods (`-lh4-` to `-lh7-`,
 //! `-lhx-`, `-lk7-`) and ARJ's methods 1 to 3, a port of archivey's `LzhDecoder`
-//! (`internal/streams/codecs/lzh_decoder.py`), which follows lhasa's
+//! (`lzh_decoder.py` in `archivey_legacy_formats`), which follows lhasa's
 //! `lh_new_decoder.c`; and the older methods, LHarc's `-lh1-`, LArc's `-lzs-` and
 //! `-lz5-` (`lharc_decoder.py`, after lhasa) and ARJ's method 4 (`"arj4"`,
 //! `arj_fast_decoder.py`, after UNARJ). Same checks, same messages, and the same push

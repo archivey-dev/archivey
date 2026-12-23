@@ -20,8 +20,8 @@ archivey/
 ├── packages/
 │   ├── archivey-cli/    a package with no code: installs the `archivey` command
 │                        together with archivey[recommended]
-│   ├── archivey-legacy-formats/   Unix compress (.Z) and ZIP's old methods:
-│                        a plugin package of our own
+│   ├── archivey-legacy-formats/   LHA, ARJ, Unix compress (.Z) and ZIP's old
+│                        methods: a plugin package of our own
 │   └── archivey-package-formats/   RPM, deb, ar, CPIO, XAR, macOS packages,
 │                        CAB and makeself: another
 ├── tests/               ~330 files; one declarative corpus built in every format

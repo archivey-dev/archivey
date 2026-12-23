@@ -1,21 +1,29 @@
 """The content checks archivey keeps for a format a package of its own reads
 (``internal/hint_checks.py``): a file they find is the same format with the package,
-without it, and where a policy bars it (plugin-platform ruling R13)."""
+without it, and where a policy bars it (plugin-platform rulings R13 and R16)."""
 
 from __future__ import annotations
 
 import gzip
+import io
 import os
+import random
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 import pytest
 
-from archivey import ArchiveFormat, StreamFormat
+from archivey import ArchiveFormat, StreamFormat, detect_format
 from archivey.detection import DetectionConfidence
-from archivey.internal.hint_checks import binary_cpio
+from archivey.exceptions import FormatDetectionError
+from archivey.internal.hint_checks import arj_main_header, binary_cpio
+from archivey.internal.sfx import HitOutcome
+from tests.arj_util import archive as arj_archive
 from tests.conftest import requires
+from tests.lha_util import Member, archive as lha_archive
+from tests.pe_build import pe_file
 
 BINARY = Path(__file__).parent / "fixtures" / "cpio" / "gnu-bin.cpio"
 CPIO = ArchiveFormat("cpio")
@@ -54,6 +62,19 @@ except archivey.ArchiveyError as exc:
 """
 
 
+def _printed(path: Path, name: str, install: str) -> list[str]:
+    return subprocess.run(
+        [sys.executable, "-c", _SCRIPT, str(path), name, install],
+        env={
+            **os.environ,
+            "ARCHIVEY_PLUGIN_AUTOLOAD": "0" if install == "not-loaded" else "1",
+        },
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+
+
 @pytest.mark.parametrize("compressed", [False, True], ids=["plain", "gzip"])
 @pytest.mark.parametrize("name", ["named", "unnamed"])
 @pytest.mark.parametrize(
@@ -73,16 +94,7 @@ def test_a_binary_cpio_is_one_format_on_every_install(
     suffix = (".cpio.gz" if compressed else ".cpio") if name == "named" else ""
     path = tmp_path / f"initrd{suffix}"
     path.write_bytes(data)
-    printed = subprocess.run(
-        [sys.executable, "-c", _SCRIPT, str(path), name, install],
-        env={
-            **os.environ,
-            "ARCHIVEY_PLUGIN_AUTOLOAD": "0" if install == "not-loaded" else "1",
-        },
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.splitlines()
+    printed = _printed(path, name, install)
     fmt = CPIO_GZ if compressed else CPIO
     assert printed[0] == f"{fmt.container.value} {fmt.stream.value} content_probe"
     if install == "package":
@@ -95,3 +107,76 @@ def test_a_binary_cpio_is_one_format_on_every_install(
         )
         assert printed[1].startswith(error)
         assert "archivey-package-formats" in printed[1]
+
+
+_ARJ = arj_archive((b"a.txt", b"hello\n"))
+_LHA = lha_archive([Member(b"a.txt", b"hello\n", method="-lh0-", level=2)])
+
+
+@pytest.mark.parametrize(
+    "install",
+    [
+        pytest.param("package", marks=requires("archivey_legacy_formats")),
+        pytest.param("barred", marks=requires("archivey_legacy_formats")),
+        "not-loaded",
+    ],
+)
+@pytest.mark.parametrize("behind", ["start", "stub"])
+@pytest.mark.parametrize("name", ["lha", "arj"])
+def test_an_lha_or_arj_is_one_format_on_every_install(
+    tmp_path: Path, name: str, behind: str, install: str
+) -> None:
+    data = _LHA if name == "lha" else _ARJ
+    if behind == "stub":
+        data = pe_file(0x1000, payload=data)
+    path = tmp_path / "setup.exe"
+    path.write_bytes(data)
+    printed = _printed(path, "named", install)
+    found = "magic" if behind == "start" else "sfx_scan"
+    assert printed[0] == f"{name} {StreamFormat.UNCOMPRESSED.value} {found}"
+    if install == "package":
+        assert printed[1:] == ["1"]
+    else:
+        error = (
+            "UnsupportedFeatureError"
+            if install == "barred"
+            else "PackageNotInstalledError"
+        )
+        assert printed[1].startswith(error)
+        assert "archivey-legacy-formats" in printed[1]
+
+
+def test_a_program_with_arjs_two_bytes_by_chance_is_no_arj() -> None:
+    """2 MiB of any program holds ``60 EA`` about 32 times. A size that fits and a CRC-32
+    of those bytes tell an archive from them."""
+    image = bytearray(random.Random(5).randbytes(2 << 20))
+    for at in range(0, len(image) - 8, 0x4000):
+        image[at : at + 4] = b"\x60\xea" + (30 + at % 2000).to_bytes(2, "little")
+    program = pe_file(0x1000, payload=bytes(image))
+    with pytest.raises(FormatDetectionError):
+        detect_format(io.BytesIO(program))
+    # The same program with an archive after its image.
+    info = detect_format(
+        io.BytesIO(pe_file(0x1000, payload=bytes(image[: 1 << 20]) + _ARJ))
+    )
+    assert info.format == ArchiveFormat("arj")
+    assert info.payload_offset == len(pe_file(0x1000, payload=bytes(image[: 1 << 20])))
+
+
+@pytest.mark.parametrize("damage", ["size", "crc", "type"])
+def test_the_arj_check_refuses_a_header_that_does_not_hold(damage: str) -> None:
+    data = bytearray(_ARJ)
+    size = int.from_bytes(data[2:4], "little")
+
+    def verdict() -> HitOutcome:
+        return arj_main_header(lambda n: bytes(data[:n]), len(data))
+
+    assert verdict() is HitOutcome.VALID
+    if damage == "size":
+        data[2:4] = (2601).to_bytes(2, "little")
+    elif damage == "crc":
+        data[4 + size] ^= 1
+    else:  # a member's header
+        data[4 + 6] = 0
+        data[4 + size : 8 + size] = zlib.crc32(data[4 : 4 + size]).to_bytes(4, "little")
+    assert verdict() is HitOutcome.NOT_THIS_FORMAT

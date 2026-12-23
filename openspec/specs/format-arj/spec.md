@@ -3,9 +3,9 @@
 ## Purpose
 
 ARJ archives (`.arj`; what ARJ for DOS, ARJ32 and ARJ for Unix write) are read through
-the unified `ArchiveReader` API. The reader is a built-in written against
-`archivey.formats` and registered from core's format table; methods 1 to 4 are
-decoded by archivey's own decoders, in Python. The format handbook is
+the unified `ArchiveReader` API. The reader is written against `archivey.formats` and
+ships in the package `archivey-legacy-formats` (`packaging-and-extras`), with its own
+decoders for methods 1 to 4, in Python. The format handbook is
 `dev-docs/formats/arj.md`.
 
 ## Related specs
@@ -15,7 +15,7 @@ decoded by archivey's own decoders, in Python. The format handbook is
 | `archive-reading` | Reader API and member metadata |
 | `access-mode-and-cost` | Listing header by header, direct access, seekable source required |
 | `format-detection` | `60 EA` at offset 0, and behind a self-extracting stub |
-| `format-plugins` | The handler and reader API the backend is written against; `FormatPolicy(replace=)` accepts `ContainerFormat.ARJ` |
+| `format-plugins` | The handler and reader API the backend is written against; `FormatPolicy(replace=)` accepts `"arj"` |
 | `archive-data-model` | `CompressionAlgorithm.LZH` and `ARJ_FAST` |
 | `diagnostics` | `ARCHIVE_EOF_MARKER_MISSING` with `expected_marker="end_of_archive_header"` |
 | (LHA, `dev-docs/formats/lha.md`) | Shares the LZH decoder: ARJ methods 1 to 3 are its `"arj"` method |
@@ -54,12 +54,13 @@ pipe SHALL be refused with `StreamNotSeekableError`.
 
 ### Requirement: Read an ARJ archive behind a self-extracting stub
 
-The ARJ backend SHALL declare `60 EA` at offset 0 as SFX magic, with a validator that
-reads the header at the candidate and accepts it only when its size, CRC-32, layout and
-extended headers hold and its file type is the main header's (2). A main header the
-source ends inside SHALL be graded `DAMAGED`. When the source does not start with
-`60 EA`, the reader SHALL run the same scan over the shared SFX window, so a forced
-`format=ARJ` opens the archive detection would.
+archivey SHALL look for `60 EA` behind a self-extracting stub, whether the package that
+reads ARJ is installed or not. It SHALL read the header at each candidate and accept it
+only when its size, CRC-32 and fixed part hold and its file type is the main header's
+(2); the reader checks the extended headers. A main header the source ends inside SHALL
+be graded `DAMAGED`. When the source does not start with
+`60 EA`, an open SHALL run the same scan over the shared SFX window, so a forced
+`format="arj"` opens the archive detection would.
 
 #### Scenario: ARJ self-extractors
 
@@ -68,11 +69,12 @@ source ends inside SHALL be graded `DAMAGED`. When the source does not start wit
 | ARJ for Unix's `arj a -je1` (an ELF stub) | Detected as ARJ by the SFX scan, `payload_offset` at the main header; members read |
 | A DOS `MZ`, PE or ELF stub, then an archive | The same |
 | Bytes with no executable cue, then an archive | Found by the leading-bytes scan; members read |
-| The same, with `format=ARJ` | The reader's own scan finds the same archive |
-| A PE with an archive in its sections and another at its overlay start | The one at the overlay start (`format-detection`, *Overlay start first*), detected and with `format=ARJ` |
+| The same, with `format="arj"` | The same archive is found |
+| Any of these, `archivey-legacy-formats` missing | Detected the same; opening raises `PackageNotInstalledError` with `pip install archivey-legacy-formats` |
+| A PE with an archive in its sections and another at its overlay start | The one at the overlay start (`format-detection`, *Overlay start first*), detected and with `format="arj"` |
 | `60 EA` in the stub, bare or with a header whose CRC-32 fails | The candidate is passed over |
-| A stub and no `60 EA`, with `format=ARJ` | `CorruptionError` ("Not an ARJ archive") |
-| A stub cut inside the main header, with `format=ARJ` | `TruncatedError` |
+| A stub and no `60 EA`, with `format="arj"` | `CorruptionError` ("Not an ARJ archive") |
+| A stub cut inside the main header, with `format="arj"` | `TruncatedError` |
 
 ### Requirement: Refuse what the ARJ reader cannot read
 

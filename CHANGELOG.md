@@ -112,15 +112,16 @@ line. How to write the entry: see
   and `StreamFormat.PBZX` work for this minor release with a `DeprecationWarning`; use
   the constant of the same name in `archivey_package_formats`, or the name as a string,
   such as `"cab"`.
-- **Breaking:** `.Z` files, and ZIP members compressed with Shrink, Reduce, Implode or
-  DCL Implode, are read by a second package, `archivey-legacy-formats`, which the same
-  extras and `archivey-cli` install. After a plain `pip install archivey`, a `.Z` file
-  and such a ZIP member are recognised, and reading one raises
+- **Breaking:** LHA and ARJ archives, `.Z` files, and ZIP members compressed with
+  Shrink, Reduce, Implode or DCL Implode, are read by a second package,
+  `archivey-legacy-formats`, which the same extras and `archivey-cli` install. After a
+  plain `pip install archivey`, each of them is recognised, and reading one raises
   `PackageNotInstalledError`: run `pip install archivey-legacy-formats`.
   `format_availability("zip")` counts these methods, so it says `PARTIAL` without the
-  package. `ArchiveFormat.Z` and `StreamFormat.UNIX_COMPRESS` work for this minor
-  release with a `DeprecationWarning`; use `archivey_legacy_formats.Z` or the name
-  `"Z"`. The `display_name` of a `.tar.Z` is now `TAR_Z`; it was `TAR_UNIX_COMPRESS`.
+  package. `ArchiveFormat.Z` and `StreamFormat.UNIX_COMPRESS`, and the constants `LHA`
+  and `ARJ`, work for this minor release with a `DeprecationWarning`; use
+  `archivey_legacy_formats.Z`, `.LHA` or `.ARJ`, or the names `"Z"`, `"lha"` and
+  `"arj"`. The `display_name` of a `.tar.Z` is now `TAR_Z`; it was `TAR_UNIX_COMPRESS`.
 - **Breaking:** `ContainerFormat` and `StreamFormat` are open string types instead of
   enums, so a plugin's format is a name like any other: `ArchiveFormat("zoo")`. The
   constants keep their values and still work with `is`, `==`, `match`, `.name`,

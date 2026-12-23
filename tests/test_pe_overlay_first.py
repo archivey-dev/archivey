@@ -21,6 +21,7 @@ from archivey.config import BALANCED_BUDGET, ArchiveyConfig
 from archivey.internal.sfx import SFX_MAX
 from archivey.types import ArchiveFormat
 from tests.arj_util import archive as _arj
+from tests.conftest import requires
 from tests.lha_util import Member, archive
 from tests.pe_build import FILE_ALIGNMENT, pe_file, pe_headers
 from tests.streams_util import NonSeekableBytesIO
@@ -198,6 +199,7 @@ def test_forced_7z_finds_a_section_archive_behind_a_bad_overlay_start() -> None:
     assert _names(data, ArchiveFormat.SEVEN_Z) == ["real.txt"]
 
 
+@requires("archivey_legacy_formats")
 @pytest.mark.parametrize("tail", ["trailing data", "later archive"])
 def test_lha_at_the_overlay_start_beats_a_section_archive_and_a_later_one(
     tail: str,
@@ -216,6 +218,7 @@ def test_lha_at_the_overlay_start_beats_a_section_archive_and_a_later_one(
     assert _names(data, ArchiveFormat("lha")) == ["real.txt"]
 
 
+@requires("archivey_legacy_formats")
 def test_arj_at_the_overlay_start_beats_a_section_archive() -> None:
     # ARJ's validator takes the first header that reads, so without the rule the scan
     # takes the decoy in the section.

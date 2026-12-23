@@ -11,9 +11,9 @@ The bar for one is high: arithmetic over the bytes detection already holds, in a
 lines, with no decoding and no reading.
 
 LHA and ARJ have one for each place their signature turns up inside a program: it says
-whether an archive starts there, and so finds one behind a self-extracting stub. archivey
-runs it for detection and for a forced ``format=`` alike, and hands the reader the
-archive alone, so the package needs no scan of its own.
+whether an archive starts there, and so finds one behind a self-extracting stub.
+archivey runs it for detection and for a forced ``format=`` alike, and hands the reader
+the archive alone, so the package needs no scan of its own.
 """
 
 from __future__ import annotations
@@ -59,7 +59,8 @@ def binary_cpio(prefix: bytes) -> DetectionConfidence:
 # a walk to the end of the window from each costs time quadratic in the window.
 _LHA_WALK_MAX = 8
 _LHA_HEADER_MAX = 1 << 20  # as the reader's: no writer comes near it
-# A member of 4 GiB or more keeps its size in an extended header, which is not read here.
+# A member of 4 GiB or more keeps its size in an extended header, which is not read
+# here.
 _LHA_WALK_SIZE_MAX = 0xFFFFFFFF
 
 

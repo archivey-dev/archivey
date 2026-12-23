@@ -386,11 +386,12 @@
 - [ ] 4.7a The probe declared on the manifest entry. The three-valued verdict as the
   only return type of a probe has landed (pull request 1850); the probe context and
   Brotli's probe on it are from 0.3a (done); `_brotli_probe_confidence` is out of core
-- [ ] 4.8 SFX stub scan declared on the entry (LHA, ARJ): needles, whether the
-  parser scans, and a required validator by dotted path, gated like a probe; a 2 MiB
-  program with chance `60 EA` bytes is not ARJ; on a core-only install an LHA stub
-  and an ARJ stub are both refused with the hint, ARJ by core's size and CRC-32
-  check (R16), which the package's validator reuses
+- [x] 4.8 SFX stub scan (LHA, ARJ) run by core: needles, whether an open scans too, and
+  the check of a candidate are data in the hint table, and the checks are core's
+  (`internal/hint_checks.py`), so there is one copy and a manifest key is not needed
+  (design.md §5); a 2 MiB program with chance `60 EA` bytes is not ARJ; on a core-only
+  install an LHA stub and an ARJ stub are both refused with the hint
+  (`tests/test_hint_checks.py`)
 - [ ] 4.12 Spec deltas: `compressed-streams`, `format-plugins`
 
 ## 5. The other moves, one pack at a time
@@ -405,17 +406,18 @@
     (maintainer ruling, 2026-12-23), from a list a test holds, with a test that runs the
     oldest 0.7 package against the newest archivey 0.7
     (`scripts/ci/check_format_packages.py`, from the second 0.7 release on)
-- [ ] 5.1b For 0.8, not 0.7: public names for the salvage search and for the stub scan
-  of LHA and ARJ, then archivey's own packages use public names only, and the list of
+- [ ] 5.1b For 0.8, not 0.7: public names for the salvage search and for where an
+  archive behind a stub starts in the file (LHA's and ARJ's messages name file offsets),
+  then archivey's own packages use public names only, and the list of
   5.1 goes (maintainer ruling, 2026-12-23)
 - [x] 5.1a With cpio: the two files of 1.7b on a core-only install, a full install and
   with the provider barred: detected the same in all three, read with the package and
   refused with the hint without it (`tests/test_hint_checks.py`). The package names no
   probe: core runs its own check on every install, so there is one copy and no public
   name for it
-- [ ] 5.2 `packages/archivey-legacy-formats`: LHA, ARJ, the legacy ZIP methods, `.Z`
+- [x] 5.2 `packages/archivey-legacy-formats`: LHA, ARJ, the legacy ZIP methods, `.Z`
   - [x] the legacy ZIP methods, `.Z`
-  - [ ] LHA, ARJ, with 4.8
+  - [x] LHA, ARJ, with 4.8
 - [ ] 5.3 `packages/archivey-disk-images`: ISO, UDF, CD images, SquashFS
 - [ ] 5.3a `packages/archivey-dmg`: DMG with HFS+, APFS and encryption
 - [ ] 5.3b `packages/archivey-compressors` (R11): lz4, mozlz4, Brotli, lzop,

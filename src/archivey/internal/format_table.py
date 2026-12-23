@@ -347,9 +347,9 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
 )
 """The formats whose readers left archivey for a package of their own (the hint table,
 design.md §4). ``handler`` holds the name of that distribution. The rest is data, except
-``probe`` and ``stub_validator``: checks of archivey's own (``hint_checks``), for a format
-whose signatures do not cover it, and for one that may sit behind a self-extracting stub.
-The package lists none for that format.
+``probe`` and ``stub_validator``: checks of archivey's own (``hint_checks``), for a
+format whose signatures do not cover it, and for one that may sit behind a
+self-extracting stub. The package lists none for that format.
 
 Core keeps the format's name, its signatures, its extensions and the packages it reads
 with, so the file is recognised on every install. Where the package is missing,

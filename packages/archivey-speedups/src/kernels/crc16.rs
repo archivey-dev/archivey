@@ -1,5 +1,5 @@
 //! CRC-16/ARC (polynomial 0x8005, reflected, initial value 0, no final XOR), as LHA
-//! and ARJ check data and headers: a port of archivey's `lha_reader.crc16`.
+//! and ARJ check data and headers: a port of `crc16` in `archivey_legacy_formats/lha.py`.
 
 const fn table() -> [u16; 256] {
     let mut t = [0u16; 256];

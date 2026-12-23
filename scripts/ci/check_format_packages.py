@@ -54,6 +54,13 @@ OTHERS = {
     "deb": (ROOT / "tests" / "fixtures" / "deb" / "hello-xz.deb", 14),
     "makeself": (ROOT / "tests" / "fixtures" / "makeself" / "gzip-2.2.0.run", 6),
 }
+# The same of the legacy package's formats.
+OLD = {
+    "lha": (EXTERNAL / "lha_lhasa" / "lha_unix114i_h2_subdir.lzh", 3),
+    "arj": (EXTERNAL / "arj_310" / "method1.arj", 4),
+}
+# An ELF program with an ARJ archive after it: archivey finds it on every install.
+ARJ_SFX = EXTERNAL / "arj_310" / "sfx_junior"
 # "compress\n" three times, as Unix compress stores it.
 DOT_Z = bytes.fromhex("1f9d9063deb48123a7cc9c390a020e2c7830a14082061102")
 # A ZIP whose one member zlib's blast example fills (method 10, DCL Implode).
@@ -196,11 +203,14 @@ def probe(form: str) -> None:
 
     if form == "absent":
         _expect(list_providers() == [], list_providers())
-        for path in (rpm, *(path for path, _ in OTHERS.values())):
+        asked = [(rpm, PACKAGE), (ARJ_SFX, LEGACY)]
+        asked += [(path, PACKAGE) for path, _ in OTHERS.values()]
+        asked += [(path, LEGACY) for path, _ in OLD.values()]
+        for path, package in asked:
             try:
                 archivey.open_archive(path)
             except archivey.PackageNotInstalledError as exc:
-                _expect(f"pip install {PACKAGE}" in str(exc), exc)
+                _expect(f"pip install {package}" in str(exc), exc)
             else:
                 raise SystemExit(f"FAILED: {path.name} opened without the package")
         try:
@@ -256,7 +266,7 @@ def probe(form: str) -> None:
             read = [reader.read(m) for m in members if m.is_file]
             _expect(b"#!/bin/sh\necho hi\n" in read, f"{payload}: the data")
 
-    for name, (path, count) in OTHERS.items():
+    for name, (path, count) in {**OTHERS, **OLD}.items():
         with archivey.open_archive(path) as reader:
             members = reader.members()
             _expect(reader.format == archivey.format_availability(name).format, path)
@@ -265,6 +275,9 @@ def probe(form: str) -> None:
                 if member.is_file:
                     reader.read(member)
 
+    with archivey.open_archive(ARJ_SFX) as reader:
+        [member] = reader.members()
+        reader.read(member)
     with archivey.open_archive(io.BytesIO(DOT_Z)) as reader:
         [member] = reader.members()
         _expect(reader.read(member) == b"compress\n" * 3, "a .Z reads")

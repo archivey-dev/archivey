@@ -42,7 +42,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
     raw_message_of,
 )
-from archivey.internal.backends.lha_reader import crc16_arc as crc16_arc_twin
+from archivey_legacy_formats.lha import crc16_arc as crc16_arc_twin
 from archivey.internal.kernels.python import (
     adc as adc_twin,
     bcj2 as bcj2_twin,

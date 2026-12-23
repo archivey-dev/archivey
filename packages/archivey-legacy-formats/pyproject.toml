@@ -1,7 +1,7 @@
 # Old formats for archivey, as a plugin package of archivey's own. The `archivey.plugins`
 # entry point is how archivey finds it; `archivey-manifest.toml` in the package says which
-# files it reads. It uses archivey's public names only
-# (tests/test_plugin_modules_use_public_api.py).
+# files it reads. It uses archivey's public names only, except the few that
+# `OUR_PACKAGES_USE` in tests/public_names.py lists.
 #
 # Released with archivey, at the same version. `~=` on that version keeps it to one minor
 # of archivey: the plugin interface may still change between minors.
@@ -13,14 +13,14 @@ build-backend = "hatchling.build"
 [project]
 name = "archivey-legacy-formats"
 version = "0.6.3.dev0"
-description = "Old formats for archivey: Unix compress (.Z) and the DOS-era ZIP methods"
+description = "Old formats for archivey: LHA, ARJ, Unix compress (.Z) and the DOS-era ZIP methods"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
 authors = [
     { name = "Davi Figueiredo", email = "archivey@davitf.com" }
 ]
-keywords = ["archive", "compress", "uncompress", "lzw", "zip", "implode", "extract", "archivey"]
+keywords = ["archive", "lha", "lzh", "arj", "compress", "uncompress", "lzw", "zip", "implode", "extract", "archivey"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",

@@ -47,15 +47,16 @@ on:
       # The Python twins and the decoders they wrap: the parity tests compare them
       # with the kernels, so a change to either side runs them.
       - src/archivey/internal/kernels/**
+      - packages/archivey-legacy-formats/src/archivey_legacy_formats/arj_fast_decoder.py
+      - packages/archivey-legacy-formats/src/archivey_legacy_formats/lha.py
+      - packages/archivey-legacy-formats/src/archivey_legacy_formats/lharc_decoder.py
+      - packages/archivey-legacy-formats/src/archivey_legacy_formats/lzh_decoder.py
       - packages/archivey-legacy-formats/src/archivey_legacy_formats/unix_compress_decoder.py
       - packages/archivey-legacy-formats/src/archivey_legacy_formats/zip_methods_decoder.py
       - packages/archivey-package-formats/src/archivey_package_formats/huffman_table.py
       - packages/archivey-package-formats/src/archivey_package_formats/lzx_decoder.py
       - src/archivey/internal/streams/codecs/arm64_filter.py
       - src/archivey/internal/streams/codecs/adc_decoder.py
-      - src/archivey/internal/streams/codecs/arj_fast_decoder.py
-      - src/archivey/internal/streams/codecs/lharc_decoder.py
-      - src/archivey/internal/streams/codecs/lzh_decoder.py
       - src/archivey/internal/streams/codecs/riscv_filter.py
       - src/archivey/internal/streams/codecs/lzfse_decoder.py
       - src/archivey/internal/streams/codecs/lzo_decoder.py
@@ -68,8 +69,6 @@ on:
       - tests/test_sevenzip_arm64.py
       - tests/test_sevenzip_bcj2.py
       - tests/test_sevenzip_riscv.py
-      - tests/test_lha.py
-      - tests/test_arj.py
   workflow_dispatch:
     inputs:
       target:
@@ -283,7 +282,7 @@ jobs:
           tests/test_kernels.py tests/test_format_api_speedups.py
           packages/archivey-package-formats/tests/test_cab.py
           packages/archivey-legacy-formats/tests tests/test_sevenzip_arm64.py tests/test_sevenzip_bcj2.py
-          tests/test_sevenzip_riscv.py tests/test_lha.py tests/test_arj.py
+          tests/test_sevenzip_riscv.py
   check:
     name: distribution metadata
     needs: [wheels, sdist]
