@@ -819,6 +819,36 @@ def test_a_stub_with_no_archive_is_refused() -> None:
         _open(b"MZ" + b"\x90" * 5000)
 
 
+@pytest.mark.parametrize("forced", [False, True])
+@pytest.mark.parametrize("level", [2, 3])
+def test_a_first_header_that_fails_its_crc_is_found_behind_a_program(
+    level: int, forced: bool
+) -> None:
+    """The check of a scan hit does not compute the CRC-16 of these levels: the reader
+    does, and says what is damaged."""
+    members = _members("-lh0-", level)
+    data = bytearray(archive(members))
+    data[data.index(members[0].name)] ^= 0x20
+    program = pe_file(0x1000, payload=bytes(data))
+    info = detect_format(io.BytesIO(program))
+    start = info.payload_offset
+    assert (info.format, start) == (LHA, program.index(bytes(data)))
+    with open_archive(io.BytesIO(program), format=LHA if forced else None) as reader:
+        report = reader.members_report()
+    assert f"header at offset {start} fails its CRC" in str(report.error)
+
+
+@pytest.mark.parametrize("level", [2, 3])
+def test_bytes_with_no_method_are_not_an_archive(level: int) -> None:
+    """The header of these levels has no sum, so any bytes with that level read."""
+    header = bytearray(b"\x1a\0ABCDE" + bytes(25))
+    header[20] = level
+    if level == 3:
+        header[0], header[24] = 4, 32
+    with pytest.raises(CorruptionError, match="Not an LHA archive"):
+        _open(bytes(header) + b"\0" + b"junk" * 4)
+
+
 # ── The end of the archive ──────────────────────────────────────────────────────────
 
 
