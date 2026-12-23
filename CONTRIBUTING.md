@@ -155,8 +155,8 @@ benchmarks, the dependencies, the CI, and every script outside the folders its
 set plus the free-threaded 3.15t leg there. On a pull request
 push, such a change runs the lint job alone (it runs the script tests); the library
 legs wait for the queue. A change whose paths on `FULL` all belong to a format package
-(`FORMAT_PACKAGES` in the same script) runs the whole pull request set on each push, and
-skips the same extra jobs in the queue. `ci.yml` does not
+(`FORMAT_PACKAGES` in the same script) runs the whole pull request set on each push (a
+stacked one keeps its shorter set), and skips the same extra jobs in the queue. `ci.yml` does not
 run again after the merge; a daily run tests `main` with every job. To run the whole set
 before queueing, dispatch `ci.yml` on your branch. The note at the top of `ci.yml` lists
 which job runs where. Repo `.python-version` pins the default local env to 3.11, so a
