@@ -333,8 +333,7 @@ class SalvageSegments:
         (design §4): the header the walk expected at ``expected`` when codec damage
         ended the segment before passes ``search``'s check where the hint puts it, and
         so does the one after its data, or the archive's end mark. A header at the
-        hinted
-        place alone may lie inside a member's data."""
+        hinted place alone may lie inside a member's data."""
         number, segment = self.segment(origin)
         if (
             segment is None
