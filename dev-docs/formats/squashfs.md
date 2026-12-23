@@ -20,10 +20,47 @@ registered as a built-in the way ISO, CPIO and ar are.
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format |
 | Checksums | None of its own. A damaged block is found when it does not decode to its length, when its codec's own check fails (zlib's Adler-32, the xz CRC), or when its stored size stops before its stream ends |
 | Refuses | Big-endian images (SquashFS 3 and older, magic `sqsh`), with `UnsupportedFeatureError`; a pipe, with `StreamNotSeekableError` |
-| Spec | `openspec/specs/format-squashfs/spec.md` |
+| Contract | [Guarantees](#guarantees) below, with the tests §8 names. No OpenSpec spec |
 
 Not here, though a reader might look for it: extended attributes and the NFS export table
 are not read, and the compressor options after the superblock are not exposed.
+
+## Guarantees
+
+What callers may rely on, as the smallest statement of each rule, with why it is worth
+keeping. The contract is these rows and the exact rules a row links to by name: today
+that is [Image checks](#image-checks) only. A link to a section for its reasoning does
+not make that section binding, so the rest of this page describes how the reader behaves
+today and may change. Rows also promised in the public docs (`docs/formats.md`,
+SquashFS) change only together with that page. Behaviour every reader shares (the reader
+API, `format=` spellings, detection, limits, extraction rules, `exclude_libraries` and
+excluded compression methods, `MEMBER_TYPE_UNKNOWN`) is not repeated here. The tests in
+the files §8 names explore each row's cases.
+
+**Reading an image**
+
+| Guarantee | Why |
+| --- | --- |
+| Little-endian SquashFS 4.0 images are read, compressed with gzip, LZMA, LZO, xz, LZ4 or Zstandard, or not compressed. Zstandard needs what a `.zst` file needs, and LZ4 needs `lz4` (`[recommended]`); the others need no package | 4.0 is the only version written since 2009, and these are all the compressors `mksquashfs` offers, so an image it writes opens whatever its options were |
+| An image is read from a file or a stream that can seek. `pipe=True` raises `StreamNotSeekableError` | The tables a listing needs come after the file data (§1), so a pipe would have to be stored whole first. The error tells the caller to do that, before any work is done |
+| Listing reads the index, not the file data: `cost.listing_cost` is `INDEXED` and `cost.access_cost` is `DIRECT` | A caller can list a large system image, or read one file from it, without decoding the rest (DR-10) |
+| `format_version` is `"4.0"`. `extra["squashfs.compressor"]` is `"gzip"`, `"lzma"`, `"lzo"`, `"xz"`, `"lz4"` or `"zstd"`, and `extra["squashfs.block_size"]` is the data block size in bytes. All three are set from the open | They tell a caller which kernel or tool options an image needs, and how to write a like one, without parsing the superblock. The names are `mksquashfs -comp`'s |
+| `is_sparse` is true for a file that has at least one block stored as a hole, and the hole reads as zeros | It means what it means for a TAR member. `mksquashfs` writes most sparse files with no other sign, so the reader looks for the holes itself (§6) |
+
+**Refusals and damage**
+
+| Guarantee | Why |
+| --- | --- |
+| A big-endian image (SquashFS 3 and older, magic `sqsh`) and a version other than 4.0 raise `UnsupportedFeatureError` at the open, from a stream with no name too | The caller learns that the file is SquashFS and too old, not that it is damaged or unknown (DR-4). Old firmware images still have this layout |
+| A size, offset or name that no valid image holds raises `CorruptionError` before it decides how much is read, and an image cut short raises `TruncatedError`. [Image checks](#image-checks) has the exact conditions of the main checks | Every size in an image is the archive's own claim. Checking it first keeps a small image from asking for gigabytes or for an endless walk, and tells damage from a cut (DR-9) |
+| A compressed block raises `CorruptionError` when it does not decode, when its codec's own check fails (zlib's Adler-32, the xz CRC), or when its stored size stops before its stream ends, even where only the check value is missing. A data block must also decode to the length its file needs | SquashFS stores no checksum of its own, so these are all the checks there are, and none may be skipped (DR-1). Damage inside a block stored uncompressed cannot be seen |
+
+**Limits**
+
+| Guarantee | Why |
+| --- | --- |
+| Every compressed block is decoded under the caller's decoder limits and process isolation, and to no more bytes than the format allows the block | A block cannot expand past its size, and a caller who isolates native decoders has that hold inside an image as in a file of its own |
+| The memory kept for decoded blocks is bounded, whatever the image declares. A block that is no longer kept is decoded again | An image can declare any number of blocks, and many files can share one. A bound that costs time, not a refusal, keeps every valid image readable |
 
 ## 1. Shape
 
@@ -52,9 +89,7 @@ The extensions are `.squashfs`, `.sqfs` and `.snap`. Nothing here is a content p
 ### 2.2 Open and list
 
 The reader reads the superblock, then walks the directory table from the root inode.
-`ArchiveInfo.format_version` is `"4.0"`, `extra["squashfs.compressor"]` names the
-compressor (`gzip`, `lzma`, `lzo`, `xz`, `lz4`, `zstd`) and `extra["squashfs.block_size"]`
-the data block size.
+`ArchiveInfo` holds what Guarantees, Reading an image, says, from the superblock.
 
 Members are files, directories, symlinks, hard links (a second name for an inode is a
 `HARDLINK` to the first), sparse files, and devices, FIFOs and sockets (`OTHER`, with
@@ -67,16 +102,17 @@ is fragments. A file's tail is read from its fragment block, which is decoded wh
 the reader keeps four. When reading the files in listing order would decode a fragment
 block a second time, the files with a tail come sorted by where their block starts and
 by offset, so each block decodes once. The check replays the four-block cache over the
-blocks' starts and stored sizes (from the fragment table), with nothing decoded. Then the order is:
-directories, files with no tail and other members, in listing order (so a directory
-still comes before its contents); the files with a tail; the hard links, in listing
-order (each after the member it names). mksquashfs and gensquashfs fill one fragment at
-a time in name order, and mksquashfs `-tailends` two (small files and tail ends), so
-their images keep listing order. sqfstar and tar2sqfs fill fragments in the tar's order:
-the same when the tar is in name order, and when it is not they can need more and are
-sorted, as is a crafted image, which in listing order would cost a whole block decode
-per small file (§4). An image that lists one name twice in a directory keeps listing
-order whatever its fragments, since that order says which entry is current.
+blocks' starts and stored sizes (from the fragment table), with nothing decoded. Then
+the order is: directories, files with no tail and other members, in listing order (so a
+directory still comes before its contents); the files with a tail; the hard links, in
+listing order (each after the member it names). mksquashfs and gensquashfs fill one
+fragment at a time in name order, and mksquashfs `-tailends` two (small files and tail
+ends), so their images keep listing order. sqfstar and tar2sqfs fill fragments in the
+tar's order: the same when the tar is in name order, and when it is not they can need
+more and are sorted, as is a crafted image, which in listing order would cost a whole
+block decode per small file (§4). An image that lists one name twice in a directory
+keeps listing order whatever its fragments, since that order says which entry is
+current.
 
 The listing makes two passes and parses each inode once. The first walks the
 directories, keeping each entry's name, parent and inode reference, then reads every
@@ -112,9 +148,42 @@ member is made) is bounded by `max_members` alone, as every member's fixed cost 
 The walk stops one entry past `max_members`, and a tree with more entries than that is
 refused before any member is made, with or without `streaming=True`.
 
-A block stored with size 0 is a hole and reads as zeros. `is_sparse` is true for a file
-whose block list holds one, read from the list at listing time: `mksquashfs` writes most
-sparse files under a basic inode, which has no "bytes saved" field to go by.
+A block stored with size 0 is a hole. `is_sparse` is read from the file's block list at
+listing time: `mksquashfs` writes most sparse files under a basic inode, which has no
+"bytes saved" field to go by.
+
+#### Image checks
+
+These rules are part of the guarantee "A size, offset or name that no valid image holds
+raises `CorruptionError`" ([Guarantees](#guarantees)): each numbered rule is a promise,
+and a change to one needs the decision a Guarantees row needs. The row covers more than
+these: the reader also refuses other structures no valid image holds, such as an unknown
+inode type or a listing that does not end at its declared size. The rules are structural
+bounds, not policy limits, so no setting changes them. Each raises `CorruptionError`
+unless it says otherwise.
+
+1. An image that ends before what it declares raises `TruncatedError`: at the open when
+   the superblock declares more bytes than the source holds, whether or not the source's
+   size is known, and otherwise naming the structure that the end falls in. A table or a
+   metadata block that would *start* past the declared end is a wrong offset, not a cut,
+   and raises `CorruptionError`.
+2. The superblock must name a known compressor and a block size that is a power of two
+   from 4 KiB to 1 MiB.
+3. A metadata block is stored in 1 byte to 8 KiB, the format's metadata block size.
+4. A data or fragment block is stored in no more than the block size, and a data block
+   decodes to exactly the length its file needs.
+5. A file's tail lies inside its fragment block, and the fragment is in the fragment
+   table.
+6. An entry name is at most 256 bytes, which is the longest the kernel and unsquashfs
+   read (`SQUASHFS_NAME_LEN`), holds no `/`, and is not `.` or `..`.
+7. A symlink's target is at most 65535 bytes, the longest the kernel reads
+   (`squashfs_read_inode`).
+8. An entry's type is its inode's type.
+9. A directory is reached once, so one listed inside itself is refused.
+10. The files' block lists together take no more bytes than the inode table can decode
+    to (8 KiB for each of its metadata blocks), which is checked before a list longer
+    than that is read. In a valid image each list lies in its own bytes of that table.
+    The table's size on disk is no bound: a list of holes compresses to almost nothing.
 
 Compressor options after the superblock are not read: the zlib, xz, LZMA Alone and
 Zstandard streams carry their own parameters, and the LZ4 and LZO options only name a
@@ -166,28 +235,14 @@ Names are archive-controlled bytes like any format's and go through the same ext
 rules ([`threat-model.md`](../threat-model.md)). The format-specific surface is sizes and
 offsets the image declares:
 
-- A superblock that declares more bytes than the source holds is `TruncatedError`,
-  whether or not the source's size is known: with no size, the reader reads the last
-  declared byte.
-- Every other size is checked against what the format allows before it is used: a
-  metadata block longer than 8 KiB, a data block longer than the block size or shorter
-  than the file needs, a fragment past the fragment table, a symlink target longer than
-  the kernel allows (65535 bytes), and an entry name longer than the kernel and
-  unsquashfs allow (256 bytes) are `CorruptionError`. A compressed block is decoded to
-  its stream's end, so a stored size that cuts the stream, even only its check value, is
-  `CorruptionError`: the image holds the whole stored block, so the image is not cut. A
-  cut image names the structure the cut falls in.
-- A name with a `/`, and an entry whose inode has another type, are `CorruptionError`.
-- The directory walk is a loop, not a recursion, and refuses a directory reached twice,
-  so a directory listed inside itself does not walk forever.
-- The block lists the listing scans for holes are bounded together: in a valid image
-  each lies in its own bytes of the decoded inode table, at most 8 KiB per metadata
-  block, so lists that add up to more are `CorruptionError`, before a list longer than
-  the table is read. The table's size on disk is no bound: it is compressed, and a
-  list of holes compresses to almost nothing.
-- Every decoder is bounded by the block size, so a block cannot expand past it. The LZO
-  decoder in Python refuses a stream that would read past its input, write past the
-  block size, or copy from before the start of the output.
+- Each size, offset and name the image declares is checked before it is used ([Image
+  checks](#image-checks)). For a source of unknown size, the reader reads the last
+  declared byte to learn whether the image is whole. A compressed block whose stored
+  size cuts its stream is `CorruptionError`, not `TruncatedError`: the image holds the
+  whole stored block, so the image is not cut.
+- The directory walk is a loop, not a recursion.
+- The LZO decoder in Python refuses a stream that would read past its input, write past
+  the block size, or copy from before the start of the output.
 - Decoded blocks are kept in two bounded caches, 64 metadata blocks and four fragment
   blocks (about 4.5 MiB at the largest block size). They are caches, not limits: a block
   that is not kept is decoded again. A crafted layout cannot make that happen once per
@@ -256,6 +311,9 @@ offsets the image declares:
   `exclude_libraries` and process isolation as every other lz4 use does.
 - **SquashFS 4 only.** Big-endian images from SquashFS 3 and older have another layout;
   they are claimed by magic (`sqsh`) so the refusal names them, from a stream too.
+- **A bound the kernel sets is the bound here.** The name and symlink-target limits
+  ([Image checks](#image-checks) 6 and 7) are the kernel's, not the format's: a longer
+  one could not be read by anything that mounts the image.
 - **LZO goes through archivey's LZO codec.** An LZO image opens without any package;
   `compress-utils` (MIT, in `[recommended]`) is an accelerator. When it is installed,
   and built with LZO1X (each of its algorithms is a build option, `is_available`), it

@@ -61,7 +61,13 @@ from archivey.formats import (
 )
 from archivey.internal.salvage import HeaderSearch, WalkSalvage, walk_salvage
 from archivey.terminal import quoted
-from archivey.types import ArchiveFormat, ArchiveInfoExtra, ArchiveMember, MemberType
+from archivey.types import (
+    ArchiveFormat,
+    ArchiveInfoExtra,
+    ArchiveMember,
+    ArExtra,
+    MemberType,
+)
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
 # archivey carries the same lines, so the module imports no internal name for it.
@@ -198,9 +204,9 @@ class ArReader(SequentialReader):
 
     @override
     def archive_info(self) -> ReaderArchiveInfo:
-        extra = ArchiveInfoExtra({"ar.symbol_table": self._symbol_table})
+        extra = ArchiveInfoExtra({ArExtra.SYMBOL_TABLE: self._symbol_table})
         if self._dialect is not None:
-            extra["ar.dialect"] = self._dialect
+            extra[ArExtra.DIALECT] = self._dialect
         # A dialect is not a version: like TAR's, it is not in format_version.
         return ReaderArchiveInfo(extra=extra)
 
@@ -560,6 +566,10 @@ class ArHandler(SequentialFormatHandler):
     """ar archives in the GNU (System V) and BSD dialects: ``.a``, ``.ar``, ``.lib``."""
 
     format = ArchiveFormat.AR
+    extra_keys = (
+        ArExtra.SYMBOL_TABLE,
+        ArExtra.DIALECT,
+    )
     extensions = (".a", ".ar", ".lib")
     # A thin archive is claimed too, so that opening one says why it cannot be read.
     magic = (Magic(0, MAGIC), Magic(0, THIN_MAGIC))
