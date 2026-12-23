@@ -171,6 +171,23 @@ def _outcome(data: bytes, piece: int, max_length: int) -> tuple[bytes, str]:
     return out + decoder.unused_data, "end" if decoder.eof else "cut"
 
 
+def test_an_error_is_raised_by_a_call_that_asks_for_nothing() -> None:
+    """Once the output before it is handed out, and not sooner."""
+    # ``RANDOM``, then a block header that no stream has.
+    data = STREAMS["random"][0][:-1] + b"\xff"
+    decoder = brotli.Decompressor()
+    out = decoder.decompress(data, 10)
+    while len(out) < len(RANDOM):
+        assert decoder.decompress(b"", 0) == b""
+        out += decoder.decompress(b"", 100)
+    assert out == RANDOM
+    with pytest.raises(CorruptDataError):
+        decoder.decompress(b"")
+    for max_length in (0, 5, -1):
+        with pytest.raises(CorruptDataError):
+            decoder.decompress(b"", max_length)
+
+
 def test_damaged_streams_end_the_same_however_they_are_split() -> None:
     rng = random.Random(5)
     seen = set()

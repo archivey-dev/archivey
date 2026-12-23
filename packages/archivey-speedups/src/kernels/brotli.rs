@@ -223,7 +223,8 @@ impl BrotliDecoder {
             out.extend(self.rest.drain(..size));
         }
         match &self.failed {
-            Some(err) if out.is_empty() && limit > 0 => Err(err.clone()),
+            // A call that asks for nothing must not raise over output still to give.
+            Some(err) if out.is_empty() && self.rest.is_empty() => Err(err.clone()),
             _ => Ok(out),
         }
     }
