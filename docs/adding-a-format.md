@@ -562,8 +562,8 @@ that it can be read from a source that cannot seek.
 A reader that must know how the file ends before it walks there, to report the cost of
 the listing at open, calls `context.read_tail(n)`. It gives the last `n` bytes without
 moving the walk, or `None` where they cannot be reached cheaply: a pipe, a stream of
-unknown size, or an archive inside a compression stream. So your reader must also work
-without them.
+unknown size, a stream whose seeks decode (a compressed member of another archive), or
+an archive inside a compression stream. So your reader must also work without them.
 
 ### Inside a compression stream
 
