@@ -68,6 +68,7 @@ from archivey.internal.backends.rar.headers import (
     _Rar3Comment,
     _RarHeaderCrcError,
     _RarHeaderCutError,
+    _RarHeaderSizeError,
     _RarSalvage,
     _read_comment,
     _Readable,
@@ -678,7 +679,8 @@ def _read_rar3_block(
 
     Nothing is checked but the framing: the CRC16 covers type-specific bytes, so the
     caller checks it. A header the file holds only part of raises
-    :class:`_RarHeaderCutError`; an invalid size raises :class:`CorruptionError`.
+    :class:`_RarHeaderCutError`; an invalid size raises :class:`_RarHeaderSizeError`,
+    or a plain ``CorruptionError`` when the header's CRC16 matches.
     """
     header_offset = _archive_offset(header_fd)
     buf = read_exact(header_fd, _S_BLK_HDR.size)
@@ -689,7 +691,7 @@ def _read_rar3_block(
 
     header_crc, block_type, flags, header_size = _S_BLK_HDR.unpack_from(buf)
     if header_size < _S_BLK_HDR.size:
-        raise CorruptionError(f"Invalid RAR3 header size: {header_size}")
+        raise _RarHeaderSizeError(f"Invalid RAR3 header size: {header_size}")
     if header_size > _S_BLK_HDR.size:
         rest = read_exact(header_fd, header_size - _S_BLK_HDR.size)
         if len(rest) != header_size - _S_BLK_HDR.size:
@@ -701,6 +703,15 @@ def _read_rar3_block(
 
     pos = _S_BLK_HDR.size
     if flags & _RAR3_LONG_BLOCK:
+        if header_size < pos + 4:
+            # The size is too small, but the CRC16 it frames can still be checked. One
+            # that matches means the header was written this way, not damaged: it
+            # refuses the archive, as any other invalid field under a good CRC does.
+            written = header_crc == _crc32(hdata[2:]) & 0xFFFF
+            raise (CorruptionError if written else _RarHeaderSizeError)(
+                f"Invalid RAR3 header size: {header_size}, too small for the packed "
+                "size its flags declare"
+            )
         add_size, pos = _load_le32(hdata, pos)
     else:
         add_size = 0
@@ -741,7 +752,8 @@ class _Rar3Walk:
     RAR5 walk; otherwise it stops the walk (``RarArchive.damaged``), and so does a
     damaged end block with only zeros after it. In an encrypted header, either
     failure is a wrong password until the password is proven
-    (:func:`_header_failure`), and a damaged one is not followed. Any other invalid
+    (:func:`_header_failure`), and a damaged one is not followed. A header size that
+    cannot be one is damage too, with nothing to follow. Any other invalid
     header raises.
 
     In salvage mode (``salvage``), a plain walk that stops on damage searches on
@@ -1086,9 +1098,13 @@ class _Rar3Walk:
             try:
                 block = self._read_block()
             except CorruptionError as exc:
-                # An invalid header size: by default it refuses the archive at
-                # open. Salvage searches on past it.
-                if not self._can_salvage() or isinstance(exc, EncryptionError):
+                # An invalid header size is a damaged header: after MAIN it ends the
+                # walk with the members before it listed. Salvage searches on past
+                # it, and past any other error here.
+                if isinstance(exc, EncryptionError) or not (
+                    self._can_salvage()
+                    or (isinstance(exc, _RarHeaderSizeError) and self._main_passed)
+                ):
                     raise
                 if self._main_passed:
                     self.damaged = _add_damage(
