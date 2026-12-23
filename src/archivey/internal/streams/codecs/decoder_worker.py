@@ -396,15 +396,19 @@ def _import_native_module(module_name: str) -> Any:
 
 def _run_file(module_name: str, path: str) -> Any:
     """``module_name`` run from ``path``, without its package, which would import all of
-    archivey. Such a module imports only the libraries it needs."""
+    archivey. Such a module imports only the libraries it needs. ``path`` may be in a
+    ZIP file on ``sys.path``, as ``<file>.zip/<entry>``."""
     import importlib.util as importlib_util
     import os
 
     found = sys.modules.get(module_name)
     if found is not None:
         return found
-    spec = importlib_util.spec_from_file_location(module_name, path)
-    if spec is None or spec.loader is None or not os.path.isfile(path):
+    if os.path.isfile(path):
+        spec = importlib_util.spec_from_file_location(module_name, path)
+    else:
+        spec = _spec_in_zip(module_name, path)
+    if spec is None or spec.loader is None:
         raise ModuleNotFoundError(f"No module named {module_name}", name=module_name)
     module = importlib_util.module_from_spec(spec)
     sys.modules[module_name] = module
@@ -415,6 +419,22 @@ def _run_file(module_name: str, path: str) -> Any:
         sys.modules.pop(module_name, None)
         raise
     return module
+
+
+def _spec_in_zip(module_name: str, path: str) -> Any:
+    """The spec of ``module_name`` at ``path`` inside a ZIP file, or ``None`` when no
+    ZIP file has a module there, or has another file for it."""
+    import os
+    import zipimport
+
+    folder = os.path.dirname(path)
+    if os.path.basename(path) == "__init__.py":
+        folder = os.path.dirname(folder)
+    try:
+        spec = zipimport.zipimporter(folder).find_spec(module_name)
+    except zipimport.ZipImportError:
+        return None
+    return spec if spec is not None and spec.origin == path else None
 
 
 def _methods(decoder: object) -> list[str]:

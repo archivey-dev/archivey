@@ -239,7 +239,8 @@ the second check does not see it. The third one SHALL refuse its files.
 A module already in `sys.modules` SHALL be used only when its origin is the listed file.
 
 A codec's `native` that names a module of its own package SHALL reach a decoder child as
-that module's listed file, which the child runs without importing the package.
+that module's listed file, which the child runs without importing the package. The file
+MAY be in a ZIP file on `sys.path`.
 
 #### Scenario: whose code runs
 
