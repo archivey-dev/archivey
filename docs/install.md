@@ -24,14 +24,16 @@ to use instead. There's no extra per format, because ZIP, 7z and TAR share their
 methods. Some formats are read by a package of archivey's own, which `[recommended]` brings and
 which you can also install by its name: `pip install archivey-package-formats` for RPM, Debian and
 macOS packages, CPIO, ar, CAB, XAR and makeself, `pip install archivey-disk-images` for ISO, CD
-and SquashFS images, `pip install archivey-dmg` for macOS disk images, and
+and SquashFS images, `pip install archivey-dmg` for macOS disk images,
 `pip install archivey-legacy-formats` for LHA, ARJ and `.Z` files and the methods of old ZIP
-archives. Installing one is all it takes, and each has archivey's version number.
+archives, and `pip install archivey-compressors` for lzop and Snappy files. LZ4, Brotli and bzip3
+files need `archivey-compressors` and the library that decodes them, for example
+`pip install archivey-compressors lz4`. Each has archivey's version number.
 
 | You install | It reads |
 | --- | --- |
 | `archivey` | ZIP, TAR and 7z with their common compression methods, and directories. gzip, bzip2, xz, LZMA, zlib and lzip files, alone or inside a TAR, and Zstandard too on Python 3.14 and later. RAR archives can be listed, and their uncompressed, unencrypted files read. |
-| `[recommended]` adds | RPM, Debian and macOS installer packages, CPIO, ar, CAB, XAR and makeself files, through the package `archivey-package-formats`. ISO, CD and SquashFS images, through the package `archivey-disk-images`. macOS disk images (`.dmg`), through the package `archivey-dmg`. LHA and ARJ archives, `.Z` files, alone or inside a TAR, and ZIP members compressed with Shrink, Reduce, Implode or DCL Implode, through the package `archivey-legacy-formats`. LZ4, Brotli and Zstandard files (Zstandard only before Python 3.14). PPMd, Deflate64 and Zstandard inside 7z and ZIP, and Brotli and LZ4 inside 7z. AES decryption for 7z, RAR and WinZip AES ZIP files. Faster LZO decoding for `.lzo` files and SquashFS images, and faster Snappy `.sz` reads, on CPython except on Intel macOS (on Intel macOS, only Snappy's faster CRC check). Progress bars in the command-line tool. |
+| `[recommended]` adds | RPM, Debian and macOS installer packages, CPIO, ar, CAB, XAR and makeself files, through the package `archivey-package-formats`. ISO, CD and SquashFS images, through the package `archivey-disk-images`. macOS disk images (`.dmg`), through the package `archivey-dmg`. LHA and ARJ archives, `.Z` files, alone or inside a TAR, and ZIP members compressed with Shrink, Reduce, Implode or DCL Implode, through the package `archivey-legacy-formats`. lzop, Snappy, LZ4, mozlz4 and Brotli files, through the package `archivey-compressors`. Zstandard files before Python 3.14. PPMd, Deflate64 and Zstandard inside 7z and ZIP, and Brotli and LZ4 inside 7z. AES decryption for 7z, RAR and WinZip AES ZIP files. Faster LZO decoding for `.lzo` files and SquashFS images, and faster Snappy `.sz` reads, on CPython except on Intel macOS (on Intel macOS, only Snappy's faster CRC check). Progress bars in the command-line tool. |
 | `[bzip3]` adds | `.bz3` files, alone or inside a TAR ([bzip3](#bzip3)). |
 | `[seekable]` adds | No new format. Large gzip, zlib and bzip2 data, and large DEFLATE members in ZIP and 7z, decoded in parallel. Seeking works without it, and is faster with it when you open with `seekable_members=True`. Without that option, reading is faster with it for large bzip2 data on two or more CPUs, and on Linux and macOS for large DEFLATE data that compresses 3:1 or less. |
 
@@ -40,13 +42,13 @@ install. The next section covers it.
 
 ### bzip3
 
-`.bz3` files need `pip install "archivey[bzip3]"`, which installs the `bzip3` package. It is
-kept out of `[recommended]` and `[all]` for two reasons. The `bzip3` package publishes wheels
-only for CPython 3.11 to 3.14 on Linux and Windows, and no source package, so the extra
-doesn't install on macOS, on PyPy or on Python 3.15. And libbzip3 is young: its 2023 releases
-fixed several memory-safety bugs, so archivey decodes `.bz3` data in a child process unless you
-set `process_isolation=ProcessIsolation.NONE`
-([Decoders in a child process](security.md#decoders-in-a-child-process)).
+`.bz3` files need `pip install "archivey[bzip3]"`, which installs `archivey-compressors` and the
+`bzip3` package. `bzip3` is kept out of `[recommended]` and `[all]` for two reasons. The `bzip3`
+package publishes wheels only for CPython 3.11 to 3.14 on Linux and Windows, and no source package,
+so the extra doesn't install on macOS, on PyPy or on Python 3.15. And libbzip3 is young: its 2023
+releases fixed several memory-safety bugs, so archivey decodes `.bz3` data in a child process unless
+you set `process_isolation=ProcessIsolation.NONE` ([Decoders in a child
+process](security.md#decoders-in-a-child-process)).
 
 ### Faster decoders: archivey-speedups
 

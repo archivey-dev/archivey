@@ -65,7 +65,8 @@ def test_set_project_version_on_the_real_files() -> None:
         new = release.set_project_version(text, "9.8.7")
         assert release.project_version(new) == "9.8.7"
         # Only the version line and the requirements on the release's packages change:
-        # five packages in archivey's two extras and [bzip3], or the other package's one.
+        # five packages in archivey's two extras and [bzip3], or the other package's
+        # one.
         changed = [
             (a, b)
             for a, b in zip(text.splitlines(), new.splitlines(), strict=True)

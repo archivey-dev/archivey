@@ -198,7 +198,8 @@ password in four does that on this member; the rest emit nothing. See
 
 `.lzo` files written by `lzop` 1.04 with LZO library 2.10 (Ubuntu 24.04 package),
 committed 2026-10-30, since no tool on the test image writes the format. The inputs are
-rebuilt in `packages/archivey-compressors/tests/test_lzop.py`, each with mtime 2024-03-01 12:00 UTC and mode 0644:
+rebuilt in `packages/archivey-compressors/tests/test_lzop.py`, each with mtime
+2024-03-01 12:00 UTC and mode 0644:
 
 - `text.txt.lzo`: `lzop` (LZO1X-1, Adler-32), 12 000 numbered lines in two blocks.
 - `text-9-crc32.txt.lzo`: the same input with `lzop -9 --crc32` (LZO1X-999, CRC-32).
@@ -211,8 +212,8 @@ rebuilt in `packages/archivey-compressors/tests/test_lzop.py`, each with mtime 2
 
 Four `.bz3` files written by the **`bzip3` 1.4.0** tool (Ubuntu 24.04's `bzip3`
 package) on 2026-11-07, with `bzip3 -e -k -c`. No other common tool writes the format.
-`packages/archivey-compressors/tests/test_bzip3.py` reads them beside files the `bzip3` package's `BZ3Compressor`
-writes.
+`packages/archivey-compressors/tests/test_bzip3.py` reads them beside files the `bzip3`
+package's `BZ3Compressor` writes.
 
 | File | Made from | Notes |
 | --- | --- | --- |

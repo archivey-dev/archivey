@@ -5,14 +5,14 @@ and the extensions. Some of these codecs need more than data, on every install a
 before any code of the package runs:
 
 - the library one decodes with (lz4, brotli, bzip3), with the extra that installs it and
-  whether archivey can use it here. The library is looked up as archivey looks up its own
-  (``deps``): never by importing one that would re-enable the GIL;
+  whether archivey can use it here. The library is looked up as archivey looks up its
+  own (``deps``): never by importing one that would re-enable the GIL;
 - the libraries one decodes faster with, one per job (``codecs/speedups.py``);
 - where its magic may stand besides offset 0: behind skippable frames (LZ4), or after a
   shell script (``script_payload``).
 
-A package from elsewhere gets none of this: its manifest's ``requires``, ``speedups`` and
-``install_hint`` say what a listing shows.
+A package from elsewhere gets none of this: its manifest's ``requires``, ``speedups``
+and ``install_hint`` say what a listing shows.
 """
 
 from __future__ import annotations
@@ -36,9 +36,9 @@ class CodecHint:
     library can be used here, and ``distribution`` the name ``pip`` installs it by, so
     that the hint for a missing package installs both. ``missing_speedups`` gives the
     absent libraries it would decode faster with. ``checks_content`` and
-    ``checks_frames`` repeat the handler's ``checks_content`` and ``frame_check`` (set or
-    not), so a listing runs none of its code. ``codec_name`` is the name messages use,
-    when not the codec's own.
+    ``checks_frames`` repeat the handler's ``checks_content`` and ``frame_check`` (set
+    or not), so a listing runs none of its code. ``codec_name`` is the name messages
+    use, when not the codec's own.
     """
 
     requirement: MissingComponent | None = None

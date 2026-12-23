@@ -23,11 +23,12 @@ with archivey.open_archive("debian-12.iso") as image:
         print(member.name)
 ```
 
-A SquashFS image may need one more package, depending on how it was compressed: `lz4`
-for LZ4, and `backports.zstd` for Zstandard before Python 3.14. LZO is read without one,
-and 20 to 30 times faster with `compress-utils`. `pip install "archivey[recommended]"`
-brings those, this package and archivey's other optional parts. Where a call takes a
-format, use `archivey_disk_images.ISO` or `.SQUASHFS`.
+A SquashFS image may need more, depending on how it was compressed:
+`archivey-compressors` for LZO, `archivey-compressors` and `lz4` for LZ4, and
+`backports.zstd` for Zstandard before Python 3.14. LZO is read 20 to 30 times faster
+with `compress-utils`. `pip install "archivey[recommended]"` brings those, this package
+and archivey's other optional parts. Where a call takes a format, use
+`archivey_disk_images.ISO` or `.SQUASHFS`.
 
 It is released together with archivey, under the same version number. The [formats
 page](https://archivey-dev.github.io/archivey/formats/) says what is supported.

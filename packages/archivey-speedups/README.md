@@ -13,7 +13,7 @@ what archivey calls, plus the saved-state methods its seek points will use.
 | Name | Used for | archivey's Python twin |
 | --- | --- | --- |
 | `crc16_arc` | LHA data and header checks | `archivey_legacy_formats.lha.crc16_arc` |
-| `lzo1x.decompress` | `.lzo` files, LZO SquashFS images | `kernels.python.lzo1x` |
+| `lzo1x.decompress` | `.lzo` files, LZO SquashFS images | `archivey_compressors.lzo_decoder` |
 | `lzw.Decompressor` | Unix `compress` (`.Z`, `.tar.Z`) | `archivey_legacy_formats.unix_compress_decoder` |
 | `zipcrypto.Decryptor` | ZIP members with traditional encryption | `kernels.python.zipcrypto` |
 | `filters.Arm64Decoder`, `filters.RiscvDecoder` | 7z ARM64 and RISC-V branch filters | `kernels.python.filters` |

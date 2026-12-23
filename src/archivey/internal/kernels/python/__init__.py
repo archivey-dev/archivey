@@ -7,8 +7,8 @@ left out. The twins raise archivey's errors, as the package's kernels do through
 :mod:`archivey.internal.kernels.rust`.
 
 Nine kernels have no twin here: ``adc``, ``crc16_arc``, ``lzfse``, ``lzh``, ``lzo1x``,
-``lzvn``, ``lzw``, ``lzx`` and ``zip_legacy``. Each one's Python decoder lives with its format:
-``lha.crc16_arc``, ``lzh_decoder``, ``unix_compress_decoder`` and
+``lzvn``, ``lzw``, ``lzx`` and ``zip_legacy``. Each one's Python decoder lives with its
+format: ``lha.crc16_arc``, ``lzh_decoder``, ``unix_compress_decoder`` and
 ``zip_methods_decoder`` in the package ``archivey-legacy-formats``, ``lzx_decoder`` in
 ``archivey-package-formats``, ``adc_decoder`` and ``lzfse_decoder`` in ``archivey-dmg``,
 ``lzo_decoder`` in ``archivey-compressors``.

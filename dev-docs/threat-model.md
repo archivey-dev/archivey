@@ -1077,12 +1077,12 @@ bzip2 (`internal/streams/codecs/rapidgzip_child.py`), and every PPMd member
 (`internal/streams/codecs/ppmd_child.py`), unless `process_isolation` is
 `NONE`. libbzip3 runs there too, as a precaution rather than for a known crash: it had
 seven memory-safety CVEs in 2023, and archivey checks each block's framing before the
-native call (`internal/streams/codecs/bzip3_codec.py`); `NATIVE_DECODERS` moves every other native decoder there too
-(`internal/streams/codecs/decoder_child.py`). A fault signal there becomes
-`CorruptionError` and costs only the member; a crash in a reused child is re-run in a
-fresh one before it is charged. A rapidgzip child stopped at its memory cap
-([Decoder memory](#decoder-memory)) raises no error to the caller: the standard library
-reads the rest of the stream.
+native call (`archivey-compressors`' `bzip3_codec.py`); `NATIVE_DECODERS` moves every
+other native decoder there too (`internal/streams/codecs/decoder_child.py`). A fault
+signal there becomes `CorruptionError` and costs only the member; a crash in a reused
+child is re-run in a fresh one before it is charged. A rapidgzip child stopped at its
+memory cap ([Decoder memory](#decoder-memory)) raises no error to the caller: the
+standard library reads the rest of the stream.
 
 **Residual.** `MemoryError` passes through, and an in-process native decoder can still
 abort the process ([accepted](#a-native-decoder-crash-or-memoryerror)).
@@ -1281,8 +1281,9 @@ and its `max_decode_input` charge, so the aggregate bound above holds. Measured 
 MiB script carpeted with gzip headers that pass the check, each followed by junk: the
 probe reads 64 KiB of input and fails, and detection answers `GZ` in 3 ms.
 
-**Tests.** `packages/archivey-compressors/tests/test_brotli_framing_gate.py`, `tests/test_detection_workspace.py` (the
-`*budget*` and receipt tests), the Atheris `detect_format` target. Investigation:
+**Tests.** `packages/archivey-compressors/tests/test_brotli_framing_gate.py`,
+`tests/test_detection_workspace.py` (the `*budget*` and receipt tests), the Atheris
+`detect_format` target. Investigation:
 [`investigations/brotli-content-probe-results.md`](investigations/brotli-content-probe-results.md).
 
 ### External programs get a fixed command line

@@ -32,10 +32,10 @@
   core puts on the member), for lzop and mozlz4. `.Z` is done: `UnixCompressHandler`,
   with `restart_points` and `end_input()`, its two modules on the list of 0.1, and
   core's codec table naming the handler and loading it on the first decode
-  (`codecs/core_handler.py`, removed by 5.3b, the codec side of 0.3a's registration); raw LZO1X uses it
-  with no restart points (a SquashFS LZO image and a direct block decode that ends at
-  end of input; the size check before any allocation; a short last block). pbzx is done:
-  `PbzxHandler`, its module on the list of 0.1, each xz chunk from
+  (`codecs/core_handler.py`, removed by 5.3b, the codec side of 0.3a's registration);
+  raw LZO1X uses it with no restart points (a SquashFS LZO image and a direct block
+  decode that ends at end of input; the size check before any allocation; a short last
+  block). pbzx is done: `PbzxHandler`, its module on the list of 0.1, each xz chunk from
   `CodecCall.core_decompressor(StreamFormat.XZ)` (capped, isolated, noted, errors
   translated), and core's codec table naming the handler. mozlz4 is done:
   `MozLz4Handler` with `stored_metadata` for the size, its block decoded by
@@ -423,7 +423,7 @@
   read, and archivey keeps one check of its own, for a replacement reader
 - [x] 5.3a `packages/archivey-dmg`: DMG with HFS+, APFS and encryption. archivey keeps
   the trailers an image is found by, so the manifest has no key for them
-- [ ] 5.3b `packages/archivey-compressors` (R11): lz4, mozlz4, Brotli, lzop,
+- [x] 5.3b `packages/archivey-compressors` (R11): lz4, mozlz4, Brotli, lzop,
   bzip3, Snappy as codec entries with stream facets; the 7z LZ4 and Brotli bindings;
   their libraries stay in core's extras as today (`brotli` out of `[free-threaded]`,
   `bzip3` in `[bzip3]` only); the wheel resolves on macOS and 3.13t, and LZ4 is read in

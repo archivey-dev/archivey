@@ -18,8 +18,9 @@ name: archivey-speedups wheels
 # still experimental. No environment marker tells 3.13t from 3.13, so on 3.13t
 # `archivey[speedups]` falls back to the sdist, which PyO3 refuses to build.
 # Each wheel, on every platform, is installed in a clean environment with archivey and
-# its packages archivey-dmg, archivey-legacy-formats and archivey-package-formats (they
-# have the Python twins of some kernels) from this checkout, and runs the package's own tests
+# its packages archivey-compressors, archivey-dmg, archivey-legacy-formats and
+# archivey-package-formats (they have the Python twins of some kernels) from this
+# checkout, and runs the package's own tests
 # (test_api.py, test_parity.py) with
 # SPEEDUPS_REQUIRED=1, so a wheel that does not import fails instead of skipping. The abi3
 # wheel runs them on 3.11 (its floor) and on 3.14. A free-threaded wheel must also leave
@@ -59,12 +60,14 @@ on:
       - packages/archivey-dmg/src/archivey_dmg/adc_decoder.py
       - src/archivey/internal/streams/codecs/riscv_filter.py
       - packages/archivey-dmg/src/archivey_dmg/lzfse_decoder.py
-      - src/archivey/internal/streams/codecs/lzo_decoder.py
+      - packages/archivey-compressors/src/archivey_compressors/lzo_decoder.py
       # archivey's tests of the code that uses the kernels (the job archivey-tests).
       - tests/test_kernels.py
       - tests/test_format_api_speedups.py
       - packages/archivey-legacy-formats/tests/**
       - packages/archivey-package-formats/tests/test_cab.py
+      - packages/archivey-compressors/tests/test_lzo.py
+      - packages/archivey-compressors/tests/test_lzop.py
       - packages/archivey-dmg/tests/test_lzfse_decoder.py
       - tests/test_sevenzip_arm64.py
       - tests/test_sevenzip_bcj2.py
@@ -173,7 +176,7 @@ jobs:
             echo "::group::$py: $wheel"
             rm -rf "$RUNNER_TEMP/venv"
             uv venv --python "$py" "$RUNNER_TEMP/venv"
-            VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$wheel" . ./packages/archivey-dmg ./packages/archivey-legacy-formats ./packages/archivey-package-formats pytest
+            VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$wheel" . ./packages/archivey-compressors ./packages/archivey-dmg ./packages/archivey-legacy-formats ./packages/archivey-package-formats pytest
             py_exe="$RUNNER_TEMP/venv/bin/python"
             [ -x "$py_exe" ] || py_exe="$RUNNER_TEMP/venv/Scripts/python.exe"
             sh scripts/ci/speedups_test_installed.sh "$py_exe"
@@ -193,7 +196,7 @@ jobs:
               rm -rf /tmp/venv
               py="/opt/python/$tag/bin/python"
               "$py" -m venv /tmp/venv
-              /tmp/venv/bin/pip install -q "$wheel" . ./packages/archivey-dmg ./packages/archivey-legacy-formats ./packages/archivey-package-formats pytest
+              /tmp/venv/bin/pip install -q "$wheel" . ./packages/archivey-compressors ./packages/archivey-dmg ./packages/archivey-legacy-formats ./packages/archivey-package-formats pytest
               sh scripts/ci/speedups_test_installed.sh /tmp/venv/bin/python
             done
           '
@@ -243,7 +246,7 @@ jobs:
       - name: The sdist builds and passes the tests
         run: |
           uv venv --python 3.12 "$RUNNER_TEMP/venv"
-          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install dist/archivey_speedups-*.tar.gz . ./packages/archivey-dmg ./packages/archivey-legacy-formats ./packages/archivey-package-formats pytest
+          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install dist/archivey_speedups-*.tar.gz . ./packages/archivey-compressors ./packages/archivey-dmg ./packages/archivey-legacy-formats ./packages/archivey-package-formats pytest
           sh scripts/ci/speedups_test_installed.sh "$RUNNER_TEMP/venv/bin/python"
       - name: Upload sdist
         uses: actions/upload-artifact@v4
@@ -283,6 +286,7 @@ jobs:
           packages/archivey-package-formats/tests/test_cab.py
           packages/archivey-legacy-formats/tests tests/test_sevenzip_arm64.py tests/test_sevenzip_bcj2.py
           tests/test_sevenzip_riscv.py packages/archivey-dmg/tests/test_lzfse_decoder.py
+          packages/archivey-compressors/tests/test_lzo.py packages/archivey-compressors/tests/test_lzop.py
   check:
     name: distribution metadata
     needs: [wheels, sdist]
@@ -437,7 +441,7 @@ jobs:
             echo "::group::$py"
             venv="$RUNNER_TEMP/venv-$py"
             uv venv --python "$py" "$venv"
-            VIRTUAL_ENV="$venv" uv pip install . ./packages/archivey-dmg ./packages/archivey-legacy-formats ./packages/archivey-package-formats pytest
+            VIRTUAL_ENV="$venv" uv pip install . ./packages/archivey-compressors ./packages/archivey-dmg ./packages/archivey-legacy-formats ./packages/archivey-package-formats pytest
             # The simple index can lag the upload by a few minutes.
             for attempt in $(seq 1 20); do
               VIRTUAL_ENV="$venv" uv pip install --no-deps --only-binary :all: --no-cache \
@@ -459,7 +463,7 @@ jobs:
               echo "$tag"
               rm -rf /tmp/venv
               "/opt/python/$tag/bin/python" -m venv /tmp/venv
-              /tmp/venv/bin/pip install -q . ./packages/archivey-dmg ./packages/archivey-legacy-formats ./packages/archivey-package-formats pytest
+              /tmp/venv/bin/pip install -q . ./packages/archivey-compressors ./packages/archivey-dmg ./packages/archivey-legacy-formats ./packages/archivey-package-formats pytest
               attempt=1
               until /tmp/venv/bin/pip install -q --no-deps --only-binary=:all: --no-cache-dir \
                   --index-url "$INDEX" "archivey-speedups==$VERSION"; do

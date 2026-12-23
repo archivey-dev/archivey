@@ -294,9 +294,9 @@ the reference for the meta-block header parser.
 - Investigation: [`brotli-content-probe-results.md`](../investigations/brotli-content-probe-results.md)
 - Registers: [`threat-model.md`](../threat-model.md) O10, O11
 - Decisions: [`library-analysis.md`](../library-analysis.md) §brotli
-- Code: `internal/streams/codecs/` (`brotli_codec.py`: `BrotliHandler`,
-  `BrotliDecompressor`, `probe_brotli`; `brotli_framing.py`; `brotli_worker.py`), on
-  public names only (it leaves core with the compressors package); `ProbeContext` in
-  `internal/codec_adapter.py` (`probe_context`)
+- Code: `packages/archivey-compressors/src/archivey_compressors/` (`brotli_codec.py`:
+  `BrotliHandler`, `BrotliDecompressor`, `probe_brotli`; `brotli_framing.py`;
+  `brotli_worker.py`), on public names only (it leaves core with the compressors
+  package); `ProbeContext` in `internal/codec_adapter.py` (`probe_context`)
 - Handbook: [`single-file.md`](single-file.md) · [`xz.md`](xz.md) (the LZMA Alone probe) ·
   [`tar.md`](tar.md)

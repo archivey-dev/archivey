@@ -43,7 +43,8 @@ LEGACY = "archivey-legacy-formats"
 PACKAGE = "archivey-package-formats"
 IMAGES = "archivey-disk-images"
 DMG = "archivey-dmg"
-PACKAGES = (IMAGES, DMG, LEGACY, PACKAGE)
+CODECS = "archivey-compressors"
+PACKAGES = (CODECS, IMAGES, DMG, LEGACY, PACKAGE)
 FIXTURES = ROOT / "tests" / "fixtures" / "rpm"
 # zstd is not among them: it needs a package before Python 3.14.
 PAYLOADS = ("gzip", "bzip2", "xz", "lzma", "none")
@@ -72,10 +73,18 @@ DISKS = {
 APPLE = {
     "dmg": (EXTERNAL / "dmg_hdiutil" / "hfs-UDZO.dmg", 9),
 }
+# The same of the compressors that need no library.
+FILES = {
+    "lzo": (EXTERNAL / "lzop" / "text.txt.lzo", 1),
+}
 # An ELF program with an ARJ archive after it: archivey finds it on every install.
 ARJ_SFX = EXTERNAL / "arj_310" / "sfx_junior"
 # "compress\n" three times, as Unix compress stores it.
 DOT_Z = bytes.fromhex("1f9d9063deb48123a7cc9c390a020e2c7830a14082061102")
+# "snappy\n" three times, in Snappy's framing format.
+DOT_SZ = bytes.fromhex("ff060000734e61507059001000007870e0291518736e617070790a360700")
+# "lz4\n" in an LZ4 frame. Reading it needs the lz4 package too.
+DOT_LZ4 = bytes.fromhex("04224d1868400400000000000000cd040000806c7a340a00000000")
 # A ZIP whose one member zlib's blast example fills (method 10, DCL Implode).
 DCL_ZIP = bytes.fromhex(
     "504b0304140000000a000000210090866b50080000000d00000001000000610004822425"
@@ -208,6 +217,7 @@ def _listed(archivey: Any, data: bytes, config: Any) -> int:
 
 def probe(form: str) -> None:
     import importlib.metadata
+    import importlib.util
     import zipfile
 
     import archivey
@@ -227,6 +237,7 @@ def probe(form: str) -> None:
         asked += [(path, LEGACY) for path, _ in OLD.values()]
         asked += [(path, IMAGES) for path, _ in DISKS.values()]
         asked += [(path, DMG) for path, _ in APPLE.values()]
+        asked += [(path, CODECS) for path, _ in FILES.values()]
         for path, package in asked:
             try:
                 archivey.open_archive(path)
@@ -237,6 +248,8 @@ def probe(form: str) -> None:
         for what, data, package in (
             ("a .Z", DOT_Z, LEGACY),
             ("an ISO", _iso(), IMAGES),
+            ("a .sz", DOT_SZ, CODECS),
+            ("an .lz4", DOT_LZ4, f"{CODECS} lz4"),
         ):
             try:
                 archivey.open_archive(io.BytesIO(data))
@@ -296,7 +309,7 @@ def probe(form: str) -> None:
             read = [reader.read(m) for m in members if m.is_file]
             _expect(b"#!/bin/sh\necho hi\n" in read, f"{payload}: the data")
 
-    for name, (path, count) in {**OTHERS, **OLD, **DISKS, **APPLE}.items():
+    for name, (path, count) in {**OTHERS, **OLD, **DISKS, **APPLE, **FILES}.items():
         with archivey.open_archive(path) as reader:
             members = reader.members()
             _expect(reader.format == archivey.format_availability(name).format, path)
@@ -311,6 +324,13 @@ def probe(form: str) -> None:
     with archivey.open_archive(io.BytesIO(DOT_Z)) as reader:
         [member] = reader.members()
         _expect(reader.read(member) == b"compress\n" * 3, "a .Z reads")
+    with archivey.open_archive(io.BytesIO(DOT_SZ)) as reader:
+        [member] = reader.members()
+        _expect(reader.read(member) == b"snappy\n" * 3, "a .sz reads")
+    if importlib.util.find_spec("lz4") is not None:
+        with archivey.open_archive(io.BytesIO(DOT_LZ4)) as reader:
+            [member] = reader.members()
+            _expect(reader.read(member) == b"lz4\n", "an .lz4 reads")
     with archivey.open_archive(io.BytesIO(_iso())) as reader:
         _expect(reader.format == archivey.format_availability("iso").format, "an ISO")
         reader.members()

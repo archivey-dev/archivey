@@ -34,9 +34,9 @@ page links them rather than repeating them:
 ## At a glance
 
 - **Thirteen kernels.** The formats in packages of their own (LZX, LZH, the old ZIP
-  methods, ADC, LZFSE, LZVN) reach theirs through `speedup()` alone. The rest have a
-  switch each: `kernels.crc16_arc`, `kernels.zipcrypto`, `kernels.filters` (ARM64 and
-  RISC-V, two kernels), `kernels.lzo1x`, `kernels.lzw` and `kernels.bcj2`. Each takes the
+  methods, LZO1X, ADC, LZFSE, LZVN) reach theirs through `speedup()` alone. The rest
+  have a switch each: `kernels.crc16_arc`, `kernels.zipcrypto`, `kernels.filters` (ARM64
+  and RISC-V, two kernels), `kernels.lzw` and `kernels.bcj2`. Each takes the
   call's excluded libraries (and, for a decoding kernel, whether the call is isolated).
   Most return a namespace with the package module's names:
   `kernels.bcj2(...).Decompressor`, and so on. `kernels.crc16_arc` and `kernels.lzw`
@@ -121,7 +121,7 @@ The call sites:
 | `crc16_arc` | `archivey_legacy_formats/lha.py`, through `ReaderContext.speedup` |
 | `zipcrypto` | `backends/zip/zipcrypto.py` |
 | `filters` | `streams/codecs/lzma_filter_decoder.py` (7z ARM64 and RISC-V) |
-| `lzo1x` | `streams/codecs/lzo_codec.py` (raw LZO1X, SquashFS); `streams/codecs/lzop_codec.py` (`.lzo` files, through `CodecCall.speedup`) |
+| `lzo1x` | `archivey_compressors/lzo_codec.py` (raw LZO1X, SquashFS) and `lzop_codec.py` (`.lzo` files), through `CodecCall.speedup` |
 | `lzw` | `archivey_legacy_formats/unix_compress.py`, through `CodecCall.speedup` |
 | `lzx` | `archivey_package_formats/cab.py` (its folder stream's frame loop), through `ReaderContext.speedup` |
 | `lzh` | `archivey_legacy_formats/lha.py` and `arj.py`, through `ReaderContext.speedup` (driven by `lzh_decoder.LzhReads`) |
@@ -129,30 +129,28 @@ The call sites:
 | `bcj2` | `streams/codecs/bcj2_filter.py` |
 | `adc`, `lzfse`, `lzvn` | `archivey_dmg/udif.py` (DMG runs) and `archivey_dmg/hfsplus.py` (HFS+ compressed files), through `ReaderContext.speedup` (`udif.apple_decoder`), falling back to `adc_decoder` and `lzfse_decoder` |
 
-Core's raw LZO1X path (`lzo_codec.py`) is the exception to "one code path". Its order
-is archivey-speedups, then compress-utils, then Python (design question 11), so its call
-site takes only the package from the switch, falls back to compress-utils itself, and
-calls the Python decoder last. It is also the one call site that records `library` as
-the backend that decoded the block. The `.lzo` handler keeps the same order through
-public names: `call.speedup("lzo1x")`, which records `archivey_speedups` itself, then
-`call.native(optional=True)`.
+LZO1X is the exception to "one code path": its order is archivey-speedups, then
+compress-utils, then Python (design question 11). Both handlers go through public names:
+`call.speedup("lzo1x")`, which records `archivey_speedups` itself, then
+`call.native(optional=True)`, then the Python decoder.
 
 ### 2.2 The Python twins (`kernels/python/`)
 
-One module per package module, except `adc`, `crc16_arc`, `lzfse`, `lzh`, `lzvn`, `lzw`,
-`lzx` and `zip_legacy`: their Python decoders live with their formats (`lha.crc16_arc`,
-`lzh_decoder.py`, `unix_compress_decoder.py` and `zip_methods_decoder.py` in
-`archivey_legacy_formats`; `lzx_decoder.py` in `archivey_package_formats`;
-`adc_decoder.py` and `lzfse_decoder.py` in `archivey_dmg`). Core never loads those: `kernels.crc16_arc`, `kernels.lzw`,
-`speedup("lzh")` and `speedup("zip_legacy")` give `None` when the package cannot run,
-and the format calls its own. Most other twins are thin adapters: the decoder itself
-stays where it was, and the twin gives it the package's API.
+One module per package module, except `adc`, `crc16_arc`, `lzfse`, `lzh`, `lzo1x`,
+`lzvn`, `lzw`, `lzx` and `zip_legacy`: their Python decoders live with their formats
+(`lha.crc16_arc`, `lzh_decoder.py`, `unix_compress_decoder.py` and
+`zip_methods_decoder.py` in `archivey_legacy_formats`; `lzx_decoder.py` in
+`archivey_package_formats`; `adc_decoder.py` and `lzfse_decoder.py` in `archivey_dmg`;
+`lzo_decoder.py` in `archivey_compressors`). Core never loads those:
+`kernels.crc16_arc`, `kernels.lzw`, `speedup("lzh")` and `speedup("zip_legacy")` give
+`None` when the package cannot run, and the format calls its own. Most other twins are
+thin adapters: the decoder itself stays where it was, and the twin gives it the
+package's API.
 
 | Twin | Wraps |
 | --- | --- |
 | `python.zipcrypto` | its own cipher (the key schedule) |
 | `python.filters` | `streams/codecs/arm64_filter.py`, `riscv_filter.py` |
-| `python.lzo1x` | `streams/codecs/lzo_decoder.py` |
 | `python.bcj2` | its own decoder (the core moved into the twin) |
 
 A twin raises archivey's errors directly. It reads any buffer (`bytes`, `bytearray`,

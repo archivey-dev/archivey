@@ -9,9 +9,10 @@ public tag from the canonical `archivey` name. This page is the **every release*
 loop.
 
 Package version is the static `[project].version` in `pyproject.toml` (not derived
-from the git tag). Five more packages are published from the same tag and repeat it:
+from the git tag). Six more packages are published from the same tag and repeat it:
 `packages/archivey-cli/pyproject.toml` in its `version` and its
-`archivey[recommended]==` pin, and `packages/archivey-disk-images/pyproject.toml`,
+`archivey[recommended]==` pin, and `packages/archivey-compressors/pyproject.toml`,
+`packages/archivey-disk-images/pyproject.toml`,
 `packages/archivey-dmg/pyproject.toml`,
 `packages/archivey-legacy-formats/pyproject.toml` and
 `packages/archivey-package-formats/pyproject.toml` in their `version` and their
@@ -31,9 +32,9 @@ disagree, and `publish.yml` fails if the tag and a packaged version disagree.
 - [ ] First public release only: cutover runbook complete — see
       `dev-docs/release-repo-cutover.md`; the repo is already named `archivey`.
       Do a TestPyPI dry run first (§6).
-- [ ] First release of a new package only (next: `archivey-disk-images`, `archivey-dmg`,
-  `archivey-legacy-formats`
-      and `archivey-package-formats`): you own its name on PyPI and TestPyPI since
+- [ ] First release of a new package only (next: `archivey-compressors`,
+      `archivey-disk-images`, `archivey-dmg`, `archivey-legacy-formats` and
+      `archivey-package-formats`): you own its name on PyPI and TestPyPI since
       before `main` asked for the package (a placeholder upload; a "pending publisher"
       reserves no name), and each has a trusted publisher (the top of `publish.yml`
       lists the fields). The upload of archivey waits for it.
@@ -274,7 +275,7 @@ would do. A patch release is §1 to §5 and these four commands.
    makes is lightweight; `publish.yml` and `git describe --tags` need only the ref, so an
    annotated tag is not required. For a release PR that `start` did not open, pass its
    branch with `--branch`, and start each gate on that branch yourself first.
-4. Confirm `archivey`, `archivey-disk-images`, `archivey-dmg`,
+4. Confirm `archivey`, `archivey-compressors`, `archivey-disk-images`, `archivey-dmg`,
    `archivey-legacy-formats`, `archivey-package-formats` and `archivey-cli` are on PyPI
    at `X.Y.Z`, and that each file shows provenance (an attestation) on its PyPI page.
    The upload action skips the attestation with only a warning when Trusted Publishing
@@ -335,6 +336,6 @@ Release when a kernel is added or its revision changes, or for a security fix.
 | Structural bench | `uv run --no-sync python -m benchmarks.harness --mode structural --scale ci` |
 | Realistic wall + JSON | `uv run --no-sync python -m benchmarks.harness --mode full --scale realistic --warmup --json-out /tmp/wall.json --text-out /tmp/wall.md` |
 | Docs | `uv run --group docs mkdocs build --strict` |
-| Build only | `uv build`, and `uv build packages/<name> --out-dir dist` for `archivey-disk-images`, `archivey-dmg`, `archivey-legacy-formats`, `archivey-package-formats` and `archivey-cli` (all six publish), then inspect `dist/` |
+| Build only | `uv build`, and `uv build packages/<name> --out-dir dist` for `archivey-compressors`, `archivey-disk-images`, `archivey-dmg`, `archivey-legacy-formats`, `archivey-package-formats` and `archivey-cli` (all seven publish), then inspect `dist/` |
 | Release steps | `uv run python scripts/release/release.py --help` |
 | Version source | `pyproject.toml` → `[project].version` (copied in each `packages/*/pyproject.toml` it is published with) |

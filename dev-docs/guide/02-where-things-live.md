@@ -20,8 +20,10 @@ archivey/
 ├── packages/
 │   ├── archivey-cli/    a package with no code: installs the `archivey` command
 │                        together with archivey[recommended]
-│   ├── archivey-disk-images/   ISO 9660, UDF, CD images and SquashFS: a plugin
+│   ├── archivey-compressors/   LZ4, Brotli, lzop, bzip3 and Snappy: a plugin
 │                        package of our own
+│   ├── archivey-disk-images/   ISO 9660, UDF, CD images and SquashFS:
+│                        another
 │   ├── archivey-dmg/    Apple disk images, with HFS+, APFS and encryption: another
 │   ├── archivey-legacy-formats/   LHA, ARJ, Unix compress (.Z) and ZIP's old
 │                        methods: another
@@ -128,7 +130,7 @@ data:
 | TAR | `tar/parser.py` (headers, PAX, GNU long names, sparse maps, `TarWalker`), `tar/reader.py` | internal |
 | 7z | `sevenzip/parser.py`, `sevenzip/pipeline.py` (the coder graph), `sevenzip/reader.py`, `sevenzip/methods.py`, `sevenzip/aes.py`, `sevenzip/detect.py` | internal |
 | RAR | `rar/parser.py` (drives the header walks), `rar/rar3.py` and `rar/rar5.py` (the walks for RAR 1.5-4 and RAR5), `rar/headers.py` (what both walks share), `rar/crypto.py` (key derivation), `rar/diagnostics.py` (the reader's diagnostic emitters), `rar/reader.py`, `rar/unrar.py` and `rar/unar.py` (the external programs), `rar/synthetic.py`, `rar/copy_sources.py`, `rar/detect.py` | internal |
-| Single compressed file | `single_file_reader.py`: one backend for `.gz`, `.xz`, `.zst` and every other codec, a package's too (`.Z`) | internal |
+| Single compressed file | `single_file_reader.py`: one backend for `.gz`, `.xz`, `.zst` and every other codec, a package's too (`.lz4`, `.Z`) | internal |
 | Directory | `directory_reader.py`: a folder on disk read as if it were an archive | internal |
 | DMG | `dmg.py`, with `udif.py`, `hfsplus.py` and `apfs.py`, in `packages/archivey-dmg/src/archivey_dmg/`, an `IndexedReader` | `archivey.formats` |
 | ISO, SquashFS | `iso.py` and `squashfs.py` in `packages/archivey-disk-images/src/archivey_disk_images/`, each an `IndexedReader` | `archivey.formats` |
