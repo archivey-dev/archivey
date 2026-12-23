@@ -950,6 +950,7 @@ def test_encrypted_headers_record_salvage_unavailable(name: str) -> None:
     assert "encrypted" in record.message
 
 
+@requires("cryptography")
 @requires_binary("rar")
 def test_a_set_salvaged_in_its_plain_volume_says_so_for_its_encrypted_one(
     tmp_path: Path,
