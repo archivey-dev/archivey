@@ -464,6 +464,7 @@ class CallSpeedups:
         "label",
         "lease",
         "native",
+        "stream",
         "usage",
     )
 
@@ -475,8 +476,12 @@ class CallSpeedups:
         isolation: str = "KNOWN_CRASHES",
         native: NativeTarget | None = None,
         label: str = "",
+        stream: object | None = None,
     ) -> None:
         self.excluded = excluded
+        # Stands for the stream whose units one decode's decompressors read, so their
+        # decoder children count them as one decoder (``DecoderChild``'s ``stream``).
+        self.stream = object() if stream is None else stream
         # The stream's name, what ``backends_used`` says a speed-up was used for.
         self.label = label
         self.usage = usage
@@ -496,6 +501,7 @@ class CallSpeedups:
             isolation=self.isolation,
             native=self.native,
             label=self.label,
+            stream=self.stream,
         )
 
     @override

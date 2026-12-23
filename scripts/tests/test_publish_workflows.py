@@ -8,7 +8,11 @@ needs more is tested only once the evaluator learns it.
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
@@ -135,3 +139,87 @@ def test_speedups_runs_for_every_decoder_a_twin_wraps() -> None:
             todo.extend(_codec_imports(ROOT / module))
     assert wanted, "the twins import no codec module: the pattern is stale"
     assert sorted(wanted - paths) == []
+
+
+SPEEDUPS_WHEELS = [
+    "manylinux x86_64",
+    "manylinux aarch64",
+    "musllinux x86_64",
+    "musllinux aarch64",
+    "macOS arm64",
+    "macOS x86_64",
+    "Windows x86_64",
+    "Windows arm64",
+]
+
+
+@pytest.mark.parametrize(
+    ("event", "changed", "full"),
+    [
+        ("pull_request", "packages/archivey-speedups/src/lib.rs", True),
+        ("pull_request", ".github/workflows/speedups-publish.yml", True),
+        ("pull_request", "scripts/ci/speedups_test_installed.sh", True),
+        ("pull_request", "src/archivey/internal/kernels/python/lzh.py", False),
+        ("pull_request", "tests/test_cab.py", False),
+        # Starts with the package's name, but is another folder.
+        ("pull_request", "packages/archivey-speedups-extra/a.py", False),
+        ("pull_request", None, True),  # no base commit to compare with
+        ("push", "tests/test_cab.py", True),
+        ("workflow_dispatch", "tests/test_cab.py", True),
+    ],
+)
+def test_speedups_builds_every_wheel_unless_a_pull_request_cannot_change_one(
+    tmp_path: Path, event: str, changed: str | None, full: bool
+) -> None:
+    """Runs the ``scope`` job's script on a repository whose HEAD changes one file. A
+    release (a tag or a dispatch) builds every wheel whatever the last commit changed."""
+    yaml = pytest.importorskip("yaml")
+    if shutil.which("jq") is None or shutil.which("bash") is None:
+        pytest.skip("the script needs bash and jq")
+    jobs = yaml.safe_load((WORKFLOWS / "speedups-publish.yml").read_text())["jobs"]
+    step = next(s for s in jobs["scope"]["steps"] if s.get("id") == "scope")
+
+    def git(*args: str) -> None:
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+        subprocess.run(["git", *identity, *args], cwd=tmp_path, check=True)
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    if changed is not None:
+        path = tmp_path / changed
+        path.parent.mkdir(parents=True)
+        path.write_text("x")
+        git("add", "-A")
+        git("commit", "-q", "-m", "change")
+    output = tmp_path / "output"
+    subprocess.run(
+        ["bash", "-c", step["run"]],
+        cwd=tmp_path,
+        check=True,
+        env={
+            **os.environ,
+            **step["env"],
+            "GITHUB_EVENT_NAME": event,
+            "GITHUB_OUTPUT": str(output),
+        },
+    )
+    got = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert got["full"] == ("true" if full else "false")
+    names = [leg["name"] for leg in json.loads(got["legs"])]
+    assert names == (SPEEDUPS_WHEELS if full else SPEEDUPS_WHEELS[:1])
+
+
+def test_speedups_jobs_follow_the_scope() -> None:
+    """The wheels come from ``scope``, and what a pull request that cannot change a
+    wheel skips is the Rust checks and the sdist (and `check`, which needs the sdist)."""
+    yaml = pytest.importorskip("yaml")
+    jobs = yaml.safe_load((WORKFLOWS / "speedups-publish.yml").read_text())["jobs"]
+    include = jobs["wheels"]["strategy"]["matrix"]["include"]
+    assert include == "${{ fromJSON(needs.scope.outputs.legs) }}"
+    for name in ("rust-checks", "wheels", "sdist"):
+        assert jobs[name]["needs"] == "scope"
+    for name in ("rust-checks", "sdist"):
+        assert jobs[name]["if"] == "needs.scope.outputs.full == 'true'"
+    assert "if" not in jobs["wheels"]
+    assert jobs["archivey-tests"]["needs"] == "wheels"
+    assert "sdist" in jobs["check"]["needs"]
