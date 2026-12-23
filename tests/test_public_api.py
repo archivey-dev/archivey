@@ -217,6 +217,52 @@ def test_type_checker_refuses_random_access_on_a_streaming_reader(
     assert "`members`" in diagnostics[0], diagnostics
 
 
+_EXTRA_KEY_TYPING_SAMPLE = """\
+from collections.abc import Mapping
+from typing import assert_type
+
+from archivey import ArchiveInfo, ArchiveMember
+from archivey.types import (
+    EXTRA_IS_JUNCTION,
+    EXTRA_SPECIAL_FILE_TYPE,
+    DebExtra,
+    ExtraKey,
+    SpecialFileType,
+    TarExtra,
+    ZipExtra,
+)
+
+
+class ZooExtra:
+    GENERATION = ExtraKey[int]("zoo.generation")
+
+
+def check(member: ArchiveMember, info: ArchiveInfo) -> None:
+    assert_type(member.extra[ZipExtra.COMPRESS_TYPE], int)
+    assert_type(member.extra[TarExtra.PAX_HEADERS], Mapping[str, str])
+    assert_type(member.extra[EXTRA_IS_JUNCTION], bool)
+    assert_type(member.extra[EXTRA_SPECIAL_FILE_TYPE], SpecialFileType)
+    assert_type(member.extra[ZooExtra.GENERATION], int)
+    assert_type(info.extra[DebExtra.PACKAGE], str)
+    assert_type(info.extra.get(DebExtra.PACKAGE), str | None)
+    name: str = info.extra.get(DebExtra.PACKAGE, "")
+    either: int | str = member.extra.get(ZipExtra.COMPRESS_TYPE, name)
+    assert_type(member.extra["zip.compress_type"], object)
+    assert_type(member.extra.get("zip.compress_type"), object)
+    assert_type(member.extra.get("zip.compress_type", either), object)
+    member.extra["zoo.generation"] = 3
+    plain: dict[str, object] = member.extra
+    plain.clear()
+"""
+
+
+@pytest.mark.parametrize("checker", ["ty", "pyrefly"])
+def test_type_checkers_know_an_extra_key_s_value_type(
+    checker: str, tmp_path: Path
+) -> None:
+    assert _checker_diagnostics(checker, _EXTRA_KEY_TYPING_SAMPLE, tmp_path) == []
+
+
 _STRING_SPELLING_TYPING_SAMPLE = """\
 from typing import assert_type
 

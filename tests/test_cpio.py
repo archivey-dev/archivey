@@ -449,6 +449,20 @@ def test_data_after_the_trailer_is_reported(tmp_path: Path) -> None:
         assert DiagnosticCode.ARCHIVE_TRAILING_DATA not in reader.diagnostics.counts
 
 
+def test_a_second_archive_after_the_trailer_is_reported_not_listed(
+    tmp_path: Path,
+) -> None:
+    """An initramfs often holds two archives back to back: the listing ends at the
+    first trailer."""
+    first = _newc((b"early", _FILE, 1, 1, b"x"))
+    first += bytes(-len(first) % 512)
+    path = _archive(tmp_path, first + _newc((b"main", _FILE, 1, 1, b"y")))
+    with open_archive(path) as reader:
+        assert [m.name for m in reader.members()] == ["early"]
+        counts = reader.diagnostics.counts
+    assert counts[DiagnosticCode.ARCHIVE_TRAILING_DATA] == 1
+
+
 def test_not_a_cpio_archive(tmp_path: Path) -> None:
     with pytest.raises(CorruptionError, match="No CPIO header"):
         open_archive(_archive(tmp_path, b"070799" + bytes(200)), format="cpio")
@@ -494,6 +508,23 @@ def test_each_newc_name_in_one_inode_reads_the_bytes_stored_with_it(
     with open_archive(_archive(tmp_path, data)) as reader:
         assert reader.read("early") == b"EARLY"
         assert reader.read("late") == b"LATE!!"
+
+
+def test_a_later_odc_name_in_one_inode_links_whatever_its_size(tmp_path: Path) -> None:
+    """odc stores the data with every name: the first is the file, and a later copy is
+    skipped even when its size differs, as GNU cpio links it."""
+    data = (
+        _odc_member(b"first", b"FIRST", ino=7, nlink=2)
+        + _odc_member(b"second", b"LONGER DATA", ino=7, nlink=2)
+        + _odc_trailer()
+    )
+    with open_archive(_archive(tmp_path, data)) as reader:
+        members = [(m.name, m.type, m.link_target) for m in reader.members()]
+        assert reader.read("second") == b"FIRST"
+    assert members == [
+        ("first", MemberType.FILE, None),
+        ("second", MemberType.HARDLINK, "first"),
+    ]
 
 
 def test_empty_newc_links_bind_to_the_data_name_around_them(tmp_path: Path) -> None:
@@ -735,11 +766,19 @@ def test_hostile_headers(tmp_path: Path) -> None:
     long_name[94:102] = b"%08X" % (MAX_NAME_BYTES + 1)
     with pytest.raises(CorruptionError, match=f"a name of {MAX_NAME_BYTES + 1} bytes"):
         opened(bytes(long_name))
+    no_name = bytearray(_newc((b"a", _FILE, 1, 1, b"x")))
+    no_name[94:102] = b"%08X" % 0
+    with pytest.raises(CorruptionError, match="a name of 0 bytes"):
+        opened(bytes(no_name))
+    # The longest name that is read.
+    opened(_newc((b"n" * (MAX_NAME_BYTES - 1), _FILE, 1, 1, b"x")))
 
 
-def _odc_member(name: bytes, data: bytes, *, ino: int, uid: int = 0) -> bytes:
+def _odc_member(
+    name: bytes, data: bytes, *, ino: int, uid: int = 0, nlink: int = 1
+) -> bytes:
     stored = name + b"\0"
-    fields = (0, ino, _FILE, uid, 0, 1, 0, 0o1234567, len(stored), len(data))
+    fields = (0, ino, _FILE, uid, 0, nlink, 0, 0o1234567, len(stored), len(data))
     widths = (6, 6, 6, 6, 6, 6, 6, 11, 6, 11)
     header = b"070707" + b"".join(
         b"%0*o" % (w, v) for w, v in zip(widths, fields, strict=True)

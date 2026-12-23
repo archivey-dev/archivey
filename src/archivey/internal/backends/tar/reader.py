@@ -188,6 +188,7 @@ from archivey.types import (
     MemberStreams,
     MemberType,
     StreamFormat,
+    TarExtra,
     Verification,
     _ReadOnlyDict,
 )
@@ -3314,7 +3315,7 @@ class TarReader(BaseArchiveReader):
         message when a device or FIFO header declares data, which is refused here."""
         # The typeflag as stored: NUL or 0 for an old-style directory, so a caller can
         # tell it from a DIRTYPE one.
-        extra = MemberExtra({"tar.type": entry.typeflag})
+        extra = MemberExtra({TarExtra.TYPE: entry.typeflag})
         special = special_file_type_from_tar_typeflag(entry.typeflag)
         if special is not None:
             if entry.size:
@@ -3335,12 +3336,12 @@ class TarReader(BaseArchiveReader):
             # The cross-format key says which kind the archive recorded (DR-25).
             extra[EXTRA_SPECIAL_FILE_TYPE] = special
         if entry.pax:
-            extra["tar.pax_headers"] = self._extra_pax_headers(entry)
+            extra[TarExtra.PAX_HEADERS] = self._extra_pax_headers(entry)
         if entry.header.devmajor is not None and entry.header.devminor is not None:
             # Set for a ustar or GNU character or block device only: a FIFO or a v7
             # header holds no device number, and GNU tar reads none there.
-            extra["tar.devmajor"] = entry.header.devmajor
-            extra["tar.devminor"] = entry.header.devminor
+            extra[TarExtra.DEVMAJOR] = entry.header.devmajor
+            extra[TarExtra.DEVMINOR] = entry.header.devminor
         return extra
 
     def _report_member_findings(
