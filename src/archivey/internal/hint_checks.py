@@ -59,8 +59,7 @@ def binary_cpio(prefix: bytes) -> DetectionConfidence:
 # a walk to the end of the window from each costs time quadratic in the window.
 _LHA_WALK_MAX = 8
 _LHA_HEADER_MAX = 1 << 20  # as the reader's: no writer comes near it
-# A member of 4 GiB or more keeps its size in an extended header, which is not read
-# here.
+# A member of 4 GiB or more keeps its size in an extended header, which this never reads.
 _LHA_WALK_SIZE_MAX = 0xFFFFFFFF
 
 

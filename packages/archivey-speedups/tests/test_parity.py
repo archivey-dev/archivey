@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 from archivey_legacy_formats import unix_compress_decoder as lzw_twin
+from archivey_legacy_formats.lha import crc16_arc as crc16_arc_twin
+from archivey_legacy_formats.lzh_decoder import decompressor as lzh_decompressor
 from archivey_legacy_formats.zip_methods_decoder import (
     decompressor as zip_legacy_decompressor,
 )
@@ -42,13 +44,11 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
     raw_message_of,
 )
-from archivey_legacy_formats.lha import crc16_arc as crc16_arc_twin
 from archivey.internal.kernels.python import (
     adc as adc_twin,
     bcj2 as bcj2_twin,
     filters as filters_twin,
     lzfse as lzfse_twin,
-    lzh as lzh_twin,
     lzo1x as lzo1x_twin,
     lzvn as lzvn_twin,
     zipcrypto as zipcrypto_twin,
@@ -70,7 +70,7 @@ PYTHON = types.SimpleNamespace(
     lzfse=lzfse_twin,
     lzvn=lzvn_twin,
     adc=adc_twin,
-    lzh=lzh_twin,
+    lzh=types.SimpleNamespace(Decompressor=lzh_decompressor),
     zip_legacy=types.SimpleNamespace(Decompressor=zip_legacy_decompressor),
 )
 RUST = archivey_speedups

@@ -142,8 +142,7 @@ def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
     """The format table is that place, with the deprecated constants and the ``Codec``
     keys of its codec rows (``base.py``). ``core.py`` and ``volumes.py`` know how an ARJ
     volume set is named, which no package can say yet. Any other (a list of containers,
-    a check
-    on a name) would be a rule no other plugin gets."""
+    a check on a name) would be a rule no other plugin gets."""
     names = {hint.format.container.value for hint in HINTED_FORMATS}
     names |= {row.stream.value for row in CORE_CODECS if row.package and row.stream}
     # A letter says too little to look for: volumes.py has it of a split ZIP's .Z01.
