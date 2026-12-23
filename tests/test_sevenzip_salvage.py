@@ -1612,7 +1612,16 @@ def test_a_source_that_holds_no_7z_is_refused_as_without_salvage(data: bytes) ->
 
 
 @requires_7zip
-@pytest.mark.parametrize("kind", ["nonsolid", "lzma1-nonsolid", "bcj2", "aes", "plain"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "nonsolid",
+        "lzma1-nonsolid",
+        "bcj2",
+        pytest.param("aes", marks=requires("cryptography")),
+        "plain",
+    ],
+)
 @pytest.mark.parametrize("lost", [32, 4096])
 def test_a_lost_start_of_a_7zip_archive_reads_only_its_own_bytes(
     kind: str, lost: int, sevenzip_builder: SevenZipBuilder
