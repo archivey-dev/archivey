@@ -572,8 +572,10 @@ compressor (`.cpio.gz`, …) one after another, as in a compressed TAR.
 - **Initramfs images:** CPIO archives written one after another in one file are listed as one
   archive, including a compressed one at the end. That is how Linux distributions build an
   initramfs. `reader.cost` says from the start that reading such a file needs decompression. A
-  cut or damaged plain CPIO file may say so too. From a pipe, archivey cannot see the end of the
-  file, so `reader.info.cost` changes when the listing reaches the compressed part.
+  cut or damaged plain CPIO file may say so too. The cost in
+  `reader.info` can still change when the listing reaches the compressed part if archivey could
+  not read the end of the file cheaply (a pipe, a stream of unknown size, a compressed member of
+  another archive), or if the end looks like that of a plain archive.
 - **Detection:** a binary archive (GNU cpio's default) has only a 2-byte magic, so it is found
   only by a name ending in `.cpio` (or `.cpio.gz`, …), or with `format="cpio"` or
   `always_probe_content=True`.
