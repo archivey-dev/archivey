@@ -2843,14 +2843,14 @@ def test_ppmd_kernel_agrees_with_pyppmd(variant: int) -> None:
 
 @needs_speedups
 @requires("pyppmd")
-def test_an_empty_ppmd8_member_with_no_data_is_refused() -> None:
-    """The kernel misses the end mark, and pyppmd the start of the stream. 7-Zip stores
-    an empty file, so only another writer makes one."""
-    raw = _ppmd_zip(b"", b"")
-    with pytest.raises(CorruptionError, match="no end mark"):
-        _read_bytes(raw)
-    with pytest.raises(TruncatedError):
-        _read_bytes(raw, OFF)
+@pytest.mark.parametrize("given", range(4))
+def test_an_empty_ppmd8_member_cut_in_its_start_is_truncated(given: int) -> None:
+    """The input ends before the range coder's four bytes. 7-Zip stores an empty file,
+    so only another writer makes one."""
+    raw = _ppmd_zip(_PPMD8[:given], b"")
+    for config in (None, OFF):
+        with pytest.raises(TruncatedError):
+            _read_bytes(raw, config)
 
 
 @needs_speedups
