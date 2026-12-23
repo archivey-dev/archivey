@@ -1201,7 +1201,7 @@ def _read_streams_info(cur: _Cursor, *, max_members: int | None) -> _StreamsInfo
     """
     streams = _StreamsInfo()
     # Strict at this level, as 7-Zip's ReadStreamsInfo is: it skips no unknown ID
-    # here, only inside the three sections (see _read_section_property).
+    # here, only inside the three sections (see _SectionProperties).
     prop = _read_property(cur, "7z streams info")
 
     if prop == _Property.PACK_INFO:
@@ -1210,13 +1210,14 @@ def _read_streams_info(cur: _Cursor, *, max_members: int | None) -> _StreamsInfo
         # Coder-graph quantity, not a member count (BCJ2 has four per folder).
         _require_header_count(num_streams, len(cur.buf), "pack stream")
         pack_sizes: list[int] | None = None
-        prop = _read_section_property(cur, "7z PACK_INFO")
+        properties = _SectionProperties(cur, "PACK_INFO")
+        prop = properties.next()
         if prop == _Property.SIZE:
             pack_sizes = [cur.uint64() for _ in range(num_streams)]
-            prop = _read_section_property(cur, "7z PACK_INFO")
+            prop = properties.next()
         if prop == _Property.CRC:
             _read_digests(cur, num_streams)
-            prop = _read_section_property(cur, "7z PACK_INFO")
+            prop = properties.next()
         if prop != _Property.END:
             raise CorruptionError(f"Expected END in 7z PACK_INFO, got 0x{prop:02x}")
         pack_sizes = pack_sizes or []
@@ -1258,7 +1259,8 @@ def _read_unpack_info(cur: _Cursor, *, max_members: int | None) -> list[SevenZip
     The sizes and CRCs come in separate lists after all the graphs, so the folders
     are built first and filled in afterwards.
     """
-    prop = _read_section_property(cur, "7z UNPACK_INFO")
+    properties = _SectionProperties(cur, "UNPACK_INFO")
+    prop = properties.next()
     if prop != _Property.FOLDER:
         raise CorruptionError(f"Expected FOLDER in 7z UNPACK_INFO, got 0x{prop:02x}")
 
@@ -1274,7 +1276,7 @@ def _read_unpack_info(cur: _Cursor, *, max_members: int | None) -> list[SevenZip
     _require_member_scaled_count(num_folders, len(cur.buf), max_members, "folder")
 
     folders = [_read_folder(cur) for _ in range(num_folders)]
-    prop = _read_section_property(cur, "7z UNPACK_INFO")
+    prop = properties.next()
     if prop != _Property.CODERS_UNPACK_SIZE:
         raise CorruptionError(
             f"Expected CODERS_UNPACK_SIZE in 7z UNPACK_INFO, got 0x{prop:02x}"
@@ -1287,13 +1289,13 @@ def _read_unpack_info(cur: _Cursor, *, max_members: int | None) -> list[SevenZip
             for _ in range(coder.num_out_streams)
         ]
 
-    prop = _read_section_property(cur, "7z UNPACK_INFO")
+    prop = properties.next()
     if prop == _Property.CRC:
         defined, crcs = _read_digests(cur, len(folders))
         for index, folder in enumerate(folders):
             folder.digest_defined = defined[index]
             folder.crc = crcs[index]
-        prop = _read_section_property(cur, "7z UNPACK_INFO")
+        prop = properties.next()
 
     if prop != _Property.END:
         raise CorruptionError(f"Expected END in 7z UNPACK_INFO, got 0x{prop:02x}")
@@ -1403,7 +1405,8 @@ def _read_substreams_info(
     others. A folder with exactly one substream and a CRC in UnpackInfo has no CRC
     slot here, because that CRC already covers the substream.
     """
-    prop = _read_section_property(cur, "7z SUBSTREAMS_INFO")
+    properties = _SectionProperties(cur, "SUBSTREAMS_INFO")
+    prop = properties.next()
     if prop == _Property.NUM_UNPACK_STREAM:
         # Remaining bytes do not bound this field: kSize/kCRC may be absent,
         # and the else branch does ``digests.extend([None] * count)`` with no
@@ -1425,7 +1428,7 @@ def _read_substreams_info(
                 total_unpack_streams, header_size, max_members, "unpack stream"
             )
             num_unpackstreams_folders.append(count)
-        prop = _read_section_property(cur, "7z SUBSTREAMS_INFO")
+        prop = properties.next()
     else:
         num_unpackstreams_folders = [1] * len(folders)
 
@@ -1445,7 +1448,7 @@ def _read_substreams_info(
                         "7z substream sizes exceed folder unpack size"
                     )
                 unpack_sizes.append(last_size)
-        prop = _read_section_property(cur, "7z SUBSTREAMS_INFO")
+        prop = properties.next()
     else:
         for folder_index, folder in enumerate(folders):
             count = num_unpackstreams_folders[folder_index]
@@ -1477,7 +1480,7 @@ def _read_substreams_info(
                         crcs[digest_index] if defined[digest_index] else None
                     )
                     digest_index += 1
-        prop = _read_section_property(cur, "7z SUBSTREAMS_INFO")
+        prop = properties.next()
     else:
         for folder_index, folder in enumerate(folders):
             count = num_unpackstreams_folders[folder_index]
@@ -1911,8 +1914,9 @@ def _read_boolean(cur: _Cursor, count: int, *, check_all: bool = False) -> list[
     return result
 
 
-def _read_section_property(cur: _Cursor, context: str) -> _Property:
-    """Read a property ID inside PACK_INFO, UNPACK_INFO or SUBSTREAMS_INFO.
+class _SectionProperties:
+    """The property IDs of one PACK_INFO, UNPACK_INFO or SUBSTREAMS_INFO section, in
+    order, at most :data:`_MAX_SECTION_PROPERTIES` in the whole section.
 
     7-Zip reads the ID as a number and skips an ID it does not know by its size
     (7zIn.cpp: ``WaitId`` and the ``SkipData()`` that ends each of ReadPackInfo,
@@ -1920,12 +1924,24 @@ def _read_section_property(cur: _Cursor, context: str) -> _Property:
     place is still refused by the caller. ``cur.slice`` bounds the skipped payload by
     the header buffer.
     """
-    for _ in range(_MAX_SECTION_PROPERTIES + 1):
-        value = cur.uint64()
-        if value in _PROPERTY_IDS:
-            return _Property(value)
-        cur.slice(cur.uint64(), f"{context} property payload")
-    raise _too_many_properties(context.removeprefix("7z "))
+
+    __slots__ = ("_cur", "_left", "_section")
+
+    def __init__(self, cur: _Cursor, section: str) -> None:
+        self._cur = cur
+        self._section = section
+        self._left = _MAX_SECTION_PROPERTIES + 1  # and the END
+
+    def next(self) -> _Property:
+        """The next ID archivey knows, past the ones it does not."""
+        cur = self._cur
+        while self._left:
+            self._left -= 1
+            value = cur.uint64()
+            if value in _PROPERTY_IDS:
+                return _Property(value)
+            cur.slice(cur.uint64(), f"7z {self._section} property payload")
+        raise _too_many_properties(self._section)
 
 
 def _read_property(cur: _Cursor, context: str) -> _Property:

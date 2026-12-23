@@ -917,7 +917,8 @@ _REPEATED_PROPERTIES = {
 def test_the_last_of_a_repeated_file_property_counts_as_in_7zip(
     case: str, tmp_path: Path
 ) -> None:
-    """7-Zip reads these headers, and each vector replaces the whole one before it."""
+    """7-Zip reads these headers, and each vector replaces the whole one before it. It
+    lists times in local time."""
     archive = tmp_path / "a.7z"
     archive.write_bytes(
         _copy_archive(
@@ -941,7 +942,7 @@ def test_the_last_of_a_repeated_file_property_counts_as_in_7zip(
         assert [
             (
                 member.name.rstrip("/"),
-                member.modified.strftime("%Y-%m-%d %H:%M:%S")
+                member.modified.astimezone().strftime("%Y-%m-%d %H:%M:%S")
                 if member.modified
                 else "",
                 member.type is MemberType.ANTI,
@@ -994,7 +995,7 @@ def test_a_repeated_header_section_is_refused_as_in_7zip(
         ("FILES_INFO", b"\x05\x00", b"\x00"),
         ("ARCHIVE_PROPERTIES", b"\x02", b"\x00"),
         ("PACK_INFO", b"\x04\x06\x00\x00", b"\x00\x00"),
-        ("UNPACK_INFO", b"\x04\x07", b"\x0b\x00\x00\x0c\x00\x00"),
+        ("UNPACK_INFO", b"\x04\x07\x0b\x00\x00\x0c", b"\x00\x00"),
         ("SUBSTREAMS_INFO", b"\x04\x07\x0b\x00\x00\x0c\x00\x08", b"\x00\x00"),
     ],
 )
@@ -1007,9 +1008,50 @@ def test_a_section_of_very_many_properties_is_refused(
     def header(properties: int) -> bytes:
         return b"\x01" + before + b"\x30\x00" * properties + after + b"\x00"
 
-    parse_header_block(header(_MAX_SECTION_PROPERTIES))
+    # UNPACK_INFO has two of its own, before these.
+    most = _MAX_SECTION_PROPERTIES - (2 if section == "UNPACK_INFO" else 0)
+    parse_header_block(header(most))
     with raises_corruption_not_truncation(match=f"{section} holds more than"):
-        parse_header_block(header(_MAX_SECTION_PROPERTIES + 1))
+        parse_header_block(header(most + 1))
+
+
+@pytest.mark.parametrize(
+    ("section", "parts"),
+    [
+        ("PACK_INFO", (b"\x04\x06\x00\x00", b"\x09", b"\x0a\x01", b"\x00\x00")),
+        (
+            "UNPACK_INFO",
+            (b"\x04\x07", b"\x0b\x00\x00", b"\x0c", b"\x0a\x01", b"\x00\x00"),
+        ),
+        (
+            "SUBSTREAMS_INFO",
+            (
+                b"\x04\x07\x0b\x00\x00\x0c\x00\x08",
+                b"\x0d",
+                b"\x09",
+                b"\x0a\x01",
+                b"\x00\x00",
+            ),
+        ),
+    ],
+)
+def test_the_property_limit_holds_for_the_whole_section(
+    section: str, parts: tuple[bytes, ...]
+) -> None:
+    """Unknown properties on both sides of each known one add up."""
+    known = len(parts) - 2
+
+    def header(unknown: int) -> bytes:
+        gaps = [unknown // (known + 1)] * (known + 1)
+        gaps[-1] += unknown - sum(gaps)
+        body = parts[0]
+        for gap, part in zip(gaps, parts[1:], strict=True):
+            body += b"\x30\x00" * gap + part
+        return b"\x01" + body + b"\x00"
+
+    parse_header_block(header(_MAX_SECTION_PROPERTIES - known))
+    with raises_corruption_not_truncation(match=f"{section} holds more than"):
+        parse_header_block(header(_MAX_SECTION_PROPERTIES - known + 1))
 
 
 # ---------------------------------------------------------------------------

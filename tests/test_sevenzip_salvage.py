@@ -618,6 +618,28 @@ def test_decoder_limits_hold_a_content_member() -> None:
         assert reader.read(member) == bytes(4 << 20)
 
 
+@pytest.mark.parametrize("damage", ["cut", "broken"])
+def test_a_damaged_stream_needs_no_larger_dictionary_than_its_bytes(
+    damage: str,
+) -> None:
+    """The byte past the end that its read asks for, to raise there, is none the
+    decoder can give: at a dictionary size's edge it asked for the next size up."""
+    payload = bytes(random.Random(82).choices(b"abcd", k=4096))
+    data = write_7z({"file": payload})
+    _, end = packed_stream_spans(data)[0]
+    assert data[end - 1] == 0
+    damaged = data[: end - 1] + (b"\x03" * 64 if damage == "broken" else b"")
+    config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=4096))
+    with open_archive(io.BytesIO(damaged), config=with_salvage(config)) as reader:
+        member = reader.members_report().members[0]
+        got = bytearray()
+        with pytest.raises(ArchiveyError) as caught, reader.open(member) as stream:
+            while chunk := stream.read(1024):
+                got += chunk
+    assert isinstance(caught.value, (TruncatedError, CorruptionError))
+    assert got == payload
+
+
 def test_the_chain_scan_reads_chunk_headers() -> None:
     stream = lzma2_stream(b"abc" * 50_000)
     data = bytes(32) + stream + b"tail"
@@ -873,11 +895,11 @@ def test_a_copy_whose_layout_disagrees_is_not_used() -> None:
     read_at = lambda o, n: PLAIN[o : o + n]  # noqa: E731
     first = packed_stream_spans(PLAIN)[0]
     budget = HeaderBudget(1 << 20, max_members=None)
-    agrees = ContentStream(first[0], first[1], "lzma2", len(FILES["file-00.txt"]), 1)
+    agrees = ContentStream(first[0], first[1], "lzma2", len(FILES["file-00.txt"]), 1, 1)
     assert copy_at(read_at, start, start + size, [agrees], budget) is not None
-    moved = ContentStream(first[0] + 1, first[1], "lzma2", None, 1)
+    moved = ContentStream(first[0] + 1, first[1], "lzma2", None, 1, 1)
     assert copy_at(read_at, start, start + size, [moved], budget) is None
-    resized = ContentStream(first[0], first[1], "lzma2", 1, 1)
+    resized = ContentStream(first[0], first[1], "lzma2", 1, 1, 1)
     assert copy_at(read_at, start, start + size, [resized], budget) is None
     # The copy's packed streams must lie before it.
     assert copy_at(read_at, first[0], start + size, [], budget) is None

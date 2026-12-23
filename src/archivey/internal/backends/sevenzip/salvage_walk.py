@@ -574,7 +574,9 @@ class ContentStream:
     ``start`` and ``end`` bound its packed bytes, counted from the signature header.
     ``size`` is its unpacked size, ``None`` when it is not known (a cut or broken
     chain, an LZMA1 stream). ``read_size`` bounds what its read can give: the size,
-    or what the chunk headers declare, or :data:`UNKNOWN_SIZE`. ``confirmed`` is
+    or what the chunk headers declare, or :data:`UNKNOWN_SIZE`. ``output`` is the most
+    its decoder can give, which sets an LZMA2 stream's dictionary: it is one less than
+    ``read_size`` where the read asks for a byte past a damaged end. ``confirmed`` is
     whether its place confirms it: found at a walk position (offset 32, or where the
     stream before it ended), or by the search with a chain that ends in ``00``. A
     searched chain that runs to the area's end is not confirmed.
@@ -585,6 +587,7 @@ class ContentStream:
     codec: Codec
     size: int | None
     read_size: int
+    output: int
     confirmed: bool = True
 
 
@@ -620,13 +623,21 @@ def stream_from_chain(
     there)."""
     if chain.status == "complete":
         return ContentStream(
-            chain.start, chain.end, "lzma2", chain.unpacked, chain.unpacked, confirmed
+            chain.start,
+            chain.end,
+            "lzma2",
+            chain.unpacked,
+            chain.unpacked,
+            chain.unpacked,
+            confirmed,
         )
     end = area_end if chain.status == "cut" else chain.end
     # At least one byte more than its whole chunks give, so that its read asks for what
     # the damage took and raises, instead of ending there as a complete stream does.
     read_size = max(chain.declared, chain.unpacked + 1)
-    return ContentStream(chain.start, end, "lzma2", None, read_size, confirmed)
+    return ContentStream(
+        chain.start, end, "lzma2", None, read_size, chain.declared, confirmed
+    )
 
 
 def layout_agrees(
@@ -1145,7 +1156,7 @@ def _walk_from(
             # Unconfirmed: only its position says it is a stream (LZMA1 has no end
             # marker and no chunk headers to check).
             stream = ContentStream(
-                pos, end, "lzma", None, UNKNOWN_SIZE, confirmed=False
+                pos, end, "lzma", None, UNKNOWN_SIZE, UNKNOWN_SIZE, confirmed=False
             )
             _add_stream(result, stream, header.max_members)
             return pos + 1
@@ -1252,7 +1263,7 @@ def content_archive(
     for index, stream in enumerate(streams):
         if stream.codec == "lzma2":
             coder = SevenZipCoder(
-                METHOD_LZMA2, 1, 1, bytes((lzma2_dict_prop(stream.read_size),))
+                METHOD_LZMA2, 1, 1, bytes((lzma2_dict_prop(stream.output),))
             )
         else:
             dict_size = lzma1_dictionary(stream.end - stream.start, decoder_limits)
