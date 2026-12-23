@@ -256,7 +256,6 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | `member.size` is `None` although the frame header has a content size | **archivey** | One frame's size is not the file's (§1, §7) |
 | A damaged `lz4 -l` file can read with no error | **format** | The legacy stream has no checksum (§2.3) |
 | An `lz4 -l` file cut between two blocks reads short with no error | **format** | The legacy stream has no end mark (§2.3) |
-| When a block of a zstd frame is damaged, the good block before it lacks its last byte | **archivey** | [`known-issues.md`](../known-issues.md) |
 | A damaged `--no-check` file reads with no error | **format** | No checksum (§1) |
 | A file `zstd -t` refuses reads, with `ARCHIVE_TRAILING_DATA` | **archivey** | Bytes after the last frame are reported, not refused ([`single-file.md`](single-file.md) §6); `DiagnosticPolicy.STRICT` raises |
 | A backward seek in a single-frame zstd or LZ4 file re-decodes from the start | **format** / **archivey** | zstd: nothing in the stream to resume from. LZ4: a frame's blocks are not used as points, so its checksums stay checked (§2.3) |

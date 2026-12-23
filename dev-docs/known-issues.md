@@ -520,38 +520,19 @@ it had 35 failures, 12 errors and no ENOMEM. On the runner, 800 dropped default-
 decoders hold 9 MB on CPython and 6.4 GB on PyPy; with 8 MiB of pressure each, the PyPy
 heap stays at 82 MB. The xdist worker count and `PYPY_GC_MAX` are not the cause.
 
-## A damaged zstd or xz stream can lack the last good byte (open)
+## A damaged xz stream can lack the last good byte (open)
 
 **Symptom.** A read of a damaged stream gives the bytes before the damage, then raises.
 In these cases it gives one byte too few:
 
-- zstd: the block after a good one is damaged. A file whose first block holds 131,072
-  bytes gives 131,071.
-- xz: the block's own check is wrong, or a good block before the damage has LZMA2 chunks
-  that average under 4 KiB.
+- The block's own check is wrong.
+- A good block before the damage has LZMA2 chunks that average under 4 KiB.
 
 The error is still raised, and no wrong byte comes out.
 
 **What archivey does.** The second decode that recovers the bytes before an error feeds
 the library one byte at a time, and the library reports the damage in the call that
-would have released the last byte. For xz it feeds whole blocks instead
-(`_BlockwiseDecompressor`), except for the cases above.
-
-**What remains.** zstd needs the same block walk in the shared frame decoder.
+would have released the last byte. So it gives liblzma one xz block at a time
+(`_BlockwiseDecompressor`), which does not help in the cases above.
 
 **Evidence.** `tests/test_decode_prefix.py` covers the xz cases that work.
-
-## At the process's thread limit, `unar` and RAR volume sets raise a bare `RuntimeError` (open)
-
-**Symptom.** When the process cannot start another thread, the first use of `unar` and a
-read of a RAR volume set from streams raise `RuntimeError: can't start new thread`, not
-an `ArchiveyError`.
-
-**What archivey does.** The rapidgzip child, which starts a timer thread too, ends the
-child instead of waiting for it without a bound.
-
-**What remains.** The two starts in `internal/external/unar.py` (the probe's timer) and
-`internal/backends/rar/rolling.py` (the volume feeder) need the same care: stop the
-program, then raise `ResourceUnavailableError`.
-
-**Evidence.** Found by reading the code; no report from a user.

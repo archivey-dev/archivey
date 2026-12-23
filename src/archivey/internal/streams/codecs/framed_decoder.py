@@ -19,6 +19,9 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 from archivey.exceptions import ArchiveyUsageError, TruncatedError
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.overrides import override
+from archivey.internal.streams.codecs.framed_blocks import (
+    BlockwiseFrameDecompressor,
+)
 from archivey.internal.streams.decompressor_stream import (
     BaseDecoder,
     BlockState,
@@ -368,6 +371,7 @@ class FramedDecoder(BaseDecoder):
         # zeros as the start of a damaged magic.
         self._magic_start = magic if isinstance(magic, MagicStart) else None
         self._zero_padding = zero_padding
+        self._blockwise = False
         restart = None
         if start is not None and isinstance(start.state, BlockState):
             restart = BlockStart(
@@ -402,9 +406,23 @@ class FramedDecoder(BaseDecoder):
         # damaged further stream's header starts in (``damaged_unit_bit``).
         self._after_stream: int | None = None
 
+    @override
+    def stop_at_units(self) -> None:
+        """Give each zstd or LZ4 frame to its library a block at a time
+        (:class:`BlockwiseFrameDecompressor`, which passes any other stream's input on
+        uncut). Called before the first ``feed``."""
+        self._blockwise = True
+        self._decomp = BlockwiseFrameDecompressor(self._decomp)
+
     def _build(self, restart: BlockStart | None, start: int) -> Decompressor:
         """A decompressor whose first input byte is at ``start`` in the source, built
-        at ``restart`` when that is set. A handler's is given ``reopen_input``, which
+        at ``restart`` when that is set (:meth:`_build_plain`), and given its input a
+        block at a time after :meth:`stop_at_units`."""
+        built = self._build_plain(restart, start)
+        return BlockwiseFrameDecompressor(built) if self._blockwise else built
+
+    def _build_plain(self, restart: BlockStart | None, start: int) -> Decompressor:
+        """The codec's own decompressor. A handler's is given ``reopen_input``, which
         reads the source again from ``start`` when it can seek."""
         if not self._plugin_states:
             return self._new(restart)

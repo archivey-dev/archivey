@@ -619,7 +619,7 @@ class BaseDecoder:
         (:meth:`DecompressorStream._redecode_to_error`), and has been fed nothing yet:
         a decoder whose library reads past the end of a checked unit in the call that
         writes the unit's last byte, and loses the byte when what follows is damaged,
-        gives it the input a unit at a time. A no-op here; xz overrides it."""
+        gives it the input a unit at a time. A no-op here; xz, zstd and LZ4 override it."""
 
     def build_index(
         self, inner: BinaryIO, last_known: SeekPoint
@@ -2055,7 +2055,7 @@ class DecompressorStream(ReadOnlyIOStream):
         all its bytes moves the search past them on the same decoder, and one that
         raises bounds where the error is and costs a restart from the seek point.
         It hands back what came before the error: the bytes a decode that asked for
-        one output byte per call would give (and an intact xz block's last byte, which
+        one output byte per call would give (and an intact block's last byte, which
         such a decode can lose: :meth:`BaseDecoder.stop_at_units`), given that a decoder
         call raises if and only if it asks past the failing byte, whatever sizes the
         calls before it asked for (``test_probes_find_the_byte_one_byte_calls_find``

@@ -781,6 +781,119 @@ def test_an_intact_xz_block_before_the_damage_reads_whole(
             stream.read(1)
 
 
+def _zstd_blocks(frame: bytes) -> list[int]:
+    """Where each block of a zstd frame starts, and where the last one ends."""
+    flags = frame[4]
+    single = flags >> 5 & 1
+    at = 5 + (1 - single) + (0, 1, 2, 4)[flags & 3] + (single, 2, 4, 8)[flags >> 6]
+    starts = [at]
+    while True:
+        field = int.from_bytes(frame[at : at + 3], "little")
+        at += 3 + (1 if field >> 1 & 3 == 1 else field >> 3)
+        starts.append(at)
+        if field & 1:
+            return starts
+
+
+def _lz4_blocks(frame: bytes) -> list[int]:
+    """Where each block of an LZ4 frame starts, the end mark last."""
+    at = 7 + (8 if frame[4] & 8 else 0)
+    starts = [at]
+    while size := int.from_bytes(frame[at : at + 4], "little") & 0x7FFFFFFF:
+        at += 4 + size + (4 if frame[4] & 0x10 else 0)
+        starts.append(at)
+    return starts
+
+
+def _framed_case(name: str, damaged: str) -> tuple[bytes, Codec, int, bytes]:
+    """A damaged frame, its codec, the bytes before the damage, and the content."""
+    kind, _, variant = name.partition(" ")
+    if kind == "zstd":
+        zstd = deps.zstd
+        if zstd is None:
+            pytest.skip("no zstd module")
+        block = 128 << 10
+        data = {
+            "compressed": PAYLOAD[: 3 * block],
+            "raw": random.Random(3).randbytes(3 * block),
+            "rle": b"a" * block * 3,
+        }[variant]
+        options = {zstd.CompressionParameter.checksum_flag: 1}
+        blob = bytearray(zstd.compress(data, options=options))
+        starts = _zstd_blocks(bytes(blob))
+        codec = Codec.ZSTD
+    else:
+        frame = pytest.importorskip("lz4.frame")
+        block = 64 << 10
+        data = PAYLOAD[: 3 * block]
+        blob = bytearray(
+            frame.compress(
+                data,
+                block_size=frame.BLOCKSIZE_MAX64KB,
+                block_linked=variant == "linked",
+                block_checksum=variant == "checked",
+                content_checksum=True,
+            )
+        )
+        starts = _lz4_blocks(bytes(blob))
+        codec = Codec.LZ4
+    if damaged == "content checksum":
+        blob[-1] ^= 0x55
+        return bytes(blob), codec, len(data), data
+    at = starts[2]
+    if kind == "zstd":
+        blob[at] |= 6  # the reserved block type
+    else:
+        blob[at : at + 4] = b"\xff\xff\xff\x7f"  # over the frame's block size
+    return bytes(blob), codec, 2 * block, data
+
+
+@pytest.mark.parametrize("isolated", [False, True], ids=["in-process", "child"])
+@pytest.mark.parametrize("damaged", ["block header", "content checksum"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "zstd compressed",
+        "zstd raw",
+        "zstd rle",
+        "lz4 linked",
+        "lz4 plain",
+        "lz4 checked",
+    ],
+)
+def test_an_intact_frame_block_before_the_damage_reads_whole(
+    name: str, damaged: str, isolated: bool
+) -> None:
+    """libzstd and liblz4 go on to the header behind a block in the call that writes
+    its last byte, as liblzma does, and the byte was lost with that call. Also behind
+    an intact frame and a skippable one, where a new decompressor is built."""
+    blob, codec, whole, data = _framed_case(name, damaged)
+    config = replace(
+        _CONFIG,
+        process_isolation=(
+            ProcessIsolation.NATIVE_DECODERS if isolated else ProcessIsolation.NONE
+        ),
+    )
+    compress = deps.zstd.compress if codec is Codec.ZSTD else _lz4_frame
+    first = compress(b"first" * 1000) + b"\x50\x2a\x4d\x18\x03\0\0\0abc"
+    for ahead, before in ((b"", b""), (first, b"first" * 1000)):
+        content = before + data[:whole]
+        for size in (4096, len(content), 1 << 20):
+            with open_codec_stream(
+                codec, io.BytesIO(ahead + blob), config=config
+            ) as stream:
+                got = b""
+                with pytest.raises(ArchiveyError):
+                    while chunk := stream.read(size):
+                        got += chunk
+            assert len(got) == len(content), (size, bool(ahead))
+            assert got == content
+
+
+def _lz4_frame(data: bytes) -> bytes:
+    return pytest.importorskip("lz4.frame").compress(data)
+
+
 def test_a_tar_member_that_ends_with_an_intact_xz_block_reads_whole() -> None:
     """Two members fill the first block of a ``.tar.xz`` exactly, and the second
     block's header is damaged: ``tar xJf`` extracts both, and so does archivey."""
