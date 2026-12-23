@@ -13,8 +13,9 @@
 //! - Large-window streams, which are not in the RFC, are refused, as `brotli` does.
 //!
 //! Allocation: the crate's window (16 MiB at most, grown as the output needs it) and
-//! code tables, the input not yet decoded, and the output a call returns. A window or
-//! table that cannot be allocated is an error, not an abort.
+//! code tables, the input not yet decoded, and the output a call returns. After an error,
+//! also a copy of what the window still holds, until it is handed out. A window or table
+//! that cannot be allocated is an error, not an abort.
 
 use brotli_decompressor::{
     Allocator, BrotliDecoderErrorCode as Code, BrotliDecoderTakeOutput, BrotliDecompressStream,
@@ -166,9 +167,9 @@ impl BrotliDecoder {
         // The crate gives it only when no error is set and the meta-block is not overrun:
         // a negative length is by how much the last command passed the end the meta-block
         // declares. Those bytes are the damage, not data, so they are cut off. When it
-        // fails part-way through that command, a few good bytes go with them. Both
-        // fields are the crate's internals, so Cargo.toml pins its version; check this
-        // when it changes.
+        // stops part-way through that command, good bytes go with them, at most all that
+        // the window holds. Both fields are the crate's internals, so Cargo.toml pins its
+        // version; check this when it changes.
         let over = self.state.meta_block_remaining_len.min(0).unsigned_abs() as usize;
         self.state.error_code = Code::BROTLI_DECODER_NO_ERROR;
         self.state.meta_block_remaining_len = 0;
