@@ -8915,3 +8915,31 @@ def test_a_destination_spelled_through_an_entry_it_replaces_stays_usable(
         ).results
     assert results[1].status is ExtractionStatus.EXTRACTED
     assert (out / "b" / "c").read_bytes() == b"2"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows drops '..' from a path by text")
+def test_a_callers_file_survives_a_link_that_moves_the_destinations_spelling(
+    tmp_path: Path,
+) -> None:
+    """The destination is spelled through the caller's symlink (``out/L/..``), and the
+    member ``L`` replaces that symlink, so the same spelling then reaches ``out/sub``.
+    ``x`` and ``X`` land in different directories and do not collide, so ``X`` must not
+    be written over the caller's ``out/sub/x``."""
+    out = tmp_path / "out"
+    (out / "initial").mkdir(parents=True)
+    (out / "sub" / "deep").mkdir(parents=True)
+    (out / "L").symlink_to("initial")
+    (out / "sub" / "x").write_bytes(b"caller")
+    if (out / "sub" / "X").exists():
+        pytest.skip("the filesystem folds case, so X is the caller's x")
+    archive = _tar_bytes(
+        [("file", "x", b"1"), ("sym", "L", "sub/deep"), ("file", "X", b"2")]
+    )
+    with open_archive(io.BytesIO(archive)) as reader:
+        results = reader.extract_all(
+            out / "L" / "..", overwrite=OverwritePolicy.REPLACE
+        ).results
+    assert [r.status for r in results] == [ExtractionStatus.EXTRACTED] * 3
+    assert (out / "x").read_bytes() == b"1"
+    assert (out / "sub" / "x").read_bytes() == b"caller"
+    assert (out / "sub" / "X").read_bytes() == b"2"

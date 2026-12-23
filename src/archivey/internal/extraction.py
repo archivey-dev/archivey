@@ -1205,6 +1205,9 @@ class _MemberState:
     # source, when ``_place_link`` takes the name over. So a failure before that leaves
     # the old content (``KEPT``), and a failure after one of the other two has taken it.
     old_entry: _OldEntry = _OldEntry.NONE
+    # Whether ``_prepare_destination`` removed an entry for this member, a parked copy
+    # included (``old_entry`` leaves those out).
+    entry_removed: bool = False
     # Intra-member progress emit while copying a FILE (None when on_progress is unset
     # or the member has no streamed body).
     emit_progress: Callable[[], None] | None = None
@@ -3059,7 +3062,7 @@ class ExtractionCoordinator:
             return ExtractionResult(
                 original, None, ExtractionStatus.NOT_OVERWRITTEN, None
             )
-        if not has_parent or self._current.old_entry is _OldEntry.REMOVED:
+        if not has_parent or self._current.entry_removed:
             self._makedirs(parent, transformed)
         return None
 
@@ -3713,22 +3716,30 @@ class ExtractionCoordinator:
         if rel_parent is None:
             rel_parent = self._extend_resolved_parent(parent)
         if rel_parent is None:
-            root = os.fspath(state.dest_root)
-            try:
-                resolved = os.fspath(resolve_or_raise_on_loop(Path(parent)))
-            except OSError:
-                return None
-            prefix = root if root.endswith(os.sep) else root + os.sep
-            if os.path.normcase(resolved) == os.path.normcase(root):
-                rel_parent = ""
-            elif os.path.normcase(resolved).startswith(os.path.normcase(prefix)):
-                rel_parent = resolved[len(prefix) :].replace(os.sep, "/") + "/"
-            else:
-                return None
-            resolved_parents[parent] = rel_parent
+            rel_parent = self._resolve_parent(parent)
+        if rel_parent is None:
+            return None
         rel = rel_parent + name
         state.resolved_last = (path, rel)
         return rel
+
+    def _resolve_parent(self, parent: str) -> str | None:
+        """``_physical_rel``'s answer for the directory ``parent``, by the full
+        resolution, cached when it is inside the root."""
+        root = os.fspath(self._state.dest_root)
+        try:
+            resolved = os.fspath(resolve_or_raise_on_loop(Path(parent)))
+        except OSError:
+            return None
+        prefix = root if root.endswith(os.sep) else root + os.sep
+        if os.path.normcase(resolved) == os.path.normcase(root):
+            rel_parent = ""
+        elif os.path.normcase(resolved).startswith(os.path.normcase(prefix)):
+            rel_parent = resolved[len(prefix) :].replace(os.sep, "/") + "/"
+        else:
+            return None
+        self._state.resolved_parents[parent] = rel_parent
+        return rel_parent
 
     def _extend_resolved_parent(self, parent: str) -> str | None:
         """``_physical_rel``'s answer for the directory ``parent`` from the nearest
@@ -3744,13 +3755,19 @@ class ExtractionCoordinator:
         if os.name == "nt":
             return None
         resolved_parents = self._state.resolved_parents
-        # The destination is resolved once per run (``_RunState.dest_root``), so the
-        # walk up ends there at the latest.
-        resolved_parents.setdefault(self._state.dest_as_parent, "")
+        top = self._state.dest_as_parent
         # ``parent`` and the directories above it with no answer yet, nearest first.
         unknown: list[tuple[str, str]] = []
         directory = parent
         while (rel := resolved_parents.get(directory)) is None:
+            if directory == top:
+                # The walk up ends at the destination at the latest. Resolved, not taken
+                # to be the root: its spelling can run through a symlink inside it
+                # (``out/L/..``) that a member has replaced since.
+                rel = self._resolve_parent(top)
+                if rel is None:
+                    return None
+                break
             head, last = os.path.split(directory)
             if last in ("", ".", ".."):
                 return None
@@ -5003,6 +5020,8 @@ class ExtractionCoordinator:
             how is _OldEntry.REMOVED or current.old_entry is _OldEntry.KEPT
         ):
             current.old_entry = how
+        if how is _OldEntry.REMOVED:
+            current.entry_removed = True
         self._forget_source_path(path)
         owner = current.owner
         if (
