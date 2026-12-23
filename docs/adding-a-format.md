@@ -1759,8 +1759,8 @@ def test_extraction_stays_inside():
 ```
 
 `build_toya` here is your own function that writes an archive. A check raises `AssertionError` with
-what went wrong, or lets out the error your reader raised on the undamaged sample. So it works
-without pytest too, and `check_sample()` runs all of `SAMPLE_CHECKS`:
+what went wrong, so it works without pytest too. An error your reader raises on the undamaged
+sample can also come out as it is. `check_sample()` runs all of `SAMPLE_CHECKS`:
 
 | Check | What it holds the reader to |
 | --- | --- |
@@ -1774,9 +1774,12 @@ without pytest too, and `check_sample()` runs all of `SAMPLE_CHECKS`:
 | `early_close` | Closing the archive half-way through a file works, and leaves the caller's source open |
 
 `check_not_detected()` shows files that are no archive to the format's probe, and
-`check_extraction_stays_inside()` extracts files with names like `../outside`. None of this says
-that the reader understands the format. For that, test it on archives from the format's own tools
-too.
+`check_extraction_stays_inside()` extracts files with names like `../outside`. The second one
+changes the working directory of the process, so do not run it while other threads of the same
+process run tests.
+
+None of this says that the reader understands the format. For that, test it on archives from the
+format's own tools too.
 
 ## Registration and trust
 
