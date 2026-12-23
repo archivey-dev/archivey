@@ -4,7 +4,7 @@ Current maintainer truth for SquashFS 4.0 images: snap packages, live-system roo
 what `mksquashfs` writes. A SquashFS image is a compressed read-only filesystem with its
 index after the data, so archivey reads it from a source that can seek. The reader is
 written against `archivey.formats`, the API a format added from outside uses, and is
-registered as a built-in the way ISO, CPIO and ar are.
+registered as a built-in the way ISO is.
 
 ## At a glance
 

@@ -3,7 +3,7 @@
 `archivey.formats` is a small set of shared structures for reading a format. A format
 describes itself and hands archivey its members and their bytes, and archivey does the
 heavy lifting: name checks, limits, links, digests, extraction, and decoding the
-compression around or inside the archive. The built-in ISO 9660, SquashFS, CPIO and ar
+compression around or inside the archive. archivey's own ISO 9660, SquashFS, CPIO and ar
 readers are written this way, and TAR is planned on it. The same
 structures are public, so a program or a separate package (a *plugin*) can add a format
 of its own. A format added this way works with `open_archive`, `detect_format`,
