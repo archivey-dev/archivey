@@ -198,6 +198,7 @@ class SegmentMembers:
         """Search for the first unit from offset 0, for a source that does not start
         with the codec's magic; ``error`` is what the open met there. Raises it when no
         unit is found."""
+        self.forget_watch()
         state = self._reader._salvage_mode
         before = state.searched_bytes
         with self._reader._listing_work():
@@ -281,10 +282,11 @@ class SegmentMembers:
     ) -> _SegmentEnd:
         """How ``segment`` ends: from the watch on the pass's read of it, else from a
         decode of its own, which counts toward the listing's limits."""
+        number = 1 if segment is None else segment.number
+        # Dropped on every path: a watch keeps its spent decoder alive.
+        watch = self._watches.pop(number, None)
         if segment is None and self._damaged_start is not None:
             return self._damaged_start
-        number = 1 if segment is None else segment.number
-        watch = self._watches.pop(number, None)
         end = None if watch is None else watch.end()
         if end is not None:
             return end
