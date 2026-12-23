@@ -7,7 +7,8 @@ name: archivey-speedups wheels
 #
 #   • a pull request that touches the package or this file -> build and test only
 #   • a pull request that touches only a Python twin, a decoder a twin wraps or a test
-#     of them -> the same tests on Linux x86_64 only (the job `scope`)
+#     of them -> the Linux x86_64 wheel alone, its tests and archivey's tests with it;
+#     no Rust checks, sdist or metadata check (the job `scope`)
 #   • pushing a `speedups-v*` tag                              -> real PyPI
 #   • Run workflow -> target=testpypi                        -> TestPyPI (dry run)
 #   • Run workflow -> target=pypi                            -> real PyPI from the ref
@@ -96,9 +97,9 @@ jobs:
   # Which wheels a run builds. A pull request that changes neither the package nor how
   # this file builds and tests it cannot change a wheel: what it can break is that a
   # twin and its kernel agree, or archivey's use of the kernels. One Linux x86_64 wheel
-  # shows both, so the other wheels, the Rust checks and the sdist are skipped. They are
-  # about ten jobs, macOS among them, and the organization runs 20 jobs at once, shared
-  # with the merge queue. Every other run, and a diff git cannot read, builds everything.
+  # shows both, so the other wheels, the Rust checks, the sdist and the metadata check are
+  # skipped. They are ten jobs, macOS among them, and the organization runs 20 jobs at
+  # once, shared with the merge queue. Every other run, and a diff git cannot read, builds everything.
   scope:
     name: scope
     runs-on: ubuntu-latest
