@@ -3,8 +3,8 @@
 libzstd and liblz4 write a block's last byte and go on to the next block's header in the
 same call when they have that input. When the header is damaged that call raises, and
 the binding drops the byte. :class:`BlockwiseFrameDecompressor` stops the input at each
-block's end until the library has handed out all of the block, so damage behind an intact
-block costs none of it. For the second decode up to an error only
+block's end until the library has handed out all of the block, so damage behind an
+intact block costs none of it. For the second decode up to an error only
 (``FramedDecoder.stop_at_units``): an ordinary decode does not pay for a walk over the
 block headers and a call per block. xz has its own (``xz_decoder``), as its blocks do
 not all state their size.

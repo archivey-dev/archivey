@@ -528,7 +528,7 @@ In these cases it gives one byte too few:
 - The block's own check is wrong.
 - A good block before the damage has LZMA2 chunks that average under 4 KiB.
 
-The error is still raised, and no wrong byte comes out.
+The error is still raised.
 
 **What archivey does.** The second decode that recovers the bytes before an error feeds
 the library one byte at a time, and the library reports the damage in the call that
