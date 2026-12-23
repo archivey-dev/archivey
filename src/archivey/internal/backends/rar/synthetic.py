@@ -454,6 +454,12 @@ def _patch_rar3(raw: bytes, name: bytes | None, data_size: int, join: bool) -> b
 # ------------------------------------------------------------------------------ file
 
 
+#: Most bytes :func:`patch_header` adds to a header besides the name: a RAR5 header may
+#: gain a data size of up to 10 bytes and a longer header size (at most 3). RAR 1.5-4
+#: fields keep their size.
+_HEADER_GROWTH = 13
+
+
 @dataclass(frozen=True, slots=True)
 class SyntheticMember:
     """One member to append: its patched header and the packed bytes after it.
@@ -627,6 +633,20 @@ def member_headers(
         (member.volume_index, member.header_offset, member.header_size),
         member.compress_size,
         False,
+    )
+
+
+def member_size_bound(member: RarMemberInfo, position: int) -> int:
+    """At least as many bytes as ``member`` takes as the ``position``-th member of a
+    synthetic archive (:attr:`SyntheticMember.size`), known without reading its header
+    again: the stored header, a placeholder name in place of the stored one, and the
+    packed data. A copy can be charged with it before its headers are read again."""
+    (_, _, header_size), _, _ = member_headers(member)
+    return (
+        header_size
+        + len(placeholder_name(position))
+        + _HEADER_GROWTH
+        + member.compress_size
     )
 
 

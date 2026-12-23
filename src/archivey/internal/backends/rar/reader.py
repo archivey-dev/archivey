@@ -63,6 +63,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import io
+import itertools
 import os
 import re
 import subprocess
@@ -162,6 +163,7 @@ from archivey.internal.backends.rar.synthetic import (
     check_against_listing,
     has_packed_data,
     member_headers,
+    member_size_bound,
     patch_header,
     placeholder_mask,
     placeholder_name,
@@ -3766,14 +3768,10 @@ class RarReader(BaseArchiveReader):
     ) -> tuple[BinaryIO, Callable[[], None]]:
         members = self._archive.members
         version = self._archive.version
-        name = self._members[batch.indices[0]].name
-        entries = []
-        for position, index in enumerate(batch.indices):
-            entry = self._synthetic_entry(name, members[index], position)
-            if entry is None:
-                return _CheckedRun(None, batch), _no_cleanup
-            entries.append(entry)
-        charge = SyntheticArchive.overhead(version) + sum(e.size for e in entries)
+        charge = SyntheticArchive.overhead(version) + sum(
+            member_size_bound(members[index], position)
+            for position, index in enumerate(batch.indices)
+        )
         with self._spool.lock:
             if not self._spool.budget(None).try_reserve(charge):
                 return _CheckedRun(None, batch), _no_cleanup
@@ -3789,7 +3787,7 @@ class RarReader(BaseArchiveReader):
         # made must give the charge back too.
         try:
             synthetic = SyntheticArchive(version)
-            synthetic.append(entries)
+            synthetic.append(self._pass_entries(batch.indices))
             proc, stdout = open_unrar_p(
                 synthetic.path,
                 password=None,
@@ -3967,17 +3965,26 @@ class RarReader(BaseArchiveReader):
             groups[-1].packed += info.compress_size
         return groups or None
 
-    def _pass_entries(self, indices: list[int]) -> Iterator[SyntheticMember]:
-        """The synthetic members of a pass over a stream source, made as the rolling
-        volumes need them: each header is read again and checked then."""
+    def _pass_entries(
+        self, indices: Iterable[int], *, first: int = 0, name: str | None = None
+    ) -> Iterator[SyntheticMember]:
+        """The synthetic members for archive ``indices``, the first at position
+        ``first``, each made when the writer takes it: its header is read again and
+        checked then, right before its data is copied. The source is then read
+        forward once. Reading every header first makes a remote source fetch the data
+        between them ahead, and then fetch it again for the copy. ``name`` is the
+        member an error names, by default the one whose header it is. A header that
+        cannot be written raises :class:`SyntheticUnsupported`, which the passes rule
+        out before they start."""
         members = self._archive.members
-        for position, index in enumerate(indices):
+        for position, index in enumerate(indices, first):
             entry = self._synthetic_entry(
-                self._members[index].name, members[index], position
+                self._members[index].name if name is None else name,
+                members[index],
+                position,
             )
             if entry is None:
-                # Ruled out by _solid_pass_groups: only a join past 4 GiB fails.
-                raise AssertionError("a synthetic header the pass cannot write")
+                raise SyntheticUnsupported("a synthetic header that cannot be written")
             yield entry
 
     def _found_pass_plan(self) -> _FoundPass | None:
@@ -4107,14 +4114,10 @@ class RarReader(BaseArchiveReader):
                 return None
             indices = run.indices
             name = self._members[indices[0]].name
-            entries = []
-            for position, index in enumerate(indices):
-                entry = self._synthetic_entry(name, members[index], position)
-                if entry is None:
-                    # Ruled out by _solid_pass_run_plan: only a join past 4 GiB fails.
-                    raise AssertionError("a synthetic header the pass cannot write")
-                entries.append(entry)
-            charge = SyntheticArchive.overhead(version) + sum(e.size for e in entries)
+            charge = SyntheticArchive.overhead(version) + sum(
+                member_size_bound(members[index], position)
+                for position, index in enumerate(indices)
+            )
             with self._spool.lock:
                 self._synthetics.reserve(
                     charge,
@@ -4134,7 +4137,7 @@ class RarReader(BaseArchiveReader):
             # made must give the charge back too.
             try:
                 synthetic = SyntheticArchive(version, solid=True)
-                synthetic.append(entries)
+                synthetic.append(self._pass_entries(indices))
                 proc, stdout = open_unrar_p(
                     synthetic.path,
                     password=password,
@@ -5586,15 +5589,15 @@ class RarReader(BaseArchiveReader):
             )
             if have >= len(chain):
                 return self._synthetics.hold_stream(stream, mask)
-            entries = []
-            for position in range(have, len(chain)):
-                entry = self._synthetic_entry(
-                    member.name, members[chain[position]], position
-                )
-                if entry is None:
-                    return None
-                entries.append(entry)
-            charge = sum(entry.size for entry in entries)
+            # Made before the charge: a header that cannot be written then takes no
+            # room.
+            entry = self._synthetic_entry(member.name, members[chain[have]], have)
+            if entry is None:
+                return None
+            charge = sum(
+                member_size_bound(members[chain[position]], position)
+                for position in range(have, len(chain))
+            )
             if stream.file is None:
                 charge += overhead
             if in_place and stream.size() + charge > _SYNTHETIC_IN_PLACE_THRESHOLD:
@@ -5612,9 +5615,16 @@ class RarReader(BaseArchiveReader):
                 if rolling:
                     return self._rolling_chain(member, chain, mask)
                 return None
-            return self._synthetics.grow_stream(
-                chain[0], current, stream, chain[have:], entries, charge, mask
+            rest = self._pass_entries(
+                chain[have + 1 :], first=have + 1, name=member.name
             )
+            entries = itertools.chain((entry,), rest)
+            try:
+                return self._synthetics.grow_stream(
+                    chain[0], current, stream, chain[have:], entries, charge, mask
+                )
+            except SyntheticUnsupported:
+                return None  # what was written of the chain is taken back
 
     def _rolling_ok(self) -> bool:
         """Whether reads may be fed rolling volumes (``rar.rolling``): ``unrar`` is the
