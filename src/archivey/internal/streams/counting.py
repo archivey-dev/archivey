@@ -20,6 +20,7 @@ archive-level total. They are installed only when measurement is enabled.
 
 from __future__ import annotations
 
+import contextlib
 import io
 from typing import TYPE_CHECKING, BinaryIO, cast
 
@@ -186,9 +187,10 @@ class BudgetDrawStream(DelegatingStream):
         return self._end if size is None else size
 
     def _read_toward(self, target: int | None) -> None:
-        """Read from the furthest offset reached to ``target`` (``None``: the end), in
-        drawn steps, so it stops at the stream's end or one byte past the budget."""
-        self._pos = self._inner.seek(self._reach)
+        """Read from the furthest offset reached, where the caller has put the inner
+        stream, to ``target`` (``None``: the end), in drawn steps, so it stops at the
+        stream's end or one byte past the budget."""
+        self._pos = self._reach
         most = self._budget._step()
         while target is None or self._pos < target:
             want = most if target is None else min(target - self._pos, most)
@@ -199,16 +201,27 @@ class BudgetDrawStream(DelegatingStream):
             self._draw(len(data))
 
     def _cross_gap(self, target: int) -> None:
-        """Go to ``target``, past ``_reach`` in a stream whose end is not known, through
-        :meth:`_read_toward`. If that raises, only ``_pos`` goes there: the inner stream
-        stays where it stopped, since its own seek could decode the rest uncounted, and
-        the next read tries the gap again."""
+        """Put ``_pos`` at ``target``, past ``_reach`` in a stream whose end is not known,
+        after reading the gap (:meth:`_read_toward`). The inner stream stays where the
+        reads stopped: at ``target``, at an end before it, or at a failure. Its own seek
+        could decode the rest uncounted, so after a failure the next read tries the gap
+        again."""
         try:
             self._read_toward(target)
-        except BaseException:
+        finally:
             self._pos = target
+
+    def _seek_past_end(self, target: int, before: int) -> None:
+        """The inner stream's own answer to a seek past the end just met. If it raises,
+        the position is ``before`` again, or the end when that cannot be reached."""
+        assert self._end is not None
+        try:
+            self._pos = self._inner.seek(target)
+        except BaseException:
+            self._pos = self._end
+            with contextlib.suppress(Exception):
+                self._pos = self._inner.seek(before)
             raise
-        self._pos = self._inner.seek(target)
 
     def _draw(self, n: int) -> None:
         """Move past the ``n`` bytes a read returned, and draw those past ``_reach``
@@ -242,6 +255,7 @@ class BudgetDrawStream(DelegatingStream):
         unread_gap = n and room is not None and self._pos > self._reach
         if unread_gap and self._known_end() is None:
             # The decoder failed in the gap of the last seek.
+            self._inner.seek(self._reach)
             self._cross_gap(self._pos)
             room = budget._bytes_room()
         most = budget._step()
@@ -359,6 +373,7 @@ class BudgetDrawStream(DelegatingStream):
         room = budget._bytes_room()
         end = self._known_end()
         if whence == io.SEEK_END and end is None and room is not None:
+            self._inner.seek(self._reach)
             self._read_toward(None)
             end = self._end
         if room is not None:
@@ -379,12 +394,19 @@ class BudgetDrawStream(DelegatingStream):
             elif target > self._reach:
                 if not self.seekable():
                     raise io.UnsupportedOperation("seek")
+                before = self._pos
+                # Outside the ``try``: a stream that cannot be positioned fails the
+                # seek, as with no limit.
+                self._inner.seek(self._reach)
                 try:
                     self._cross_gap(target)
                 except Exception as exc:
                     # Damage in the gap is for the next read to raise, as with no limit.
                     if isinstance(exc, ResourceLimitError) or from_source_callback(exc):
                         raise
+                    return self._pos
+                if self._end is not None and self._end < target:
+                    self._seek_past_end(target, before)
                 return self._pos
         self._pos = self._inner.seek(offset, whence)
         if end is None:

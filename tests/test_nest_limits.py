@@ -1435,6 +1435,48 @@ def test_damage_in_a_seeks_gap_is_raised_by_the_next_read() -> None:
     assert budget.decoded_bytes == 4_001
 
 
+@pytest.mark.parametrize("cap", [None, 100])
+@pytest.mark.parametrize("fails_at", [(7,), (2, 7)], ids=["final", "both"])
+def test_a_seek_the_inner_stream_fails_raises_with_any_cap(
+    cap: int | None, fails_at: tuple[int, ...]
+) -> None:
+    """Only a failure to read the gap waits for the next read. With a cap the seek goes
+    to the furthest offset reached (2), reads on to the end (4), then seeks past it (7)."""
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    class Unpositionable(io.BytesIO):
+        def seek(self, offset: int, whence: int = 0, /) -> int:
+            if offset in fails_at:
+                raise OSError("cannot position")
+            return super().seek(offset, whence)
+
+    stream = BudgetDrawStream(
+        Unpositionable(b"abcd"), _Nest(max_decoded_bytes=cap).draws
+    )
+    assert stream.read(2) == b"ab"
+    with pytest.raises(OSError, match="cannot position"):
+        stream.seek(7)
+    assert stream.tell() == 2
+    assert stream.read() == b"cd"
+
+
+def test_a_failed_seek_past_the_end_that_cannot_go_back_stays_at_the_end() -> None:
+    from archivey.internal.streams.counting import BudgetDrawStream
+
+    class Stuck(io.BytesIO):
+        def seek(self, offset: int, whence: int = 0, /) -> int:
+            if self.tell() == 4:
+                raise OSError("cannot position")
+            return super().seek(offset, whence)
+
+    stream = BudgetDrawStream(Stuck(b"abcd"), _Nest(max_decoded_bytes=100).draws)
+    assert stream.read(2) == b"ab"
+    with pytest.raises(OSError, match="cannot position"):
+        stream.seek(7)
+    assert stream.tell() == 4
+    assert stream.read() == b""
+
+
 @pytest.mark.parametrize("cap", [None, 10_000])
 def test_a_forward_seek_on_a_stream_that_cannot_seek_raises_with_any_cap(
     cap: int | None,
