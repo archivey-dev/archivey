@@ -24,6 +24,10 @@ from archivey.diagnostics import (
     DiagnosticSummary,
 )
 from archivey.exceptions import CorruptionError, DiagnosticRaisedError
+from archivey.internal.backends.zip.parser import (
+    EOCD_SEARCH_WINDOW,
+    locate_classic_record,
+)
 from tests.streams_util import NonSeekableBytesIO
 
 _STRICT = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
@@ -405,6 +409,78 @@ def test_a_zip64_locator_in_the_comment_does_not_hide_the_members(
     names, reports = _names_and_reports(data, pipe=pipe)
     assert names == ["a.txt", "b.txt", "c.txt"]
     assert reports == [("end_record", data.rindex(_EOCD))]
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize(
+    "comment", [b"note", _EOCD + bytes(18)], ids=["text", "record"]
+)
+@pytest.mark.parametrize("fields", [(4, 6), (8, 10)], ids=["disks", "counts"])
+def test_an_end_record_with_zip64_placeholders_keeps_its_members(
+    fields: tuple[int, int], comment: bytes, pipe: bool
+) -> None:
+    """A classic record whose disk or count fields hold 0xFFFF with no ZIP64 record is
+    read as it is, so a record in a member or in the comment does not replace it."""
+    data = bytearray(_zip_with_records_in_a_member([_EOCD + bytes(18)], comment))
+    end = len(data) - len(comment) - 22
+    for field in fields:
+        struct.pack_into("<H", data, end + field, 0xFFFF)
+    source = NonSeekableBytesIO(bytes(data)) if pipe else io.BytesIO(data)
+    with open_archive(source, pipe=pipe, format=ArchiveFormat.ZIP) as reader:
+        assert [m.name for m, _ in reader.stream_members()] == ["a.txt", "inner.bin"]
+        codes = set(reader.diagnostics.counts)
+    second = not pipe or comment != b"note"
+    assert (DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT in codes) == second
+    assert (DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING in codes) == (fields == (8, 10))
+    with pytest.raises(DiagnosticRaisedError):
+        open_archive(io.BytesIO(data), config=_STRICT, format=ArchiveFormat.ZIP)
+
+
+def test_a_record_in_a_member_that_replaces_a_damaged_one_is_reported() -> None:
+    """The archive's own record names no directory that is there, so the one in the
+    member is all that can be read. The empty listing is not silent."""
+    data = bytearray(_zip_with_records_in_a_member([_EOCD + bytes(18)], b"note"))
+    end = len(data) - 4 - 22
+    struct.pack_into("<L", data, end + 16, 0xFFFFFFF0)
+    names, summary = _list(bytes(data))
+    assert names == []
+    assert end in [
+        record.context.offset
+        for record in summary.retained
+        if isinstance(record.context, ArchiveStructureContext)
+    ]
+    with pytest.raises(DiagnosticRaisedError):
+        open_archive(io.BytesIO(data), config=_STRICT)
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_a_damaged_record_that_ends_the_comment_is_reported(pipe: bool) -> None:
+    data = bytes(_zip(comment=b"text " + _NO_DIRECTORY))
+    assert _names_and_reports(data, pipe=pipe) == (
+        ["a.txt", "b.txt", "c.txt"],
+        [("end_record", data.rindex(_EOCD))],
+    )
+
+
+def test_a_comment_costs_no_read_outside_the_window() -> None:
+    """The directory is larger than the search window, so a look at its start would be
+    one more request on a remote file."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        for i in range(2000):
+            zf.writestr(f"member-{i:04}", b"")
+        zf.comment = b"release notes"
+    data = buffer.getvalue()
+    reads = []
+
+    def read_at(offset: int, n: int) -> bytes:
+        reads.append(offset)
+        return data[offset : offset + n]
+
+    found = locate_classic_record(read_at, len(data))
+    assert found is not None
+    assert (found.offset, found.other_offset) == (len(data) - 13 - 22, None)
+    assert reads == [len(data) - 22, len(data) - EOCD_SEARCH_WINDOW]
 
 
 def _shifted_zip(by: int) -> bytes:
