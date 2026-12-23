@@ -315,8 +315,10 @@ that both started and ended on a member boundary leaves the bytes around the gap
 so it is not seen unless the volumes are labelled; GNU tar does not see it either. Nor
 is one that started inside the header chain of a member with no data, whose `M` header
 names a later member, nor one after which only members with no data follow. A member
-with data at or after a volume with no `M` header SHALL raise `TruncatedError` (or, in a
-list with no `M` header and no label anywhere, `UnsupportedFeatureError`); a set in GNU
+with data SHALL raise `TruncatedError` when a volume with no `M` header opens in its
+data, or, unless an earlier `M` header named the member, at its header or among its
+headers (in a list with no `M` header and no label anywhere it SHALL raise
+`UnsupportedFeatureError`); a set in GNU
 tar's POSIX format (`g` headers with `GNU.volume.*` records) SHALL raise
 `UnsupportedFeatureError`. Any other list of two or more sources that are not named
 parts of one byte-slice set SHALL be read only as a multi-volume format (7z, RAR, ZIP,
