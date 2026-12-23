@@ -107,8 +107,15 @@ def test_bytes_after_the_cabinet_inside_its_resource_are_reported(forced: bool) 
 @_forced
 @pytest.mark.parametrize(
     "program",
-    [pe_file(), pe_file(plus=True), elf_file(), b"#!/bin/sh\nexit 0\n", b"\xff" * 999],
-    ids=["pe32", "pe64", "elf", "script", "other-bytes"],
+    [
+        pe_file(),
+        pe_file(plus=True),
+        elf_file(),
+        b"#!/bin/sh\nexit 0\n",
+        b"\xff" * 999,
+        _MAGIC[:4] + b"\x01\x02\x03\x04" + b"\x55" * 200,
+    ],
+    ids=["pe32", "pe64", "elf", "script", "other-bytes", "half-a-signature"],
 )
 def test_a_cabinet_after_other_bytes(program: bytes, forced: bool) -> None:
     assert _read(program + _CAB, forced=forced, config=_STRICT) == (_READ, [])
@@ -181,6 +188,14 @@ def test_a_program_with_no_cabinet_forced_to_cab() -> None:
     program, _ = pe_with_resources([_ICON])
     with pytest.raises(CorruptionError, match="Not a CAB archive: no signature"):
         _read(program, forced=True)
+
+
+def test_a_cabinet_with_its_reserved_field_set_is_read_when_forced() -> None:
+    """Detection asks for the zeros after ``MSCF``; ``format=`` says it is a cabinet."""
+    data = _MAGIC[:4] + b"\x01\x00\x00\x00" + _CAB[8:]
+    with pytest.raises(FormatDetectionError):
+        _read(data, forced=False)
+    assert _read(data, forced=True) == (_READ, [])
 
 
 def test_the_decoys_differ_from_a_header_the_scan_takes() -> None:
