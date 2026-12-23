@@ -3,8 +3,10 @@
 Current maintainer truth for makeself archives, the `.run` installers. A makeself
 archive is a shell script that states where its payloads start, followed by those
 payloads: one or more compressed TARs. archivey parses the script and never runs it,
-then reads each TAR in one forward pass, from a pipe too. The reader is written against
-`archivey.formats` and registered as a built-in the way RPM is.
+then reads each TAR in one forward pass, from a pipe too, or with random access on a
+file. The reader is written against `archivey.formats` and registered as a built-in the
+way RPM is; it uses one internal hook, for the payload digests over bytes read with
+random access (§3).
 
 ## At a glance
 
@@ -47,6 +49,7 @@ is not repeated here. The tests §6 names explore each row's cases.
 | The listing is every payload's TAR members, in payload order, and `extra["makeself.payloads"]` is how many payloads there are | makeself 2.2.0 to 2.4.0 add a payload at each `--append` and unpack them all, in this order. Listing only the first would hide files |
 | Every archive can be read forward-only, from a file, a seekable stream or a pipe. The archive is solid: `REQUIRES_DECOMPRESSION` listing and `SOLID` access | The sizes come first and the payloads follow in order, so nothing needs a seek. Callers choose between one pass and lookups by the costs (DR-10) |
 | `format_version` is the version the header states. `extra` holds `makeself.label`, `makeself.script` and `makeself.target_dir` when they are not empty, `makeself.compression`, `makeself.encryption` when there is one (`"base64"` or `"openssl"`), and `makeself.signed` | They tell a caller what the installer is and what it would run, without running it. `makeself.signed` says a gpg signature is there, not that it holds: archivey does not check it |
+| Opening members out of order costs what it does in the same compressed TAR, once a first open has reached its member. This needs a source that can seek, and a payload that is neither base64 nor encrypted | An installer can hold thousands of files, and decoding everything before each one again would make lookups useless. Base64 and encrypted payloads are decoded front to back, so there each such open starts over |
 | With another `format=` than `MAKESELF`, an open that raises `CorruptionError` on a makeself file says in its message that the file is a makeself archive and how to open it. This needs a source that can seek | Someone who knows the payload is a `.tar.gz` may name that format. Reading it that way would list only what one payload holds and check no digest, so the error names the format that reads it all |
 
 **Checksums and damage**
@@ -160,11 +163,19 @@ careless tool. It is not every way the shell sets a variable (`for`, `read`, `ev
 
 ### 2.3 Read the payloads
 
-Each payload is a `_Payload` stream (left-over header bytes, then `ForwardStream.take`),
-which feeds the digests as it is read, base64-decoded by `_Base64Reader` when the header
-says so (text after a padded group decodes on, as GNU `base64 -d -i` does), and handed
-to `ReaderContext.open_nested` as a TAR in the payload's compressor. After the TAR's
-last member the rest of the payload is read for the digests.
+On a seekable source, a payload that is neither base64 nor encrypted is a `take()` of
+the file's own bytes, stepping back over what the header read took of it. `open_nested`
+gives the TAR reader a seekable view of them, so a salvage search can go back, and a
+member opened out of order is reached through the compression's restart points
+(`_DataWalk`). The first open after a listing still decodes up to its member, as in a
+`.deb` ([deb.md](deb.md) says why).
+
+Otherwise a payload is a `_Payload` stream (left-over header bytes, then
+`ForwardStream.take`), which feeds the digests as it is read, base64-decoded by
+`_Base64Reader` when the header says so (text after a padded group decodes on, as GNU
+`base64 -d -i` does), and handed to `ReaderContext.open_nested` as a TAR in the
+payload's compressor. After the TAR's last member the rest of the payload is read for
+the digests.
 
 ## 3. The payload digests
 
@@ -178,6 +189,21 @@ A failure is kept in `_spanning_unreachable` under the payload's key, so every l
 are covered with `proves_data=False`, since the key is only `INCONCLUSIVE`. The POSIX
 `cksum` CRC is CRC-32 MSB first, computed with `binascii.crc32` over bit-reversed bytes
 (`_Cksum`).
+
+With random access the TAR reader may read the stored bytes in any order, or not all of
+them. `internal/watched_take.py` gives the digests each byte once, in order, as reads
+reach it, and reads what is left once the TAR is listed. Each byte reaches the digests
+once, but the source can be read more than once:
+
+- **Compressed payload, read front to back:** the listing reads it about once.
+- **Stored TAR:** the listing skips file data, so what it read past the first skipped file
+  is read again for the digests. Measured: 1.9 times the payload with 1 KB files, 1.4
+  with 20 KB, 1.01 with 1 MB.
+- **rapidgzip:** it reads in its own order. Measured: 1.6 times a 17 MB payload.
+
+Reading the skipped data in passing would avoid the second case, but every later jump to
+a member would then read all the data before it. It is internal because a public `take()`
+that reports its reads would be a new API.
 
 ## 4. Sharp edges
 

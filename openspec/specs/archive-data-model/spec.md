@@ -34,20 +34,34 @@ exist for `GZ`, `BZ2`, `XZ`, `ZST`, `LZ4`, `LZIP`, `LZMA_ALONE`, `ZLIB`,
 `BROTLI`, and `Z`. Uncommon container-codec pairs such as `tar.lz` and
 `tar.lzma` SHALL be constructed on demand as `ArchiveFormat(container, stream)`
 rather than receiving named constants; their `display_name` SHALL be derived as
-`CONTAINER_STREAM` from the two enum member names (for example `TAR_LZIP`), so
+`CONTAINER_STREAM` from the two names (for example `TAR_LZIP`), so
 messages never print the constructor form. `file_extension()` SHALL derive from the
 stream for raw streams and from `container.codec` for containers.
 
-Constructing `ArchiveFormat` SHALL convert string fields to the enum members,
-accepting the same spellings as the other public enum arguments (value or member
-name, any case, `-` and `_` interchangeable), so the constructed value holds
-members and behaves as the matching named format everywhere, including where
-code compares with `is`. An unknown spelling SHALL raise `ArchiveyUsageError`
-at construction.
+`ContainerFormat` and `StreamFormat` SHALL be open string types, not enums: each has a
+constant for every name archivey ships and takes any other name of ASCII letters,
+digits, `.`, `_` and `-`, compared as written. A name SHALL equal a plain string of the
+same spelling, and a constant SHALL be the only object of its value, through `pickle`
+and `copy` too, so that `is` holds on constants. Building a name or a pair SHALL check
+the spelling and nothing else: it reads no registry, so a name from a config file loads
+where its plugin is not registered. A call that uses a container or stream name no
+format goes by, in `format=` or in a `FormatPolicy`, SHALL raise `ArchiveyUsageError`
+before it reads the source, and so SHALL a stream's name used as a container and the
+reverse, with an error that names the format meant. `FormatPolicy.allows()` SHALL raise
+it too, for its argument and for the policy's own names, never answer for a format or
+from a policy that a call refuses. Iterating over either type, `len()`, `X["NAME"]` and
+`X.__members__`, which the enums had, SHALL work with a `DeprecationWarning` until the
+minor release after 0.7.
+
+Constructing `ArchiveFormat` SHALL convert plain strings to the two name types: a
+constant's value or name, in any case and with `-` and `_` interchangeable, gives the
+constant, and any other well-formed string is kept as written. The stream defaults to
+`UNCOMPRESSED`. A `StreamFormat` as the container, a `ContainerFormat` as the stream and
+a member of any enum SHALL raise `ArchiveyUsageError` at construction.
 
 `StreamFormat.LZMA_ALONE` SHALL name the legacy LZMA Alone file format
 (`lzma.FORMAT_ALONE`: 13-byte header with properties, dictionary size, and
-uncompressed size — not raw LZMA). Its enum value SHALL be `"lzma"` so
+uncompressed size — not raw LZMA). Its value SHALL be `"lzma"` so
 `file_extension()` yields `lzma` / `tar.lzma`. It MUST NOT be confused with raw
 7z/ZIP `FORMAT_RAW` LZMA1/LZMA2 (`Codec.LZMA` / `Codec.LZMA2`).
 
@@ -61,7 +75,11 @@ uncompressed size — not raw LZMA). Its enum value SHALL be `"lzma"` so
 | Open a `.lzma` Alone stream | `ArchiveFormat.LZMA_ALONE`; container `RAW_STREAM`; stream `LZMA_ALONE` |
 | Open `tar.lzma` | Equal to `ArchiveFormat(ContainerFormat.TAR, StreamFormat.LZMA_ALONE)`; `file_extension() == "tar.lzma"` |
 | `ArchiveFormat("raw_stream", "gz")` | `container is ContainerFormat.RAW_STREAM`, `stream is StreamFormat.GZIP`; equal to `ArchiveFormat.GZ` |
-| `ArchiveFormat("nope", StreamFormat.GZIP)` | `ArchiveyUsageError` at construction, naming `ContainerFormat` |
+| `ArchiveFormat("nope", StreamFormat.GZIP)` | Builds; `open_archive(format=)`, `open_stream(format=)` and `format_availability()` raise `ArchiveyUsageError` with the source unread |
+| `ArchiveFormat("not a name")` | `ArchiveyUsageError` at construction |
+| `ArchiveFormat("gz")` | Builds; the same calls raise `ArchiveyUsageError` naming `ArchiveFormat.GZ` |
+| `ArchiveFormat(StreamFormat.GZIP)` | `ArchiveyUsageError` at construction |
+| `open_archive(x, config=ArchiveyConfig(formats=FormatPolicy(exclude={ContainerFormat("xz")})))` | `ArchiveyUsageError`: `xz` is a stream |
 
 ### Requirement: MemberType describes filesystem object kind
 

@@ -17,13 +17,6 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-#: The experimental names that left the root at once (no ``archivey.<name>`` shim), and
-#: so are not in ``archivey._MOVED_IN_0_6``; their old links should still land.
-EXPERIMENTAL_MOVED = {
-    "PluginContainer": "archivey.types",
-    "PluginStream": "archivey.types",
-}
-
 _ID = re.compile(r'<[a-zA-Z][^<>]*?\sid="(archivey\.[\w.]+)"')
 
 
@@ -63,4 +56,4 @@ def on_page_content(html: str, page: Any, **_: Any) -> str:
         return html
     import archivey
 
-    return add_old_anchors(html, {**archivey._MOVED_IN_0_6, **EXPERIMENTAL_MOVED})
+    return add_old_anchors(html, archivey._MOVED_IN_0_6)
