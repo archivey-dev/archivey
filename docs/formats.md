@@ -546,8 +546,12 @@ Each member is compressed on its own and read directly.
   password check of its own, so with more than one password, or a password callback, archivey
   decodes each candidate to the member's checksum before the read. One password is decoded once,
   and a wrong one fails the read with `EncryptionError`.
-- **Not supported:** members encrypted with ARJ's later GOST cipher, and members split across the
-  volumes of a multi-volume set, raise `UnsupportedFeatureError` when read.
+- **Volume sets:** `.arj`, `.a01`, `.a02` and so on open from any one volume when all are in one
+  folder, or as a list in order. If volumes are missing, the files in the others are listed, then
+  `members()` raises `TruncatedError`, and so does reading a file with a part in a missing volume.
+  If the first volume is a self-extracting program, pass the volumes as a list.
+- **Not supported:** members encrypted with ARJ's later GOST cipher raise `UnsupportedFeatureError`
+  when read.
 - **Checksums:** each member stores a CRC-32 of its data, checked when you read it to its end.
 - **Names** are UTF-8 when valid, otherwise decoded with `fallback_encoding`. DOS archives are
   usually `fallback_encoding="cp437"`, or `"cp866"` from Russian systems.

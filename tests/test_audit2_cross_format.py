@@ -540,18 +540,18 @@ def test_rar4_header_encrypted_damage_with_a_wrong_password_is_a_wrong_password(
     [
         pytest.param(
             _HP_PASSWORD,
-            CorruptionError,
+            None,
             "Invalid RAR3 header size: 3",
             id="right-password",
         ),
         _WRONG_PASSWORD_CASE,
     ],
 )
-def test_rar4_header_encrypted_bad_size_after_a_proven_key_is_corruption(
-    password: str, error: type[Exception], message: str
+def test_rar4_header_encrypted_bad_size_after_a_proven_key_is_damage(
+    password: str, error: type[Exception] | None, message: str
 ) -> None:
     """A proven password and a header size below the 7-byte minimum that does not
-    run to the end of the file: the structural error, not a wrong password."""
+    run to the end of the file: a damaged header, not a wrong password."""
 
     def shrink(plain: bytearray) -> None:
         struct.pack_into("<H", plain, 5, 3)
@@ -562,6 +562,11 @@ def test_rar4_header_encrypted_bad_size_after_a_proven_key_is_corruption(
         64,
         shrink,
     )
+    if error is None:
+        archive = parse_rar_archive(io.BytesIO(data), password=password)
+        assert [m.filename for m in archive.members] == ["file1.txt"]
+        assert message in str(archive.damaged)
+        return
     with pytest.raises(error, match=message):
         parse_rar_archive(io.BytesIO(data), password=password)
 
