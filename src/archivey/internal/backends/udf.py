@@ -175,8 +175,9 @@ def has_volume_recognition(read_at: _ReadAt) -> bool:
             except CorruptionError:
                 if stride == _VRS_STRIDES[0]:
                     raise
-                # A place only the wider step looks at. On an enhanced CD it can be in
-                # an audio track, which a .cue sheet refuses to read.
+                # A place only the wider step looks at. ``cue_sheet.DiscSource`` reads
+                # a sector past the session's descriptors at its address on the whole
+                # disc, which can be in another session's audio track: an error there.
                 break
             ident = data[1:6]
             if ident == b"BEA01":

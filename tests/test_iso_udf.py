@@ -14,6 +14,7 @@ import io
 import struct
 import subprocess
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -966,6 +967,24 @@ def test_udf_blocks_of_4096_bytes_after_iso_descriptors(descriptors: int) -> Non
     assert recognised([b"BEA01", b"NSR03", b"TEA01"])
     assert not recognised([b"NSR03", b"TEA01"])
     assert not recognised([])
+
+
+def test_only_a_place_of_the_wider_step_may_be_unreadable() -> None:
+    """A ``.cue`` sheet refuses a sector of an audio track, and those past a session's
+    descriptors can be in one."""
+    data = _recognition(b"CD001", b"CD001", b"CD001", stride=2048)
+
+    def read_until(end: int) -> Callable[[int, int], bytes]:
+        def read_at(at: int, n: int) -> bytes:
+            if at >= VRS_START + end * 2048:
+                raise CorruptionError("in no data track")
+            return data[at : at + n]
+
+        return read_at
+
+    assert not has_volume_recognition(read_until(4))
+    with pytest.raises(CorruptionError, match="in no data track"):
+        has_volume_recognition(read_until(3))
 
 
 def test_a_udf_volume_with_4096_byte_blocks_lists_and_reads(
