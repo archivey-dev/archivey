@@ -574,7 +574,8 @@ compressor (`.cpio.gz`, …) one after another, as in a compressed TAR.
   `always_probe_content=True`.
 - **Hard links:** names that share a device and inode are one file. newc and crc store the data
   with the last name, so archivey lists that name first and the others right after it as
-  `HARDLINK` members.
+  `HARDLINK` members. binary and odc store the data with every name, but cut the inode number
+  short, so two files can share one: when their sizes differ, archivey lists both as files.
 - **Endings:** an archive cut before its trailer raises `TruncatedError`.
 
 The [CPIO development

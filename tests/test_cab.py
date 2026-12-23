@@ -28,7 +28,7 @@ from archivey import (
 )
 from archivey.config import DecoderLimits
 from archivey.cost import AccessCost
-from archivey.diagnostics import UnexpectedNameDuplicateContext
+from archivey.diagnostics import ArchiveEofContext, UnexpectedNameDuplicateContext
 from archivey.exceptions import DiagnosticRaisedError
 from archivey.internal import kernels
 from archivey.internal.backends import cab_reader
@@ -281,6 +281,44 @@ def test_reserve_areas_are_skipped(method: str, data_reserve: int) -> None:
     with open_archive(io.BytesIO(raw)) as reader:
         assert reader.read("blob.bin") == BLOB
         assert reader.get("blob.bin").verified is Verification.CHECKSUM
+
+
+def _signed(signature: bytes, *, gap: bytes = b"", marker: int = 0x00100000) -> bytes:
+    """A cabinet signed as signtool and osslsigncode sign one: the header's 20-byte
+    reserve area gives the place and length of the signature after the cabinet."""
+    raw = bytearray(write_cab(FILES, reserve=(20, 0, 0)))
+    struct.pack_into("<IIIQ", raw, 40, marker, len(raw) + len(gap), len(signature), 0)
+    return bytes(raw) + gap + signature
+
+
+def _trailing(raw: bytes) -> list[int]:
+    with open_archive(io.BytesIO(raw)) as reader:
+        assert reader.read("docs/text.txt") == TEXT
+        records = reader.diagnostics.retained
+    offsets = []
+    for record in records:
+        assert record.code is DiagnosticCode.ARCHIVE_TRAILING_DATA
+        assert isinstance(record.context, ArchiveEofContext)
+        assert record.context.format == "cab"
+        offsets.append(record.context.observed_bytes)
+    return offsets
+
+
+def test_bytes_after_the_cabinet_are_reported() -> None:
+    raw = write_cab(FILES)
+    assert _trailing(raw + bytes(600)) == []
+    assert _trailing(raw + bytes(600) + b"JUNK") == [600]
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with pytest.raises(DiagnosticRaisedError):
+        open_archive(io.BytesIO(raw + b"JUNK"), config=strict)
+
+
+def test_the_signature_of_a_signed_cabinet_is_not_trailing_data() -> None:
+    assert _trailing(_signed(b"PKCS7")) == []
+    # Only the span the header gives is the signature's.
+    assert _trailing(_signed(b"PKCS7") + b"JUNK") == [5]
+    assert _trailing(_signed(b"PKCS7", gap=b"\0\0gap")) == [2]
+    assert _trailing(_signed(b"PKCS7", marker=1)) == [0]
 
 
 def test_damage_in_a_block_reserve_fails_its_checksum() -> None:

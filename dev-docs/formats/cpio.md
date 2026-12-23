@@ -142,9 +142,10 @@ an archive): each numbered rule is a promise, and a change to one needs the deci
 Guarantees row needs. This is the one place that lists them. A *group* is the regular
 files that share a device and inode number and have a link count above 1.
 
-1. **binary and odc** store the data with every name. The group's first name is the
-   `FILE`; each later one is a `HARDLINK` to it, and its own copy of the data is
-   skipped, even when its size differs.
+1. **binary and odc** store the data with every name. The first name of each data size
+   in the group is a `FILE`. A later name of the same size is a `HARDLINK` to it, and
+   its own copy of the data is skipped. A later name with no data is a `HARDLINK` to the
+   group's latest `FILE`.
 2. **newc and crc** store the data with one name, normally the last. The empty names
    before it are held back, the name with the data is listed as the `FILE`, and the held
    names follow it as `HARDLINK` members to it.
@@ -153,10 +154,13 @@ files that share a device and inode number and have a link count above 1.
 4. A newc or crc group whose data never comes is an empty file: at the trailer, its
    first name is listed as an empty `FILE` and the others as `HARDLINK` members to it.
 
-GNU cpio links the names of rule 1 the same way, although those variants keep only 16 or
-18 bits of the inode and unrelated files can collide (§5). GNU cpio and 7-Zip both
-extract the second data name of rule 3 with its own bytes. The reader holds a name with
-`ReaderContext.hold()`, which counts it as the Limits row says.
+The variants of rule 1 keep only 16 or 18 bits of the inode number, so unrelated files
+can collide in a group. GNU cpio links them all to the first, which loses the others'
+data; two names of one file cannot have different sizes, so a name whose size differs is
+another file (maintainer, 2026-12-23). Two unrelated files of one size still look like
+links (§5). afio leaves the data out of later links, hence the last sentence. GNU cpio
+and 7-Zip both extract the second data name of rule 3 with its own bytes. The reader
+holds a name with `ReaderContext.hold()`, which counts it as the Limits row says.
 
 #### Salvage rules
 
@@ -238,7 +242,7 @@ header can ask for:
 | What you see | Where | More |
 | --- | --- | --- |
 | In a newc or crc archive, a hard-linked file lists under its last name, where libarchive lists the first | **archivey** | Hard-link rule 2 (§2.2, §6) |
-| In a binary or odc archive, a later file with the same device and inode, both with a link count above 1, lists as a hard link to the first, its own data unread, even when its size differs | **format** | Those variants keep 16 or 18 bits of the inode, so unrelated files can collide; GNU cpio links them the same way ([Hard-link rules](#hard-link-rules) 1) |
+| In a binary or odc archive, a later file with the same device, inode and size, both with a link count above 1, lists as a hard link to the first, its own data unread | **format** | Those variants keep 16 or 18 bits of the inode, so unrelated files can collide; a different size tells them apart, the same size does not ([Hard-link rules](#hard-link-rules) 1) |
 | A gzipped binary archive opens as a one-member `.gz` | **format** | Its magic is too weak to trust alone: name it `.cpio.gz`, or pass `format="cpio.gz"` (§2.1) |
 | An initramfs lists only its first archive and reports `ARCHIVE_TRAILING_DATA` | **archivey** | The walk stops at the first trailer (§6) |
 | An afio archive with extra header bytes raises `UnsupportedFeatureError` | **format** | Nothing says where the extra bytes go (§6) |

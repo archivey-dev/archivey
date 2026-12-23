@@ -80,6 +80,15 @@ line. How to write the entry: see
 
 ### Changed
 
+- Bytes after the end of a cabinet, a XAR or a macOS `.pkg` are reported as
+  `ARCHIVE_TRAILING_DATA`, so `DiagnosticPolicy.STRICT` refuses such a file. The
+  signature of a signed cabinet and the ticket stapled to a notarized package are not
+  counted.
+- A XAR that lists one name for two files reports `MEMBER_NAME_DUPLICATE_UNEXPECTED`, as
+  a cabinet does, and `STRICT` refuses it.
+- In a binary or odc CPIO, a file that shares its inode number with an earlier one but
+  has another size is listed as a file with its own data. It was listed as a hard link
+  to the earlier file, whose data it then gave.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
   memory, the rest in a temporary file, removed when the stream closes. Seeking back

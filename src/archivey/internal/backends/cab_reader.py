@@ -22,6 +22,9 @@ the folder's ``CFDATA`` headers once (the block table), then reaches that offset
 stored folder from the block that holds it, a compressed one by decoding, from the
 folder's start or on from the parked decoder.
 
+Bytes after the cabinet's declared end, and after the signature its header points at,
+are reported (:meth:`CabReader._report_trailing_data`).
+
 Cabinet sets (a folder continued in the next ``.cab``) are refused. The handbook page
 is ``dev-docs/formats/cab.md``.
 """
@@ -36,7 +39,11 @@ import zlib
 from collections.abc import Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
-from archivey.diagnostics import DiagnosticCode, UnexpectedNameDuplicateContext
+from archivey.diagnostics import (
+    ArchiveEofContext,
+    DiagnosticCode,
+    UnexpectedNameDuplicateContext,
+)
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -45,6 +52,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.formats import (
+    DEFAULT_TRAILING_SCAN,
     IndexedFormatHandler,
     IndexedReader,
     Magic,
@@ -84,6 +92,11 @@ MAGIC = b"MSCF\0\0\0\0"
 
 _HEADER = struct.Struct("<4sIIIIIBBHHHHH")
 _RESERVE = struct.Struct("<HBB")
+# The header's reserve area in a signed cabinet, 20 bytes: a marker, then where the
+# Authenticode signature is and how long, which signtool and osslsigncode put after the
+# cabinet, then 8 zero bytes.
+_SIGNATURE = struct.Struct("<III8x")
+_SIGNATURE_MARKER = 0x00100000
 _FOLDER = struct.Struct("<IHH")
 _FILE = struct.Struct("<IIHHHH")
 _DATA = struct.Struct("<IHH")
@@ -248,11 +261,19 @@ class CabReader(IndexedReader[_Location]):
         pos = _HEADER.size
         folder_reserve = 0
         self._data_reserve = 0
+        signature = None
         if flags & _RESERVE_PRESENT:
             header_reserve, folder_reserve, self._data_reserve = _RESERVE.unpack(
                 self._read(pos, _RESERVE.size, "the reserve sizes")
             )
-            pos += _RESERVE.size + header_reserve
+            pos += _RESERVE.size
+            if header_reserve == _SIGNATURE.size:
+                marker, start, length = _SIGNATURE.unpack(
+                    self._read(pos, _SIGNATURE.size, "the reserve area")
+                )
+                if marker == _SIGNATURE_MARKER:
+                    signature = (start, start + length)
+            pos += header_reserve
         self._folders = self._read_folders(pos, folders, folder_reserve)
         self._solid = any(f.method != _STORED for f in self._folders)
         self._lock = threading.Lock()
@@ -268,6 +289,7 @@ class CabReader(IndexedReader[_Location]):
         # record: the members before it then read unchecked.
         self._extents: dict[int, int] | None = None
         self._check_file_layout()
+        self._report_trailing_data(signature)
 
     # ── Header ───────────────────────────────────────────────────────────────────────
 
@@ -278,6 +300,34 @@ class CabReader(IndexedReader[_Location]):
             raise TruncatedError(
                 f"the cabinet ends inside {what} at offset {pos}"
             ) from None
+
+    def _report_trailing_data(self, signature: tuple[int, int] | None) -> None:
+        """Report a non-zero byte after the end the header declares (``cbCabinet``),
+        except in ``signature``, the span the header gives for a signature after it."""
+        end = self._size
+        spans = [(end, None)]
+        if signature is not None and signature[0] >= end:
+            spans = [(end, signature[0]), (signature[1], None)]
+        for start, stop in spans:
+            length = DEFAULT_TRAILING_SCAN
+            if stop is not None:
+                length = min(length, stop - start)
+            found = self._source.first_nonzero(start, length) if length else None
+            if found is None:
+                continue
+            self._context.report(
+                DiagnosticCode.ARCHIVE_TRAILING_DATA,
+                f"The cabinet's header says it ends at byte {end}, and a non-zero byte "
+                f"at {found} belongs to nothing the header names (this file may hold "
+                "something appended to the cabinet)",
+                ArchiveEofContext(
+                    format="cab",
+                    expected_marker="zeros_to_eof",
+                    observed_bytes=found - end,
+                    observed_kind="nonzero",
+                ),
+            )
+            return
 
     def _read_folders(self, pos: int, count: int, reserve: int) -> tuple[_Folder, ...]:
         record = _FOLDER.size + reserve

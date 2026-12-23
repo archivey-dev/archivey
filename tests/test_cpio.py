@@ -540,20 +540,30 @@ def test_each_newc_name_in_one_inode_reads_the_bytes_stored_with_it(
         assert reader.read("late") == b"LATE!!"
 
 
-def test_a_later_odc_name_in_one_inode_links_whatever_its_size(tmp_path: Path) -> None:
-    """odc stores the data with every name: the first is the file, and a later copy is
-    skipped even when its size differs, as GNU cpio links it."""
-    data = (
-        _odc_member(b"first", b"FIRST", ino=7, nlink=2)
-        + _odc_member(b"second", b"LONGER DATA", ino=7, nlink=2)
-        + _odc_trailer()
+def test_a_later_odc_name_in_one_inode_links_by_its_size(tmp_path: Path) -> None:
+    """odc stores the data with every name, and keeps 18 bits of the inode number: a
+    later file whose data has another size is another file, and its later links name
+    it. One with no data (afio leaves it out) links to the latest file."""
+    data = b"".join(
+        (
+            _odc_member(b"first", b"FIRST", ino=7, nlink=2),
+            _odc_member(b"other", b"LONGER DATA", ino=7, nlink=2),
+            _odc_member(b"first-link", b"FIRST", ino=7, nlink=2),
+            _odc_member(b"other-link", b"LONGER DATA", ino=7, nlink=2),
+            _odc_member(b"empty-link", b"", ino=7, nlink=2),
+            _odc_trailer(),
+        )
     )
     with open_archive(_archive(tmp_path, data)) as reader:
         members = [(m.name, m.type, m.link_target) for m in reader.members()]
-        assert reader.read("second") == b"FIRST"
+        assert reader.read("other") == reader.read("other-link") == b"LONGER DATA"
+        assert reader.read("first-link") == b"FIRST"
     assert members == [
         ("first", MemberType.FILE, None),
-        ("second", MemberType.HARDLINK, "first"),
+        ("other", MemberType.FILE, None),
+        ("first-link", MemberType.HARDLINK, "first"),
+        ("other-link", MemberType.HARDLINK, "other"),
+        ("empty-link", MemberType.HARDLINK, "other"),
     ]
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import struct
 import zlib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,7 +26,11 @@ from archivey import (
     open_archive,
 )
 from archivey.config import AcceleratorMode
-from archivey.diagnostics import MemberTimestampContext, UnknownMemberTypeContext
+from archivey.diagnostics import (
+    ArchiveEofContext,
+    MemberTimestampContext,
+    UnknownMemberTypeContext,
+)
 from archivey.types import CompressionAlgorithm, HashAlgorithm, Verification
 from tests.conftest import requires
 from tests.memory_util import traced_peak
@@ -394,6 +399,114 @@ def test_toc_checksum_damage(toc: str, algorithm: int, message: str) -> None:
     raw = pack_xar(xml, bytes(20), algorithm=algorithm)
     with pytest.raises(CorruptionError, match=message):
         _open(raw, format=ArchiveFormat.XAR)
+
+
+def _staple(ticket: bytes) -> bytes:
+    """What Apple's stapler appends to a signed package."""
+    return (
+        struct.pack("<4sHHII", b"t8lr", 1, 1, 0, 0)
+        + ticket
+        + struct.pack("<4sHHII", b"t8lr", 1, 2, len(ticket), 0)
+    )
+
+
+def _trailing(raw: bytes) -> list[int]:
+    with _open(raw) as reader:
+        assert reader.read("a") == b"alpha"
+        records = reader.diagnostics.retained
+    offsets = []
+    for record in records:
+        assert record.code is DiagnosticCode.ARCHIVE_TRAILING_DATA
+        assert isinstance(record.context, ArchiveEofContext)
+        assert record.context.format == "xar"
+        offsets.append(record.context.observed_bytes)
+    return offsets
+
+
+def test_bytes_after_the_heap_are_reported() -> None:
+    raw = write_xar([XarFile("a", data=b"alpha")])
+    assert _trailing(raw + bytes(600)) == []
+    assert _trailing(raw + bytes(600) + b"JUNK") == [600]
+    strict = ArchiveyConfig(diagnostic_policy=archivey.DiagnosticPolicy.STRICT)
+    with pytest.raises(archivey.DiagnosticRaisedError):
+        _open(raw + b"JUNK", config=strict)
+
+
+@pytest.mark.parametrize(
+    "element",
+    [
+        '<signature style="RSA"><offset>{at}</offset><size>4</size></signature>',
+        '<x-signature style="CMS"><offset>{at}</offset><size>4</size></x-signature>',
+    ],
+    ids=["signature", "x-signature"],
+)
+def test_a_signature_in_the_heap_is_part_of_the_archive(element: str) -> None:
+    at = len(b"\0" * 20 + zlib.compress(b"alpha"))
+    raw = write_xar([XarFile("a", data=b"alpha")], toc_head=element.format(at=at))
+    assert _trailing(raw + b"CERT") == []
+    assert _trailing(raw + b"CERTJUNK") == [0]
+
+
+def test_extended_attributes_in_the_heap_are_part_of_the_archive() -> None:
+    # Their stored <length> counts, not the <size> they decode to.
+    at = len(b"\0" * 20 + zlib.compress(b"alpha"))
+    extra = (
+        f"<ea id='0'><name>com.apple.x</name><offset>{at}</offset>"
+        "<length>4</length><size>400</size></ea>"
+    )
+    raw = write_xar([XarFile("a", data=b"alpha", extra=extra)])
+    assert _trailing(raw + b"ATTR") == []
+    assert _trailing(raw + b"ATTRJUNK") == [0]
+
+
+def test_what_bsdtar_leaves_after_the_heap_is_not_trailing_data() -> None:
+    raw = (BSDTAR / "gzip.xar").read_bytes()
+    with _open(raw + b"JUNK") as reader:
+        (record,) = reader.diagnostics.retained
+        assert isinstance(record.context, ArchiveEofContext)
+        assert record.context.observed_bytes == 0
+    with _open(raw) as reader:
+        assert reader.diagnostics.total_count == 0
+
+
+def test_a_stapled_ticket_is_not_trailing_data() -> None:
+    raw = write_xar([XarFile("a", data=b"alpha")])
+    assert _trailing(raw + _staple(b"s8ch ticket")) == []
+    # Stapled twice: the second ticket goes after the first.
+    assert _trailing(raw + _staple(b"one") + _staple(b"two")) == []
+    assert _trailing(raw + _staple(b"ticket") + b"JUNK") == [0]
+    assert _trailing(raw + b"JUNK" + _staple(b"ticket")) == [0]
+
+
+def test_a_name_listed_twice_is_reported_as_no_writers() -> None:
+    raw = write_xar(
+        [
+            XarFile("a", data=b"one"),
+            XarFile("b", data=b"bee"),
+            XarFile("./a", data=b"two"),
+        ]
+    )
+    with _open(raw) as reader:
+        members = reader.members()
+        assert reader.read("a") == b"two"
+    codes = [[d.code for d in member.diagnostics] for member in members]
+    assert codes[:2] == [[], []]
+    assert set(codes[2]) == {
+        DiagnosticCode.MEMBER_NAME_DUPLICATE,
+        DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED,
+    }
+
+
+def test_a_directory_listed_twice_is_not_reported() -> None:
+    raw = write_xar(
+        [
+            XarFile("d", type="directory", children=[XarFile("a", data=b"one")]),
+            XarFile("d", type="directory", children=[XarFile("b", data=b"two")]),
+        ]
+    )
+    with _open(raw) as reader:
+        assert [m.name for m in reader.members()] == ["d/", "d/a", "d/", "d/b"]
+        assert reader.diagnostics.total_count == 0
 
 
 def test_a_hard_link_written_before_its_original_waits_for_it() -> None:

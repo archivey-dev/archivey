@@ -23,7 +23,9 @@ as in every format archivey reads.
 
 Hard links are files that share a device and inode number. binary and odc store the
 data with every link; this reader lists the first as a ``FILE`` and the later ones as
-``HARDLINK`` members to it, whose copy of the data is skipped. newc and crc store the
+``HARDLINK`` members to it, whose copy of the data is skipped. Those variants keep few
+bits of the inode number, so two unrelated files can share one: a later file whose data
+has another size than the first's is a ``FILE`` of its own. newc and crc store the
 data with the **last** link only, the earlier ones empty. archivey's hard links name an
 earlier member only, so the reader holds the empty links back until the link with the
 data arrives, yields that one as the ``FILE``, then the held ones as ``HARDLINK``
@@ -272,11 +274,12 @@ class Sum32:
 
 @dataclass
 class _LinkGroup:
-    """The links of one newc file seen so far: the latest member that carried data,
-    once one has arrived (a later empty link names it), and the empty links held back
-    until one does."""
+    """The links of one file seen so far: the latest member that was yielded as the
+    file (a later empty link names it); in binary and odc, the first one of each size;
+    and in newc and crc, the empty links held back until the data arrives."""
 
     name: str | None = None
+    by_size: dict[int, str] = field(default_factory=dict)
     held: list[tuple[ArchiveMember, _Scan | None]] = field(default_factory=list)
 
 
@@ -468,13 +471,19 @@ class CpioReader(SequentialReader):
                 group = groups.setdefault(key, _LinkGroup())
                 # A conforming newc or crc writer stores the data with one link only.
                 # A later name that carries data of its own anyway is read as a file
-                # of its own, as GNU cpio's copy-in and 7-Zip extract it.
-                own_data = size > 0 and self._defers_link_data(header)
+                # of its own, as GNU cpio's copy-in and 7-Zip extract it. binary and
+                # odc repeat the data with every link, so data of a size the group
+                # does not have yet is another file, whose inode number, cut to 16 or
+                # 18 bits, is the same.
+                own_data = size > 0 and (
+                    self._defers_link_data(header) or size not in group.by_size
+                )
                 if group.name is not None and not own_data:
                     # A later link of a file already yielded. binary and odc repeat
-                    # the data here, which is skipped as the span's unread bytes.
+                    # the data here, which is skipped as the span's unread bytes; afio
+                    # leaves it out.
                     member.type = MemberType.HARDLINK
-                    member.link_target = group.name
+                    member.link_target = group.by_size.get(size, group.name)
                     member.size = None
                 elif size == 0 and self._defers_link_data(header):
                     # newc keeps the data with the last link: hold this one back,
@@ -494,6 +503,8 @@ class CpioReader(SequentialReader):
                     # The link that is yielded as the FILE: the first one in binary
                     # and odc, the one carrying the data in newc and crc.
                     group.name = member.name
+                    if not self._defers_link_data(header):
+                        group.by_size[size] = member.name
             if scan is not None:
                 scan.report(salvage, member)
             yield MemberSpan(member, size, self._digests(header, member))

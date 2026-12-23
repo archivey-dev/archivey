@@ -23,8 +23,9 @@ SquashFS and ar are.
 | Contract | [Guarantees](#guarantees) below, with the tests in §3. No OpenSpec spec |
 
 Not here, though a reader might look for it: the header reserve area (where Authenticode
-signatures of signed cabinets live) is skipped, not read; bytes after `cbCabinet` are not
-looked at; a cabinet embedded in an executable is not searched for.
+signatures of signed cabinets are placed from) is read only to find where a signature
+sits, and the signature is not checked; a cabinet embedded in an executable is not
+searched for.
 
 ## Guarantees
 
@@ -70,6 +71,7 @@ here. The tests in the file §3 names explore each row's cases.
 | Guarantee | Why |
 | --- | --- |
 | A damaged or cut folder fails only the members whose bytes reach the damage: the members before it in the folder still read. A cut cabinet raises `TruncatedError` for what the cut removes | A caller keeps every intact member (DR-2) |
+| Bytes after the end the header declares are reported as `ARCHIVE_TRAILING_DATA` when one of the first 1 MiB is not zero, and `DiagnosticPolicy.STRICT` refuses the cabinet. The signature of a signed cabinet is not counted | Something was appended to the cabinet, or it was cut out of a larger file, and the caller should hear of it (DR-3). Signed cabinets are ordinary, so they must open under `STRICT` |
 | LZX streams decode as libmspack's `lzxd.c` decodes them (what cabextract reads), and one that `lzxd.c` refuses raises `CorruptionError` or `TruncatedError`. The one exception: a tree that overfills its code space with a code longer than `lzxd.c`'s first table level is refused, where `lzxd.c` decodes on | No other LZX reference is widely available, so agreeing with it is how a cabinet reads the same everywhere (DR-6). Past such a tree `lzxd.c`'s output is wrong, and no encoder writes one (§2.4) |
 | The block tables the reader keeps count against `ListingLimits.max_metadata_bytes` as they are read, and an LZX window larger than `DecoderLimits.max_decoder_memory` raises `ResourceLimitError` before a member of its folder opens | Folders may all name one run of block headers, so a small cabinet could otherwise ask for unbounded memory. Both costs need a public limit a caller can raise (DR-9) |
 
@@ -313,6 +315,13 @@ are added.)
   (the generic `MEMBER_NAME_DUPLICATE` then stops, since it compares only current
   members). Reopen if a real writer is found that repeats names in a cabinet.
 
+- **Bytes after the cabinet are reported, a signature is not.** The maintainer's call
+  (davi, 2026-12-23), so that CAB follows DR-3 as ZIP, 7z, RAR, TAR and ISO do. A signed
+  cabinet has a 20-byte header reserve area holding the marker `0x00100000`, the offset
+  of the signature and its length (osslsigncode's `cab.c`; checked on Microsoft's
+  `wsusscn2.cab`), and the signature follows `cbCabinet`. The reader skips exactly that
+  span, so bytes before or after the signature are still reported. Rejected: skipping
+  everything after a signed cabinet, which would hide what is appended to one.
 - **A name listed twice is reported as unexpected, and `STRICT` refuses it.** The
   maintainer's call (davi, 2026-11-11). A cabinet has no append, update or file
   versions, so no writer lists a name twice, unlike TAR (`tar -r`) or cabal sdists,
@@ -324,7 +333,6 @@ are added.)
   cabinet; the default policy lists it. Each such entry also reports
   `MEMBER_NAME_DUPLICATE`, from the check every format runs: accepted, since that code
   carries the earlier member's id and a caller who already raises on it keeps working.
-  `MEMBER_NAME_DUPLICATE_UNEXPECTED` is not CAB's own: another format with no way to
-  repeat a name, such as XAR, can report it. Rejected: dropping the generic report for
-  CAB (its spec says every format reports it), and putting `MEMBER_NAME_DUPLICATE`
-  itself in `STRICT` (that refuses appended tarballs).
+  `MEMBER_NAME_DUPLICATE_UNEXPECTED` is not CAB's own: XAR reports it too. Rejected:
+  dropping the generic report for CAB (its spec says every format reports it), and
+  putting `MEMBER_NAME_DUPLICATE` itself in `STRICT` (that refuses appended tarballs).

@@ -15,9 +15,12 @@ The reader reads the whole TOC at open, bounded by ``max_metadata_bytes`` before
 decoded and by ``max_members`` while it is parsed, and checks its checksum. The XML is
 parsed with expat, refusing a document type declaration, so no entity is ever
 expanded. A member's data is decoded through archivey's codecs, refusing any byte
-after the end of its stream, and checked against its extracted checksum. This reader
-lists a package's ``Payload`` (a gzip or pbzx CPIO) as one file; ``pkg_reader`` expands
-it. Handbook page: ``dev-docs/formats/xar.md``.
+after the end of its stream, and checked against its extracted checksum. The archive
+ends where the furthest heap range the TOC names does; a notarization ticket stapled
+after it is skipped, and any other bytes are reported
+(:meth:`XarReader._report_trailing_data`). This reader lists a package's ``Payload`` (a
+gzip or pbzx CPIO) as one file; ``pkg_reader`` expands it. Handbook page:
+``dev-docs/formats/xar.md``.
 """
 
 from __future__ import annotations
@@ -36,9 +39,11 @@ from typing import TYPE_CHECKING, NamedTuple
 from xml.parsers import expat
 
 from archivey.diagnostics import (
+    ArchiveEofContext,
     DiagnosticCode,
     DigestContext,
     MemberTimestampContext,
+    UnexpectedNameDuplicateContext,
     UnknownMemberTypeContext,
 )
 from archivey.exceptions import (
@@ -148,6 +153,15 @@ _MAX_DEPTH = 2048
 # attributes and not with a long value, which costs only its own bytes. Honest tags
 # have a handful of attributes and are a few hundred bytes long.
 _MAX_TAG_PIECES = 65536
+# One end of a notarization ticket Apple's stapler appends to a signed package: a
+# terminator right after the archive, the ticket, then a trailer that gives the
+# ticket's length. Little-endian: magic, version, type, length, unused.
+_STAPLE = struct.Struct("<4sHHII")
+_STAPLE_MAGIC = b"t8lr"
+_STAPLE_TERMINATOR = 1
+_STAPLE_TICKET = 2
+# Stapling again appends another ticket. More than this many is no package's.
+_MAX_STAPLES = 16
 # A tag (or a comment or processing instruction, which honest TOCs keep short) of
 # more than ``_MAX_TAG_PIECES`` pieces. ``<`` cannot appear in an attribute value,
 # but ``>`` can, so quoted values are taken whole. Each piece starts with a different
@@ -196,6 +210,9 @@ class _Toc(NamedTuple):
     entries: list[_Entry]
     checksum: tuple[str, int, int] | None
     """The TOC checksum's style, heap offset and size."""
+    heap_end: int
+    """Where the furthest heap range any element names ends, from the start of the
+    heap: file data, extended attributes, the TOC checksum and signatures alike."""
 
 
 class _Frame:
@@ -256,6 +273,10 @@ class _TocParser:
         self._name_base64 = False
         # The fields of <toc><checksum> while it is open.
         self._toc_checksum: dict[str, str] | None = None
+        # The <offset>, <length> and <size> of each open element that has any, by its
+        # depth, and the furthest end they gave.
+        self._ranges: dict[int, dict[str, str]] = {}
+        self._heap_end = 0
         self._charged = 0
         self._budget = context.config.listing_limits.max_metadata_bytes
 
@@ -295,7 +316,7 @@ class _TocParser:
                 f"the XAR table of contents is not XML: {exc}"
             ) from None
         entries = [entry for entry in self._entries if entry is not None]
-        return _Toc(entries, self.checksum)
+        return _Toc(entries, self.checksum, self._heap_end)
 
     @staticmethod
     def _refuse_doctype(*_args: object) -> None:
@@ -346,6 +367,11 @@ class _TocParser:
         self._text.clear()
         self._stack.pop()
         parent = self._stack[-1] if self._stack else None
+        depth = len(self._stack)
+        if name in _DATA_FIELDS:
+            self._ranges.setdefault(depth, {})[name] = text
+        elif self._ranges:
+            self._close_range(self._ranges.pop(depth + 1, None))
         if name == "file" and self._files and parent in ("toc", "file"):
             self._finish_file(self._files.pop())
             return
@@ -367,6 +393,19 @@ class _TocParser:
             frame.digest = text.strip()
         elif parent == "file" and name == "data":
             frame.has_data = True
+
+    def _close_range(self, fields: dict[str, str] | None) -> None:
+        """An element that held ``fields`` ended: the heap range they give, if any.
+        ``<length>`` is what is stored, where an element has it beside ``<size>``."""
+        if fields is None or "offset" not in fields:
+            return
+        try:
+            offset = int(fields["offset"])
+            length = int(fields.get("length", fields.get("size", "")))
+        except ValueError:
+            return  # a file's data or the TOC checksum raises where it is read
+        if offset >= 0 and length > 0:
+            self._heap_end = max(self._heap_end, offset + length)
 
     def _set_path(self, frame: _Frame, text: str) -> None:
         if frame.path is not None:
@@ -543,6 +582,7 @@ class XarReader(IndexedReader[_Location]):
         toc = _TocParser(context).parse(xml)
         self._check_toc(toc, stored)
         self._entries = toc.entries
+        self._report_trailing_data(toc, stored)
 
     def _read(self, pos: int, length: int, what: str) -> bytes:
         try:
@@ -551,6 +591,56 @@ class XarReader(IndexedReader[_Location]):
             raise TruncatedError(
                 f"the XAR archive ends inside {what} at offset {pos}"
             ) from None
+
+    def _report_trailing_data(self, toc: _Toc, stored: bytes) -> None:
+        """Report a non-zero byte after the furthest heap range the TOC names, unless
+        what follows is a stapled notarization ticket or what libarchive's writer
+        (``bsdtar --format xar``) leaves there: it copies as many bytes too many as
+        the TOC checksum has, the first ones of the compressed TOC."""
+        end = self._heap + toc.heap_end
+        found = self._source.first_nonzero(end)
+        if found is None:
+            return
+        extra = stored[: toc.checksum[2]] if toc.checksum is not None else b""
+        if extra and self._source.read_at(end, len(extra)) == extra:
+            end += len(extra)
+            found = self._source.first_nonzero(end)
+        if found is None or self._is_stapled(end):
+            return
+        self._context.report(
+            DiagnosticCode.ARCHIVE_TRAILING_DATA,
+            f"The XAR archive's table of contents names nothing past byte {end}, and a "
+            f"non-zero byte follows at {found} (this file may hold something appended "
+            "to the archive)",
+            ArchiveEofContext(
+                format="xar",
+                expected_marker="zeros_to_eof",
+                observed_bytes=found - end,
+                observed_kind="nonzero",
+            ),
+        )
+
+    def _is_stapled(self, end: int) -> bool:
+        """Whether the file from ``end`` on is stapled notarization tickets, read
+        backwards from the file's end as Apple's tools find one."""
+        at = self._source.size
+        for _ in range(_MAX_STAPLES):
+            if at is None or at - 2 * _STAPLE.size < end:
+                return False
+            magic, _version, kind, length, _unused = _STAPLE.unpack(
+                self._source.read_exact(at - _STAPLE.size, _STAPLE.size)
+            )
+            at -= 2 * _STAPLE.size + length
+            if magic != _STAPLE_MAGIC or kind != _STAPLE_TICKET or at < end:
+                return False
+            magic, _version, kind, length, _unused = _STAPLE.unpack(
+                self._source.read_exact(at, _STAPLE.size)
+            )
+            if magic != _STAPLE_MAGIC or kind != _STAPLE_TERMINATOR or length:
+                return False
+            if at == end:
+                return True
+        return False
 
     def _checksum_name(self, algorithm: int, header_size: int) -> str | None:
         """The TOC checksum algorithm the header names, as a ``hashlib`` name, or
@@ -595,6 +685,25 @@ class XarReader(IndexedReader[_Location]):
 
     @override
     def iter_members(self) -> Iterator[MemberRecord[_Location]]:
+        # Every name listed so far, normalized as the listing presents it.
+        listed: set[str] = set()
+        for record in self._records():
+            member = record.member
+            name = self._context.normalize_name(member.name, member.type)
+            if name in listed and not member.is_dir:
+                self._context.report(
+                    DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED,
+                    f"XAR member {quoted(member.name)} has the name of a member listed "
+                    "before it. A XAR archive has no way to update or append a file, so "
+                    "no writer makes this: the member listed later supersedes the "
+                    "earlier one.",
+                    UnexpectedNameDuplicateContext(format="xar"),
+                    member=member,
+                )
+            listed.add(name)
+            yield record
+
+    def _records(self) -> Iterator[MemberRecord[_Location]]:
         by_id: dict[str, ArchiveMember] = {}
         # A hard link names an earlier member, and bsdtar can write one before the
         # entry that holds the data: such a link waits for it.
