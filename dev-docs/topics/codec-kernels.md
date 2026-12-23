@@ -138,11 +138,11 @@ public names: `call.speedup("lzo1x")`, which records `archivey_speedups` itself,
 
 ### 2.2 The Python twins (`kernels/python/`)
 
-One module per package module, except `crc16_arc`, `lzh`, `lzw`, `lzx` and `zip_legacy`:
-their Python decoders already have the package's API and live with their formats
-(`lha.crc16_arc`, `lzh_decoder.py`, `unix_compress_decoder.py` and
-`zip_methods_decoder.py` in `archivey_legacy_formats`; `lzx_decoder.py` in
-`archivey_package_formats`). Core never loads those: `kernels.crc16_arc`, `kernels.lzw`,
+One module per package module, except `adc`, `crc16_arc`, `lzfse`, `lzh`, `lzvn`, `lzw`,
+`lzx` and `zip_legacy`: their Python decoders live with their formats (`lha.crc16_arc`,
+`lzh_decoder.py`, `unix_compress_decoder.py` and `zip_methods_decoder.py` in
+`archivey_legacy_formats`; `lzx_decoder.py` in `archivey_package_formats`;
+`adc_decoder.py` and `lzfse_decoder.py` in `archivey_dmg`). Core never loads those: `kernels.crc16_arc`, `kernels.lzw`,
 `speedup("lzh")` and `speedup("zip_legacy")` give `None` when the package cannot run,
 and the format calls its own. Most other twins are thin adapters: the decoder itself
 stays where it was, and the twin gives it the package's API.
@@ -153,8 +153,6 @@ stays where it was, and the twin gives it the package's API.
 | `python.filters` | `streams/codecs/arm64_filter.py`, `riscv_filter.py` |
 | `python.lzo1x` | `streams/codecs/lzo_decoder.py` |
 | `python.bcj2` | its own decoder (the core moved into the twin) |
-| `python.adc` | `archivey_dmg/adc_decoder.py` |
-| `python.lzfse`, `python.lzvn` | `archivey_dmg/lzfse_decoder.py` |
 
 A twin raises archivey's errors directly. It reads any buffer (`bytes`, `bytearray`,
 `memoryview`) as its bytes, as the package does.
