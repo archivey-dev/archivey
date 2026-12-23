@@ -1,4 +1,4 @@
-"""Install the TestPyPI trial as a user would, five ways, and read one file of each format."""
+"""Install the TestPyPI trial as a user would, in each way a user might, and read one file of each format."""
 import os, subprocess, sys, tempfile, venv
 from pathlib import Path
 V = sys.argv[1]
