@@ -592,7 +592,9 @@ def _probe_inner_container(
         raise source.source_error
     found = candidates.match(head, named=named, always_probe=always_probe)
     if workspace is not None:
-        # Charged on every path: a decode that ran and then failed did the work too.
+        # Charged whenever this returns: a decode that ran and then failed did the work
+        # too. The source error raised above ends the detection, so nothing reads the
+        # receipt.
         workspace.charge_decode(
             input_bytes=source.consumed,
             output_bytes=len(head),

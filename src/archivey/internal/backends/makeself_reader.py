@@ -128,8 +128,9 @@ _BARE = re.compile(
     rb"""|(?<![ \t;&|()\n])\#|(?<=[ \t;&|()\n])\#[^\n]*+)*+""",
     re.DOTALL,
 )
-# What ends a word outside quotes: after it the shell runs a command, or a second word,
-# with the variable set for that command alone.
+# What ends a word outside quotes. Most often a command follows, and the shell sets the
+# variable for that command alone. The variable is not kept then, nor in the rare case
+# where only blanks, a ``;`` or a comment follow, though the shell keeps it there.
 _WORD_END = re.compile(rb"[ \t;&|<>()]")
 # A plain ``NAME=`` for a used variable where the parse does not read assignments:
 # indented, after a ``;`` or ``export``, unquoted. makeself writes each used variable
@@ -621,7 +622,7 @@ class _VariableParser:
         self._at = 0
         self._quote = 0
         # The value the shell gives a ``_SHOWN`` variable; ``None`` when it is not
-        # kept, or the line ends its word and so sets it for one command only.
+        # kept, or a ``_WORD_END`` byte follows its word.
         self._word: bytearray | None = None
 
     def feed(self, buffer: bytearray) -> bool:
@@ -857,6 +858,7 @@ def _required(variables: dict[bytes, bytes], name: bytes) -> bytes:
     return value
 
 
+# Digits a count, size or checksum may have (:func:`_number` has the reason).
 _MAX_DIGITS = 40
 
 
