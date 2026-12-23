@@ -48,6 +48,7 @@ import zlib
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, Protocol, cast
 
+from archivey.cost import ListingCost
 from archivey.diagnostics import (
     ArchiveEofContext,
     DiagnosticCode,
@@ -459,7 +460,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
     """One open ARJ archive."""
 
     # The listing walks the headers through the file: there is no index.
-    member_list_upfront = False
+    listing_cost = ListingCost.REQUIRES_SCANNING
 
     def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
         source = _payload(source)

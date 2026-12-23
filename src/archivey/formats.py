@@ -83,6 +83,7 @@ from typing import (
 )
 
 from archivey.config import ArchiveyConfig, DecoderLimits
+from archivey.cost import ListingCost
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import (
     DiagnosticCode,
@@ -2154,17 +2155,13 @@ class IndexedReader(FormatReader, Generic[LocatorT]):
     :class:`FormatReader` for the thread rules).
     """
 
-    member_list_upfront: ClassVar[bool] = True
-    """``True`` when the member list is read from an index without a scan of the
-    archive; ``False`` when :meth:`iter_members` walks headers through the file."""
-
-    listing_decompresses: ClassVar[bool] = False
-    """``True`` when :meth:`iter_members` decompresses the archive's data to find the
-    members (a macOS package, whose files are inside compressed payloads). The cost
-    receipt then says the listing needs decompression, whatever
-    :attr:`member_list_upfront` is, and archivey does not treat the list as cheap to
-    read. A reader that decompresses only an index, or that reads headers lying between
-    compressed data, leaves it ``False``."""
+    listing_cost: ClassVar[ListingCost] = ListingCost.INDEXED
+    """What :meth:`iter_members` does to find the members, for the cost receipt:
+    ``INDEXED`` reads an index, ``REQUIRES_SCANNING`` walks headers through the file,
+    and ``REQUIRES_DECOMPRESSION`` decompresses the archive's data (a macOS package,
+    whose files are inside compressed payloads). A reader that decompresses only the
+    index is ``INDEXED``. archivey takes the list as cheap to read only when this is
+    ``INDEXED``."""
 
     @abstractmethod
     def iter_members(

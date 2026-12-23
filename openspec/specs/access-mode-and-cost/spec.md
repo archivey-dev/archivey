@@ -349,7 +349,7 @@ pipe → `REQUIRES_SCANNING`+`DIRECT`+`FORWARD_ONLY` (members found by local hea
 | ZIP on a pipe, `pipe=True` | `listing_cost=REQUIRES_SCANNING`, `access_cost=DIRECT`, `stream_capability=FORWARD_ONLY` |
 | `.tar.gz` | `REQUIRES_DECOMPRESSION` + `SOLID` |
 | macOS package (`.pkg`) | `REQUIRES_DECOMPRESSION` + `SOLID`: its files are listed from inside compressed payloads |
-| An `IndexedReader` plugin with `listing_decompresses = True`, whatever its `member_list_upfront` | `REQUIRES_DECOMPRESSION`; no member list from a peek before a pass has listed them |
+| An `IndexedReader` plugin | The `listing_cost` its reader class declares, `INDEXED` by default; for any other value, no member list from a peek before a pass has listed them |
 | Same plain tar: file vs pipe | `stream_capability` SEEKABLE vs FORWARD_ONLY; `access_cost=DIRECT` both |
 | Solid 7z, multiple folders | `info.is_solid`, `access_cost=SOLID`, `solid_block_count` = folder count |
 

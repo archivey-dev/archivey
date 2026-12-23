@@ -1706,9 +1706,7 @@ class IndexedReaderAdapter(_PluginAdapter):
         if not isinstance(reader, IndexedReader):
             self._wrong_reader(reader, "open", "an IndexedReader")
         self._indexed = reader
-        self._MEMBER_LIST_UPFRONT = (
-            reader.member_list_upfront and not reader.listing_decompresses
-        )
+        self._MEMBER_LIST_UPFRONT = reader.listing_cost is ListingCost.INDEXED
         return reader
 
     def _marked_view(self, start: int, length: int | None) -> BinaryIO:
@@ -1726,14 +1724,8 @@ class IndexedReaderAdapter(_PluginAdapter):
 
     @override
     def _cost(self, info: ReaderArchiveInfo) -> CostReceipt:
-        if self._indexed.listing_decompresses:
-            listing = ListingCost.REQUIRES_DECOMPRESSION
-        elif self._indexed.member_list_upfront:
-            listing = ListingCost.INDEXED
-        else:
-            listing = ListingCost.REQUIRES_SCANNING
         return CostReceipt(
-            listing_cost=listing,
+            listing_cost=self._indexed.listing_cost,
             access_cost=AccessCost.SOLID if info.is_solid else AccessCost.DIRECT,
             stream_capability=StreamCapability.SEEKABLE,
             solid_block_count=None,

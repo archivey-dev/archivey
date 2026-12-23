@@ -984,7 +984,7 @@ def test_a_probe_that_answers_with_no_verdict_is_no_match(
 
 def test_archive_info_fields(toya: ArchiveFormat, tmp_path: Path) -> None:
     class Solid(ToyReader):
-        member_list_upfront = False
+        listing_cost = archivey.cost.ListingCost.REQUIRES_SCANNING
 
         def archive_info(self) -> ReaderArchiveInfo:
             return ReaderArchiveInfo(is_solid=True, extra={"solid.blocks": 1})
@@ -1002,22 +1002,22 @@ def test_archive_info_fields(toya: ArchiveFormat, tmp_path: Path) -> None:
         assert reader.info.cost.listing_cost is archivey.cost.ListingCost.INDEXED
 
 
-@pytest.mark.parametrize("upfront", [True, False])
-def test_a_listing_that_decompresses_says_so(
-    clean_registry: None, tmp_path: Path, upfront: bool
+@pytest.mark.parametrize("declared", archivey.cost.ListingCost)
+def test_a_reader_declares_its_listing_cost(
+    clean_registry: None, tmp_path: Path, declared: archivey.cost.ListingCost
 ) -> None:
-    class Decompressing(ToyReader):
-        member_list_upfront = upfront
-        listing_decompresses = True
+    class Declaring(ToyReader):
+        listing_cost = declared
 
-    _plugin_with("decompressing", reader=Decompressing)
-    path = _write(tmp_path, build_toya(_ENTRIES), "t.decompressing")
-    with open_archive(path, format="decompressing") as reader:
+    _plugin_with("declaring", reader=Declaring)
+    path = _write(tmp_path, build_toya(_ENTRIES), "t.declaring")
+    with open_archive(path, format="declaring") as reader:
         cost = reader.info.cost
-        assert cost.listing_cost is archivey.cost.ListingCost.REQUIRES_DECOMPRESSION
+        assert cost.listing_cost is declared
         assert cost.access_cost is archivey.cost.AccessCost.DIRECT
-        # Not listed by a peek, which must stay cheap.
-        assert reader.members_report_if_available() is None
+        # A peek must stay cheap, so it lists the members only from an index.
+        peeked = reader.members_report_if_available() is not None
+        assert peeked is (declared is archivey.cost.ListingCost.INDEXED)
 
 
 def test_archive_info_errors_are_translated(
