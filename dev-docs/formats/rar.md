@@ -1244,7 +1244,7 @@ two signals:
 | Signal | Mapped to | Note |
 | --- | --- | --- |
 | exit 11 | `EncryptionError` | RARLAB's bad-password code |
-| exit 2, 3 or 11 of a pass whose run holds a member with a damaged encryption record | pass | `unrar` fails there whatever the password: 7.00 exits 11, 7.23 exits 2. The listing reports the damage |
+| exit 2, 3 or 11 of a pass over an archive that lists a member with a damaged encryption record | pass | `unrar` fails there whatever the password: 7.00 exits 11, 7.23 exits 2. The listing reports the damage, and each member is still checked on its own |
 | exit 2 or 3, zero bytes out, password that nothing confirmed | `EncryptionError` | RAR4 reports a wrong password this way rather than as 11. A genuinely corrupt encrypted member that also emits nothing is mislabelled; the bias is deliberate, since a caller cannot make progress on either without the right password |
 | exit 2 or 3, some bytes out, no hash, password that nothing confirmed | `EncryptionError` | It names both causes, as a digest mismatch does |
 | exit 2 or 3 | `CorruptionError` | **Only when archivey has no hash of its own.** A member with a CRC32 or BLAKE2sp is verified here, and that check is authoritative — `unrar`'s code is suppressed to avoid legacy-format false positives |
