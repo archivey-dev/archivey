@@ -585,6 +585,19 @@ def test_a_check_that_fails_says_no(
     assert "zoo_plugin.pkg:is_package" in caplog.text
 
 
+@pytest.mark.parametrize(
+    "call", ["peek(14, -1)", "peek(-1)", "peek('x')", "peek(1 << 70)"]
+)
+def test_a_check_with_a_bad_read_says_no(
+    site: Path, caplog: pytest.LogCaptureFixture, call: str
+) -> None:
+    """The mistake is the check's: it is not what the source raised."""
+    _install_refining(site, PKG.replace("return peek", f"return {call} or peek"))
+    with caplog.at_level("WARNING", logger="archivey.detection"):
+        assert detect_format(io.BytesIO(PACKAGE_DATA)).format == ZOO
+    assert "zoo_plugin.pkg:is_package" in caplog.text
+
+
 @pytest.mark.parametrize("catches", [False, True])
 def test_what_the_source_raises_in_a_check_ends_the_detection(
     site: Path, caplog: pytest.LogCaptureFixture, catches: bool

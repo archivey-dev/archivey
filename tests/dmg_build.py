@@ -1596,8 +1596,8 @@ def dmg_of(
 
 # ── Encrypted images (encrcdsa v2) ───────────────────────────────────────────────────
 
-# The field values every hdiutil fixture holds (macOS 26); ``dmg_encrypted`` documents
-# the layout.
+# The field values every hdiutil fixture holds (macOS 26);
+# ``archivey_dmg.encrypted_image`` documents the layout.
 ENCRYPTED_HEADER = struct.Struct(">8s7I16sIQQI")
 KEY_ENTRY = struct.Struct(">IQQ")
 PASSWORD_BLOB = struct.Struct(">4I32sI32s5I")

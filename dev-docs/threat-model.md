@@ -852,14 +852,14 @@ candidate, cached on the reader (`archivey_package_formats/makeself.py` `_derive
 because a crafted header can name many payloads. An encrypted DMG states its PBKDF2
 count in each key entry, with no cap in the format (macOS writes 370,370 to 454,545,
 timed to the machine); each entry is charged per candidate before its derivation
-(`dmg_encrypted.py` `Unlocker._unwrap`), and a header holds at most 16 entries, so the
-default budget admits about 70 candidates on a fixture. ZIP AES's fixed 1000 rounds and
-makeself's one `EVP_BytesToKey` round are not counted. The budget is in rounds, not
-derivations, because a derivation count would either refuse honest per-member salting or
-admit hostile archives depending on declared cost. A spent budget raises
-`ResourceLimitError`, which the RAR header walks let through so candidate iteration
-stops rather than reading it as a wrong password. A stricter preset (`2**24`) is
-recorded in [`IDEAS.md`](IDEAS.md).
+(`archivey_dmg/encrypted_image.py` `Unlocker._unwrap`), and a header holds at most 16
+entries, so the default budget admits about 70 candidates on a fixture. ZIP AES's fixed
+1000 rounds and makeself's one `EVP_BytesToKey` round are not counted. The budget is in
+rounds, not derivations, because a derivation count would either refuse honest
+per-member salting or admit hostile archives depending on declared cost. A spent budget
+raises `ResourceLimitError`, which the RAR header walks let through so candidate
+iteration stops rather than reading it as a wrong password. A stricter preset (`2**24`)
+is recorded in [`IDEAS.md`](IDEAS.md).
 
 **Tests.** `tests/test_key_derivation_budget.py`.
 

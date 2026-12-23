@@ -18,7 +18,12 @@ import pytest
 from archivey import ArchiveFormat, StreamFormat, detect_format
 from archivey.detection import DetectionConfidence
 from archivey.exceptions import FormatDetectionError
-from archivey.internal.hint_checks import arj_main_header, binary_cpio
+from archivey.internal.hint_checks import (
+    arj_main_header,
+    binary_cpio,
+    lha_member,
+    raw_cd_image,
+)
 from archivey.internal.sfx import HitOutcome
 from tests.arj_util import archive as arj_archive
 from tests.conftest import requires
@@ -40,6 +45,14 @@ def test_the_binary_cpio_check_answers_with_a_verdict() -> None:
     assert binary_cpio(data[:25]) is DetectionConfidence.REJECTED
     assert binary_cpio(b"\xc7\x71" + b"\0" * 30) is DetectionConfidence.REJECTED
     assert binary_cpio(b"not a cpio archive at all") is DetectionConfidence.REJECTED
+
+
+def test_the_raw_cd_check_goes_by_a_whole_sector_header() -> None:
+    sync = b"\0" + b"\xff" * 10 + b"\0"
+    assert raw_cd_image(sync + bytes(12)) == "a raw CD sector image"
+    assert raw_cd_image(sync + bytes(11)) is None
+    assert raw_cd_image(b"\0" * 64) is None
+    assert raw_cd_image(b"") is None
 
 
 _SCRIPT = """
@@ -180,3 +193,43 @@ def test_the_arj_check_refuses_a_header_that_does_not_hold(damage: str) -> None:
         data[4 + 6] = 0
         data[4 + size : 8 + size] = zlib.crc32(data[4 : 4 + size]).to_bytes(4, "little")
     assert verdict() is HitOutcome.NOT_THIS_FORMAT
+
+
+def _lha(level: int) -> bytes:
+    return lha_archive([Member(n, b"data " * 9, "-lh0-", level) for n in (b"a", b"b")])
+
+
+def _lha_verdict(data: bytes, remaining: int | None = None) -> HitOutcome:
+    return lha_member(lambda n: data[:n], len(data) if remaining is None else remaining)
+
+
+@pytest.mark.parametrize("level", [0, 1, 2, 3])
+def test_the_lha_check_takes_each_header_level(level: int) -> None:
+    data = _lha(level)
+    assert _lha_verdict(data) is HitOutcome.VALID
+    # Padding after the end byte is not data; anything else may be another archive.
+    assert _lha_verdict(data + b"\0\x1a" * 9) is HitOutcome.VALID
+    assert _lha_verdict(data + b"code") is HitOutcome.VALID_SHORT
+    # The first member's data runs past the source.
+    assert _lha_verdict(data[:60]) is HitOutcome.DAMAGED
+    second = data.index(b"-lh0-", 7)
+    broken = data[:second] + b"?" + data[second + 1 :]
+    assert _lha_verdict(broken) is HitOutcome.DAMAGED
+
+
+def test_the_lha_check_refuses_a_header_that_does_not_hold() -> None:
+    for level, at, value in (
+        (0, 1, 0xFF),  # the header's sum
+        (1, 1, 0xFF),
+        (0, 21, 0xFF),  # a name longer than the header
+        (2, 24, 0xFF),  # a first extended header longer than the header
+        (3, 24, 0),  # a header shorter than its fixed part
+        (3, 0, 5),  # the size of a size field, always 4
+        (2, 20, 4),  # no such level
+        (2, 2, 0),  # no method
+    ):
+        data = bytearray(_lha(level))
+        assert data[at] != value
+        data[at] = value
+        verdict = _lha_verdict(bytes(data))
+        assert verdict is HitOutcome.NOT_THIS_FORMAT, (level, at)
