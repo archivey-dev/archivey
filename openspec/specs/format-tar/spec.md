@@ -8,9 +8,8 @@ or archivey's decompressor for the codec. TAR has no central directory: listing 
 headers sequentially, and compressed variants are solid streams.
 
 This spec covers member metadata, member names, the header encodings and salvage mode.
-Cost, the end of the archive, trailing bytes, damaged headers, sparse files, hard links
-and concurrent reads have their contract on the handbook page
-(`dev-docs/formats/tar.md`, Guarantees).
+Cost, the end of the archive, trailing bytes, damaged headers and sparse files have
+their contract on the handbook page (`dev-docs/formats/tar.md`, Guarantees).
 
 ## Related specs
 

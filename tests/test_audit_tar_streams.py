@@ -29,7 +29,7 @@ from archivey import (
     open_archive,
 )
 from archivey.config import AcceleratorMode, DecoderLimits, ListingLimits
-from archivey.diagnostics import DiagnosticCode
+from archivey.diagnostics import DiagnosticCode, DigestContext
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -770,11 +770,12 @@ def test_compressed_tar_stream_checksum_after_trailer_is_not_dropped(
             io.BytesIO(data), format=_CODEC_FORMATS[codec], streaming=streaming
         ) as ar:
             _drain(ar)
-            return [
-                d.context.reason  # type: ignore[union-attr]
-                for d in ar.diagnostics.retained
-                if d.code is DiagnosticCode.DIGEST_UNVERIFIABLE
-            ]
+            reasons = []
+            for d in ar.diagnostics.retained:
+                if d.code is DiagnosticCode.DIGEST_UNVERIFIABLE:
+                    assert isinstance(d.context, DigestContext)
+                    reasons.append(d.context.reason)
+            return reasons
 
     if padding <= 1 * 2**20:
         with pytest.raises(CorruptionError):

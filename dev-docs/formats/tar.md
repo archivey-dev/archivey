@@ -21,7 +21,7 @@ keep the status; this page states the behaviour and links the row.
 | Optional | `[recommended]`: Zstd (`backports.zstd`, stdlib on 3.14+), LZ4 (`lz4`), Brotli (`brotli`). `[seekable]`: `rapidgzip`, a seek index for gzip and bzip2 |
 | Encryption | None in the format. A password is accepted in every form and never consulted; a concrete one emits `PASSWORD_ARGUMENT_UNUSED` |
 | Refuses | Random access on a non-seekable source · a start offset, so no prefixed or self-extracting tar · writing. Device, FIFO and socket members list as `OTHER` and are blocked at extraction by the shared filter |
-| Contract | Cost, the end of the archive, damage, sparse files, hard links and concurrent reads: [Guarantees](#guarantees) below. Member metadata, names, header encodings and salvage mode: the [`format-tar`](../../openspec/specs/format-tar/spec.md) spec |
+| Contract | Cost, the end of the archive, damage and sparse files: [Guarantees](#guarantees) below. Member metadata, names, header encodings and salvage mode: the [`format-tar`](../../openspec/specs/format-tar/spec.md) spec |
 
 **Four things a reader might expect and will not find.** `ArchiveInfo.member_count` is
 always `None`, because nothing short of the walk knows it (§1). Listing a `.tar.gz`
@@ -42,24 +42,26 @@ and salvage mode, whose contract is the
 public docs (`docs/formats.md`, TAR; the `DiagnosticCode` reference) change only
 together with them. Anything else on this page describes how the reader behaves today
 and may change. Behaviour every reader shares (how a listing that ends in an error
-delivers its members, listing limits, path safety, `OnError`) is not repeated here.
-"Both modes" means random access and a streaming pass, from a file or a pipe. The rows
-describe the default listing: salvage mode goes on past damage that ends it.
+delivers its members, listing limits, path safety, `OnError`, which member a hard link
+names and how it is extracted, concurrent reads) is not repeated here. "Both modes"
+means random access and a streaming pass, from a file or a pipe. The rows describe the
+default listing: salvage mode goes on past damage that ends it.
 
 **Cost and access**
 
 | Guarantee | Why |
 | --- | --- |
 | A plain tar reports `REQUIRES_SCANNING` and `DIRECT`; a compressed one, whatever its compressor, `REQUIRES_DECOMPRESSION` and `SOLID` | The caller chooses by cost before reading. There is no index, and compression wraps the whole archive (§1) |
-| `stream_members()` and `extract_all()`, called before the archive was listed, decode a compressed tar once, apart from the second pass that the hard links below can need. Opening members one by one can decode earlier bytes again | A listing before the pass would decode it twice |
-| Under `MemberStreams.CONCURRENT`, member streams of one reader can be read in turns or from several threads, and each gives its own bytes. On a compressed tar this gains no speed | The option promises correct bytes. There is one decompressor, so there is nothing to run in parallel |
+| `stream_members()` and `extract_all()`, called before the archive was listed, decode a compressed tar once. Opening members one by one can decode earlier bytes again | A listing before the pass would decode it twice |
+| `extract_all()` writes every hard link in that one pass. Only a selection that takes a link and leaves out its source costs a second one, however many such links there are | The source always comes before the link, so nothing has to be planned. A compressed tar is then decoded twice at most |
+| On a compressed tar, `MemberStreams.CONCURRENT` gains no speed | There is one decompressor, so there is nothing to run in parallel |
 
 **The end of the archive and damage**
 
 | Guarantee | Why |
 | --- | --- |
 | Both modes give the same members, and end in the same error or report, for the same bytes, except where a row or a rule names a forward-only limit | One archive gives one answer (DR-5) |
-| A header that does not parse, and that [Damaged header rules](#damaged-header-rules) do not follow, ends the listing with `CorruptionError` after the members before it, whatever the diagnostic policy and whatever comes after it. `extract_all()` writes those members first ([End rules](#end-rules) 1) | A complete tar never has one there, so a quiet end would hide the members behind it (DR-1). The members before it are whole (DR-2) |
+| A header that does not parse, and that [Damaged header rules](#damaged-header-rules) do not follow, ends the listing with `CorruptionError` after the members before it, whatever the diagnostic policy and whatever comes after it. What counts as such a header: [End rules](#end-rules) 1 | A complete tar never has one there, so a quiet end would hide the members behind it (DR-1). The members before it are whole (DR-2) |
 | An archive with no trailer, or with part of one, lists and reads, and reports `ARCHIVE_EOF_MARKER_MISSING`; `STRICT` refuses it | A complete tar written without a trailer and a tar cut exactly between two members are the same bytes, so neither "fine" nor "damaged" can be proved |
 | A zero block followed by a block that is not zero, after at least one member, is the same report with `expected_marker="second_zero_block"` | The members ended at the zero block, so the listing is whole. GNU tar and 7-Zip list it with a warning (DR-6; §6) |
 | A tar cut inside a header or inside member data raises `TruncatedError` when the walk or a read reaches the cut, whatever the policy. A read with a size returns the bytes before the cut, and the next read raises; a read with no size raises and returns nothing | The caller can keep what the archive has, and never takes part of a member for the whole |
@@ -73,15 +75,6 @@ describe the default listing: salvage mode goes on past damage that ends it.
 | --- | --- |
 | A sparse member reads as its logical bytes, with zeros in the holes, in the old GNU form and in PAX 0.0, 0.1 and 1.0 | The caller gets the file that was archived |
 | A map that is damaged raises `CorruptionError`; a sound map that archivey does not serve, with chunks out of order or overlapping, raises `UnsupportedFeatureError`. Neither error comes after some of the member's bytes ([Sparse rules](#sparse-rules)) | Wrong bytes in the right place look like a good file (DR-1). GNU tar reads the second kind, so it is not damage (DR-4; §6) |
-
-**Hard links**
-
-| Guarantee | Why |
-| --- | --- |
-| A hard link names the last member of that name before it, in both modes. When the only such member comes after it, opening or extracting the link raises `LinkTargetNotFoundError` | A hard link is a reference to a file already archived, and GNU tar resolves it so (DR-6) |
-| `extract_all()` with no selection makes every hard link in its one pass, with no listing first | The source is always earlier, so nothing has to be planned |
-| When a selection takes a link and leaves out its source, the link gets the source's content, and the source's own name is not created. All such links share one second pass. A forward-only source cannot go back: there the link fails under `OnError` | The caller selected the link, not the source. One pass, however many links, keeps a compressed tar at two decodes |
-| When the filesystem cannot link to the file already written (another device, or too many links to one file), the link becomes a copy, and later links can use that copy | The content is right on every OS. NTFS allows 1024 names for one file |
 
 ## 1. Shape
 
@@ -269,10 +262,11 @@ is a promise.
    that is not a header. A zero block right after an `x`, `X`, `g`, `L` or `K` header is
    the trailer, as GNU tar reads it.
 2. Damage inside one member's headers raises where the walk meets it: `TruncatedError`
-   when the stream ends inside a header or right after an extended one, and
-   `CorruptionError` for a PAX `size`, `GNU.sparse.size` or `GNU.sparse.realsize` that
-   is no number or is past 2**63 - 1. A size that puts the next header past the largest
-   file that the filesystem can hold is `TruncatedError`, on every OS.
+   when the stream ends inside a header, inside an extended header's data or right after
+   an extended header, and `CorruptionError` for a PAX `size`, `GNU.sparse.size` or
+   `GNU.sparse.realsize` that is no number or is past 2**63 - 1. A size that puts the
+   next header past the largest file that the filesystem can hold is `TruncatedError`,
+   on every OS.
 3. A block that is not zero after a zero block, with no member before them, is
    `CorruptionError`. The report on the end marker says what was seen: in
    `expected_marker`, `"two_zero_blocks"` or `"second_zero_block"`, and in
@@ -341,8 +335,9 @@ numbered rule is a promise.
    reads the others. The error at the end names the first four followed headers and
    counts the rest.
 6. A forward-only walk holds the member's data to look at the block after it, at most 4
-   MiB. Past that it stops at the damage, and the error says how to read the rest: save
-   the archive to a file, or open it without `streaming=True`.
+   MiB. Past that it stops at the damage, and the error says how to read the rest: from
+   a pipe, save the archive to a file; from a file opened with `streaming=True`, open it
+   without `streaming=True`.
 
 #### Header fields and member metadata
 
@@ -744,11 +739,12 @@ TAR's own.
 **Hardlinks are resolved by a pull-based coordinator.** The source always comes first in
 a tar (a hardlink with no earlier source has no target, §2.3), so an unfiltered
 `extract_all()` links every hardlink in one pass with `os.link()`. A `members` selector or `filter` can select a link and exclude its source.
-Then a seekable reader makes the second pass of the Guarantees. The copy they promise is
-made on `EXDEV` (another device) and on `EMLINK` (Windows `winerror` 1142). The
-coordinator tries the paths already written newest first, and only copies when each
-fails with `EXDEV`, so chained links on another device link to the first copy there. It
-never lists the archive to plan ahead.
+Then a seekable reader makes the second pass of the Guarantees. When `os.link()` cannot
+link (`safe-extraction`), the coordinator tries the paths already written newest first,
+and copies when each fails with `EXDEV` (another device), or at the first that fails
+with `EMLINK` (the link-count limit; Windows `winerror` 1142, 1024 names on NTFS), so
+chained links on another device link to the first copy there. It never lists the archive
+to plan ahead.
 
 **A hardlink gets what its source gets.** The `linkname` is a member name, never a path:
 extraction links to the file the end of the link chain was written to, and does not

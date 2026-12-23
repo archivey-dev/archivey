@@ -15,7 +15,7 @@ results. It is the caller-facing path for putting archive contents on disk.
 | `access-mode-and-cost` | `extract_all()` as a forward-pass method and streaming legality |
 | `diagnostics` | Diagnostic values, retention budgets, watermarks, extraction outcome codes |
 | `error-handling` | Exception classes and ordered diagnostic/exception behavior |
-| TAR handbook page (`dev-docs/formats/tar.md`, Guarantees) | Which member a TAR hardlink names, and when the second pass runs |
+| TAR handbook page (`dev-docs/formats/tar.md`, Guarantees) | How many passes over a TAR the hardlinks of an extraction cost |
 ## Requirements
 ### Requirement: Per-Reader Extract-All Helper
 
