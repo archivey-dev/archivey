@@ -1,6 +1,5 @@
 """Core registers its formats from a table of its own (``internal/format_table.py``), with
-a hint for each format that a package of archivey's own reads. What a format needs
-before
+a hint for each format that a package of archivey's own reads. What a format needs before
 its code runs, such as DMG's ``koly`` trailer, is data in that table."""
 
 from __future__ import annotations
