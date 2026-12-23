@@ -90,6 +90,7 @@ def test_use_rapidgzip_off_drops_it_for_bzip2_too(
     assert _names(ArchiveFormat.BZ2, config) == []
 
 
+@requires("archivey_compressors")
 def test_lzo_and_snappy_report_their_python_fallbacks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -148,6 +149,7 @@ def test_unreadable_formats_have_no_speedups(monkeypatch: pytest.MonkeyPatch) ->
             assert availability.faster_with == (), fmt
 
 
+@requires("archivey_compressors")
 def test_snappy_reports_the_package_the_policy_leaves_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -170,6 +172,7 @@ def test_snappy_reports_the_package_the_policy_leaves_on(
     assert found[0].install_hint == "pip install cramjam"
 
 
+@requires("archivey_compressors")
 def test_snappy_reports_the_policy_when_it_turns_every_package_off() -> None:
     config = ArchiveyConfig(
         formats=FormatPolicy(

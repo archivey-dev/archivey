@@ -75,15 +75,23 @@ def assert_raised_again(again: BaseException, first: BaseException) -> None:
     assert isinstance(again.__cause__, EarlierRaise)
 
 
+# Libraries that only archivey-compressors uses: archivey itself has no use for them.
+COMPRESSORS_LIBRARIES = frozenset({"brotli", "brotlicffi", "bz3", "lz4"})
+
+
 def has_package(name: str) -> bool:
     """Whether optional package ``name`` is installed and archivey uses it here."""
-    return name not in UNUSED_UNDER_PYPY and importlib.util.find_spec(name) is not None
+    if name in UNUSED_UNDER_PYPY or importlib.util.find_spec(name) is None:
+        return False
+    return name not in COMPRESSORS_LIBRARIES or has_package("archivey_compressors")
 
 
 def importorskip(name: str) -> types.ModuleType:
     """``pytest.importorskip``, also skipping a package archivey does not use here."""
     if name in UNUSED_UNDER_PYPY:
         pytest.skip(f"archivey does not use {name} under PyPy")
+    if name in COMPRESSORS_LIBRARIES:
+        pytest.importorskip("archivey_compressors")
     return pytest.importorskip(name)
 
 

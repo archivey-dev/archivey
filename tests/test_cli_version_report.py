@@ -27,6 +27,7 @@ from archivey.types import (
     OptionalLibrary,
 )
 from tests import moved_formats
+from tests.conftest import requires
 
 
 @pytest.fixture(autouse=True)
@@ -95,15 +96,16 @@ def test_each_piece_of_advice_is_printed_once(
     out = _report(capsys)
     flat = " ".join(out.split())
     installer = detect_installer()
-    advice = {
-        component.advice
+    commands = {
+        " ".join(install_command(component.advice, installer).split())
         for fmt in list_known_formats()
         for availability in (format_availability(fmt),)
         for component in (*availability.missing, *availability.faster_with)
     }
-    for text in advice:
-        command = " ".join(install_command(text, installer).split())
-        assert flat.count(command) == 1, command
+    for command in commands:
+        # "pip install archivey-compressors" also begins its longer form with lz4.
+        longer = [c for c in commands if c.startswith(f"{command} ")]
+        assert flat.count(command) == 1 + len(longer), command
 
 
 def test_missing_and_slower_are_grouped_by_command(
@@ -381,6 +383,7 @@ def test_a_package_that_fails_to_import_is_found(
     assert OptionalLibrary.BROTLI not in unimportable_packages({"brotli"})
 
 
+@requires("archivey_compressors")
 def test_report_counts_a_package_that_fails_to_import_as_absent(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

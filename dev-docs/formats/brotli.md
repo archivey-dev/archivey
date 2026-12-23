@@ -266,7 +266,7 @@ the correction. Revisit this policy only with measured work and accuracy costs.
 ## 8. Verify
 
 ```bash
-./scripts/test.sh packages/archivey-compressors/tests/test_brotli_framing_gate.py tests/test_probe_completeness_gate.py \
+./scripts/test.sh packages/archivey-compressors/tests/test_brotli_framing_gate.py packages/archivey-compressors/tests/test_probe_completeness_gate.py \
     tests/test_codecs.py tests/test_detection.py tests/test_single_file.py -k "brotli or br_ or chain or completeness or guess"
 ```
 

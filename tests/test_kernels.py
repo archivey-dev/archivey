@@ -725,6 +725,7 @@ def lzo1x_decompressor(
 _LZO_BLOCK = bytes([19]) + b"ab" + b"\x20" + bytes(3) + bytes([200, 4, 0]) + b"\x11\0\0"
 
 
+@requires("archivey_compressors")
 def test_lzo_uses_the_kernel_unless_switched_off_or_no_child(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -755,6 +756,7 @@ def test_lzo_uses_the_kernel_unless_switched_off_or_no_child(
     assert lzo1x_decompressor(frozenset(), IN_PROCESS) is lzo1x_decompress_python
 
 
+@requires("archivey_compressors")
 def test_an_lzo_block_shorter_than_its_limit_is_decoded_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -768,6 +770,7 @@ def test_an_lzo_block_shorter_than_its_limit_is_decoded_once(
         decode(_LZO_BLOCK, 999)
 
 
+@requires("archivey_compressors")
 def test_an_lzop_read_lists_the_kernel_it_used(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -781,6 +784,7 @@ def test_an_lzop_read_lists_the_kernel_it_used(
         ]
 
 
+@requires("archivey_compressors")
 def test_a_panic_in_an_lzo_read_is_corruption(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake(monkeypatch, lzo1x=1)
     _FakeLzo1x.panic = True

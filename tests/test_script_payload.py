@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import bz2
 import gzip
-import importlib.util
 import io
 import lzma
 import tarfile
@@ -29,7 +28,7 @@ from archivey.exceptions import CorruptionError, FormatDetectionError
 from archivey.internal.sfx import HitOutcome
 from archivey.internal.streams.codecs import script_payload
 from tests import moved_formats
-from tests.conftest import requires_zstd
+from tests.conftest import requires, requires_zstd
 from tests.streams_util import NonSeekableBytesIO, make_lzip_member
 
 DATA = Path(__file__).parent / "fixtures" / "script-installers"
@@ -92,9 +91,7 @@ COMPRESSORS = [
     pytest.param(
         _lz4,
         moved_formats.TAR_LZ4,
-        marks=pytest.mark.skipif(
-            importlib.util.find_spec("lz4") is None, reason="requires lz4"
-        ),
+        marks=requires("lz4"),
     ),
 ]
 

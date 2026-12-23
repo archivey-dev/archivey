@@ -2082,7 +2082,7 @@ def test_verify_fused_archive_stream_slurp_raises() -> None:
 _REAL_EXTRAS = frozenset({"recommended", "seekable", "free-threaded", "all", "bzip3"})
 _EXTRA_IN_HINT = re.compile(r"archivey\[([a-z0-9,\-.]+)\]")
 # A codec that a package of archivey's own decodes.
-_PACKAGE_IN_HINT = re.compile(r"pip install (archivey-[a-z-]+)$")
+_PACKAGE_IN_HINT = re.compile(r"pip install (archivey-[a-z-]+)\b")
 
 
 def _assert_hint_is_installable(message: str) -> None:
@@ -2102,10 +2102,10 @@ def _assert_hint_is_installable(message: str) -> None:
     [
         (Codec.PPMD, "pyppmd"),
         (Codec.DEFLATE64, "inflate64"),
-        (Codec.BROTLI, "brotli"),
-        (Codec.LZ4, "lz4_frame"),
+        pytest.param(Codec.BROTLI, "brotli", marks=requires("brotli")),
+        pytest.param(Codec.LZ4, "lz4_frame", marks=requires("lz4")),
         (Codec.ZSTD, "zstd"),
-        (Codec.BZIP3, "bzip3"),
+        pytest.param(Codec.BZIP3, "bzip3", marks=requires("bz3")),
     ],
 )
 def test_absent_codec_backend_hint_is_installable(
@@ -2247,6 +2247,7 @@ def test_installed_rapidgzip_under_pypy_reads_as_absent(
     assert [r.getMessage() for r in caplog.records] == []
 
 
+@requires("archivey_compressors")
 def test_an_unused_package_reports_its_reason_on_every_channel(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

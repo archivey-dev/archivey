@@ -945,6 +945,7 @@ def test_executable_prefix_with_a_pe_header_never_becomes_a_stream_codec(
         detect_format(path)
 
 
+@requires("archivey_compressors")
 def test_a_weak_cue_still_lets_a_content_probe_answer(tmp_path: Path) -> None:
     """`MZ` is two bytes: a probe-matched stream that starts with them stays detectable.
 
@@ -972,6 +973,7 @@ def test_a_weak_cue_still_lets_a_content_probe_answer(tmp_path: Path) -> None:
     assert detected.detected_by == "content_probe"
 
 
+@requires("archivey_compressors")
 def test_a_real_brotli_stream_is_unaffected(tmp_path: Path) -> None:
     brotli = pytest.importorskip("brotli")
     path = tmp_path / "payload.bin"

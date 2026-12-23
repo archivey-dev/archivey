@@ -427,6 +427,7 @@ def test_rapidgzip_gives_the_same_prefix_as_the_standard_library() -> None:
         assert _prefix(io.BytesIO(damaged), Codec.GZIP, size, on) == expected, size
 
 
+@requires("archivey_compressors")
 @pytest.mark.parametrize("size", [512, 1 << 20])
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_lzop_hands_back_the_blocks_before_a_damaged_one(size: int, pipe: bool) -> None:
@@ -675,6 +676,7 @@ def _lzop(data: bytes) -> bytes:
     return make_lzop(data)
 
 
+@requires_for("archivey_compressors", "lzop")
 @requires_for("archivey_legacy_formats", "unix_compress", "shrink")
 @pytest.mark.parametrize(
     ("codec", "compress"),
@@ -713,6 +715,7 @@ def test_a_decoder_that_holds_back_errors_is_not_decoded_again(
     assert restarts == 0
 
 
+@requires("archivey_compressors")
 @pytest.mark.parametrize("size", [4096, 1 << 20])
 @pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
 def test_a_damaged_second_stream_start_keeps_the_first_stream(

@@ -719,6 +719,7 @@ def test_container_optional_codecs_match_method_tables() -> None:
         assert set(_CONTAINER_OPTIONAL_CODECS[container]) == optional, container
 
 
+@requires("archivey_compressors")
 def test_7z_partial_without_lz4(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(codecs_module.deps, "lz4_frame", None)
     avail = format_availability(ArchiveFormat.SEVEN_Z)

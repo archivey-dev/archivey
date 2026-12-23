@@ -1192,6 +1192,7 @@ def _codec_params(*, decode_only: bool = False) -> list:
     ]
 
 
+@requires_for("archivey_compressors", ".lzo", ".sz")
 @requires_for("archivey_legacy_formats", ".Z")
 @pytest.mark.parametrize("contents", sorted(_NOT_A_STREAM))
 @pytest.mark.parametrize("suffix", _codec_params(decode_only=True))
@@ -1228,6 +1229,7 @@ def _assert_zeros_read_as_empty_lzma(
         assert not ar.diagnostics.counts
 
 
+@requires_for("archivey_compressors", ".lzo", ".sz")
 @requires_for("archivey_legacy_formats", ".Z")
 @pytest.mark.parametrize("suffix", _codec_params())
 def test_undecodable_bytesio_raises_at_open(suffix: str) -> None:
@@ -1242,6 +1244,7 @@ def test_undecodable_bytesio_raises_at_open(suffix: str) -> None:
         open_archive(io.BytesIO(b"\x00" * 40_000), format=fmt)
 
 
+@requires_for("archivey_compressors", ".lzo", ".sz")
 @requires_for("archivey_legacy_formats", ".Z")
 @pytest.mark.parametrize("suffix", _codec_params())
 @pytest.mark.parametrize("seekable_members", [False, True])

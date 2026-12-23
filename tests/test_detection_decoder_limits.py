@@ -41,7 +41,7 @@ from archivey.diagnostics import (
 from archivey.exceptions import DiagnosticRaisedError, ResourceLimitError
 from archivey.internal.detection import probe_config
 from archivey.types import ContainerFormat, StreamFormat
-from tests.conftest import requires_zstd, zstd_backend
+from tests.conftest import requires, requires_zstd, zstd_backend
 from tests.streams_util import lzma_alone_with_filter
 
 _MIB = 2**20
@@ -323,6 +323,7 @@ def test_probe_config_keeps_the_caller_s_decoder_limits() -> None:
     assert probe_config(ArchiveyConfig()) is probe_config(None)
 
 
+@requires("archivey_compressors")
 def test_an_lzop_block_over_the_cap_is_cant_tell(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -344,6 +345,7 @@ def test_an_lzop_block_over_the_cap_is_cant_tell(
     assert "max_decoder_memory=1024" in diagnostic.message
 
 
+@requires("archivey_compressors")
 def test_a_bzip3_block_over_the_cap_is_cant_tell(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

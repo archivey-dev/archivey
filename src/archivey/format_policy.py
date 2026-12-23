@@ -391,9 +391,9 @@ class FormatPolicy:
     format that compresses data inside itself without listing the method on its
     members (a ``.deb``'s ``data.tar.xz``, an RPM payload, SquashFS blocks, a
     makeself payload) is refused when it opens, with ``UnsupportedFeatureError``.
-    ``.Z`` and bzip3 have no method member, so only ``S("Z")`` and ``S("bz3")`` refuse them.
-    ``STORED`` and ``UNKNOWN`` cannot be listed: the first decodes nothing, and the
-    second names no method. ``only`` takes no methods.
+    ``.Z`` and bzip3 have no method member, so only ``S("Z")`` and ``S("bz3")`` refuse
+    them. ``STORED`` and ``UNKNOWN`` cannot be listed: the first decodes nothing, and
+    the second names no method. ``only`` takes no methods.
 
     Use it to keep slow or rarely used decoders from running on files you did not
     make: ``{CompressionAlgorithm.SHRINK, CompressionAlgorithm.IMPLODE,

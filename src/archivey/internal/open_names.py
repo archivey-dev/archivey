@@ -49,7 +49,7 @@ def core_name(text: str) -> Any:  # each constant declares its own type
     return _CoreName(text)
 
 
-class MovedConstant:
+class _MovedConstant:
     """A constant whose format left archivey for a package of its own (design.md §2). It
     works for one minor release after that (DR-12a), with a warning at the caller's
     line."""
@@ -76,14 +76,14 @@ def moved_constant(label: str, value: Any, *, package: str, instead: str) -> Any
     """``value`` as the class attribute ``label``, deprecated: ``package`` has the
     format now, and ``instead`` is what a caller writes. A type checker sees the type
     the class declares for the attribute."""
-    return MovedConstant(label, value, package, instead)
+    return _MovedConstant(label, value, package, instead)
 
 
 def moved_name(text: str, *, package: str, instead: str) -> Any:
     """:func:`moved_constant` in the body of an open name class, which :func:`core_name`
     constants share. ``text`` is a plugin's name from then on: ``is_core_name`` is
     false for it, and :func:`core_names` leaves it out."""
-    return MovedConstant("", text, package, instead)
+    return _MovedConstant("", text, package, instead)
 
 
 def _deprecated(cls: Any, what: str) -> None:
@@ -114,13 +114,13 @@ class _OpenNameType(type):
         cls._constant_names = MappingProxyType({t: k for k, t in texts.items()})
         for constant, text in texts.items():
             setattr(cls, constant, core[text])
-        moved = {k: v for k, v in namespace.items() if isinstance(v, MovedConstant)}
+        moved = {k: v for k, v in namespace.items() if isinstance(v, _MovedConstant)}
         cls._moved = MappingProxyType(
             {constant: cls._build(v.value) for constant, v in moved.items()}
         )
         for constant, v in moved.items():
             label = f"{name}.{constant}"
-            again = MovedConstant(label, cls._moved[constant], v.package, v.instead)
+            again = _MovedConstant(label, cls._moved[constant], v.package, v.instead)
             setattr(cls, constant, again)
         return cls
 

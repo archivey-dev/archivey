@@ -66,8 +66,8 @@ from archivey.internal.excluded_libraries import is_stdlib
 from archivey.internal.format_table import CORE_FORMATS, HandlerEntry
 from archivey.internal.moved_names import caller_stacklevel
 from archivey.internal.open_names import (
-    MovedConstant,
     OpenName,
+    _MovedConstant,
     _Named,
     core_names,
     core_spellings,
@@ -89,8 +89,9 @@ if TYPE_CHECKING:
 __all__ = ["coerce_archive_format", "coerce_stream_or_archive_format"]
 
 
-# The formats core's table spells, with their names. ``tar.lz4`` stays among them although
-# archivey-compressors decodes it: the constant left, the file extension did not change.
+# The formats core's table spells, with their names. ``tar.lz4`` stays among them
+# although archivey-compressors decodes it: the constant left, the file extension did
+# not change.
 _SPELLED_FORMATS: dict[ArchiveFormat, str] = {
     **_FORMAT_NAMES,
     ArchiveFormat(ContainerFormat.TAR, StreamFormat("lz4")): "TAR_LZ4",
@@ -120,7 +121,7 @@ def _moved_spelling(cls: type[ArchiveFormat | StreamFormat], key: str) -> Any:
     format is now ``"br"``), with the constant's own warning; ``None`` for another
     ``key``. It goes when the constants do."""
     for name, attribute in vars(cls).items():
-        if isinstance(attribute, MovedConstant) and normalize_spelling(name) == key:
+        if isinstance(attribute, _MovedConstant) and normalize_spelling(name) == key:
             attribute.warn(stacklevel=caller_stacklevel())
             return attribute.value
     return None

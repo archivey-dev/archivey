@@ -48,7 +48,7 @@ from archivey.internal.format_args import (
     coerce_archive_format,
     coerce_stream_or_archive_format,
 )
-from archivey.internal.open_names import MovedConstant, core_names
+from archivey.internal.open_names import _MovedConstant, core_names
 from archivey.types import _FORMAT_NAMES, ContainerFormat, FormatSupport
 from tests import moved_formats
 
@@ -305,7 +305,7 @@ def test_a_moved_constants_name_is_still_a_spelling() -> None:
     archive = [
         (name, attribute.value)
         for name, attribute in vars(ArchiveFormat).items()
-        if isinstance(attribute, MovedConstant)
+        if isinstance(attribute, _MovedConstant)
     ]
     assert ("BROTLI", moved_formats.BROTLI) in archive
     for name, fmt in archive:

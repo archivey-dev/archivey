@@ -231,6 +231,7 @@ def _ppmd_and_lzma2_7z(tmp_path: Path) -> Path:
     return path
 
 
+@requires("archivey_compressors")
 @_both_forms
 @requires("pyppmd")
 @requires_binary("7z")
@@ -307,6 +308,7 @@ def test_excluding_the_zstd_module_in_use_turns_zstd_off(tmp_path: Path) -> None
     assert [m.name for m in availability.missing] == [in_use]
 
 
+@requires("archivey_compressors")
 @_both_forms
 def test_an_excluded_package_that_is_not_installed_is_reported_as_excluded(
     monkeypatch: pytest.MonkeyPatch,

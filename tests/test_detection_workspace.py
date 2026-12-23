@@ -56,6 +56,7 @@ from archivey.internal.sfx import (
 from archivey.internal.source import ArchiveSource
 from archivey.internal.volumes import resolve_source
 from archivey.types import ArchiveFormat, StreamFormat
+from tests.conftest import requires
 from tests.detection_cost_util import trailer_allowance, within_budget
 from tests.streams_util import (
     MemberSeek,
@@ -611,6 +612,7 @@ def test_sfx_miss_extension_guess_stays_within_budget(tmp_path: Path) -> None:
         assert within_budget(info.cost_receipt, budget), info.cost_receipt
 
 
+@requires("archivey_compressors")
 def test_within_budget_allows_probe_seeks_above_scan_ceiling() -> None:
     # Seek-based read_at charges unique_bytes without a scan-window home; the allowance
     # is the Brotli walk, one trailer block, an SFX validator's header read past the
@@ -644,6 +646,7 @@ def test_within_budget_allows_probe_seeks_above_scan_ceiling() -> None:
     assert not within_budget(over, BALANCED_BUDGET)
 
 
+@requires("archivey_compressors")
 def test_within_budget_grants_the_validator_allowance_only_to_a_scan() -> None:
     """The SFX validator and tail-probe allowances need a scan that ran; the
     validator's scales with its field.

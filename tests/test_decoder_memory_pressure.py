@@ -29,7 +29,7 @@ from archivey.internal.streams.codecs import deps, isolated
 from archivey.internal.streams.codecs.bzip2_blocks import Bzip2BlockDecompressor
 from archivey.internal.streams.codecs.isolated import IN_PROCESS
 from archivey.internal.streams.decompressor_stream import release_decoder_children
-from tests.conftest import requires_binary, run_7z
+from tests.conftest import requires, requires_binary, run_7z
 from tests.streams_util import make_lzip_member
 
 _TYPICAL = 8 << 20
@@ -75,6 +75,7 @@ def test_each_in_process_decoder_reports_its_memory(
     assert noted == expected
 
 
+@requires("archivey_compressors")
 @pytest.mark.skipif(
     not IN_PROCESS.package_available(deps.brotli), reason="needs brotli"
 )

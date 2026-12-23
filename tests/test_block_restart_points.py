@@ -19,7 +19,7 @@ from archivey.exceptions import CorruptionError
 from archivey.internal.config import StreamConfig
 from archivey.internal.streams.codecs import Codec, open_codec_stream
 from archivey.internal.streams.decompressor_stream import DecompressorStream
-from tests.conftest import requires
+from tests.conftest import requires, requires_for
 from tests.lzop_build import make_lzop
 from tests.snappy_build import (
     MAX_CHUNK_DATA,
@@ -82,6 +82,7 @@ CASES = [
 ]
 
 
+@requires_for("archivey_compressors", "lzop")
 @pytest.mark.parametrize(("codec", "build"), CASES)
 def test_a_forward_read_records_each_block(codec: Codec, build: Any) -> None:
     with _open(codec, build(DATA)) as stream:
@@ -89,6 +90,7 @@ def test_a_forward_read_records_each_block(codec: Codec, build: Any) -> None:
         assert _points(stream) == STARTS
 
 
+@requires_for("archivey_compressors", "lzop")
 @pytest.mark.parametrize(("codec", "build"), CASES)
 def test_a_backward_seek_resumes_at_its_block(codec: Codec, build: Any) -> None:
     with _open(codec, build(DATA)) as stream:
@@ -102,6 +104,7 @@ def test_a_backward_seek_resumes_at_its_block(codec: Codec, build: Any) -> None:
         assert stream.read() == DATA[STARTS[1] + 10 :]
 
 
+@requires_for("archivey_compressors", "lzop")
 @pytest.mark.parametrize(("codec", "build"), CASES)
 def test_undeclared_seek_demand_keeps_no_points(codec: Codec, build: Any) -> None:
     with _open(codec, build(DATA), seekable=False) as stream:
@@ -109,6 +112,7 @@ def test_undeclared_seek_demand_keeps_no_points(codec: Codec, build: Any) -> Non
         assert _points(stream) == [0]
 
 
+@requires("archivey_compressors")
 def test_lzop_points_go_on_into_a_further_file() -> None:
     raw = make_lzop(DATA, block_size=BLOCK) + make_lzop(DATA, block_size=BLOCK)
     with _open(Codec.LZOP, raw) as stream:
@@ -119,6 +123,7 @@ def test_lzop_points_go_on_into_a_further_file() -> None:
         assert stream.read() == (DATA + DATA)[pos:]
 
 
+@requires("archivey_compressors")
 def test_lzop_still_checks_the_blocks_after_a_resumed_one() -> None:
     raw = bytearray(make_lzop(DATA, block_size=BLOCK))
     # Stored blocks: each is its two lengths, its Adler-32, then its data.
@@ -137,6 +142,7 @@ SNAPPY_DATA = random.Random(8).randbytes(MAX_CHUNK_DATA * 4 + 99)
 SNAPPY_STARTS = list(range(0, len(SNAPPY_DATA), MAX_CHUNK_DATA))
 
 
+@requires("archivey_compressors")
 @pytest.mark.parametrize("build", [stored_frame, written_frame], ids=["stored", "raw"])
 def test_snappy_resumes_at_adata_chunk(build: Any) -> None:
     with _open(Codec.SNAPPY, build(SNAPPY_DATA)) as stream:
@@ -150,6 +156,7 @@ def test_snappy_resumes_at_adata_chunk(build: Any) -> None:
         assert stream.read() == SNAPPY_DATA[SNAPPY_STARTS[1] + 1 :]
 
 
+@requires("archivey_compressors")
 def test_snappy_names_offsets_in_the_file_after_a_resume() -> None:
     raw = bytearray(stored_frame(SNAPPY_DATA))
     chunk = 4 + 4 + MAX_CHUNK_DATA
@@ -176,6 +183,7 @@ def test_one_lz4_frame_has_no_point_but_the_origin() -> None:
         assert stream.read(10) == DATA[STARTS[3] : STARTS[3] + 10]
 
 
+@requires("archivey_compressors")
 def test_an_empty_snappy_chunk_is_no_point() -> None:
     # It would share its output offset with the next chunk, with another state.
     first, last = SNAPPY_DATA[:1000], SNAPPY_DATA[1000:61000]

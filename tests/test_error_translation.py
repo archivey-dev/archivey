@@ -505,6 +505,7 @@ _TEXTLESS_ERRORS: list[tuple[str, Callable[[], Exception], str]] = [
 ]
 
 
+@requires_for("archivey_compressors", "lz4", "brotli")
 @pytest.mark.parametrize(
     ("codec_name", "prefix", "make_error"),
     _LIBRARY_ERRORS,
