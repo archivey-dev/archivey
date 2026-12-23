@@ -162,7 +162,7 @@ def run_info(
             _line("access", format_access_summary(info.cost), out)
             if verbose:
                 _print_cost_axes(info.cost, out)
-            _line("encrypted", info.is_encrypted, out)
+            _line("encrypted headers", info.is_encrypted, out)
             _line("multivolume", info.is_multivolume, out)
             _line(
                 "members",

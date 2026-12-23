@@ -415,6 +415,9 @@ def test_aes_encrypted_archive_roundtrip(tmp_path: Path) -> None:
     _assert_roundtrip(archive, _FILES, password="secret")
     with open_archive(archive) as reader:
         encrypted = next(member for member in reader.members() if member.is_file)
+        assert encrypted.is_encrypted
+        # Only the members' data is encrypted: the list of members is not.
+        assert reader.info.is_encrypted is False
         with pytest.raises(EncryptionError):
             reader.read(encrypted)
 
@@ -803,6 +806,8 @@ def test_header_encrypted_archive_requires_password(tmp_path: Path) -> None:
     with pytest.raises(EncryptionError, match="header"):
         open_archive(archive).close()
     _assert_roundtrip(archive, _FILES, password="secret")
+    with open_archive(archive, password="secret") as reader:
+        assert reader.info.is_encrypted is True
 
 
 def test_header_encrypted_wrong_password_mentions_header(tmp_path: Path) -> None:

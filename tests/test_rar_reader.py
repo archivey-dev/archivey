@@ -846,7 +846,10 @@ def test_encrypted_header_lists_with_password(name: str) -> None:
 def test_encrypted_data_requires_password(name: str) -> None:
     path = _fixture(name)
     with open_archive(path) as archive:
-        assert archive.info.is_encrypted is True
+        # Only members' data is encrypted: the list of members is not.
+        assert archive.info.is_encrypted is False
+        secret = archive.get("secret.txt")
+        assert secret is not None and secret.is_encrypted
         with pytest.raises((EncryptionError, CorruptionError)):
             archive.read("secret.txt")
     with open_archive(path, password="password") as archive:

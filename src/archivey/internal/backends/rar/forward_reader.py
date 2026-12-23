@@ -624,7 +624,6 @@ class RarForwardReader(RarReader):
         self._members: list[ArchiveMember] = []
         self._dictionary_costs = {}
         self._behind_encryption = set()
-        self._archive_has_encryption = False
         self._cost_notes = ()
         # Member data the walk kept, by offset (``_HeldBytes``), and the members whose
         # data the source cut short, by ``id`` of the parsed member.
@@ -683,7 +682,6 @@ class RarForwardReader(RarReader):
             )
         if self._archive.has_header_encryption:
             note_crypto_use(self._usage)
-        self._archive_has_encryption = self._archive.has_header_encryption
         self._comment = self._resolve_rar3_comment(self._archive.comment)
 
     def _refuse_without_rolling(self) -> None:
@@ -987,9 +985,6 @@ class RarForwardReader(RarReader):
             self._behind_encryption.add(id(raw))
         if raw.is_encrypted or raw.encryption_unknown:
             self._seen_encrypted = True
-            self._archive_has_encryption = self._archive_has_encryption or (
-                raw.is_encrypted
-            )
         member = self._to_member(raw, len(self._members))
         self._members.append(member)
         self._link_file_copy(member)
@@ -1361,7 +1356,7 @@ class RarForwardReader(RarReader):
             is_solid=self._archive.is_solid,
             member_count=len(self._members) if self._fwalk_done else None,
             comment=comment,
-            is_encrypted=self._archive_has_encryption,
+            is_encrypted=self._archive.has_header_encryption,
             is_multivolume=False,
             cost=self._cost_receipt(),
             extra=ArchiveInfoExtra({RarExtra.VOLUME_COUNT: 1}),

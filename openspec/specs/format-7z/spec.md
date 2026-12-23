@@ -455,7 +455,6 @@ The system SHALL read AES-256-encrypted 7z folders and header-encrypted archives
 when a valid password and crypto backend are available. Header encryption SHALL
 decrypt the end header before listing; without a password the system raises
 `EncryptionError`, and with no crypto backend it raises `PackageNotInstalledError`.
-Any archive or folder encryption SHALL set `ArchiveInfo.is_encrypted` to `True`.
 
 Passwords SHALL use the `archive-reading` candidate model: known-good successes
 for this reader, remaining static candidates, then provider requests. Header
@@ -526,7 +525,7 @@ cannot open as a silent empty listing.
 | Case | Expected |
 | --- | --- |
 | Header-encrypted archive, no password/provider result | `EncryptionError` before listing |
-| Header-encrypted archive, valid password + crypto | Header is decrypted natively; members list; `is_encrypted` true |
+| Header-encrypted archive, valid password + crypto | Header is decrypted natively; members list; `ArchiveInfo.is_encrypted` true |
 | Encrypted folders with different passwords | Each folder uses its matching candidate in random access or one streaming pass |
 | Sole wrong password, integrity anchor present (folder digest and/or member CRC) or compressed codec rejects garbage | `EncryptionError`/`CorruptionError`; no incorrect data handed to the caller as success |
 | Header-encrypted archive, wrong password decodes to zero file records | `EncryptionError` (never a silent empty listing) |

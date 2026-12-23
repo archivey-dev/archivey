@@ -572,11 +572,16 @@ archive cannot supply a count: a ZIP whose central directory walk met damage or
 stopped at `ListingLimits.max_members`. A ZIP reads its count from that walk, an index
 read rather than a scan of member data; reading `member_count` before the listing has
 walked the directory runs the walk.
+`is_encrypted` SHALL be `True` only when the list of members is itself encrypted, so
+that listing the archive needs the password. It SHALL be `False` when only members' data
+is encrypted, in every format; `ArchiveMember.is_encrypted` says that for each member.
 
 #### Scenario: archive info matrix
 
 | Case | Expected |
 | --- | --- |
+| 7z or RAR with encrypted headers, opened with its password | `ar.info.is_encrypted is True` |
+| ZIP, 7z, RAR or ARJ whose members' data is encrypted, and its list of members is not | `ar.info.is_encrypted is False`; each such member has `is_encrypted=True` |
 | TAR archive opens without central directory | `ar.info.member_count is None` |
 | ZIP whose central directory is damaged at its third entry, or holds more entries than `max_members` | `ar.info.member_count is None`; `members()` raises |
 | ISO 9660 image richest namespace is Joliet | `ar.info.extra["iso.namespace"] == "joliet"` |

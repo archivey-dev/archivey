@@ -2876,8 +2876,7 @@ class SevenZipReader(BaseArchiveReader):
             is_solid=self._archive.is_solid,
             member_count=len(self._members),
             comment=self._archive.comment,
-            is_encrypted=self._archive.is_header_encrypted
-            or self._archive.has_encrypted_folders,
+            is_encrypted=self._archive.is_header_encrypted,
             is_multivolume=self._volume_count > 1,
             cost=cost,
             extra=info_extra,
