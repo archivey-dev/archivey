@@ -342,7 +342,8 @@ class DryRun:
     scratch: Path
     shown_dest: Path
     # The destination exactly as the caller gave it, which a real run looks at and
-    # creates before it settles on ``shown_dest`` (``extraction._fixed_dest``).
+    # creates; every path it reports is under ``shown_dest``
+    # (``extraction._fixed_dest``).
     named_dest: Path
     # The scratch directory spelled as the pass is handed it, and where a path under
     # its ``os.path.abspath`` spelling is shown. A real run reports paths built from

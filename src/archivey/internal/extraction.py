@@ -1542,8 +1542,12 @@ class ExtractionCoordinator:
             elif not reader._REVISES_YIELDED_MEMBERS:
                 unmatched_pending = selector
         # Created only after that report, so a refusal leaves no directory behind.
-        created_root = self._ensure_dest_root(dest)
-        dest = _fixed_dest(dest)
+        # The spelling is settled before that, as a dry run, which creates nothing, has
+        # to settle it. The directory is created as the caller spelled it.
+        named = dest
+        with contextlib.suppress(OSError):  # refused just below
+            dest = _fixed_dest(dest)
+        created_root = self._ensure_dest_root(named)
         dest_root = resolve_or_raise_on_loop(dest)
         members_total = len(all_members) if all_members is not None else None
         self._state = _RunState(

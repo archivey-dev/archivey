@@ -9027,7 +9027,7 @@ def test_a_destination_not_spelled_through_itself_keeps_its_spelling(
     assert str(result.path) == str(dest / "x")
 
 
-@pytest.mark.parametrize("spelled", ["o2/a/..", "o2/../o3", "o2"])
+@pytest.mark.parametrize("spelled", ["o2/a/..", "o2/../o3", "o2", "O2/a/../../o2"])
 def test_a_dry_run_spells_a_missing_destination_as_the_real_run_does(
     tmp_path: Path, spelled: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -9111,6 +9111,56 @@ def test_a_destination_spelled_in_another_case_stays_put(
     assert (out / "sub" / "x").read_bytes() == b"caller"
 
 
+def _model_case_folding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every lookup of ``OUT`` finds ``out``, as on a case-insensitive volume."""
+    for name in ("lstat", "stat", "readlink", "mkdir", "open"):
+        real = getattr(os, name)
+
+        def folded(path: Any, *args: Any, _real: Any = real, **kwargs: Any) -> Any:
+            if isinstance(path, (str, os.PathLike)):
+                path = os.fspath(path).replace("OUT", "out")
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, folded)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows drops '..' from a path by text")
+def test_a_dry_run_spells_a_missing_destination_as_the_real_run_does_in_another_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only once ``out`` exists can the disk say that ``OUT`` is the same folder."""
+    monkeypatch.chdir(tmp_path)
+    _model_case_folding(monkeypatch)
+    archive = _tar_bytes([("file", "x", b"1")])
+    paths = []
+    for dry_run in (True, False):
+        with open_archive(io.BytesIO(archive)) as reader:
+            (result,) = reader.extract_all("OUT/a/../../out", dry_run=dry_run).results
+        paths.append(str(result.path))
+    assert paths == [str(tmp_path.resolve() / "out" / "x")] * 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the walk is the POSIX one")
+def test_the_destination_check_costs_the_same_per_folder_on_a_deep_path(
+    tmp_path: Path,
+) -> None:
+    deep = tmp_path.resolve().joinpath(*"d" * 200)
+    deep.mkdir(parents=True)
+    calls = 0
+
+    def count(_frame: Any, event: str, _arg: Any) -> None:
+        nonlocal calls
+        calls += event in ("call", "c_call")
+
+    profiler = sys.getprofile()
+    sys.setprofile(count)
+    try:
+        assert not resolves_through_itself(deep)
+    finally:
+        sys.setprofile(profiler)
+    assert calls < 60 * len(deep.parts)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="the walk is the POSIX one")
 @pytest.mark.parametrize("folds", [False, True])
 def test_the_destination_check_compares_directories_not_spellings(
@@ -9129,13 +9179,5 @@ def test_the_destination_check_compares_directories_not_spellings(
         holder.mkdir()
     (holder / "L").symlink_to(root / "out", target_is_directory=True)
     if folds:
-        for name in ("lstat", "stat", "readlink"):
-            real = getattr(os, name)
-
-            def folded(path: Any, *args: Any, _real: Any = real, **kwargs: Any) -> Any:
-                if isinstance(path, (str, os.PathLike)):
-                    path = os.fspath(path).replace("OUT", "out")
-                return _real(path, *args, **kwargs)
-
-            monkeypatch.setattr(os, name, folded)
+        _model_case_folding(monkeypatch)
     assert resolves_through_itself(root / "OUT" / "L") is folds

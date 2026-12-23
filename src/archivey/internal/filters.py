@@ -237,11 +237,8 @@ def resolves_through_itself(path: Path) -> bool:
     directory it resolves to: ``out/L/..`` where ``out/L`` is a directory or a link to
     one in ``out``, ``out/L`` where that is a link to ``out``, or a symlink to either.
     Such a spelling names another directory once that entry is replaced. An entry that
-    does not exist counts too, so the answer is the same before and after ``path`` is
-    created. The one exception is a missing directory entered under another spelling of
-    its name (``OUT/a/../../out`` on a case-insensitive volume): only text can compare
-    those until it exists, so a dry run can spell such a path as given where the real
-    run resolves it. Raises ``OSError`` as :func:`resolve_or_raise_on_loop` does.
+    does not exist counts too, so a ``path`` that is still to be created is judged by
+    what it will be. Raises ``OSError`` as :func:`resolve_or_raise_on_loop` does.
     """
     passed: list[str] = []
     if os.name == "nt":
@@ -254,10 +251,22 @@ def resolves_through_itself(path: Path) -> bool:
         return True
     # One directory can have two spellings that no text rule sees as one: ``OUT`` and
     # ``out`` on a case-insensitive volume, or a bind mount. So it is asked by identity.
+    folders: set[str] = set()
+    for name in passed:
+        folder = os.path.dirname(name)
+        while folder not in folders:  # each folder once, however deep the path is
+            folders.add(folder)
+            folder = os.path.dirname(folder)
     identity = _directory_identity(root)
-    return identity is not None and any(
-        _directory_identity(folder) == identity
-        for folder in {os.fspath(up) for name in passed for up in Path(name).parents}
+    if identity is not None:
+        return any(_directory_identity(folder) == identity for folder in folders)
+    # The directory is still to be created, so nothing can tell yet whether another
+    # missing folder on the way is the same one (``OUT/a/../../out``). It counts as the
+    # same, unless it is a folder that will hold the directory.
+    return any(
+        not prefix.startswith(os.path.normcase(os.path.join(folder, "")))
+        and _directory_identity(folder) is None
+        for folder in folders
     )
 
 
