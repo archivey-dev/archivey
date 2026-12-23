@@ -239,22 +239,39 @@ def resolves_through_itself(path: Path) -> bool:
     Such a spelling names another directory once that entry is replaced. An entry that
     does not exist counts too, so the answer is the same before and after ``path`` is
     created. Raises ``OSError`` as :func:`resolve_or_raise_on_loop` does.
-
-    Windows drops ``name/..`` by text and resolves links itself, so there only the
-    names of ``path`` are looked at, not those inside a link's target."""
+    """
     passed: list[str] = []
     if os.name == "nt":
         root = os.fspath(_resolve_with_pathlib(path))
-        spelled = Path(os.path.abspath(path))
-        passed = [
-            os.path.join(_resolve_with_pathlib(name.parent), name.name)
-            for name in (spelled, *spelled.parents)
-            if name.name
-        ]
+        passed = _names_passed_on_windows(path)
     else:
         root = _realpath_posix(os.path.join(os.getcwd(), path), str(path), seen=passed)
     prefix = os.path.normcase(os.path.join(root, ""))
     return any(os.path.normcase(name).startswith(prefix) for name in passed)
+
+
+def _names_passed_on_windows(path: Path) -> list[str]:
+    """Each entry that resolving ``path`` passes through, those inside a link's target
+    included, with the directory that holds it resolved. A ``name/..`` is dropped by
+    text first, from a target too, as Windows does. ``path`` is known to resolve."""
+    passed: dict[str, None] = {}
+    follow = [os.path.abspath(path)]
+    while follow:
+        spelled = Path(follow.pop())
+        for name in (spelled, *spelled.parents):
+            if not name.name:
+                continue
+            folder = _resolve_with_pathlib(name.parent)
+            entry = os.path.join(folder, name.name)
+            if entry in passed:
+                continue
+            passed[entry] = None
+            try:
+                target = plain(os.readlink(long_path(entry)))
+            except (OSError, ValueError):
+                continue  # not a link, or missing
+            follow.append(os.path.abspath(os.path.join(folder, target)))
+    return list(passed)
 
 
 def _realpath_posix(

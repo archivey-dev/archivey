@@ -1404,9 +1404,10 @@ class ExtractionCoordinator:
             except OSError as exc:
                 plain_os_error(exc)
                 raise
-        with contextlib.suppress(OSError):  # an unusable dest is refused below
+        named = dest
+        with contextlib.suppress(OSError):  # ``_ensure_dest_root`` refuses such a dest
             dest = _fixed_dest(dest)
-        with scratch_for(dest) as dry:
+        with scratch_for(dest, named) as dry:
             self._dry = dry
             try:
                 results = self._run(reader, dry.scratch_given)
@@ -5505,7 +5506,7 @@ class ExtractionCoordinator:
         delete it. Extraction is not an invitation to remove a path the caller pointed at
         by mistake (e.g. a CLI given a file argument where a directory was meant).
         """
-        named = dest if self._dry is None else self._dry.shown_dest
+        named = dest if self._dry is None else self._dry.named_dest
         # A real directory or a symlink resolving to one: reuse / follow.
         if os.path.isdir(long_path(named)):
             return False

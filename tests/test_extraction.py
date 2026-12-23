@@ -50,6 +50,7 @@ from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError, BombTra
 from archivey.internal.extraction import _CHUNK, ExtractionCoordinator
 from archivey.internal.filters import (
     POLICY_TRANSFORMS,
+    _names_passed_on_windows,
     _resolve_with_pathlib,
     apply_name_policy,
     check_universal,
@@ -8986,18 +8987,23 @@ def test_a_link_member_cannot_move_the_destination(
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+@pytest.mark.parametrize("chained", [False, True])
 def test_a_destination_that_is_its_own_link_inside_itself_stays_put(
-    tmp_path: Path,
+    tmp_path: Path, chained: bool
 ) -> None:
-    """The destination is given as ``out/L``, a link back to ``out``, and the member
-    ``L`` replaces it."""
+    """The destination is given as ``out/L``, a link back to ``out``, or as a link
+    outside ``out`` to that one, and the member ``L`` replaces it."""
     out = tmp_path / "out"
     (out / "sub").mkdir(parents=True)
     (out / "sub" / "x").write_bytes(b"caller")
     (out / "L").symlink_to(".", target_is_directory=True)
+    dest = out / "L"
+    if chained:
+        dest = tmp_path / "link"
+        dest.symlink_to(out / "L", target_is_directory=True)
     archive = _tar_bytes([("sym", "L", "sub"), ("file", "x", b"1")])
     with open_archive(io.BytesIO(archive)) as reader:
-        reader.extract_all(out / "L", overwrite=OverwritePolicy.REPLACE)
+        reader.extract_all(dest, overwrite=OverwritePolicy.REPLACE)
     assert (out / "x").read_bytes() == b"1"
     assert (out / "sub" / "x").read_bytes() == b"caller"
 
@@ -9033,3 +9039,49 @@ def test_a_dry_run_spells_a_missing_destination_as_the_real_run_does(
             (result,) = reader.extract_all(spelled, dry_run=dry_run).results
         paths.append(str(result.path))
     assert paths[0] == paths[1]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows drops '..' from a path by text")
+@pytest.mark.parametrize("kind", ["file", "dangling", "loop", "file-above"])
+def test_a_dry_run_refuses_a_destination_spelled_through_an_unusable_entry(
+    tmp_path: Path, kind: str
+) -> None:
+    """``out/a/..`` where ``a`` cannot be entered: the real run cannot reach ``out``
+    that way, so the dry run must not report that it can."""
+    entry = tmp_path / "out" / "a"
+    entry.parent.mkdir()
+    if kind.startswith("file"):
+        entry.write_bytes(b"")
+    else:
+        entry.symlink_to("missing" if kind == "dangling" else "a")
+    dest = entry / "n" / ".." / ".." if kind == "file-above" else entry / ".."
+    raised = []
+    for dry_run in (True, False):
+        with (
+            open_archive(io.BytesIO(_tar_bytes([("file", "x", b"1")]))) as reader,
+            pytest.raises(OSError) as info,
+        ):
+            reader.extract_all(dest, dry_run=dry_run)
+        raised.append(info.value.errno)
+    if kind == "dangling":
+        # Refused by both; the dry run's prediction names it as an existing entry.
+        assert raised == [errno.EEXIST, errno.ENOENT]
+    else:
+        assert raised[0] == raised[1]
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+def test_the_windows_walk_sees_the_names_inside_link_targets(tmp_path: Path) -> None:
+    """The walk used on Windows, run here for spellings that both systems read alike."""
+    root = tmp_path.resolve()
+    out = root / "out"
+    out.mkdir()
+    (out / "L").symlink_to(".", target_is_directory=True)
+    (root / "one").symlink_to(out / "L", target_is_directory=True)
+    (root / "two").symlink_to("one", target_is_directory=True)
+    (root / "plain").symlink_to("out", target_is_directory=True)
+    walk = _names_passed_on_windows
+    inside = os.fspath(out / "L")
+    assert inside in walk(root / "two")
+    assert inside in walk(out / "L")
+    assert inside not in walk(root / "plain")
