@@ -1023,10 +1023,17 @@ def test_a_reader_declares_its_listing_cost(
 def test_a_wrong_listing_cost_declaration_is_a_plugin_bug(
     clean_registry: None, tmp_path: Path
 ) -> None:
-    class Outdated(ToyReader):
+    closed: list[str] = []
+
+    class Recording(ToyReader):
+        def close(self) -> None:
+            closed.append(type(self).__name__)
+            raise RuntimeError("does not replace the error being raised")
+
+    class Outdated(Recording):
         member_list_upfront = False
 
-    class NotACost(ToyReader):
+    class NotACost(Recording):
         listing_cost = "indexed"  # type: ignore[assignment]
 
     _plugin_with("outdated", reader=Outdated)
@@ -1036,6 +1043,40 @@ def test_a_wrong_listing_cost_declaration_is_a_plugin_bug(
         open_archive(_write(tmp_path, data, "t.outdated"))
     with pytest.raises(TypeError, match=r"NotACost\.listing_cost is str, not a List"):
         open_archive(_write(tmp_path, data, "t.notacost"))
+    # A reader refused at open still gives back what its open() acquired.
+    assert closed == ["Outdated", "NotACost"]
+
+
+@pytest.mark.parametrize("known", [{}, {"member_list_upfront": False}])
+def test_a_reader_that_answers_any_name_is_not_an_outdated_one(
+    clean_registry: None, tmp_path: Path, known: dict[str, object]
+) -> None:
+    class Proxy(ToyReader):
+        def __getattr__(self, name: str) -> object:
+            return known[name]
+
+    _plugin_with("proxy", reader=Proxy)
+    path = _write(tmp_path, build_toya(_ENTRIES), "t.proxy")
+    with open_archive(path, format="proxy") as reader:
+        assert reader.info.cost.listing_cost is archivey.cost.ListingCost.INDEXED
+
+
+def test_a_failed_open_closes_the_source(clean_registry: None, tmp_path: Path) -> None:
+    sources: list[ReaderSource] = []
+
+    def refuse(
+        self: IndexedFormatHandler, source: ReaderSource, context: ReaderContext
+    ) -> ToyReader:
+        sources.append(source)
+        raise archivey.CorruptionError("no")
+
+    _plugin_with("refusing", open=refuse)
+    with pytest.raises(archivey.CorruptionError, match="no"):
+        open_archive(
+            _write(tmp_path, build_toya(_ENTRIES), "t.refusing"), format="refusing"
+        )
+    with pytest.raises(ValueError, match="closed"):
+        sources[0].view(0, 1)
 
 
 def test_archive_info_errors_are_translated(
