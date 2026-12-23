@@ -19,24 +19,11 @@ jobs:
       - name: Extraction tests as on main
         if: always()
         env: { TMPDIR: /mnt/ci/t }
-        run: uv run --no-sync pytest tests/test_extraction*.py tests/test_*link*.py tests/test_cross_os_extraction.py tests/test_audit_extraction*.py tests/test_cli*.py -q -n auto --no-cov --tb=line > /tmp/o 2>&1; grep -E "^FAILED|^ERROR|passed" /tmp/o | cut -c1-220
+        run: uv run --no-sync pytest tests/test_extraction*.py tests/test_*link*.py tests/test_cross_os_extraction.py tests/test_audit_extraction*.py tests/test_cli*.py -q -n auto --no-cov --tb=line > /tmp/o 2>&1 || true; grep -E "^FAILED|^ERROR|passed" /tmp/o | cut -c1-220
       - name: Prototype on top of PR 2248
+        if: always()
         run: |
           git fetch -q origin "$(cat proto/base)" && git worktree add -q --detach /tmp/wp "$(cat proto/base)" && git -C /tmp/wp apply "$PWD/proto/one.patch"
       - name: Case fuzz of the prototype
+        if: always()
         run: mkdir /tmp/cs; PYTHONPATH=/tmp/wp/src uv run --no-sync python -c "import archivey; print(archivey.__file__)"; PYTHONPATH=/tmp/wp/src uv run --no-sync python probe/casefuzz.py /tmp/cs /mnt/ci/t 12000 1
-  macos:
-    runs-on: macos-15-intel
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv sync --python 3.13 --group dev
-      - name: Prototype on top of PR 2248
-        run: |
-          git fetch -q origin "$(cat proto/base)" && git worktree add -q --detach /tmp/wp "$(cat proto/base)" && git -C /tmp/wp apply "$PWD/proto/one.patch"
-      - name: Case fuzz
-        run: |
-          hdiutil create -size 2g -fs "Case-sensitive APFS" -volname cs /tmp/cs.dmg && hdiutil attach /tmp/cs.dmg
-          mkdir /Volumes/cs/t /tmp/cit
-          PYTHONPATH=/tmp/wp/src uv run --no-sync python probe/casefuzz.py /Volumes/cs/t /tmp/cit 6000 1
