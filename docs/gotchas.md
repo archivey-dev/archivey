@@ -80,7 +80,7 @@ works on any file. You get one pass, through `stream_members()`, `for member in 
 `extract_all`, and it is used up even if you leave the loop with `break`. [Reading
 once](reading.md#reading-once)
 
-**Pass `pipe=True` for a pipe, a socket or an HTTP response.** `streaming=True` alone raises
+**Use `open_pipe` for a pipe, a socket or an HTTP response.** `open_archive` raises
 `StreamNotSeekableError` for a source that can't seek, because a pipe gives different results from
 a file for some formats: a ZIP's symlinks and permissions, for example, arrive only at its end.
 [Reading from a pipe](formats.md#reading-from-a-pipe)

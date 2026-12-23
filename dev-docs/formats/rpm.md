@@ -13,7 +13,7 @@ as a built-in the way ar and CPIO are.
 | --- | --- |
 | Read | Yes. `internal/backends/rpm_reader.py`, an `RpmHandler` (`SequentialFormatHandler`) and an `RpmReader` (`SequentialReader` with `data_on_demand`), registered from core's format table |
 | Write | **Not shipped**, for any format ([writing design](../investigations/archive-writing-design.md)) |
-| Source | A file, a stream that can seek, or a pipe (`pipe=True`) |
+| Source | A file, a stream that can seek, or a pipe (`open_pipe()`) |
 | Listing cost | `INDEXED`: the file list is the header's, and listing decodes none of the payload |
 | Access cost | `SOLID`: one compression stream holds every file (`DIRECT` for an uncompressed payload) |
 | Core dependencies | None. The payload is decoded by archivey's codecs (gzip, bzip2, xz, LZMA Alone, Zstandard) |
@@ -51,7 +51,7 @@ cases.
 | A member is named as the payload stores it, relative (`usr/bin/x` for `/usr/bin/x`), and `raw_name` is the header's name. Its type, mode, size, modification time, owner names (`uname`, `gname`; `uid` and `gid` are `None`) and link target come from the header | This is what `rpm2cpio \| cpio -i` extracts, so extraction's default policy does not block every name (§6). The header carries no numeric owners |
 | Members come in the order rpm writes the payload (§1), so `stream_members()` and `extract_all()` decode it once, front to back. `cost.access_cost` is `SOLID` for a compressed payload and `DIRECT` for one with no compressor | A pass over a solid payload must not decode it more than once. The cost receipt tells a caller which access pattern is cheap (DR-10) |
 | In a hard-link set (regular files sharing `FILEDEVICES` and `FILEINODES`), the last file in header order is the `FILE` and the others are `HARDLINK` members to it, listed after it | rpm stores the set's data with its last file (§1), and a hard link points back to a member already listed, as in every format |
-| A package can be read forward-only: from a file, a seekable stream or a pipe (`pipe=True`). This promises the capability, not that every operation makes exactly one pass | Packages come from mirrors and build steps as streams. The header lists every file before the payload, so nothing later is needed to list a member |
+| A package can be read forward-only: from a file, a seekable stream or a pipe (`open_pipe()`). This promises the capability, not that every operation makes exactly one pass | Packages come from mirrors and build steps as streams. The header lists every file before the payload, so nothing later is needed to list a member |
 | `ArchiveInfo.format_version` is `"6"` when the header stores `RPMFORMAT`, else `"4"` for a header with an immutable region (tag 63), else `"3"` | This is rpm's own rule, so a caller can tell an RPM 6 package, which older tools refuse (§3), without parsing the header |
 | `ArchiveInfo.extra` has `rpm.name`, `rpm.version`, `rpm.release`, `rpm.arch`, `rpm.source` (no `SOURCERPM` tag), `rpm.signed` (the signature header holds a signature, §2.2), `rpm.payload_compressor` (`"none"` when the tag is absent) and `rpm.epoch` when the header sets one, from the open | A caller can name the package and see how it was built without parsing the header. The open reads the header anyway, so the keys cost nothing (DR-15b) |
 

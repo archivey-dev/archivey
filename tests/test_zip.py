@@ -1191,7 +1191,7 @@ def test_non_seekable_zip_fails_fast_via_detection(simple_zip: Path) -> None:
     data = simple_zip.read_bytes()
     with pytest.raises(StreamNotSeekableError) as excinfo:
         open_archive(NonSeekableBytesIO(data))
-    assert "pipe=True" in str(excinfo.value)
+    assert "archivey.open_pipe()" in str(excinfo.value)
 
 
 def test_non_seekable_zip_opens_via_detection_when_streaming(simple_zip: Path) -> None:

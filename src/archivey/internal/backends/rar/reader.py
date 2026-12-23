@@ -6161,7 +6161,7 @@ class RarReadBackend(ReadBackend):
         del format
         reader_cls = RarReader
         if not source.seekable():
-            # Only pipe=True gets here with such a source (open_archive refuses
+            # Only open_pipe() gets here with such a source (open_archive refuses
             # one in every other mode). Imported here: that module builds on this one.
             from archivey.internal.backends.rar.forward_reader import (
                 RarForwardReader,

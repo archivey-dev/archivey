@@ -57,7 +57,7 @@ that can seek. `streaming=True` is a *promise* by the caller to read once, front
 `members()`, `get()`, `open()` and `read()` are refused. Streaming is not a property of
 the file. A seekable file can be opened with `streaming=True` too.
 
-**Pipe mode.** `pipe=True` reads the source once, front to back, as a pipe is read,
+**Pipe mode.** `open_pipe()` reads the source once, front to back, as a pipe is read,
 whatever the object can do; it implies `streaming=True`. It is the only mode that reads
 a source that cannot seek (a pipe, a socket, a `stream_members()` stream).
 

@@ -433,9 +433,8 @@ def test_unicode_comment_field_gives_the_member_comment(
     source: io.RawIOBase | io.BytesIO = (
         NonSeekableBytesIO(blob) if pipe else io.BytesIO(blob)
     )
-    with archivey.open_archive(
-        source, config=ArchiveyConfig(fallback_encoding=encoding), pipe=pipe
-    ) as ar:
+    opener = archivey.open_pipe if pipe else archivey.open_archive
+    with opener(source, config=ArchiveyConfig(fallback_encoding=encoding)) as ar:
         # A pipe pass fills the comment in when it reaches the directory, after the
         # last member, so the member is checked once the pass is done.
         (member,) = [member for member, _ in ar.stream_members()]

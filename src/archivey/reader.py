@@ -747,8 +747,8 @@ class ForwardArchiveReader(ABC):
         The yielded stream is forward-only on every format, with or without
         ``seekable_members=True``: ``seekable()`` is ``False``, ``seek()`` raises
         ``io.UnsupportedOperation``, and ``tell()`` works. A nested archive read from
-        it is a non-seekable source: ``open_archive()`` accepts it only with
-        ``pipe=True``, and only for a format that reads forward
+        it is a non-seekable source: only ``open_pipe()`` opens one,
+        and only for a format that reads forward
         (``format_availability(format).required_source`` is ``FORWARD_ONLY``). For a
         member you need to seek, nested archives included, use
         :meth:`~ArchiveReader.open` under ``seekable_members=True``.

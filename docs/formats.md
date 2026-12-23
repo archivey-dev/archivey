@@ -676,17 +676,17 @@ installers are handled.
 
 ## Reading from a pipe
 
-A pipe, a socket or an HTTP response can be read once, from start to end, with `pipe=True`
-([Reading from a pipe](reading.md#reading-from-a-pipe)). `pipe=True` reads any source that way,
-one that can seek included, so the lists below hold for the flag, not for the object you pass.
+A pipe, a socket or an HTTP response can be read once, from start to end, with
+`open_pipe` ([Reading from a pipe](reading.md#reading-from-a-pipe)). It reads any source that way,
+one that can seek included, so the lists below hold for the function, not for the object you pass.
 Whether a format can be read that way depends on where it keeps what archivey needs.
 
 - **Can be read from a pipe:** ZIP, TAR and compressed TAR, CPIO, ar, Debian packages, RPM,
   makeself, and every single-file compressor. RAR can too, for an archive in one volume, when
   `unrar` 7.00 or later is installed.
 - **Need a source that can seek:** 7z, ISO 9660, SquashFS, XAR and macOS installer packages, CAB,
-  LHA and ARJ. Opening one with `pipe=True` raises `StreamNotSeekableError`. Copy it to a file or
-  an `io.BytesIO` first, and open that without `pipe=True`.
+  LHA and ARJ. Opening one with `open_pipe` raises `StreamNotSeekableError`. Copy it to a file or
+  an `io.BytesIO` first, and open that with `open_archive`.
 
 Some formats behave differently from a pipe:
 

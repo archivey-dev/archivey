@@ -474,7 +474,7 @@ documentation names the fields that change in practice.
 | macOS ZIP member whose size is unknown (stored modulo 2³²), after `members()` | `False` until a read whose length and CRC-32 check out sets `size`, then `True`; `False` after the reader closes if no such read ran |
 | A `.gz` member, or that ZIP member from a file, `streaming=True`, after the pass | `True` if the pass read it to the end and filled `size`; `False` otherwise |
 | That ZIP member from a pipe, after a pass that did not read it | `True` with the size the pass counted when it decoded the member to its end; `False` when it stopped short (a target cap) |
-| ZIP from a non-seekable source, `pipe=True`, `stream_members()` | Each member reads `False` when yielded, also after its data is read to the end, with `mode`, `create_system`, `comment`, `uid` and `gid` `None`; after the pass every member reads `True`, with the directory's fields; a pass left before the directory, or a reader closed before it, leaves them `False` |
+| ZIP from a non-seekable source, `open_pipe()`, `stream_members()` | Each member reads `False` when yielded, also after its data is read to the end, with `mode`, `create_system`, `comment`, `uid` and `gid` `None`; after the pass every member reads `True`, with the directory's fields; a pass left before the directory, or a reader closed before it, leaves them `False` |
 
 ### Requirement: Member diagnostics attach under the shared budget
 

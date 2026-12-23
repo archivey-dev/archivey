@@ -76,7 +76,7 @@ a listing decodes.
 
 ### Extract while downloading
 
-An HTTP response can't seek, so it opens with `pipe=True`. Nothing is saved apart from the
+An HTTP response can't seek, so it opens with `open_pipe`. Nothing is saved apart from the
 extracted files:
 
 ```python
@@ -87,7 +87,7 @@ import archivey
 URL = "https://example.com/dataset.tar.gz"
 
 with urllib.request.urlopen(URL) as response:
-    with archivey.open_archive(response, pipe=True) as archive:
+    with archivey.open_pipe(response) as archive:
         archive.extract_all("data/", overwrite="replace")
 ```
 
@@ -168,8 +168,8 @@ print(row_counts)
 
 `stream_members` decompresses the archive once, from start to end, and gives you each member with
 a stream of its contents. The function passed to it chooses the members, and the others are skipped
-without being handed to you. Each stream works only until the loop moves on. With `pipe=True` in
-place of `streaming=True`, the same loop also reads from an HTTP response, as in [Extract while
+without being handed to you. Each stream works only until the loop moves on. Opened with
+`open_pipe(response)` instead, the same loop also reads from an HTTP response, as in [Extract while
 downloading](#extract-while-downloading), but a ZIP member's type can still change after the loop
 hands it to you: the next recipe checks it after the loop. [Read everything in one
 pass](index.md#read-everything-in-one-pass) explains the loop.
@@ -183,7 +183,7 @@ import sys
 import archivey
 
 hashes = {}
-with archivey.open_archive(sys.stdin.buffer, pipe=True) as archive:
+with archivey.open_pipe(sys.stdin.buffer) as archive:
     for member, stream in archive.stream_members():
         if stream is None:
             continue

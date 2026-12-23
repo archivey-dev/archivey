@@ -86,8 +86,8 @@ def test_seek_only_format_never_proposes_pipe(
 
     message = str(excinfo.value)
     assert "streaming=True" not in message
-    assert "pipe=True" not in message, (
-        f"{fmt.display_name} refuses pipe=True as well, so proposing it is a "
+    assert "open_pipe" not in message, (
+        f"{fmt.display_name} refuses open_pipe() as well, so proposing it is a "
         f"dead end: {message}"
     )
     assert "BytesIO" in message  # the step that does work
@@ -113,7 +113,7 @@ def test_forward_only_format_proposes_pipe(fmt: ArchiveFormat, streaming: bool) 
         open_archive(NonSeekableBytesIO(b""), format=fmt, streaming=streaming)
 
     message = str(excinfo.value)
-    assert "pass pipe=True" in message
+    assert "archivey.open_pipe()" in message
     # format= skips detection, so the source is unread and may be retried as it is.
     assert "Nothing has been read from this source yet" in message
     assert "Detection" not in message

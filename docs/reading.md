@@ -60,7 +60,7 @@ costs, but it never allows or refuses one: the options below do that.
 ```python
 import sys
 
-with archivey.open_archive(sys.stdin.buffer, pipe=True) as archive:
+with archivey.open_pipe(sys.stdin.buffer) as archive:
     for member, stream in archive.stream_members():
         ...
 ```
@@ -91,7 +91,7 @@ finished: you left the loop before the end, the loop raised, the pass failed or 
 you closed the archive. Closing the archive doesn't fill in what it never read.
 
 ```python
-with archivey.open_archive(sys.stdin.buffer, pipe=True) as archive:
+with archivey.open_pipe(sys.stdin.buffer) as archive:
     pending = []
     for member, stream in archive.stream_members():
         data = stream.read() if stream is not None else None
@@ -119,10 +119,10 @@ nothing settles the copy later. Copy a member after it is final if you want a fi
 
 ### Reading from a pipe
 
-A pipe, a socket or an HTTP response can be read only once, so open it with `pipe=True`, as in the
-example above. Without it, `open_archive` raises `StreamNotSeekableError`. Detection has
+A pipe, a socket or an HTTP response can be read only once, so open it with `archivey.open_pipe`,
+as in the example above. `open_archive` raises `StreamNotSeekableError` for one. Detection has
 already read the start of the stream by then, so open the source again for the retry, unless you
-passed `format=`, which skips detection and leaves the stream unread. `pipe=True` reads the
+passed `format=`, which skips detection and leaves the stream unread. `open_pipe` reads the
 archive in one pass, as `streaming=True` does, and reads it the way a pipe is read: from where
 the source is to its end, without going back, even if the source can seek. So the same call gives
 the same result on a pipe and on a file carrying the same bytes under the same name, and you can
@@ -133,7 +133,7 @@ its own. TAR, ZIP, cpio, ar, deb, RPM and makeself archives and single compresse
 from a pipe, and so can a RAR archive when RARLAB `unrar` 7.00 or later is installed
 ([RAR](formats.md#rar)), in one volume. 7z, ISO, SquashFS, CAB, XAR, LHA and ARJ archives need a
 file or another source that can seek. So does a set of volumes, such as a split ZIP or a RAR in
-several parts, because a pipe carries one stream: open the set without `pipe=True`.
+several parts, because a pipe carries one stream: open the set with `open_archive`.
 `archivey.format_availability(format).required_source` says which a format
 needs. [Reading from a pipe](formats.md#reading-from-a-pipe) lists what changes for each format.
 
@@ -333,7 +333,7 @@ format, and the mistake shows up during development.
 |---|---|---|
 | Read a few members by name, or list and then read | nothing | Out-of-order reads can be slow on [solid archives](#solid-archives) |
 | Read everything once | `streaming=True` | [One pass only](#reading-once); no reads by name |
-| Read from a pipe | `pipe=True` | [TAR, ZIP, cpio, ar, deb, RPM, makeself and single compressed files](#reading-from-a-pipe); [some results differ from a file](formats.md#reading-from-a-pipe) |
+| Read from a pipe | `open_pipe(source)` instead of `open_archive` | [TAR, ZIP, cpio, ar, deb, RPM, makeself and single compressed files](#reading-from-a-pipe); [some results differ from a file](formats.md#reading-from-a-pipe) |
 | Seek inside a member | `seekable_members=True` | [A backward seek may decompress again](#seeking-inside-a-member), and a seek that [jumps over data](errors-and-diagnostics.md#damaged-archives) stops the checksum check |
 | Read members from several threads | `concurrent_operations=True` | [Slow on sources where each jump is costly](#several-members-at-once) |
 | Get the same result as other tools, on every machine | `use_rapidgzip` set to `OFF` in `ArchiveyConfig` | [Large gzip and bzip2 reads are slower](#the-same-result-everywhere) |
