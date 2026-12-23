@@ -1162,7 +1162,7 @@ jobs:
   #
   # GitHub counts a skipped job as a passed required check. So this job runs only to
   # fail: when nothing went wrong it is skipped, and the group does not wait for a runner
-  # that would only say so (45 minutes or more on 2026-12-23, behind the pull requests'
+  # that would only say so (17, 38 and 60 minutes on 2026-12-23, behind the pull requests'
   # jobs). `always()` must stay: without it, a failed job above would skip this one, and
   # the group would merge.
   #

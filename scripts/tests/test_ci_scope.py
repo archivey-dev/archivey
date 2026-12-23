@@ -391,7 +391,7 @@ def test_the_gate_refuses_a_group_whose_macos_tests_never_ran() -> None:
 
 def test_the_gate_takes_a_machine_only_to_fail() -> None:
     """GitHub counts a skipped job as a passed required check. So the queue's gate is
-    skipped when nothing failed, and does not wait for a runner (45 minutes or more on
+    skipped when nothing failed, and does not wait for a runner (17 to 60 minutes on
     2026-12-23) to say so. `always()` is what makes GitHub evaluate the condition after
     a failed job: without it the gate would be skipped, and pass, exactly then."""
     yaml = pytest.importorskip("yaml")
