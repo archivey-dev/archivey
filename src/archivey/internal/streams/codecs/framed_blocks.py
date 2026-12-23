@@ -56,11 +56,12 @@ def _lz4_header_size(flags: int) -> int:
 
 def _lz4_block(header: bytes, checksum: int) -> tuple[int, bool]:
     """The size of an LZ4 block, header and ``checksum`` included, and whether it is
-    the end mark. The top bit of the size field marks a stored block."""
-    size = int.from_bytes(header, "little") & 0x7FFF_FFFF
-    if not size:
+    the end mark. The top bit of the size field marks a stored block, also one of no
+    bytes, so only a field of 0 is the end mark."""
+    field = int.from_bytes(header, "little")
+    if not field:
         return _LZ4_BLOCK_HEADER, True
-    return _LZ4_BLOCK_HEADER + size + checksum, False
+    return _LZ4_BLOCK_HEADER + (field & 0x7FFF_FFFF) + checksum, False
 
 
 class BlockwiseFrameDecompressor:

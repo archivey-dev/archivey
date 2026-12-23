@@ -831,11 +831,19 @@ def _framed_case(name: str, damaged: str) -> tuple[bytes, Codec, int, bytes]:
                 data,
                 block_size=frame.BLOCKSIZE_MAX64KB,
                 block_linked=variant == "linked",
-                block_checksum=variant == "checked",
+                block_checksum="checked" in variant,
                 content_checksum=True,
             )
         )
         starts = _lz4_blocks(bytes(blob))
+        if "empty" in variant:
+            # A stored block of no bytes. Its header is not the end mark, a plain 0.
+            empty = b"\0\0\0\x80"
+            if variant == "empty checked":
+                empty += (0x02CC5D05).to_bytes(4, "little")  # XXH32 of no bytes
+            blob[starts[1] : starts[1]] = empty
+            starts[1:] = [start + len(empty) for start in starts[1:]]
+            assert frame.decompress(bytes(blob)) == data
         codec = Codec.LZ4
     if damaged == "content checksum":
         blob[-1] ^= 0x55
@@ -859,6 +867,8 @@ def _framed_case(name: str, damaged: str) -> tuple[bytes, Codec, int, bytes]:
         "lz4 linked",
         "lz4 plain",
         "lz4 checked",
+        "lz4 empty",
+        "lz4 empty checked",
     ],
 )
 def test_an_intact_frame_block_before_the_damage_reads_whole(
