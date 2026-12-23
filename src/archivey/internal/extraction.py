@@ -223,7 +223,8 @@ def _at_link_limit(exc: OSError) -> bool:
 
 def _fixed_dest(dest: Path) -> Path:
     """``dest`` as the run spells every path under it: as given, unless that spelling
-    passes through an entry inside the destination (``out/L/..``). A member could
+    passes through an entry inside the destination (``out/L/..``), or, for a missing
+    destination, through a missing folder that may turn out to be it. A member could
     replace that entry, and the same spelling would then name another directory, so
     later members would land there, on files the archive never named. Such a ``dest``
     is spelled resolved."""
