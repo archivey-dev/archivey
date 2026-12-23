@@ -1126,7 +1126,9 @@ local header holds neither, so only its name and encryption can disagree, and it
 descriptor is not compared: a damaged CRC or size in its entry gives no second copy. The
 two are not a disagreement when the names differ only in encoding,
 separator or Unicode form, when a writer left a field zero in one of them, or when only
-the method differs (a read goes by the local one anyway). None of 476 ZIP, JAR and wheel
+the method differs (a read goes by the local one anyway). A member both headers mark with
+strong encryption is not compared, since that can mask the local one's fields; the mark in
+one of them alone is a disagreement. None of 476 ZIP, JAR and wheel
 files on a build machine had such a pair.
 
 The first kind carries `MEMBER_FOUND_BY_SCAN`, the second `MEMBER_HIDDEN`; a second copy

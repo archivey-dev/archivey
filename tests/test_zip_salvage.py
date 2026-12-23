@@ -878,8 +878,28 @@ def test_a_header_that_differs_only_in_encryption_is_listed_too() -> None:
     assert any("(encryption)" in d.message for d in read.records)
 
 
-def test_a_strongly_encrypted_entry_has_no_second_copy() -> None:
-    """Strong encryption can mask the local header's name, CRC-32 and sizes."""
+@pytest.mark.parametrize("bits", [0x40, _STRONG])
+def test_strong_encryption_in_the_local_header_alone_hides_nothing(bits: int) -> None:
+    """The directory says the member is not encrypted, and it reads. One planted bit in
+    the local header must not keep that header's own name out of the listing."""
+    read = _Read(_two_headers(b"x.exe", b"b.txt", local_flags=_UTF8 | bits))
+    assert read.names == ["b.txt", "x.exe"]
+    assert len(_copies(read)) == 1
+    # Bit 6 marks strong encryption only with bit 0 set.
+    fields = "(name, encryption)" if bits & 1 else "(name)"
+    assert any(fields in d.message for d in read.records)
+
+
+def test_strong_encryption_in_the_directory_alone_is_a_disagreement() -> None:
+    data = _two_headers(b"a", b"a", central_flags=_UTF8 | _STRONG)
+    read = _Read(data)
+    assert read.names == ["a", "a"]
+    assert isinstance(read.data[0], ArchiveyError)
+    assert read.data[1] == b"content of the member"
+
+
+def test_a_strongly_encrypted_member_has_no_second_copy() -> None:
+    """Both headers say strong encryption, which can mask the local one's fields."""
     flags = _UTF8 | _STRONG
     data = _two_headers(b"masked", b"a", local_flags=flags, central_flags=flags)
     read = _Read(data)

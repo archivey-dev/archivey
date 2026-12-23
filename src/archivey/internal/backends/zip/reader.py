@@ -180,7 +180,6 @@ from archivey.internal.backends.zip.methods import (
     _ZIP_MASK_IMPLODE_3_TREES,
     _ZIP_MASK_IMPLODE_8K_WINDOW,
     _ZIP_MASK_LZMA_EOS_MARKER,
-    _ZIP_MASK_STRONG_ENCRYPTION,
     _ZIP_MASK_USE_DATA_DESCRIPTOR,
     _ZIP_MASK_UTF8,
     _ZIP_METHOD_CODECS,
@@ -1703,7 +1702,8 @@ class ZipReader(BaseArchiveReader):
         another encoding, separator or Unicode form; fields a writer left zero in one
         copy (the CRC-32 and sizes of a bit-3 local header, whose data descriptor is not
         compared); sizes that differ by a multiple of 2³²; the method, since a read already
-        goes by the local one; and a header whose name encryption hides."""
+        goes by the local one; and anything in a member both headers mark with strong
+        encryption, which can mask the local one's fields."""
         assert claim.span is not None
         offset = claim.span[0]
         try:
@@ -1713,7 +1713,9 @@ class ZipReader(BaseArchiveReader):
                 raise
             return None
         header = local.header
-        if (header.flags | entry.flags) & _ZIP_MASK_STRONG_ENCRYPTION:
+        local_strong = _uses_strong_encryption(header.flags, header.extra)
+        strong = _uses_strong_encryption(entry.flags, entry.extra)
+        if local_strong and strong:
             return None
         differs: list[str] = []
         if header.name and header.name != entry.name:
@@ -1739,8 +1741,9 @@ class ZipReader(BaseArchiveReader):
                 or (header.file_size - entry.file_size) % OFFSET_WRAP
             ):
                 differs.append("sizes")
-        if _is_encrypted_entry(header.flags, header.method) != _is_encrypted_entry(
-            entry.flags, entry.method
+        if local_strong != strong or (
+            _is_encrypted_entry(header.flags, header.method)
+            != _is_encrypted_entry(entry.flags, entry.method)
         ):
             differs.append("encryption")
         if not differs:
