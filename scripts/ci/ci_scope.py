@@ -11,9 +11,9 @@ uses that one answer in two ways:
 - On a pull request push, ``full=false`` runs only the lint job, which runs the script
   tests, and skips the library legs of the pull request set.
 - In the merge queue, ``full=false`` skips the jobs a pull request push never runs: the
-  `test-queue` legs, the distribution unar packages and PyPy. The group still runs every
-  job of the pull request set, on the merged tree, so the library is tested once before
-  the change merges.
+  `test-queue` leg (macOS) and PyPy. The group still runs lint, Linux 3.15 [all], Linux
+  3.11 core-only, Windows, the free-threaded legs and the benchmark job on the merged
+  tree, so the library is tested once before the change merges.
 
 ``lowest=false`` (the diff changes none of `DEPS`: the dependency files and CI) skips
 the minimum-versions leg, `test-lowest`, in the merge queue. A dependency floor matters

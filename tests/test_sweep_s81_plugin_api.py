@@ -47,9 +47,8 @@ from archivey.internal.streams.codecs.decoder_child import POOL
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
+    ContainerFormat,
     MemberType,
-    PluginContainer,
-    PluginStream,
     StreamFormat,
 )
 
@@ -124,11 +123,8 @@ def _read_through_native_child(
     )
     monkeypatch.syspath_prepend(str(tmp_path))
 
-    class _Stream(PluginStream):
-        BADFRAME = "s81badframe"
-
     class _Handler(CodecHandler):
-        stream_format = _Stream.BADFRAME
+        stream_format = StreamFormat("s81badframe")
         magic = (Magic(0, b"BADF"),)
         native = f"{mod_name}:Decoder"
         native_isolation = "known_crashes"
@@ -141,7 +137,7 @@ def _read_through_native_child(
             register_codec(_Handler)
             cfg = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
             with archivey.open_stream(
-                io.BytesIO(b"BADF1234"), format=_Stream.BADFRAME, config=cfg
+                io.BytesIO(b"BADF1234"), format=StreamFormat("s81badframe"), config=cfg
             ) as stream:
                 return stream.read()
     finally:
@@ -209,9 +205,6 @@ def test_s81_PLUGIN_2_spanning_check_error_under_pedantic_extension_only(
     ``CorruptionError`` or re-raise the already-stamped ``exc`` directly.
     """
 
-    class _Container(PluginContainer):
-        SPAN = "s81_span_pedantic"
-
     class _Reader(SequentialReader):
         def __init__(self, context: ReaderContext) -> None:
             self._context = context
@@ -224,7 +217,9 @@ def test_s81_PLUGIN_2_spanning_check_error_under_pedantic_extension_only(
             raise check.failed("payload checksum mismatch")
 
     class _Handler(SequentialFormatHandler):
-        format = ArchiveFormat(_Container.SPAN, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(
+            ContainerFormat("s81_span_pedantic"), StreamFormat.UNCOMPRESSED
+        )
         extensions = (".s81sp",)
         magic = (Magic(0, b"NEVERMATCH"),)
 
@@ -255,9 +250,6 @@ def test_s81_PLUGIN_2_a_plugins_own_error_keeps_its_type_under_pedantic(
     only by its extension, reaches the caller as itself under
     ``DiagnosticPolicy.PEDANTIC``, as it does by default."""
 
-    class _Container(PluginContainer):
-        OWN = "s81_own_pedantic"
-
     class _Reader(SequentialReader):
         def __init__(self, context: ReaderContext) -> None:
             self._context = context
@@ -270,7 +262,9 @@ def test_s81_PLUGIN_2_a_plugins_own_error_keeps_its_type_under_pedantic(
             raise _PluginCorruption("the plugin's own check failed")
 
     class _Handler(SequentialFormatHandler):
-        format = ArchiveFormat(_Container.OWN, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(
+            ContainerFormat("s81_own_pedantic"), StreamFormat.UNCOMPRESSED
+        )
         extensions = (".s81own",)
         magic = (Magic(0, b"NEVERMATCH"),)
 
@@ -316,9 +310,6 @@ def test_s81_PLUGIN_3_indexed_open_nested_reopen_closes_passed_stream() -> None:
     tar_bytes = _make_tar_bytes({"a.txt": b"hello", "b.txt": b"world"})
     reopen_streams: list[_TrackedBytesIO] = []
 
-    class _Container(PluginContainer):
-        NEST = "s81_nest_reopen_leak"
-
     class _Reader(IndexedReader[None]):
         def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
             self._source = source
@@ -339,7 +330,9 @@ def test_s81_PLUGIN_3_indexed_open_nested_reopen_closes_passed_stream() -> None:
             return MemberData(span.data)
 
     class _Handler(IndexedFormatHandler):
-        format = ArchiveFormat(_Container.NEST, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(
+            ContainerFormat("s81_nest_reopen_leak"), StreamFormat.UNCOMPRESSED
+        )
         magic = (Magic(0, b"NSTL"),)
 
         def open(self, source: ReaderSource, context: ReaderContext) -> _Reader:
@@ -378,9 +371,6 @@ def test_s81_PLUGIN_4_sequential_close_without_listing_closes_first_span_data() 
     """
     yielded_streams: list[_TrackedBytesIO] = []
 
-    class _Container(PluginContainer):
-        SEQ = "s81_seq_first_leak"
-
     class _Reader(SequentialReader):
         def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
             stream.read_exact(4)
@@ -392,7 +382,9 @@ def test_s81_PLUGIN_4_sequential_close_without_listing_closes_first_span_data() 
             )
 
     class _Handler(SequentialFormatHandler):
-        format = ArchiveFormat(_Container.SEQ, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(
+            ContainerFormat("s81_seq_first_leak"), StreamFormat.UNCOMPRESSED
+        )
         magic = (Magic(0, b"SQLK"),)
 
         def open_sequential(self, context: ReaderContext) -> SequentialReader:
@@ -429,9 +421,6 @@ def test_s81_PLUGIN_5_yielding_same_member_object_twice_is_refused() -> None:
     ``_take_span_checked``.
     """
 
-    class _Container(PluginContainer):
-        DUP = "s81_dup_member_obj"
-
     class _Reader(IndexedReader[bytes]):
         def iter_members(self) -> Iterator[MemberRecord[bytes]]:
             shared = ArchiveMember(type=MemberType.FILE, name="a.txt", size=3)
@@ -442,7 +431,9 @@ def test_s81_PLUGIN_5_yielding_same_member_object_twice_is_refused() -> None:
             return MemberData(io.BytesIO(locator))
 
     class _Handler(IndexedFormatHandler):
-        format = ArchiveFormat(_Container.DUP, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(
+            ContainerFormat("s81_dup_member_obj"), StreamFormat.UNCOMPRESSED
+        )
         magic = (Magic(0, b"DUPO"),)
 
         def open(self, source: ReaderSource, context: ReaderContext) -> _Reader:
