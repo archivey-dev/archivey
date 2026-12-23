@@ -485,7 +485,7 @@ def test_a_cut_central_directory_is_not_ok_with_no_member_failure(
         report = reader.verify_all()
         assert report.failures == ()
         assert isinstance(report.structure_error, TruncatedError)
-        assert report.structure_error is reader.members_report().error
+        assert repr(report.structure_error) == repr(reader.members_report().error)
     assert not report.ok
     with pytest.raises(TruncatedError):
         report.raise_for_failure()

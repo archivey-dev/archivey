@@ -1305,9 +1305,8 @@ class BaseArchiveReader(ArchiveReader):
         # prefix, then raise) from a member fault by the copy's mark
         # (``_is_listing_error``), so a pass that ends on the damage never wraps it.
         self._walk_error: CorruptionError | None = None
-        # What the caller was last given of it, and of the report it is in (with the
-        # report the reader keeps), for as long as the caller holds them.
-        self._given_error: ref[CorruptionError] | None = None
+        # The report the caller was last given (with the report the reader keeps), for
+        # as long as the caller holds it.
         self._given_report: tuple[MemberListReport, ref[MemberListReport]] | None = None
         # Poisons a streaming walk that failed any other way, since its prefix was
         # already handed out and cannot be walked again.
@@ -3176,27 +3175,23 @@ class BaseArchiveReader(ArchiveReader):
             self._walk_done = True
 
     def _listing_error(self) -> CorruptionError | None:
-        """The damage the listing ended on, as the instance every public call raises, or
-        returns in a report, for as long as the caller holds it. ``None`` when the
-        listing ended cleanly or has not ended.
+        """The damage the listing ended on, as a new copy for one raise or one report.
+        ``None`` when the listing ended cleanly or has not ended.
 
-        The reader keeps a weak reference to it, so its frames go when the caller's last
-        reference does; a call after that gets a new copy."""
+        Never one copy for two uses: a raise adds its frames to the error, so an error
+        the caller holds, raised again by a later call, would keep that call's frames
+        alive, with any member stream they dropped."""
         if self._walk_error is None:
             return None
-        given = None if self._given_error is None else self._given_error()
-        if given is None:
-            given = copy_to_raise(self._walk_error)
-            self._given_error = ref(given)
-        return given
+        return copy_to_raise(self._walk_error)
 
     def _is_listing_error(self, exc: BaseException) -> bool:
-        """Whether ``exc`` is this reader's :meth:`_listing_error`, not the fault of
+        """Whether ``exc`` is a :meth:`_listing_error` of this reader, not the fault of
         one member, nor another reader's."""
         return exc.__dict__.get(_LISTING_ERROR_OF) == self._archive_id
 
     def _raise_listing_error(self) -> None:
-        """Raise :meth:`_listing_error`, if there is one."""
+        """Raise a :meth:`_listing_error`, if the listing ended on damage."""
         error = self._listing_error()
         if error is not None:
             try:
@@ -3214,8 +3209,8 @@ class BaseArchiveReader(ArchiveReader):
     def _report_to_return(
         self, report: MemberListReport | None
     ) -> MemberListReport | None:
-        """``report``, as a public call returns it: with :meth:`_listing_error`, which
-        the caller may raise. The same report object for as long as the caller holds
+        """``report``, as a public call returns it: with a :meth:`_listing_error`
+        of its own. The same report object for as long as the caller holds
         it."""
         if report is None or report.error is None:
             return report

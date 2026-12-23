@@ -304,9 +304,44 @@ def test_a_stream_dropped_beside_a_damaged_listing_blocks_no_later_open(
         assert reader.read("a") == b"a" * 900
 
 
-def test_a_listing_error_lives_as_long_as_the_caller_holds_it() -> None:
-    """Every call gives the caller the same error while they hold it, and a new one
-    after, which prints where the damage was first met."""
+@pytest.mark.parametrize("ask", [_lists, _iterates, _passes, _looks_up, _verifies])
+@pytest.mark.parametrize("hold", ["report", "verified", "caught"])
+def test_a_held_listing_error_pins_no_later_call(
+    ask: Callable[[ArchiveReader], None], hold: str
+) -> None:
+    """The error the caller holds is not the one a later call raises, so it keeps the
+    frames of no later call, nor a member stream one of them dropped."""
+
+    def later_call(reader: ArchiveReader) -> None:
+        stream = reader.open("a")
+        assert stream.read(1) == b"a"
+        if ask in (_passes, _verifies):
+            stream.close()  # a pass refuses to start beside it
+        ask(reader)
+
+    data = _tar_cut_in_its_second_member()
+    with open_archive(io.BytesIO(data), format="tar") as reader:
+        held: BaseException | None = None
+        if hold == "report":
+            held = reader.members_report().error
+        elif hold == "verified":
+            held = reader.verify_all().structure_error
+        else:
+            try:
+                reader.members()
+            except TruncatedError as exc:
+                held = exc
+        assert held is not None
+        frames = len(traceback.extract_tb(held.__traceback__))
+        for _ in range(3):
+            later_call(reader)
+        assert len(traceback.extract_tb(held.__traceback__)) == frames
+        assert reader.read("a") == b"a" * 900
+
+
+def test_a_listing_error_is_dropped_with_the_caller_s_last_reference() -> None:
+    """The reader keeps none of the errors it gives out, and a new one prints where the
+    damage was first met."""
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w") as tar:
         for name in ("a", "b"):
@@ -321,12 +356,13 @@ def test_a_listing_error_lives_as_long_as_the_caller_holds_it() -> None:
         assert reader.members_report() is report
         with pytest.raises(CorruptionError) as caught:
             reader.members()
-        assert caught.value is report.error
         message = str(report.error)
-        dropped = weakref.ref(report.error)
+        assert type(caught.value) is type(report.error)
+        assert str(caught.value) == message
+        dropped = [weakref.ref(report.error), weakref.ref(caught.value)]
         del report, caught
         gc.collect()  # pytest's own references
-        assert dropped() is None
+        assert [error() for error in dropped] == [None, None]
         error = reader.members_report().error
     assert isinstance(error, CorruptionError)
     assert str(error) == message
