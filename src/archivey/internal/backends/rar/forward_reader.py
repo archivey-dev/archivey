@@ -118,6 +118,7 @@ from archivey.types import (
     ArchiveMember,
     HashAlgorithm,
     MemberType,
+    RarExtra,
 )
 
 _MARKER_BYTES = 16
@@ -1437,7 +1438,7 @@ class RarForwardReader(RarReader):
             is_encrypted=self._archive_has_encryption,
             is_multivolume=False,
             cost=self._cost_receipt(),
-            extra=ArchiveInfoExtra({"rar.volume_count": 1}),
+            extra=ArchiveInfoExtra({RarExtra.VOLUME_COUNT: 1}),
         )
 
     @override

@@ -71,6 +71,7 @@ from archivey.types import (
     ArchiveFormat,
     ArchiveInfoExtra,
     ContainerFormat,
+    MakeselfExtra,
     StreamFormat,
 )
 
@@ -512,19 +513,19 @@ class MakeselfReader(SequentialReader):
         decode = self._context.decode_name
         extra = ArchiveInfoExtra(
             {
-                "makeself.compression": _COMPRESSION_NAMES[header.compressor],
-                "makeself.payloads": len(header.sizes),
-                "makeself.signed": header.signed,
+                MakeselfExtra.COMPRESSION: _COMPRESSION_NAMES[header.compressor],
+                MakeselfExtra.PAYLOADS: len(header.sizes),
+                MakeselfExtra.SIGNED: header.signed,
             }
         )
         if header.encoding is not None:
-            extra["makeself.encryption"] = header.encoding
+            extra[MakeselfExtra.ENCRYPTION] = header.encoding
         if header.label:
-            extra["makeself.label"] = decode(header.label)
+            extra[MakeselfExtra.LABEL] = decode(header.label)
         if header.script:
-            extra["makeself.script"] = decode(header.script)
+            extra[MakeselfExtra.SCRIPT] = decode(header.script)
         if header.target_dir:
-            extra["makeself.target_dir"] = decode(header.target_dir)
+            extra[MakeselfExtra.TARGET_DIR] = decode(header.target_dir)
         return extra
 
     def _check_end(self, pending: _Pending, stream: ForwardStream) -> None:
@@ -1189,6 +1190,15 @@ class MakeselfHandler(SequentialFormatHandler):
     """makeself self-extracting archives (``.run`` installers)."""
 
     format = ArchiveFormat.MAKESELF
+    extra_keys = (
+        MakeselfExtra.LABEL,
+        MakeselfExtra.SCRIPT,
+        MakeselfExtra.TARGET_DIR,
+        MakeselfExtra.COMPRESSION,
+        MakeselfExtra.ENCRYPTION,
+        MakeselfExtra.PAYLOADS,
+        MakeselfExtra.SIGNED,
+    )
     magic = (Magic(0, MAGIC),)
     uses_encoding = True
     # openssl payloads take password= (``MakeselfReader._decrypt``).

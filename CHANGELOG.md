@@ -73,6 +73,10 @@ line. How to write the entry: see
   `CodecHandler.probe` with a keyword-only `context` parameter gets an
   `archivey.formats.ProbeContext`. `CodecCall.reopen_input()` lets a decoder read its
   input a second time, from its first byte, when the data can be read twice.
+- `archivey.types.ExtraKey` and a constant for every key of `ArchiveMember.extra` and
+  `ArchiveInfo.extra`: `ZipExtra.COMPRESS_TYPE`, `DebExtra.PACKAGE` and so on in
+  `archivey.types`. A type checker knows the value's type from a subscript and, new,
+  from `.get()`. A plugin makes its own and lists them in its handler's `extra_keys`.
 
 ### Changed
 
@@ -120,6 +124,10 @@ line. How to write the entry: see
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
+- **Breaking:** For type checkers only, `extra["zip.compress_type"]` with a string
+  literal now reads as `object`. Use the key's constant for the value's type:
+  `extra[ZipExtra.COMPRESS_TYPE]` is an `int`. The dictionaries hold the same keys and
+  values as before.
 - A file replaced on an HTTP server while archivey reads it raises `SourceChangedError`
   when the new one has the same length too, if the server sends an `ETag` or
   `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at

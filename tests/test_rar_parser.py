@@ -235,20 +235,19 @@ def test_encrypted_header_data_offset_skips_aes_block_padding(name: str) -> None
 @requires("cryptography")
 @pytest.mark.parametrize(
     ("name", "expected_names"),
-    # None: the walk raises. A list: the walk lists those members and reports a cut.
-    [("encrypted_header__.rar", None), ("encrypted_header__rar4.rar", ["file1.txt"])],
+    [("encrypted_header__.rar", []), ("encrypted_header__rar4.rar", ["file1.txt"])],
 )
 def test_encrypted_header_plaintext_tell_breaks_the_walk(
-    name: str, expected_names: list[str] | None, monkeypatch: pytest.MonkeyPatch
+    name: str, expected_names: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Red-green for thread 1: if ``tell`` subtracted leftover ``_buf``, listing
     these fixtures fails — the next salt/IV is read from inside AES padding.
 
     The misread IV decrypts a garbage RAR5 header size vint, longer than the 3 bytes the
-    walk reads, which raises. In RAR3 the misread salt decrypts a garbage header after
-    file1.txt's header has proved the key by its CRC16, and its size runs to the end of
-    the file, so the walk lists file1.txt and reports a cut in the header that starts at
-    byte 114.
+    walk reads, which is a damaged header. In RAR3 the misread salt decrypts a garbage
+    header after file1.txt's header has proved the key by its CRC16, and its size runs
+    to the end of the file, so the walk lists file1.txt and reports a cut in the header
+    that starts at byte 114.
     """
     from archivey.internal.backends.rar import crypto as rar_crypto
 
@@ -260,12 +259,11 @@ def test_encrypted_header_plaintext_tell_breaks_the_walk(
     monkeypatch.setattr(rar_crypto._HeaderDecryptStream, "tell", plaintext_tell)
     path = _fixture(name)
     with path.open("rb") as handle:
-        if expected_names is None:
-            with pytest.raises(CorruptionError, match="Invalid RAR5 header size"):
-                parse_rar_archive(handle, password="header_password")
-            return
         archive = parse_rar_archive(handle, password="header_password")
     assert [m.filename for m in archive.members] == expected_names
+    if not expected_names:
+        assert "Invalid RAR5 header size" in str(archive.damaged)
+        return
     assert archive.truncated is not None
     assert "encrypted header that starts at byte 114" in archive.truncated
 
@@ -646,15 +644,17 @@ def test_rar5_cut_inside_a_multibyte_header_size_is_truncated() -> None:
     ],
     ids=["rar4-size-too-small", "rar5-size-too-large", "rar5-vint-too-long"],
 )
-def test_plain_header_with_an_invalid_size_is_corruption_not_a_cut(
+def test_plain_header_with_an_invalid_size_is_damage_not_a_cut(
     name: str, at: int, length: int, replacement: bytes, match: str
 ) -> None:
     """Only a file that ends before a header's declared bytes is a cut. A declared
-    size that is invalid while the bytes are present stays ``CorruptionError``."""
+    size that is invalid while the bytes are present is a damaged header."""
     data = _fixture(name).read_bytes()
     data = data[:at] + replacement + data[at + length :]
-    with raises_corruption_not_truncation(match=match):
-        parse_rar_archive(io.BytesIO(data), password=None)
+    archive = parse_rar_archive(io.BytesIO(data), password=None)
+    assert archive.members == []  # the first member's header
+    assert archive.truncated is None
+    assert match in str(archive.damaged)
 
 
 # --- declared dictionary size ---------------------------------------------------

@@ -536,7 +536,7 @@ def _recovered(key: str, tmp: str) -> tuple[int, int]:
 
 # Members read back byte-exact over the 15 damaged copies (design §1, "search ∪
 # default"): pinned, so a change in what the search finds shows here.
-_RECOVERED = {"rar5": (2607, 3356), "solid": (10442, 14484), "rar29": (2217, 3342)}
+_RECOVERED = {"rar5": (2607, 3356), "solid": (10442, 14484), "rar29": (2445, 3342)}
 
 
 @pytest.mark.parametrize("key", list(_RECOVERED))
@@ -2202,7 +2202,7 @@ def test_the_walk_refuses_a_header_size_vint_longer_than_3_bytes(
 ) -> None:
     """The RAR5 note: the header size "must not be longer than 3 bytes in current
     implementation, resulting in 2 MB maximum header size". The default walk
-    refuses a longer one, and the finder finds none, so no member is listed by
+    stops at a longer one, and the finder finds none, so no member is listed by
     one and not the other."""
     body = bytes([2, 0, 0, 0, 0, 0, 0, 1]) + b"x"
     data = (
@@ -2219,13 +2219,11 @@ def test_the_walk_refuses_a_header_size_vint_longer_than_3_bytes(
         assert listing.names == salvage.names == ["a", "x"]
         assert listing.error is salvage.error is None
         return
-    # An invalid declared size raises at open by default, as a header too large
-    # does; salvage lists what comes before it, then raises the same error.
-    assert listing.names == []
-    assert type(listing.error) is CorruptionError
-    assert "header size" in str(listing.error)
-    assert salvage.names == ["a"]
-    assert type(salvage.error) is CorruptionError
+    # A size that cannot be one is a damaged header: both list what comes before it.
+    for listed in (listing, salvage):
+        assert listed.names == ["a"]
+        assert type(listed.error) is CorruptionError
+        assert "header size" in str(listed.error)
 
 
 def _rar5_vint(value: int) -> bytes:

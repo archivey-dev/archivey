@@ -21,9 +21,11 @@ from typing import (
     TYPE_CHECKING,
     ClassVar,
     Final,
+    Generic,
     Literal,
     NamedTuple,
     NoReturn,
+    TypeVar,
     cast,
     overload,
 )
@@ -36,6 +38,9 @@ from archivey.internal.overrides import override
 
 if TYPE_CHECKING:
     from archivey.diagnostics import Diagnostic
+
+_V = TypeVar("_V")
+_D = TypeVar("_D")
 
 
 class MemberStreams(Flag):
@@ -987,62 +992,239 @@ class CreateSystem(Enum):
     UNKNOWN = 255
 
 
-# Key in ArchiveMember.extra marking a member as a Windows NTFS junction. The formats
-# ZIP, 7z and RAR can all describe a junction, so this key is deliberately NOT
-# namespaced under a single format like "zip.". Which readers actually set it is a
-# narrower list: see ArchiveMember.is_junction.
-# Final keeps an overloaded ``__getitem__`` subscript with this constant a literal
-# key; without it a checker that widens the assignment to ``str`` falls through
-# to the ``str → object`` fallback.
-EXTRA_IS_JUNCTION: Final = "is_junction"
+class ExtraKey(str, Generic[_V]):
+    """A key of ``ArchiveMember.extra`` or ``ArchiveInfo.extra`` that knows the type of
+    its value.
 
-# Key in ArchiveMember.extra marking a member that the archive recorded as a Windows
-# reparse point — a Windows symlink or a junction, as opposed to a POSIX symlink. Set
-# whenever the archive says so: the FILE_ATTRIBUTE_REPARSE_POINT bit for ZIP and 7z,
-# the redirect type for RAR5, and the live entry for a directory scan on Windows. Not
-# namespaced, for the same reason as EXTRA_IS_JUNCTION.
-#
-# Every junction is a reparse point, but not every reparse point is a junction, and the
-# two keys answer different questions from different places: this one comes off metadata
-# the archive always carries, while EXTRA_IS_JUNCTION needs the reparse *tag*, which
-# lives in the member's data and which 7-Zip does not store for a directory reparse
-# point. So a junction written by 7-Zip carries this key and not that one.
-EXTRA_IS_REPARSE_POINT: Final = "is_reparse_point"
+    ``extra[ZipExtra.COMPRESS_TYPE]`` is an ``int`` to a type checker, and
+    ``extra.get(ZipExtra.COMPRESS_TYPE)`` an ``int | None``. The key is a string equal
+    to its spelling, so ``extra["zip.compress_type"]`` finds the same value, typed
+    ``object``. A format plugin makes its own::
 
-# Key in ArchiveMember.extra marking a FILE member whose bytes the archive stores once,
-# under an earlier member: a RAR5 "file reference" (``rar -oi``). The member reads and
-# extracts as an independent file; ``link_target`` names the source as stored and
-# ``link_target_member`` is the source member. Only RAR sets it today; not namespaced,
-# as the idea is not RAR's alone.
-EXTRA_IS_FILE_COPY: Final = "is_file_copy"
+        class ZooExtra:
+            GENERATION: Final = ExtraKey[int]("zoo.generation")
 
-# Key in ArchiveMember.extra holding the other stored spelling of a member's name, as
-# bytes, when the archive stores the name twice and ``raw_name`` is the spelling
-# ``name`` was decoded from. ZIP sets it when an Info-ZIP Unicode Path extra field
-# (0x7075) names the member: the field's UTF-8 bytes are ``raw_name`` and the header's
-# legacy bytes are here. Not namespaced, as other formats store a name twice too.
-EXTRA_ALTERNATE_RAW_NAME: Final = "alternate_raw_name"
+    and lists them in its handler's ``extra_keys``. The type is for the type checker:
+    archivey does not check the value.
 
-# Key in ArchiveMember.extra holding the member's size modulo 2**32, when the archive
-# stores only that and ``size`` is None until a read counts it. ZIP sets it for a member
-# of a macOS Archive Utility ZIP whose size past 4 GiB the format cannot settle. Not
-# namespaced: other formats store a 32-bit size too (gzip's ISIZE).
-EXTRA_SIZE_MOD_2_32: Final = "size_mod_2_32"
+    At run time ``ExtraKey[int]("zoo.generation")`` is the plain string. The readers use
+    these constants as dictionary keys, and some serializers (``orjson``, ``PyYAML``'s
+    ``safe_dump``) refuse a key that is a subclass of ``str``.
+    """
 
-# RAR3 FILE-header ``UNP_VER`` byte as stored (unvalidated); RAR5 reports 50
-# because RAR5 records no per-file unpack version. Lives here, not on
-# CompressionMethod.level, which carries the method-byte offset instead.
-EXTRA_RAR_EXTRACT_VERSION: Final = "rar.extract_version"
+    __slots__ = ()
 
-# What the archive called a member whose stored type is a device, FIFO, socket or an
-# unknown file type: set on every such member, the stream-less ``OTHER`` and the
-# data-bearing ``FILE`` alike (design rule DR-25). Not namespaced: TAR, ZIP, 7z, RAR
-# and ISO all carry one.
-EXTRA_SPECIAL_FILE_TYPE: Final = "special_file_type"
+    if not TYPE_CHECKING:
+
+        def __new__(cls, key: str) -> str:
+            return str(key)
+
+
+EXTRA_IS_JUNCTION: Final = ExtraKey[bool]("is_junction")
+"""Key in ``ArchiveMember.extra`` marking a member as a Windows NTFS junction. The formats
+ZIP, 7z and RAR can all describe a junction, so this key is deliberately NOT
+namespaced under a single format like "zip.". Which readers actually set it is a
+narrower list: see ``ArchiveMember.is_junction``."""
+
+EXTRA_IS_REPARSE_POINT: Final = ExtraKey[bool]("is_reparse_point")
+"""Key in ``ArchiveMember.extra`` marking a member that the archive recorded as a Windows
+reparse point — a Windows symlink or a junction, as opposed to a POSIX symlink. Set
+whenever the archive says so: the FILE_ATTRIBUTE_REPARSE_POINT bit for ZIP and 7z,
+the redirect type for RAR5, and the live entry for a directory scan on Windows. Not
+namespaced, for the same reason as EXTRA_IS_JUNCTION.
+
+Every junction is a reparse point, but not every reparse point is a junction, and the
+two keys answer different questions from different places: this one comes off metadata
+the archive always carries, while EXTRA_IS_JUNCTION needs the reparse *tag*, which
+lives in the member's data and which 7-Zip does not store for a directory reparse
+point. So a junction written by 7-Zip carries this key and not that one."""
+
+EXTRA_IS_FILE_COPY: Final = ExtraKey[bool]("is_file_copy")
+"""Key in ``ArchiveMember.extra`` marking a FILE member whose bytes the archive stores once,
+under an earlier member: a RAR5 "file reference" (``rar -oi``). The member reads and
+extracts as an independent file; ``link_target`` names the source as stored and
+``link_target_member`` is the source member. Only RAR sets it today; not namespaced,
+as the idea is not RAR's alone."""
+
+EXTRA_ALTERNATE_RAW_NAME: Final = ExtraKey[bytes]("alternate_raw_name")
+"""Key in ``ArchiveMember.extra`` holding the other stored spelling of a member's name, as
+bytes, when the archive stores the name twice and ``raw_name`` is the spelling
+``name`` was decoded from. ZIP sets it when an Info-ZIP Unicode Path extra field
+(0x7075) names the member: the field's UTF-8 bytes are ``raw_name`` and the header's
+legacy bytes are here. Not namespaced, as other formats store a name twice too."""
+
+EXTRA_SIZE_MOD_2_32: Final = ExtraKey[int]("size_mod_2_32")
+"""Key in ``ArchiveMember.extra`` holding the member's size modulo 2**32, when the archive
+stores only that and ``size`` is None until a read counts it. ZIP sets it for a member
+of a macOS Archive Utility ZIP whose size past 4 GiB the format cannot settle. Not
+namespaced: other formats store a 32-bit size too (gzip's ISIZE)."""
 
 SpecialFileType = Literal["fifo", "char_device", "block_device", "socket", "unknown"]
 """Values of ``extra["special_file_type"]``: the stored type of a device, FIFO or socket
 entry as the format recorded it, or ``"unknown"`` for file-type bits no Unix type uses."""
+
+EXTRA_SPECIAL_FILE_TYPE: Final = ExtraKey[SpecialFileType]("special_file_type")
+"""What the archive called a member whose stored type is a device, FIFO, socket or an
+unknown file type: set on every such member, the stream-less ``OTHER`` and the
+data-bearing ``FILE`` alike (design rule DR-25). Not namespaced: TAR, ZIP, 7z, RAR
+and ISO all carry one."""
+
+
+# The keys of one format each. A format that moves to a package of its own takes its
+# class along (openspec/changes/plugin-platform).
+
+
+class ZipExtra:
+    """The ``extra`` keys of ZIP."""
+
+    COMPRESS_TYPE: Final = ExtraKey[int]("zip.compress_type")
+    AES_VENDOR_VERSION: Final = ExtraKey[int]("zip.aes_vendor_version")
+    AES_STRENGTH: Final = ExtraKey[int]("zip.aes_strength")
+    AES_ACTUAL_METHOD: Final = ExtraKey[int]("zip.aes_actual_method")
+    EXTRA_FIELDS: Final = ExtraKey[dict[int, bytes]]("zip.extra_fields")
+    VOLUME_COUNT: Final = ExtraKey[int]("zip.volume_count")
+
+
+class TarExtra:
+    """The ``extra`` keys of TAR."""
+
+    TYPE: Final = ExtraKey[bytes]("tar.type")
+    PAX_HEADERS: Final = ExtraKey[Mapping[str, str]]("tar.pax_headers")
+    DEVMAJOR: Final = ExtraKey[int]("tar.devmajor")
+    DEVMINOR: Final = ExtraKey[int]("tar.devminor")
+
+
+class RarExtra:
+    """The ``extra`` keys of RAR."""
+
+    EXTRACT_VERSION: Final = ExtraKey[int]("rar.extract_version")
+    FILE_VERSION: Final = ExtraKey[int]("rar.file_version")
+    TWEAKED_CRC32: Final = ExtraKey[int]("rar.tweaked_crc32")
+    TWEAKED_BLAKE2SP: Final = ExtraKey[bytes]("rar.tweaked_blake2sp")
+    VOLUME_COUNT: Final = ExtraKey[int]("rar.volume_count")
+
+
+class SevenZExtra:
+    """The ``extra`` keys of 7z."""
+
+    VOLUME_COUNT: Final = ExtraKey[int]("7z.volume_count")
+
+
+class GzipExtra:
+    """The ``extra`` keys of gzip."""
+
+    ORIGINAL_FILENAME: Final = ExtraKey[str]("gzip.original_filename")
+    ISIZE: Final = ExtraKey[int]("gzip.isize")
+
+
+class LzopExtra:
+    """The ``extra`` keys of lzop."""
+
+    ORIGINAL_FILENAME: Final = ExtraKey[str]("lzop.original_filename")
+
+
+class UuExtra:
+    """The ``extra`` keys of uuencode."""
+
+    ORIGINAL_FILENAME: Final = ExtraKey[str]("uu.original_filename")
+
+
+class IsoExtra:
+    """The ``extra`` keys of ISO."""
+
+    VERSION: Final = ExtraKey[int]("iso.version")
+    NAMESPACE: Final = ExtraKey[str]("iso.namespace")
+
+
+class ArExtra:
+    """The ``extra`` keys of ar."""
+
+    SYMBOL_TABLE: Final = ExtraKey[bool]("ar.symbol_table")
+    DIALECT: Final = ExtraKey[str]("ar.dialect")
+
+
+class DebExtra:
+    """The ``extra`` keys of deb."""
+
+    PACKAGE: Final = ExtraKey[str]("deb.package")
+    VERSION: Final = ExtraKey[str]("deb.version")
+    ARCHITECTURE: Final = ExtraKey[str]("deb.architecture")
+
+
+class CpioExtra:
+    """The ``extra`` keys of CPIO."""
+
+    VARIANT: Final = ExtraKey[str]("cpio.variant")
+
+
+class RpmExtra:
+    """The ``extra`` keys of RPM."""
+
+    NAME: Final = ExtraKey[str]("rpm.name")
+    VERSION: Final = ExtraKey[str]("rpm.version")
+    RELEASE: Final = ExtraKey[str]("rpm.release")
+    ARCH: Final = ExtraKey[str]("rpm.arch")
+    EPOCH: Final = ExtraKey[int]("rpm.epoch")
+    SOURCE: Final = ExtraKey[bool]("rpm.source")
+    SIGNED: Final = ExtraKey[bool]("rpm.signed")
+    PAYLOAD_COMPRESSOR: Final = ExtraKey[str]("rpm.payload_compressor")
+
+
+class MakeselfExtra:
+    """The ``extra`` keys of makeself."""
+
+    LABEL: Final = ExtraKey[str]("makeself.label")
+    SCRIPT: Final = ExtraKey[str]("makeself.script")
+    TARGET_DIR: Final = ExtraKey[str]("makeself.target_dir")
+    COMPRESSION: Final = ExtraKey[str]("makeself.compression")
+    ENCRYPTION: Final = ExtraKey[str]("makeself.encryption")
+    PAYLOADS: Final = ExtraKey[int]("makeself.payloads")
+    SIGNED: Final = ExtraKey[bool]("makeself.signed")
+
+
+class SquashfsExtra:
+    """The ``extra`` keys of SquashFS."""
+
+    COMPRESSOR: Final = ExtraKey[str]("squashfs.compressor")
+    BLOCK_SIZE: Final = ExtraKey[int]("squashfs.block_size")
+
+
+class LhaExtra:
+    """The ``extra`` keys of LHA."""
+
+    METHOD: Final = ExtraKey[str]("lha.method")
+    HEADER_LEVEL: Final = ExtraKey[int]("lha.header_level")
+    OS_ID: Final = ExtraKey[str]("lha.os_id")
+    MAC_TYPE: Final = ExtraKey[bytes]("lha.mac_type")
+    MAC_CREATOR: Final = ExtraKey[bytes]("lha.mac_creator")
+
+
+class ArjExtra:
+    """The ``extra`` keys of ARJ."""
+
+    METHOD: Final = ExtraKey[int]("arj.method")
+    FILE_TYPE: Final = ExtraKey[int]("arj.file_type")
+
+
+class DmgExtra:
+    """The ``extra`` keys of DMG."""
+
+    XATTRS: Final = ExtraKey[dict[str, bytes | None]]("dmg.xattrs")
+    RESOURCE_FORK_SIZE: Final = ExtraKey[int]("dmg.resource_fork_size")
+    FILESYSTEM: Final = ExtraKey[str]("dmg.filesystem")
+    VOLUME_NAME: Final = ExtraKey[str]("dmg.volume_name")
+    VOLUMES: Final = ExtraKey[list[str]]("dmg.volumes")
+    APFS_VOLUMES: Final = ExtraKey[list[str]]("dmg.apfs_volumes")
+    PARTITION_SCHEME: Final = ExtraKey[str]("dmg.partition_scheme")
+    RUN_CODECS: Final = ExtraKey[list[str]]("dmg.run_codecs")
+    CODE_SIGNATURE: Final = ExtraKey[bool]("dmg.code_signature")
+    ENCRYPTION: Final = ExtraKey[str]("dmg.encryption")
+
+
+EXTRA_RAR_EXTRACT_VERSION: Final = RarExtra.EXTRACT_VERSION
+"""RAR3 FILE-header ``UNP_VER`` byte as stored (unvalidated); RAR5 reports 50
+because RAR5 records no per-file unpack version. Lives here, not on
+CompressionMethod.level, which carries the method-byte offset instead."""
 
 
 class _ReadOnlyDict(dict[str, str]):
@@ -1103,18 +1285,47 @@ class _ReadOnlyDict(dict[str, str]):
         return dict(self)
 
 
-class MemberExtra(dict[str, object]):
+class _ExtraBag(dict[str, object]):
+    """A ``dict[str, object]`` in which an :class:`ExtraKey` reads as its value's type."""
+
+    __slots__ = ()
+
+    # For type checkers only, so a read at runtime is ``dict``'s own. An ``ExtraKey`` is
+    # a ``str`` too, so its overloads come first. ``get`` takes any ``object`` as its
+    # key, as ``dict.get`` does. Measured on pyright, mypy, pyrefly and ty: none reports
+    # a caller's subscript or ``get``. pyright and mypy --strict report the ``get``
+    # override itself, which a caller does not see.
+    if TYPE_CHECKING:
+
+        @overload
+        def __getitem__(self, key: ExtraKey[_V], /) -> _V: ...
+        @overload
+        def __getitem__(self, key: str, /) -> object: ...
+        @override
+        def __getitem__(self, key: str, /) -> object: ...
+
+        @overload
+        def get(self, key: ExtraKey[_V], default: None = None, /) -> _V | None: ...
+        @overload
+        def get(self, key: ExtraKey[_V], default: _D, /) -> _V | _D: ...
+        @overload
+        def get(self, key: object, default: object = None, /) -> object: ...
+        @override
+        def get(self, key: object, default: object = None, /) -> object: ...
+
+
+class MemberExtra(_ExtraBag):
     """Per-member format-specific metadata on :class:`~archivey.ArchiveMember`.
 
-    A ``dict[str, object]`` whose known keys return their declared types from a
-    subscript (``extra["zip.compress_type"]`` is an ``int``). Unknown keys
-    (third-party or future) stay legal and read as ``object``. The ``EXTRA_*``
-    constants on this module still name the keys they cover.
+    A ``dict[str, object]``. A key constant (:class:`ExtraKey`) gives the value's type
+    to a type checker, from a subscript and from ``.get()``:
+    ``extra[ZipExtra.COMPRESS_TYPE]`` is an ``int``. A plain string finds the same
+    value, typed ``object``. Each format has a class of constants in this module
+    (:class:`ZipExtra`, :class:`TarExtra`, …): the part of the key after the dot, in
+    capitals. The ``EXTRA_*`` constants name the keys several formats share.
 
-    Writes are not type-checked: a wrong-type assignment to a known key falls
-    through to the ``str → object`` fallback, same as an unknown key. ``.get()``
-    returns ``object`` for every key. Assign a ``MemberExtra({...})`` (or mutate
-    the existing bag); a bare dict is not assignable to the field.
+    Writes are not type-checked. Assign a ``MemberExtra({...})`` (or mutate the
+    existing bag); a bare dict is not assignable to the field.
 
     Known keys:
 
@@ -1214,90 +1425,8 @@ class MemberExtra(dict[str, object]):
 
     __slots__ = ()
 
-    # Overloaded ``__getitem__``, not a PEP 728 TypedDict: mypy rejects
-    # ``extra_items=`` and then treats the TypedDict as having no keys, so every
-    # read and write in a user's file errors. A ``total=False`` TypedDict also
-    # makes every subscript read an error under pyright. This shape was measured
-    # clean on pyright 1.1.414, mypy 1.19.1, pyrefly 1.4.0 and ty 0.0.90 with no
-    # suppressions. Writes are not overloaded: the ``str → object`` fallback
-    # unknown keys need also accepts a wrong-type write to a known key.
-    # ``.get()`` stays ``object`` because the four checkers disagree on
-    # ``dict.get``'s own signature.
 
-    @overload
-    def __getitem__(self, key: Literal["is_junction"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["is_reparse_point"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["is_file_copy"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["special_file_type"], /) -> SpecialFileType: ...
-    @overload
-    def __getitem__(self, key: Literal["alternate_raw_name"], /) -> bytes: ...
-    @overload
-    def __getitem__(self, key: Literal["size_mod_2_32"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["rar.extract_version"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["rar.file_version"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["rar.tweaked_crc32"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["rar.tweaked_blake2sp"], /) -> bytes: ...
-    @overload
-    def __getitem__(self, key: Literal["zip.compress_type"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["zip.aes_vendor_version"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["zip.aes_strength"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["zip.aes_actual_method"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["zip.extra_fields"], /) -> dict[int, bytes]: ...
-    @overload
-    def __getitem__(self, key: Literal["tar.type"], /) -> bytes: ...
-    @overload
-    def __getitem__(self, key: Literal["tar.pax_headers"], /) -> Mapping[str, str]: ...
-    @overload
-    def __getitem__(self, key: Literal["tar.devmajor"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["tar.devminor"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["gzip.original_filename"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["gzip.isize"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["lzop.original_filename"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["uu.original_filename"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["iso.version"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["lha.method"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["lha.header_level"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["lha.os_id"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["lha.mac_type"], /) -> bytes: ...
-    @overload
-    def __getitem__(self, key: Literal["lha.mac_creator"], /) -> bytes: ...
-    @overload
-    def __getitem__(self, key: Literal["arj.method"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["arj.file_type"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.xattrs"], /) -> dict[str, bytes | None]: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.resource_fork_size"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: str, /) -> object: ...
-    @override
-    def __getitem__(self, key: str, /) -> object:
-        return super().__getitem__(key)
-
-
-class ArchiveInfoExtra(dict[str, object]):
+class ArchiveInfoExtra(_ExtraBag):
     """Archive-level format-specific metadata on :class:`~archivey.ArchiveInfo`.
 
     Same shape as :class:`~archivey.types.MemberExtra` over a separate key set — do not merge
@@ -1354,82 +1483,6 @@ class ArchiveInfoExtra(dict[str, object]):
     """
 
     __slots__ = ()
-
-    @overload
-    def __getitem__(self, key: Literal["iso.namespace"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["zip.volume_count"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["rar.volume_count"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["7z.volume_count"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["ar.symbol_table"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["ar.dialect"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["deb.package"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["deb.version"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["deb.architecture"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["cpio.variant"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["squashfs.compressor"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["squashfs.block_size"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.name"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.version"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.release"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.arch"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.epoch"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.source"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.signed"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["rpm.payload_compressor"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["makeself.label"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["makeself.script"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["makeself.target_dir"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["makeself.compression"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["makeself.encryption"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["makeself.payloads"], /) -> int: ...
-    @overload
-    def __getitem__(self, key: Literal["makeself.signed"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.filesystem"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.volume_name"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.volumes"], /) -> list[str]: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.apfs_volumes"], /) -> list[str]: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.partition_scheme"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.run_codecs"], /) -> list[str]: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.code_signature"], /) -> bool: ...
-    @overload
-    def __getitem__(self, key: Literal["dmg.encryption"], /) -> str: ...
-    @overload
-    def __getitem__(self, key: str, /) -> object: ...
-    @override
-    def __getitem__(self, key: str, /) -> object:
-        return super().__getitem__(key)
 
 
 def _as_utc(dt: datetime | None, tz_for_naive: tzinfo | None) -> datetime | None:
@@ -2750,24 +2803,42 @@ class PasswordConfirmVerdict(Enum):
 # aliases of the enums, which spell out the strings a signature accepts and are typing
 # aids rather than API; ``BackendKindStr`` is listed because ``BackendUse.kind`` holds one.
 __all__ = [
+    "EXTRA_ALTERNATE_RAW_NAME",
+    "EXTRA_IS_FILE_COPY",
+    "EXTRA_IS_JUNCTION",
+    "EXTRA_IS_REPARSE_POINT",
+    "EXTRA_RAR_EXTRACT_VERSION",
+    "EXTRA_SIZE_MOD_2_32",
+    "EXTRA_SPECIAL_FILE_TYPE",
     "AbortOn",
+    "ArExtra",
     "ArchiveFormat",
     "ArchiveInfo",
     "ArchiveInfoExtra",
     "ArchiveMember",
+    "ArjExtra",
     "BackendKindStr",
     "BackendUse",
     "CompressionAlgorithm",
     "CompressionMethod",
     "ContainerFormat",
+    "CpioExtra",
     "CreateSystem",
+    "DebExtra",
+    "DmgExtra",
+    "ExtraKey",
     "ExtractionPolicy",
     "ExtractionProgress",
     "ExtractionResult",
     "ExtractionStatus",
     "FormatAvailability",
     "FormatSupport",
+    "GzipExtra",
     "HashAlgorithm",
+    "IsoExtra",
+    "LhaExtra",
+    "LzopExtra",
+    "MakeselfExtra",
     "MemberExtra",
     "MemberFilter",
     "MemberType",
@@ -2781,7 +2852,14 @@ __all__ = [
     "OverwritePolicy",
     "PluginContainer",
     "PluginStream",
+    "RarExtra",
+    "RpmExtra",
+    "SevenZExtra",
     "SourceProgress",
+    "SquashfsExtra",
     "StreamFormat",
+    "TarExtra",
+    "UuExtra",
     "Verification",
+    "ZipExtra",
 ]

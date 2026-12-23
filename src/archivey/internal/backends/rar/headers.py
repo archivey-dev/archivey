@@ -1262,7 +1262,7 @@ class _RarHeaderCrcError(CorruptionError):
     it confirm them (:func:`_follow_damaged_rar5`, :meth:`_Rar3Walk._follow_damage`),
     and otherwise list the members before the damaged header
     (``RarArchive.damaged``). Any other :class:`CorruptionError` raised in the same
-    place, such as an invalid header size, still fails the open, and so does this
+    place, except :class:`_RarHeaderSizeError`, still fails the open, and so does this
     one in the main header.
     """
 
@@ -1399,7 +1399,21 @@ class _RarHeaderCutError(TruncatedError):
     """
 
 
-_PRIVATE_WALK_ERRORS = (_RarHeaderCrcError, _RarEndBlockCrcError, _RarHeaderCutError)
+class _RarHeaderSizeError(CorruptionError):
+    """A header's declared size cannot be one; private signal for the walk.
+
+    The size is read before the CRC that covers it can be, so this is a damaged header
+    as :class:`_RarHeaderCrcError` is. No size says where the next header is, so the
+    walk lists the members before it and stops.
+    """
+
+
+_PRIVATE_WALK_ERRORS = (
+    _RarHeaderCrcError,
+    _RarEndBlockCrcError,
+    _RarHeaderCutError,
+    _RarHeaderSizeError,
+)
 
 
 def _public_walk_error(exc: CorruptionError) -> CorruptionError:
