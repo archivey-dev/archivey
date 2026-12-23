@@ -92,7 +92,8 @@ A plugin SHALL add and never take over:
 - an extension that is taken, alone or in a compressed pair of a sequential format,
   SHALL be left out, and the format kept;
 - detection SHALL ask core's signals first, then each package's in the order of
-  registration, and a longer signature goes ahead only of the same package's.
+  registration, and a longer signature goes ahead only of the same package's, inside a
+  compression stream too.
 
 `ARCHIVEY_PLUGIN_AUTOLOAD=0` and `archivey.formats.disable_autoload()` SHALL turn the
 search off for the process. Any value of the variable but an empty one, `1`, `true`,

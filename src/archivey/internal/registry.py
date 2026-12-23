@@ -498,25 +498,33 @@ class BackendRegistry:
 
     def _plugin_magic(self) -> list[MagicSignature]:
         if self._plugin_magic_cache is None:
-            by_owner: dict[object, list[MagicSignature]] = {}
-            for cls in self._plugin_classes:
-                provider = self._providers.get(cls.FORMATS[0].container)
-                # Without a provider nothing says two formats have one owner.
-                owner = cls if provider is None else provider
-                by_owner.setdefault(owner, []).extend(cls.MAGIC)
-            self._plugin_magic_cache = [
-                sig for own in by_owner.values() for sig in _order_longer_first(own)
-            ]
+            self._plugin_magic_cache = self._plugins_in_order(lambda cls: cls.MAGIC)
         return self._plugin_magic_cache
+
+    def _plugins_in_order(
+        self, signatures: Callable[[type[ReadBackend]], Iterable[MagicSignature]]
+    ) -> list[MagicSignature]:
+        """The plugins' ``signatures``: the provider registered first goes first, and
+        among one provider's a longer signature goes ahead of what it starts with."""
+        by_owner: dict[object, list[MagicSignature]] = {}
+        for cls in self._plugin_classes:
+            provider = self._providers.get(cls.FORMATS[0].container)
+            # Without a provider nothing says two formats have one owner.
+            owner = cls if provider is None else provider
+            by_owner.setdefault(owner, []).extend(signatures(cls))
+        return [sig for own in by_owner.values() for sig in _order_longer_first(own)]
 
     def inner_magic_entries(self) -> list[MagicSignature]:
         """Magic the inner-container probe matches in decoded bytes (``INNER_MAGIC``).
 
         Built-in backends first, so TAR's ``ustar`` is tried before any plugin's magic.
+        The plugins' are in the order of :meth:`magic_entries`, so that a file and its
+        compressed copy are detected as the same format.
         """
         entries: list[MagicSignature] = []
-        for cls in (*self._reader_classes, *self._plugin_classes):
+        for cls in self._reader_classes:
             entries.extend(cls.INNER_MAGIC)
+        entries.extend(self._plugins_in_order(lambda cls: cls.INNER_MAGIC))
         return entries
 
     def magic_prefix_walks(self) -> list[tuple[ArchiveFormat, Callable[[bytes], bool]]]:
