@@ -5,6 +5,9 @@ merges. It follows [the plan](../agent-api-2026-12/pipe-api.md). Nothing here sh
 `src/` does not change. To run it again: `python
 review/pipe-reader-prototype-2026-12/compare.py` (about 30 seconds).
 
+**Status: parked (maintainer, 23 December 2026, project chat), to think more about it.**
+No design is chosen, and #2238 waits with it.
+
 ## The problem
 
 A ZIP keeps each member's type in its index, at the end. From a pipe, a symlink's
@@ -37,6 +40,17 @@ without an error.
 What E does not solve: a caller can still write `results[entry.name_so_far]`. The name
 is a hint, not a proof. No fresh programs were written against E, so how well its
 messages work is untested.
+
+**Why `name_so_far`, and why no `type_so_far`.** The maintainer asked both.
+
+- The name can change, though rarely, and in these tests only in a ZIP. A directory stored
+  with no final slash gains it at the end (`folder` to `folder/`). Where the index and
+  the local header give two names, the index wins (`bbb.txt` to `aaa.txt`). The larger
+  reason for the suffix is the loop above that keys its results by `member.name`.
+- The type changes in ordinary archives: a symlink, a named pipe and a directory with no
+  final slash all show as files in a piped ZIP. E gives no type in the loop. A
+  `type_so_far` would be right from the start in a TAR, and would say "file" for a ZIP's
+  symlink, the mistake this design is meant to stop. Whether to add it is open.
 
 **What a caller loses in E.** Each of these works today on a TAR, whose headers carry
 the facts before the data:
