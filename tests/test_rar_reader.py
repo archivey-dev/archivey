@@ -1118,7 +1118,8 @@ def test_rar5_solid_pass_without_a_password_check_still_checks_digests(
     password: PasswordInput,
 ) -> None:
     """The first member settles the password; a later member whose stored CRC32 does
-    not match its data fails."""
+    not match its data fails. Only the first member's own CRC judged the password (a
+    RAR archive can hold members under different ones), so the error names both causes."""
     data = bytearray(
         replace_password_checks(
             _fixture("encryption_solid__.rar").read_bytes(), "password"
@@ -1136,8 +1137,9 @@ def test_rar5_solid_pass_without_a_password_check_still_checks_digests(
         assert stream.read() == b"This is also secret"
         _, stream = next(pass_)
         assert stream is not None
-        with raises_corruption_not_truncation(match="crc32"):
+        with pytest.raises(EncryptionError, match="or the data damaged") as caught:
             stream.read()
+        assert "crc32" in str(caught.value.__cause__)
 
 
 @requires_binary("unrar")
@@ -6314,12 +6316,12 @@ def test_rar4_lone_wrong_survivor_fails_on_its_crc(name: str) -> None:
     """A lone survivor of the probe is accepted, as one password is; the CRC catches it.
 
     No full check runs for a single survivor, so the read is what a single wrong
-    password gives: the member's CRC mismatches at its end.
+    password gives: the member's CRC mismatches at its end, which names both causes.
     """
     path = _fixture(name)
     with (
         open_archive(path, password=[_RAR4_PREFIX_SURVIVOR, "wrong"]) as archive,
-        pytest.raises(CorruptionError, match="Digest mismatch"),
+        pytest.raises(EncryptionError, match="may be wrong, or the data damaged"),
     ):
         archive.read("large1.txt")
 

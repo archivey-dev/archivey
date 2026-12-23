@@ -1031,7 +1031,7 @@ class RarForwardReader(RarReader):
         if raw.is_encrypted or raw.encryption_unknown:
             self._seen_encrypted = True
             self._archive_has_encryption = self._archive_has_encryption or (
-                raw.is_encrypted
+                raw.known_encrypted
             )
         member = self._to_member(raw, len(self._members))
         self._members.append(member)
@@ -1266,6 +1266,8 @@ class RarForwardReader(RarReader):
         self, member: ArchiveMember, raw: RarMemberInfo
     ) -> ArchiveyError | None:
         """Why ``member`` cannot be read with the pass's one password, or ``None``."""
+        if raw.encryption_damaged:
+            return self._encryption_damaged_error(member)
         if not (raw.is_encrypted or raw.encryption_unknown):
             return None
         if self._archive.has_header_encryption:

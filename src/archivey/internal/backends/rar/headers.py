@@ -107,6 +107,10 @@ RAR5_ID = b"Rar!\x1a\x07\x01\x00"
 # attacker-sized, so :data:`_MAX_DAMAGED_SERVICE_HEADERS` does not count it.
 RAR5_QO_UNMATCHED_COPIES = "unmatched copies"
 
+#: The ``record`` of the ``skipped_header_records`` entry for a RAR5 encryption record
+#: that cannot be read (``RarMemberInfo.encryption_damaged``).
+RAR5_ENCRYPTION_RECORD = "encryption"
+
 
 # The ``record`` of the entry on a SERVICE header (either version) whose header CRC
 # failed and that the walk went past by its sizes, as ``unrar`` and ``lsar`` skip it.
@@ -375,6 +379,10 @@ class RarMemberInfo:
     # has no digest to check its bytes with: it flags one after ``"member"``, and
     # refuses one after either of the others.
     after_damaged_header: Literal["member", "service", "unconfirmed"] | None = None
+    # RAR5: the header holds an encryption record that cannot be read, so the member is
+    # encrypted with parameters nobody has. It is listed as encrypted, its data is
+    # refused, and the listing ends in an error (``RarArchive.damaged``).
+    encryption_damaged: bool = False
     # In a set, a part of the member's packed data runs past the end of the volume
     # file it is in, and another volume follows that file: the bytes after that end
     # are the next volume's, not this member's, so the read refuses it as cut.
@@ -400,18 +408,26 @@ class RarMemberInfo:
 
     @property
     def encryption_unknown(self) -> bool:
-        """True when the header stopped before encryption could be ruled out.
+        """True when the header has no encryption parameters but may be encrypted.
 
         The extra-area walk gave up with area still unread, and no encryption
         record had been seen — so an unread record may be the one that says this
-        member is ciphertext. Distinct from :attr:`is_encrypted`, which is what
+        member is ciphertext. Also when the encryption record itself could not be read
+        (:attr:`encryption_damaged`). Distinct from :attr:`is_encrypted`, which is what
         the header actually said, because the two are acted on differently: a
         member that is *known* encrypted is presented with its parameters and
         needs a password, while one that is merely unknown is presented as
         encrypted (a wrong answer here is worse than a missing one) but asserts
         nothing about the archive it sits in.
         """
-        return self.skipped_header_records_truncated and not self.is_encrypted
+        return (
+            self.skipped_header_records_truncated or self.encryption_damaged
+        ) and not self.is_encrypted
+
+    @property
+    def known_encrypted(self) -> bool:
+        """Whether the header says the member is encrypted, readable parameters or not."""
+        return self.is_encrypted or self.encryption_damaged
 
     def needs_password(self) -> bool:
         return self.is_encrypted
@@ -1350,6 +1366,15 @@ def _solid_damage_after(
     return current if service else "member"
 
 
+def _unreadable_encryption(member: RarMemberInfo) -> str:
+    """The ``RarArchive.damaged`` text for a member whose encryption record cannot be
+    read."""
+    return (
+        f"The encryption record of RAR member {quoted(member.filename)} cannot be "
+        f"read; its header starts at byte {member.header_offset}"
+    )
+
+
 def _forward_hold_note(source: BinaryIO) -> str:
     """What to add to a damaged-header stop on a pipe whose held bytes ran out.
 
@@ -1637,6 +1662,7 @@ def _merge_split_member(
     old.split_after = new.split_after
     old.spanned_volumes = True
     old.packed_cut = old.packed_cut or new.packed_cut
+    old.encryption_damaged = old.encryption_damaged or new.encryption_damaged
     # One damaged part makes the member's header damaged: its digest, or the split
     # that joins it, rests on a header no CRC checked.
     if old.damaged_header is None:

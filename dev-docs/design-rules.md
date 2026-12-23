@@ -276,8 +276,9 @@ than with a diagnostic on every member.
   truncated (2026-09-23, PR 412).
 - A cut-short RAR5 extra area: the member still lists, but its stored bytes are checked
   against a surviving digest before any are returned (2026-09-22, PR 401).
-- The RAR5 encryption record stays fatal: a member shown as plaintext would be a wrong
-  answer (PR 371, `formats/rar.md` §6).
+- A member whose RAR5 encryption record cannot be read is listed as encrypted, never as
+  plaintext, its data is refused, and the listing ends in `CorruptionError` (maintainer,
+  2026-12-23, replacing PR 371, which refused the archive; `formats/rar.md` §6).
 - Salvage (2026-11-07, davi): "since the goal of salvage is to salvage as much as
   possible, a file under a wrong name is better than nothing." A member listed from a
   header that failed its CRC, once the next header confirms its sizes, is listed with

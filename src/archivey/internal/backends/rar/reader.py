@@ -234,6 +234,7 @@ from archivey.internal.password import (
     _PasswordCandidates,
     _PasswordCandidatesExhausted,
     mark_unverified_data,
+    unverified_data_error,
     wrong_password_error,
 )
 from archivey.internal.password_confirm import (
@@ -1927,14 +1928,14 @@ class RarReader(BaseArchiveReader):
         # also what ``get_archive_info`` reports as ``is_encrypted``: one predicate,
         # so what the caller is told and what reaches the subprocess cannot drift.
         #
-        # ``info.is_encrypted`` here is the definite answer, not the fail-closed one
+        # ``info.known_encrypted`` here is the definite answer, not the fail-closed one
         # the member is presented with: a member whose header was cut short says
         # nothing about the archive around it. Reading the presented flag instead
         # would let one damaged member report a wholly plaintext archive as
         # encrypted, hand the caller's password to every ``unrar`` spawn for it, and
         # relabel an ordinary empty read as a wrong password.
         self._archive_has_encryption = self._archive.has_header_encryption or any(
-            info.is_encrypted for info in self._archive.members
+            info.known_encrypted for info in self._archive.members
         )
         if self._archive.has_header_encryption:
             # The headers were decrypted to list the archive (``rar.rar3`` /
@@ -2131,6 +2132,17 @@ class RarReader(BaseArchiveReader):
             return None
         return TruncatedError(
             f"RAR member {quoted(member.name)} {detail}.",
+            archive_name=self._archive_name,
+            member_name=member.name,
+            source_format=ArchiveFormat.RAR,
+        )
+
+    def _encryption_damaged_error(self, member: ArchiveMember) -> CorruptionError:
+        """The refusal of a member whose encryption record cannot be read: nobody has
+        the salt and IV its data is encrypted under."""
+        return CorruptionError(
+            f"RAR member {quoted(member.name)} cannot be decrypted: the encryption "
+            "record in its header is damaged.",
             archive_name=self._archive_name,
             member_name=member.name,
             source_format=ArchiveFormat.RAR,
@@ -2528,6 +2540,7 @@ class RarReader(BaseArchiveReader):
             # with every candidate, so it cannot judge them.
             and self._cut_data_error(member, member._raw) is None
             and self._missing_data_error(member, member._raw) is None
+            and not member._raw.encryption_damaged
             # Nor can a found member that nothing confirms, whose data can be
             # anything, or one whose solid stream runs through lost bytes.
             and not (member._raw.found is not None and not member._raw.found.confirmed)
@@ -3424,6 +3437,7 @@ class RarReader(BaseArchiveReader):
             verify_member=verify_member,
             # Fills the source, whose bytes these are (``_share_unknown_copy_size``).
             fill_size=vsize is None,
+            digest_error=self._content_error(source),
         )
 
     def _file_copy_sources(self, copies: FileCopyPass) -> FileCopySources | None:
@@ -4477,8 +4491,14 @@ class RarReader(BaseArchiveReader):
         # to ``open()`` (by answering ``None``) is served from the program's output, stored
         # encrypted ones included. So for the members that reach here this
         # one test is the whole of "a member a program would decode".
-        # ``plan`` still runs for a cut member, so the offsets of any member
+        # ``plan`` still runs for a refused member, so the offsets of any member
         # listed after it do not move.
+        if raw.encryption_damaged:
+
+            def _undecryptable() -> BinaryIO:
+                raise self._encryption_damaged_error(member)
+
+            return _undecryptable
         if (
             not self._can_direct_read(raw)
             and self._cut_data_error(member, raw) is not None
@@ -4687,6 +4707,7 @@ class RarReader(BaseArchiveReader):
             # this read once it is verified.
             fill_size=size is None,
             rewind_warning=rewind_warning,
+            digest_error=self._content_error(member),
         )
 
     def _is_directly_sliceable(self, info: RarMemberInfo) -> bool:
@@ -5239,6 +5260,8 @@ class RarReader(BaseArchiveReader):
         missing = self._missing_data_error(member, raw)
         if missing is not None:
             raise missing
+        if raw.encryption_damaged:
+            raise self._encryption_damaged_error(member)
         unknown_version = raw.unknown_compression_version()
         if unknown_version is not None:
             raise self._unknown_compression_error(member, unknown_version)
@@ -5980,6 +6003,36 @@ class RarReader(BaseArchiveReader):
             inner.close()
             raise
 
+    def _password_in_doubt(self, member: ArchiveMember) -> bool:
+        """Whether ``member`` is decrypted with a password that nothing confirmed.
+
+        ``False`` for a member that is not encrypted, one a password check or the
+        archive's encrypted headers vouch for, and one whose own CRC settled the
+        candidate list.
+        """
+        raw = member._raw
+        assert isinstance(raw, RarMemberInfo)
+        if not raw.is_encrypted or self._archive.has_header_encryption:
+            return False
+        enc = raw.file_encryption
+        if enc is not None and _psw_check_usable(enc):
+            return False
+        return not self._passwords.confirmed(member)
+
+    def _content_error(
+        self, member: ArchiveMember
+    ) -> Callable[[CorruptionError], ArchiveyError] | None:
+        """What a length or checksum mismatch in ``member``'s data raises, when the
+        password is in doubt: the ``EncryptionError`` that names both causes, as ZIP,
+        7z and ARJ raise. ``None``, for the plain ``CorruptionError``, when it is not.
+        """
+        if not self._password_in_doubt(member):
+            return None
+        return lambda _mismatch: unverified_data_error(
+            f"The data of RAR member {quoted(member.name)} does not match its size or "
+            "checksum: the password may be wrong, or the data damaged"
+        )
+
     def _watch_unverified(self, stream: BinaryIO, member: ArchiveMember) -> BinaryIO:
         """Wrap ``stream`` to report an abandoned read of a member no check vouched for.
 
@@ -5999,15 +6052,7 @@ class RarReader(BaseArchiveReader):
         refused, and ``unrar`` reads the same damaged header, so it never sees the
         encryption marker and derives no key. There is no wrong-key prefix to report.
         """
-        raw = member._raw
-        assert isinstance(raw, RarMemberInfo)
-        if not raw.is_encrypted or self._archive.has_header_encryption:
-            return stream
-        enc = raw.file_encryption
-        if enc is not None and _psw_check_usable(enc):
-            return stream
-        if self._passwords.confirmed(member):
-            # The candidate list was settled by this member's own CRC.
+        if not self._password_in_doubt(member):
             return stream
         return self._watch_unverified_read(
             stream,

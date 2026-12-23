@@ -26,6 +26,7 @@ from archivey.exceptions import (
     DiagnosticRaisedError,
     EncryptionError,
     ResourceLimitError,
+    TruncatedError,
 )
 from archivey.types import ArchiveMember
 from tests.conftest import requires, requires_binary
@@ -275,6 +276,69 @@ def test_rar4_wrong_password_partial_read_is_reported() -> None:
         # Proof it was the wrong key: to EOF, the CRC fails.
         with pytest.raises((EncryptionError, CorruptionError)):
             reader.read(member)
+
+
+_RAR4_LARGE = _FIXTURES / "rar" / "encryption_large__rar4.rar"
+_BOTH_CAUSES = "may be wrong, or the data damaged"
+
+
+@requires_binary("unrar")
+@pytest.mark.parametrize(
+    ("path", "password", "name", "pass_"),
+    [
+        pytest.param(_RAR4, _RAR4_LEAKING_WRONG, "secret.txt", False, id="open"),
+        pytest.param(
+            _RAR4_SOLID, _RAR4_SOLID_LEAKING_WRONG, "a.txt", True, id="solid-pass"
+        ),
+    ],
+)
+def test_rar4_wrong_password_with_output_names_both_causes(
+    path: Path, password: str, name: str, pass_: bool
+) -> None:
+    """The wrong key's bytes come out and fail the CRC: nothing confirmed the password,
+    so the error says it may be wrong, not only that the data is damaged."""
+    with open_archive(path, password=password) as reader:
+        with pytest.raises(EncryptionError, match=_BOTH_CAUSES) as info:
+            if pass_:
+                for member, stream in reader.stream_members():
+                    if member.name == name:
+                        assert stream is not None
+                        stream.read()
+            else:
+                reader.read(name)
+        assert isinstance(info.value.__cause__, CorruptionError)
+
+
+@requires_binary("unrar")
+def test_rar4_wrong_password_with_short_output_names_both_causes() -> None:
+    """Most wrong keys that produce bytes on a larger member stop early: that is the
+    same doubt, not a truncated archive."""
+    shorts = 0
+    for i in range(12):
+        with open_archive(_RAR4_LARGE, password=f"wrong{i}") as reader:
+            with pytest.raises(EncryptionError) as info:
+                reader.read("large1.txt")
+            shorts += isinstance(info.value.__cause__, TruncatedError)
+    assert shorts  # the case this test is about
+
+
+@requires_binary("unrar")
+def test_rar4_damage_under_the_right_password_names_both_causes(
+    tmp_path: Path,
+) -> None:
+    """The price of the doubt: with one password that nothing checked, damage reads the
+    same way."""
+    data = bytearray(
+        (_FIXTURES / "rar" / "encryption_large_stored__rar4.rar").read_bytes()
+    )
+    data[len(data) // 2] ^= 0xFF
+    path = tmp_path / "damaged.rar"
+    path.write_bytes(data)
+    with (
+        open_archive(path, password="password") as reader,
+        pytest.raises(EncryptionError, match=_BOTH_CAUSES),
+    ):
+        reader.read("large_stored.txt")
 
 
 @requires_binary("unrar")

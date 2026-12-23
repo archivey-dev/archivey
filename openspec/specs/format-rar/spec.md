@@ -368,7 +368,7 @@ non-path SHALL be refused at construction.
 | Stored member carrying its own solid flag (`rar -s -ms<ext>`), `unrar`/`rar` missing | Raw bytes are returned without invoking either |
 | Stored, encrypted RAR 2.9-4 or RAR5 member in one part, `cryptography` installed | Decrypted by archivey, byte-identical to `unrar p`, seekable with `seekable_members=True`; no process starts |
 | Same, RAR5, wrong password | `EncryptionError` from the PswCheck before any byte |
-| Same, RAR 2.9-4, wrong password | Bytes end in a CRC mismatch (`CorruptionError`), as through `unrar`; an abandoned read emits `ENCRYPTED_MEMBER_UNVERIFIED` |
+| Same, RAR 2.9-4, wrong password | Bytes end in a CRC mismatch, raised as an `EncryptionError` that names a wrong password and damage, as through `unrar`; an abandoned read emits `ENCRYPTED_MEMBER_UNVERIFIED` |
 | Same, `cryptography` missing, `unrar` present | `unrar` reads it |
 | Same, `cryptography` and `unrar` both missing | `PackageNotInstalledError` names `unrar` and `cryptography` |
 | Stored, encrypted member split across volumes | Read by the program |
@@ -933,23 +933,28 @@ above SHALL NOT be read as justifying this.
 - **AND** exactly one of those diagnostics SHALL report that the walk stopped with the
   extra area unread, distinguishing it from a member whose records were all read
 
-### Requirement: A malformed RAR5 encryption record SHALL remain fatal
+### Requirement: A malformed RAR5 encryption record SHALL refuse its member and end the listing in an error
 
-The `FHEXTRA_CRYPT` record is the sole exception to the rule above. Dropping it would
-leave the member's encryption parameters unset, and a member with no encryption
+The `FHEXTRA_CRYPT` record is the sole exception to the rule above. Dropping it silently
+would leave the member's encryption parameters unset, and a member with no encryption
 parameters is presented as plaintext. That is a *wrong* answer rather than a missing one,
 and this library treats silently wrong metadata as its worst failure class.
 
-A member whose encryption record cannot be parsed SHALL therefore raise, as it does
-today. It SHALL NOT be listed as unencrypted, and it SHALL NOT be listed as encrypted
-with absent parameters.
+A member whose encryption record cannot be parsed SHALL therefore be listed as
+encrypted, with the dropped-record diagnostic, and SHALL NOT be listed as unencrypted. A
+read of it SHALL raise `CorruptionError` naming the damaged record, whatever its digest,
+and no program SHALL be asked to decode it on its own. The other members SHALL be
+listed, and the listing SHALL then raise `CorruptionError`. The archive SHALL be
+reported as encrypted: this member is known to be. In a solid archive a later member
+with no digest SHALL be refused, because the solid state its data needs cannot be
+decrypted. In a pass from a non-seekable source, a later member with data SHALL be
+refused, because the output of the pass's one program no longer lines up.
 
 A member whose extra-area walk stopped before the end of the area SHALL be reported as
 **encrypted**, whether or not an encryption record was read. The walk may have stopped in
 front of one, so reporting such a member as unencrypted is the same wrong answer reached
 by omission rather than by dropping anything, and the diagnostic saying the header was cut
-short does not change what the field says. This is the one place the sentence above gives
-way and the member carries no parameters.
+short does not change what the field says.
 
 "Encrypted" and "we could not tell" SHALL nonetheless remain distinguishable inside the
 backend, because they are acted on differently. The cut-short answer SHALL apply to the
@@ -1039,12 +1044,14 @@ nothing else in its listing says so.
 - **THEN** the read SHALL raise `CorruptionError` naming the cut-short header and the
   absence of a surviving checksum
 
-#### Scenario: An unparseable encryption record refuses the archive
+#### Scenario: An unparseable encryption record costs one member
 
 - **GIVEN** a RAR5 member whose `FHEXTRA_CRYPT` record is truncated
 - **WHEN** the archive is listed
-- **THEN** listing SHALL raise `CorruptionError`
-- **AND** the member SHALL NOT appear in any listing as an unencrypted member
+- **THEN** the other members SHALL be listed, and that member SHALL be listed as
+  encrypted
+- **AND** the listing SHALL then raise `CorruptionError`
+- **AND** a read of that member SHALL raise `CorruptionError`
 
 ### Requirement: A cut-short SERVICE header SHALL be reported, and its payload SHALL NOT be sliced
 

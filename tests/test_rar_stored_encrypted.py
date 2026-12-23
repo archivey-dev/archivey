@@ -118,10 +118,12 @@ def test_rar5_wrong_password_is_refused_before_any_byte(
 def test_rar4_wrong_password_fails_at_the_checksum(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """RAR 2.9-4 records no password check, so the CRC at the end is the test."""
+    """RAR 2.9-4 records no password check, so the CRC at the end is the test.
+
+    It cannot tell a wrong password from damage, so the error names both."""
     _refuse_processes(monkeypatch)
     with open_archive(_RAR4, config=_NONE, password="wrong") as archive:
-        with pytest.raises(CorruptionError, match="Digest mismatch"):
+        with pytest.raises(EncryptionError, match="may be wrong, or the data damaged"):
             archive.read("size_3000.bin")
         # A read abandoned before that check is reported, as for a read by unrar.
         with archive.open("size_3000.bin") as stream:
@@ -176,9 +178,16 @@ def test_no_password_is_refused(monkeypatch: pytest.MonkeyPatch, path: Path) -> 
 
 
 @requires("cryptography")
-@pytest.mark.parametrize("path", [_RAR5, _RAR4], ids=["rar5", "rar4"])
+@pytest.mark.parametrize(
+    ("path", "error", "match"),
+    [
+        pytest.param(_RAR5, CorruptionError, "Digest mismatch", id="rar5"),
+        # Nothing confirmed the password, so the damage could be a wrong one.
+        pytest.param(_RAR4, EncryptionError, "or the data damaged", id="rar4"),
+    ],
+)
 def test_damaged_ciphertext_fails_the_checksum(
-    monkeypatch: pytest.MonkeyPatch, path: Path
+    monkeypatch: pytest.MonkeyPatch, path: Path, error: type[Exception], match: str
 ) -> None:
     _refuse_processes(monkeypatch)
     with open_archive(path, config=_NONE, password="password") as archive:
@@ -193,7 +202,7 @@ def test_damaged_ciphertext_fails_the_checksum(
         open_archive(
             io.BytesIO(bytes(data)), config=_NONE, password="password"
         ) as archive,
-        pytest.raises(CorruptionError, match="Digest mismatch"),
+        pytest.raises(error, match=match),
     ):
         archive.read("size_3000.bin")
 
