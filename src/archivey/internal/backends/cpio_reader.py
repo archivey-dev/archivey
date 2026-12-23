@@ -67,6 +67,7 @@ from archivey.diagnostics import (
     UnknownMemberTypeContext,
 )
 from archivey.exceptions import (
+    ArchiveyError,
     CorruptionError,
     TruncatedError,
     UnsupportedFeatureError,
@@ -488,7 +489,7 @@ class CpioReader(SequentialReader):
                     base = base if aligned is None else aligned
                     continue
                 if head:
-                    for span in self._compressed_archive(stream, head):
+                    for span in self._compressed_archive(stream, head, at):
                         if damage is not None:
                             _Scan(at, True, False).report(salvage, span.member)
                         yield span
@@ -960,19 +961,27 @@ class CpioReader(SequentialReader):
         return b""
 
     def _compressed_archive(
-        self, stream: ForwardStream, head: bytes
+        self, stream: ForwardStream, head: bytes, at: int
     ) -> Iterator[MemberSpan]:
-        """The members of the compressed archive that starts with ``head`` and runs to
-        the end of ``stream``."""
+        """The members of the compressed archive that starts with ``head``, ``at`` bytes
+        into the file, and runs to the end of ``stream``."""
         compressor = _compressor(head)
         assert compressor is not None
         # Known only now where the end was not read, or when a plain archive ends the
         # file after this one.
         self._is_solid = True
         rest = cast(BinaryIO, io.BufferedReader(_Rest(head, stream), _READ_SIZE))
-        yield from self._context.open_nested(
-            rest, ArchiveFormat(ContainerFormat.CPIO, compressor)
-        )
+        try:
+            yield from self._context.open_nested(
+                rest, ArchiveFormat(ContainerFormat.CPIO, compressor)
+            )
+        except ArchiveyError as exc:
+            # Its offsets count in the decoded archive, not in the file.
+            exc.add_note(
+                f"in the compressed archive that starts at offset {at} of the file; "
+                f"an offset above counts from the start of its decoded data"
+            )
+            raise
 
 
 class _Rest(io.RawIOBase):

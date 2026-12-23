@@ -2841,22 +2841,24 @@ class SequentialReaderAdapter(_PluginAdapter):
 
     def _read_tail(self, source: ArchiveSource, n: int) -> bytes | None:
         """What ``ReaderContext._read_tail`` calls."""
-        # A hint is enough: a wrong one gives other bytes, and no read is bounded by it.
-        size = source.size if source.size is not None else source.size_hint
-        if self._compressed or size is None or not seeks_to_end_are_cheap(source):
+        # A size the caller claims only says that the end is cheap to find; where it is,
+        # the stream says.
+        known = source.size is not None or source.size_hint is not None
+        if self._compressed or not known or not seeks_to_end_are_cheap(source):
             return None
+        start = 0
         if self._streaming:
             # The walk's stream reads a view too, so it goes back to its own place.
             assert self._walk_start is not None
+            start = self._walk_start
             view = SharedView(
-                self._track_source_seeks(source),
-                start=max(self._walk_start, size - n),
-                lock=nullcontext(),
+                self._track_source_seeks(source), start=start, lock=nullcontext()
             )
         else:
             assert self._shared is not None
-            view = self._shared.view(max(0, size - n))
+            view = self._shared.view(start)
         with view:
+            view.seek(max(0, view.seek(0, io.SEEK_END) - n))
             return read_blocking(view, n)
 
     def _open_streams(

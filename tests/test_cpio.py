@@ -615,11 +615,15 @@ def test_a_later_archive_that_is_damaged_fails_after_the_first(tmp_path: Path) -
         names = []
         with (
             open_archive(_archive(tmp_path, first + rest)) as reader,
-            pytest.raises(error),
+            pytest.raises(error) as raised,
         ):
             for member in reader:
                 names.append(member.name)
         assert names[0] == "early"
+        # The offsets of a compressed archive's errors are not the file's.
+        compressed = rest[:2] == b"\x1f\x8b"
+        notes = "".join(getattr(raised.value, "__notes__", []))
+        assert (f"starts at offset {len(first)} of the file" in notes) == compressed
 
 
 @pytest.mark.parametrize("variant", ["odc", "newc", "afio"])
@@ -1114,6 +1118,20 @@ def test_the_end_is_read_once_and_only_where_the_size_is_known(
         assert _cost(reader) == (_COMPRESSED_COST if known_size else _PLAIN_COST)
         assert source.far_reads == (1 if known_size else 0)
         reader.members()
+        assert _cost(reader) == _COMPRESSED_COST
+
+
+@pytest.mark.parametrize("claimed", [0, 1000, 100_352, 10**9])
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_size_the_caller_claims_does_not_move_the_end(
+    claimed: int, streaming: bool
+) -> None:
+    first = _padded(_newc((b"a", _FILE, 1, 1, bytes(100_000))))
+    assert len(first) == 100_352
+    later = gzip.compress(random.Random(1).randbytes(100_000))
+    source = _SeekLog(first + later, True)
+    source.size = claimed
+    with open_archive(source, format="cpio", streaming=streaming) as reader:
         assert _cost(reader) == _COMPRESSED_COST
 
 
