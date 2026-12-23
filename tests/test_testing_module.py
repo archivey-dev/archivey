@@ -4,6 +4,7 @@ fault it is there for."""
 from __future__ import annotations
 
 import io
+import itertools
 import os
 import tarfile
 import tempfile
@@ -257,7 +258,18 @@ def test_a_file_listed_twice_is_found(check: str) -> None:
         SAMPLE_CHECKS[check](sample)
 
 
-def test_a_reader_that_fails_to_close_with_a_stream_open_is_found() -> None:
+@pytest.mark.parametrize(
+    ("first_failure", "message"),
+    [
+        (1, "with a file open raised RuntimeError"),
+        (2, "during a pass raised RuntimeError"),
+    ],
+)
+def test_a_reader_that_fails_to_close_with_a_stream_open_is_found(
+    first_failure: int, message: str
+) -> None:
+    closes = itertools.count(1)  # of an archive with a stream still open
+
     class Reader(ToyReader):
         def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
             super().__init__(source, context)
@@ -271,10 +283,11 @@ def test_a_reader_that_fails_to_close_with_a_stream_open_is_found() -> None:
             return data
 
         def close(self) -> None:
-            if any(stream() is not None for stream in self.streams):
+            is_open = any(stream() is not None for stream in self.streams)
+            if is_open and next(closes) >= first_failure:
                 raise RuntimeError("a stream is open")
 
-    _fails("early_close", "with a file open raised RuntimeError", Reader)
+    _fails("early_close", message, Reader)
 
 
 def test_a_reader_that_cannot_be_closed_early_is_found() -> None:
