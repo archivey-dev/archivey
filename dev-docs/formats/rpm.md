@@ -60,7 +60,7 @@ cases.
 | Guarantee | Why |
 | --- | --- |
 | Each digest of the main header that the signature header stores, SHA-256 (tag 273) and SHA-1 (tag 269), is checked at the open, before any member is listed, from a file and from a pipe. A mismatch, or a digest that is not hexadecimal, raises `CorruptionError` naming the first that differs, SHA-256 before SHA-1. A package that stores neither is read unchecked | The member list comes from the header, and no member read checks names, modes, owners or link targets. The digests catch damage, not tampering: they are not signed, and signatures are not checked (§6) |
-| A regular file's digest from `FILEDIGESTS`, in the algorithm `FILEDIGESTALGO` names (MD5 when absent), is checked on a full read. A mismatch raises `CorruptionError`; a match sets `verified` to `Verification.CHECKSUM`. An algorithm id rpm does not define leaves the file unchecked, and each read of it reports `DIGEST_UNVERIFIABLE`. The digests are not in `member.hashes` | Bytes that differ from the package's own record must not pass as the file (DR-1). An unknown algorithm cannot be checked, which is not damage (DR-4), but bytes that reach the caller unchecked are reported, as in XAR and Debian packages (DR-1; maintainer, 2026-12-23) |
+| A regular file's digest from `FILEDIGESTS`, in the algorithm `FILEDIGESTALGO` names (MD5 when absent), is checked on a full read. A mismatch raises `CorruptionError`; a match sets `verified` to `Verification.CHECKSUM`. An algorithm id rpm does not define leaves the file unchecked, and each read of it reports `DIGEST_UNVERIFIABLE`. The digests are not in `member.hashes` | Bytes that differ from the package's own record must not pass as the file (DR-1). An unknown algorithm cannot be checked, which is not damage (DR-4), but bytes that reach the caller unchecked are reported, as in XAR and Debian packages, though here at the read rather than at the listing: nothing is unchecked until its bytes are read, and a package can hold thousands of files (DR-1; maintainer, 2026-12-23) |
 
 **Refusals and damage**
 
@@ -121,12 +121,14 @@ same way, so the check is the same in both.
 
 The walk then hands the rest of the file to `ForwardStream.decompress()` with the codec
 `PAYLOADCOMPRESSOR` names, which decodes nothing yet. With no such tag the payload is
-read uncompressed: rpm's `ufdio` writes none. It then yields every member from the
-header, in the order rpm writes the entries (§1), before any payload byte is read: the
-reader sets `SequentialReader.data_on_demand`, and each `FILE` member's
-`MemberSpan.data` finds the file's entry in the payload only when it is read (§2.3).
-Listing an RPM is reading its two headers. The member's metadata comes from the header,
-as `rpm` installs it.
+read uncompressed: rpm's `ufdio` writes none. A compressor archivey has no codec for is
+not decoded either: the walk still yields every member, and each file's read raises
+`UnsupportedFeatureError` before it reads the payload (Refusals and damage). The walk
+then yields every member from the header, in the order rpm writes the entries (§1),
+before any payload byte is read: the reader sets `SequentialReader.data_on_demand`, and
+each `FILE` member's `MemberSpan.data` finds the file's entry in the payload only when
+it is read (§2.3). Listing an RPM is reading its two headers. The member's metadata
+comes from the header, as `rpm` installs it.
 
 Members are named as the payload stores them, `./usr/bin/x`, so `usr/bin/x` once
 normalized: what `rpm2cpio | cpio -i` extracts, relative to the directory given. The

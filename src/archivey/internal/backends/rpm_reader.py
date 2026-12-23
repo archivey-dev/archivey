@@ -810,7 +810,9 @@ class RpmReader(SequentialReader):
         self, package: _Package, file: _File, member: ArchiveMember
     ) -> None:
         """Report a read of a file whose stored digest is of an algorithm archivey
-        does not have, so nothing checks its data."""
+        does not have, so nothing checks its data. At the read, where XAR and Debian
+        packages report at the listing: a package can hold thousands of files, and
+        nothing is unchecked until its bytes are read."""
         if (
             package.digest_algorithm is not None
             or package.digests is None
