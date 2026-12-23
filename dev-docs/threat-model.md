@@ -1431,7 +1431,11 @@ it checks. A CPIO or ar walk over such a segment searches at every byte too
 (`HeaderSearch.unaligned`), as an `odc` CPIO and a lost start already do on a plain
 file: bytes of nothing but `0707` (CPIO's magic prefix) or `` `\n `` (ar's header end)
 search at about 6 to 8 MB/s (CPython 3.11), against about 70 MB/s on bytes that hold
-them once in each header. Extraction resolves each member's parent from the destination
+them once in each header. The search for a 7z end header in the last 1 MiB (rule R4) runs
+on a zeroed start header, and on any source named `.7z` or opened as 7z that has no
+signature. It parses a header at each `01 04` and `17 06`, about 13 µs each: 1 MiB of
+nothing but those pairs costs about 7 s an open (CPython 3.11), against about 0.1 s for
+2 MiB of random bytes. Extraction resolves each member's parent from the destination
 root before it writes the member, because an earlier member can have changed the tree,
 and a dry run also walks each member's path from the scratch root to copy in what dest
 holds there (`DryRun.bring_in`). Each is one `lstat` per level, so a tree costs its

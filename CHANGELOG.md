@@ -21,8 +21,9 @@ line. How to write the entry: see
   to. The members an undamaged index leaves out carry the new
   `DiagnosticCode.MEMBER_HIDDEN`, and nothing is raised for them; members past damage
   carry `MEMBER_FOUND_BY_SCAN`, as for the other formats.
-  It reads a 7z whose first bytes are damaged or gone, under a `.7z` name or
-  `format="7z"`: every file whose data starts after the lost bytes.
+  Salvage mode also reads a 7z whose first bytes are damaged or gone, under a `.7z` name
+  or `format="7z"`: every file whose data starts after the lost bytes, and every empty
+  file and directory.
 - `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
   (the totals of `parent=`), with no `seekable_members` at any level and no copy up
   front. When the inner archive seeks back in a member that has to be decoded (a

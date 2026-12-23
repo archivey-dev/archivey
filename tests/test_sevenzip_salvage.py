@@ -1589,6 +1589,15 @@ def test_a_lost_start_and_a_lost_end_header_list_the_streams_between() -> None:
     assert listing.regions()[0].offset == 0
 
 
+@pytest.mark.parametrize("into", [1, 5])
+def test_an_encoded_header_that_starts_in_the_lost_bytes_is_refused(into: int) -> None:
+    """The cut falls in the packed header stream, so its start is before the source."""
+    stream = packed_stream_spans(NONSOLID)[-1][1]
+    assert stream + into < next_header_span(NONSOLID)[0]
+    with pytest.raises(CorruptionError, match="no end header it could use"):
+        _salvage(NONSOLID[stream + into :], **_LIST_7Z)
+
+
 def test_a_lost_start_with_no_search_budget_names_the_limit() -> None:
     with pytest.raises(CorruptionError, match="max_search_bytes"):
         _salvage(NONSOLID[4096:], limit=0, **_LIST_7Z)
