@@ -567,6 +567,37 @@ def test_a_later_odc_name_in_one_inode_links_by_its_size(tmp_path: Path) -> None
     ]
 
 
+@pytest.mark.parametrize("data", [b"", b"OTHER"], ids=["empty", "same-size"])
+@pytest.mark.parametrize(
+    "other",
+    [{"uid": 1000}, {"mode": _FILE ^ 0o100}, {"nlink": 3}, {"mtime": 5}],
+    ids=str,
+)
+def test_odc_files_whose_inodes_differ_are_not_links(
+    tmp_path: Path, data: bytes, other: dict[str, int]
+) -> None:
+    """The names of one file share its owner, mode, link count and time too."""
+    fields = {"ino": 7, "nlink": 2}
+    raw = b"".join(
+        (
+            _odc_member(b"a", b"FIRST", **fields),
+            _odc_member(b"b", data, **(fields | other)),
+            _odc_member(b"b-link", data, **(fields | other)),
+            _odc_member(b"a-link", b"", **fields),
+            _odc_trailer(),
+        )
+    )
+    with open_archive(_archive(tmp_path, raw)) as reader:
+        assert [(m.name, m.link_target) for m in reader.members()] == [
+            ("a", None),
+            ("b", None),
+            ("b-link", "b"),
+            ("a-link", "a"),
+        ]
+        assert reader.read("b") == reader.read("b-link") == data
+        assert reader.read("a-link") == b"FIRST"
+
+
 def test_empty_newc_links_bind_to_the_data_name_around_them(tmp_path: Path) -> None:
     """With two names that carry data, an empty link held before or between them
     links to the first, and one after both links to the latest."""
@@ -815,10 +846,17 @@ def test_hostile_headers(tmp_path: Path) -> None:
 
 
 def _odc_member(
-    name: bytes, data: bytes, *, ino: int, uid: int = 0, nlink: int = 1
+    name: bytes,
+    data: bytes,
+    *,
+    ino: int,
+    mode: int = _FILE,
+    uid: int = 0,
+    nlink: int = 1,
+    mtime: int = 0o1234567,
 ) -> bytes:
     stored = name + b"\0"
-    fields = (0, ino, _FILE, uid, 0, nlink, 0, 0o1234567, len(stored), len(data))
+    fields = (0, ino, mode, uid, 0, nlink, 0, mtime, len(stored), len(data))
     widths = (6, 6, 6, 6, 6, 6, 6, 11, 6, 11)
     header = b"070707" + b"".join(
         b"%0*o" % (w, v) for w, v in zip(widths, fields, strict=True)

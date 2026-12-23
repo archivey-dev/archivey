@@ -140,6 +140,9 @@ _FIELDS = frozenset(
     {"type", "link", "mode", "uid", "gid", "user", "group", "mtime", "atime", "ctime"}
 )
 _DATA_FIELDS = frozenset({"length", "offset", "size"})
+# The elements whose range is bytes of the heap, and those no read of the archive uses.
+_UNREAD_ELEMENTS = frozenset({"ea", "signature", "x-signature"})
+_HEAP_ELEMENTS = _UNREAD_ELEMENTS | {"data", "checksum"}
 # Element nesting deeper than this is refused, so the parser's stack stays small. Real
 # file nesting is bounded by PATH_MAX (4096 bytes: 2048 one-letter names and slashes),
 # which needs far fewer than 2048 elements. The cap does not bound what building the
@@ -257,8 +260,10 @@ class _Frame:
 class _TocParser:
     """Turns the TOC's XML into entries, one per ``<file>``, in document order."""
 
-    def __init__(self, context: ReaderContext) -> None:
+    def __init__(self, context: ReaderContext, heap_size: int | None) -> None:
         self._context = context
+        # How long the heap can be in this file, when its size is known.
+        self._heap_size = heap_size
         self._limit = context.config.listing_limits.max_members
         # One slot per <file>, filled when the element closes (see _open_file).
         self._entries: list[_Entry | None] = []
@@ -371,7 +376,7 @@ class _TocParser:
         if name in _DATA_FIELDS:
             self._ranges.setdefault(depth, {})[name] = text
         elif self._ranges:
-            self._close_range(self._ranges.pop(depth + 1, None))
+            self._close_range(name, self._ranges.pop(depth + 1, None))
         if name == "file" and self._files and parent in ("toc", "file"):
             self._finish_file(self._files.pop())
             return
@@ -394,18 +399,29 @@ class _TocParser:
         elif parent == "file" and name == "data":
             frame.has_data = True
 
-    def _close_range(self, fields: dict[str, str] | None) -> None:
-        """An element that held ``fields`` ended: the heap range they give, if any.
-        ``<length>`` is what is stored, where an element has it beside ``<size>``."""
-        if fields is None or "offset" not in fields:
+    def _close_range(self, name: str, fields: dict[str, str] | None) -> None:
+        """The element ``name``, which held ``fields``, ended: the heap range they
+        give, if it is one that keeps bytes there. ``<length>`` is what is stored,
+        where an element has it beside ``<size>``."""
+        if name not in _HEAP_ELEMENTS or fields is None or "offset" not in fields:
             return
         try:
             offset = int(fields["offset"])
             length = int(fields.get("length", fields.get("size", "")))
         except ValueError:
             return  # a file's data or the TOC checksum raises where it is read
-        if offset >= 0 and length > 0:
-            self._heap_end = max(self._heap_end, offset + length)
+        if offset < 0 or length <= 0:
+            return
+        end = offset + length
+        if (
+            name in _UNREAD_ELEMENTS
+            and self._heap_size is not None
+            and end > self._heap_size
+        ):
+            # No read would find that the range runs off the file, and as the heap's
+            # end it would hide whatever is appended.
+            return
+        self._heap_end = max(self._heap_end, end)
 
     def _set_path(self, frame: _Frame, text: str) -> None:
         if frame.path is not None:
@@ -579,7 +595,10 @@ class XarReader(IndexedReader[_Location]):
                 f"{toc_size} its header says"
             )
         self._heap = header_size + toc_stored
-        toc = _TocParser(context).parse(xml)
+        size = self._source.size
+        toc = _TocParser(context, None if size is None else size - self._heap).parse(
+            xml
+        )
         self._check_toc(toc, stored)
         self._entries = toc.entries
         self._report_trailing_data(toc, stored)

@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 from pathlib import Path
+from typing import BinaryIO
 
 import pytest
 
@@ -54,6 +55,7 @@ from tests.cab_util import (
     write_cab,
 )
 from tests.kernels_util import use_python_twin
+from tests.streams_util import ShortReadBytesIO
 
 LIBARCHIVE = Path(__file__).parent / "fixtures" / "external" / "cab_libarchive"
 _RNG = random.Random(7)
@@ -291,8 +293,9 @@ def _signed(signature: bytes, *, gap: bytes = b"", marker: int = 0x00100000) -> 
     return bytes(raw) + gap + signature
 
 
-def _trailing(raw: bytes) -> list[int]:
-    with open_archive(io.BytesIO(raw)) as reader:
+def _trailing(raw: bytes | BinaryIO) -> list[int]:
+    source = io.BytesIO(raw) if isinstance(raw, bytes) else raw
+    with open_archive(source) as reader:
         assert reader.read("docs/text.txt") == TEXT
         records = reader.diagnostics.retained
     offsets = []
@@ -311,6 +314,32 @@ def test_bytes_after_the_cabinet_are_reported() -> None:
     strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
     with pytest.raises(DiagnosticRaisedError):
         open_archive(io.BytesIO(raw + b"JUNK"), config=strict)
+
+
+@pytest.mark.parametrize("method", ["none", "mszip"])
+@pytest.mark.parametrize("sized", [True, False], ids=["size-known", "size-unknown"])
+def test_a_wrong_cabinet_size_neither_hides_nor_invents_trailing_data(
+    method: str, sized: bool
+) -> None:
+    raw = bytearray(write_cab(FILES, [CabFolder(method)]))
+    for size in (0, 0x40, len(raw) - 1, len(raw) + 100, 0xFFFFFFFF):
+        struct.pack_into("<I", raw, 8, size)
+        for tail, expected in ((b"", []), (bytes(9), []), (b"\0\0JUNK", [2])):
+            data = bytes(raw) + tail
+            source = io.BytesIO(data) if sized else ShortReadBytesIO(data)
+            assert _trailing(source) == expected, (size, tail)
+
+
+def test_a_cut_cabinet_has_no_trailing_data() -> None:
+    raw = write_cab(
+        [CabFile("a", random.Random(1).randbytes(100_000))], [CabFolder("none")]
+    )
+    for cut in (*range(1, 40), 32_769, 32_776, 32_780, 40_000):
+        with open_archive(io.BytesIO(raw[:-cut])) as reader:
+            assert [m.name for m in reader.members()] == ["a"]
+            assert reader.diagnostics.total_count == 0
+            with pytest.raises(TruncatedError):
+                reader.read("a")
 
 
 def test_the_signature_of_a_signed_cabinet_is_not_trailing_data() -> None:

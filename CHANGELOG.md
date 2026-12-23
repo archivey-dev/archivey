@@ -97,8 +97,8 @@ line. How to write the entry: see
   `.\a` and `.\.\a`, as the Visual C++ 2010 installer does. That is now an ordinary
   `MEMBER_NAME_DUPLICATE`; the same stored name twice is still refused.
 - In a binary or odc CPIO, a file that shares its inode number with an earlier one but
-  has another size is listed as a file with its own data. It was listed as a hard link
-  to the earlier file, whose data it then gave.
+  has another size, mode, owner or time is listed as a file with its own data. It was
+  listed as a hard link to the earlier file, whose data it then gave.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
   memory, the rest in a temporary file, removed when the stream closes. Seeking back
