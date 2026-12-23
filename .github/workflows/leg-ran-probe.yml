@@ -1,0 +1,66 @@
+name: Leg-ran probe
+on:
+  push:
+    branches: [claude/project-thread-7vn8hs-ranprobe]
+permissions: {}
+jobs:
+  first-slow:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, wait: 40 }
+          - { os: windows-latest, wait: 0 }
+    outputs:
+      linux_ran: ${{ steps.ran.outputs.Linux }}
+      windows_ran: ${{ steps.ran.outputs.Windows }}
+    steps:
+      - shell: bash
+        run: sleep ${{ matrix.wait }}
+      - id: ran
+        shell: bash
+        run: echo "$RUNNER_OS=true" >> "$GITHUB_OUTPUT"
+  two-linux:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { install: core, wait: 0 }
+          - { install: extras, wait: 40 }
+    outputs:
+      core_ran: ${{ steps.ran.outputs.core }}
+      extras_ran: ${{ steps.ran.outputs.extras }}
+    steps:
+      - run: sleep ${{ matrix.wait }}
+      - id: ran
+        run: echo "${{ matrix.install }}=true" >> "$GITHUB_OUTPUT"
+  one-silent:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - { install: core }
+          - { install: other }
+    outputs:
+      core_ran: ${{ steps.ran.outputs.core }}
+      extras_ran: ${{ steps.ran.outputs.extras }}
+    steps:
+      - id: ran
+        run: echo "${{ matrix.install }}=true" >> "$GITHUB_OUTPUT"
+  must-be-skipped:
+    needs: [first-slow, two-linux]
+    if: >-
+      ${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+      || needs.first-slow.outputs.linux_ran != 'true' || needs.first-slow.outputs.windows_ran != 'true'
+      || needs.two-linux.outputs.core_ran != 'true' || needs.two-linux.outputs.extras_ran != 'true') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: exit 1
+  must-run-and-fail:
+    needs: [one-silent]
+    if: ${{ always() && (needs.one-silent.outputs.core_ran != 'true' || needs.one-silent.outputs.extras_ran != 'true') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: exit 1
