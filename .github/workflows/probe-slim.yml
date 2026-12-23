@@ -1,0 +1,19 @@
+# Trial, never merged: does an ubuntu-slim job start sooner than an ubuntu-latest one
+# while the organization's 20 job slots are taken?
+name: probe ubuntu-slim
+on:
+  push:
+    branches: [claude/project-thread-8zed0f-slimprobe]
+permissions: {}
+jobs:
+  trial:
+    name: ${{ matrix.os }} ${{ matrix.n }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 2
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-slim, ubuntu-latest]
+        n: [1, 2]
+    steps:
+      - run: date -u; nproc; python3 --version; gh --version; jq --version; git --version
