@@ -536,6 +536,7 @@ def test_an_excluded_cryptography_refuses_rar_header_decryption() -> None:
         assert reader.members()
 
 
+@requires("archivey_dmg")
 @_both_forms
 @requires("cryptography")
 def test_an_excluded_cryptography_refuses_an_encrypted_dmg() -> None:

@@ -963,6 +963,7 @@ def decoder(
     return udif.apple_decoder(context, name)
 
 
+@requires("archivey_dmg")
 def test_lzfse_uses_the_kernel_unless_switched_off_or_isolated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -991,6 +992,7 @@ def test_lzfse_uses_the_kernel_unless_switched_off_or_isolated(
     assert decoder("lzfse", frozenset(), isolated=False) is lzfse_decompress
 
 
+@requires("archivey_dmg")
 def test_adc_uses_the_kernel_unless_switched_off_or_isolated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1013,6 +1015,7 @@ def test_adc_uses_the_kernel_unless_switched_off_or_isolated(
     assert decoder("adc", frozenset(), isolated=False) is adc_decompress
 
 
+@requires("archivey_dmg")
 def test_an_adc_image_reads_through_the_kernel_unless_switched_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1029,6 +1032,7 @@ def test_an_adc_image_reads_through_the_kernel_unless_switched_off(
     assert {name for name, _size in calls} == {"adc"}
 
 
+@requires("archivey_dmg")
 def test_dmg_and_hfs_reads_use_the_kernels_unless_switched_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1051,6 +1055,7 @@ def test_dmg_and_hfs_reads_use_the_kernels_unless_switched_off(
     assert {name for name, _size in calls} == {"lzfse", "lzvn"}
 
 
+@requires("archivey_dmg")
 @pytest.mark.parametrize(
     ("name", "kernel", "match"),
     [
@@ -1072,6 +1077,7 @@ def test_a_panic_in_a_dmg_read_is_corruption_caused_by_it(
     assert isinstance(info.value.__cause__, PanicException)
 
 
+@requires("archivey_dmg")
 def test_opening_a_dmg_without_lzfse_runs_looks_up_no_kernel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
