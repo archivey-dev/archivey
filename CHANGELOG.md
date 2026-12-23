@@ -35,10 +35,10 @@ line. How to write the entry: see
   one included.
 - Multi-volume TAR sets written by GNU `tar -M` open from a list of their volumes, or
   from any one volume named `x.tar.part1`, `x.tar.part2` …, as the one archive GNU tar
-  wrote. A missing volume raises `TruncatedError` naming it, except in three cases GNU tar
-  does not see either, in a set without `-V` labels: it both started and ended exactly on
-  a file boundary, it started inside the long name of a link or a folder, or only empty
-  files, links or folders follow it.
+  wrote. A missing volume raises `TruncatedError` naming it, except where GNU tar does
+  not see it either, in a set without `-V` labels: it both started and ended between
+  files or among the headers before a file's data, or it ended inside a stored TAR and
+  the next volume opens on a long name in it.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
@@ -125,6 +125,10 @@ line. How to write the entry: see
   literal now reads as `object`. Use the key's constant for the value's type:
   `extra[ZipExtra.COMPRESS_TYPE]` is an `int`. The dictionaries hold the same keys and
   values as before.
+- A file replaced on an HTTP server while archivey reads it raises `SourceChangedError`
+  when the new one has the same length too, if the server sends an `ETag` or
+  `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at
+  open, unless the server redirects.
 
 ### Removed
 

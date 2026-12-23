@@ -8,13 +8,26 @@ from __future__ import annotations
 import pytest
 
 from archivey.formats import FormatHandler, SequentialFormatHandler
+from archivey.internal.base_reader import ReadBackend
 from archivey.internal.format_table import (
+    CORE_CODECS,
     CORE_FORMATS,
+    CodecEntry,
     HandlerEntry,
+    ModuleEntry,
+    container_speedup_codecs,
+    decodes_with,
     handler_entry,
     load,
+    stream_methods,
 )
-from archivey.types import ArchiveFormat
+from archivey.internal.streams.codecs.base import Codec
+from archivey.types import (
+    ArchiveFormat,
+    CompressionAlgorithm,
+    ContainerFormat,
+    StreamFormat,
+)
 
 _ENTRIES = [e for e in CORE_FORMATS if isinstance(e, HandlerEntry)]
 
@@ -64,3 +77,125 @@ def test_a_lazy_check_names_the_function_it_stands_for() -> None:
     path = "archivey.internal.backends.cpio_reader:_binary_probe"
     wrapper = _lazy(path)
     assert path in repr(wrapper)
+
+
+def test_every_core_codec_has_one_entry_in_its_order() -> None:
+    from archivey.internal.streams.codecs.registry import stream_codecs
+
+    assert [e.codec for e in CORE_CODECS] == [c.codec for c in stream_codecs()]
+
+
+@pytest.mark.parametrize("entry", CORE_CODECS, ids=lambda e: e.codec.name)
+def test_a_codec_entry_says_what_its_codec_declares(entry: CodecEntry) -> None:
+    from archivey.internal.streams.codecs.registry import stream_codec
+
+    codec = stream_codec(entry.codec)
+    assert entry.stream == codec.stream_format
+    assert entry.extensions == codec.extension_aliases
+    assert entry.magic == tuple((m.offset, m.magic) for m in codec.magic)
+    assert all(m.format == codec.single_file_format for m in codec.magic)
+
+
+def test_the_method_each_whole_file_compression_runs() -> None:
+    """What ``FormatPolicy(exclude=)`` and a single-file member's ``compression`` read
+    from the codec entries. Nothing for an uncompressed file, uuencode or base64."""
+    m, s = CompressionAlgorithm, StreamFormat
+    assert stream_methods() == {
+        s.GZIP: m.DEFLATE,
+        s.ZLIB: m.DEFLATE,
+        s.BZIP2: m.BZIP2,
+        s.XZ: m.XZ,
+        s.LZMA_ALONE: m.LZMA,
+        s.LZIP: m.LZMA,
+        s.ZSTD: m.ZSTD,
+        s.LZ4: m.LZ4,
+        s.MOZLZ4: m.LZ4,
+        s.BROTLI: m.BROTLI,
+        s.LZOP: m.LZO,
+        s.UNIX_COMPRESS: m.LZW,
+        s.BZIP3: m.BZIP3,
+        s.SNAPPY: m.SNAPPY,
+        s.PBZX: m.XZ,
+    }
+
+
+def test_the_methods_a_method_s_data_runs_too() -> None:
+    """xz data is LZMA2 inside, and an LZFSE stream (decoded by the DMG reader) may hold
+    LZVN blocks. Every other method runs only itself."""
+    m = CompressionAlgorithm
+    expected = {m.XZ: (m.XZ, m.LZMA2), m.LZFSE: (m.LZFSE, m.LZVN)}
+    for method in m:
+        assert decodes_with(method) == expected.get(method, (method,))
+    # Entries that share a method (xz and pbzx) say the same.
+    for entry in CORE_CODECS:
+        if entry.method is not None:
+            assert decodes_with(entry.method) == (entry.method, *entry.also_decodes)
+
+
+def test_the_codecs_with_a_speed_up_each_container_s_reader_uses() -> None:
+    """What ``FormatAvailability.faster_with`` asks about, beyond the outer stream."""
+    c = ContainerFormat
+    expected = {
+        c.SEVEN_Z: (Codec.DEFLATE, Codec.BZIP2),
+        c.ZIP: (Codec.DEFLATE, Codec.BZIP2),
+        c.SQUASHFS: (Codec.LZO,),
+        c.XAR: (Codec.ZLIB, Codec.BZIP2),
+        c.PKG: (Codec.ZLIB, Codec.BZIP2, Codec.GZIP),
+        c.RPM: (Codec.GZIP, Codec.BZIP2),
+        c.DEB: (Codec.GZIP, Codec.BZIP2),
+        c.MAKESELF: (Codec.GZIP, Codec.BZIP2, Codec.LZOP),
+    }
+    for container in c:
+        assert container_speedup_codecs(container) == expected.get(container, ())
+
+
+def test_a_module_entry_s_format_is_the_one_its_backend_reads() -> None:
+    for entry in CORE_FORMATS:
+        if isinstance(entry, ModuleEntry):
+            if entry.format is None:
+                # Without a format, the lookups by container skip the entry.
+                assert not entry.replaceable and not entry.speedup_codecs
+                continue
+            backend = load(entry.backend)
+            assert isinstance(backend, type) and issubclass(backend, ReadBackend)
+            assert tuple(backend.FORMATS) == (entry.format,)
+
+
+def _method_codec_pairs() -> set[tuple[CompressionAlgorithm, Codec]]:
+    """Every (method, codec) pair core's readers already state: ZIP's method table,
+    7z's, the codecs a reader asks for by method (``ReaderContext.decompress``) and
+    the LZ4 block decoder those calls use for a block."""
+    from archivey.internal.backends.sevenzip.methods import _METHODS
+    from archivey.internal.backends.zip.methods import (
+        _ZIP_COMPRESSION_ALGOS,
+        _ZIP_METHOD_CODECS,
+    )
+    from archivey.internal.format_adapter import _PLUGIN_CODECS
+
+    pairs = {
+        (_ZIP_COMPRESSION_ALGOS[i], codec)
+        for i, codec in _ZIP_METHOD_CODECS.items()
+        if i in _ZIP_COMPRESSION_ALGOS
+    }
+    pairs |= {(m.algorithm, m.codec) for m in _METHODS if m.codec is not None}
+    pairs |= set(_PLUGIN_CODECS.items())
+    pairs.add((CompressionAlgorithm.LZ4, Codec.LZ4_BLOCK))
+    return pairs
+
+
+def test_a_codec_entry_runs_the_method_core_s_readers_name_it_for() -> None:
+    """The method on every entry, those with no stream facet too, is the one ZIP's and
+    7z's method tables and the readers' calls by method pair with its codec."""
+    by_codec = {e.codec: e for e in CORE_CODECS}
+    pairs = _method_codec_pairs()
+    checked = set()
+    for method, codec in pairs:
+        if codec in by_codec:
+            assert by_codec[codec].method == method, codec
+            checked.add(codec)
+    # Every entry that runs a method is named by one of those tables, except the
+    # stream codecs only a file format reaches; those the stream test holds.
+    unchecked = {
+        e.codec for e in CORE_CODECS if e.method is not None and e.stream is None
+    } - checked
+    assert unchecked == set()

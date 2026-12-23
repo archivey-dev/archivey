@@ -105,14 +105,15 @@ read many members. Reading one by name after listing resumes from the nearest re
 - **Multi-volume sets** written by GNU `tar -M` (GNU format, the default): pass the volumes as
   a list, in order, or name them `x.tar.part1`, `x.tar.part2` … and open any one. They read as
   the one archive GNU tar wrote. A missing volume, or volumes out of order, raise
-  `TruncatedError` naming the volume, when the files are listed. Three gaps the bytes do not
-  show, as GNU tar does not see them either: a missing volume that both started and ended
-  exactly on a file boundary, one that started inside the long name of a link or a folder, and
-  one after which only empty files, links or folders follow. The files in it are then not
-  listed. A set written with `-V` numbers its volumes, and all three gaps are refused too. A
-  set in GNU tar's POSIX format (`--format=posix -M`) raises `UnsupportedFeatureError`. One
-  volume opened alone is a cut archive: a file continued from the volume before is listed as
-  `OTHER`, and a file cut at its end raises `TruncatedError`.
+  `TruncatedError` naming the volume, when the files are listed. Gaps the bytes do not show, as GNU
+  tar does not see them either: a missing volume that both started and ended between files or among
+  the headers before a file's data (a long name, or a link or folder header), and one that ended
+  inside a file whose contents are a TAR, where the next volume opens on a long name in that inner
+  TAR. The files in it are then not listed, and in the second case the inner TAR's files after the
+  cut are listed as the archive's own. A set written with `-V` numbers its volumes, and these gaps
+  are refused too. A set in GNU tar's POSIX format (`--format=posix -M`) raises
+  `UnsupportedFeatureError`. One volume opened alone is a cut archive: a file continued from the
+  volume before is listed as `OTHER`, and a file cut at its end raises `TruncatedError`.
 - **Headers** are read the way GNU tar reads them, the same on every Python version. Where tools
   disagree on a member's name, link target or size, archivey gives GNU tar's answer and reports a
   diagnostic.

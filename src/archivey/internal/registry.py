@@ -57,6 +57,7 @@ from archivey.internal.excluded_libraries import (
     is_excluded_module,
 )
 from archivey.internal.format_args import coerce_archive_format
+from archivey.internal.format_table import container_speedup_codecs
 from archivey.internal.probe_verdict import ProbeVerdict
 from archivey.internal.sfx import HitValidator
 from archivey.internal.streams.codecs import (
@@ -80,6 +81,7 @@ from archivey.types import (
     MissingComponent,
     OptionalLibrary,
     PluginContainer,
+    PluginStream,
     StreamFormat,
     TrailerSignature,
 )
@@ -149,30 +151,6 @@ _CONTAINER_OPTIONAL_CODECS: dict[
     ContainerFormat.ZIP: (Codec.DEFLATE64, Codec.ZSTD, Codec.PPMD),
 }
 
-# For ``FormatAvailability.faster_with``: the codecs with a speed-up package
-# (``StreamCodec.missing_speedups``: DEFLATE, zlib, gzip, bzip2, LZO, lzop) that each
-# container's reader decodes its members or payload with, through the codec layer.
-# A container belongs here when its reader can hand data in one of those codecs to
-# ``open_codec_stream`` or the codec itself. The format's own stream codec
-# (``tar.gz``'s gzip) is added separately. Snappy is reached by no container.
-_CONTAINER_SPEEDUP_CODECS: dict[
-    ContainerFormat | PluginContainer, tuple[Codec, ...]
-] = {
-    ContainerFormat.SEVEN_Z: (Codec.DEFLATE, Codec.BZIP2),
-    ContainerFormat.ZIP: (Codec.DEFLATE, Codec.BZIP2),
-    # LZO blocks only. SquashFS gzip blocks are at most 1 MiB and passed with no
-    # decoded size, far below rapidgzip's AUTO gate, so zlib is not listed.
-    ContainerFormat.SQUASHFS: (Codec.LZO,),
-    # Members encoded application/x-gzip (zlib) or application/x-bzip2.
-    ContainerFormat.XAR: (Codec.ZLIB, Codec.BZIP2),
-    # XAR's members, plus the gzip CPIO Payload and Scripts.
-    ContainerFormat.PKG: (Codec.ZLIB, Codec.BZIP2, Codec.GZIP),
-    # The compressed payload or data tar.
-    ContainerFormat.RPM: (Codec.GZIP, Codec.BZIP2),
-    ContainerFormat.DEB: (Codec.GZIP, Codec.BZIP2),
-    ContainerFormat.MAKESELF: (Codec.GZIP, Codec.BZIP2, Codec.LZOP),
-}
-
 
 @functools.cache
 def _optional(name: str) -> ModuleType | None:
@@ -200,6 +178,43 @@ def _optional(name: str) -> ModuleType | None:
         return None
 
 
+_last_ordering: tuple[tuple[MagicSignature, ...], list[MagicSignature]] | None = None
+
+
+def _longer_signatures_first(entries: list[MagicSignature]) -> list[MagicSignature]:
+    """``entries`` in their order, except that each one moves ahead of the first
+    earlier one it refines: same offset, and its bytes start with that one's bytes.
+
+    Detection asks on every call with the same list, so the last answer is kept: the
+    comparison is quadratic, the equality check of the key is not.
+    """
+    global _last_ordering
+    key = tuple(entries)
+    last = _last_ordering
+    if last is not None and last[0] == key:
+        return list(last[1])
+    ordered = _order_longer_first(entries)
+    _last_ordering = (key, ordered)
+    return list(ordered)
+
+
+def _order_longer_first(entries: list[MagicSignature]) -> list[MagicSignature]:
+    ordered: list[MagicSignature] = []
+    for entry in entries:
+        at = next(
+            (
+                i
+                for i, held in enumerate(ordered)
+                if held.offset == entry.offset
+                and len(entry.magic) > len(held.magic)
+                and entry.magic.startswith(held.magic)
+            ),
+            len(ordered),
+        )
+        ordered.insert(at, entry)
+    return ordered
+
+
 class BackendRegistry:
     """Central registry mapping formats to their read backends."""
 
@@ -208,8 +223,10 @@ class BackendRegistry:
         # Unique reader classes in registration order (a class may serve several formats).
         self._reader_classes: list[type[ReadBackend]] = []
         # Plugin backends (``archivey.formats.register_format``), kept apart so every
-        # detection table lists them after the built-in backends and the stream codecs:
-        # detection takes the first match in table order, so a built-in signal wins.
+        # detection table lists them after the built-in backends and core's stream
+        # codecs (a plugin codec's signatures come after those too, see
+        # ``magic_entries``). Detection also tries a plugin format's signatures in a
+        # later tier of its own, so a built-in signal wins either way.
         self._plugin_classes: list[type[ReadBackend]] = []
         # The backend with ``RAW_STREAMS``, which reads a bare single-file compressed
         # stream (``.gz``, ``.xz``): those formats have no ``_readers`` entry of their
@@ -347,12 +364,30 @@ class BackendRegistry:
     # so a new standalone codec is detectable by adding one `StreamCodec` — no edits here.
 
     def magic_entries(self) -> list[MagicSignature]:
-        """All exact magic signals across registered backends and the stream codecs."""
-        entries: list[MagicSignature] = []
+        """All exact magic signals across registered backends and the stream codecs.
+
+        Detection takes the first one that matches. Among the built-in ones a
+        signature goes ahead of every shorter one at the same offset that it starts
+        with, so a refinement stated as a longer signature (deb's ``!<arch>\\n`` then
+        ``debian-binary``, over ar's ``!<arch>\\n``) wins whatever the table order.
+        A plugin's signatures, a plugin codec's included, come after all of them and
+        take no part in that reordering: a plugin cannot refine a built-in format on
+        its own word. Detection holds that rule a second way too, by trying plugin
+        formats' signatures in a later tier of their own (``detection.py``).
+        """
+        builtin: list[MagicSignature] = []
+        plugin_codecs: list[MagicSignature] = []
         for cls in self._reader_classes:
-            entries.extend(cls.MAGIC)
+            builtin.extend(cls.MAGIC)
         for codec in stream_codecs():
-            entries.extend(codec.magic)
+            into = (
+                plugin_codecs
+                if isinstance(codec.stream_format, PluginStream)
+                else builtin
+            )
+            into.extend(codec.magic)
+        entries = _longer_signatures_first(builtin)
+        entries.extend(plugin_codecs)
         for cls in self._plugin_classes:
             entries.extend(cls.MAGIC)
         return entries
@@ -371,7 +406,7 @@ class BackendRegistry:
         """(format, walk) pairs for magic that may sit behind a format's own prefix frames.
 
         ``walk(prefix)`` answers "is my exact magic in there, behind structural frames I
-        define?" — today only zstd, whose skippable frames may precede the first regular
+        define?" — today zstd and LZ4, whose skippable frames may precede the first real
         frame. Declared on the codec like every other detection signal, so the detector
         stays format-agnostic; a hit is reported as the exact magic match it is.
         """
@@ -739,7 +774,7 @@ class BackendRegistry:
         if fmt.stream != StreamFormat.UNCOMPRESSED:
             codecs.append(codec_for_stream_format(fmt.stream))
         if member_codecs:
-            codecs.extend(_CONTAINER_SPEEDUP_CODECS.get(fmt.container, ()))
+            codecs.extend(container_speedup_codecs(fmt.container))
         found: dict[str, MissingComponent] = {}
         for codec in codecs:
             for component in codec_missing_speedups(codec, excluded, config):

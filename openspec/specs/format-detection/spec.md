@@ -296,19 +296,20 @@ Exact matches only (no fuzzy/weak magic). Recognised:
 | TAR | `ustar` at 257 |
 | ar | `!<arch>\n` at 0; `!<thin>\n` at 0 (claimed so the ar reader can refuse it by name) |
 | CPIO | `070707`, `070701`, `070702` or `070727` at 0 (odc, newc, crc, afio's large header). The binary variant's 2-byte magic `C7 71` / `71 C7` is too weak: a content probe that also checks the name, run only when the extension names CPIO |
-| LZ4 | `04 22 4D 18` (frame); `02 21 4C 18` (legacy stream, `lz4 -l`) |
+| LZ4 | `04 22 4D 18` (frame); `02 21 4C 18` (legacy stream, `lz4 -l`); either optionally preceded by skippable frames |
 | lzip | `LZIP` |
 | unix-compress | `1F 9D` |
 
 Formats without reliable exact magic (notably **zlib**) SHALL NOT appear here —
 content probe only.
 
-A zstd **skippable frame** — magic in `0x184D2A50 .. 0x184D2A5F` followed by a
-little-endian `uint32` payload size — carries no compressed data and MAY precede the
-first regular frame. Detection SHALL walk consecutive skippable frames by their declared
-sizes within the peeked prefix and match the regular frame that follows. A source of
-skippable frames alone, or one whose declared size runs past the prefix, SHALL NOT be
-claimed as zstd: the walk is arithmetic over already-peeked bytes and never extends the
+A **skippable frame**, which zstd and LZ4 share — magic in `0x184D2A50 .. 0x184D2A5F`
+followed by a little-endian `uint32` payload size — carries no compressed data and MAY
+precede the first real frame of either format. Detection SHALL walk consecutive
+skippable frames by their declared sizes within the peeked prefix and match the frame
+that follows, whose own magic says which format it is. A source of skippable frames
+alone, or one whose declared size runs past the prefix, SHALL NOT be claimed as either:
+the walk is arithmetic over already-peeked bytes and never extends the
 read.
 
 #### Scenario: magic matrix
@@ -333,15 +334,16 @@ read.
 | `CD001` at 32 769 and a `koly` trailer, no `koly` at offset 0 | `ISO`, `CERTAIN`, `magic` — far magic already matched, so the trailer is not consulted |
 | Starts `02 21 4C 18` (legacy LZ4) | LZ4, `CERTAIN`, `magic` |
 
-#### Scenario: zstd frame prefix
+#### Scenario: skippable frame prefix
 
 | Case | Expected |
 | --- | --- |
 | Regular frame at offset 0 | `ZST`, `CERTAIN`, `magic` |
 | One skippable frame, then a regular frame | `ZST`, `CERTAIN`, `magic` |
 | Several chained skippable frames, then a regular frame | `ZST`, `CERTAIN`, `magic` |
-| Skippable frames only, no regular frame | No zstd claim; falls through |
-| Skippable frame whose declared size runs past the peeked prefix | No zstd claim; no extended read |
+| One or more skippable frames, then an LZ4 frame or a legacy LZ4 stream | `LZ4`, `CERTAIN`, `magic` |
+| Skippable frames only, no regular frame | No zstd or LZ4 claim; falls through |
+| Skippable frame whose declared size runs past the peeked prefix | No zstd or LZ4 claim; no extended read |
 
 ### Requirement: Magic-less formats are detected by a content probe
 
@@ -836,6 +838,34 @@ short for ISO. Long enough but no `CD001`@32769 → no ISO match, fall through.
 | `.iso`, ≥32774 bytes, `CD001`@32769 | ISO, `CERTAIN`, `magic` |
 | Stream < 32774 bytes | ISO ruled out; fall through; error only if nothing else matches |
 | 2 KiB file with ZIP magic | ZIP (despite short of ISO window) |
+
+### Requirement: A longer built-in signature outranks one it extends
+
+Detection takes the first signature that matches. Among the built-in signatures (core's
+formats and the stream codecs), a signature SHALL be tried before every shorter one at
+the same offset that its bytes start with, so a refinement stated as a longer signature
+wins whatever order the table lists the two formats in: a `.deb` (`!<arch>\n` then
+`debian-binary`) is DEB, not AR. A plugin's signatures, a plugin codec's included,
+SHALL be tried after every built-in one and SHALL take no part in that reordering, so
+a plugin cannot refine a built-in format on its own word.
+
+`detect_format()` and `open_archive()` SHALL agree on the format of the same bytes under
+the same name, and detection SHALL stay inside its read budget.
+
+#### Scenario: refinement parity
+
+| Case | Expected |
+| --- | --- |
+| A `.deb`, named `.deb`, `.a`, `.pkg`, `.xar`, with no extension or unnamed | DEB, from `detect_format()` and `open_archive()` alike |
+| A plain ar archive, named `.deb` or anything else | AR; a `.deb` name gets the magic-over-extension warning |
+| A product package named `.xar` | XAR, the extension's reading (unchanged) |
+| A plain xar named `.pkg` | PKG, the extension's reading (unchanged) |
+| A package or a plain xar with no telling extension | PKG or XAR, by the table of contents |
+| A deb or an ar archive on a forward-only source with `pipe=True` | The same format as from a file |
+| A pkg or a xar on a forward-only source with `pipe=True` | `StreamNotSeekableError` |
+| ar listed before deb in core's table | A `.deb` is still DEB |
+| A plugin codec whose magic starts with ZIP's | ZIP's signature is still tried first |
+| Each case above | The cost receipt is within `BALANCED_BUDGET` |
 
 ### Requirement: Detection never consumes or discards bytes
 

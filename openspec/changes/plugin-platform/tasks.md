@@ -141,10 +141,11 @@
   plugin-shaped readers and ZIP, TAR, 7z, RAR, single-file and directory
   (the 13 handler entries carry their handlers' declarations, held to them by
   `tests/test_format_table.py`; the six `BaseArchiveReader` formats still name a module)
-- [ ] 1.1a Core's table has codec entries too (review F5): for every stream codec on
+- [x] 1.1a Core's table has codec entries too (review F5): for every stream codec on
   main, its stream facet, the method it runs and the methods it also decodes, so
   the policy's tables can be read from data in step 2. Method bindings and
-  eligibility stay in group 4
+  eligibility stay in group 4 (`format_table.CORE_CODECS`, held to the codecs and to
+  the policy's `_STREAM_METHODS` and `_DECODES_WITH` by `tests/test_format_table.py`)
 - [x] 1.1b The two imports of reader modules in `core.py` go (review F2): the ISO
   raw-sector refusal becomes a check the entry names, run before open and for a
   replacement too; the makeself hint reads the magic from the entry
@@ -154,24 +155,27 @@
   still load with the table until they become handlers)
 - [ ] 1.3 Detection in three phases (design.md §4): family from data, bounded
   refinement after a signature match, availability; the probe step between them
-- [ ] 1.4 `refines` and `preempts` replace the deb-before-ar import order and the
-  trailer preempt list; deb's refinement as a longer signature
+- [x] 1.4 `refines` and `preempts` replace the deb-before-ar import order and the
+  trailer preempt list; deb's refinement as a longer signature (a built-in signature
+  is tried before a shorter one at the same offset that it starts with, so the
+  table's order no longer decides deb over ar; a plugin's signatures stay after core's)
 - [x] 1.5 Remove the side-effect imports in `backends/__init__.py`
 - [x] 1.6 A test that `import archivey` loads no reader module, with the module count
   and the import time recorded before and after (`tests/test_import_cost.py`; 419 to
   332 modules, 223 to 145 of them archivey's, about 0.30 s to 0.19 s)
-- [ ] 1.7 Detection parity: pkg and plain xar, deb and plain ar, with correct, missing
+- [x] 1.7 Detection parity: pkg and plain xar, deb and plain ar, with correct, missing
   and misleading suffixes; `detect_format()` and `open_archive()` agree; read budgets
-  measured on seekable and forward-only sources
+  measured on seekable and forward-only sources (`tests/test_detection_parity.py`)
 - [ ] 1.7a One tail window for every trailer declaration: several declarations on a
   source that counts range reads, and on a member stream; a trailer over the cap
   refused at load
-- [ ] 1.7b Core's binary CPIO check (R13): a binary `.cpio` is CPIO with no stream
+- [x] 1.7b Core's binary CPIO check (R13): a binary `.cpio` is CPIO with no stream
   format, and a binary `initrd.cpio.gz` is `(CPIO, GZIP)`, named and unnamed
-- [ ] 1.8 Spec deltas: `format-manifest` (new), `backend-registry`, `format-detection`
+  (`tests/test_cpio.py`, the binary-probe tests)
+- [x] 1.8 Spec deltas: `format-manifest` (new), `backend-registry`, `format-detection`
   (`backend-registry`'s "Backends self-register at import time" and its example's
   `register_reader(...)` call: registration now happens on the registry's first use,
-  from the table)
+  from the table). Edited in the live specs, as this change has no delta (`skip_specs`)
 
 ## 2. Open names (breaking)
 
@@ -185,6 +189,8 @@
   "has an outer stream" property in place of the CLI's container list, the speed-up
   codecs and "may be replaced" as entry fields; a test that core's source names no
   moved format outside the hint table
+  (done: the policy's two tables, the speed-up codecs and "may be replaced", all read
+  from `format_table`; left: the two public queries and the source test)
 - [ ] 2.1 `ContainerFormat`, `StreamFormat`, `OptionalLibrary` as open string types and
   `CompressionAlgorithm` as an open non-string type, with core's constants;
   construction checks spelling only and touches no registry; membership is checked

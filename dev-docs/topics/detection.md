@@ -124,10 +124,11 @@ disagree with the backend about what the format's magic is.
 ### 2.1 Near magic
 
 The first 4 KiB is compared against every signature that ends inside it. TAR's `ustar` at
-257 is in this set, so a plain tar is `CERTAIN`. zstd has a structural walk as well: it steps
-over skippable frames by their declared sizes, but only inside the bytes already peeked, and
-matches the regular frame behind them. A walk never triggers a larger read, so a skippable
-frame bigger than the window is a decline, not a new read.
+257 is in this set, so a plain tar is `CERTAIN`. zstd and LZ4 have a structural walk as
+well: it steps over skippable frames by their declared sizes, but only inside the bytes
+already peeked, and matches the zstd frame, LZ4 frame or LZ4 legacy stream behind them.
+A walk never triggers a larger read, so a skippable frame bigger than the window is a
+decline, not a new read.
 
 A near match is final, with one exception. A bzip2 or xz header can be the first block of
 a UDIF image, and the trailer step outranks those two hits (§2.4). Everything else the
@@ -550,7 +551,8 @@ A backward seek puts the handle back. It does not re-read the prefix:
 
 A non-seekable source is read for what has arrived, not to fill the window, and the near
 step stops once no later byte can change its answer: every signature ahead of the match in
-table order has either all of its bytes in hand or a byte that already differs
+the order detection tries them (table order, with a longer signature ahead of a shorter
+one it starts with) has either all of its bytes in hand or a byte that already differs
 (`_near_magic_settled`). So a ZIP or a gzip stream of a few KiB sent down a pipe whose
 writer keeps it open is detected without waiting for the writer to close. Detection is
 not the whole read: §5 says where open and the reads still wait, per format. The inner-TAR
@@ -633,7 +635,7 @@ is RAR's, for `unrar`, bounded by `SpoolLimits` and made after detection.
 | The bytes win over the extension, with a conflict that names the winning evidence (§3.3) |
 | Extension-only detection is `GUESS` (§2.7) |
 | An empty source says it is empty (§2.7) |
-| zstd skippable frames are walked inside the peek only (§2.1) |
+| Skippable frames (zstd, LZ4) are walked inside the peek only (§2.1) |
 | Far magic runs before the probes, and a short source never pays for it (§2.3) |
 | The probe sample is the whole window, and small hits are re-checked whole (§2.6) |
 | Probe-only and extension-only failures are stamped; corroborated ones, and self-checking header hits, are not (§2.5, §2.6, §2.7) |
