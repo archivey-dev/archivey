@@ -1,0 +1,52 @@
+name: probe mac gate
+on:
+  push:
+    branches: [claude/project-thread-8zed0f-macgateprobe]
+permissions: {}
+jobs:
+  ran:
+    runs-on: ubuntu-latest
+    outputs:
+      macos_ran: ${{ steps.macos.outputs.ran }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{leg: mac, wait: 1}, {leg: a, wait: 30}, {leg: b, wait: 5}]
+    steps:
+      - run: sleep ${{ matrix.wait }}
+      - id: macos
+        if: matrix.leg == 'mac'
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+  notrun:
+    runs-on: ubuntu-latest
+    outputs:
+      macos_ran: ${{ steps.macos.outputs.ran }}
+    strategy:
+      matrix:
+        include: [{leg: a}, {leg: b}]
+    steps:
+      - id: macos
+        if: matrix.leg == 'mac'
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+  skipped:
+    if: false
+    runs-on: ubuntu-latest
+    outputs:
+      macos_ran: ${{ steps.macos.outputs.ran }}
+    steps:
+      - id: macos
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+  gate:
+    if: always()
+    needs: [ran, notrun, skipped]
+    runs-on: ubuntu-latest
+    steps:
+      - name: refuse when ran
+        if: ${{ needs.ran.result != 'skipped' && needs.ran.outputs.macos_ran != 'true' }}
+        run: echo refused
+      - name: refuse when not run
+        if: ${{ needs.notrun.result != 'skipped' && needs.notrun.outputs.macos_ran != 'true' }}
+        run: echo refused
+      - name: refuse when skipped
+        if: ${{ needs.skipped.result != 'skipped' && needs.skipped.outputs.macos_ran != 'true' }}
+        run: echo refused
