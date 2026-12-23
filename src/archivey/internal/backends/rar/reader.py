@@ -68,9 +68,9 @@ import re
 import subprocess
 import unicodedata
 import zlib
-from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Hashable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
@@ -293,6 +293,7 @@ from archivey.types import (
     MemberStreams,
     MemberType,
     MissingComponent,
+    RarExtra,
     SpecialFileType,
 )
 
@@ -1011,16 +1012,16 @@ def _rar_member_extra_and_link(
     # predicates independently).
     if info.is_file_version_history():
         assert info.file_version is not None
-        extra["rar.file_version"] = info.file_version
+        extra[RarExtra.FILE_VERSION] = info.file_version
     if info.extract_version is not None:
         extra[EXTRA_RAR_EXTRACT_VERSION] = info.extract_version
     if _crc_is_tweaked(info):
         # Stored digests are key-tweaked; keep them out of ``hashes`` (see
         # ``_member_hashes``) but expose the raw values for callers / forward-verify.
         if info.crc32 is not None:
-            extra["rar.tweaked_crc32"] = info.crc32
+            extra[RarExtra.TWEAKED_CRC32] = info.crc32
         if info.blake2sp_hash is not None:
-            extra["rar.tweaked_blake2sp"] = info.blake2sp_hash
+            extra[RarExtra.TWEAKED_BLAKE2SP] = info.blake2sp_hash
     return extra, link_target
 
 
@@ -1112,6 +1113,23 @@ def _tweaked_hash_key(
         except EncryptionError:
             return None
     return rar5_hash_key(password, enc.salt, enc.kdf_count, kdf_cache=kdf_cache)
+
+
+def _batch_password_key(info: RarMemberInfo) -> Hashable:
+    """What an encrypted member's password is known by, equal for members that one
+    password reads, or ``None`` when nothing in its header says.
+
+    ``rar`` writes one salt per archiving run, which has one password. In RAR5 the
+    record's PswCheck then tells whether a password is that one. RAR 1.5-4 has only
+    the salt, so its password is confirmed by decoding a member that has it
+    (:meth:`RarReader._batch_password`).
+    """
+    enc = info.file_encryption
+    if enc is not None:
+        if not _psw_check_usable(enc):
+            return None
+        return enc.salt, enc.kdf_count, enc.check_value
+    return info.rar3_salt
 
 
 def _psw_check_usable(enc: RarEncryptionInfo) -> bool:
@@ -1474,13 +1492,27 @@ class _NonsolidBatch:
     position whose output did not match its CRC32 or length, or 0 when the run
     could not be made: from there on the batch's output is not trusted to line up,
     and the members after it are read on their own.
+
+    ``key`` is ``None`` for plaintext members, else the encryption record they share
+    (:func:`_batch_password_key`): one password reads them all. ``crc_transforms``
+    then holds, for each member whose stored CRC32 was tweaked with that password,
+    what turns the CRC32 of its bytes into the stored one; it is filled when the run
+    starts.
     """
 
     indices: list[int]
     sizes: list[int]
     crcs: list[int]
     packed: int
+    key: Hashable = None
     tainted: int | None = None
+    crc_transforms: dict[int, Callable[[bytes], bytes]] = field(default_factory=dict)
+
+    def crc_matches(self, position: int, crc: int) -> bool:
+        transform = self.crc_transforms.get(position)
+        if transform is not None:
+            return transform(crc32_digest(crc)) == crc32_digest(self.crcs[position])
+        return crc == self.crcs[position]
 
 
 class _CheckedRun(ReadOnlyIOStream):
@@ -1515,7 +1547,9 @@ class _CheckedRun(ReadOnlyIOStream):
         """Close the checks of every member whose bytes have all passed."""
         batch = self._batch
         while self._left == 0 and self._position < len(batch.sizes):
-            if self._crc != batch.crcs[self._position] and batch.tainted is None:
+            if batch.tainted is None and not batch.crc_matches(
+                self._position, self._crc
+            ):
                 batch.tainted = self._position
             self._position += 1
             self._crc = 0
@@ -3659,7 +3693,8 @@ class RarReader(BaseArchiveReader):
         """The batches a pass over a nonsolid archive reads with one ``unrar`` each.
 
         A batch holds consecutive members ``unrar`` would read one at a time
-        (compressed, plaintext, with a CRC32 and their data in reach), up to
+        (compressed, with a CRC32 and their data in reach), all plaintext or all
+        encrypted under one password (:func:`_batch_password_key`), up to
         :data:`_SYNTHETIC_IN_PLACE_THRESHOLD` packed bytes; a member larger than
         that, and a batch of one, keep their own read. So does a member whose
         dictionary is over ``max_decoder_memory``: ``unrar`` decodes a batch's
@@ -3680,14 +3715,19 @@ class RarReader(BaseArchiveReader):
         current = _NonsolidBatch([], [], [], 0)
         for index, member in enumerate(self._members):
             info = member._raw
+            if not isinstance(info, RarMemberInfo):
+                continue
+            key = _batch_password_key(info) if info.is_encrypted else None
             if not (
-                isinstance(info, RarMemberInfo)
-                and member.is_file
+                member.is_file
                 and info.is_payload_file()
                 and has_packed_data(info)
                 and not info.is_file_copy()
                 and not info.file_solid
-                and not info.is_encrypted
+                and (
+                    not info.is_encrypted
+                    or (key is not None and not self._decrypts_natively(info))
+                )
                 and not info.encryption_unknown
                 and info.crc32 is not None
                 # The batch's output is split by size: a member of unknown size
@@ -3702,9 +3742,11 @@ class RarReader(BaseArchiveReader):
                 and self._cut_data_error(member, info) is None
             ):
                 continue
-            if current.indices and current.packed + info.compress_size > cap:
+            if key != current.key or (
+                current.indices and current.packed + info.compress_size > cap
+            ):
                 batches.append(current)
-                current = _NonsolidBatch([], [], [], 0)
+                current = _NonsolidBatch([], [], [], 0, key)
             current.indices.append(index)
             current.sizes.append(_member_stream_size(member))
             current.crcs.append(info.crc32)
@@ -3712,22 +3754,70 @@ class RarReader(BaseArchiveReader):
         batches.append(current)
         return [batch for batch in batches if len(batch.indices) > 1]
 
+    def _batch_password(
+        self, batch: _NonsolidBatch, member: ArchiveMember
+    ) -> str | None:
+        """The password of an encrypted ``batch``, found for ``member``, the one being
+        opened, as its own read finds it: raising what that raises.
+
+        ``None`` when nothing proves it reads the batch. A run given a wrong password
+        prints nothing, or garbage, and only the member's own read tells that from
+        damage. A RAR5 PswCheck, and the headers of an ``-hp`` archive, are proof; for
+        any other RAR 1.5-4 member it is the CRC32 of the batch's smallest member,
+        decoded once.
+        """
+        password = self._member_data_password(member)
+        if password is None or self._archive.has_header_encryption:
+            return password
+        raw = member._raw
+        assert isinstance(raw, RarMemberInfo)
+        if raw.file_encryption is not None:
+            return password
+        position = min(
+            range(len(batch.sizes)),
+            # A CRC32 over fewer bytes confirms nothing.
+            key=lambda i: (
+                batch.sizes[i] < PASSWORD_CONFIRM_MIN_VERIFIED_BYTES,
+                batch.sizes[i],
+            ),
+        )
+        reference = self._members[batch.indices[position]]
+        try:
+            probe, full_check, cleanup = self._unchecked_password_checks(reference)
+            try:
+                _, verdict = (full_check or probe)(password.encode("utf-8"))
+            finally:
+                cleanup()
+        except ArchiveyError:
+            return None
+        return password if verdict is PasswordConfirmVerdict.CONFIRMED else None
+
     def _nonsolid_batch_run(
-        self, batch: _NonsolidBatch
+        self, batch: _NonsolidBatch, password: str | None
     ) -> tuple[BinaryIO, Callable[[], None]]:
         """Start ``unrar`` on ``batch``'s synthetic archive, its output held to the
-        batch's plan by :class:`_CheckedRun`. A batch whose file does not fit the
-        spool limit, or whose headers cannot be written, gets a run that reads
-        nothing, tainted: its members are then read one at a time, each as
-        ``open()`` reads it. So does one whose file or ``unrar`` fails to start:
-        each member read alone then raises what it raises."""
+        batch's plan by :class:`_CheckedRun`. An encrypted batch with no ``password``
+        that is known to read it, a batch whose file does not fit the spool limit, or
+        whose headers cannot be written, gets a run that reads nothing, tainted: its
+        members are then read one at a time, each as ``open()`` reads it. So does one
+        whose file or ``unrar`` fails to start: each member read alone then raises what
+        it raises."""
+        if batch.key is not None and password is None:
+            return _CheckedRun(None, batch), _no_cleanup
+        members = self._archive.members
         try:
-            return self._start_nonsolid_batch_run(batch)
+            for position, index in enumerate(batch.indices):
+                if _crc_is_tweaked(members[index]):
+                    spec = self._tweaked_verify_spec(members[index])
+                    assert spec is not None  # a PswCheck accepted ``password``
+                    transform = spec[1][HashAlgorithm.CRC32]
+                    batch.crc_transforms[position] = transform
+            return self._start_nonsolid_batch_run(batch, password)
         except Exception:  # noqa: BLE001 - the members read alone report it
             return _CheckedRun(None, batch), _no_cleanup
 
     def _start_nonsolid_batch_run(
-        self, batch: _NonsolidBatch
+        self, batch: _NonsolidBatch, password: str | None
     ) -> tuple[BinaryIO, Callable[[], None]]:
         members = self._archive.members
         version = self._archive.version
@@ -3753,7 +3843,7 @@ class RarReader(BaseArchiveReader):
             synthetic.append(self._pass_entries(batch.indices))
             proc, stdout = open_unrar_p(
                 synthetic.path,
-                password=None,
+                password=password,
                 version_control=True,
                 rar5=version == 5,
                 program=self._unrar_program,
@@ -3763,7 +3853,8 @@ class RarReader(BaseArchiveReader):
             cleanup()
             raise
         # Each member is held to its CRC32 by the run and verified on its own,
-        # so the exit code adds nothing; no member here is encrypted.
+        # so the exit code adds nothing: the members are plaintext, or the password was
+        # proved before the run (``_batch_password``).
         owned = _UnrarOwnedStream(
             stdout, proc, has_verifiable_hash=True, encrypted=False
         )
@@ -3815,12 +3906,15 @@ class RarReader(BaseArchiveReader):
             finally:
                 cleanup()
 
-        def block_for(batch: _NonsolidBatch) -> SolidBlockReader:
+        def block_for(batch: _NonsolidBatch, member: ArchiveMember) -> SolidBlockReader:
             nonlocal current
             if current is not None and current[0] is batch:
                 return current[1]
             end_run()
-            run, cleanup = self._nonsolid_batch_run(batch)
+            password = (
+                None if batch.key is None else self._batch_password(batch, member)
+            )
+            run, cleanup = self._nonsolid_batch_run(batch, password)
             try:
                 tracked = self._track_decompressed(run)
                 with _close_on_error(tracked):
@@ -3840,7 +3934,7 @@ class RarReader(BaseArchiveReader):
                 # Every member of the batch fits the limit (the plan leaves out
                 # those that do not), so this run never needs more than that.
                 self._check_dictionary_memory(member, cost)
-                block = block_for(batch)
+                block = block_for(batch, member)
                 view: BinaryIO | None = None
                 if batch.tainted is None:
                     # Positioning passes the members before it through their
@@ -3852,6 +3946,10 @@ class RarReader(BaseArchiveReader):
                 if view is not None:
                     if batch.tainted is None:
                         with _close_on_error(view):
+                            # No unverified-read report: a plaintext member has
+                            # nothing to report, and an encrypted batch runs only
+                            # with a password proved for its salt
+                            # (``_batch_password``).
                             return self._payload_parts(view, member, track_output=False)
                     view.close()
             return self._open_member(member)
@@ -6092,7 +6190,7 @@ class RarReader(BaseArchiveReader):
         archive_comment = self._archive.comment
         assert not isinstance(archive_comment, _Rar3Comment)
         info_extra = ArchiveInfoExtra(
-            {"rar.volume_count": max(self._volume_count, self._spool.set_size())}
+            {RarExtra.VOLUME_COUNT: max(self._volume_count, self._spool.set_size())}
         )
         return ArchiveInfo(
             format=ArchiveFormat.RAR,
