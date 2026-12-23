@@ -33,9 +33,10 @@ page links them rather than repeating them:
 
 ## At a glance
 
-- **Thirteen kernels, nine switches.** `kernels.crc16_arc`, `kernels.zipcrypto`,
-  `kernels.filters` (ARM64 and RISC-V, two kernels), `kernels.lzo1x`, `kernels.lzw`,
-  `kernels.bcj2`, `kernels.adc`, `kernels.lzfse` and `kernels.lzvn`. Each takes the
+- **Thirteen kernels.** The formats in packages of their own (LZX, LZH, the old ZIP
+  methods, ADC, LZFSE, LZVN) reach theirs through `speedup()` alone. The rest have a
+  switch each: `kernels.crc16_arc`, `kernels.zipcrypto`, `kernels.filters` (ARM64 and
+  RISC-V, two kernels), `kernels.lzo1x`, `kernels.lzw` and `kernels.bcj2`. Each takes the
   call's excluded libraries (and, for a decoding kernel, whether the call is isolated).
   Most return a namespace with the package module's names:
   `kernels.bcj2(...).Decompressor`, and so on. `kernels.crc16_arc` and `kernels.lzw`
