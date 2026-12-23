@@ -19,6 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, BinaryIO
 
+from archivey.config import ProcessIsolation
 from archivey.exceptions import ArchiveyError
 from archivey.internal.config import (
     DEFAULT_STREAM_CONFIG,
@@ -453,7 +454,7 @@ def _decoder_config(
     whether the source can seek, fills the known input size, then lets the codec adjust
     it.
     """
-    # One copy for all four adjustments, and none when nothing changes: a ZIP reader
+    # One copy for all these adjustments, and none when nothing changes: a ZIP reader
     # opens a codec per member, and each copy of this dataclass is a few microseconds.
     changes: dict[str, Any] = {}
     if collector is not None and config.collector is not collector:
@@ -479,6 +480,8 @@ def _decoder_config(
         size = source_byte_size(source)
         if size is not None:
             changes["compressed_input_size"] = size
+    if config.process_isolation is ProcessIsolation.NATIVE_DECODERS:
+        changes["child_stream"] = object()
     if changes:
         config = copy_with(config, **changes)
     # Fill before resolve_codec so the translator and rewind_warning agree with open.

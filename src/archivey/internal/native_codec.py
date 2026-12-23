@@ -152,6 +152,7 @@ def build_native(
             args,
             kwargs,
             optional=optional,
+            stream=speedups.stream,
         )
         if built is None:
             return None
@@ -367,6 +368,7 @@ def _child_native(
     kwargs: dict[str, Any],
     *,
     optional: bool,
+    stream: object,
 ) -> ChildNative | None:
     """The object in a decoder child. When no child can start: ``None`` for an
     ``optional`` speed-up, which then cannot run (the handler decodes in Python, as
@@ -388,6 +390,7 @@ def _child_native(
             known={("*", "KernelPanic"): _NativePanic},
             setting=setting,
             native_errors=errors,
+            stream=stream,
         )
     except DecoderChildStartError as exc:
         if optional:

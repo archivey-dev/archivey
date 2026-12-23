@@ -341,9 +341,9 @@ An uncompressed image of an ISO 9660 disk is read as that ISO.
 - **Not supported:** a `.dmg` that is a raw disk (`hdiutil` UDRW, which has no UDIF trailer) is not
   recognised as a disk image; an encrypted one is, and with its password raises
   `UnsupportedFeatureError`. Segmented images, images encrypted before macOS 10.5 or locked by a
-  certificate, and HFS+ volumes whose journal still holds changes raise `UnsupportedFeatureError`.
+  certificate raise `UnsupportedFeatureError`. HFS+ volumes whose journal still holds changes,
   APFS volumes encrypted by APFS itself or sealed (macOS system volumes), and APFS Fusion
-  containers, raise it too when nothing else in the image can be read; beside a volume archivey
+  containers raise it too when nothing else in the image can be read; beside a volume archivey
   reads, they are left out and reported as `ARCHIVE_UNLISTED_DATA`. APFS snapshots are not listed:
   you get the live files.
 - **Several volumes:** an image with one volume lists its files at the top. With several, each
@@ -377,8 +377,9 @@ A `.deb` is an ar archive holding two tars: the control files and the files the 
 installs. Archivey lists it as `dpkg-deb -R` unpacks it: the installed files under their own
 names, and the control files (`control`, `md5sums`, the maintainer scripts) under `DEBIAN/`. xz,
 gzip, bzip2 and LZMA packages need nothing extra, and Zstandard[\*](#overview) ones need
-`[recommended]`. Listing decompresses both tars, and members are read one after another, as in a
-compressed TAR.
+`[recommended]`. Listing decompresses both tars. The first member
+opened after a listing decompresses what comes before it once more. After that, opening
+members out of order costs what it does in the same compressed TAR.
 
 - **Package fields:** `ArchiveInfo.extra` has `deb.package`, `deb.version` and
   `deb.architecture`, each when the control file has that field, once the listing or
@@ -500,7 +501,10 @@ NVIDIA's Linux drivers, VirtualBox extension packs and many vendor SDKs are ship
 Archivey reads the TARs and never runs the script. It finds them by
 the script's first lines, whatever the file is called. It is read by the [same package as
 RPM](#rpm), and the payload needs what its compressor needs (as for the same `.tar.gz`, `.tar.zst`,
-…). Listing decompresses it, and members are read one after another.
+…). Listing decompresses it. The first member opened after a listing decompresses what comes before
+it once more. After that, opening members out of order costs what it does in the same compressed
+TAR, except in a `--base64` or `--ssl-encrypt` payload, where each such open decodes the files
+before it again.
 
 - **Supported:** makeself 2.2.0 and later. Several payloads (makeself 2.2.0 to 2.4.0 add a TAR
   at each `--append`), listed in the order makeself extracts them. `--base64` payloads, and
