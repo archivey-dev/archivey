@@ -841,10 +841,13 @@ class SpoolLimits:
 
     Some reads need the archive as a file on disk even when the caller passed a stream.
     Today that is RAR: ``unrar`` and ``unar``, the programs that decode member data, take
-    a filesystem path, so a RAR opened from a ``BytesIO`` or another file object is
-    copied to a temporary file (a volume set, to a temporary directory) the first time a
-    member has to go through one of them. The copy is of the whole archive, and it is
-    removed when the reader closes.
+    a filesystem path. For ``unrar``, a member of a RAR opened from a ``BytesIO`` or
+    another file object has its packed bytes copied to a temporary file when it is read,
+    or, in a solid archive, the packed bytes of its solid stream up to it. ``unar`` gets
+    a copy of the whole archive (a volume set, in a temporary directory). A pass
+    (``stream_members()``, ``extract_all()``) copies several members or solid streams at
+    a time, and the whole archive only in the cases ``CostReceipt.notes`` names. Each
+    copy is removed when the reader closes, or sooner.
 
     A source opened from a path is read in place and not copied, with two exceptions
     that are bounded here too. A RAR with a prefix before it (an SFX stub, say) read
@@ -860,14 +863,18 @@ class SpoolLimits:
     max_bytes: int | None = 2**30
     """Most bytes one reader may write to temporary storage. 1 GiB.
 
-    That is the copy of its source, and the sources a solid RAR pass keeps for file
-    copies. A volume set counts as one copy: the limit applies to the total across its
-    volumes. When the size is known before the copy starts, an
-    archive over the limit raises :class:`~archivey.exceptions.ResourceLimitError`
-    before anything is written. Otherwise the copy stops before it passes the limit.
-    Either way the partial copy is removed, and the error names this field. The limit
-    holds for the reader, not per attempt: once a copy is refused, later reads that
-    need it are refused without copying again.
+    That is what it copies from its source, and the sources a solid RAR pass keeps for
+    file copies. With ``unrar`` 7.00 or later, a copy from a stream source that does not
+    fit is written as RAR volumes instead, one on disk and charged at a time, so the
+    member still reads. Any other copy that does not fit raises
+    :class:`~archivey.exceptions.ResourceLimitError`, which names this field: before
+    anything is written when the size is known, and otherwise before the copy passes the
+    limit. What was written is then removed.
+
+    The copy of a member, a solid stream or a batch counts while it is on disk, and one
+    that is refused leaves later copies that fit to go ahead. A copy of the whole archive
+    counts until the reader closes, and a volume set is one such copy. Once a whole copy
+    is refused, later reads that need a copy are refused without copying again.
 
     ``0`` refuses every copy: a stream source then reads only the members archivey can
     read without ``unrar``, such as stored, unencrypted RAR members. The copy goes
@@ -880,10 +887,8 @@ class SpoolLimits:
     a copy does not decode the solid stream again. That file counts only from the
     source's first decoded byte, after any copy of the archive the pass needs, until
     the pass is past the last copy of every source in the file, or ends, and deletes
-    it. Unlike a copy's bytes, which keep counting after the
-    copy is removed, the kept file's bytes then stop counting. A source the limit has
-    no room for is not kept, and its copies decode it again from the archive; that is
-    never refused.
+    it. A source the limit has no room for is not kept, and its copies decode it again
+    from the archive; that is never refused.
     """
 
     max_seek_bytes: int | None = 2**30
@@ -1270,9 +1275,11 @@ class ArchiveyConfig:
     searches forward for the next header that passes the format's checks and adds the
     members found there, flagged ``MEMBER_FOUND_BY_SCAN``, after every member the
     default lists. Content found with no usable header, such as a 7z packed stream, is
-    listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``. The listing
-    still ends in the default's error. Nothing proves a found member belongs to the
-    archive, so never use salvage to decide what an archive holds or whether it is safe.
+    listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``; so is each part
+    of a damaged ``.bz2`` or ``.xz`` file that decodes after the damage, as
+    ``data.txt.segment-0002``. The listing still ends in the default's error. Nothing
+    proves a found member belongs to the archive, so never use salvage to decide what an
+    archive holds or whether it is safe.
 
     Salvage needs a seekable source: :func:`~archivey.open_archive` refuses it with
     ``streaming=True`` or ``pipe=True``, also when it comes from the config a

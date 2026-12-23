@@ -98,6 +98,7 @@ class PrefixWorkspace:
         decoder_limits: DecoderLimits = DecoderLimits(),
         collector: DiagnosticCollector | None = None,
         name: str | None = None,
+        salvage: bool = False,
     ) -> None:
         self._budget = budget
         # The caller's ``process_isolation``: where the probes' trial decodes run.
@@ -108,6 +109,10 @@ class PrefixWorkspace:
         # and the source's display name for it. ``None``: only logged.
         self.collector = collector
         self.name = name
+        # Whether the config asks for salvage mode, and whether the inner-container
+        # probe then met damage in a compressed stream's first decoded bytes.
+        self.salvage = salvage
+        self.inner_head_damaged = False
         # The (tier, stream format) pairs already reported, so a step that refuses
         # once per candidate reports once per pass.
         self.cap_refusals_reported: set[tuple[str, str]] = set()
