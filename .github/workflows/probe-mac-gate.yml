@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: [{leg: mac, wait: 1}, {leg: a, wait: 30}, {leg: b, wait: 5}]
+        include: [{leg: mac, wait: 1}, {leg: a, wait: 240}]
     steps:
       - run: sleep ${{ matrix.wait }}
       - id: macos
