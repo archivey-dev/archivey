@@ -1,0 +1,205 @@
+name: probe macOS Intel
+'on':
+  push:
+    branches:
+    - claude/project-thread-8zed0f-macintelprobe
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: probe ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - os: macos-15-intel
+          python-version: '3.15'
+          install: all
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install uv
+      uses: astral-sh/setup-uv@v5
+      with:
+        enable-cache: ${{ matrix.install != 'all-newest' }}
+        cache-dependency-glob: uv.lock
+    - name: Set up Python ${{ matrix.python-version }}
+      run: uv python install ${{ matrix.python-version }}
+    - name: Install p7zip (encrypted-ZIP corpus builder and BCJ2 oracle, Linux)
+      if: runner.os == 'Linux'
+      uses: ./.github/actions/apt-install
+      with:
+        packages: p7zip-full
+    - name: Verify 7z on PATH (Linux)
+      if: runner.os == 'Linux'
+      run: 'command -v 7z
+
+        # Fail loudly if the package ever stops providing the ``7z`` name: a silent
+
+        # skip is exactly the unpinned-coverage failure this step exists to remove.
+
+        7z i | head -n 3
+
+        # The ARM64 oracle tests (tests/test_sevenzip_arm64.py) skip on a 7z that
+
+        # cannot write the filter (p7zip 16.02); 7-Zip 23+ lists it. Pin that here.
+
+        7z i | grep -qw ARM64
+
+        '
+    - name: Install core only (no extras, no dev group)
+      if: matrix.install == 'core-only'
+      run: uv sync --python ${{ matrix.python-version }} --no-dev
+    - name: Assert zero-dependency core
+      if: matrix.install == 'core-only'
+      run: uv run --python ${{ matrix.python-version }} --no-sync python tests/check_zero_dep_core.py
+    - name: Run tests (core-only)
+      if: matrix.install == 'core-only'
+      run: 'uv run --python ${{ matrix.python-version }} --no-sync --with pytest --with pytest-cov --with pytest-timeout --with pytest-xdist pytest tests/ -q -n auto --no-cov
+
+        '
+    - name: Install all extras + dev group
+      if: matrix.install == 'all'
+      run: uv sync --python ${{ matrix.python-version }} --group dev --extra all
+    - name: Install all extras + dev group (minimum versions)
+      if: matrix.install == 'all-lowest'
+      run: 'uv sync --python ${{ matrix.python-version }} --group dev --extra all --resolution lowest-direct
+
+        '
+    - name: Install all extras + dev group (newest releases)
+      if: matrix.install == 'all-newest'
+      shell: bash
+      run: "uv lock --upgrade\n{\n  echo \"### Releases newer than uv.lock (one universal lock: every Python and platform)\"\n  echo '```'\n  # Each package's `name` line, then its old and new `version`; the lock's own\n  # `version = 1` header line comes first in the diff and is dropped.\n  git diff -U1 uv.lock | grep -E '^[-+ ](name|version) = ' | grep -v '^ version = [0-9]*$' || echo \"(none)\"\n  echo '```'\n} >> \"$GITHUB_STEP_SUMMARY\"\nuv sync --python ${{ matrix.python-version }} --group dev --extra all\n"
+    - name: Install unrar, unar, xorriso, bgzip, genisoimage, udftools and hfsprogs (Linux)
+      if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
+      uses: ./.github/actions/apt-install
+      with:
+        packages: unrar unar xorriso genisoimage udftools tabix hfsprogs
+    - name: Name the image for the unar build cache (Linux)
+      if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
+      id: unar-image
+      run: echo "image=$(. /etc/os-release && echo "${ID}${VERSION_ID}")" >> "$GITHUB_OUTPUT"
+    - name: Cache unar 1.10.8 built from source (Linux)
+      if: startsWith(matrix.install, 'all') && matrix.install != 'all-newest' && runner.os == 'Linux'
+      id: unar-cache
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/unar-1.10.8
+        key: unar-xadmaster-v1.10.8-ud1.1-${{ hashFiles('scripts/ci/install-unar-from-source.sh') }}-${{ steps.unar-image.outputs.image }}-${{ runner.arch }}
+    - name: Install unar build dependencies (Linux)
+      if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
+      uses: ./.github/actions/apt-install
+      with:
+        packages: gnustep-make libgnustep-base-dev gobjc libbz2-dev zlib1g-dev libicu-dev libwavpack-dev
+    - name: Build unar 1.10.8 and put it first on PATH (Linux)
+      if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
+      run: 'DEST="${RUNNER_TEMP}/unar-1.10.8"
+
+        ./scripts/ci/install-unar-from-source.sh --dest "$DEST"
+
+        echo "$DEST" >> "$GITHUB_PATH"
+
+        '
+    - name: Cache 7-Zip 26.05 built from source (Linux)
+      if: startsWith(matrix.install, 'all') && matrix.install != 'all-newest' && runner.os == 'Linux'
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/7zip-26.05
+        key: 7zip-26.05-${{ hashFiles('scripts/ci/install-7zip-from-source.sh') }}-${{ steps.unar-image.outputs.image }}-${{ runner.arch }}
+    - name: Build 7-Zip 26.05 and put 7zz on PATH (Linux)
+      if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
+      run: 'DEST="${RUNNER_TEMP}/7zip-26.05"
+
+        ./scripts/ci/install-7zip-from-source.sh --dest "$DEST"
+
+        echo "$DEST" >> "$GITHUB_PATH"
+
+        '
+    - name: Cache compiled RARLAB unrar (macOS)
+      if: startsWith(matrix.install, 'all') && runner.os == 'macOS'
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/rarlab-unrar
+        key: rarlab-unrar-${{ hashFiles('scripts/ci/install-rarlab-unrar.sh') }}-${{ runner.os }}-${{ runner.arch }}
+        save-always: true
+    - name: Install unrar (macOS)
+      if: startsWith(matrix.install, 'all') && runner.os == 'macOS'
+      run: 'DEST="${RUNNER_TEMP}/rarlab-unrar"
+
+        ./scripts/ci/install-rarlab-unrar.sh --dest "$DEST"
+
+        echo "$DEST" >> "$GITHUB_PATH"
+
+        test -x "$DEST/unrar"
+
+        command -v rar && exit 1 || true
+
+        '
+    - name: Install unar (macOS)
+      if: startsWith(matrix.install, 'all') && runner.os == 'macOS'
+      run: 'brew install unar
+
+        unar -h | head -n 1
+
+        '
+    - name: Cache RARLAB unrar (Windows)
+      if: startsWith(matrix.install, 'all') && runner.os == 'Windows'
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/rarlab-unrar
+        key: rarlab-unrar-${{ hashFiles('scripts/ci/install-rarlab-unrar.ps1') }}-${{ runner.os }}-${{ runner.arch }}
+        save-always: true
+    - name: Install unrar (Windows)
+      if: startsWith(matrix.install, 'all') && runner.os == 'Windows'
+      shell: pwsh
+      run: "# Official x64 UnRAR, unpacked from a pinned WinRAR installer (not\n# chocolatey's x86 package + ShimGen shim \u2014 shims\n# have broken solid ``unrar p`` pipes on this matrix). The script no-ops\n# when the cache already restored UnRAR.exe.\n$dest = Join-Path $env:RUNNER_TEMP 'rarlab-unrar'\n./scripts/ci/install-rarlab-unrar.ps1 -Dest $dest\n# Same belt-and-suspenders as the macOS leg's `test -x`: assert the\n# binary before putting the directory on PATH, so a script that\n# somehow returns 0 without one fails here and not a step later.\nif (-not (Test-Path -LiteralPath (Join-Path $dest 'UnRAR.exe'))) {\n  throw \"UnRAR.exe missing from $dest after install-rarlab-unrar.ps1\"\n}\n# Windows is case-insensitive: shutil.which('unrar') finds UnRAR.exe.\n# Do not copy to unrar.exe \u2014 that overwrites the file with itself.\necho $dest | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append\n"
+    - name: Verify RARLAB unrar on PATH
+      if: startsWith(matrix.install, 'all')
+      shell: bash
+      run: "command -v unrar\nunrar 2>&1 | head -n 3 || true\n# archivey's finder requires the RARLAB banner (not unrar-free / unar / 7z).\nuv run --python ${{ matrix.python-version }} --no-sync python -c \\\n  \"from archivey.internal.backends.rar.unrar import find_rarlab_unrar; print(find_rarlab_unrar())\"\n"
+    - name: Verify archivey uses the unar on PATH (Linux, macOS)
+      if: startsWith(matrix.install, 'all') && runner.os != 'Windows'
+      run: "command -v unar\nuv run --python ${{ matrix.python-version }} --no-sync python -c \\\n  \"from archivey.internal.external.unar import find_unar; print(find_unar(purpose='in CI'))\"\n"
+    - name: Expect Ubuntu's unar to fail archivey's RAR5 check (Linux)
+      if: startsWith(matrix.install, 'all') && runner.os == 'Linux'
+      env:
+        ARCHIVEY_DISTRO_UNAR: /usr/bin/unar
+        ARCHIVEY_DISTRO_UNAR_EXPECT: patched
+      run: 'uv run --python ${{ matrix.python-version }} --no-sync pytest tests/test_unar_probe.py::test_distro_unar_matches_the_ci_expectation -q --no-cov -rs
+
+        '
+    - name: Assert synced venv Python matches matrix
+      run: 'uv run --python ${{ matrix.python-version }} --no-sync python -c "import sys; exp=tuple(map(int, ''${{ matrix.python-version }}''.split(''.''))); got=sys.version_info[:2]; assert got==exp, (got, exp); print(sys.version)"
+
+        '
+    - name: Run tests
+      if: startsWith(matrix.install, 'all')
+      env:
+        PYTHONFAULTHANDLER: '1'
+      run: 'uv run --python ${{ matrix.python-version }} --no-sync pytest tests/ --ignore=tests/test_property_safety.py --ignore=tests/test_rapidgzip_deflate_zlib.py --ignore=tests/test_accelerator_shutdown.py --ignore=tests/test_accelerator_corruption.py --ignore=tests/test_ppmd_raw_streams.py -q -n auto ${{ matrix.coverage && ''--cov-report=term-missing'' || ''--no-cov'' }}
+
+        '
+    - name: Run accelerator stream tests
+      if: startsWith(matrix.install, 'all')
+      env:
+        PYTHONFAULTHANDLER: '1'
+      run: 'uv run --python ${{ matrix.python-version }} --no-sync python scripts/ci/ci_run_native_modules.py
+
+        '
+    - name: Run PPMd raw stream tests
+      if: startsWith(matrix.install, 'all')
+      env:
+        PYTHONFAULTHANDLER: '1'
+      run: 'uv run --python ${{ matrix.python-version }} --no-sync python scripts/ci/ci_run_native_modules.py --modules tests/test_ppmd_raw_streams.py --allow-exit-after-green
+
+        '
+    - name: Run property-safety tests
+      if: startsWith(matrix.install, 'all')
+      env:
+        PYTHONFAULTHANDLER: '1'
+      run: 'uv run --python ${{ matrix.python-version }} --no-sync pytest tests/test_property_safety.py -q -n auto ${{ matrix.coverage && ''--cov-report=term-missing'' || ''--no-cov'' }}
+
+        '
