@@ -78,8 +78,8 @@ Everything about that boundary is a consequence:
   archive of those reads end to end with no subprocess (§2.3). A stored, encrypted
   member in one part is decrypted from the same slice.
 - **`unrar` seeks the archive, so it cannot be piped one** — which is why a stream source
-  is copied to a temp file the first time a member cannot be read directly, the whole
-  archive. `CostReceipt.notes` states that caveat at open. There is no
+  is copied to temp files: the packed bytes of the member read, or of its solid stream
+  up to it (§2.3). `CostReceipt.notes` states that caveat at open. There is no
   "stream it through" option and never was; the only question a stream source poses is
   *where* the seekable copy lives and *how much* of the archive it holds (§2.3, §7).
 - **A member name becomes an argv token**, which makes the name a parsing surface for a
@@ -1181,12 +1181,13 @@ conclusion — `-si[name]` is documented as "Read data from standard input", and
 An anonymous seekable `memfd` is therefore the one door left open, and it does not survive
 multi-volume (§2.2); bounding the copy rather than relocating it is §7.
 
-So the first member that cannot be read directly triggers a copy of the **entire archive**
-to `tempfile.mkstemp(suffix=".rar")` — mode `0600`, removed on reader close. For a
-non-path stream, `CostReceipt.notes` states that caveat **at open** (§7) —
-including when only stored members are read and the copy never happens. There is still
-no diagnostic. The copy itself is per-member, so a stored member costs nothing and the
-next compressed member in the same archive costs a full copy.
+So a member that cannot be read directly is copied to a synthetic archive in a temp file
+(mode `0600`): its packed bytes, or those of its solid stream up to it. The **entire
+archive** is copied only in the cases `CostReceipt.notes` lists, and for `unar`. For a
+non-path stream those notes state the caveat **at open** (§7), including when only
+stored members are read and nothing is copied. There is still no diagnostic. Measured
+over a source that counts reads (a 3.9 MB solid RAR of six members): the first member
+read 14 % of the archive, the third 47 %, the last all of it.
 
 **Explicit stream volumes wait for the same trigger.**
 `RarSpool._materialize_stream_volumes()` runs from `RarSpool.ensure_archive_path()` too,
@@ -1571,7 +1572,7 @@ RAR-specific only. General extraction and name hazards are §2.4.
   files of a run, and keeps them last when a later run appends files, so only the file
   links have data after them in an archive `rar` wrote. The residual is future kinds
   whose emission `is_payload_file()` gets wrong.
-- **A stream source materializes the archive to disk.** The temp file is `0600` and the temp
+- **A stream source puts packed bytes on disk.** The temp file is `0600` and the temp
   volume directory `0700`, and both are removed on close; the exposure is disk space and
   lifetime, not readability by other users. `CostReceipt.notes` carries the caveat at open
   (§7).

@@ -841,10 +841,11 @@ class SpoolLimits:
 
     Some reads need the archive as a file on disk even when the caller passed a stream.
     Today that is RAR: ``unrar`` and ``unar``, the programs that decode member data, take
-    a filesystem path, so a RAR opened from a ``BytesIO`` or another file object is
-    copied to a temporary file (a volume set, to a temporary directory) the first time a
-    member has to go through one of them. The copy is of the whole archive, and it is
-    removed when the reader closes.
+    a filesystem path. For ``unrar``, a member of a RAR opened from a ``BytesIO`` or
+    another file object has its packed bytes copied to a temporary file when it is read,
+    or, in a solid archive, the packed bytes of its solid stream up to it. ``unar`` gets
+    a copy of the whole archive (a volume set, in a temporary directory). Each copy is
+    removed when the reader closes, or sooner.
 
     A source opened from a path is read in place and not copied, with two exceptions
     that are bounded here too. A RAR with a prefix before it (an SFX stub, say) read
