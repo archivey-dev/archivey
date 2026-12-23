@@ -39,6 +39,9 @@ line. How to write the entry: see
   not see it either, in a set without `-V` labels: it both started and ended between
   files or among the headers before a file's data, or it ended inside a stored TAR and
   the next volume opens on a long name in it.
+- ARJ volume sets (`.arj`, `.a01`, `.a02` …) open from any one volume, or from a list of
+  them, as one archive, with the files split across volumes joined. One volume of a set
+  opened without the others now raises `TruncatedError` once its files are listed.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
@@ -117,6 +120,10 @@ line. How to write the entry: see
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
+- A file replaced on an HTTP server while archivey reads it raises `SourceChangedError`
+  when the new one has the same length too, if the server sends an `ETag` or
+  `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at
+  open, unless the server redirects.
 
 ### Removed
 
