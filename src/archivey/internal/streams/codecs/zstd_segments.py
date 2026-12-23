@@ -61,7 +61,8 @@ class _ZstdSegments(FrameSegments):
 
     @override
     def starts_unit(self, head: bytes) -> bool:
-        # The window is held to the caller's cap by the trial's decoder.
+        # A window over the caller's max_decoder_memory ends the search with that limit
+        # error (design §11), even when the header is a chance match in damaged bytes.
         return frame_window_size(head) is not None
 
     @override

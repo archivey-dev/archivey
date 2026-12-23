@@ -298,8 +298,7 @@ class StructuredCodec(SegmentCodec, Protocol):
         that failed, before it builds the next decoder: the trial's ``work``, and where
         the unit it passed over starts and ends. ``False`` says the bound on failed
         trials' work is spent, and the step stops. The ``work`` of the trial it returns
-        is what it
-        has not charged."""
+        is what it has not charged."""
         ...
 
     def decoded_start(
