@@ -6,6 +6,8 @@ stream from damage."""
 from __future__ import annotations
 
 import io
+import struct
+import sys
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -402,6 +404,45 @@ def test_what_the_source_raises_in_a_probe_ends_the_detection(
         register_codec(FarHandler)
         with pytest.raises(SourceStop):
             detect_format(StoppingSource(bytes(300_000), 90_000), config=_PROBE_ALL)
+    assert not caplog.records
+
+
+def _nowhere_probe(prefix: bytes, *, context: ProbeContext) -> DetectionConfidence:
+    """Reads where the header says, as a format with a 64-bit offset field does."""
+    (offset,) = struct.unpack_from("<Q", prefix)
+    _Seen.answers = [context.read_at(offset, 4), context.read_available(offset, 4)]
+    return DetectionConfidence.REJECTED
+
+
+class NowhereHandler(CodecHandler):
+    stream_format = StreamFormat("toynowhere")
+    probe = staticmethod(_nowhere_probe)
+
+    def decompressor(self, call: CodecCall) -> ProbedDecompressor:
+        return ProbedDecompressor()
+
+
+@pytest.mark.parametrize("offset", [108, 1 << 62, sys.maxsize - 4, sys.maxsize])
+@pytest.mark.parametrize("given", ["path", "stream", "stream past its start"])
+def test_a_probe_read_past_the_source_is_empty(
+    given: str, offset: int, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An offset from the file's bytes can be one that no file reaches, where ``seek``
+    raises an error that is not archivey's (``OverflowError``, ``OSError``)."""
+    data = struct.pack("<Q", offset) + bytes(100)
+    source: Path | io.BytesIO
+    if given == "path":
+        source = tmp_path / "far.bin"
+        source.write_bytes(data)
+    else:
+        skipped = b"X" if given == "stream past its start" else b""
+        source = io.BytesIO(skipped + data)
+        source.seek(len(skipped))
+    with registration_scope():
+        register_codec(NowhereHandler)
+        with pytest.raises(FormatDetectionError):
+            detect_format(source, config=_PROBE_ALL)
+    assert _Seen.answers == [b"", (b"", True)]
     assert not caplog.records
 
 
