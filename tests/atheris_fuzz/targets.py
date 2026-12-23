@@ -33,6 +33,7 @@ from archivey.internal.backends.zip.detect import validate_zip_local_header
 from archivey.internal.config import StreamConfig
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.password import _PasswordCandidates
+from archivey.internal.registry import get_registry
 from archivey.internal.streams.codecs import (
     Codec,
     is_codec_available,
@@ -723,6 +724,7 @@ def accel_libfuzzer_args() -> list[str]:
 
 def make_codec_one(codec: Codec) -> Callable[[bytes], None]:
     """Build an ``open_codec_stream`` target for ``codec`` (seekable, accelerators off)."""
+    get_registry()  # Registers the codecs that packages bring.
 
     def codec_one(data: bytes) -> None:
         try:
@@ -737,6 +739,8 @@ def make_codec_one(codec: Codec) -> Callable[[bytes], None]:
                         _ = stream.read(min(4096, _MAX_STREAM_READ_BYTES))
                     except (OSError, io.UnsupportedOperation, ArchiveyError):
                         pass
+        except PackageNotInstalledError:
+            raise  # A target that decodes nothing must not pass.
         except ArchiveyError:
             return
 
@@ -1047,7 +1051,6 @@ def iter_target_specs() -> list[dict]:
 
     # Required standalone stream/codec targets (always registered).
     required_streams: list[tuple[str, Codec, Callable[[], list[bytes]]]] = [
-        ("unix_compress", Codec.UNIX_COMPRESS, unix_compress_seeds),
         ("xz", Codec.XZ, xz_seeds),
         ("lzip", Codec.LZIP, lzip_seeds),
         ("gzip", Codec.GZIP, gzip_seeds),
@@ -1066,8 +1069,9 @@ def iter_target_specs() -> list[dict]:
             }
         )
 
-    # Optional extras — skip-clean when the backend is absent.
+    # Optional extras and packages — skip-clean when the backend is absent.
     optional_streams: list[tuple[str, Codec, Callable[[], list[bytes]]]] = [
+        ("unix_compress", Codec.UNIX_COMPRESS, unix_compress_seeds),
         ("zstd", Codec.ZSTD, zstd_seeds),
         ("brotli", Codec.BROTLI, brotli_seeds),
         ("lz4", Codec.LZ4, lz4_seeds),
