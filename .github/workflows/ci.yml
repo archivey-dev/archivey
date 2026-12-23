@@ -528,6 +528,13 @@ jobs:
           pytest tests/test_property_safety.py -q -n auto
           ${{ matrix.coverage && '--cov-report=term-missing' || '--no-cov' }}
 
+      # `gate` reads this through `test-queue`'s output. It stays last, so that a leg
+      # says so only once every step above has passed.
+      - name: Record that the macOS tests ran
+        id: macos
+        if: runner.os == 'macOS'
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+
   # Whether a run needs the library's tests. A diff that changes none of the paths in
   # `scripts/ci/ci_scope.py` (the library, the plugin packages, the library tests, the
   # dependencies, this CI, and every script outside the folders its NOT_FULL lists)
@@ -606,6 +613,9 @@ jobs:
   # queue, only when `scope` says the group needs them.
   test-queue:
     name: ${{ matrix.os }} / py${{ matrix.python-version }} / ${{ matrix.install }}
+    # Only the macOS leg sets it; the other legs' empty value does not clear it.
+    outputs:
+      macos_ran: ${{ steps.macos.outputs.ran }}
     needs: scope
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.scope.outputs.full != 'false' }}
     runs-on: ${{ matrix.os }}
@@ -1145,11 +1155,13 @@ jobs:
 
   # The one required check of the merge queue (ruleset on main). It runs only for a
   # merge_group and fails when the result of any job above is failure or cancelled. A
-  # matrix leg with continue-on-error does not count. Nor, it turned out, does a leg
-  # that never got a runner: on 2026-12-22 the macOS leg showed as cancelled and this
-  # job still passed (run 51176902044). On a pull request it is skipped, and the
-  # always-run pr-gate.yml reports the same name as passed, so a docs-only pull request,
-  # which never starts this workflow, can still join the queue. The queue run is the gate.
+  # matrix leg with continue-on-error does not count. Nor does a leg that never got a
+  # runner: on 2026-12-22 the macOS leg showed as cancelled and this job still passed
+  # (run 51176902044). GitHub is often short of macOS runners, so that leg has to say
+  # that it ran; when `scope` skips `test-queue`, no macOS run is needed. On a pull
+  # request this job is skipped, and the always-run pr-gate.yml reports the same name as
+  # passed, so a docs-only pull request, which never starts this workflow, can still join
+  # the queue. The queue run is the gate.
   gate:
     name: CI gate
     if: ${{ always() && github.event_name == 'merge_group' }}
@@ -1160,4 +1172,9 @@ jobs:
       - name: Every job passed
         if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: exit 1
+      - name: The macOS tests ran
+        if: ${{ needs.test-queue.result != 'skipped' && needs.test-queue.outputs.macos_ran != 'true' }}
+        run: |
+          echo "::error::The macOS tests did not finish, so this group cannot merge. If GitHub had no macOS runner, add the pull request to the queue again."
+          exit 1
       - run: echo "All CI jobs passed."

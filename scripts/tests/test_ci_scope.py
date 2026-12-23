@@ -368,6 +368,25 @@ def test_a_stacked_pull_request_runs_one_library_leg() -> None:
     ]
 
 
+def test_the_gate_refuses_a_group_whose_macos_tests_never_ran() -> None:
+    """A leg that gets no runner leaves its job's result green (2026-12-22), so the
+    macOS leg reports that it ran in an output, and the gate asks for it unless `scope`
+    skipped the job."""
+    yaml = pytest.importorskip("yaml")
+    jobs = yaml.safe_load(CI.read_text())["jobs"]
+    queue = jobs["test-queue"]
+    assert queue["outputs"] == {"macos_ran": "${{ steps.macos.outputs.ran }}"}
+    # The last step, so a leg that failed or was cut off never gets to it.
+    last = queue["steps"][-1]
+    assert (last["id"], last["if"]) == ("macos", "runner.os == 'macOS'")
+    assert "ran=true" in last["run"]
+    asks = [step.get("if", "") for step in jobs["gate"]["steps"]]
+    assert (
+        "${{ needs.test-queue.result != 'skipped' "
+        "&& needs.test-queue.outputs.macos_ran != 'true' }}"
+    ) in asks
+
+
 def test_the_daily_only_legs_run_on_the_daily_run_and_a_dispatch_only() -> None:
     """`test-daily` (the Pythons between min and max, macOS and Windows on the min) never
     runs on a pull request or in the merge queue, and the release gates still see it
