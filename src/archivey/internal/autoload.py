@@ -27,9 +27,16 @@ from archivey.formats import ProviderInfo, ProviderStatus
 from archivey.internal.discovery import FoundPlugin, PluginRefusedError, find_plugins
 from archivey.internal.enum_args import normalize_spelling
 from archivey.internal.providers import provider_name
-from archivey.types import ArchiveFormat, ContainerFormat, MissingComponent
+from archivey.types import (
+    ArchiveFormat,
+    CompressionAlgorithm,
+    ContainerFormat,
+    MissingComponent,
+    StreamFormat,
+)
 
 if TYPE_CHECKING:
+    from archivey.internal.manifest import EntryName
     from archivey.internal.registry import BackendRegistry
 
 SWITCH = "ARCHIVEY_PLUGIN_AUTOLOAD"
@@ -53,8 +60,9 @@ class _State:
     off: bool = False
     """Which of the two it was. The environment may change after that."""
     packages: dict[str, tuple[FoundPlugin, ProviderInfo]] = field(default_factory=dict)
-    left_out: dict[tuple[str, str], str] = field(default_factory=dict)
-    """Why archivey did not take a format, by its provider and its name."""
+    left_out: dict[tuple[str, EntryName], str] = field(default_factory=dict)
+    """Why archivey did not take a format, codec or method, by its provider and its
+    name."""
 
 
 _state = _State()
@@ -114,12 +122,14 @@ def load_one(registry: BackendRegistry, name: str) -> None:
 
 
 def _register(registry: BackendRegistry, found: FoundPlugin) -> ProviderInfo:
-    """Register the formats of ``found`` and keep what came of it. A format archivey
-    cannot take is left out, with the reason, and the others stay."""
+    """Register the formats, codecs and methods of ``found`` and keep what came of it.
+    One archivey cannot take is left out, with the reason, and the others stay."""
+    from archivey.internal.codec_adapter import register_found_codec
     from archivey.internal.format_adapter import register_found
 
     problems: list[str] = [found.reason] if found.reason is not None else []
     formats: list[ArchiveFormat] = []
+    methods: list[CompressionAlgorithm] = []
     if found.status == "found":
         assert found.manifest is not None and found.package is not None
         for entry in found.manifest.formats:
@@ -132,11 +142,31 @@ def _register(registry: BackendRegistry, found: FoundPlugin) -> ProviderInfo:
                 _state.left_out[found.provider, entry.format.container] = str(exc)
             else:
                 formats.append(entry.format)
-        status = ProviderStatus.LOADED if formats else ProviderStatus.REFUSED
+        for codec in found.manifest.codecs:
+            try:
+                problems += register_found_codec(
+                    registry, codec, provider=found.provider, package=found.package
+                )
+            except ArchiveyUsageError as exc:
+                problems.append(str(exc))
+                _state.left_out[found.provider, codec.name] = str(exc)
+            else:
+                if isinstance(codec.name, StreamFormat):
+                    raw = ArchiveFormat(ContainerFormat.RAW_STREAM, codec.name)
+                    formats.append(raw)
+                else:
+                    methods.append(codec.name)
+        in_use = formats or methods
+        status = ProviderStatus.LOADED if in_use else ProviderStatus.REFUSED
     else:
         status = _STATUS[found.status]
     info = ProviderInfo(
-        found.provider, found.version, status, tuple(formats), tuple(problems)
+        found.provider,
+        found.version,
+        status,
+        tuple(formats),
+        tuple(problems),
+        methods=tuple(methods),
     )
     _state.packages[found.provider] = (found, info)
     return info
@@ -208,35 +238,39 @@ def _unusable(name: str, version: str, why: str) -> MissingComponent:
     )
 
 
-def _component(info: ProviderInfo, name: str | None = None) -> MissingComponent:
-    """What keeps the package from being used, or, when it is in use, its format
-    ``name``."""
+def _component(info: ProviderInfo, name: EntryName | None = None) -> MissingComponent:
+    """What keeps the package from being used, or, when it is in use, its format, codec
+    or method ``name``."""
     if info.status is ProviderStatus.LOADED and name is not None:
         why = _state.left_out[info.name, name]
         return MissingComponent(
             info.name,
             "",
-            reason=f"{info.name} {info.version} is loaded without this format: {why}",
+            reason=f"{info.name} {info.version} is loaded without this {_kind(name)}: {why}",
         )
     return _unusable(info.name, info.version, "; ".join(info.problems))
 
 
-def missing_package(provider: str, container: ContainerFormat) -> MissingComponent:
-    """What a caller lacks to read ``container``, a format archivey knows and
-    ``provider`` reads (``format_table.HINTED_FORMATS``), when that package did not
-    register it."""
+def _kind(name: EntryName) -> str:
+    return "method" if isinstance(name, CompressionAlgorithm) else "format"
+
+
+def missing_package(provider: str, name: EntryName) -> MissingComponent:
+    """What a caller lacks to read ``name``, a format, codec or method archivey knows
+    and ``provider`` reads (``format_table.HINTED_FORMATS``, ``CodecEntry.package``),
+    when that package did not register it."""
     known = _state.packages.get(provider)
     if known is not None:
         found, info = known
         if info.status is not ProviderStatus.LOADED:
             return _component(info)
-        if (provider, container) in _state.left_out:
-            return _component(info, container)
+        if (provider, name) in _state.left_out:
+            return _component(info, name)
         return MissingComponent(
             provider,
             f"pip install --upgrade {provider}",
-            reason=f"the package {provider} {found.version} has no format "
-            f"{container.value!r}: another version may have it",
+            reason=f"the package {provider} {found.version} has no {_kind(name)} "
+            f"{name.value!r}: another version may have it",
         )
     if is_off():
         for found in find_plugins(provider):
@@ -244,24 +278,33 @@ def missing_package(provider: str, container: ContainerFormat) -> MissingCompone
     return MissingComponent(provider, f"pip install {provider}")
 
 
-def why_unusable(name: str) -> tuple[str, MissingComponent] | None:
+def why_unusable(
+    name: str, role: type[ContainerFormat | StreamFormat] | None = None
+) -> tuple[ContainerFormat | StreamFormat, MissingComponent] | None:
     """For a name no registered format goes by: the name as an installed package's
     manifest writes it, and what keeps that package from being used. ``None`` when no
-    installed package has the name, or the one that has it reads the format: ``name`` is
-    then a spelling of its name that is not the format's."""
+    installed package has the name (as a ``role``, when that is given), or the one that
+    has it reads the format: ``name`` is then a spelling of its name that is not the
+    format's."""
     key = normalize_spelling(name)
 
-    def has(found: FoundPlugin) -> str | None:
+    def has(found: FoundPlugin) -> ContainerFormat | StreamFormat | None:
         names = found.manifest.names if found.manifest is not None else ()
-        return next((n for n in names if normalize_spelling(n) == key), None)
+        for each in names:
+            if (
+                not isinstance(each, CompressionAlgorithm)
+                and (role is None or isinstance(each, role))
+                and normalize_spelling(each) == key
+            ):
+                return each
+        return None
 
     for found, info in _state.packages.values():
         written = has(found)
         in_use = info.status is ProviderStatus.LOADED
-        if in_use and (info.name, written) not in _state.left_out:
+        if written is None or (in_use and (info.name, written) not in _state.left_out):
             continue
-        if written is not None:
-            return written, _component(info, written)
+        return written, _component(info, written)
     if is_off():
         for found in find_plugins():
             written = has(found)

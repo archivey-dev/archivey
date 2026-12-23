@@ -363,9 +363,14 @@ NATIVE_PREFIX = "native:"
 
 def _load_native(target: str) -> Callable[..., Any]:
     """The object ``"module:Name"`` names (``Name`` may be dotted), imported here:
-    a package codec's native decoder class, or a worker class of its package."""
+    a package codec's native decoder class, or a worker class of its package. With
+    ``|<file>`` after it, the module is run from that file: one of an installed
+    plugin's own, which the parent checked."""
+    target, _, path = target.partition("|")
     module_name, _, name = target.partition(":")
-    found: Any = _import_native_module(module_name)
+    found: Any = (
+        _run_file(module_name, path) if path else _import_native_module(module_name)
+    )
     for part in name.split("."):
         found = getattr(found, part)
     return found
@@ -380,17 +385,24 @@ def _import_native_module(module_name: str) -> Any:
     imports the module as usual."""
     if module_name.partition(".")[0] != "archivey" or "archivey" in sys.modules:
         return importlib.import_module(module_name)
-    found = sys.modules.get(module_name)
-    if found is not None:
-        return found
-    import importlib.util as importlib_util
     import os
 
     # This file is ``archivey/internal/streams/codecs/decoder_worker.py``.
     top = os.path.abspath(__file__)
     for _ in range(5):
         top = os.path.dirname(top)
-    path = os.path.join(top, *module_name.split(".")) + ".py"
+    return _run_file(module_name, os.path.join(top, *module_name.split(".")) + ".py")
+
+
+def _run_file(module_name: str, path: str) -> Any:
+    """``module_name`` run from ``path``, without its package, which would import all of
+    archivey. Such a module imports only the libraries it needs."""
+    import importlib.util as importlib_util
+    import os
+
+    found = sys.modules.get(module_name)
+    if found is not None:
+        return found
     spec = importlib_util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None or not os.path.isfile(path):
         raise ModuleNotFoundError(f"No module named {module_name}", name=module_name)

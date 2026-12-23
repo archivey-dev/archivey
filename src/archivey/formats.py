@@ -2415,7 +2415,7 @@ class ProviderStatus(Enum):
     point."""
 
     LOADED = "loaded"
-    """At least one of its formats is registered. None of its code need have run."""
+    """At least one of its formats or methods is registered. None of its code need have run."""
     NOT_LOADED = "not loaded"
     """This process does not load installed packages by itself, and has not named this
     one (:func:`load_provider`)."""
@@ -2441,11 +2441,16 @@ class ProviderInfo:
     status: ProviderStatus
 
     formats: tuple[ArchiveFormat, ...] = ()
-    """The formats registered from it."""
+    """The formats registered from it. A compressed file type is listed as the file of
+    its own, ``ArchiveFormat(ContainerFormat.RAW_STREAM, <stream>)``."""
 
     problems: tuple[str, ...] = ()
     """Why it is not loaded, or for a loaded one what was left out: a format whose name
     is taken, an extension another format has."""
+
+    methods: tuple[CompressionAlgorithm, ...] = ()
+    """The compression methods it decodes that only containers use, such as ZIP's
+    Shrink."""
 
 
 def list_providers() -> list[ProviderInfo]:

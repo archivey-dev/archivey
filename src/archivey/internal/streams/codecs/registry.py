@@ -153,8 +153,19 @@ def add_stream_codec(sc: StreamCodec) -> None:
         _BY_STREAM_FORMAT[sc.stream_format] = sc
 
 
+def replace_stream_codec(sc: StreamCodec) -> None:
+    """Put ``sc`` in the place of the codec with its ``codec`` and ``stream_format``."""
+    held = _BY_CODEC[sc.codec]
+    assert sc.stream_format == held.stream_format
+    _STREAM_CODECS[_STREAM_CODECS.index(held)] = sc
+    _BY_CODEC[sc.codec] = sc
+    if sc.stream_format is not None:
+        _BY_STREAM_FORMAT[sc.stream_format] = sc
+
+
 def save_codec_state() -> Callable[[], None]:
-    """Save what :func:`add_stream_codec` writes; the result restores it (tests)."""
+    """Save what :func:`add_stream_codec` and :func:`replace_stream_codec` write; the
+    result restores it (tests)."""
     codecs = list(_STREAM_CODECS)
     by_codec = dict(_BY_CODEC)
     by_format = dict(_BY_STREAM_FORMAT)
@@ -265,7 +276,9 @@ def resolve_codec(
         translate=compose_translators(sc.translator(config), sc.eof_truncation),
         rewind_warning=sc.rewind_warning(config),
         _open=sc.open,
-        checks_content=sc.checks_content,
+        # A missing codec has nothing to check: its open raises. Not asked then, since a
+        # package's codec imports its handler to answer.
+        checks_content=sc.available(config.excluded_libraries) and sc.checks_content,
     )
 
 

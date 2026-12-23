@@ -76,8 +76,10 @@ fails to import SHALL raise.
 
 ### Requirement: Installed packages join the registry on its first use
 
-After core's table, the registry's first use SHALL register the formats of every package
-found, in the order of their names, from their manifests alone. `import archivey` SHALL
+After core's table, the registry's first use SHALL register the formats, codecs
+(`[[codec]]`) and methods (`[[method]]`) of every package found, in the order of their
+names, from their manifests alone. The rules here for a format hold for a codec, whose
+name is a `StreamFormat`, too. `import archivey` SHALL
 look for none.
 
 No module of a package SHALL be imported in a call whose `FormatPolicy` bars the package
@@ -108,13 +110,17 @@ the process, and a first use that was interrupted decides nothing.
 | Any call under `providers={"archivey"}` or `FormatPolicy.COMMON`, in any order with others | None |
 | A ZIP opened under the default policy | None |
 | Its own format opened under a policy that allows it | The handler's module and its parents |
+| A file its codec compresses, detected, opened or read under a policy that allows it | The same: detection reads the start of the data, which may be a TAR |
+| Its codec needs a library that is missing or turned off | None; the open names the library |
+| A member's method that the package decodes, listed | None |
 | A file only its probe identifies, under `exclude=` with that format | The probe's module; the open refuses the format |
 
 ### Requirement: A package that cannot be used is named with its reason
 
 `archivey.formats.list_providers()` SHALL list every installed package with an
-`archivey.plugins` entry point: its name, version, status, registered formats, and the
-problems found. `archivey --version -v` SHALL print the list.
+`archivey.plugins` entry point: its name, version, status, registered formats and
+methods, and the problems found. A codec is listed among the formats, as its
+`RAW_STREAM` file. `archivey --version -v` SHALL print the list.
 
 A format name in the manifest of a package that is incompatible, refused or left out by
 the off switch SHALL stay known. `open_archive(format=)` with it SHALL raise
@@ -150,6 +156,11 @@ is the same format on every install, and is read by its package or refused. An o
 SHALL apply the policy first, then raise `PackageNotInstalledError` with the
 distribution's name and what to do.
 
+A codec row (`format_table.CORE_CODECS`) with a `package` is the same for a codec that
+has left core: a stream by its name, signatures and extensions, or a method that only
+containers use. A member whose method the package decodes SHALL list on every install,
+and its read SHALL be refused by the policy or name the package.
+
 Only the distribution the table names SHALL fill the place, unless the caller chooses a
 replacement (`FormatPolicy(replace=)`) for a format the table marks as replaceable. A
 signature or an extension that its manifest has and the table does not SHALL be left out
@@ -173,6 +184,10 @@ and reported.
 | `FormatPolicy(replace=)` gives a replaceable format a handler, and the package is missing | The handler reads it; `format_info.provider` is the distribution |
 | The same, and `providers=` leaves the distribution out | Refused, as without the replacement |
 | Another distribution claims its extension | The extension is left out and the format kept |
+| A codec's package is missing | Its file is recognised, alone or around a TAR; the open names `pip install <distribution>` |
+| A method's package is missing | The archive opens and lists; reading the member names `pip install <distribution>` |
+| `providers=` leaves out the package of a member's method | The archive lists; reading the member raises `UnsupportedFeatureError` that names `providers=` |
+| A distribution lists a `[[method]]` that the table does not keep for it | Refused; its formats and codecs are kept |
 
 ### Requirement: A package's manifest is a data file, read without running the package
 
@@ -184,7 +199,7 @@ Finding packages SHALL import and run nothing of them.
 
 The manifest SHALL state the plugin API it needs, `api = "MAJOR.MINOR"`. archivey
 accepts it when its own major is equal and its own minor is not lower. The `api` line
-and the names of the formats SHALL be read for any version; the rest only for an
+and the names of the formats, codecs and methods SHALL be read for any version; the rest only for an
 accepted one, where an unknown key or a value of the wrong shape SHALL make the manifest
 unreadable. Every dotted path in a manifest SHALL begin with the manifest's own package.
 
@@ -222,6 +237,9 @@ the second check does not see it. The third one SHALL refuse its files.
 
 A module already in `sys.modules` SHALL be used only when its origin is the listed file.
 
+A codec's `native` that names a module of its own package SHALL reach a decoder child as
+that module's listed file, which the child runs without importing the package.
+
 #### Scenario: whose code runs
 
 | Case | Expected |
@@ -233,4 +251,6 @@ A module already in `sys.modules` SHALL be used only when its origin is the list
 | The initializer puts an import hook of its own in front, which finds the module elsewhere, and archivey imports that module | Refused; the other module does not run |
 | The same, and the initializer imports that module itself | Refused, after the other module ran |
 | The program imported the module itself, from the listed file | That module is used, and nothing runs again |
+| `native` names a module of the package that the distribution does not list | Refused, before any decode |
+| `native` names a module of a library | The child imports it by name, as for a codec registered in Python |
 | Another thread is importing the module | archivey waits for it; the module runs once |

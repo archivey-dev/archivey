@@ -229,8 +229,8 @@ def unknown_library(
 
 
 def unknown_method(name: CompressionAlgorithm) -> str | None:
-    """What is wrong with ``name`` as a method to turn off, or ``None``. No plugin can
-    declare a method yet, so only archivey's own are known."""
+    """What is wrong with ``name`` as a method to turn off, or ``None``. Only
+    archivey names methods: a package that decodes one fills the place kept for it."""
     if is_core_name(name):
         return None
     for known in core_names(CompressionAlgorithm):
@@ -267,7 +267,14 @@ def _unusable_format(value: str) -> ArchiveFormat | None:
     from archivey.internal.autoload import why_unusable
 
     why = why_unusable(value)
-    return None if why is None else ArchiveFormat(ContainerFormat(why[0]))
+    if why is None:
+        return None
+    name = why[0]
+    return (
+        ArchiveFormat(name)
+        if isinstance(name, ContainerFormat)
+        else ArchiveFormat(ContainerFormat.RAW_STREAM, name)
+    )
 
 
 def _plugin_format_spellings(fmt: ArchiveFormat) -> tuple[str, str]:
@@ -451,6 +458,8 @@ def coerce_stream_or_archive_format(
         # A registered codec, or a compressed pair a sequential format reads through
         # (``ar.gz``): the same rule as the accepted list below.
         plugin = _registered_spellings().get(spelling)
+        if plugin is None:
+            plugin = _unusable_format(value)
         if plugin is not None and outer_stream_format(plugin) is not None:
             return plugin
     raise _usage_error_for(value)(

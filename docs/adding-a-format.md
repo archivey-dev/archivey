@@ -1894,7 +1894,29 @@ archivey goes by the manifest. The handler needs only `format`, and may leave th
 at their defaults. If it does set one, the manifest has to say it too: archivey refuses to open the
 file otherwise, and the error names the key. A key archivey doesn't know is an error, so a typo
 doesn't go unnoticed. Don't call `register_format()` for the same format too: it is taken by then.
-A package can't add a codec this way yet: call `register_codec()`.
+
+A [codec](#adding-a-codec), a type of compressed file, goes in a `[[codec]]` table, and a manifest
+may have both kinds:
+
+```toml
+[[codec]]
+name = "toz"
+extensions = [".tz1"]
+signatures = [{ offset = 0, hex = "544f5a01" }]
+handler = "archivey_toya.codec:TozHandler"
+speedups = ["fast_toz"]
+```
+
+`name` is the handler's `stream_format`. The other keys are `extensions` (the handler's
+`extension_aliases`; `.toz` needs no line), `signatures`, `probe`, `requires`, `speedups` and
+`install_hint`, with the meaning they have on the handler and in the table above. Don't call
+`register_codec()` for it.
+
+If the codec's `native` names a module of your own package, that module has to import only the
+library it decodes with. A decoder process runs that one file, without the rest of your package.
+
+The third table, `[[method]]`, is for archivey's own packages: a compression method that only
+archives use, such as ZIP's Shrink. archivey refuses it from any other package.
 
 **If your format isn't found,** ask `archivey.formats.list_providers()`, or run
 `archivey --version -v`. Both list the packages found, with what was refused and why: a manifest

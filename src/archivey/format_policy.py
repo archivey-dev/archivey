@@ -579,7 +579,8 @@ class FormatPolicy:
                     f"{_CALL} got packages in both only_libraries= and "
                     f"exclude_libraries=: {names}."
                 )
-        libraries_off = PolicyLibraries(libraries, only_libs)
+        held = None if providers_parsed is None else _PolicyProviders(providers_parsed)
+        libraries_off = PolicyLibraries(libraries, only_libs, held)
         _check_named_plugins(replace_parsed, only_parsed, libraries_off)
         object.__setattr__(self, "replace", replace_parsed)
         object.__setattr__(self, "exclude_libraries", libraries)
@@ -587,7 +588,6 @@ class FormatPolicy:
         object.__setattr__(self, "_libraries_off", libraries_off)
         object.__setattr__(self, "only", only_parsed)
         object.__setattr__(self, "exclude", exclude_parsed)
-        held = None if providers_parsed is None else _PolicyProviders(providers_parsed)
         object.__setattr__(self, "providers", held)
         listed = (
             *(only_parsed or ()),
@@ -612,13 +612,22 @@ class FormatPolicy:
         )
         return self.providers != {CORE_PROVIDER}
 
-    def _provider_refusal(self, name: ContainerFormat | StreamFormat) -> str | None:
+    def _provider_refusal(
+        self, name: ContainerFormat | StreamFormat | CompressionAlgorithm
+    ) -> str | None:
         """Why :attr:`providers` bars the code behind ``name``, or ``None``."""
-        if self.providers is None or not is_plugin_name(name):
+        if self.providers is None:
             return None
         from archivey.internal.registry import get_registry
 
-        provider = get_registry().provider_of(name)
+        if isinstance(name, CompressionAlgorithm):
+            provider = get_registry().method_package(name)
+            if provider is None:
+                return None
+        elif is_plugin_name(name):
+            provider = get_registry().provider_of(name)
+        else:
+            return None
         if provider is None:
             return (
                 f"providers= is set, and the plugin for {_entry_name(name)} was "
@@ -789,6 +798,12 @@ class FormatPolicy:
                 return (
                     f"ArchiveyConfig.formats does not allow {_entry_name(codec)}: "
                     f"exclude= lists {_entry_name(listed)}, which it decodes with"
+                )
+            barred = self._provider_refusal(codec)
+            if barred is not None:
+                return (
+                    f"ArchiveyConfig.formats does not allow {_entry_name(codec)}: "
+                    f"{barred}"
                 )
             return None
         method = self._listed_stream_method(codec)

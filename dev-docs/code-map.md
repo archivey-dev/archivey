@@ -37,7 +37,8 @@ src/archivey/
     ├── filters.py       path-safety checks and policy permission transforms
     ├── detection.py     detect_format() and FormatInfo
     ├── registry.py      ArchiveFormat → backend; format_availability()
-    ├── manifest.py      a plugin package's archivey-manifest.toml, as format entries
+    ├── manifest.py      a plugin package's archivey-manifest.toml, as format and codec
+    │                    entries
     ├── discovery.py     finds plugin packages without running them; loads their code
     │                    only from their own files
     ├── autoload.py      puts the installed packages' formats in the registry

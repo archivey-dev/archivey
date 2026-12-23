@@ -272,11 +272,17 @@ def _format_line(fmt: ArchiveFormat, availability: FormatAvailability) -> list[s
 
 
 def _provider_lines(providers: Sequence[ProviderInfo]) -> list[str]:
-    """Each installed plugin package: its formats, or its state, and what is wrong."""
+    """Each installed plugin package: its formats and compression methods, or its state,
+    and what is wrong."""
     lines: list[str] = []
     for provider in providers:
         state = (
-            ", ".join(format_format_label(f) for f in provider.formats)
+            ", ".join(
+                [
+                    *(format_format_label(f) for f in provider.formats),
+                    *(f"{method.value} (method)" for method in provider.methods),
+                ]
+            )
             if provider.status is ProviderStatus.LOADED
             else provider.status.value
         )

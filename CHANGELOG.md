@@ -54,7 +54,8 @@ line. How to write the entry: see
 - An installed package can add formats with no call in the program: an entry point in
   the `archivey.plugins` group and an `archivey-manifest.toml` file say what it adds.
   archivey reads the file and runs the package's code only when a call that allows the
-  package needs it. `archivey.formats.list_providers()` and `archivey --version -v` list
+  package needs it. A package can add codecs the same way (`[[codec]]`).
+  `archivey.formats.list_providers()` and `archivey --version -v` list
   the packages found and what was refused. `ARCHIVEY_PLUGIN_AUTOLOAD=0` or
   `archivey.formats.disable_autoload()` turns this off, and
   `archivey.formats.load_provider()` then loads one package by name.

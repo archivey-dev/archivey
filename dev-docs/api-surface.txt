@@ -1564,8 +1564,9 @@ method archivey.formats.ProbeContext.read_at(self, offset: int, length: int) -> 
 method archivey.formats.ProbeContext.read_available(self, offset: int, length: int) -> tuple[bytes, bool] | None
 property archivey.formats.ProbeContext.source_length: int | None
 class archivey.formats.ProviderInfo()
-init archivey.formats.ProviderInfo(name: str, version: str, status: ProviderStatus, formats: tuple[ArchiveFormat, ...] = (), problems: tuple[str, ...] = ()) -> None
+init archivey.formats.ProviderInfo(name: str, version: str, status: ProviderStatus, formats: tuple[ArchiveFormat, ...] = (), problems: tuple[str, ...] = (), methods: tuple[CompressionAlgorithm, ...] = ()) -> None
 field archivey.formats.ProviderInfo.formats: tuple[ArchiveFormat, ...] = ()
+field archivey.formats.ProviderInfo.methods: tuple[CompressionAlgorithm, ...] = ()
 field archivey.formats.ProviderInfo.name: str
 field archivey.formats.ProviderInfo.problems: tuple[str, ...] = ()
 field archivey.formats.ProviderInfo.status: ProviderStatus

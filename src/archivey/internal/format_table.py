@@ -375,6 +375,13 @@ class CodecEntry:
     ``tests/test_format_table.py`` holds each entry's stream facet to its codec, its
     method to ZIP's and 7z's method tables and the readers' calls by method, and
     pins what the policy reads.
+
+    ``package`` is the distribution that decodes it, for a codec that left archivey for
+    a package of its own. The row is then what archivey keeps of the codec, as
+    :data:`HINTED_FORMATS` is of a format: the package's manifest lists it as a
+    ``[[codec]]`` named ``stream``, or with no ``stream`` as a ``[[method]]`` named
+    ``method``, and until the package registers it a stand-in answers for it
+    (``codec_adapter.register_codec_hint``).
     """
 
     codec: Codec
@@ -383,6 +390,29 @@ class CodecEntry:
     extensions: tuple[str, ...] = ()
     magic: tuple[tuple[int, bytes], ...] = ()
     also_decodes: tuple[CompressionAlgorithm, ...] = ()
+    package: str | None = None
+
+
+@dataclass(frozen=True)
+class HandlerCodecEntry:
+    """A codec that a package of its own decodes, as data: what
+    :class:`HandlerEntry` is for a format, for a ``CodecHandler``.
+
+    ``name`` is a :class:`~archivey.types.StreamFormat` for a compressed file type, and
+    a :class:`~archivey.types.CompressionAlgorithm` for a method that only containers
+    use, which has no ``extensions``, ``magic`` or ``probe``. ``handler`` is the
+    ``"module:Class"`` path, and ``probe`` a path too. ``extensions`` are those besides
+    the name's own. The rest a handler declares is read from its class at the first
+    decode, which runs the package's code anyway."""
+
+    handler: str
+    name: StreamFormat | CompressionAlgorithm
+    extensions: tuple[str, ...] = ()
+    magic: tuple[tuple[int, bytes], ...] = ()
+    probe: str | None = None
+    requires: tuple[str, ...] = ()
+    speedups: tuple[str, ...] = ()
+    install_hint: str | None = None
 
 
 _M = CompressionAlgorithm
@@ -541,6 +571,7 @@ def register_core_backends(registry: BackendRegistry) -> None:
         "core registers in the shared registry"
     )
     from archivey.internal.base_reader import ReadBackend
+    from archivey.internal.codec_adapter import register_codec_hint
     from archivey.internal.format_adapter import register_entry, register_hint
     from archivey.internal.providers import CORE_PROVIDER
 
@@ -553,3 +584,14 @@ def register_core_backends(registry: BackendRegistry) -> None:
         register_entry(registry, entry, provider=CORE_PROVIDER)
     for entry in HINTED_FORMATS:
         register_hint(registry, entry)
+    for row in CORE_CODECS:
+        if row.package is not None:
+            register_codec_hint(
+                registry,
+                row.codec,
+                row.package,
+                stream=row.stream,
+                method=row.method,
+                extensions=row.extensions,
+                magic=row.magic,
+            )
