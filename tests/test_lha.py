@@ -29,7 +29,9 @@ from archivey import (
 )
 from archivey.config import ArchiveyConfig, FormatPolicy
 from archivey.cost import ListingCost
+from archivey.internal import hint_checks
 from archivey.internal.backends import lha_reader
+from archivey.internal.sfx import PeekSource
 from archivey.internal.streams.codecs.lharc_decoder import DECODERS
 from archivey.internal.streams.codecs.lzh_decoder import LzhDecoder
 from archivey.types import (
@@ -801,16 +803,16 @@ def test_a_window_of_headers_costs_a_bounded_walk(
     )
     data = b"X" * 16 + chain + b"text " * 100
     calls = 0
-    read_header = lha_reader._Headers._read_header
+    member_end = hint_checks._lha_member_end
 
-    def counted(self: lha_reader._Headers, offset: int) -> object:
+    def counted(source: PeekSource, at: int) -> int | None:
         nonlocal calls
         calls += 1
-        return read_header(self, offset)
+        return member_end(source, at)
 
-    monkeypatch.setattr(lha_reader._Headers, "_read_header", counted)
+    monkeypatch.setattr(hint_checks, "_lha_member_end", counted)
     assert detect_format(io.BytesIO(data)).payload_offset == 16
-    assert calls <= 2 * (lha_reader._WALK_MAX + 1)
+    assert 0 < calls <= 2 * (hint_checks._LHA_WALK_MAX + 1)
 
 
 def test_a_stub_with_no_archive_is_refused() -> None:

@@ -82,8 +82,9 @@ class HandlerEntry:
     the file is this format. In :data:`HINTED_FORMATS` the path is empty, and the name's
     extension decides where the package's check cannot run. ``behind_stub`` says the
     handler's magic may sit behind an executable stub, which detection then scans for,
-    calling ``stub_validator`` on each hit; ``stub_parser_scans`` says the reader runs
-    its own capped scan at open. ``salvage`` says the reader searches past damage when
+    calling ``stub_validator`` on each hit; ``stub_parser_scans`` says that an open with
+    no answer from detection (``format=``) runs the same scan, and hands the reader the
+    archive alone. ``salvage`` says the reader searches past damage when
     opened in salvage mode (``ReadBackend.SUPPORTS_SALVAGE``); a reader without it reads
     as the default and records ``SALVAGE_UNAVAILABLE``.
 
@@ -150,7 +151,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         magic=((0, b"\x60\xea"),),
         supports_password=True,
         behind_stub=True,
-        stub_validator=f"{_BACKENDS}.arj_reader:validate_stub_hit",
+        stub_validator="archivey.internal.hint_checks:arj_main_header",
         stub_parser_scans=True,
         replaceable=True,
     ),
@@ -222,7 +223,7 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
             )
         ),
         behind_stub=True,
-        stub_validator=f"{_BACKENDS}.lha_reader:validate_stub_hit",
+        stub_validator="archivey.internal.hint_checks:lha_member",
         stub_parser_scans=True,
         replaceable=True,
     ),

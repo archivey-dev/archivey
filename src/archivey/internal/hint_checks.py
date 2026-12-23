@@ -9,13 +9,27 @@ itself (``openspec/changes/plugin-platform``, ruling R13).
 
 The bar for one is high: arithmetic over the bytes detection already holds, in a few
 lines, with no decoding and no reading.
+
+LHA and ARJ have one for each place their signature turns up inside a program: it says
+whether an archive starts there, and so finds one behind a self-extracting stub. archivey
+runs it for detection and for a forced ``format=`` alike, and hands the reader the
+archive alone, so the package needs no scan of its own.
 """
 
 from __future__ import annotations
 
 import struct
+import zlib
+from collections.abc import Callable
 
 from archivey.detection import DetectionConfidence
+from archivey.exceptions import TruncatedError
+from archivey.internal.sfx import (
+    VALIDATOR_PEEK_MAX,
+    HitOutcome,
+    PeekSource,
+    ShortPeek,
+)
 
 
 def binary_cpio(prefix: bytes) -> DetectionConfidence:
@@ -34,3 +48,132 @@ def binary_cpio(prefix: bytes) -> DetectionConfidence:
             return DetectionConfidence.PROBABLE
         return DetectionConfidence.REJECTED
     return DetectionConfidence.REJECTED
+
+
+# LHA and ARJ behind a self-extracting stub: validators of a scan hit (``sfx``).
+
+# How many members past the first the LHA check walks looking for the end byte. The
+# decoy it looks for (the usage text Amiga LhASFX carries inside its stub) is one
+# member; a few more cover a small decoy of several. The bound keeps each candidate's
+# cost fixed: a window carpeted with valid headers offers each one as a candidate, and
+# a walk to the end of the window from each costs time quadratic in the window.
+_LHA_WALK_MAX = 8
+_LHA_HEADER_MAX = 1 << 20  # as the reader's: no writer comes near it
+# A member of 4 GiB or more keeps its size in an extended header, which is not read here.
+_LHA_WALK_SIZE_MAX = 0xFFFFFFFF
+
+
+def lha_member(peek_more: Callable[[int], bytes], remaining: int | None) -> HitOutcome:
+    """Whether an LHA member starts at the candidate: its header's layout, and its 8-bit
+    sum where the level has one. One whose data runs past the source is ``DAMAGED``.
+
+    An archive found to end before the source does, with more than padding after its
+    end byte, is ``VALID_SHORT``, so the scan looks on: Amiga LhASFX carries a small
+    archive of its own (its usage text) inside the stub, ahead of the real one, which
+    ends the file. lhasa skips it by the stub's name; the walk needs no name.
+    """
+    source = PeekSource(peek_more, remaining)
+    try:
+        end = _lha_member_end(source, 0)
+    except ShortPeek:
+        return HitOutcome.NOT_THIS_FORMAT
+    except TruncatedError:
+        return HitOutcome.DAMAGED
+    if end is None:
+        return HitOutcome.NOT_THIS_FORMAT
+    if remaining is None or remaining > _LHA_WALK_SIZE_MAX:
+        return HitOutcome.VALID
+    if end > remaining:
+        return HitOutcome.DAMAGED
+    # Walk a few members, to the end byte. Running past the peek or the walk bound
+    # says nothing either way, so the candidate stays VALID. A next header that does
+    # not read is DAMAGED, not VALID: a level-0/1 header in stub code can pass the
+    # 8-bit sum by chance (1 in 256), but its successor almost never reads, and a
+    # VALID grade would end the scan ahead of the real archive. Opening keeps a
+    # DAMAGED hit as a fallback, so a real archive with a damaged member still opens
+    # when named with format=; detection, as for a damaged 7z, does not claim it.
+    for _ in range(_LHA_WALK_MAX):
+        try:
+            if source.read_at(end, 1) in (b"", b"\0"):
+                break
+            end = _lha_member_end(source, end)
+        except ShortPeek:
+            return HitOutcome.VALID
+        except TruncatedError:
+            return HitOutcome.DAMAGED
+        if end is None or end > remaining:
+            return HitOutcome.DAMAGED
+    else:
+        return HitOutcome.VALID
+    reach = min(remaining, VALIDATOR_PEEK_MAX)
+    if end + 1 >= reach:
+        return HitOutcome.VALID
+    tail = source.read_at(end + 1, reach - end - 1)
+    # Zeros and CP/M's end-of-file byte pad an archive to a record size.
+    return HitOutcome.VALID_SHORT if tail.strip(b"\0\x1a") else HitOutcome.VALID
+
+
+def _lha_member_end(source: PeekSource, at: int) -> int | None:
+    """Where the member whose header is at ``at`` ends, or ``None`` when no header is
+    there. ``dev-docs/formats/lha.md`` has the four levels' layouts."""
+    base = source.read_exact(at, 22)
+    level = base[20]
+    if base[2:3] != b"-" or base[6:7] != b"-":
+        return None
+    (stored,) = struct.unpack_from("<I", base, 7)
+    if level in (0, 1):
+        # The sum covers the header, and the name must fit. Level 1 counts its
+        # extended headers in the stored size.
+        fixed = 22 if level == 0 else 25
+        if base[0] < fixed + base[21]:
+            return None
+        raw = source.read_exact(at, base[0] + 2)
+        if sum(raw[2:]) & 0xFF != raw[1]:
+            return None
+        return at + base[0] + 2 + stored
+    if level == 2:
+        (length,) = struct.unpack_from("<H", base)
+        if length < 26:
+            return None
+        # No sum: the first extended header's size, which has to fit, stands in for it.
+        raw = source.read_exact(at, length)
+        # OS-9/68k LHA (``K``) writes two bytes more than its size field counts.
+        length += 2 * (raw[23:24] == b"K")
+        (first,) = struct.unpack_from("<H", raw, 24)
+        if first and not 3 <= first <= length - 26:
+            return None
+        return at + length + stored
+    if level == 3 and base[:2] == b"\x04\0":
+        (length,) = struct.unpack("<I", source.read_exact(at + 24, 4))
+        if 32 <= length <= _LHA_HEADER_MAX:
+            source.read_exact(at, length)
+            return at + length + stored
+    return None
+
+
+def arj_main_header(
+    peek_more: Callable[[int], bytes], remaining: int | None
+) -> HitOutcome:
+    """Whether an ARJ main header starts at the candidate: its size, its CRC-32, and
+    its file type (2, where a member's header has another).
+
+    The signature is two bytes, which any program holds by chance. The CRC-32 leaves
+    them a chance of 1 in 2^32, so, unlike LHA's 8-bit sum, one header is enough. A
+    header the source ends inside is ``DAMAGED``.
+    """
+    source = PeekSource(peek_more, remaining)
+    try:
+        size = int.from_bytes(source.read_exact(0, 4)[2:], "little")
+        if not 30 <= size <= 2600:
+            return HitOutcome.NOT_THIS_FORMAT
+        raw = source.read_exact(4, size + 4)
+    except ShortPeek:
+        return HitOutcome.NOT_THIS_FORMAT
+    except TruncatedError:
+        return HitOutcome.DAMAGED
+    body = raw[:size]
+    if zlib.crc32(body) != int.from_bytes(raw[size:], "little"):
+        return HitOutcome.NOT_THIS_FORMAT
+    if body[6] != 2 or not 30 <= body[0] <= size:
+        return HitOutcome.NOT_THIS_FORMAT
+    return HitOutcome.VALID

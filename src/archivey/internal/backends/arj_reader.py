@@ -34,8 +34,9 @@ checksummed on its own (:class:`_SplitStream`).
 
 This module uses public archivey names only, as a format outside archivey would: it
 leaves core with LHA's decoders in the legacy-formats package
-(``openspec/changes/plugin-platform``). The stub scan's names from ``internal.sfx`` are
-the exception, until core runs the scan from the format's entry.
+(``openspec/changes/plugin-platform``). The exception is ``file_offset``, which has no
+public name yet. archivey finds an archive behind a self-extracting stub itself, and
+hands the reader the archive alone (``hint_checks.arj_main_header``).
 """
 
 from __future__ import annotations
@@ -46,7 +47,7 @@ import struct
 import typing
 import zlib
 from collections.abc import Callable, Iterator
-from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, Protocol, cast
+from typing import TYPE_CHECKING, BinaryIO, Literal, NamedTuple, cast
 
 from archivey.diagnostics import (
     ArchiveEofContext,
@@ -73,16 +74,7 @@ from archivey.formats import (
     ReaderContext,
     ReaderSource,
 )
-from archivey.internal.sfx import (
-    HitOutcome,
-    PeekSource,
-    ScanNeedle,
-    ShortPeek,
-    file_offset,
-    rebased_source,
-    scan_miss_error,
-    scan_reader_source,
-)
+from archivey.internal.sfx import file_offset
 from archivey.internal.streams.codecs.lzh_decoder import LzhReads, decompressor
 from archivey.speedups import LzhFactory
 from archivey.terminal import quoted
@@ -297,26 +289,11 @@ def _location(header: _Header) -> _Location:
     )
 
 
-class _HeaderSource(Protocol):
-    """What reading headers needs of a source: a :class:`ReaderSource`, or the bytes
-    the self-extracting scan peeks at a candidate (:class:`~archivey.internal.sfx.PeekSource`)."""
-
-    @property
-    def size(self) -> int | None: ...
-
-    def read_at(self, offset: int, n: int) -> bytes: ...
-
-    def read_exact(self, offset: int, n: int) -> bytes: ...
-
-
 class _Headers:
     """Reads headers, checking each one's CRC-32 as it is read."""
 
-    def __init__(self, source: _HeaderSource, *, probe_cut: bool = True) -> None:
+    def __init__(self, source: ReaderSource) -> None:
         self._source = source
-        # Whether a source of unknown size is asked for a member's last byte. The
-        # self-extracting scan's peek does not: a byte past the peek says nothing.
-        self._probe_cut = probe_cut
 
     # ── Headers ──────────────────────────────────────────────────────────────────────
 
@@ -424,11 +401,7 @@ class _Headers:
             cut = data_end > source_size
         else:
             # A source whose size is not known: is the member's last byte there?
-            cut = (
-                self._probe_cut
-                and header.stored > 0
-                and not self._source.read_at(data_end - 1, 1)
-            )
+            cut = header.stored > 0 and not self._source.read_at(data_end - 1, 1)
         if cut:
             raise TruncatedError(
                 "the ARJ archive ends inside the data of the member at offset "
@@ -462,10 +435,7 @@ class ArjReader(_Headers, IndexedReader[_Location]):
     member_list_upfront = False
 
     def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
-        source = _payload(source)
         super().__init__(source)
-        # The same source, for the member views the header protocol does not offer.
-        self._payload = source
         self._context = context
         # The LZH decompressor class (every method but 0), looked up at the first
         # member that needs it: under NATIVE_DECODERS the first lookup may start a
@@ -767,10 +737,10 @@ class ArjReader(_Headers, IndexedReader[_Location]):
         split one (each part's header has a garble modifier of its own)."""
         key = None if password is None else _garble_key(password, part.modifier)
         if part.method == _METHOD_STORED:
-            view = self._payload.view(part.offset, part.stored)
+            view = self._source.view(part.offset, part.stored)
             return view if key is None else _Degarbled(view, key)
         return _ArjStream(
-            self._payload,
+            self._source,
             part,
             part.size,
             self._lzh_factory(),
@@ -1152,50 +1122,6 @@ class _Degarbled(io.RawIOBase):
     def close(self) -> None:
         self._view.close()
         super().close()
-
-
-# ── Self-extracting archives ───────────────────────────────────────────────────────
-
-# An archive behind a stub (ARJ's own ARJSFX modules, a DOS ``MZ`` program or, from ARJ
-# for Unix, an ELF one) is found by its main header's two magic bytes. Two bytes turn
-# up in any stub's code; the header's CRC-32 tells the main header from them.
-_SFX_NEEDLES = (ScanNeedle(_MAGIC, 0),)
-
-
-def validate_stub_hit(
-    peek_more: Callable[[int], bytes], remaining: int | None
-) -> HitOutcome:
-    """Whether an ARJ main header starts at the candidate: its size, CRC-32, layout
-    and extended headers check out, and its file type is the main header's.
-
-    The CRC-32 leaves a stub's ``60 EA`` bytes a chance of 1 in 2^32, so, unlike LHA's
-    8-bit sum, one header is enough: the validator does not walk on to the members. A
-    main header the source ends inside is ``DAMAGED``.
-    """
-    headers = _Headers(PeekSource(peek_more, remaining), probe_cut=False)
-    try:
-        header = headers._read_header(0)
-    except ShortPeek:
-        return HitOutcome.NOT_THIS_FORMAT
-    except TruncatedError:
-        return HitOutcome.DAMAGED
-    except ArchiveyError:
-        return HitOutcome.NOT_THIS_FORMAT
-    if header is None or header.file_type != _TYPE_MAIN:
-        return HitOutcome.NOT_THIS_FORMAT
-    return HitOutcome.VALID
-
-
-def _payload(source: ReaderSource) -> ReaderSource:
-    """``source`` from its main header: byte 0, or past a self-extracting stub, found
-    as detection finds it (the same needle, validator and window), so a forced
-    ``format=`` reads the archive detection would."""
-    if source.read_at(0, 2) == _MAGIC:
-        return source
-    scan = scan_reader_source(source, _SFX_NEEDLES, validate_stub_hit)
-    if scan.hit is None:
-        raise scan_miss_error("ARJ", scan)
-    return rebased_source(source, scan.hit.candidate_origin)
 
 
 class ArjHandler(IndexedFormatHandler):

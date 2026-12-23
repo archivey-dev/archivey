@@ -40,7 +40,7 @@ import logging
 import lzma
 import threading
 import weakref
-from collections.abc import Callable, Generator, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import fields, replace
 from typing import Any, BinaryIO, ClassVar, Literal, NoReturn, TypeVar, cast
@@ -136,6 +136,13 @@ from archivey.internal.salvage import (
     requesting_salvage,
 )
 from archivey.internal.salvage_segments import SalvageSegments
+from archivey.internal.sfx import (
+    HitValidator,
+    ScanNeedle,
+    rebased_source,
+    scan_miss_error,
+    scan_reader_source,
+)
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import MemberStreamParts, RewindWarning
 from archivey.internal.streams.blocks import BlockStream
@@ -1659,10 +1666,17 @@ class IndexedReaderAdapter(_PluginAdapter):
     # a built-in format that ships behind a self-extracting stub (``SFX_MAGIC``), from
     # detection's ``payload_offset`` and ``payload_end`` (``ReadBackend.open_read``).
     # The reader sees the region as its whole source.
+    # ``stub_scan``, for a format that may sit behind a stub, is its signatures and the
+    # check of a hit: a region that starts with none of them is scanned at the open.
     def __init__(
-        self, *args: Any, region: tuple[int, int | None] = (0, None), **kwargs: Any
+        self,
+        *args: Any,
+        region: tuple[int, int | None] = (0, None),
+        stub_scan: tuple[Sequence[ScanNeedle], HitValidator] | None = None,
+        **kwargs: Any,
     ) -> None:
         self._origin, self._region_end = region
+        self._stub_scan = stub_scan
         super().__init__(*args, **kwargs)
 
     @override
@@ -1699,7 +1713,13 @@ class IndexedReaderAdapter(_PluginAdapter):
         # What the open decodes (an index) is part of the first listing, as the first
         # step of a sequential walk is.
         with self._translated_errors(), self._handle_guard(), self._listing_work():
-            reader = plugin.open(plugin_source, context)
+            plugin_source, scan_miss = self._past_a_stub(plugin_source)
+            try:
+                reader = plugin.open(plugin_source, context)
+            except CorruptionError as exc:
+                if scan_miss is None:
+                    raise
+                raise scan_miss from exc
             reader = self._resolve_returned(
                 reader,
                 key=("open",),
@@ -1712,6 +1732,30 @@ class IndexedReaderAdapter(_PluginAdapter):
         self._indexed = reader
         self._MEMBER_LIST_UPFRONT = reader.member_list_upfront
         return reader
+
+    def _past_a_stub(
+        self, source: ReaderSource
+    ) -> tuple[ReaderSource, CorruptionError | None]:
+        """``source`` from its archive on, for a format that may sit behind a
+        self-extracting stub, found with the signatures, the check and the window
+        detection uses, so a forced ``format=`` reads the archive detection would.
+
+        Where nothing is found the reader still gets the source, since an empty archive
+        may have no signature (an LHA one is a zero byte), with the error that
+        explains the miss if the reader refuses it."""
+        if self._stub_scan is None:
+            return source, None
+        needles, validator = self._stub_scan
+        reach = max(n.offset + len(n.magic) for n in needles)
+        head = source.read_at(0, reach)
+        if len(head) < reach or any(
+            head.startswith(n.magic, n.offset) for n in needles
+        ):
+            return source, None
+        scan = scan_reader_source(source, needles, validator)
+        if scan.hit is None:
+            return source, scan_miss_error(self._format.display_name, scan)
+        return rebased_source(source, scan.hit.candidate_origin), None
 
     def _marked_view(self, start: int, length: int | None) -> BinaryIO:
         """``ReaderSource.view``: a view of the shared source, marked with its span
@@ -4433,6 +4477,14 @@ class _PluginBackend(ReadBackend):
                 archive_name=archive_name,
             ) from exc
 
+    @classmethod
+    def _stub_scan(cls) -> tuple[tuple[ScanNeedle, ...], HitValidator] | None:
+        """What an open scans for past a stub: ``None`` for a format with none."""
+        if not cls.SFX_PARSER_SCANS or cls.SFX_HIT_VALIDATOR is None:
+            return None
+        needles = tuple(ScanNeedle(sig.magic, sig.offset) for sig in cls.SFX_MAGIC)
+        return needles, cls.SFX_HIT_VALIDATOR
+
     @override
     def open_read(
         self,
@@ -4480,7 +4532,10 @@ class _PluginBackend(ReadBackend):
                     start_offset, format, archive_name, end_offset, program_resources
                 )
             reader = IndexedReaderAdapter(
-                *common, region=(start_offset, end_offset), **options
+                *common,
+                region=(start_offset, end_offset),
+                stub_scan=self._stub_scan(),
+                **options,
             )
         # The packages the handler reads with: a plugin's ``requires``.
         for library in (self.OPTIONAL_DEPENDENCY, *self.REQUIRED_MODULES):
@@ -4841,6 +4896,9 @@ def _register_hinted(
         stub_parser_scans=kept.SFX_PARSER_SCANS,
     )
     backend = _backend_class(entry, provider=provider, load=load)
+    # archivey's own check of a hit, not the package's: the same file is found.
+    if kept.SFX_HIT_VALIDATOR is not None:
+        backend.SFX_HIT_VALIDATOR = staticmethod(kept.SFX_HIT_VALIDATOR)
     if kept.CORE_PROBES:
         backend.CONTENT_PROBES = kept.CONTENT_PROBES
         backend.CORE_PROBES = True

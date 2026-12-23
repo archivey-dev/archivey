@@ -43,7 +43,7 @@ import struct
 import typing
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Protocol
+from typing import TYPE_CHECKING, BinaryIO, NamedTuple
 
 from archivey.diagnostics import (
     ArchiveEofContext,
@@ -70,17 +70,7 @@ from archivey.formats import (
     ReaderSource,
     unix_member_type,
 )
-from archivey.internal.sfx import (
-    VALIDATOR_PEEK_MAX,
-    HitOutcome,
-    PeekSource,
-    ScanNeedle,
-    ShortPeek,
-    file_offset,
-    rebased_source,
-    scan_miss_error,
-    scan_reader_source,
-)
+from archivey.internal.sfx import file_offset
 from archivey.internal.streams.codecs.lharc_decoder import DECODERS as _OLD_DECODERS
 from archivey.internal.streams.codecs.lzh_decoder import (
     METHODS as _LZH_METHODS,
@@ -352,32 +342,14 @@ def _method(raw: bytes) -> str:
     return raw.decode("latin-1")
 
 
-class _HeaderSource(Protocol):
-    """What reading headers needs of a source: a :class:`ReaderSource`, or the bytes
-    the self-extracting scan peeks at a candidate (:class:`~archivey.internal.sfx.PeekSource`)."""
-
-    @property
-    def size(self) -> int | None: ...
-
-    def read_at(self, offset: int, n: int) -> bytes: ...
-
-    def read_exact(self, offset: int, n: int) -> bytes: ...
-
-
 class _Headers:
     """Reads member headers, checking each as it is read."""
 
-    def __init__(
-        self, source: _HeaderSource, *, probe_cut: bool = True, crc: Crc16 = crc16
-    ) -> None:
+    def __init__(self, source: ReaderSource, *, crc: Crc16 = crc16) -> None:
         self._source = source
         self._crc16 = crc
-        # Whether a source of unknown size is asked for a member's last byte. The
-        # self-extracting scan's peek does not: a byte past the peek says nothing.
-        self._probe_cut = probe_cut
         # Whether a header that fails only its sum or CRC is returned, marked, rather
-        # than refused. The listing keeps one and checks where its size points; the
-        # self-extracting scan's validator refuses it.
+        # than refused. The listing keeps one and checks where its size points.
         self._keep_damaged = False
 
     # ── Headers ──────────────────────────────────────────────────────────────────────
@@ -422,11 +394,7 @@ class _Headers:
             # A source whose size is not known: is the data's last byte there? That
             # is ``end > size`` asked of the source, so a cut archive is not listed
             # as whole.
-            cut = (
-                self._probe_cut
-                and end > header.end
-                and not self._source.read_at(end - 1, 1)
-            )
+            cut = end > header.end and not self._source.read_at(end - 1, 1)
         if cut:
             if header.damage is not None:
                 # The size is the damaged header's: the damage is the likelier cause.
@@ -661,10 +629,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
     member_list_upfront = False
 
     def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
-        source = _payload(source)
         super().__init__(source, crc=context.speedup("crc16_arc") or crc16)
-        # The same source, for the member views the header protocol does not offer.
-        self._payload = source
         self._context = context
         # The decompressor class, looked up at the first member that needs one:
         # under NATIVE_DECODERS the first lookup may start a decoder child.
@@ -1009,12 +974,12 @@ class LhaReader(_Headers, IndexedReader[_Location]):
     def _decode(self, locator: _Location) -> BinaryIO | _LzhStream:
         """The member's decoded bytes, the MacBinary wrapper included."""
         if locator.method in _STORED:
-            return self._payload.view(locator.offset, locator.stored)
+            return self._source.view(locator.offset, locator.stored)
         if locator.method not in _DECODED:
             raise UnsupportedFeatureError(f"LHA method {locator.method} is not decoded")
         if self._lzh is None:
             self._lzh = self._context.speedup("lzh") or decompressor
-        return _LzhStream(self._payload, locator, locator.size, self._lzh)
+        return _LzhStream(self._source, locator, locator.size, self._lzh)
 
     @override
     def archive_info(self) -> ReaderArchiveInfo:
@@ -1205,89 +1170,6 @@ class _MacBinaryStream(io.RawIOBase):
         if self._inner is not None:
             self._inner.close()
         super().close()
-
-
-# ── Self-extracting archives ───────────────────────────────────────────────────────
-
-# An archive behind a stub is found by its first header's method, at offset 2, as
-# lhasa finds it; the header's own sum or CRC tells a header from a stub that holds
-# the same bytes.
-_SFX_NEEDLES = tuple(ScanNeedle(m.encode("ascii"), 2) for m in _KNOWN_METHODS)
-
-
-# How many members past the first the validator walks looking for the end byte. The
-# decoy it looks for (the usage text Amiga LhASFX carries inside its stub) is one
-# member; a few more cover a small decoy of several. The bound keeps each candidate's
-# cost fixed: a window carpeted with valid headers offers each one as a candidate, and
-# a walk to the end of the window from each costs time quadratic in the window.
-_WALK_MAX = 8
-
-
-def validate_stub_hit(
-    peek_more: Callable[[int], bytes], remaining: int | None
-) -> HitOutcome:
-    """Whether an LHA member header starts at the candidate: its level, layout and sum
-    or CRC check out. A header whose data runs past the source is ``DAMAGED``.
-
-    An archive found to end before the source does, with more than padding after its
-    end byte, is ``VALID_SHORT``, so the scan looks on: Amiga LhASFX carries a small
-    archive of its own (its usage text) inside the stub, ahead of the real one, which
-    ends the file. lhasa skips it by the stub's name; the walk needs no name.
-    """
-    source = PeekSource(peek_more, remaining)
-    headers = _Headers(source, probe_cut=False)
-    try:
-        header = headers._read_header(0)
-    except ShortPeek:
-        return HitOutcome.NOT_THIS_FORMAT
-    except TruncatedError:
-        return HitOutcome.DAMAGED
-    except ArchiveyError:
-        return HitOutcome.NOT_THIS_FORMAT
-    if header is None:
-        return HitOutcome.NOT_THIS_FORMAT
-    if remaining is None:
-        return HitOutcome.VALID
-    # Walk a few members, to the end byte. Running past the peek or the walk bound
-    # says nothing either way, so the candidate stays VALID. A next header that does
-    # not read is DAMAGED, not VALID: a level-0/1 header in stub code can pass the
-    # 8-bit sum by chance (1 in 256), but its successor almost never reads, and a
-    # VALID grade would end the scan ahead of the real archive. Opening keeps a
-    # DAMAGED hit as a fallback, so a real archive with a damaged member still opens
-    # when named with format=; detection, as for a damaged 7z, does not claim it.
-    end = header.end + header.stored
-    for _ in range(_WALK_MAX):
-        try:
-            header = headers._read_header(end)
-        except ShortPeek:
-            return HitOutcome.VALID
-        except ArchiveyError:
-            return HitOutcome.DAMAGED
-        if header is None:
-            break
-        end = header.end + header.stored
-    else:
-        return HitOutcome.VALID
-    reach = min(remaining, VALIDATOR_PEEK_MAX)
-    if end + 1 >= reach:
-        return HitOutcome.VALID
-    tail = source.read_at(end + 1, reach - end - 1)
-    return HitOutcome.VALID_SHORT if tail.strip(_PADDING) else HitOutcome.VALID
-
-
-def _payload(source: ReaderSource) -> ReaderSource:
-    """``source`` from its first member header: byte 0, or past a self-extracting
-    stub, found as detection finds it (the same needles, validator and window), so a
-    forced ``format=`` reads the archive detection would."""
-    head = source.read_at(0, 7)
-    if len(head) < 7 or head[2:7] in _METHOD_BYTES:
-        return source
-    scan = scan_reader_source(source, _SFX_NEEDLES, validate_stub_hit)
-    if scan.hit is None:
-        if head[:1] == b"\0":
-            return source  # an empty archive, which lists no members
-        raise scan_miss_error("LHA", scan)
-    return rebased_source(source, scan.hit.candidate_origin)
 
 
 class LhaHandler(IndexedFormatHandler):
