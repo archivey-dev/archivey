@@ -442,7 +442,8 @@ def test_the_daily_only_legs_run_on_the_daily_run_and_a_dispatch_only() -> None:
     assert not daily & queued
     # Each platform keeps a leg in the queue.
     queued_os = {os for os, _, _ in queued}
-    assert {"ubuntu-latest", "macos-latest", "windows-latest"} <= queued_os
+    # macOS on Intel there: GitHub runs out of Apple silicon runners (2026-12-22).
+    assert {"ubuntu-latest", "macos-15-intel", "windows-latest"} <= queued_os
     on = yaml.safe_load(CI.read_text())[True]
     assert "schedule" in on and "workflow_dispatch" in on
     # The release gate's dispatch is the legs' only run between daily runs.

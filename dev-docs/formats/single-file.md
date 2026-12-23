@@ -241,6 +241,33 @@ the bound that holds.
 `ArchiveInfo` has `member_count=1`, `format_version=None`, `comment=None` and
 `is_solid=False`.
 
+**In salvage mode a damaged stream can list more than one member**
+(`ArchiveyConfig(salvage=SalvageLimits())`, bzip2 and xz so far;
+`backends/single_file_salvage.py`). The default member comes first, unchanged. Then each
+run of units that decode after a gap (a *segment*, `streams/codecs/segments.py`) is a
+member of its own, `data.txt.segment-0002` for the first, flagged `MEMBER_NAME_UNKNOWN`
+with the segment's number and, when the xz index gives it, its decoded offset. The
+listing ends in the default member's error.
+
+- Finding segment `n + 1` takes decoding segment `n` to its end, so the listing cost is
+  `REQUIRES_DECOMPRESSION`, `member_count` is `None`, and an intact stream is decoded
+  once by `members()`. That decode counts toward `ListingLimits.max_decoded_bytes`.
+  `stream_members()` and extraction share their decode with the listing, except where an
+  accelerator read the segment, since it does not say which unit failed.
+- A segment's `size` is `None` when its end was damage and no structure gives the size.
+- A first unit that fails the open's one-byte probe does not raise when the codec's
+  magic is intact: the default member then holds no bytes. When the magic is gone too
+  and the format came from `format=` or the file's extension, there is no default
+  member, and the first one found is `.segment-0002`. When nothing is found, the open
+  raises as usual.
+- A first unit that does not decode also hides a TAR, CPIO or ar archive from detection,
+  which answers with the bare codec. In salvage mode a name such as `x.tar.bz2` then
+  decides (`detection._resolve_single_file_or_tar`), so the file lists its members and
+  not one segment of archive bytes. A stream with no name still lists the segment.
+  Damage that a unit's check finds only at its end can give a head of wrong bytes that
+  decodes; detection then keeps the bare codec, and `format=` names the container.
+- The other codecs read as the default and record `SALVAGE_UNAVAILABLE`.
+
 ### 2.3 Member data
 
 **The codec layer.** `open_codec_stream(codec, source, config=…)` returns an
@@ -456,8 +483,8 @@ Shared by the codecs; each page adds its own.
   `MAX_SEEK_POINTS` (§2.3).
 - **Many tiny units cost calls, not bytes, under `NATIVE_DECODERS`.** Each gzip member,
   bzip2 or xz stream, or zstd or lz4 frame opens a new decoder in the child, about three
-  round trips, and every 64 decoders start a new child. 30 000 one-byte units take 13 to
-  16 s isolated against 0.06 to 0.9 s in the parent: 20 to 50 s a MB. Linear, and no
+  round trips; one child serves the whole stream. 6 000 one-byte units take 1 to 2 s
+  isolated against 0.1 to 0.7 s in the parent: 5 to 30 s a MB. Linear, and no
   limit bounds time: threat-model "No CPU or wall-clock bound".
 - **A content probe can fabricate a member** from bytes that are not the codec, and
   deliver a prefix of fabricated output before the read fails: threat-model O10.
