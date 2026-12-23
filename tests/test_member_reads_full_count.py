@@ -34,7 +34,7 @@ import pytest
 
 import archivey
 from tests.cab_util import CabFile, CabFolder, write_cab
-from tests.conftest import has_package
+from tests.conftest import requires
 from tests.xar_util import XarFile, write_xar
 
 _FIXTURES = Path(__file__).parent / "fixtures"
@@ -155,16 +155,12 @@ def _check(
 
 
 def _built_params() -> list[object]:
-    # The zisofs image is built with pycdlib, an optional package.
+    # pycdlib, an optional package, builds the zisofs image.
+    needs = {"iso": "pycdlib", "xar": "archivey_package_formats"}
     return [
-        pytest.param(
-            key,
-            marks=pytest.mark.skipif(
-                key == "iso-zisofs" and not has_package("pycdlib"),
-                reason="pycdlib builds the zisofs image",
-            ),
-        )
+        pytest.param(key, marks=[requires(package)] if package else [])
         for key in _BUILT
+        for package in [needs.get(key.partition("-")[0])]
     ]
 
 

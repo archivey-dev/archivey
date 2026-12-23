@@ -10,10 +10,10 @@ from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
 import pytest
+from archivey_package_formats import XAR
 
 import archivey
 from archivey import (
-    ArchiveFormat,
     ArchiveyConfig,
     CorruptionError,
     DiagnosticCode,
@@ -32,7 +32,7 @@ from tests.memory_util import traced_peak
 from tests.streams_util import NonSeekableBytesIO
 from tests.xar_util import ENCODINGS, HEADER, XarFile, pack_xar, write_xar
 
-BSDTAR = Path(__file__).parent / "fixtures" / "external" / "xar_bsdtar"
+BSDTAR = Path(__file__).parents[3] / "tests" / "fixtures" / "external" / "xar_bsdtar"
 STAMP = datetime(2024, 3, 1, 12, tzinfo=UTC)
 TEXT = b"".join(b"line %d of the text\n" % i for i in range(3000))
 TREE = [
@@ -70,9 +70,9 @@ _COMPRESSION = {
 @pytest.mark.parametrize("encoding", list(_COMPRESSION))
 def test_bsdtar_archives_list_and_read(encoding: str) -> None:
     path = BSDTAR / f"{encoding}.xar"
-    assert detect_format(path).format == ArchiveFormat.XAR
+    assert detect_format(path).format == XAR
     with open_archive(path) as reader:
-        assert reader.format == ArchiveFormat.XAR
+        assert reader.format == XAR
         assert reader.info.format_version == "1"
         members = {m.name: m for m in reader.members()}
         assert list(members) == [
@@ -377,7 +377,7 @@ def test_toc_checksum_damage(toc: str, algorithm: int, message: str) -> None:
     xml = f'<xar><toc>{toc}<file id="1"><name>a</name></file></toc></xar>'.encode()
     raw = pack_xar(xml, bytes(20), algorithm=algorithm)
     with pytest.raises(CorruptionError, match=message):
-        _open(raw, format=ArchiveFormat.XAR)
+        _open(raw, format=XAR)
 
 
 def test_a_hard_link_written_before_its_original_waits_for_it() -> None:
@@ -491,7 +491,7 @@ def test_a_directory_listing_files_before_its_name_is_refused() -> None:
         b'<file id="2"><name>a</name></file><name>d</name></file></toc></xar>'
     )
     with pytest.raises(CorruptionError, match="before its name"):
-        _open(pack_xar(xml, b"", algorithm=0), format=ArchiveFormat.XAR)
+        _open(pack_xar(xml, b"", algorithm=0), format=XAR)
 
 
 def test_device_entries_are_other_and_unknown_types_are_reported() -> None:
@@ -569,7 +569,7 @@ def test_an_unknown_encoding_lists_and_refuses_to_read() -> None:
         "<length>4</length><offset>0</offset><size>4</size>"
         '<encoding style="application/x-zstd"/>'
     )
-    with _open(raw, format=ArchiveFormat.XAR) as reader:
+    with _open(raw, format=XAR) as reader:
         (member,) = reader.members()
         assert member.compression[0].algo is CompressionAlgorithm.UNKNOWN
         with pytest.raises(UnsupportedFeatureError, match="x-zstd"):
@@ -597,7 +597,7 @@ def test_an_unknown_encoding_lists_and_refuses_to_read() -> None:
 )
 def test_data_damage_at_open(data_xml: str, error: type, message: str) -> None:
     with pytest.raises(error, match=message):
-        _open(_single(data_xml), format=ArchiveFormat.XAR)
+        _open(_single(data_xml), format=XAR)
 
 
 @pytest.mark.parametrize(
@@ -616,7 +616,7 @@ def test_data_damage_at_open(data_xml: str, error: type, message: str) -> None:
     ],
 )
 def test_data_damage_on_read(data_xml: str, error: type, message: str) -> None:
-    with _open(_single(data_xml), format=ArchiveFormat.XAR) as reader:
+    with _open(_single(data_xml), format=XAR) as reader:
         reader.members()
         with pytest.raises(error, match=message):
             reader.read("a")
@@ -624,7 +624,7 @@ def test_data_damage_on_read(data_xml: str, error: type, message: str) -> None:
 
 def test_stored_data_reads_from_the_heap_offset() -> None:
     raw = _single("<length>4</length><offset>3</offset><size>4</size>")
-    with _open(raw, format=ArchiveFormat.XAR) as reader:
+    with _open(raw, format=XAR) as reader:
         assert reader.read("a") == b"3456"
 
 
@@ -634,15 +634,15 @@ def test_a_document_type_is_refused() -> None:
         b"<xar><toc><file><name>&b;</name></file></toc></xar>"
     )
     with pytest.raises(CorruptionError, match="document type"):
-        _open(pack_xar(xml, b"", algorithm=0), format=ArchiveFormat.XAR)
+        _open(pack_xar(xml, b"", algorithm=0), format=XAR)
 
 
 def test_toc_damage() -> None:
     with pytest.raises(CorruptionError, match="not XML"):
-        _open(pack_xar(b"<xar><toc>", b"", algorithm=0), format=ArchiveFormat.XAR)
+        _open(pack_xar(b"<xar><toc>", b"", algorithm=0), format=XAR)
     deep = b"<xar>" + b"<toc>" * 2100 + b"</toc>" * 2100 + b"</xar>"
     with pytest.raises(CorruptionError, match="nests more than 2048"):
-        _open(pack_xar(deep, b"", algorithm=0), format=ArchiveFormat.XAR)
+        _open(pack_xar(deep, b"", algorithm=0), format=XAR)
 
 
 def test_text_of_many_lines_is_not_kept_one_piece_per_line() -> None:
@@ -656,7 +656,7 @@ def test_text_of_many_lines_is_not_kept_one_piece_per_line() -> None:
     raw = pack_xar(xml, b"", algorithm=0)
 
     def list_it() -> None:
-        with _open(raw, format=ArchiveFormat.XAR) as reader:
+        with _open(raw, format=XAR) as reader:
             assert [m.name for m in reader.members()] == ["a"]
 
     list_it()
@@ -674,7 +674,7 @@ def test_a_tag_of_millions_of_attributes_is_refused_before_expat_builds_it() -> 
 
     def open_it() -> None:
         with pytest.raises(CorruptionError, match="tag of more than 65536"):
-            _open(raw, format=ArchiveFormat.XAR)
+            _open(raw, format=XAR)
 
     open_it()
     peak = traced_peak(open_it)
@@ -692,12 +692,12 @@ def test_the_tag_scan_counts_attributes_not_value_bytes() -> None:
         + name.encode()
         + b"</name><type>file</type></file></toc></xar>"
     )
-    with _open(pack_xar(xml, b"", algorithm=0), format=ArchiveFormat.XAR) as reader:
+    with _open(pack_xar(xml, b"", algorithm=0), format=XAR) as reader:
         assert [m.name for m in reader.members()] == [name]
     split = b"".join(b' a%d=">"' % i for i in range(20_000))
     xml = b'<xar><toc><file id="1"' + split + b"><name>a</name></file></toc></xar>"
     with pytest.raises(CorruptionError, match="tag of more than"):
-        _open(pack_xar(xml, b"", algorithm=0), format=ArchiveFormat.XAR)
+        _open(pack_xar(xml, b"", algorithm=0), format=XAR)
 
 
 def test_a_utf16_toc_is_refused_so_the_tag_scan_sees_what_expat_parses() -> None:
@@ -712,7 +712,7 @@ def test_a_utf16_toc_is_refused_so_the_tag_scan_sees_what_expat_parses() -> None
 
     def open_it() -> None:
         with pytest.raises(CorruptionError, match="NUL byte"):
-            _open(raw, format=ArchiveFormat.XAR)
+            _open(raw, format=XAR)
 
     open_it()
     peak = traced_peak(open_it)
@@ -722,28 +722,28 @@ def test_a_utf16_toc_is_refused_so_the_tag_scan_sees_what_expat_parses() -> None
 def test_the_toc_size_must_match_its_header() -> None:
     xml = b"<xar><toc></toc></xar>"
     with pytest.raises(CorruptionError, match="not the 23"):
-        _open(pack_xar(xml, b"", algorithm=0, toc_size=23), format=ArchiveFormat.XAR)
+        _open(pack_xar(xml, b"", algorithm=0, toc_size=23), format=XAR)
     with pytest.raises(CorruptionError, match="not the 21"):
-        _open(pack_xar(xml, b"", algorithm=0, toc_size=21), format=ArchiveFormat.XAR)
+        _open(pack_xar(xml, b"", algorithm=0, toc_size=21), format=XAR)
 
 
 def test_a_toc_that_does_not_decompress() -> None:
     raw = bytearray(pack_xar(b"<xar><toc></toc></xar>", b"", algorithm=0))
     raw[28] ^= 0xFF
     with pytest.raises(CorruptionError, match="does not decompress"):
-        _open(bytes(raw), format=ArchiveFormat.XAR)
+        _open(bytes(raw), format=XAR)
 
 
 def test_header_damage() -> None:
     xml = b"<xar><toc></toc></xar>"
     with pytest.raises(UnsupportedFeatureError, match="XAR version 2"):
-        _open(pack_xar(xml, b"", algorithm=0, version=2), format=ArchiveFormat.XAR)
+        _open(pack_xar(xml, b"", algorithm=0, version=2), format=XAR)
     raw = pack_xar(xml, b"", algorithm=0)
     with pytest.raises(TruncatedError, match="table of contents"):
-        _open(raw[:35], format=ArchiveFormat.XAR)
+        _open(raw[:35], format=XAR)
     short = raw[:4] + b"\x00\x10" + raw[6:]
     with pytest.raises(CorruptionError, match="says it is 16 bytes"):
-        _open(short, format=ArchiveFormat.XAR)
+        _open(short, format=XAR)
 
 
 def test_max_members_is_checked_while_the_toc_is_parsed() -> None:
@@ -814,7 +814,7 @@ def test_a_file_without_data_is_empty() -> None:
 
 def test_a_pipe_is_refused() -> None:
     with pytest.raises(archivey.exceptions.StreamNotSeekableError):
-        open_archive(NonSeekableBytesIO(write_xar(TREE)), format=ArchiveFormat.XAR)
+        open_archive(NonSeekableBytesIO(write_xar(TREE)), format=XAR)
 
 
 def test_a_toc_stream_cut_after_its_data_is_refused() -> None:
@@ -823,7 +823,7 @@ def test_a_toc_stream_cut_after_its_data_is_refused() -> None:
     stored = zlib.compress(xml)[:-4]
     header = HEADER.pack(b"xar!", HEADER.size, 1, len(stored), len(xml), 0)
     with pytest.raises(CorruptionError, match="not the 22"):
-        _open(header + stored, format=ArchiveFormat.XAR)
+        _open(header + stored, format=XAR)
 
 
 def test_compressed_members_seek() -> None:
@@ -894,7 +894,7 @@ def test_the_toc_checksum_is_read_at_its_heap_offset() -> None:
 )
 def test_a_negative_length_or_size_is_refused(data_xml: str) -> None:
     with pytest.raises(CorruptionError, match="'a' has a negative data field"):
-        _open(_single(data_xml), format=ArchiveFormat.XAR)
+        _open(_single(data_xml), format=XAR)
 
 
 def test_a_named_algorithm_needs_room_for_its_name() -> None:
@@ -902,20 +902,20 @@ def test_a_named_algorithm_needs_room_for_its_name() -> None:
     name, which is damage, not an unknown hash."""
     xml = b"<xar><toc></toc></xar>"
     with pytest.raises(CorruptionError, match="^XAR checksum algorithm 3"):
-        _open(pack_xar(xml, b"", algorithm=3), format=ArchiveFormat.XAR)
+        _open(pack_xar(xml, b"", algorithm=3), format=XAR)
 
 
 def test_an_unknown_algorithm_number_is_damage_even_with_a_longer_header() -> None:
     xml = b"<xar><toc></toc></xar>"
     raw = pack_xar(xml, b"", algorithm=9, header_extra=b"sha256".ljust(36, b"\0"))
     with pytest.raises(CorruptionError, match="^XAR checksum algorithm 9"):
-        _open(raw, format=ArchiveFormat.XAR)
+        _open(raw, format=XAR)
 
 
 def test_elements_nested_to_the_depth_cap_are_read() -> None:
     """2048 open elements, ``<xar>`` included, is the deepest TOC read."""
     deep = b"<xar>" + b"<toc>" * 2047 + b"</toc>" * 2047 + b"</xar>"
-    with _open(pack_xar(deep, b"", algorithm=0), format=ArchiveFormat.XAR) as reader:
+    with _open(pack_xar(deep, b"", algorithm=0), format=XAR) as reader:
         assert reader.members() == []
 
 
@@ -961,7 +961,7 @@ def test_an_unreadable_time_diagnostic_names_its_field(stored: str, attr: str) -
 def test_listing_comes_from_the_index_and_access_is_direct() -> None:
     """The cost receipt: the table of contents lists every file at open, and each
     file's data is its own stream."""
-    with _open(write_xar(TREE), format=ArchiveFormat.XAR) as reader:
+    with _open(write_xar(TREE), format=XAR) as reader:
         cost = reader.cost
     assert cost.listing_cost.name == "INDEXED"
     assert cost.access_cost.name == "DIRECT"

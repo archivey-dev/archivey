@@ -251,7 +251,11 @@ def _fallbacks(data: bytes, **kwargs: object) -> list[str]:
             "surrogateescape",
             marks=requires("archivey_package_formats"),
         ),
-        (_xar_with_nested_name, "surrogateescape"),
+        pytest.param(
+            _xar_with_nested_name,
+            "surrogateescape",
+            marks=requires("archivey_package_formats"),
+        ),
     ],
     ids=["zip", "tar", "ar-through-decode_name", "rpm-prefixed", "xar-nested"],
 )
@@ -370,6 +374,7 @@ def _xar_cases() -> list[object]:
     ]
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize(("data", "expected"), _xar_cases())
 def test_a_xar_name_reports_the_codec_of_its_deepest_decoded_component(
     data: bytes, expected: list[str]

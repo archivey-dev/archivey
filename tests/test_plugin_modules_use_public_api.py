@@ -27,8 +27,6 @@ from tests.public_names import assert_only_public_archivey, foreign_private_read
 PUBLIC_ONLY_MODULES = (
     "archivey.internal.backends.ar_reader",
     "archivey.internal.backends.cpio_reader",
-    "archivey.internal.backends.xar_reader",
-    "archivey.internal.backends.pkg_reader",
     "archivey.internal.backends.deb_reader",
     "archivey.internal.streams.codecs.unix_compress_codec",
     "archivey.internal.streams.codecs.unix_compress_decoder",
@@ -41,7 +39,6 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.backends.cab_reader",
     "archivey.internal.streams.codecs.lzx_decoder",
     "archivey.internal.streams.codecs.huffman_table",
-    "archivey.internal.streams.codecs.pbzx_codec",
     "archivey.internal.backends.makeself_reader",
     "archivey.internal.streams.codecs.mozlz4_codec",
     "archivey.internal.streams.codecs.mozlz4_worker",
@@ -79,8 +76,7 @@ PUBLIC_ONLY_MODULES = (
 
 # Modules that leave core in one package, as the plan's packages group them. A module
 # may use what the others of its package define, private names too, since they ship
-# and change together: pkg's reader extends xar's, and deb's salvage reuses ar's header
-# search and confirmation.
+# and change together: deb's salvage reuses ar's header search and confirmation.
 SAME_PACKAGE = (
     (
         # archivey-dmg: DMG with HFS+, APFS and encryption.
@@ -104,10 +100,6 @@ SAME_PACKAGE = (
         "archivey.internal.backends.cd_sectors",
         "archivey.internal.backends.cd_sessions",
         "archivey.internal.backends.cue_sheet",
-    ),
-    (
-        "archivey.internal.backends.xar_reader",
-        "archivey.internal.backends.pkg_reader",
     ),
     (
         "archivey.internal.backends.ar_reader",
@@ -217,11 +209,11 @@ def test_the_import_guard_admits_a_sibling_and_nothing_else_internal(
 ) -> None:
     probe = tmp_path / "probe.py"
     probe.write_text(
-        "from archivey.internal.backends.xar_reader import _HEADER, XarReader\n",
+        "from archivey.internal.backends.ar_reader import _HEADER_END, ArReader\n",
         encoding="utf-8",
     )
     assert_only_public_archivey(
-        str(probe), siblings=("archivey.internal.backends.xar_reader",)
+        str(probe), siblings=("archivey.internal.backends.ar_reader",)
     )
     with pytest.raises(AssertionError):
         assert_only_public_archivey(

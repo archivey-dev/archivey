@@ -111,7 +111,6 @@ _STREAM_CODECS: list[StreamCodec] = [
     core_handler.lz4_block(),
     core_handler.bzip3(),
     core_handler.snappy(),
-    core_handler.pbzx(),
     core_handler.lzo1x(),
     UuCodec(),
     Base64Codec(),

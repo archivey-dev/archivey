@@ -17,6 +17,8 @@ import random
 from pathlib import Path
 
 import pytest
+from archivey_package_formats import PKG, XAR
+from archivey_package_formats.pkg import is_package
 
 from archivey import (
     ArchiveFormat,
@@ -33,57 +35,19 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal import format_adapter
-from archivey.internal.backends.pkg_reader import is_package
 from archivey.types import CompressionAlgorithm, Verification
 from tests import xar_util
 from tests.pbzx_util import make_pbzx, odc_cpio
+from tests.pkg_samples import (
+    BIG as _BIG,
+    PAYLOAD as _PAYLOAD,
+    PRODUCT as _PRODUCT,
+    component as _component,
+    product as _product,
+)
 from tests.streams_util import NonSeekableBytesIO
 from tests.xar_util import XarFile, write_xar
 
-_BIG = bytes(range(256)) * 400
-_PAYLOAD = odc_cpio(
-    [
-        (".", None),
-        ("./Applications", None),
-        ("./Applications/App.txt", b"hello"),
-        ("./Applications/big.bin", _BIG),
-    ]
-)
-_SCRIPTS = odc_cpio([("./postinstall", b"#!/bin/sh\nexit 0\n")])
-
-
-def _component(
-    payload: bytes = _PAYLOAD,
-    scripts: bytes | None = _SCRIPTS,
-    *,
-    pbzx: bool = True,
-    payload_encoding: str = "none",
-) -> list[XarFile]:
-    """A component package's members: the payload in pbzx (``pkgbuild`` today) or
-    gzip (older ones), the scripts in gzip."""
-    files = [
-        XarFile("Bom", b"BOMStore"),
-        XarFile("PackageInfo", b"<pkg-info/>"),
-        XarFile(
-            "Payload",
-            make_pbzx(payload) if pbzx else gzip.compress(payload),
-            encoding=payload_encoding,
-        ),
-    ]
-    if scripts is not None:
-        files.append(XarFile("Scripts", gzip.compress(scripts), encoding="none"))
-    return files
-
-
-def _product(*components: list[XarFile]) -> bytes:
-    folders = [
-        XarFile(f"app{n}.pkg", type="directory", children=files)
-        for n, files in enumerate(components)
-    ]
-    return write_xar([XarFile("Distribution", b"<installer-gui-script/>"), *folders])
-
-
-_PRODUCT = _product(_component())
 _LISTED = [
     ("Distribution", MemberType.FILE),
     ("app0.pkg/", MemberType.DIRECTORY),
@@ -99,7 +63,7 @@ _LISTED = [
 
 def test_a_product_archive_lists_its_payloads_files() -> None:
     with open_archive(io.BytesIO(_PRODUCT)) as archive:
-        assert archive.format == ArchiveFormat.PKG
+        assert archive.format == PKG
         assert [(m.name, m.type) for m in archive.members()] == _LISTED
         assert archive.read("app0.pkg/Payload/Applications/App.txt") == b"hello"
         assert archive.read("app0.pkg/Payload/Applications/big.bin") == _BIG
@@ -109,7 +73,7 @@ def test_a_product_archive_lists_its_payloads_files() -> None:
 
 
 def test_format_xar_lists_the_payloads_as_they_are() -> None:
-    with open_archive(io.BytesIO(_PRODUCT), format=ArchiveFormat.XAR) as archive:
+    with open_archive(io.BytesIO(_PRODUCT), format=XAR) as archive:
         names = [m.name for m in archive.members()]
     assert names == [
         "Distribution",
@@ -124,7 +88,7 @@ def test_format_xar_lists_the_payloads_as_they_are() -> None:
 def test_a_component_package_lists_its_payload_at_the_top() -> None:
     blob = write_xar(_component(pbzx=False))
     with open_archive(io.BytesIO(blob)) as archive:
-        assert archive.format == ArchiveFormat.PKG
+        assert archive.format == PKG
         names = [m.name for m in archive.members()]
         assert "Payload/Applications/App.txt" in names
         assert "Scripts/postinstall" in names
@@ -192,7 +156,7 @@ def test_a_xip_lists_its_content() -> None:
             XarFile("Metadata", b"<plist/>"),
         ]
     )
-    assert detect_format(io.BytesIO(blob)).format == ArchiveFormat.PKG
+    assert detect_format(io.BytesIO(blob)).format == PKG
     with open_archive(io.BytesIO(blob)) as archive:
         assert [m.name for m in archive.members()] == [
             "Content/Xcode.app/",
@@ -205,14 +169,14 @@ def test_a_xip_lists_its_content() -> None:
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
-        (None, ArchiveFormat.PKG),
-        ("Installer.pkg", ArchiveFormat.PKG),
-        ("Installer.PKG", ArchiveFormat.PKG),
-        ("Xcode.xip", ArchiveFormat.PKG),
+        (None, PKG),
+        ("Installer.pkg", PKG),
+        ("Installer.PKG", PKG),
+        ("Xcode.xip", PKG),
         # A name with no package extension, and not ``.xar``: the table of contents
         # decides, as for a source with no name.
-        ("Installer", ArchiveFormat.PKG),
-        ("bundle.xar", ArchiveFormat.XAR),
+        ("Installer", PKG),
+        ("bundle.xar", XAR),
     ],
 )
 def test_detection(tmp_path: Path, name: str | None, expected: ArchiveFormat) -> None:
@@ -262,12 +226,12 @@ def test_a_signed_package_without_a_name_is_a_package(
     """The certificates fill the bytes before the first ``<file>`` past the 4 KiB
     near window; detection reads on into the table of contents."""
     blob = write_xar(files, toc_head=_signature())
-    assert detect_format(io.BytesIO(blob)).format == ArchiveFormat.PKG
+    assert detect_format(io.BytesIO(blob)).format == PKG
     with open_archive(io.BytesIO(blob)) as archive:
         assert listed in [m.name for m in archive.members()]
     # A forward-only source gives the check only the near window: detection does not
     # wait on a pipe for the rest, and a package cannot be opened from one anyway.
-    assert detect_format(NonSeekableBytesIO(blob)).format == ArchiveFormat.XAR
+    assert detect_format(NonSeekableBytesIO(blob)).format == XAR
 
 
 @pytest.mark.parametrize("name", ["a.pkg", "a.mpkg", "a.xip"])
@@ -276,12 +240,12 @@ def test_a_package_extension_alone_makes_a_package(tmp_path: Path, name: str) ->
     is a package too."""
     path = tmp_path / name
     path.write_bytes(write_xar([XarFile("a.txt", b"a")]))
-    assert detect_format(path).format == ArchiveFormat.PKG
+    assert detect_format(path).format == PKG
 
 
 def test_a_plain_xar_is_not_a_package() -> None:
     blob = write_xar([XarFile("a.txt", b"a"), XarFile("Payload", b"not a cpio")])
-    assert detect_format(io.BytesIO(blob)).format == ArchiveFormat.XAR
+    assert detect_format(io.BytesIO(blob)).format == XAR
     assert not is_package(lambda end: blob[:end], None)
 
 
@@ -302,7 +266,7 @@ def test_a_payload_in_an_encoding_archivey_does_not_read_is_listed_as_it_is(
     files = _component(scripts=None)
     files[2] = XarFile("Payload", make_pbzx(_PAYLOAD), encoding="lzfse")
     with open_archive(io.BytesIO(write_xar(files))) as archive:
-        assert archive.format == ArchiveFormat.PKG
+        assert archive.format == PKG
         assert [m.name for m in archive.members()] == ["Bom", "PackageInfo", "Payload"]
         assert archive.read("Bom") == b"BOMStore"
         with pytest.raises(UnsupportedFeatureError):
@@ -368,7 +332,7 @@ def test_a_payload_that_starts_like_a_cpio_but_holds_none_is_listed_as_it_is(
     files = _component()
     files[2] = XarFile("Payload", payload, encoding="none")
     with open_archive(io.BytesIO(write_xar(files))) as archive:
-        assert archive.format == ArchiveFormat.PKG
+        assert archive.format == PKG
         assert "Payload" in [m.name for m in archive.members()]
         assert archive.read("Payload") == payload
         assert archive.read("Bom")
@@ -383,7 +347,7 @@ def test_a_payload_that_fails_its_xar_checksum_is_refused() -> None:
     blob[blob.index(b"hello")] ^= 0x20
     with (
         pytest.raises(CorruptionError, match="Payload.*sha1 checksum"),
-        open_archive(io.BytesIO(bytes(blob)), format=ArchiveFormat.PKG) as archive,
+        open_archive(io.BytesIO(bytes(blob)), format=PKG) as archive,
     ):
         archive.members()
 
@@ -478,7 +442,7 @@ def test_a_payload_in_a_folder_that_is_no_folder_is_listed_as_it_is(
             XarFile(folder, type="directory", children=_component()),
         ]
     )
-    with open_archive(io.BytesIO(blob), format=ArchiveFormat.PKG) as archive:
+    with open_archive(io.BytesIO(blob), format=PKG) as archive:
         payloads = [m for m in archive.members() if m.name.endswith("Payload")]
     assert [m.type for m in payloads] == [MemberType.FILE]
 
@@ -672,7 +636,7 @@ def test_members_seek() -> None:
 
 def test_a_pipe_is_refused() -> None:
     with pytest.raises(StreamNotSeekableError):
-        open_archive(NonSeekableBytesIO(_PRODUCT), format=ArchiveFormat.PKG)
+        open_archive(NonSeekableBytesIO(_PRODUCT), format=PKG)
 
 
 def test_listing_says_it_decodes() -> None:

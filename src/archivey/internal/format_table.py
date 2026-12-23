@@ -279,28 +279,6 @@ CORE_FORMATS: tuple[HandlerEntry | ModuleEntry, ...] = (
         # The compressed payload.
         speedup_codecs=(Codec.GZIP, Codec.BZIP2, Codec.LZOP),
     ),
-    # pkg before xar would change nothing: a refinement is looked up by its base.
-    HandlerEntry(
-        f"{_BACKENDS}.xar_reader:XarHandler",
-        ArchiveFormat.XAR,
-        uses_encoding=True,
-        non_seekable_reason="its files' data sit anywhere in the heap after the index",
-        extensions=(".xar",),
-        magic=((0, b"xar!\0"),),
-        replaceable=True,
-        # Members encoded application/x-gzip (zlib) or application/x-bzip2.
-        speedup_codecs=(Codec.ZLIB, Codec.BZIP2),
-    ),
-    HandlerEntry(
-        f"{_BACKENDS}.pkg_reader:PkgHandler",
-        ArchiveFormat.PKG,
-        uses_encoding=True,
-        non_seekable_reason="its files' data sit anywhere in the heap after the index",
-        extensions=(".pkg", ".mpkg", ".xip"),
-        refines=((ArchiveFormat.XAR, f"{_BACKENDS}.pkg_reader:is_package"),),
-        # XAR's members, plus the gzip CPIO Payload and Scripts.
-        speedup_codecs=(Codec.ZLIB, Codec.BZIP2, Codec.GZIP),
-    ),
     ModuleEntry(
         f"{_BACKENDS}.rar.reader:RarReadBackend",
         ArchiveFormat.RAR,
@@ -346,6 +324,27 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         sequential=True,
         # The compressed payload.
         speedup_codecs=(Codec.GZIP, Codec.BZIP2),
+    ),
+    HandlerEntry(
+        "archivey-package-formats",
+        ArchiveFormat("xar"),
+        uses_encoding=True,
+        non_seekable_reason="its files' data sit anywhere in the heap after the index",
+        extensions=(".xar",),
+        magic=((0, b"xar!\0"),),
+        replaceable=True,
+        # Members encoded application/x-gzip (zlib) or application/x-bzip2.
+        speedup_codecs=(Codec.ZLIB, Codec.BZIP2),
+    ),
+    HandlerEntry(
+        "archivey-package-formats",
+        ArchiveFormat("pkg"),
+        uses_encoding=True,
+        non_seekable_reason="its files' data sit anywhere in the heap after the index",
+        extensions=(".pkg", ".mpkg", ".xip"),
+        refines=((ArchiveFormat("xar"), ""),),
+        # XAR's members, plus the gzip CPIO Payload and Scripts.
+        speedup_codecs=(Codec.ZLIB, Codec.BZIP2, Codec.GZIP),
     ),
 )
 """The formats whose readers left archivey for a package of their own (the hint table,
@@ -468,7 +467,12 @@ CORE_CODECS: tuple[CodecEntry, ...] = (
         Codec.SNAPPY, _M.SNAPPY, _S.SNAPPY, magic=((0, b"\xff\x06\x00\x00sNaPpY"),)
     ),
     CodecEntry(
-        Codec.PBZX, _M.XZ, _S.PBZX, magic=((0, b"pbzx"),), also_decodes=(_M.LZMA2,)
+        Codec.PBZX,
+        _M.XZ,
+        _S("pbzx"),
+        magic=((0, b"pbzx"),),
+        also_decodes=(_M.LZMA2,),
+        package="archivey-package-formats",
     ),
     CodecEntry(Codec.LZO, _M.LZO),
     CodecEntry(Codec.UU, None, _S.UU, extensions=(".uue",)),
@@ -586,6 +590,9 @@ def register_core_backends(registry: BackendRegistry) -> None:
         register_entry(registry, entry, provider=CORE_PROVIDER)
     for entry in HINTED_FORMATS:
         register_hint(registry, entry)
+    # A method that a codec of archivey's own decodes too (pbzx holds xz) is no
+    # package's.
+    ours = {row.method for row in CORE_CODECS if row.package is None}
     for row in CORE_CODECS:
         if row.package is not None:
             register_codec_hint(
@@ -593,7 +600,7 @@ def register_core_backends(registry: BackendRegistry) -> None:
                 row.codec,
                 row.package,
                 stream=row.stream,
-                method=row.method,
+                method=None if row.method in ours else row.method,
                 extensions=row.extensions,
                 magic=row.magic,
             )

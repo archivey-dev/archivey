@@ -30,6 +30,7 @@ import contextlib
 import io
 import re
 import sys
+import tomllib
 import typing
 from pathlib import Path
 
@@ -48,7 +49,7 @@ from archivey.internal.streams.codecs import lzop_codec
 from archivey.types import ArchiveInfoExtra, MemberExtra, TarExtra
 from tests.iso_minimal import minimal_iso
 from tests.lzop_build import make_lzop
-from tests.test_pkg import _PRODUCT
+from tests.pkg_samples import PRODUCT as _PRODUCT
 
 REPO_SRC = Path(__file__).resolve().parents[1] / "src" / "archivey"
 PACKAGES_SRC = REPO_SRC.parents[1] / "packages" / "archivey-package-formats" / "src"
@@ -530,8 +531,17 @@ def test_a_handler_declares_the_keys_its_reader_sets(
 
 
 def test_a_packaged_handler_declares_the_keys_its_reader_sets() -> None:
-    rpm = pytest.importorskip("archivey_package_formats.rpm")
-    test_a_handler_declares_the_keys_its_reader_sets(rpm.RpmHandler, Path(rpm.__file__))
+    package = pytest.importorskip("archivey_package_formats")
+    manifest = Path(package.__file__).with_name("archivey-manifest.toml")
+    paths = [
+        table["handler"] for table in tomllib.loads(manifest.read_text())["format"]
+    ]
+    for path in paths:
+        handler = load(path)
+        assert isinstance(handler, type) and issubclass(handler, FormatHandler)
+        file = sys.modules[handler.__module__].__file__
+        assert file is not None
+        test_a_handler_declares_the_keys_its_reader_sets(handler, Path(file))
 
 
 def test_a_codec_handler_declares_the_keys_its_metadata_sets() -> None:

@@ -1125,7 +1125,7 @@ _UNTESTED: tuple[tuple[str, str], ...] = (
     ),
     (
         "pbzx",
-        "no corpus builder for pbzx; tests/test_pbzx.py seeks in a file",
+        "no corpus builder for pbzx; the package's own tests seek in a file",
     ),
     (
         "uu",
@@ -1156,11 +1156,17 @@ _UNTESTED: tuple[tuple[str, str], ...] = (
     ),
     (
         "xar",
-        "no corpus builder (needs bsdtar); tests/test_xar.py seeks inside members",
+        (
+            "no corpus builder (needs bsdtar); the package's own tests seek inside "
+            "members"
+        ),
     ),
     (
         "pkg",
-        "no corpus builder (needs pkgbuild); tests/test_pkg.py seeks inside members",
+        (
+            "no corpus builder (needs pkgbuild); the package's own tests seek inside "
+            "members"
+        ),
     ),
     (
         "cab",
@@ -1193,6 +1199,8 @@ _UNTESTED: tuple[tuple[str, str], ...] = (
     ),
 )
 
+# archivey's own compressed forms, and its packages'.
+_STREAMS = (*core_names(StreamFormat), StreamFormat("pbzx"))
 _UNTESTED_FORMATS = {
     ArchiveFormat.Z: "unix-compress",
     ArchiveFormat.LZMA_ALONE: "lzma-alone",
@@ -1201,35 +1209,27 @@ _UNTESTED_FORMATS = {
     ArchiveFormat.DMG: "udif",
     ArchiveFormat.MOZLZ4: "mozlz4",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.MOZLZ4): "mozlz4",
-    **{
-        ArchiveFormat(ContainerFormat.AR, stream): "ar"
-        for stream in core_names(StreamFormat)
-    },
-    **{
-        ArchiveFormat(ContainerFormat.CPIO, s): "cpio" for s in core_names(StreamFormat)
-    },
-    **{ArchiveFormat(ContainerFormat.DEB, s): "deb" for s in core_names(StreamFormat)},
+    **{ArchiveFormat(ContainerFormat.AR, stream): "ar" for stream in _STREAMS},
+    **{ArchiveFormat(ContainerFormat.CPIO, s): "cpio" for s in _STREAMS},
+    **{ArchiveFormat(ContainerFormat.DEB, s): "deb" for s in _STREAMS},
     ArchiveFormat.SQUASHFS: "squashfs",
     ArchiveFormat.BZIP3: "bzip3",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.BZIP3): "bzip3",
     ArchiveFormat.SNAPPY: "snappy",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.SNAPPY): "snappy",
-    ArchiveFormat.PBZX: "pbzx",
-    ArchiveFormat(ContainerFormat.TAR, StreamFormat.PBZX): "pbzx",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("pbzx")): "pbzx",
+    ArchiveFormat(ContainerFormat.TAR, StreamFormat("pbzx")): "pbzx",
     ArchiveFormat.UU: "uu",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.UU): "uu",
     ArchiveFormat.BASE64: "base64",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.BASE64): "base64",
-    ArchiveFormat.XAR: "xar",
-    ArchiveFormat.PKG: "pkg",
+    ArchiveFormat("xar"): "xar",
+    ArchiveFormat("pkg"): "pkg",
     ArchiveFormat.CAB: "cab",
     ArchiveFormat.LHA: "lha",
     ArchiveFormat.ARJ: "arj",
-    **{ArchiveFormat("rpm", s): "rpm" for s in core_names(StreamFormat)},
-    **{
-        ArchiveFormat(ContainerFormat.MAKESELF, s): "makeself"
-        for s in core_names(StreamFormat)
-    },
+    **{ArchiveFormat("rpm", s): "rpm" for s in _STREAMS},
+    **{ArchiveFormat(ContainerFormat.MAKESELF, s): "makeself" for s in _STREAMS},
 }
 
 

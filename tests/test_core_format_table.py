@@ -28,9 +28,7 @@ _HANDLER_MODULES = (
     "iso_reader",
     "lha_reader",
     "makeself_reader",
-    "pkg_reader",
     "squashfs_reader",
-    "xar_reader",
 )
 
 
@@ -128,8 +126,8 @@ def test_the_registry_has_the_table_declarations() -> None:
     trailers = {t.magic for t in registry.trailer_entries()}
     assert udif.KOLY_SIGNATURE in trailers
     assert b"cdsaencr" in trailers
-    refinements = registry.magic_refinements()[ArchiveFormat.XAR]
-    assert [fmt for fmt, _ in refinements] == [ArchiveFormat.PKG]
+    refinements = registry.magic_refinements()[ArchiveFormat("xar")]
+    assert [fmt for fmt, _ in refinements] == [ArchiveFormat("pkg")]
     lha_stub = [
         sig.magic
         for sig in registry.sfx_magic_entries()

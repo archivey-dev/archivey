@@ -1,18 +1,18 @@
 """The macOS installer package reader: a ``.pkg`` or ``.xip`` read as the files its
 payloads hold.
 
-A ``.pkg`` is a XAR archive (``xar_reader``). A component package holds ``Bom``,
+A ``.pkg`` is a XAR archive (:mod:`.xar`). A component package holds ``Bom``,
 ``PackageInfo``, ``Payload`` and often ``Scripts`` at its top; a product archive holds
 a ``Distribution`` and one folder per component package (``app.pkg/``) with those files
 inside. ``Payload`` and ``Scripts`` are CPIO archives, compressed with gzip or pbzx
-(Apple's chunked xz, ``StreamFormat.PBZX``). A ``.xip`` holds ``Metadata`` and
+(Apple's chunked xz, :mod:`.pbzx`). A ``.xip`` holds ``Metadata`` and
 ``Content``, a pbzx CPIO.
 
 The listing is what ``pkgutil --expand-full`` unpacks: each ``Payload``, ``Scripts``
 and ``Content`` member is listed as the files its CPIO holds, under a folder of the
 member's name (``app.pkg/Payload/Applications/App.app/...``), and every other member
 as it is (``Distribution``, ``PackageInfo``, ``Bom``). Opening the file with
-``format=ArchiveFormat.XAR`` gives the XAR members instead. A payload that is not one
+``format="xar"`` gives the XAR members instead. A payload that is not one
 of those CPIO forms is listed as it is: one stored with a XAR encoding archivey does not
 read or the configuration turns off, one whose first bytes are no gzip, pbzx or CPIO
 magic, or one whose first CPIO header cannot be read.
@@ -52,13 +52,6 @@ from archivey.formats import (
     collision_key,
     extracted_segments,
 )
-from archivey.internal.backends.xar_reader import (
-    _HEADER,
-    MAGIC,
-    XarReader,
-    _Inner,
-    _Location,
-)
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveFormat,
@@ -67,6 +60,13 @@ from archivey.types import (
     ExtractionPolicy,
     MemberType,
     StreamFormat,
+)
+from archivey_package_formats.xar import (
+    _HEADER,
+    MAGIC,
+    XarReader,
+    _Inner,
+    _Location,
 )
 
 # ``typing.override`` (Python 3.12) where there is one. A format written outside
@@ -104,9 +104,11 @@ _TOC_READ = 1 << 16
 # The most of the table of contents detection decodes from what it read.
 _TOC_PEEK = 1 << 18
 
+_CPIO = ContainerFormat("cpio")
+
 
 def is_package(peek: Callable[[int], bytes], name: str | None) -> bool:
-    """Whether a XAR is an installer package (``ReadBackend.MAGIC_REFINEMENTS``): by its
+    """Whether a XAR is an installer package (``refines`` in the manifest): by its
     name when it has a package's extension or ``.xar``, else by the names at the start
     of its table of contents. ``peek(end)`` returns the source's first ``end`` bytes,
     or on a forward-only source what detection already holds; this asks once for at
@@ -153,11 +155,11 @@ def _payload_folder(member: ArchiveMember) -> bool:
 
 def _inner_format(head: bytes) -> ArchiveFormat | None:
     if head.startswith(_GZIP_MAGIC):
-        return ArchiveFormat(ContainerFormat.CPIO, StreamFormat.GZIP)
+        return ArchiveFormat(_CPIO, StreamFormat.GZIP)
     if head.startswith(_PBZX_MAGIC):
-        return ArchiveFormat(ContainerFormat.CPIO, StreamFormat.PBZX)
+        return ArchiveFormat(_CPIO, StreamFormat("pbzx"))
     if head.startswith(_CPIO_MAGIC):
-        return ArchiveFormat.CPIO
+        return ArchiveFormat(_CPIO)
     return None
 
 
@@ -346,7 +348,7 @@ class PkgReader(XarReader):
 class PkgHandler(IndexedFormatHandler):
     """macOS installer packages (``.pkg``) and Xcode archives (``.xip``)."""
 
-    format = ArchiveFormat.PKG
+    format = ArchiveFormat("pkg")
     extensions = _PACKAGE_EXTENSIONS
     uses_encoding = True
     non_seekable_reason = "its files' data sit anywhere in the heap after the index"

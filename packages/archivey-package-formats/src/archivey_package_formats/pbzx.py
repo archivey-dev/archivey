@@ -20,11 +20,6 @@ Each xz chunk is decoded by archivey's own xz decoder, which
 dictionary each chunk's first block declares counted as plain xz counts its own. Nothing
 is held whole: a stored chunk passes through as it arrives, and an xz chunk is fed to
 liblzma as it arrives, so a chunk size the header declares allocates nothing.
-
-This module uses public archivey names only, as a codec outside archivey would: it
-leaves core with xar and pkg (``openspec/changes/plugin-platform``). Until the manifest
-exists, core's codec table names :class:`PbzxHandler` and loads it on the first decode
-(``internal/streams/codecs/core_handler.py``).
 """
 
 from __future__ import annotations
@@ -220,9 +215,7 @@ class PbzxDecompressor:
 class PbzxHandler(CodecHandler):
     """Apple's pbzx streams: xz chunks, or stored ones, behind a chunk size."""
 
-    # No ``stream_format``: pbzx keeps the built-in ``StreamFormat.PBZX``, which a
-    # handler cannot declare and ``register_codec`` would refuse. Core's table gives
-    # it (``core_handler``).
+    stream_format = StreamFormat("pbzx")
     magic = (Magic(0, PBZX_MAGIC),)
     # The stream ends at its short chunk, or with the input: nothing continues it.
     concatenated = False

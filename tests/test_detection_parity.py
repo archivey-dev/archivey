@@ -21,10 +21,11 @@ from archivey.detection_cost import BALANCED_BUDGET
 from archivey.exceptions import StreamNotSeekableError
 from archivey.internal.registry import _longer_signatures_first
 from archivey.types import MagicSignature
+from tests.conftest import requires
 from tests.detection_cost_util import within_budget
+from tests.pkg_samples import PRODUCT as _PRODUCT
 from tests.streams_util import NonSeekableBytesIO
 from tests.test_ar import _ar
-from tests.test_pkg import _PRODUCT
 from tests.xar_util import XarFile, write_xar
 
 DEB_FIXTURE = Path(__file__).parent / "fixtures" / "deb" / "hello-xz.deb"
@@ -35,6 +36,15 @@ _SAMPLES = {
     "pkg": _PRODUCT,
     "xar": write_xar([XarFile("a.txt", b"hello")]),
 }
+_SAMPLE_CASES = [
+    pytest.param(
+        sample,
+        marks=[requires("archivey_package_formats")]
+        if sample in ("pkg", "xar")
+        else [],
+    )
+    for sample in _SAMPLES
+]
 _NAMES = [None, "x.deb", "x.a", "x.pkg", "x.xar", "x"]
 
 
@@ -47,14 +57,14 @@ def _expected(sample: str, name: str | None) -> ArchiveFormat:
     if sample == "ar":
         return ArchiveFormat.AR
     if name == "x.xar":
-        return ArchiveFormat.XAR
+        return ArchiveFormat("xar")
     if name == "x.pkg":
-        return ArchiveFormat.PKG
-    return ArchiveFormat.PKG if sample == "pkg" else ArchiveFormat.XAR
+        return ArchiveFormat("pkg")
+    return ArchiveFormat("pkg") if sample == "pkg" else ArchiveFormat("xar")
 
 
 @pytest.mark.parametrize("name", _NAMES, ids=lambda n: n or "unnamed")
-@pytest.mark.parametrize("sample", list(_SAMPLES))
+@pytest.mark.parametrize("sample", _SAMPLE_CASES)
 def test_detect_and_open_agree(tmp_path: Path, sample: str, name: str | None) -> None:
     data = _SAMPLES[sample]
     if name is None:
@@ -71,7 +81,7 @@ def test_detect_and_open_agree(tmp_path: Path, sample: str, name: str | None) ->
         assert reader.format == info.format
 
 
-@pytest.mark.parametrize("sample", list(_SAMPLES))
+@pytest.mark.parametrize("sample", _SAMPLE_CASES)
 def test_a_forward_only_source_reads_the_same_or_is_refused(sample: str) -> None:
     """deb and ar read in one pass, so a pipe reads them as a file would; xar keeps
     its table of contents at the start but its data by offset, so it is refused."""
@@ -87,7 +97,7 @@ def test_a_forward_only_source_reads_the_same_or_is_refused(sample: str) -> None
 def test_a_longer_signature_goes_ahead_of_the_one_it_refines() -> None:
     short = MagicSignature(0, b"!<arch>\n", ArchiveFormat.AR)
     long = MagicSignature(0, b"!<arch>\ndebian-binary   ", ArchiveFormat.DEB)
-    other = MagicSignature(0, b"xar!", ArchiveFormat.XAR)
+    other = MagicSignature(0, b"xar!", ArchiveFormat("xar"))
     later = MagicSignature(0x8001, b"CD001", ArchiveFormat.ISO)
     assert _longer_signatures_first([other, short, later, long]) == [
         other,

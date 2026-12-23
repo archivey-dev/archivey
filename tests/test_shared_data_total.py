@@ -116,16 +116,16 @@ _BUILDERS = {
     "tar-symlinks": lambda count: _tar_links(count, tarfile.SYMTYPE),
 }
 _FORMATS = {
-    "xar-stored": ArchiveFormat.XAR,
-    "xar-gzip": ArchiveFormat.XAR,
+    "xar-stored": ArchiveFormat("xar"),
+    "xar-gzip": ArchiveFormat("xar"),
     "iso": ArchiveFormat.ISO,
     "rpm": ArchiveFormat("rpm"),
     "tar-hardlinks": ArchiveFormat.TAR_GZ,
     "tar-symlinks": ArchiveFormat.TAR_GZ,
 }
 _CASES = [
-    pytest.param("xar-stored"),
-    pytest.param("xar-gzip"),
+    pytest.param("xar-stored", marks=requires("archivey_package_formats")),
+    pytest.param("xar-gzip", marks=requires("archivey_package_formats")),
     pytest.param("iso", marks=requires("pycdlib")),
     pytest.param("rpm", marks=requires("archivey_package_formats")),
     pytest.param("tar-hardlinks"),
@@ -175,12 +175,10 @@ def test_a_pass_over_members_sharing_data_stops_at_the_archive_ratio(
                 stream.read()
 
 
-@pytest.mark.parametrize("case", ["xar-stored", "xar-gzip", "iso"])
+@pytest.mark.parametrize("case", _PASS_CASES)
 def test_extracting_members_sharing_data_stops_at_the_archive_ratio(
     case: str, tmp_path: Path
 ) -> None:
-    if case == "iso":
-        pytest.importorskip("pycdlib")
     raw = _BUILDERS[case](_SHARERS)
     with (
         _open(case, raw, _TIGHT) as reader,

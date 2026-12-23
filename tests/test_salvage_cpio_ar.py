@@ -27,6 +27,7 @@ from archivey.diagnostics import RegionSkippedContext, SalvageScanContext
 from archivey.exceptions import CorruptionError, TruncatedError
 from archivey.internal.base_reader import BaseArchiveReader
 from archivey.internal.salvage import requesting_salvage
+from tests.conftest import requires
 from tests.salvage_util import SALVAGE, salvage_kwargs, with_salvage
 
 # CPIO --------------------------------------------------------------------------------
@@ -895,13 +896,14 @@ def test_cpio_gz_salvage_decodes_the_layer_a_bounded_number_of_times(
     assert "No CPIO header at offset 212" in str(report.error)
 
 
+@requires("archivey_package_formats")
 def test_a_cpio_inside_another_archive_names_the_forward_only_reader() -> None:
     """A package's CPIO payload is read forward only, so it records
     ``SALVAGE_UNAVAILABLE`` with the reason that says so."""
     import io
 
     from archivey.diagnostics import SalvageUnavailableContext
-    from tests.test_pkg import _PRODUCT
+    from tests.pkg_samples import PRODUCT as _PRODUCT
 
     with open_archive(io.BytesIO(_PRODUCT), config=SALVAGE) as reader:
         reader.members()

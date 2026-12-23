@@ -1238,6 +1238,7 @@ def _register_core_formats() -> None:
             return
         from archivey.internal import autoload, format_args
         from archivey.internal.format_table import register_core_backends
+        from archivey.internal.streams.codecs.registry import save_codec_state
 
         loaded = False
         try:
@@ -1248,6 +1249,7 @@ def _register_core_formats() -> None:
                         # In this order: the first writes ``_readers`` whole too.
                         _registry.save_plugin_state(),
                         _registry.save_builtin_state(),
+                        save_codec_state(),
                         autoload.save(switch=False),
                     ),
                     dict(format_args._plugin_spellings),

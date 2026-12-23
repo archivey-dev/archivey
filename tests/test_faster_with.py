@@ -57,9 +57,9 @@ def test_payload_and_member_containers_report_rapidgzip(
     codecs, so they gain from rapidgzip too; makeself's lzop payload from
     compress-utils."""
     _absent(monkeypatch, OptionalLibrary.RAPIDGZIP, OptionalLibrary.COMPRESS_UTILS)
-    formats = [ArchiveFormat.XAR, ArchiveFormat.PKG, ArchiveFormat.DEB]
+    formats = [ArchiveFormat.DEB]
     if has_package("archivey_package_formats"):
-        formats.append(ArchiveFormat("rpm"))
+        formats += [ArchiveFormat(name) for name in ("rpm", "xar", "pkg")]
     for fmt in formats:
         assert _names(fmt) == ["rapidgzip"], fmt
     assert _names(ArchiveFormat.MAKESELF) == ["rapidgzip", "compress_utils"]

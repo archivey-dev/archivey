@@ -1133,7 +1133,10 @@ def _decode_capped(cap: int) -> ArchiveyConfig:
 
 @pytest.mark.parametrize(
     "data",
-    [_pkg_of(4, 400_000), _deb_of_headers(1_200)],
+    [
+        pytest.param(_pkg_of(4, 400_000), marks=requires("archivey_package_formats")),
+        _deb_of_headers(1_200),
+    ],
     ids=["pkg", "deb"],
 )
 def test_one_listing_charges_what_its_nested_readers_decode(data: bytes) -> None:
@@ -1153,7 +1156,11 @@ def test_one_listing_charges_what_its_nested_readers_decode(data: bytes) -> None
 @pytest.mark.parametrize(
     ("data", "names"),
     [
-        (_pkg_of(2, 400_000), ["a0.pkg/Payload/f0", "a1.pkg/Payload/f1"]),
+        pytest.param(
+            _pkg_of(2, 400_000),
+            ["a0.pkg/Payload/f0", "a1.pkg/Payload/f1"],
+            marks=requires("archivey_package_formats"),
+        ),
         (_deb_of(400_000), ["DEBIAN/control", "usr/f"]),
     ],
     ids=["pkg", "deb"],

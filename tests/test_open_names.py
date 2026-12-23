@@ -127,11 +127,15 @@ def test_what_the_enums_did_still_works_and_warns() -> None:
         "iterating over": (
             lambda: list(ContainerFormat),
             # The constants that moved to a package too, for the same one release.
-            [*core_names(ContainerFormat), ContainerFormat("rpm")],
+            [
+                *core_names(ContainerFormat),
+                *(ContainerFormat(name) for name in ("rpm", "xar", "pkg")),
+            ],
         ),
         "len(StreamFormat)": (
             lambda: len(StreamFormat),
-            len(core_names(StreamFormat)),
+            # pbzx's constant counts too, for the same release.
+            len(core_names(StreamFormat)) + 1,
         ),
         "ContainerFormat['SEVEN_Z']": (
             lambda: ContainerFormat["SEVEN_Z"],

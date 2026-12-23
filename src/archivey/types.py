@@ -138,15 +138,18 @@ class ContainerFormat(OpenName):
     SQUASHFS: ClassVar[ContainerFormat] = core_name("squashfs")
     """A SquashFS 4.0 filesystem image: a snap package or a live system's root, for
     example. Needs a source that can seek."""
-    XAR: ClassVar[ContainerFormat] = core_name("xar")
-    """A XAR archive (``.xar``), listed as the archive holds it: a macOS installer
-    package's ``Payload`` is one member, not expanded. Needs a source that can seek."""
-    PKG: ClassVar[ContainerFormat] = core_name("pkg")
-    """A macOS installer package (``.pkg``) or Xcode ``.xip``: a XAR archive whose
-    ``Payload``, ``Scripts`` and ``Content`` members are listed as the files they hold,
-    under ``Payload/``, ``Scripts/`` and ``Content/``, as ``pkgutil --expand-full``
-    unpacks a package. ``format=ArchiveFormat.XAR`` reads the XAR layer instead.
-    Needs a source that can seek."""
+    XAR: ClassVar[ContainerFormat] = moved_name(
+        "xar", package="archivey-package-formats", instead='ContainerFormat("xar")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads XAR archives and has
+    their constant, ``archivey_package_formats.XAR``. Write ``ContainerFormat("xar")``
+    here."""
+    PKG: ClassVar[ContainerFormat] = moved_name(
+        "pkg", package="archivey-package-formats", instead='ContainerFormat("pkg")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` reads macOS installer
+    packages and has their constant, ``archivey_package_formats.PKG``. Write
+    ``ContainerFormat("pkg")`` here."""
     CAB: ClassVar[ContainerFormat] = core_name("cab")
     """A Microsoft cabinet (``.cab``): Windows updates, drivers and installer
     payloads. Stored, MSZIP and LZX folders are read; needs a source that can seek."""
@@ -216,10 +219,11 @@ class StreamFormat(OpenName):
     or ``compress-utils`` makes it faster when installed, and ``google-crc32c`` or
     ``crc32c`` speeds up the checksum. Hadoop's ``.snappy`` and raw Snappy have no
     signature and are not read."""
-    PBZX: ClassVar[StreamFormat] = core_name("pbzx")
-    """Apple's pbzx framing: xz chunks, or chunks stored as they are, behind a chunk
-    size. A macOS ``.pkg`` stores its ``Payload`` this way, and a ``.xip`` its
-    ``Content``, each around a CPIO archive."""
+    PBZX: ClassVar[StreamFormat] = moved_name(
+        "pbzx", package="archivey-package-formats", instead='StreamFormat("pbzx")'
+    )
+    """Deprecated: the package ``archivey-package-formats`` decodes pbzx. Write
+    ``StreamFormat("pbzx")`` here."""
     UU: ClassVar[StreamFormat] = core_name("uu")
     """uuencoded files (``.uu``, ``.uue``), including the ``begin-base64`` variant
     ``uuencode -m`` writes. Text before the ``begin`` line (a mail or news post's
@@ -423,7 +427,12 @@ ArchiveFormat.LZOP = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.LZOP
 ArchiveFormat.MOZLZ4 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.MOZLZ4)
 ArchiveFormat.SNAPPY = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.SNAPPY)
 ArchiveFormat.BZIP3 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BZIP3)
-ArchiveFormat.PBZX = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.PBZX)
+ArchiveFormat.PBZX = moved_constant(
+    "ArchiveFormat.PBZX",
+    ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("pbzx")),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.PBZX",
+)
 ArchiveFormat.UU = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.UU)
 ArchiveFormat.BASE64 = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat.BASE64)
 ArchiveFormat.SEVEN_Z = ArchiveFormat(
@@ -446,8 +455,18 @@ ArchiveFormat.MAKESELF = ArchiveFormat(
 ArchiveFormat.SQUASHFS = ArchiveFormat(
     ContainerFormat.SQUASHFS, StreamFormat.UNCOMPRESSED
 )
-ArchiveFormat.XAR = ArchiveFormat(ContainerFormat.XAR, StreamFormat.UNCOMPRESSED)
-ArchiveFormat.PKG = ArchiveFormat(ContainerFormat.PKG, StreamFormat.UNCOMPRESSED)
+ArchiveFormat.XAR = moved_constant(
+    "ArchiveFormat.XAR",
+    ArchiveFormat("xar"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.XAR",
+)
+ArchiveFormat.PKG = moved_constant(
+    "ArchiveFormat.PKG",
+    ArchiveFormat("pkg"),
+    package="archivey-package-formats",
+    instead="archivey_package_formats.PKG",
+)
 ArchiveFormat.CAB = ArchiveFormat(ContainerFormat.CAB, StreamFormat.UNCOMPRESSED)
 ArchiveFormat.LHA = ArchiveFormat(ContainerFormat.LHA, StreamFormat.UNCOMPRESSED)
 ArchiveFormat.ARJ = ArchiveFormat(ContainerFormat.ARJ, StreamFormat.UNCOMPRESSED)

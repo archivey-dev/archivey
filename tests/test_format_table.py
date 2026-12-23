@@ -25,6 +25,7 @@ from archivey.internal.format_table import (
     stream_methods,
 )
 from archivey.internal.open_names import core_names
+from archivey.internal.registry import get_registry
 from archivey.internal.streams.codecs.base import Codec
 from archivey.types import (
     ArchiveFormat,
@@ -99,13 +100,17 @@ def test_a_lazy_check_names_the_function_it_stands_for() -> None:
 def test_every_core_codec_has_one_entry_in_its_order() -> None:
     from archivey.internal.streams.codecs.registry import stream_codecs
 
-    assert [e.codec for e in CORE_CODECS] == [c.codec for c in stream_codecs()]
+    get_registry()
+    # A codec that a package decodes comes after archivey's own.
+    ordered = sorted(CORE_CODECS, key=lambda e: e.package is not None)
+    assert [e.codec for e in ordered] == [c.codec for c in stream_codecs()]
 
 
 @pytest.mark.parametrize("entry", CORE_CODECS, ids=lambda e: e.codec.name)
 def test_a_codec_entry_says_what_its_codec_declares(entry: CodecEntry) -> None:
     from archivey.internal.streams.codecs.registry import stream_codec
 
+    get_registry()  # a codec that a package decodes has its place from then on
     codec = stream_codec(entry.codec)
     assert entry.stream == codec.stream_format
     assert entry.extensions == codec.extension_aliases
@@ -132,7 +137,7 @@ def test_the_method_each_whole_file_compression_runs() -> None:
         s.UNIX_COMPRESS: m.LZW,
         s.BZIP3: m.BZIP3,
         s.SNAPPY: m.SNAPPY,
-        s.PBZX: m.XZ,
+        s("pbzx"): m.XZ,
     }
 
 
@@ -156,15 +161,19 @@ def test_the_codecs_with_a_speed_up_each_container_s_reader_uses() -> None:
         c.SEVEN_Z: (Codec.DEFLATE, Codec.BZIP2),
         c.ZIP: (Codec.DEFLATE, Codec.BZIP2),
         c.SQUASHFS: (Codec.LZO,),
-        c.XAR: (Codec.ZLIB, Codec.BZIP2),
-        c.PKG: (Codec.ZLIB, Codec.BZIP2, Codec.GZIP),
         c.DEB: (Codec.GZIP, Codec.BZIP2),
         c.MAKESELF: (Codec.GZIP, Codec.BZIP2, Codec.LZOP),
     }
     for container in core_names(c):
         assert container_speedup_codecs(container) == expected.get(container, ())
-    # A format that a package of archivey's reads: the hint table has them.
-    assert container_speedup_codecs(c("rpm")) == (Codec.GZIP, Codec.BZIP2)
+    # Formats that a package of archivey's reads: the hint table has them.
+    hinted = {
+        "rpm": (Codec.GZIP, Codec.BZIP2),
+        "xar": (Codec.ZLIB, Codec.BZIP2),
+        "pkg": (Codec.ZLIB, Codec.BZIP2, Codec.GZIP),
+    }
+    for name, codecs in hinted.items():
+        assert container_speedup_codecs(c(name)) == codecs
 
 
 def test_a_module_entry_s_format_is_the_one_its_backend_reads() -> None:

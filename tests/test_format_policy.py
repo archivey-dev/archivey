@@ -12,6 +12,7 @@ import dataclasses
 import gzip
 import io
 import pickle
+import re
 import tarfile
 import warnings
 import zipfile
@@ -60,6 +61,8 @@ from archivey.internal.format_adapter import registration_scope
 from archivey.internal.format_table import replaceable_containers
 from archivey.internal.open_names import core_names
 from archivey.types import OptionalLibrary
+from tests.conftest import requires
+from tests.pkg_samples import PRODUCT as _PKG
 from tests.test_codec_api import TAR_TOY, TOY, ToyHandler, toy_compress
 from tests.test_format_api import _ENTRIES, _MAGIC, _plugin_with, build_toya
 from tests.test_format_api_sequential import (
@@ -70,7 +73,6 @@ from tests.test_format_api_sequential import (
     build_toys,
 )
 from tests.test_iso_raw_sectors import _image as _raw_sector_image
-from tests.test_pkg import _PRODUCT as _PKG
 from tests.test_sfx import _pe_stub
 
 C = ContainerFormat
@@ -270,13 +272,16 @@ def test_one_refusal_names_every_entry_to_change(
     assert expected in refusal
 
 
+@requires("archivey_package_formats")
 def test_a_refinement_the_policy_leaves_out_is_refused_by_name() -> None:
     """A ``.pkg`` is a XAR with a package inside. A policy that allows XAR only refuses
     it as the package it is, and does not read it as its base format."""
-    config = _config(only={C.XAR})
+    config = _config(only={C("xar")})
     data = _PKG
-    assert detect_format(io.BytesIO(data), config=config).format == ArchiveFormat.PKG
-    with pytest.raises(UnsupportedFeatureError, match="ContainerFormat.PKG"):
+    assert detect_format(io.BytesIO(data), config=config).format == ArchiveFormat("pkg")
+    with pytest.raises(
+        UnsupportedFeatureError, match=re.escape("ContainerFormat('pkg')")
+    ):
         open_archive(io.BytesIO(data), config=config)
 
 
@@ -926,7 +931,7 @@ def test_the_containers_a_plugin_can_replace() -> None:
         C.RAR,
         C.ISO,
         C.SQUASHFS,
-        C.XAR,
+        C("xar"),
         C.CAB,
         C.LHA,
         C.ARJ,

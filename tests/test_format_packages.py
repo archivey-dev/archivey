@@ -22,16 +22,20 @@ import pytest
 from archivey import (
     ArchiveFormat,
     ContainerFormat,
+    StreamFormat,
     detect_format,
     format_availability,
 )
-from archivey.internal.format_table import HINTED_FORMATS
+from archivey.internal.format_table import CORE_CODECS, HINTED_FORMATS, HandlerEntry
 from archivey.internal.manifest import read_manifest
 from tests.conftest import has_package
 from tests.rpm_builder import RpmFile, RpmPackage, build_rpm
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RPM = ArchiveFormat("rpm")
+XAR = ArchiveFormat("xar")
+PKG = ArchiveFormat("pkg")
+PBZX = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("pbzx"))
 
 
 def _project(path: Path) -> dict[str, Any]:
@@ -63,21 +67,51 @@ def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
     manifest = read_manifest(path.read_bytes(), package=module)
     assert manifest.compatible
     hinted = [
-        dataclasses.replace(hint, handler="", speedup_codecs=())
+        dataclasses.replace(hint, handler="", speedup_codecs=(), replaceable=False)
         for hint in HINTED_FORMATS
         if hint.handler == name
     ]
-    assert hinted == [dataclasses.replace(e, handler="") for e in manifest.formats]
+    assert hinted == [_without_code(entry) for entry in manifest.formats]
+
+
+def _without_code(entry: HandlerEntry) -> HandlerEntry:
+    """The entry without the paths of the package's code. archivey's copy has none: a
+    format that refines another goes by its extensions there."""
+    refines = tuple((base, "") for base, _ in entry.refines)
+    return dataclasses.replace(entry, handler="", refines=refines)
+
+
+@each_package
+def test_the_codec_table_says_what_the_manifest_says(name: str) -> None:
+    """The same for the compressed file types a package decodes. ``codec``, ``method``
+    and ``also_decodes`` are archivey's alone."""
+    module = _module(name)
+    path = PACKAGES[name] / "src" / module / "archivey-manifest.toml"
+    manifest = read_manifest(path.read_bytes(), package=module)
+    hinted = [
+        (row.stream, row.extensions, row.magic)
+        for row in CORE_CODECS
+        if row.package == name
+    ]
+    declared = [
+        (codec.name, codec.extensions, codec.magic)
+        for codec in manifest.codecs
+        if isinstance(codec.name, StreamFormat)
+    ]
+    assert hinted == declared
 
 
 def test_every_hinted_format_has_a_package_here() -> None:
     assert {hint.handler for hint in HINTED_FORMATS} == set(PACKAGES)
+    assert {row.package for row in CORE_CODECS if row.package} <= set(PACKAGES)
 
 
 def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
-    """The hint table is that place, with the deprecated constants. A second one (a list
-    of containers, a check on a name) would be a rule no other plugin gets."""
+    """The format table is that place, with the deprecated constants and the ``Codec``
+    keys of its codec rows (``base.py``). A second one (a list of containers, a check
+    on a name) would be a rule no other plugin gets."""
     names = {hint.format.container.value for hint in HINTED_FORMATS}
+    names |= {row.stream.value for row in CORE_CODECS if row.package and row.stream}
     found = []
     for path in sorted((REPO_ROOT / "src" / "archivey").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -86,7 +120,7 @@ def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
                 and node.attr in {name.upper() for name in names}
             ):
                 found.append(path.name)
-    assert sorted(set(found)) == ["format_table.py", "types.py"]
+    assert sorted(set(found)) == ["base.py", "format_table.py", "types.py"]
 
 
 # -- an archivey without the package ---------------------------------------------------
@@ -139,8 +173,13 @@ def test_an_rpm_without_the_package_is_refused_by_name(tmp_path: Path) -> None:
             ContainerFormat("rpm"),
             'ContainerFormat("rpm")',
         ),
+        (lambda: ArchiveFormat.XAR, XAR, "archivey_package_formats.XAR"),
+        (lambda: ContainerFormat.XAR, XAR.container, 'ContainerFormat("xar")'),
+        (lambda: ArchiveFormat.PKG, PKG, "archivey_package_formats.PKG"),
+        (lambda: ContainerFormat.PKG, PKG.container, 'ContainerFormat("pkg")'),
+        (lambda: ArchiveFormat.PBZX, PBZX, "archivey_package_formats.PBZX"),
+        (lambda: StreamFormat.PBZX, PBZX.stream, 'StreamFormat("pbzx")'),
     ],
-    ids=["archive-format", "container-format"],
 )
 def test_a_moved_constant_works_and_warns(
     read: Callable[[], object], value: object, instead: str

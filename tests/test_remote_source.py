@@ -53,6 +53,7 @@ from archivey.internal.remote import (  # noqa: E402
 )
 from archivey.internal.source import seeks_to_end_are_cheap  # noqa: E402
 from archivey.internal.volumes import ConcatenatedFile  # noqa: E402
+from tests.conftest import requires  # noqa: E402
 from tests.sample_archives import (  # noqa: E402
     corpus_archive_path,
     skip_unless_runnable,
@@ -1309,6 +1310,7 @@ def test_a_raw_sector_images_ranges_name_raw_sectors(monkeypatch: pytest.MonkeyP
     assert hints == [(sector * 2352, (sector + sectors) * 2352)]
 
 
+@requires("archivey_package_formats")
 @pytest.mark.parametrize("encoding", ["none", "gzip"])
 def test_a_plugin_view_is_hinted_without_ranges(
     encoding: str, monkeypatch: pytest.MonkeyPatch

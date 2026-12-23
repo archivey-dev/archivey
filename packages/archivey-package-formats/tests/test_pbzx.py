@@ -15,6 +15,8 @@ import struct
 import zlib
 
 import pytest
+from archivey_package_formats import PBZX
+from archivey_package_formats.pbzx import PbzxHandler
 
 from archivey import (
     ArchiveFormat,
@@ -37,7 +39,6 @@ from archivey.exceptions import (
 )
 from archivey.formats import CodecCall, CodecHandler, Decompressor
 from archivey.internal.streams.codecs import decoder_child
-from archivey.internal.streams.codecs.pbzx_codec import PbzxHandler
 from archivey.internal.streams.codecs.registry import single_file_codec
 from tests.pbzx_util import make_pbzx, odc_cpio
 
@@ -70,14 +71,16 @@ def test_streams_read_back(size: int, store: bool | None) -> None:
 
 def test_detected_by_its_magic() -> None:
     blob = make_pbzx(b"hello", chunk=_CHUNK)
-    assert detect_format(io.BytesIO(blob)).format == ArchiveFormat.PBZX
+    assert detect_format(io.BytesIO(blob)).format == PBZX
 
 
 def test_a_cpio_inside_lists_as_a_cpio() -> None:
     """A ``.pkg`` Payload taken out of its package opens as the CPIO it holds."""
     payload = make_pbzx(odc_cpio([("./a", b"A" * 9000), ("./b", b"b")]), chunk=_CHUNK)
     with open_archive(io.BytesIO(payload)) as archive:
-        assert archive.format == ArchiveFormat(ContainerFormat.CPIO, StreamFormat.PBZX)
+        assert archive.format == ArchiveFormat(
+            ContainerFormat.CPIO, StreamFormat("pbzx")
+        )
         assert [m.name for m in archive.members()] == ["a", "b"]
         assert archive.read("a") == b"A" * 9000
 
@@ -213,13 +216,12 @@ def test_an_xz_chunk_notes_its_declared_dictionary() -> None:
         assert reader._resource_usage().decoder_memory == 8 << 20  # xz preset 6
 
 
-def test_the_core_entry_declares_what_the_handler_does() -> None:
-    """Core's entry holds the handler's declarations, so detection needs no import of
-    the handler: they must agree."""
-    entry = single_file_codec(StreamFormat.PBZX)
+def test_the_registered_codec_declares_what_the_handler_does() -> None:
+    """The entry archivey looks pbzx up by holds what the handler says."""
+    entry = single_file_codec(StreamFormat("pbzx"))
     assert entry is not None
     assert issubclass(PbzxHandler, CodecHandler)
-    assert entry.stream_format is StreamFormat.PBZX
+    assert entry.stream_format == StreamFormat("pbzx")
     assert [(m.offset, m.magic) for m in entry.magic] == [
         (m.offset, m.data) for m in PbzxHandler.magic
     ]
@@ -266,7 +268,7 @@ def test_a_core_xz_decompressor_keeps_to_the_calls_limits() -> None:
         _decode_all(decompressor, big_dictionary)
 
 
-@pytest.mark.parametrize("fmt", [StreamFormat.GZIP, StreamFormat.PBZX])
+@pytest.mark.parametrize("fmt", [StreamFormat.GZIP, StreamFormat("pbzx")])
 def test_a_core_decompressor_serves_xz_only(fmt: StreamFormat) -> None:
     with pytest.raises(ArchiveyUsageError, match="StreamFormat.XZ only"):
         CodecCall().core_decompressor(fmt)

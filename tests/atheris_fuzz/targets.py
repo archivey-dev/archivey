@@ -309,7 +309,7 @@ def xar_open_one(data: bytes) -> None:
     XML, the TOC checksum, then each file's encoded data and its checksum."""
     try:
         with open_archive(
-            io.BytesIO(data), format=ArchiveFormat.XAR, config=_FUZZ_CONFIG
+            io.BytesIO(data), format=ArchiveFormat("xar"), config=_FUZZ_CONFIG
         ) as arc:
             _sample_seekable(
                 arc, max_reads=_MAX_MEMBER_READS, max_bytes=_MAX_ZIP_READ_BYTES

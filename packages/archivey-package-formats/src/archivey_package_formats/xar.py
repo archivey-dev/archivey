@@ -1,5 +1,5 @@
 """An XAR reader (``.xar``; also the XAR layer of a macOS ``.pkg`` or ``.xip`` under
-``format=ArchiveFormat.XAR``), written against ``archivey.formats``.
+``format="xar"``), written against ``archivey.formats``.
 
 The layout, from Apple's ``xar`` sources (``include/xar.h.in``, ``lib/archive.c``) and
 libarchive's ``archive_read_support_format_xar.c``: a big-endian header (``xar!``, its
@@ -16,7 +16,7 @@ decoded and by ``max_members`` while it is parsed, and checks its checksum. The 
 parsed with expat, refusing a document type declaration, so no entity is ever
 expanded. A member's data is decoded through archivey's codecs, refusing any byte
 after the end of its stream, and checked against its extracted checksum. This reader
-lists a package's ``Payload`` (a gzip or pbzx CPIO) as one file; ``pkg_reader`` expands
+lists a package's ``Payload`` (a gzip or pbzx CPIO) as one file; :mod:`.pkg` expands
 it. Handbook page: ``dev-docs/formats/xar.md``.
 """
 
@@ -478,7 +478,7 @@ def _timestamp(text: str) -> datetime | None:
 
 
 class _Inner(NamedTuple):
-    """A file a package payload holds (``pkg_reader``): the payload's own member and
+    """A file a package payload holds (:mod:`.pkg`): the payload's own member and
     locator, and the format of the archive inside it."""
 
     payload: ArchiveMember
@@ -490,7 +490,7 @@ class _Location(NamedTuple):
     data: _Data | None
     """``None`` for a member with no data, which opens empty."""
     inner: _Inner | None = None
-    """Set for a file a package payload holds (``pkg_reader``)."""
+    """Set for a file a package payload holds (:mod:`.pkg`)."""
 
 
 class XarReader(IndexedReader[_Location]):
@@ -773,9 +773,9 @@ def _empty() -> io.BytesIO:
 
 class XarHandler(IndexedFormatHandler):
     """XAR archives (``.xar``), listed as the archive holds them. A macOS ``.pkg`` or
-    ``.xip`` is a XAR too, read with its payloads expanded by ``pkg_reader``."""
+    ``.xip`` is a XAR too, read with its payloads expanded by :mod:`.pkg`."""
 
-    format = ArchiveFormat.XAR
+    format = ArchiveFormat("xar")
     extensions = (".xar",)
     magic = (Magic(0, MAGIC + b"\0"),)
     uses_encoding = True

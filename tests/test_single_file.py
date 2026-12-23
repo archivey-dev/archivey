@@ -1155,7 +1155,7 @@ _SINGLE_FILE_CODECS = {
     ".mozlz4": (_mozlz4_compress, (requires("lz4"),)),
     ".bz3": (_bzip3_compress, (requires("bz3"),)),
     ".sz": (_snappy_frame, ()),
-    ".pbzx": (make_pbzx, ()),
+    ".pbzx": (make_pbzx, (requires("archivey_package_formats"),)),
     ".uu": (_uu_encode, ()),
     ".b64": (_base64_encode, ()),
 }
