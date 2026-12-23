@@ -1064,10 +1064,8 @@ advancing a closed pass SHALL end the iteration. Closing a pass that is executin
 logic; `open()` SHALL keep returning `ArchiveStream` after following.
 
 **Hardlinks (positional):** most recent matching target **strictly before** the
-link (TAR/RAR5 model). Malformed later-only source: RA falls back to the later
-member (extraction recovers — see `format-tar`); streaming cannot resolve forward
-and fails per `OnError`. Modes SHALL agree on hardlink resolution for the same
-archive.
+link (TAR/RAR5 model). A link whose only such member comes later has no target.
+Modes SHALL agree on hardlink resolution for the same archive.
 
 **Symlinks:** RA → the current matching target (the last overall, except where
 `get()` says otherwise); streaming → latest seen so far
@@ -1126,7 +1124,7 @@ that one `open()` operation.
 | Hardlink → `../a` or `/../a`, archive holds a member of that name | Resolves to that member |
 | Duplicate names, hardlink | Most recent occurrence strictly before the link |
 | Duplicate names, symlink (RA) | The current occurrence (the last overall, except as for `get()`) |
-| Hardlink source only later | No target in either mode, in every format (`LinkTargetNotFoundError`): a hardlink refers to an earlier member, as `tar(1)` and `unrar` treat it (`format-tar`, `format-rar`) |
+| Hardlink source only later | No target in either mode, in every format (`LinkTargetNotFoundError`): a hardlink refers to an earlier member, as `tar(1)` and `unrar` treat it |
 | Two distinct same-named members on one chain | Not a cycle (id-based tracking) |
 
 ### Requirement: Context-manager and close lifecycle

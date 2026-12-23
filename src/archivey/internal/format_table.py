@@ -459,7 +459,7 @@ def replaceable_containers() -> frozenset[ContainerFormat]:
     ones an indexed plugin can read. TAR, ar, CPIO and RAW_STREAM read in one pass, and
     DIRECTORY is not a file."""
     return frozenset(
-        _core_container(entry.format)
+        entry.format.container
         for entry in CORE_FORMATS
         if entry.replaceable and entry.format is not None
     )
@@ -468,23 +468,16 @@ def replaceable_containers() -> frozenset[ContainerFormat]:
 @functools.cache
 def _speedup_codecs() -> Mapping[ContainerFormat, tuple[Codec, ...]]:
     return {
-        _core_container(entry.format): entry.speedup_codecs
+        entry.format.container: entry.speedup_codecs
         for entry in CORE_FORMATS
         if entry.speedup_codecs and entry.format is not None
     }
 
 
-def container_speedup_codecs(container: object) -> tuple[Codec, ...]:
+def container_speedup_codecs(container: ContainerFormat) -> tuple[Codec, ...]:
     """The ``speedup_codecs`` of the entry that reads ``container``. The format's own
     stream codec (``tar.gz``'s gzip) is not among them."""
-    if not isinstance(container, ContainerFormat):
-        return ()
     return _speedup_codecs().get(container, ())
-
-
-def _core_container(fmt: ArchiveFormat) -> ContainerFormat:
-    assert isinstance(fmt.container, ContainerFormat)
-    return fmt.container
 
 
 def load(path: str) -> object:

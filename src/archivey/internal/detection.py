@@ -109,8 +109,10 @@ from archivey.diagnostics import (
 )
 from archivey.exceptions import (
     ArchiveyError,
+    CorruptionError,
     FormatDetectionError,
     ResourceLimitError,
+    TruncatedError,
     UnsupportedFeatureError,
 )
 from archivey.format_policy import FormatPolicy
@@ -136,6 +138,7 @@ from archivey.internal.diagnostics_collector import (
 )
 from archivey.internal.excluded_libraries import NO_EXCLUSIONS
 from archivey.internal.logs import detection as logger
+from archivey.internal.open_names import is_plugin_name
 from archivey.internal.overrides import override
 from archivey.internal.probe_verdict import (
     PROBE_REJECTED,
@@ -177,8 +180,6 @@ from archivey.types import (
     ArchiveFormat,
     ContainerFormat,
     MagicSignature,
-    PluginContainer,
-    PluginStream,
     StreamFormat,
     TrailerSignature,
 )
@@ -376,15 +377,13 @@ def _match_trailer(
 
 def _is_plugin_format(fmt: ArchiveFormat) -> bool:
     """Whether a plugin reads or decodes ``fmt``: its container or its stream is one."""
-    return isinstance(fmt.container, PluginContainer) or isinstance(
-        fmt.stream, PluginStream
-    )
+    return is_plugin_name(fmt.container) or is_plugin_name(fmt.stream)
 
 
 def _plugin_name(fmt: ArchiveFormat) -> str:
     """The plugin half of ``fmt``: its container, else its stream (``TOYS`` for
     ``TOYS_GZIP``, ``TOY`` for ``TAR_TOY``)."""
-    if isinstance(fmt.container, PluginContainer):
+    if is_plugin_name(fmt.container):
         return fmt.container.name
     return fmt.stream.name
 
@@ -469,7 +468,7 @@ def _match_extension(
 
 
 def _probe_inner_container(
-    stream_format: StreamFormat | PluginStream,
+    stream_format: StreamFormat,
     peek_more: CandidateView,
     workspace: PrefixWorkspace | None = None,
     *,
@@ -678,7 +677,7 @@ class _InnerCandidates:
 
 
 def _inner_candidates(
-    stream_format: StreamFormat | PluginStream,
+    stream_format: StreamFormat,
     formats: FormatPolicy | None,
     workspace: PrefixWorkspace | None,
     excluded: frozenset[OptionalLibrary],
@@ -690,7 +689,7 @@ def _inner_candidates(
     """
     registry = get_registry()
 
-    def kept(container: ContainerFormat | PluginContainer) -> bool:
+    def kept(container: ContainerFormat) -> bool:
         return not _plugin_off(formats, ArchiveFormat(container, stream_format))
 
     inner_magic = registry.inner_magic_entries()
@@ -730,7 +729,7 @@ def _inner_candidates(
 def _decode_inner_head(
     codec: CodecId,
     codec_input: BinaryIO,
-    stream_format: StreamFormat | PluginStream,
+    stream_format: StreamFormat,
     *,
     view_arrived: bool,
     workspace: PrefixWorkspace | None,
@@ -779,6 +778,13 @@ def _decode_inner_head(
             ),
         ) as stream:
             head = stream.read(INNER_CONTAINER_PROBE_BYTES)
+            if workspace is not None and workspace.salvage and head:
+                # The bytes before the damage come first; the next read raises it.
+                while len(head) < INNER_CONTAINER_PROBE_BYTES:
+                    more = stream.read(INNER_CONTAINER_PROBE_BYTES - len(head))
+                    if not more:
+                        break
+                    head += more
     except ResourceLimitError as exc:
         raise_recarried(exc)  # a caller's stop its stream object let pass
         # The decoder is over the caller's ``max_decoder_memory`` (or a probe ceiling),
@@ -803,7 +809,12 @@ def _decode_inner_head(
     except (ArchiveyError, OSError, ValueError) as exc:
         raise_recarried(exc)  # the caller's ``on_source_read`` stopped the read
         # Not decodable as this codec, or truncated before a full block: no inner
-        # container.
+        # container. A salvage open asks whether it was damage. A truncation is not:
+        # the probe's own bound on its input can cause one.
+        if workspace is not None and workspace.salvage:
+            workspace.inner_head_damaged = isinstance(
+                exc, CorruptionError
+            ) and not isinstance(exc, TruncatedError)
     except Exception as exc:
         raise_recarried(exc)  # defensive: no known input reaches it with a stop
         # A plugin decoder that raises what its translate_exception does not map is no
@@ -1036,7 +1047,7 @@ _ALSO_NAMES_STREAM: dict[str, StreamFormat] = {".tlz": StreamFormat.LZMA_ALONE}
 
 def _streams_named_by(
     ext_match: tuple[ArchiveFormat, str] | None,
-) -> frozenset[StreamFormat | PluginStream]:
+) -> frozenset[StreamFormat]:
     """The stream formats whose content probe the source's extension allows."""
     if ext_match is None:
         return frozenset()
@@ -1090,7 +1101,7 @@ def _resolve_single_file_or_tar(
     view that returns what has arrived (:class:`_BoundedPeekReader`).
     """
     named = None
-    if ext_match is not None and ext_match[0].stream is fmt.stream:
+    if ext_match is not None and ext_match[0].stream == fmt.stream:
         named = ArchiveFormat(ext_match[0].container, StreamFormat.UNCOMPRESSED)
     inner = (
         _probe_inner_container(
@@ -1113,10 +1124,28 @@ def _resolve_single_file_or_tar(
             "content_probe",
             corroborated=True,
         )
+    if (
+        workspace is not None
+        and workspace.inner_head_damaged
+        and ext_match is not None
+        and _is_deferred_inner_container(ext_match[0], fmt)
+        and _salvages(ext_match[0])
+    ):
+        # Salvage mode, and the first bytes that would name the container are damaged.
+        # The name says which it is, as it does for a stream whose start is lost, so
+        # the container's search runs (design §10 of
+        # ``openspec/changes/salvage-stream-segments``).
+        return FormatInfo(ext_match[0], DetectionConfidence.GUESS, "extension")
     corroborated = base_detected_by == "content_probe" and _extension_corroborates(
         ext_match, fmt
     )
     return FormatInfo(fmt, base_confidence, base_detected_by, corroborated=corroborated)
+
+
+def _salvages(fmt: ArchiveFormat) -> bool:
+    """Whether ``fmt``'s reader searches for members in salvage mode."""
+    backend = get_registry().registered_reader(fmt)
+    return backend is not None and backend.SUPPORTS_SALVAGE
 
 
 def _is_deferred_inner_container(
@@ -1847,6 +1876,7 @@ def _detect_source_into(
                 isolation=effective_config.process_isolation,
                 formats=effective_config.formats,
                 decoder_limits=effective_config.decoder_limits,
+                salvage=effective_config.salvage is not None,
             )
         except FormatDetectionError:
             alt = _first_volume_beside_stub(source) if follow_stub_volumes else None
@@ -1865,6 +1895,7 @@ def _detect_source_into(
                     isolation=effective_config.process_isolation,
                     formats=effective_config.formats,
                     decoder_limits=effective_config.decoder_limits,
+                    salvage=effective_config.salvage is not None,
                 )
     diagnostics = (
         collector.snapshot()
@@ -1898,6 +1929,7 @@ def _detect_format_body(
     isolation: ProcessIsolation = ProcessIsolation.KNOWN_CRASHES,
     formats: FormatPolicy,
     decoder_limits: DecoderLimits = DecoderLimits(),
+    salvage: bool = False,
 ) -> FormatInfo:
     """One detection pass over ``source``: the steps in the module docstring, in order.
 
@@ -1925,6 +1957,7 @@ def _detect_format_body(
         decoder_limits=decoder_limits,
         collector=collector,
         name=name,
+        salvage=salvage,
     ) as workspace:
         for tier in candidates.off_tiers:
             workspace.record_skip(tier, TierSkipReason.NOT_ENABLED_BY_POLICY)

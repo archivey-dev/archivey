@@ -661,7 +661,13 @@ class _PassData:
         if self._open_error is not None:
             raise self._open_error
         try:
-            self._decoded = self._open_decoded_once()
+            decoded = self._open_decoded_once()
+            if self._method() != 0:
+                # A codec member's decoded bytes are drawn here, not by the caller's
+                # stream (``_open_member``), so a drain past a member nobody read
+                # draws them too.
+                decoded = self._reader._budget_drawn(decoded, stage=True)
+            self._decoded = decoded
         except ArchiveyError as exc:
             self._open_error = exc
             raise
@@ -1284,11 +1290,6 @@ class _PassData:
             # the overrun, refused as the file read refuses it. The raise below
             # keeps ``_size`` at or under ``declared``, so this asks for one at least.
             n = min(n, declared + 1 - self._size)
-        # A codec member's decoded bytes are drawn here, not by the caller's stream
-        # (``_open_member``), so a drain past a member nobody read draws them too.
-        budget = self._reader._stage_draws if self._method() != 0 else None
-        if budget is not None:
-            n = budget._read_cap(n)
         try:
             chunk = decoded.read(n)
         except DataAfterEndError:
@@ -1309,8 +1310,6 @@ class _PassData:
             if not (trim and chunk):
                 raise error
             self._pending_failure = error
-        if budget is not None:
-            budget._draw_bytes(len(chunk))
         if chunk:
             self._crc = zlib.crc32(chunk, self._crc)
             self._size += len(chunk)
@@ -2961,7 +2960,7 @@ class ZipForwardReader(ZipReader):
                 digest="integrity check",
                 why="the password was accepted on a weaker check",
             )
-        # A codec member's bytes are drawn as they decode (``_PassData._read_chunk``),
+        # A codec member's bytes are drawn as they decode (``_PassData._open_decoded``),
         # read or drained; a STORED member's, decoded by nothing, as the caller reads.
         parts = self._member_parts(
             stream,
