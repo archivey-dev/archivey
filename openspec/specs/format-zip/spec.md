@@ -646,12 +646,14 @@ the declared comment are the comment, whatever they hold: an end record inside t
 comment of an earlier end record that names a directory SHALL NOT be taken as the
 archive's. When both could be read, the reader SHALL report
 `ARCHIVE_STRUCTURE_INCONSISTENT` with `format="zip"`, `structure="end_record"` and
-`offset` the one not used. An end record inside a member's data SHALL NOT decide which
-one is taken. A comment-less end record at the end of the file whose archive fills the
-file is taken without that check. The search SHALL spend at most 32 reads on checking
-earlier records against the directories they name (a structural bound, not policy: the
-archive is still read past it), and then find the end record from the members, as when a
-longer tail hides it. The end record is searched for
+`offset` one not used. An end record inside a member's data SHALL NOT decide which one
+is taken; a read from a file SHALL report it too when it names a directory and its
+declared comment would hold the record taken. A comment-less end record at the end of
+the file whose archive fills the file is taken without that check. The search SHALL
+spend at most 32 reads on checking earlier records against the directories they name (a
+structural bound, not policy: the archive is still read past it), and then find the end
+record from the members, as when a longer tail hides it, checking at most 32 records of
+its comment and reporting a comment that holds more. The end record is searched for
 in the last 65 558 bytes before the payload end (`archive-reading`, *Honour detection
 payload_offset at open*), which is the end of the file when there is none. A forced
 `format=ZIP` is passed the same end (`archive-reading`), so it searches the same span and

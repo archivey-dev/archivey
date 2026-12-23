@@ -620,12 +620,18 @@ hides every member from them. When both records can be read, the file has two re
 and the one not used is reported as `ARCHIVE_STRUCTURE_INCONSISTENT`
 (`structure="end_record"`), so `STRICT` refuses. A signature in a comment's text that
 names no directory is not reported. The search goes back from the last signature, one
-covering record at a time, and passes over the span of the archive it holds, so a record
-in a member's data (a stored ZIP, or one crafted to declare the rest of the file as its
-comment) is never looked at and never reported. Checking a record against the directory
-it names can cost a read, so the search spends at most 32 (`_MAX_RECORD_CHECK_READS`).
-Past that, which only a crafted comment or stub reaches, the end record is found by
-going over the members and the directory from the front, as when a long tail hides it.
+covering record at a time, and never takes a record inside the span of the archive it
+holds: that one is in a member's data. If the comment it declares would hold the record
+taken, it is reported all the same, since a span is only what a record claims and one in
+a comment can claim to reach back over the archive's own record. A stored ZIP is silent,
+because its record's comment ends inside the member. A read from a pipe is past the
+members when it looks, so it reports only records in the comment. A ZIP64 locator with
+no ZIP64 record right before it or where it points claims no span. Checking a record
+against the directory it names can cost a read, so the search spends at most 32
+(`_MAX_RECORD_CHECK_READS`). Past that, which only a crafted comment or stub reaches,
+the end record is found by going over the members and the directory from the front, as
+when a long tail hides it. At most 32 records of its comment are then checked, and a
+comment that holds more is reported.
 
 **A digital signature record is passed over.** APPNOTE 4.3.13 puts it (`PK\x05\x05`, a
 length and the data) between the directory's headers and the end records. The
@@ -1443,7 +1449,7 @@ ours.
 | After a forward seek in a STORED ZipCrypto member, no CRC checks it, and a wrong password that passed the check byte goes unnoticed | **format** / **archivey** | The CRC is the only content check ZipCrypto has, and it covers the plaintext in order. A seek back keeps it, and so does a compressed member's forward seek, whose skipped bytes the verifier reads and hashes (ADR 0014, since 2026-10-10). A STORED member's forward seek jumps, so a read past it gives the CRC up and returns whatever the key produced. `ENCRYPTED_MEMBER_UNVERIFIED` (`reason="seek"`) says so on close when only the check byte vouched for the password (§2.3). WinZip AES keeps its HMAC across seeks |
 | A ZIP over 4 GiB written without ZIP64 (macOS Archive Utility) reads, with an `ARCHIVE_OFFSET_WRAPPED` per corrected offset (advisory: macOS writes and reads them by default, so `STRICT` reads them too) | **format** | The writer stores offsets modulo 2³². The walk adds 2³² to an offset below the furthest end of the members before it and keeps it only when a local header with the member's name is there (§3) |
 | A large deflated member of a macOS ZIP can list with `size=None` until it is read | **format** | Archive Utility stores sizes modulo 2³² and records the real size nowhere. Deflate's ratio settles it for members under about 4.16 MB compressed; for larger ones, `extra["size_mod_2_32"]` holds the stored one and a read to the end fills `size` in after the length and CRC-32 checks (§3). Members without the writer's fingerprint keep their stored sizes |
-| An archive inside another ZIP's comment is the one listed when its writer moved its offsets to count from the outer file's start, and nothing reports the outer one | **archivey** | Its end record then ends the file and describes an archive that fills it, the shape of an ordinary ZIP, which opens with one small read; telling the two apart would cost every open another request on a remote source. stdlib and Info-ZIP `unzip` list the same archive, 7-Zip the outer one. No known writer makes it. Every other end record in a comment is seen (§2.2.1) |
+| An archive inside another ZIP's comment is the one listed when its writer moved its offsets to count from the outer file's start, and nothing reports the outer one | **archivey** | Its end record then ends the file and describes an archive that fills it, the shape of an ordinary ZIP, which opens with one small read; telling the two apart would cost every open another request on a remote source. stdlib and Info-ZIP `unzip` list the same archive, 7-Zip the outer one. No known writer makes it. With a comment of its own after it, the inner archive is still the one listed, and the outer one is reported. Every other end record in a comment is the comment's (§2.2.1) |
 | A digital signature record that the directory's size does not count, in an archive with ZIP64 end records, is `CorruptionError` | **archivey** | The ZIP64 record is checked, as stdlib checks it, to sit where the directory's size and offset end, and the signature lies between. With the record counted in the size, or without ZIP64, the archive reads (§2.2.1). The signature is never verified |
 | A prefixed ZIP behind bytes that look like neither an executable nor a script is not detected, though it opens with `format=ZIP` | **archivey** | The tail probe is designed and unshipped (§2.1) |
 | An LZMA member 7-Zip wrote with `-mm=LZMA:lc=8` (any `lc + lp` over 4) raises `UnsupportedFeatureError`, though 7-Zip reads it | **library** | The member is valid: the format allows `lc + lp` up to 12 and 7-Zip decodes it. liblzma, which stdlib `lzma` wraps, decodes `lc + lp` up to 4 only (`LZMA_LCLP_MAX`) and fails the rest with `LZMAError: Internal error`. Left unsupported by maintainer decision, 2026-10-08, revisited 2026-11-11: an own decoder after 0.4.0 (§6). 7z members behave the same ([`7z.md`](7z.md) §5) |

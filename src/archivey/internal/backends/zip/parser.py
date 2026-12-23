@@ -462,10 +462,13 @@ def locate_classic_record(read_at: ReadAt, file_size: int) -> ClassicRecord | No
     unless it lies inside the comment of an earlier record that names a directory
     (:func:`_archive_start`): then the earlier one is the archive's, as 7-Zip reads it,
     and the bytes after it are its comment, whatever they hold. The search goes back
-    from the last signature this way, one covering record at a time, and passes over the
-    span of the archive it holds: a record there is part of a member's data, whatever
-    comment it declares. When the last usable record is not the one taken, it is a
-    second reading of the file, and ``other_offset`` says so.
+    from the last signature this way, one covering record at a time, and never takes a
+    record inside the span of the archive it holds: that is part of a member's data.
+
+    A usable record that is not the one taken is a second reading of the file, and
+    ``other_offset`` says so: the last record, or one inside the span whose comment
+    would hold the record taken. The span is only what a record claims, so one in a
+    comment can claim to reach back over the archive's own record.
 
     ``None`` also when :data:`_MAX_RECORD_CHECK_READS` runs out. The callers then go
     from the members to the end record behind them (:func:`step_over_directory`), which
@@ -522,11 +525,16 @@ def locate_classic_record(read_at: ReadAt, file_size: int) -> ClassicRecord | No
         return ClassicRecord(window_start + at, record, comment, other_offset)
 
     taken, taken_start = last, start_of(last)
-    other: int | None = None
+    # The last usable record, once an earlier one is taken over it; and the last record
+    # in a span whose comment would hold the one taken.
+    replaced: int | None = None
+    inside: int | None = None
     at = last
     while True:
-        # Past the span of the archive held, whose members may hold anything.
-        end = at if taken_start is None else min(at, taken_start)
+        end = at
+        if taken_start is not None and (replaced, inside) != (None, None):
+            # A second reading is known: nothing in the span is left to find.
+            end = min(at, taken_start)
         at = window.rfind(EOCD_SIGNATURE, 0, max(end, 0))
         if at < 0:
             break
@@ -540,12 +548,16 @@ def locate_classic_record(read_at: ReadAt, file_size: int) -> ClassicRecord | No
         start = start_of(at)
         if start is None:
             continue
-        if other is None and taken_start is not None:
-            other = taken
+        if taken_start is not None:
+            if at >= taken_start:
+                inside = at
+                continue
+            if replaced is None:
+                replaced = taken
         taken, taken_start = at, start
     if taken + EOCD_SIZE > len(window):
         return None
-    return record_at(taken, other)
+    return record_at(taken, inside if replaced is None else replaced)
 
 
 def _archive_start(read_at: ReadAt, eocd_offset: int, record: bytes) -> int | None:
@@ -553,13 +565,23 @@ def _archive_start(read_at: ReadAt, eocd_offset: int, record: bytes) -> int | No
     the sizes and offsets it stores, or ``None`` when it names no directory: the bytes
     of a signature in a text, say.
 
-    A ZIP64 locator before it is taken at its word. Without one, the directory must
-    fit before the record and start with a central header. A record of an empty
-    archive starts it.
+    With a ZIP64 locator before it, the ZIP64 record must be right before the locator or
+    where the locator points. When it is in neither place the archive is damaged, or the
+    locator is bytes in a comment: the record still counts as one, but it says nothing
+    about where the archive starts, so the locator does. Without a locator, the
+    directory must fit before the record and start with a central header. A record of an
+    empty archive starts it.
     """
     locator = _read_locator(read_at, eocd_offset)
     if locator is not None:
-        return max(locator.offset - ZIP64_EOCD_SIZE - locator.record_offset, 0)
+        pointed_at = locator.record_offset
+        start = locator.offset - ZIP64_EOCD_SIZE - pointed_at
+        if start >= 0:
+            if read_at(start + pointed_at, 4) == ZIP64_EOCD_SIGNATURE:
+                return start
+            if read_at(pointed_at, 4) == ZIP64_EOCD_SIGNATURE:
+                return 0
+        return locator.offset
     if classic_record_saturated(record):
         return None
     entries, cd_size, cd_offset = struct.unpack_from("<HLL", record, 10)
@@ -737,15 +759,28 @@ def step_over_directory(
                 return None, pos
             (comment_declared,) = struct.unpack_from("<H", record, 20)
             comment = read_at(pos + EOCD_SIZE, comment_declared)
-            # A usable record in the comment is a second reading, as in the search.
-            other = comment.rfind(EOCD_SIGNATURE)
-            if other >= 0 and other + EOCD_SIZE <= len(comment):
-                inner = comment[other : other + EOCD_SIZE]
-                other += pos + EOCD_SIZE
-                if _archive_start(read_at, other, inner) is not None:
-                    return ClassicRecord(pos, record, comment, other), pos
-            return ClassicRecord(pos, record, comment), pos
+            other = _record_in_comment(read_at, pos + EOCD_SIZE, comment)
+            return ClassicRecord(pos, record, comment, other), pos
     return None, pos
+
+
+def _record_in_comment(read_at: ReadAt, comment_at: int, comment: bytes) -> int | None:
+    """Where the last usable end record in the ``comment`` at ``comment_at`` starts: a
+    second reading of the file, as in :func:`locate_classic_record`.
+
+    At most :data:`_MAX_RECORD_CHECK_READS` records are checked. No writer's comment
+    holds that many, so the last one checked is then given as a second reading, rather
+    than let the count hide one.
+    """
+    at = len(comment) - EOCD_SIZE + 4
+    for _ in range(_MAX_RECORD_CHECK_READS):
+        at = comment.rfind(EOCD_SIGNATURE, 0, max(at, 0))
+        if at < 0:
+            return None
+        record = comment[at : at + EOCD_SIZE]
+        if _archive_start(read_at, comment_at + at, record) is not None:
+            return comment_at + at
+    return comment_at + at
 
 
 class _Zip64Locator(NamedTuple):

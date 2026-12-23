@@ -311,11 +311,18 @@ _NO_DIRECTORY = struct.pack("<4s4H2LH", _EOCD, 0, 0, 1, 1, 5, 0, 0)
 def test_end_records_in_a_members_data_never_decide_the_listing(
     records: list[bytes], pipe: bool
 ) -> None:
-    """The archive that spans them keeps its record, and a record in its comment is
-    still the comment's and reported."""
-    for comment in (b"", b"note"):
-        data = _zip_with_records_in_a_member(records, comment)
-        assert _names_and_reports(data, pipe=pipe) == (["a.txt", "inner.bin"], [])
+    """The archive that spans them keeps its record. One that names a directory is
+    reported from a file, unless the archive's own record is an ordinary one that ends
+    the file, which is taken with no search. A pipe is past the members by then. A
+    record in the comment is still the comment's."""
+    data = _zip_with_records_in_a_member(records, b"")
+    assert _names_and_reports(data, pipe=pipe) == (["a.txt", "inner.bin"], [])
+    data = _zip_with_records_in_a_member(records, b"note")
+    names, reports = _names_and_reports(data, pipe=pipe)
+    assert names == ["a.txt", "inner.bin"]
+    inside = data.rindex(_EOCD, 0, data.rindex(_EOCD))
+    silent = pipe or _NO_DIRECTORY in records
+    assert reports == ([] if silent else [("end_record", inside)])
     decoy = _EOCD + bytes(18)
     data = _zip_with_records_in_a_member(records, decoy)
     names, reports = _names_and_reports(data, pipe=pipe)
@@ -340,6 +347,72 @@ def test_a_comment_full_of_end_records_does_not_hide_the_members(
     names, reports = _names_and_reports(data, pipe=pipe)
     assert names == ["a.txt", "b.txt", "c.txt"]
     assert reports == [("end_record", data.rindex(_EOCD))]
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize("tail", [b"", b"see PK\x05\x06 here"], ids=["", "text"])
+def test_a_record_before_many_others_in_a_comment_is_reported(
+    tail: bytes, pipe: bool
+) -> None:
+    """Records that name no directory use up the checks, and do not hide it."""
+    record = struct.pack("<4s4H2L", _EOCD, 0, 0, 1, 1, 1, 0)
+    comment = _EOCD + bytes(18)
+    for left in range(39, -1, -1):
+        comment += record + struct.pack("<H", 22 * left + len(tail))
+    data = bytes(_zip(comment=comment + tail))
+    names, reports = _names_and_reports(data, pipe=pipe)
+    assert names == ["a.txt", "b.txt", "c.txt"]
+    assert [structure for structure, _ in reports] == ["end_record"]
+    with pytest.raises(DiagnosticRaisedError):
+        open_archive(io.BytesIO(data), config=_STRICT)
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+@pytest.mark.parametrize("record_offset", [0, 200, 1 << 40])
+def test_a_zip64_locator_in_the_comment_does_not_hide_the_members(
+    record_offset: int, pipe: bool
+) -> None:
+    """No ZIP64 record is where it points, so it spans nothing."""
+    locator = b"PK\x06\x07" + struct.pack("<LQL", 0, record_offset, 1)
+    data = bytes(_zip(comment=locator + _EOCD + bytes(16) + b"\x01\x00Q"))
+    names, reports = _names_and_reports(data, pipe=pipe)
+    assert names == ["a.txt", "b.txt", "c.txt"]
+    assert reports == [("end_record", data.rindex(_EOCD))]
+
+
+def _shifted_zip(by: int) -> bytes:
+    """A ZIP whose offsets count from ``by`` bytes before it, with a comment."""
+    buffer = io.BytesIO(bytes(by))
+    buffer.seek(0, io.SEEK_END)
+    with zipfile.ZipFile(buffer, "a") as zf:
+        zf.writestr("x.txt", b"x")
+        zf.comment = b"Q"
+    return buffer.getvalue()[by:]
+
+
+def test_a_record_that_claims_the_whole_file_is_reported() -> None:
+    """An archive in the comment, with offsets that count from the start of the file,
+    is the one read; the record its span reaches back over is reported."""
+    outer = len(_zip())
+    data = bytes(_zip(comment=_shifted_zip(outer)))
+    names, reports = _names_and_reports(data)
+    assert names == ["x.txt"]
+    assert reports == [("end_record", data.index(_EOCD))]
+    with pytest.raises(DiagnosticRaisedError):
+        open_archive(io.BytesIO(data), config=_STRICT)
+
+
+def test_a_damaged_zip64_archive_is_not_replaced_by_its_comment() -> None:
+    """Its locator points nowhere, and it still outranks a record in its comment."""
+    data = bytearray(_with_zip64_count(3))
+    locator = data.index(b"PK\x06\x07")
+    data[data.index(b"PK\x06\x06")] ^= 1
+    comment = _EOCD + bytes(18)
+    struct.pack_into("<H", data, len(data) - 2, len(comment))
+    with open_archive(io.BytesIO(data + comment), format=ArchiveFormat.ZIP) as reader:
+        report = reader.members_report()
+    assert locator < data.rindex(_EOCD)
+    assert [m.name for m in report.members] == ["a.txt", "b.txt", "c.txt"]
 
 
 def test_a_zip_stored_in_a_zip_reports_nothing() -> None:
