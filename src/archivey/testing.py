@@ -443,7 +443,8 @@ def check_extraction_stays_inside(
     finds a reader that writes files by itself, or hands over a name it made safe to
     look at but not to use. It looks in the temporary directory it extracts in, which
     is also the working directory of the process while an archive is open, so a file
-    written by a relative name is found too."""
+    written by a relative name is found too. So do not run it while other threads of the
+    process run tests."""
     built = 0
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
