@@ -189,6 +189,65 @@ _ENTRIES: list[tuple[str, MemberType, bytes]] = [
 _DATA = {name: data for name, kind, data in _ENTRIES if kind is MemberType.FILE}
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("n", [0, 16, 1 << 30])
+def test_read_tail_gives_the_end_and_does_not_move_the_walk(
+    n: int, streaming: bool
+) -> None:
+    data = build_toys(_ENTRIES)
+    tails: list[bytes | None] = []
+
+    class TailReader(ToysReader):
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            for span in super().walk(stream):
+                tails.append(self._context.read_tail(n))
+                yield span
+
+    class TailHandler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> ToysReader:
+            tails.append(context.read_tail(n))
+            return TailReader(context)
+
+    with registration_scope():
+        register_format(TailHandler)
+        for source, tail in (
+            (io.BytesIO(b"before" + data), data[-n:] if n else b""),
+            (io.BytesIO(gzip.compress(data)), None),
+            (NonSeekableBytesIO(data), None),
+        ):
+            tails.clear()
+            pipe = isinstance(source, NonSeekableBytesIO)
+            if not pipe and tail is not None:
+                source.seek(6)
+            if pipe and not streaming:
+                continue
+            with open_archive(source, streaming=streaming, pipe=pipe) as reader:
+                names = [m.name.rstrip("/") for m, _ in reader.stream_members()]
+            assert names == [name for name, _, _ in _ENTRIES]
+            assert len(tails) > len(_ENTRIES)
+            assert set(tails) == {tail}
+
+
+def test_read_tail_on_a_hand_built_context() -> None:
+    def unused(*args: object) -> object:
+        raise AssertionError("not used by this call")
+
+    context = ReaderContext(
+        encoding=None,
+        archive_name="t",
+        config=ArchiveyConfig(),
+        decompress=unused,
+        report=unused,
+        link_target_unavailable=unused,
+        hold=unused,
+        charge_metadata=unused,
+    )
+    assert context.read_tail(16) is None
+    for n in (-1, True, 1.5):
+        with pytest.raises(ArchiveyUsageError, match=r"read_tail\(\) takes an int"):
+            context.read_tail(n)  # type: ignore[arg-type]
+
+
 def _write(tmp_path: Path, data: bytes, name: str = "t.toys") -> Path:
     path = tmp_path / name
     path.write_bytes(data)

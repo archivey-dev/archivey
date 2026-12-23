@@ -523,6 +523,11 @@ pass through `stream_members()`, iteration and `extract_all()`, with the listing
 enforced as members arrive. The adapter SHALL own each member's data window and skip
 what the caller leaves unread. On a seekable source the adapter SHALL serve random
 access without an `open_member` from the plugin.
+`ReaderContext.read_tail(n)` SHALL return the last `n` bytes of the archive (all of it
+when it is shorter) without moving the walk's stream, and `None` where the end is not
+cheap to reach (a pipe, a stream of unknown size, one whose seeks decode, an archive
+inside a compression stream), in an indexed reader and on a context archivey did not
+build.
 
 #### Scenario: sequential plugin sources
 
@@ -531,6 +536,8 @@ access without an `open_member` from the plugin.
 | An archive of a sequential plugin format piped to `open_archive(stream, pipe=True)`; `stream_members()` | Every member with its data, in one pass |
 | `x.lha.gz` from a file; `open(member)` on the third member | Its data |
 | A caller reads half of a member's stream and advances | The next member's header and data are read correctly |
+| `read_tail(16)` at open, from a path | The last 16 bytes; the walk then lists every member |
+| `read_tail(16)` from a pipe or in a `.gz` | `None` |
 
 ### Requirement: Sequential plugins may hand over decoded member data
 

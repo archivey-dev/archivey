@@ -60,6 +60,8 @@ line. How to write the entry: see
   reads next, and `read_progress()` reports reads of a file the plugin opens itself (a
   `.cue` sheet's tracks) to `on_source_read` through the new
   `archivey.formats.ReadProgress`.
+- `ReaderContext.read_tail()` gives a format plugin read in one pass the end of the
+  archive at open, where that is cheap, so it can report the listing's cost in advance.
 - `ReaderContext` calls for a format plugin that decodes, keeps or checks data with its
   own code: `charge_retained_metadata()` counts what the reader keeps for as long as it
   is open, `charge_listing_decoded()` counts bytes decoded to list the archive,

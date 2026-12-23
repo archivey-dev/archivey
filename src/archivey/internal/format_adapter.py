@@ -2840,7 +2840,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         return reader
 
     def _read_tail(self, source: ArchiveSource, n: int) -> bytes | None:
-        """What ``ReaderContext._read_tail`` calls."""
+        """What ``ReaderContext.read_tail`` calls."""
         # A size the caller claims only says that the end is cheap to find; where it is,
         # the stream says.
         known = source.size is not None or source.size_hint is not None

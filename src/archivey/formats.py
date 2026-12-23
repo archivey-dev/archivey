@@ -1215,11 +1215,7 @@ class ReaderContext:
     # salvage or reads that layer forward only. Internal, set by the adapter; not
     # for plugins.
     _salvage: Callable[[ForwardStream], WalkSalvage | None] | None = None
-    # ``_read_tail(n)`` gives the last ``n`` bytes of the archive's source (fewer when
-    # it is shorter), read at the reader's open without moving the walk's stream, or
-    # ``None`` where the end cannot be reached cheaply: a pipe, a stream of unknown
-    # size, one whose seeks decode, and an archive inside a compressor. Internal, set
-    # by the adapter of a sequential reader; not for plugins.
+    # What :meth:`read_tail` calls. Internal, set by the adapter of a sequential reader.
     _read_tail: Callable[[int], bytes | None] | None = None
     # What :meth:`charge_retained_metadata` calls. Internal, set by the adapter.
     _keep_metadata: Callable[[int, str], None] | None = None
@@ -1740,6 +1736,22 @@ class ReaderContext:
         draw = self._listing_draw
         if draw is not None:
             draw(nbytes)
+
+    @_while_open
+    def read_tail(self, n: int) -> bytes | None:
+        """The last ``n`` bytes of the archive, or all of it when it is shorter, for a
+        :class:`SequentialReader` that must know at its open how the file ends: what
+        it lists may cost more than the first header tells. The walk's stream does
+        not move.
+
+        ``None`` where the end cannot be reached cheaply: a pipe, a stream whose size
+        is not known, one whose seeks decode, and an archive inside a compression
+        stream. So a reader must do without it. An indexed reader gets ``None`` too:
+        it has its :class:`ReaderSource`. ``n`` is an ``int`` of 0 or more.
+        """
+        _check_declared(n, "read_tail")
+        read = self._read_tail
+        return None if read is None else read(n)
 
     @_while_open
     def check_archive_ratio(

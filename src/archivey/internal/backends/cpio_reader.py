@@ -410,8 +410,7 @@ class CpioReader(SequentialReader):
         open, since a caller may list a file only when that is cheap. A plain file that
         is cut, or has other data after it, is taken for one too, which errs on the
         costly side."""
-        read_tail = self._context._read_tail
-        tail = None if read_tail is None else read_tail(_TAIL)
+        tail = self._context.read_tail(_TAIL)
         return tail is not None and not _ends_in_trailer(tail)
 
     # The walk ---------------------------------------------------------------------
