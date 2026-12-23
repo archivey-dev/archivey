@@ -362,10 +362,9 @@ are added.)
   of 2026-12-23. Until then a cabinet of a set was refused at the open. `makecab` lets
   the author name each cabinet freely, so no pattern in the names finds the others, and
   the headers do. The names come from the archive, so they pick only among the files of
-  the same folder, and only a cabinet of the same set. Rejected: guessing from numbers
-  in the names when the header's name is not there, since the set id cannot tell the
-  parts of two builds apart (`makecab` authors often leave it at one value); a list says
-  it.
+  the same folder, and only a cabinet of the same set. Rejected: guessing from numbers in
+  the names when no file has the name in the header, since nothing then says which file
+  is meant; the caller's list says it.
 - **A name listed twice is reported as unexpected, and `STRICT` refuses it.** The
   maintainer's call (davi, 2026-11-11). A cabinet has no append, update or file
   versions, so no writer lists a name twice, unlike TAR (`tar -r`) or cabal sdists,
