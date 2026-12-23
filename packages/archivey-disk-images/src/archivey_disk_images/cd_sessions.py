@@ -44,6 +44,7 @@ from __future__ import annotations
 import io
 from dataclasses import dataclass, replace
 
+from archivey.formats import ReaderSource
 from archivey_disk_images.cd_sectors import (
     HEADER_SIZE,
     LEAD_IN_SECTORS,
@@ -52,8 +53,6 @@ from archivey_disk_images.cd_sectors import (
     data_sector_address,
 )
 from archivey_disk_images.cue_sheet import DiscSource, _Extent, find_volume
-
-from archivey.formats import ReaderSource
 
 _MAX_RUNS = 256
 """A disc holds at most 99 tracks; the run-out sectors of each can add a run. More
