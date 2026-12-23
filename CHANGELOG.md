@@ -15,6 +15,10 @@ line. How to write the entry: see
 
 ### Added
 
+- Salvage mode reads a damaged `.bz2` or multi-block `.xz` file past the damage: each
+  part that decodes again is listed as its own member (`data.txt.segment-0002`), flagged
+  `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too,
+  as the format its name gives (`.tar.bz2`).
 - `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
   (the totals of `parent=`), with no `seekable_members` at any level and no copy up
   front. When the inner archive seeks back in a member that has to be decoded (a
@@ -203,6 +207,8 @@ line. How to write the entry: see
 
 ### Fixed
 
+- Listing a damaged `.tar.bz2` in salvage mode with rapidgzip in use (by default for a
+  file of 1 MiB or more on Linux and macOS) no longer runs forever.
 - A `.cue` sheet opened through fsspec or from a stream raises `UnsupportedFeatureError`
   saying a sheet is read only from a local path (its track files are found beside it),
   where it was read as an ISO image and failed as cut short.
@@ -215,6 +221,9 @@ line. How to write the entry: see
 
 ### Performance
 
+- Files of a `.deb` or makeself archive opened out of order no longer decode everything
+  before them each time: 20 files of a 100 MB package in a random order went from 4 s to
+  0.1 s. A `--base64` or encrypted makeself payload reads as before.
 - `import archivey` no longer imports any format's reader: they load on the first call
   that needs the format list (an open, `detect_format`, `format_availability`). The
   import loads about 90 fewer modules and takes about a third less time. A format

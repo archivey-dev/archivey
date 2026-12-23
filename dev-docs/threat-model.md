@@ -1390,27 +1390,24 @@ up on such a stream (`_XzBlockWalker._chunk`). A file cut into many tiny units c
 calls, not bytes, under `ProcessIsolation.NATIVE_DECODERS`, where each decoder call is a
 round trip to the child. A plain decode makes about one call per 64 KiB of input. A
 concatenated stream (gzip members, bzip2 or xz streams, zstd or lz4 frames) opens a new
-decoder in the child for each unit and makes about three round trips a unit, and the
-child is replaced after `MAX_DECODERS_PER_CHILD` (64) decoders
-(`decoder_child.py`), so every 64 units also start a process. 30 000 one-byte units,
-CPython 3.13: gzip (630 KB) 13.0 s isolated against 0.06 s in the parent, about 20 s a
-MB; zstd (300 KB) 15.9 s against 0.9 s, about 50 s a MB; xz (1.8 MB) 14.8 s; lz4
-(720 KB) 14.4 s; bzip2 streams (1.1 MB) 13.4 s. Empty gzip members cost the same. With
-the replacement turned off, the gzip case takes 3.8 s, so process starts are about 70% of
-it. A normal 30 MB gzip member decodes isolated in 0.11 s. Inside one bzip2 stream,
-one-byte blocks cost at least two `bz2` calls a block in the standard library engine
-(the feed up to the block marker, which returns the block, and one empty drain call;
-[bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them (671 KB) decode
-isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match of the block
-magic inside block data costs the same feed and drain. All of these are linear in the
-input and need the caller to opt into `NATIVE_DECODERS`. Keeping the child across unit
-boundaries for one stream is tracked internally for a later release. On declared seek demand,
-a forward seek past the known points, a `SEEK_END` or a size query reads a Seekable
-Zstandard seek table, and a forward seek past the known points or a `SEEK_END` walks a
-BGZF file's members. Both scans are linear but run one
-Python step per table entry or member, and the scan is paid before the table's final
-consistency check can raise. A table whose entries each name a one-byte frame, or a
-file of empty members, costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
+decoder in the child for each unit and makes about three round trips a unit. One child
+serves them all: a child is replaced after `MAX_DECODERS_PER_CHILD` (64) decoders, and
+one stream's decoders count as one (`decoder_child.py`). 6 000 one-byte units, CPython
+3.11: gzip (126 KB) 1.0 s isolated against 0.3 s or less in the parent, about 8 s a MB;
+zstd (60 KB) 1.8 s against 0.3 s, about 30 s a MB; xz (360 KB) 1.7 s; lz4 (144 KB) 1.5
+s; bzip2 streams (222 KB) 1.9 s. A normal 30 MB gzip member decodes isolated in 0.11 s.
+Inside one bzip2 stream, one-byte blocks cost at least two `bz2` calls a block in the
+standard library engine (the feed up to the block marker, which returns the block, and
+one empty drain call; [bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them
+(671 KB) decode isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match
+of the block magic inside block data costs the same feed and drain. All of these are
+linear in the input and need the caller to opt into `NATIVE_DECODERS`. On declared seek
+demand, a forward seek past the known points, a `SEEK_END` or a size query reads a
+Seekable Zstandard seek table, and a forward seek past the known points or a `SEEK_END`
+walks a BGZF file's members. Both scans are linear but run one Python step per table
+entry or member, and the scan is paid before the table's final consistency check can
+raise. A table whose entries each name a one-byte frame, or a file of empty members,
+costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
 (36 MB) parses in 3.36 s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s.
 Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`
 ([seekable-decompressor-streams](../openspec/specs/seekable-decompressor-streams/spec.md)

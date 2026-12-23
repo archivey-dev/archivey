@@ -37,7 +37,12 @@ from archivey.cost import (
     StreamCapability,
 )
 from archivey.diagnostics import Diagnostic, DiagnosticCode, DiagnosticContext
-from archivey.exceptions import ArchiveyError, StreamNotSeekableError
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    StreamNotSeekableError,
+)
+from archivey.internal.backends.single_file_salvage import SegmentMembers
 from archivey.internal.base_reader import (
     BaseArchiveReader,
     ReadBackend,
@@ -60,6 +65,7 @@ from archivey.internal.open_site import OpenSite
 from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
+from archivey.internal.salvage import emit_salvage_unavailable
 from archivey.internal.source import ArchiveSource, seeks_to_end_are_cheap
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.internal.streams.callers_source import from_source_callback
@@ -75,6 +81,7 @@ from archivey.internal.streams.codecs.lzip_decoder import (
     last_member_is_the_whole_file,
     peek_index_summary,
 )
+from archivey.internal.streams.codecs.segments import StreamSegment, segment_codec
 from archivey.internal.streams.codecs.xz_decoder import (
     last_stream_is_the_whole_file,
 )
@@ -327,6 +334,50 @@ class SingleFileReader(BaseArchiveReader):
             # Non-seekable: validation probes a copy when detection's peek holds the
             # whole source, else waits for the first read (see _validate_at_open).
             self._pending_parts = self._open_codec_parts()
+        # Salvage mode: the later segments of a damaged stream, listed as members.
+        self._segments = self._segment_members(archive_name)
+        if self._segments is not None:
+            # The listing decodes the stream to find them.
+            self._MEMBER_LIST_UPFRONT = False
+
+    def _segment_members(self, archive_name: str | None) -> SegmentMembers | None:
+        """What lists the later segments in salvage mode, or ``None`` without salvage.
+        Also ``None``, with ``SALVAGE_UNAVAILABLE``, for a codec that has no segment
+        search and for a reader that only goes forward (an archive nested in one)."""
+        state = self._salvage_mode
+        if not state.enabled:
+            return None
+        codec = segment_codec(self._codec)
+        forward_only = self._streaming or not self._seekable
+        if codec is None or forward_only:
+            state.enabled = False
+            if not state.repeat:
+                emit_salvage_unavailable(
+                    self._diagnostics_collector,
+                    archive_name=archive_name,
+                    format_name=self._format.display_name,
+                    reason=(
+                        "no_salvage_search" if codec is None else "forward_only_reader"
+                    ),
+                )
+            return None
+        shared = self._shared
+        if shared is None:
+            # A path source shares one handle here, which the search and every segment
+            # read; the default member keeps its own.
+            assert self._source is not None  # always set in __init__
+            shared = SharedSource(self._source, wrap_handle=self._seek_handle_wrapper())
+        elif self._trusted_source_size() is None:
+            # One count of what every decode reads, the live ratio's denominator.
+            shared = SharedSource(self._wrap_compressed_input(shared.view(0)))
+        return SegmentMembers(
+            self,
+            self._codec,
+            codec,
+            shared,
+            self._codec_config,
+            _IndexReportRecorder(),
+        )
 
     @override
     def _validate_at_open(self) -> None:
@@ -358,6 +409,31 @@ class SingleFileReader(BaseArchiveReader):
             held = self._source.held_rest()
             if held is None:
                 return
+        try:
+            self._probe_first_byte(held)
+        except CorruptionError as exc:
+            segments = self._segments
+            if segments is None or from_source_callback(exc):
+                raise
+            if self._starts_with_magic():
+                segments.damaged_start(exc)
+            elif self._salvage_mode.lost_start:
+                segments.find_lost_start(exc)
+            else:
+                raise
+        else:
+            if self._segments is not None:
+                self._segments.forget_watch()
+
+    def _starts_with_magic(self) -> bool:
+        """Whether the source starts as the codec's streams do, so the open's error is
+        damage to the first unit and not a lost start."""
+        magics = self._stream_codec.magic
+        header = self._peek_header(max(m.offset + len(m.magic) for m in magics))
+        return any(header.startswith(m.magic, m.offset) for m in magics)
+
+    def _probe_first_byte(self, held: bytes | None) -> None:
+        """Decode one byte with the standard library (:meth:`_validate_at_open`)."""
         # Inside probe_streams an error raises where the decoder meets it: no bytes
         # handed back before it and no second decode to find them, so damage at the
         # start fails the open here. The one-byte read asks the decoder for one byte.
@@ -368,6 +444,7 @@ class SingleFileReader(BaseArchiveReader):
                     attribute_member=False,
                     accelerated=False,
                     held=None if held is None else io.BytesIO(held),
+                    watched=True,
                 )
             ) as probe,
         ):
@@ -681,7 +758,38 @@ class SingleFileReader(BaseArchiveReader):
 
     @override
     def _iter_members(self) -> Iterator[ArchiveMember]:
-        yield self._member
+        if self._segments is not None:
+            yield from self._segments.members(self._member)
+        else:
+            yield self._member
+
+    @override
+    def _pass_reads_through_walk(self) -> bool:
+        # In salvage mode the listing decodes the data to find the next segment, so a
+        # pass shares its decode with the listing.
+        return self._segments is not None
+
+    @override
+    def _open_member_in_walk(self, member: ArchiveMember) -> MemberStreamParts:
+        return self._open_salvaged(member, watched=True)
+
+    def _open_salvaged(
+        self, member: ArchiveMember, *, watched: bool
+    ) -> MemberStreamParts:
+        """The data of a member the salvage listing gave. ``watched``: the walk learns
+        from the read where the member's segment ends."""
+        segments = self._segments
+        assert segments is not None
+        segment = member._raw
+        if not isinstance(segment, StreamSegment):
+            return self._open_codec_parts(watched=watched)
+        return self._member_parts(
+            segments.open(segment, member.name, watched=watched),
+            member.name,
+            size=member.size,
+            verify_member=member if member.size is None else None,
+            fill_size=member.size is None,
+        )
 
     def _open_codec_parts(
         self,
@@ -689,6 +797,7 @@ class SingleFileReader(BaseArchiveReader):
         attribute_member: bool = True,
         accelerated: bool = True,
         held: BinaryIO | None = None,
+        watched: bool = False,
     ) -> MemberStreamParts:
         """Open a fresh decompression stream over the source, as the member's parts.
 
@@ -701,13 +810,22 @@ class SingleFileReader(BaseArchiveReader):
         source is passed through as a path (the codec opens an independent handle — the
         same concurrent-open shape as ZIP path-source), except under measurement, where it
         shares one handle too so its seeks stay visible. A non-seekable source is read
-        once, forward-only. ``held`` replaces the source with a copy of the bytes the
-        source still holds, for the open-time probe of a non-seekable source.
+        once, forward-only. ``watched``: in salvage mode, the listing learns from this
+        read where the first segment ends. ``held`` replaces the source with a copy of
+        the bytes the source still holds, for the open-time probe of a non-seekable
+        source.
         """
         member_name = self._member.name if attribute_member else None
+        watch = (
+            self._segments.watch(None)
+            if watched and self._segments is not None
+            else None
+        )
 
         def stamp(exc: ArchiveyError) -> None:
             self._stamp_error_context(exc, member_name)
+            if watch is not None:
+                watch.note(exc)
 
         src = self._source
         assert src is not None  # always set in __init__
@@ -718,6 +836,8 @@ class SingleFileReader(BaseArchiveReader):
         # source always has a cheap ``stat`` size, so the path branch needs none.
         if held is not None:
             codec_source = held
+        elif self._shared is not None and self._segments is not None:
+            codec_source = self._segments.input()
         elif self._shared is not None:
             # Whole-source view + fresh codec per open (no per-member byte range for a
             # single-file archive). The view is non-owning; the SharedSource outlives it.
@@ -745,6 +865,8 @@ class SingleFileReader(BaseArchiveReader):
             stamp=stamp,
             collector=self._diagnostics_collector,
         )
+        if watch is not None:
+            watch.attach(raw)
         # The parts carry the reader's diagnostic collector/operation id. The handle
         # that serves them collapses the codec's own ArchiveStream into itself. A
         # member with no recorded size takes the length of the first read from the
@@ -761,6 +883,8 @@ class SingleFileReader(BaseArchiveReader):
 
     @override
     def _open_member(self, member: ArchiveMember) -> MemberStreamParts:
+        if self._segments is not None:
+            return self._open_salvaged(member, watched=False)
         if self._seekable:
             # Reentrant: every open builds a fresh codec (path → independent FD; stream →
             # SharedSource view). No per-open scratch on self.
@@ -781,8 +905,13 @@ class SingleFileReader(BaseArchiveReader):
 
     @override
     def _get_archive_info(self) -> ArchiveInfo:
+        salvaging = self._segments is not None
         cost = CostReceipt(
-            listing_cost=ListingCost.INDEXED,  # exactly one member, always
+            # Exactly one member, except in salvage mode, where finding a later
+            # segment decodes the stream.
+            listing_cost=(
+                ListingCost.REQUIRES_DECOMPRESSION if salvaging else ListingCost.INDEXED
+            ),
             access_cost=AccessCost.DIRECT,  # one member -> no solid-block dependency
             stream_capability=(
                 StreamCapability.SEEKABLE
@@ -795,7 +924,7 @@ class SingleFileReader(BaseArchiveReader):
             format=self._format,
             format_version=None,
             is_solid=False,
-            member_count=1,
+            member_count=None if salvaging else 1,
             comment=None,
             is_encrypted=False,
             is_multivolume=self._volume_count > 1,
@@ -834,6 +963,8 @@ class SingleFileBackend(ReadBackend):
     # A compressed stream decodes front-to-back, so pipe=True works on a
     # non-seekable source. Random access always needs a seekable source.
     SUPPORTS_STREAMING_NON_SEEKABLE = True
+    # For the codecs with a segment search; the reader reports the others itself.
+    SUPPORTS_SALVAGE = True
 
     @override
     def open_read(
