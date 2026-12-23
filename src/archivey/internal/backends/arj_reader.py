@@ -80,8 +80,10 @@ from archivey.internal.streams.codecs.lzh_decoder import LzhReads, decompressor
 from archivey.speedups import LzhFactory
 from archivey.terminal import quoted
 from archivey.types import (
+    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveMember,
+    ArjExtra,
     CompressionAlgorithm,
     CompressionMethod,
     CreateSystem,
@@ -532,10 +534,10 @@ class ArjReader(_Headers, IndexedReader[_Location]):
             if has_data
             else {},
         )
-        member.extra["arj.method"] = method
-        member.extra["arj.file_type"] = file_type
+        member.extra[ArjExtra.METHOD] = method
+        member.extra[ArjExtra.FILE_TYPE] = file_type
         if special is not None:
-            member.extra["special_file_type"] = special
+            member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
         times: tuple[tuple[_TimeField, int], ...] = (
             ("modified", header.modified),
             ("accessed", header.accessed),
@@ -936,6 +938,10 @@ class ArjHandler(IndexedFormatHandler):
     """ARJ archives: ``.arj``."""
 
     format = ArchiveFormat.ARJ
+    extra_keys = (
+        ArjExtra.METHOD,
+        ArjExtra.FILE_TYPE,
+    )
     extensions = (".arj",)
     # Two bytes, as for ``.Z``: the main header's size and CRC-32 then confirm it at
     # open, where anything else fails as CorruptionError.
