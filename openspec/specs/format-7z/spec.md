@@ -13,7 +13,8 @@ background thread/queue or per-folder spooling behavior from push-based library
 readers. It follows the `archivey-dev` `sevenzip-native-reader` exploration.
 
 This spec covers the limits on the header's counts, folder coder chains, passwords, and
-how often a folder is decoded, for a pass and for link targets. Opening and listing,
+how often a folder is decoded, for a pass and for link targets. The open change
+`salvage-7z` adds a start header left as zeros, and salvage mode. Opening and listing,
 volumes, names, member metadata, and the BCJ and BCJ2 filters have their contract on the
 handbook page (`dev-docs/formats/7z.md`, Guarantees).
 
