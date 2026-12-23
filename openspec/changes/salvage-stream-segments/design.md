@@ -136,9 +136,10 @@ the design's S2:
    unit's decoded size (§4).
    A size with no check (BSIZE, `MZ`, a zstd seek table entry) can be forged to land on
    a later unit, and the intact units between are then not listed: the region record
-   covers them. That needs a size that lands exactly on a unit that decodes whole, so
-   damage alone does not do it, and whoever writes such a file can hide the units
-   anyway. Searching the bytes jumped over would catch it, but would also spend
+   covers them, though its reason, that no unit in it passes its check, is then not
+   true. That needs a size that lands exactly on a unit that decodes whole, so damage
+   alone does not do it, and whoever writes such a file can hide the units anyway.
+   Searching the bytes jumped over would catch it, but would also spend
    `max_search_bytes` on every lost mgzip member (100 MB of input each by default) and
    find less within a budget.
 2. **A search** (S2.3). The codec's finder scans forward from `u + 1` (the next bit for
