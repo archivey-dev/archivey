@@ -1,0 +1,50 @@
+# Trial, never merged: a gate that runs only to fail (`always()` plus a condition).
+name: probe gate skip
+on:
+  push:
+    branches: [claude/project-thread-8zed0f-gateskipprobe]
+permissions: {}
+jobs:
+  good:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      ran: ${{ steps.r.outputs.ran }}
+    steps:
+      - id: r
+        run: echo "ran=true" >> "$GITHUB_OUTPUT"
+  bad:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: exit 1
+  all-passed:
+    name: must be skipped
+    if: >-
+      ${{ always() && github.event_name == 'push' && (contains(needs.*.result, 'failure')
+      || contains(needs.*.result, 'cancelled')
+      || (needs.good.result != 'skipped' && needs.good.outputs.ran != 'true')) }}
+    needs: [good]
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
+  one-failed:
+    name: must run and fail
+    if: >-
+      ${{ always() && github.event_name == 'push' && (contains(needs.*.result, 'failure')
+      || contains(needs.*.result, 'cancelled')
+      || (needs.good.result != 'skipped' && needs.good.outputs.ran != 'true')) }}
+    needs: [good, bad]
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
+  never-ran:
+    name: must run and fail (output missing)
+    if: >-
+      ${{ always() && github.event_name == 'push' && (contains(needs.*.result, 'failure')
+      || contains(needs.*.result, 'cancelled')
+      || (needs.good.result != 'skipped' && needs.good.outputs.absent != 'true')) }}
+    needs: [good]
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
