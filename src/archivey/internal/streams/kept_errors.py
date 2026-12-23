@@ -17,11 +17,16 @@ raise's traceback as text. Each later raise is a fresh copy whose cause is an
 :class:`EarlierRaise` holding that text, so a printed error shows where it was first
 raised and where it was raised again, and pins no frame.
 
-The one exception is a stop that ``on_source_read`` raised: it is the caller's own
-object, raised again with the caller's fields and identity (:attr:`KeptError.stop`).
-Each raise first puts back the traceback it had when it was kept, so a retry adds one
-propagation's frames to that and the traceback does not grow with every retry. The
-source's reporter keeps and raises that same instance the same way.
+The one exception is a stop that a caller's callback raised: ``on_source_read``, and
+``on_diagnostic`` as the reader keeps it (``_abandon_walk``, ``_record_once``). It is
+the caller's own object, raised again with the caller's fields and identity
+(:attr:`KeptError.stop`). Each raise first puts back the traceback it had when it was
+kept, so a retry adds one propagation's frames to that and the traceback does not grow
+with every retry. The source's reporter keeps and raises that same instance the same way.
+The cost is accepted: until the stream or the reader is freed (closing it is not
+enough), that traceback keeps alive the frames of the call that first raised, the
+caller's locals included. Only the caller's own exception can cause it, never the
+archive.
 """
 
 from __future__ import annotations

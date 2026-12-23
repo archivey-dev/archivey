@@ -2642,7 +2642,9 @@ class BaseArchiveReader(ArchiveReader):
         ``DiagnosticCollector.replaying``, as in ``_pull_replayable`` for the walk).
         An exception out of the caller's own callback is kept and raised by every later
         call, without the work, as ``_abandon_walk`` keeps one: a replay would not raise
-        it. A password provider's exception is not kept, so the next call asks again.
+        it. It is the caller's own instance, so its traceback holds that call's frames
+        until the reader is freed (``streams/kept_errors.py``). A password
+        provider's exception is not kept, so the next call asks again.
 
         Called under the walk lock. ``work`` must not come back here with the same key.
         """
