@@ -45,7 +45,6 @@ from archivey.config import RarDecompressor
 from archivey.cost import AccessCost, CostReceipt, ListingCost, StreamCapability
 from archivey.exceptions import (
     ArchiveyError,
-    CorruptionError,
     EncryptionError,
     ReadError,
     StreamNotSeekableError,
@@ -111,6 +110,7 @@ from archivey.internal.streams.crypto import note_crypto_use
 from archivey.internal.streams.streamtools import DelegatingStream, SolidBlockReader
 from archivey.internal.streams.streamtools.binaryio import read_exact
 from archivey.internal.streams.streamtools.shared import SharedSource, SharedView
+from archivey.internal.streams.verify import raised_from_corruption
 from archivey.terminal import quoted
 from archivey.types import (
     ArchiveInfo,
@@ -1220,8 +1220,9 @@ class RarForwardReader(RarReader):
         so its length is known even when its digest fails."""
         raw = member._raw
         assert isinstance(raw, RarMemberInfo)
+        # The verdict may come mapped to a password error (``_content_error``).
         if (
-            isinstance(error, CorruptionError)
+            raised_from_corruption(error)
             and not self._can_direct_read(raw)
             and self._pipe_end is not None
         ):

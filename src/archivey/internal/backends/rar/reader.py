@@ -975,9 +975,12 @@ def _member_hashes(info: RarMemberInfo) -> dict[HashAlgorithm, bytes]:
     member's data*, so ``compress_size`` is the target length and the CRC32 is a real
     digest of it — the same thing ZIP and 7z record. Dropping that would lose a
     meaningful value.
+
+    A member whose encryption record is damaged (``encryption_damaged``) surfaces none
+    either: the flag that says whether its digests are key-tweaked was in that record.
     """
     hashes: dict[HashAlgorithm, bytes] = {}
-    if info.file_redir is not None:
+    if info.file_redir is not None or info.encryption_damaged:
         return hashes
     tweaked = _crc_is_tweaked(info)
     if info.crc32 is not None and not tweaked:

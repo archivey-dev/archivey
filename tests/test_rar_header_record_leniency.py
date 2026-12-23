@@ -261,6 +261,8 @@ def test_a_short_encryption_record_by_random_access(tmp_path: Path) -> None:
         assert isinstance(report.error, CorruptionError)
         damaged, *others = report.members
         assert damaged.is_encrypted and others
+        # Its CRC32 may be key-tweaked: the flag that says so was in the record.
+        assert damaged.hashes == {}
         with raises_corruption_not_truncation(match="cannot be decrypted"):
             archive.read(damaged)
         for member in others:

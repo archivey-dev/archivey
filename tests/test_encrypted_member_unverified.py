@@ -27,9 +27,11 @@ from archivey.exceptions import (
     EncryptionError,
     ResourceLimitError,
     TruncatedError,
+    UnsupportedFeatureError,
 )
 from archivey.types import ArchiveMember
-from tests.conftest import requires, requires_binary
+from tests.conftest import requires, requires_binary, requires_unrar_cli
+from tests.streams_util import NonSeekableBytesIO
 
 _FIXTURES = Path(__file__).parent / "fixtures"
 _COLLISION = _FIXTURES / "zipcrypto" / "check_byte_collision.zip"
@@ -320,6 +322,28 @@ def test_rar4_wrong_password_with_short_output_names_both_causes() -> None:
                 reader.read("large1.txt")
             shorts += isinstance(info.value.__cause__, TruncatedError)
     assert shorts  # the case this test is about
+
+
+@requires_unrar_cli()
+@pytest.mark.parametrize("password", ["wrong3", "wrong5"])
+def test_rar4_wrong_password_output_does_not_shift_later_members_on_a_pipe(
+    password: str,
+) -> None:
+    """One ``unrar`` serves the pass. A member that failed under a wrong key may have
+    another length than its header says, so nobody knows where the next one starts:
+    it is held to its CRC32 and refused as unplaced, not blamed for its own data. Both
+    passwords make ``unrar`` write enough bytes for the second member's read to start."""
+    source = NonSeekableBytesIO(_RAR4_LARGE.read_bytes())
+    with open_archive(source, pipe=True, password=password) as reader:
+        members = reader.stream_members()
+        _first, stream = next(members)
+        assert stream is not None
+        with pytest.raises(EncryptionError, match=_BOTH_CAUSES):
+            stream.read()
+        _second, stream = next(members)
+        assert stream is not None
+        with pytest.raises(UnsupportedFeatureError, match="where this member's output"):
+            stream.read()
 
 
 @requires_binary("unrar")
