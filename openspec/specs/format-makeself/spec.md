@@ -61,6 +61,8 @@ compressor stream, or a TAR header with a matching checksum, and SHALL raise
 when the PKCS#7 padding at the end is damaged. It SHALL refuse a gpg payload with
 `UnsupportedFeatureError` naming gpg. Bytes after the last payload that are not
 zero SHALL be reported with `ARCHIVE_TRAILING_DATA`. The archive SHALL be solid.
+On a seekable source that holds the whole payload, a payload that is neither base64 nor
+encrypted SHALL be read with random access.
 
 #### Scenario: listings
 

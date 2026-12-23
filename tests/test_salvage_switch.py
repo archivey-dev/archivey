@@ -11,9 +11,11 @@ codes. The searches themselves are tested in ``tests/test_tar_salvage.py``,
 
 from __future__ import annotations
 
+import bz2
 import dataclasses
 import io
 import json
+import lzma
 import shutil
 import tarfile
 import zipfile
@@ -89,9 +91,27 @@ def _deb(path: Path) -> Path:
     return path
 
 
+def _bz2(path: Path) -> Path:
+    path.write_bytes(bz2.compress(b"alpha" * 1000))
+    return path
+
+
+def _xz(path: Path) -> Path:
+    path.write_bytes(lzma.compress(b"alpha" * 1000))
+    return path
+
+
 # The formats with a salvage search, and the suffix each one's file takes.
-_SALVAGING = [(_tar, "tar"), (_cpio, "cpio"), (_ar, "a"), (_deb, "deb"), (_rar, "rar")]
-_SALVAGING_IDS = ["tar", "cpio", "ar", "deb", "rar"]
+_SALVAGING = [
+    (_tar, "tar"),
+    (_cpio, "cpio"),
+    (_ar, "a"),
+    (_deb, "deb"),
+    (_rar, "rar"),
+    (_bz2, "bz2"),
+    (_xz, "xz"),
+]
+_SALVAGING_IDS = ["tar", "cpio", "ar", "deb", "rar", "bz2", "xz"]
 
 
 def _listing(path: Path, **kwargs: object) -> list[tuple[object, ...]]:

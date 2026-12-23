@@ -756,6 +756,34 @@ def test_utc_times_for_a_unix_host() -> None:
     assert member.modified.tzinfo == UTC
 
 
+@pytest.mark.parametrize("unix", [False, True])
+def test_access_and_creation_times(unix: bool) -> None:
+    """A header of 46 bytes or more holds both, in the host's own kind of time."""
+    if unix:
+        accessed, created = 1_600_000_100, 1_600_000_200
+        expected = (
+            datetime.fromtimestamp(accessed, tz=UTC),
+            datetime.fromtimestamp(created, tz=UTC),
+        )
+    else:
+        # DOS date (year - 1980, month, day) then time (hour, minute, second / 2).
+        accessed = (41 << 9 | 6 << 5 | 20) << 16 | (18 << 11 | 30 << 5 | 2)
+        created = (39 << 9 | 3 << 5 | 7) << 16 | (9 << 11 | 15 << 5 | 1)
+        expected = (datetime(2021, 6, 20, 18, 30, 4), datetime(2019, 3, 7, 9, 15, 2))
+    data = _header(b"test.arj", file_type=2) + _header(
+        b"a.txt",
+        file_type=0,
+        host=2 if unix else 0,
+        mode=0o100644,
+        part_start=0,
+        # The original size of a split member follows the times.
+        times=struct.pack("<III", accessed, created, 0),
+    )
+    with open_archive(io.BytesIO(data + b"\x60\xea\0\0")) as reader:
+        member = reader.get("a.txt")
+    assert (member.accessed, member.created) == expected
+
+
 def test_a_missing_end_header_is_reported() -> None:
     data = _archive((b"a.txt", b"alpha"))
     with open_archive(io.BytesIO(data[:-4])) as reader:
