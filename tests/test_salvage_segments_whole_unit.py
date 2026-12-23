@@ -726,7 +726,7 @@ class TestLz4:
         self, before: int, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Each block that fails after the damaged one costs a decoder, and so may not
-        be tried without end. The blocks before it cost two in all."""
+        be tried without end. The blocks before it cost three at most."""
         file = _lz4_file()
         good, bad = b"\x01\0\0\x80x", b"\x01\0\0\0\xf0"
         head = file.blob[: file.blocks[0]]
@@ -743,13 +743,44 @@ class TestLz4:
         segment, state = _search(LZ4, blob, 0)
         assert segment is None and state.limit_reached
         assert state.trial_work < 4 * state.segment_scanned + (1 << 20) + (1 << 17)
-        assert built <= 2 + state.trial_work // 4096 < 400
+        assert built <= 3 + state.trial_work // 4096 < 400
         # The bound stops the search, not a flood of blocks that decode.
         blob = head + good * 20_000 + bad + good * 3 + bytes(4)
         built = 0
         segment, state = _search(LZ4, blob, 0)
         assert segment.compressed_start == len(head) + 5 * 20_001
-        assert not state.limit_reached and built <= 4
+        assert not state.limit_reached and built <= 5
+
+    def test_the_failed_block_is_found_in_few_calls(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each call is a round trip to the child under process isolation."""
+        from archivey.internal.streams.codecs.frame_segments import _FrameDecode
+
+        file = _lz4_file()
+        good = b"\x01\0\0\x80x"
+        blob = file.blob[: file.blocks[0]] + good * 13_000
+        blob += b"\x01\0\0\0\xf0" + good * 2 + bytes(4)
+        calls = 0
+        decompress = _FrameDecode.decompress
+
+        def counting(self: Any, data: bytes, max_length: int) -> bytes:
+            nonlocal calls
+            calls += 1
+            return decompress(self, data, max_length)
+
+        monkeypatch.setattr(_FrameDecode, "decompress", counting)
+        segment, _ = _search(LZ4, blob, 0)
+        assert segment.compressed_start == file.blocks[0] + 5 * 13_001
+        assert calls < 700
+
+    def test_blocks_passed_over_count_as_examined_once(self) -> None:
+        file = _lz4_file()
+        bad = (1500).to_bytes(4, "little") + b"\xff" * 1500
+        blob = file.blob[: file.blocks[0]] + b"\x01\0\0\0\xf0" + bad * 100 + bytes(4)
+        segment, state = _search(LZ4, blob, 0)
+        assert segment is None and not state.limit_reached
+        assert len(blob) - 50 < state.segment_scanned <= len(blob)
 
     @pytest.mark.parametrize("back", [0, 7, 2 * BLOCK + 5])
     def test_a_segment_inside_a_frame_seeks_back(self, back: int) -> None:

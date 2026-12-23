@@ -169,7 +169,7 @@ class WholeUnitSegments(ABC):
         draw: Callable[[int], None] | None,
         config: StreamConfig,
         memo: dict[str, Any],
-        charge: Callable[[int, int], bool],
+        charge: Callable[[int, int, int], bool],
         failed_output: int = 0,
     ) -> tuple[Trial, int | None] | None:
         """No structure says where the next unit starts."""

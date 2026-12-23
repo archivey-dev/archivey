@@ -283,7 +283,7 @@ class StructuredCodec(SegmentCodec, Protocol):
         draw: Callable[[int], None] | None,
         config: StreamConfig,
         memo: dict[str, Any],
-        charge: Callable[[int, int], bool],
+        charge: Callable[[int, int, int], bool],
         failed_output: int = 0,
     ) -> tuple[Trial, int | None] | None:
         """The trial of the unit the stream's structure puts after the unit that
@@ -294,9 +294,9 @@ class StructuredCodec(SegmentCodec, Protocol):
         unit handed out before it failed, as far as the caller knows (at least that
         many), for a unit made of smaller ones (an LZ4 frame's blocks).
 
-        A step that tries several units calls ``charge(work, passed)`` after each that
-        failed, before it builds the next decoder: the trial's ``work``, and the bytes
-        the step passed over with it. ``False`` says the bound on failed trials' work
+        A step that tries several units calls ``charge(work, start, end)`` after each that
+        failed, before it builds the next decoder: the trial's ``work``, and where the
+        unit it passed over starts and ends. ``False`` says the bound on failed trials' work
         is spent, and the step stops. The ``work`` of the trial it returns is what it
         has not charged."""
         ...
@@ -395,6 +395,10 @@ def find_next_segment(
             cause=cause,
         )
 
+    # The end of what a structure step passed over with its failed trials, which counts
+    # as examined once: the search that follows reads those bytes for headers.
+    passed_to = 0
+
     def pay(to: int) -> bool:
         """Count the bytes up to ``to`` as examined, within the budget; ``False`` when
         the budget stops short of it."""
@@ -404,7 +408,7 @@ def find_next_segment(
         left = state.remaining_bytes()
         reach = to if left is None else min(to, counted_to + left)
         state._examined(layer, counted_to, reach, volume_index)
-        state.segment_scanned += reach - counted_to
+        state.segment_scanned += max(0, reach - max(counted_to, passed_to))
         counted_to = reach
         return reach == to
 
@@ -446,11 +450,12 @@ def find_next_segment(
 
     spent = False
 
-    def charge(work: int, passed: int) -> bool:
+    def charge(work: int, start: int, end: int) -> bool:
         """Count a structure step's failed trial (:meth:`StructuredCodec.jump`)."""
-        nonlocal spent
+        nonlocal spent, passed_to
         state.trial_work += work
-        state.segment_scanned += passed
+        state.segment_scanned += max(0, end - max(start, passed_to))
+        passed_to = max(passed_to, end)
         spent = overworked()
         return not spent
 
@@ -1071,7 +1076,7 @@ class _XzSegments:
         draw: Callable[[int], None] | None,
         config: StreamConfig,
         memo: dict[str, Any],
-        charge: Callable[[int, int], bool],
+        charge: Callable[[int, int, int], bool],
         failed_output: int = 0,
     ) -> tuple[Trial, int | None] | None:
         # The index walk reads the input's end once per layer; it counts as searched

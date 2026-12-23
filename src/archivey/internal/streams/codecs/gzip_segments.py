@@ -126,7 +126,7 @@ class _GzipSegments(WholeUnitSegments):
         draw: Callable[[int], None] | None,
         config: StreamConfig,
         memo: dict[str, Any],
-        charge: Callable[[int, int], bool],
+        charge: Callable[[int, int, int], bool],
         failed_output: int = 0,
     ) -> tuple[Trial, int | None] | None:
         """The trial of the member after the failed one, where a BGZF or mgzip size in
