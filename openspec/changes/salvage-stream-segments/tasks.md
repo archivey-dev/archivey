@@ -109,19 +109,19 @@ treated as unknown until PR 2b.
 
 ## 3. Single-file segment members (PR 3)
 
-- [ ] 3.1 `<name>.segment-<n>` members, four digits at least, from 0002; `size` from
+- [x] 3.1 `<name>.segment-<n>` members, four digits at least, from 0002; `size` from
   the structure or `None`; no `mtime`.
-- [ ] 3.2 `MEMBER_NAME_UNKNOWN`: `method="content"` (Open question 6), `segment`,
+- [x] 3.2 `MEMBER_NAME_UNKNOWN`: `method="content"` (Open question 6), `segment`,
   `unchecked`.
-- [ ] 3.3 Lazy listing: the one-byte open probe stays; under salvage a damaged first
+- [x] 3.3 Lazy listing: the one-byte open probe stays; under salvage a damaged first
   unit starts the segment search instead of raising; member 1 before any further
   decode; the next member after decoding to the damage; one decode per
   `stream_members()` pass, except each later segment's first unit.
   `ListingCost.REQUIRES_DECOMPRESSION` under salvage (`AccessCost.DIRECT` stays), and
   the `INDEXED` docstring example in `cost.py`.
-- [ ] 3.4 `verifiable`: `CHECKSUM` / `LENGTH` / `UNLOCKED` by the segment's units.
-- [ ] 3.5 Lost start of a compressed stream through `format=` or the extension.
-- [ ] 3.6 Tests: `.bz2` damage matrix through `open_archive`; intact stream in salvage
+- [x] 3.4 `verifiable`: `CHECKSUM` / `LENGTH` / `UNLOCKED` by the segment's units.
+- [x] 3.5 Lost start of a compressed stream through `format=` or the extension.
+- [x] 3.6 Tests: `.bz2` damage matrix through `open_archive`; intact stream in salvage
   mode equals the default; CLI `list --salvage` shows the segment members.
 
 ## 4. xz (PR 4)

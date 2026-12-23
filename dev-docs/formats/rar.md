@@ -78,8 +78,8 @@ Everything about that boundary is a consequence:
   archive of those reads end to end with no subprocess (§2.3). A stored, encrypted
   member in one part is decrypted from the same slice.
 - **`unrar` seeks the archive, so it cannot be piped one** — which is why a stream source
-  is copied to a temp file the first time a member cannot be read directly, the whole
-  archive. `CostReceipt.notes` states that caveat at open. There is no
+  is copied to temp files: the packed bytes of the member read, or of its solid stream
+  up to it (§2.3). `CostReceipt.notes` states that caveat at open. There is no
   "stream it through" option and never was; the only question a stream source poses is
   *where* the seekable copy lives and *how much* of the archive it holds (§2.3, §7).
 - **A member name becomes an argv token**, which makes the name a parsing surface for a
@@ -1188,12 +1188,13 @@ conclusion — `-si[name]` is documented as "Read data from standard input", and
 An anonymous seekable `memfd` is therefore the one door left open, and it does not survive
 multi-volume (§2.2); bounding the copy rather than relocating it is §7.
 
-So the first member that cannot be read directly triggers a copy of the **entire archive**
-to `tempfile.mkstemp(suffix=".rar")` — mode `0600`, removed on reader close. For a
-non-path stream, `CostReceipt.notes` states that caveat **at open** (§7) —
-including when only stored members are read and the copy never happens. There is still
-no diagnostic. The copy itself is per-member, so a stored member costs nothing and the
-next compressed member in the same archive costs a full copy.
+So a member that cannot be read directly is copied to a synthetic archive in a temp file
+(mode `0600`): its packed bytes, or those of its solid stream up to it. The **entire
+archive** is copied only in the cases `CostReceipt.notes` lists, and for `unar`. For a
+non-path stream those notes state the caveat **at open** (§7), including when only
+stored members are read and nothing is copied. There is still no diagnostic. Measured
+over a source that counts reads (a 3.9 MB solid RAR of six members): the first member
+read 14 % of the archive, the third 47 %, the last all of it.
 
 **Explicit stream volumes wait for the same trigger.**
 `RarSpool._materialize_stream_volumes()` runs from `RarSpool.ensure_archive_path()` too,
@@ -1578,7 +1579,7 @@ RAR-specific only. General extraction and name hazards are §2.4.
   files of a run, and keeps them last when a later run appends files, so only the file
   links have data after them in an archive `rar` wrote. The residual is future kinds
   whose emission `is_payload_file()` gets wrong.
-- **A stream source materializes the archive to disk.** The temp file is `0600` and the temp
+- **A stream source puts packed bytes on disk.** The temp file is `0600` and the temp
   volume directory `0700`, and both are removed on close; the exposure is disk space and
   lifetime, not readability by other users. `CostReceipt.notes` carries the caveat at open
   (§7).
@@ -1599,7 +1600,7 @@ RAR-specific only. General extraction and name hazards are §2.4.
 | Listing an archive works on a machine where reading it fails | **format** | The compressor is proprietary and its reference tool is non-free, so no distribution installs it by default and no pip extra can ship it (§1, §3). `PackageNotInstalledError` names it and names the lookalikes that will not be accepted |
 | `seekable_members=True` on a sequential solid pass is still a pipe | **archivey** | Random `open()` of an `unrar`-backed member respawns the process on a backward seek, the same reopen the other backends use. `stream_members()` is never seekable by design: those handles are a single-pass decode, and seeking would break it. The `seekable_members=True` you declared still holds — it promises what random `open()` can do |
 | Reading one member of a solid archive out of order decodes the whole archive, and doing it twice decodes it twice | **format** / **archivey** | No per-block boundaries to resume from (§1), and nothing caches the decode (§2.4). `AccessCost.SOLID` is the signal |
-| Handing over **any non-path stream** — a `BytesIO`, a file object, a network-backed reader — may write a full-size copy of the archive to `/tmp`; `cost.notes` says so at open | **archivey** | The RARLAB decompressor needs a path (§1). The copy waits for the first member `unrar` has to read, so listing writes nothing and a stored member (decrypted by archivey, if encrypted) is free; the next member the program has to read, such as a compressed one, is not. Open volume streams behave the same way and copy the whole set (§2.3). Bounding the copy to one member rather than moving it is §7 |
+| Handing over **any non-path stream** — a `BytesIO`, a file object, a network-backed reader — writes the packed bytes of the members `unrar` reads to `/tmp`; `cost.notes` says so at open | **archivey** | The RARLAB decompressor needs a path (§1). The copy waits for the first member `unrar` has to read, so listing writes nothing and a stored member (decrypted by archivey, if encrypted) is free; the next member the program has to read, such as a compressed one, is not. A read copies that member, or its solid stream up to it, and the whole archive only in the fallbacks §2.3 lists and for `unar`. How the copy got small is §7 |
 | A corrupt encrypted member can be reported as a wrong password | **library** / **archivey** | `unrar` reports both as exit 2/3 with empty output on RAR4 and exposes no signal to separate them — that half is upstream's. Resolving the ambiguity toward `EncryptionError` is ours and is reversible (§2.3) |
 | A 7-Zip SFX stub sitting beside a numbered split (`vol.exe` next to `vol.exe.001` / `vol.7z.001` / `vol.zip.001`) | **archivey** | Opening the stub follows that first volume. The stub is still not a sibling. An old-scheme SFX first volume (`name.exe` + `.r00`) is discovered as volume 1 of that `.rNN` set |
 | A RAR from a pipe or socket needs RARLAB `unrar` 7.00 or later, one volume, and one password for the pass; a RAR5 file copy is refused, and a failed member ends the data of the pass | **archivey** | §2.6: the source is read once, so nothing can be read again; nothing is buffered for you (ADR [0010](../decisions/0010-no-silent-buffer-nonseekable.md)) |

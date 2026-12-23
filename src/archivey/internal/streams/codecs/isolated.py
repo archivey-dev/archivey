@@ -219,10 +219,13 @@ class ChildPpmdDecoder(_ChildProxy):
 
 class Natives:
     """Builds native decoder objects in this process, or in child processes when
-    ``isolated``. A shared instance per mode: :data:`IN_PROCESS`, :data:`ISOLATED`."""
+    ``isolated``. A shared instance per mode: :data:`IN_PROCESS`, :data:`ISOLATED`.
+    ``stream`` stands for the one stream an isolated instance decodes
+    (``DecoderChild``'s ``stream``), ``None`` for the shared ones."""
 
-    def __init__(self, *, isolated: bool) -> None:
+    def __init__(self, *, isolated: bool, stream: object | None = None) -> None:
         self.isolated = isolated
+        self._stream = stream
 
     @override
     def __repr__(self) -> str:
@@ -245,7 +248,9 @@ class Natives:
         if reason is not None:
             raise isolation_error(reason)
         try:
-            return DecoderChild(codec, args, kwargs, known=known, reuse=reuse)
+            return DecoderChild(
+                codec, args, kwargs, known=known, reuse=reuse, stream=self._stream
+            )
         except DecoderChildStartError as exc:
             raise isolation_error(str(exc)) from exc
 
@@ -348,6 +353,9 @@ IN_PROCESS = Natives(isolated=False)
 ISOLATED = Natives(isolated=True)
 
 
-def natives_for(isolation: ProcessIsolation) -> Natives:
-    """The :class:`Natives` for a ``process_isolation`` setting."""
-    return ISOLATED if isolation is ProcessIsolation.NATIVE_DECODERS else IN_PROCESS
+def natives_for(isolation: ProcessIsolation, stream: object | None = None) -> Natives:
+    """The :class:`Natives` for a ``process_isolation`` setting, and for the one stream
+    ``stream`` stands for when that is set (``StreamConfig.child_stream``)."""
+    if isolation is not ProcessIsolation.NATIVE_DECODERS:
+        return IN_PROCESS
+    return ISOLATED if stream is None else Natives(isolated=True, stream=stream)

@@ -292,8 +292,9 @@ cargo test --manifest-path packages/archivey-speedups/Cargo.toml
 ```
 
 Without the package, archivey's tests run with the twins only; the package's tests
-skip. `speedups-publish.yml` runs the package's tests on every wheel it builds, for a
-pull request that touches the package, a twin or a decoder a twin wraps.
+skip. `speedups-publish.yml` runs the package's tests on every wheel it builds: all
+platforms for a pull request that touches the package, and Linux x86_64 only for one that
+touches just a twin or a decoder a twin wraps.
 
 ## 8. References
 

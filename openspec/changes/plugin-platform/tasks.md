@@ -405,9 +405,10 @@
     (maintainer ruling, 2026-12-23), from a list a test holds, with a test that runs the
     oldest 0.7 package against the newest archivey 0.7
     (`scripts/ci/check_format_packages.py`, from the second 0.7 release on)
-- [ ] 5.1b For 0.8, not 0.7: public names for the salvage search and for the stub scan
-  of LHA and ARJ, then archivey's own packages use public names only, and the list of
-  5.1 goes (maintainer ruling, 2026-12-23)
+- [ ] 5.1b For 0.8, not 0.7: public names for the salvage search, for the stub scan
+  of LHA and ARJ, and for a taken range whose bytes the reader also follows
+  (`internal.watched_take`, makeself's digests), then archivey's own packages use public
+  names only, and the list of 5.1 goes (maintainer ruling, 2026-12-23)
 - [x] 5.1a With cpio: the two files of 1.7b on a core-only install, a full install and
   with the provider barred: detected the same in all three, read with the package and
   refused with the hint without it (`tests/test_hint_checks.py`). The package names no

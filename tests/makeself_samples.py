@@ -3,6 +3,7 @@ reader and archivey's own."""
 
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -50,3 +51,29 @@ def with_payloads(payloads: list[bytes]) -> bytes:
         )
         assert count == 1, name
     return header + b"".join(payloads)
+
+
+def with_payload(name: str, payload: bytes) -> bytes:
+    """``name``'s header over ``payload``, its CRC, MD5 and sizes recomputed."""
+    from archivey_package_formats import makeself
+
+    header, _ = split((DATA / name).read_bytes())
+    crc = makeself._Cksum()
+    crc.update(payload)
+    header = re.sub(
+        rb'^CRCsum="[0-9]+"$', b'CRCsum="%d"' % crc.value(), header, flags=re.MULTILINE
+    )
+    header = re.sub(
+        rb'^MD5="[0-9a-f]+"$',
+        b'MD5="%s"' % hashlib.md5(payload).hexdigest().encode(),
+        header,
+        flags=re.MULTILINE,
+    )
+    for variable in (b"filesizes", b"totalsize"):
+        header = re.sub(
+            rb"^%s=\"[0-9]+\"$" % variable,
+            b'%s="%d"' % (variable, len(payload)),
+            header,
+            flags=re.MULTILINE,
+        )
+    return header + payload

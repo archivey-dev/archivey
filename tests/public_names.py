@@ -64,6 +64,8 @@ OUR_PACKAGES_USE = {
     "ar.py": ((_SALVAGE, "HeaderSearch"), *_WALK),
     "cpio.py": ((_SALVAGE, "HeaderSearch"), *_WALK),
     "deb.py": _WALK,
+    # Its digests over a payload's stored bytes, which the TAR reader reads.
+    "makeself.py": (("archivey.internal.watched_take", "take_watched"),),
 }
 
 
