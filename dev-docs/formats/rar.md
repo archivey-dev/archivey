@@ -169,9 +169,9 @@ cut, prints "Unexpected end of archive" and exits nonzero. Until then archivey r
 body", and the RAR5 equivalents) and listed nothing. Only a file that ends before the
 header's declared bytes counts as a cut: a declared size that is invalid while the bytes
 are present (a RAR3 size below 7, a RAR5 size vint over 3 bytes, the RAR5 note's limit,
-which keeps a header under 2 MiB) stays `CorruptionError`. A cut exactly at a header
-boundary lists the members before the cut, then warns: RAR5 writers always close a
-volume with `ENDARC`, so a RAR5 walk that reaches end of file without one emits
+which keeps a header under 2 MiB) is a damaged header, not a cut (§4). A cut exactly at
+a header boundary lists the members before the cut, then warns: RAR5 writers always
+close a volume with `ENDARC`, so a RAR5 walk that reaches end of file without one emits
 `ARCHIVE_EOF_MARKER_MISSING` (`expected_marker="end_of_archive_block"`, `format="rar"`,
 `observed_kind="absent"`) once per archive after the members, naming the volumes that
 lacked it. That is TAR's missing-trailer rule: the listing completes, and
@@ -389,8 +389,15 @@ check, because they give the bytes the CRC covers, so a parse error in a header 
 CRC also fails counts as the same damage. With the fields unparsed the true CRC range is
 unknown, so that check uses the whole header, a deliberate approximation: it is exact
 except for a header with old comment subblocks (`FILE_COMMENT`), whose CRC stops before
-them. A bad declared size, and an invalid field under a matching CRC, still fail the
-open.
+them. An invalid field under a matching CRC still fails the open.
+
+*A header size that cannot be one* (RAR 1.5-4: under 7 bytes, or too small for the
+packed size its flags declare; RAR5: a size vint over 3 bytes) is read before the CRC
+that covers it, so it is the same damage: the members before it list, then the
+`CorruptionError` follows (`_RarHeaderSizeError`). There is no size to follow, so the
+walk stops there. Until 2026-12-22 it failed the open, though `unrar lb` 7.00 lists the
+members before it and a size one bit away, too large for the file, listed them as a cut.
+In a main header it still fails the open.
 
 *Volume sets.* The damaged header's size is not needed to find the next volume: its
 first header is at offset 0 of a separate file. So `needs_next_volume` is whatever the
@@ -1374,7 +1381,7 @@ the seekable reader's member building, verification and solid-pass demultiplexin
 - **Measured** (15 damage kinds each, members read back byte-exact; pinned in
   `tests/test_rar_salvage.py`): `many_list_store_nonsolid__.rar` 2 607 default, 2 608
   `unrar x`, 3 356 salvage; `many_list_store__.rar` 10 442 / 10 443 / 14 484; the same
-  256 files as RAR 2.9, 2 217 / 2 586 / 3 342.
+  256 files as RAR 2.9, 2 445 / 2 586 / 3 342.
 
 ## 3. In the wild
 

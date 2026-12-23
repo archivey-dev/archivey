@@ -1264,7 +1264,8 @@ the comment SHALL be `None` and the members before it SHALL still list. In a mul
 set the message SHALL name the volume, because its byte offset is within that volume.
 
 Only a file that ends before the bytes a header declares is a cut. A declared size that
-is invalid while its bytes are present SHALL stay `CorruptionError` at open.
+is invalid while its bytes are present is a damaged header ("A damaged header after the
+main header SHALL list the members before it").
 
 With encrypted headers (`-hp`), a cut inside a salt or IV, or before a header's first
 whole cipher block, is a cut as above. A cut after that block is a cut only once the
@@ -1388,9 +1389,11 @@ an all-zero tail silent, because `rar` pads volumes with zeros.
 
 ### Requirement: A damaged header after the main header SHALL list the members before it
 
-When a header after the main header fails its CRC, and it is not taken as a damaged end
-block ("A damaged end-of-archive block SHALL keep the listing"), the archive SHALL open
-and list the members whose headers precede it. The walk SHALL then resume past the
+When a header after the main header fails its CRC, or declares a header size that cannot
+be one (RAR 1.5-4: below 7 bytes, or too small for the packed size its flags declare;
+RAR5: a variable-length integer longer than 3 bytes), and it is not taken as a damaged
+end block ("A damaged end-of-archive block SHALL keep the listing"), the archive SHALL
+open and list the members whose headers precede it. The walk SHALL then resume past the
 damaged header when the headers after it confirm it, as below, and list the members
 after it too. The damage SHALL be reported as `CorruptionError` after the last member
 the walk reaches: as `members_report().error`, and raised by `members()` and
@@ -1479,9 +1482,9 @@ and its flags (solid, volume, header encryption) are needed to read anything aft
 In RAR 1.5-4 the fields of a FILE header are parsed before its CRC is checked, since
 they give the bytes the CRC covers; a field that does not parse in a header whose CRC
 also fails SHALL count as the same damage, and the walk SHALL NOT resume past it. A
-header whose CRC matches but whose fields are invalid, and a declared header size that
-is invalid, SHALL stay `CorruptionError` at open (see "A RAR file cut inside a header
-SHALL list the members before the cut").
+header that declares a size that cannot be one gives no position to resume from, so the
+walk SHALL stop there. A header whose CRC matches but whose fields are invalid SHALL
+stay `CorruptionError` at open.
 
 With encrypted headers the damage is reported this way only once the header password is
 proven, as for a cut, and the walk SHALL NOT resume past it, as `unrar` does not: the
@@ -1503,6 +1506,8 @@ FILE header damaged unless stated.
 | The same under `DiagnosticPolicy.STRICT` | Six listed; the third's read raises `DiagnosticRaisedError`; the other five read; `CorruptionError` at the end |
 | The third header's data CRC field damaged | Six listed; the third's read raises `CorruptionError` from its digest |
 | The third header's size vint damaged so that the next position fails its CRC | Two listed; `CorruptionError` after them (`unrar`: the same two, "Unexpected end of archive") |
+| RAR 1.5-4, the third header's HEAD_SIZE set to 0, 6 or 10, or RAR5, its size vint made longer than 3 bytes; from a file or a pipe | Two listed and read; `CorruptionError` after them (`unrar lb`: the same two) |
+| The same in the main header | `CorruptionError` at open |
 | RAR 1.5-4, the damaged size lands on a header that passes CRC16 while the one after it does not | Two listed; no resume; `CorruptionError` after them |
 | RAR 1.5-4, the third header's HEAD_SIZE damaged to point at the fifth member's real header | Five listed, the fourth (intact) skipped, as `unrar lb` 7.00 and `lsar` list it; `CorruptionError` after them. The check proves the landing is a header, not the next one |
 | Hundreds of damaged headers followed | The `CorruptionError` message names the first four and counts the rest |
