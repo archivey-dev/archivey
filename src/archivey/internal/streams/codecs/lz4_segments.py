@@ -250,6 +250,7 @@ class _Lz4Segments(FrameSegments):
         memo: dict[str, Any],
         charge: Callable[[int, int, int], bool],
         failed_output: int = 0,
+        draw_again: Callable[[int], None] | None = None,
     ) -> tuple[Trial, int | None] | None:
         """The trial of the first block that decodes after the one that failed, by the
         blocks' sizes (module docstring). A block counts only where another block's
@@ -274,7 +275,7 @@ class _Lz4Segments(FrameSegments):
                 at += size
             # Not charged as a failed trial's work: a few decoders, over the bytes the
             # frame's reader just decoded and at most about as many past them.
-            failed = self._failed_block(counted, at, blocks, config)
+            failed = self._failed_block(counted, at, blocks, draw_again, config)
             if failed is None:
                 return Trial(None, counted.used), None
             at = failed
@@ -302,6 +303,7 @@ class _Lz4Segments(FrameSegments):
         read_at: Callable[[int, int], bytes],
         at: int,
         blocks: _Lz4BlockStart,
+        draw: Callable[[int], None] | None,
         config: StreamConfig,
     ) -> int | None:
         """Where the first block from ``at`` on that does not decode starts, or whose
@@ -335,7 +337,8 @@ class _Lz4Segments(FrameSegments):
                         run.append(data)
                         held += size
                         at += size
-                    if not self._decodes(unit, head + b"".join(run), config):
+                    data = head + b"".join(run)
+                    if not self._decodes(unit, data, draw, config):
                         at = start
                         break
                     if not size:
@@ -349,16 +352,27 @@ class _Lz4Segments(FrameSegments):
             failed_run = growing = held
         return at
 
-    def _decodes(self, unit: UnitDecode, data: bytes, config: StreamConfig) -> bool:
-        """Whether ``unit`` takes ``data``, whole blocks, without an error."""
-        try:
-            while unit.decompress(data, _RUN_OUTPUT):
-                data = b""
-        except Exception as exc:
-            if from_source_callback(exc) or not self.refuses(exc, config):
-                raise
-            return False
-        return True
+    def _decodes(
+        self,
+        unit: UnitDecode,
+        data: bytes,
+        draw: Callable[[int], None] | None,
+        config: StreamConfig,
+    ) -> bool:
+        """Whether ``unit`` takes ``data``, whole blocks, without an error. ``draw``
+        counts what they decode to, and its limit error ends the search."""
+        while True:
+            try:
+                out = unit.decompress(data, _RUN_OUTPUT)
+            except Exception as exc:
+                if from_source_callback(exc) or not self.refuses(exc, config):
+                    raise
+                return False
+            if not out:
+                return True
+            if draw is not None:
+                draw(len(out))
+            data = b""
 
     def _first_block(
         self,

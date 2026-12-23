@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.base import GZIP_WBITS
 from archivey.internal.streams.codecs.bgzf_index import (
+    _FEXTRA,
     _FIXED_HEADER,
     _MGZIP_HEADER_FIRST,
     _MGZIP_HEADER_MOST,
@@ -128,6 +129,7 @@ class _GzipSegments(WholeUnitSegments):
         memo: dict[str, Any],
         charge: Callable[[int, int, int], bool],
         failed_output: int = 0,
+        draw_again: Callable[[int], None] | None = None,
     ) -> tuple[Trial, int | None] | None:
         """The trial of the member after the failed one, where a BGZF or mgzip size in
         the failed one's header says it starts."""
@@ -202,26 +204,33 @@ def _stored_size(read_at: Callable[[int, int], bytes], start: int) -> int | None
     """The size of the member at ``start``, when it is a BGZF or mgzip member whose
     header states it."""
     head = read_at(start, _MGZIP_HEADER_FIRST)
-    if len(head) < _FIXED_HEADER:
+    # Without an extra field, bytes 10 and 11 are no length: nothing more is read.
+    if len(head) < _FIXED_HEADER or not _starts_member(head) or not head[3] & _FEXTRA:
         return None
+
+    def read_to(end: int) -> None:
+        nonlocal head
+        if end > len(head):
+            head += read_at(start + len(head), end - len(head))
+
     xlen = int.from_bytes(head[10:12], "little")
-    need = _FIXED_HEADER + xlen
-    for most in (len(head), _MGZIP_HEADER_MOST + need):
-        if most > len(head):
-            head += read_at(start + len(head), most - len(head))
-        extra = head[_FIXED_HEADER:need]
-        if len(extra) < xlen:
-            continue
-        size = _block_size(head[:_FIXED_HEADER], extra)
-        if size is not None:
-            return size
-        deflate = _subfield(head[:_FIXED_HEADER], extra, b"MZ", 4)
-        if deflate is None:
-            return None
+    extra_end = _FIXED_HEADER + xlen
+    read_to(extra_end)
+    if len(head) < extra_end:
+        return None
+    fixed, extra = head[:_FIXED_HEADER], head[_FIXED_HEADER:extra_end]
+    size = _block_size(fixed, extra)
+    if size is not None:
+        return size
+    deflate = _subfield(fixed, extra, b"MZ", 4)
+    if deflate is None:
+        return None
+    # Only an mgzip size needs the rest of the header, to count from its end.
+    end = _header_end(head, xlen)
+    if end is None:
+        read_to(extra_end + _MGZIP_HEADER_MOST)
         end = _header_end(head, xlen)
-        if end is not None:
-            return end + deflate + _TRAILER
-    return None
+    return None if end is None else end + deflate + _TRAILER
 
 
 GZIP_SEGMENTS: SegmentCodec = _GzipSegments()

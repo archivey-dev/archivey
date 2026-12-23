@@ -459,6 +459,8 @@ under it as follows:
   about what the archive holds, so it counts that unit once: a gzip member has no size
   bound, and counting it twice would refuse a file at half the caller's ratio.
   `max_decoded_bytes` caps the decode work of one listing, so it counts both decodes.
+  The same holds for the good blocks of a failed LZ4 frame that the search decodes
+  again to find the block that failed.
   So a crafted file of many small high-ratio units whose checks fail (94 bytes of bzip2
   decode to 44.8 MB) stops at `max_decoded_bytes`, uncapped `max_search_bytes` or not.
 - When the budget runs out in either layer, step 3's rule applies: one
