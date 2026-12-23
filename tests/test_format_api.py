@@ -1020,6 +1020,24 @@ def test_a_reader_declares_its_listing_cost(
         assert peeked is (declared is archivey.cost.ListingCost.INDEXED)
 
 
+def test_a_wrong_listing_cost_declaration_is_a_plugin_bug(
+    clean_registry: None, tmp_path: Path
+) -> None:
+    class Outdated(ToyReader):
+        member_list_upfront = False
+
+    class NotACost(ToyReader):
+        listing_cost = "indexed"  # type: ignore[assignment]
+
+    _plugin_with("outdated", reader=Outdated)
+    _plugin_with("notacost", reader=NotACost)
+    data = build_toya(_ENTRIES)
+    with pytest.raises(TypeError, match="Outdated sets member_list_upfront"):
+        open_archive(_write(tmp_path, data, "t.outdated"))
+    with pytest.raises(TypeError, match=r"NotACost\.listing_cost is str, not a List"):
+        open_archive(_write(tmp_path, data, "t.notacost"))
+
+
 def test_archive_info_errors_are_translated(
     clean_registry: None, tmp_path: Path
 ) -> None:

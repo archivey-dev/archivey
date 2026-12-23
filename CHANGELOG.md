@@ -86,6 +86,8 @@ line. How to write the entry: see
   `listing_cost`, a `ListingCost`, in place of `member_list_upfront`. Replace
   `member_list_upfront = False` with `listing_cost = ListingCost.REQUIRES_SCANNING`, or
   with `REQUIRES_DECOMPRESSION` where the reader decompresses the archive to list it.
+  Opening an archive with a reader that still sets `member_list_upfront` raises
+  `TypeError`.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
   memory, the rest in a temporary file, removed when the stream closes. Seeking back
