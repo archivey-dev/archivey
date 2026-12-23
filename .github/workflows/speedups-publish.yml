@@ -17,8 +17,8 @@ name: archivey-speedups wheels
 # 0.29 and later refuse free-threaded CPython below 3.14, where free threading was
 # still experimental. No environment marker tells 3.13t from 3.13, so on 3.13t
 # `archivey[speedups]` falls back to the sdist, which PyO3 refuses to build.
-# Each wheel, on every platform, is installed in a clean environment with archivey from
-# this checkout and runs the package's own tests (test_api.py, test_parity.py) with
+# Each wheel, on every platform, is installed in a clean environment with archivey and
+# archivey-package-formats (its LZX twin) from this checkout and runs the package's own tests (test_api.py, test_parity.py) with
 # SPEEDUPS_REQUIRED=1, so a wheel that does not import fails instead of skipping. The abi3
 # wheel runs them on 3.11 (its floor) and on 3.14. A free-threaded wheel must also leave
 # the GIL off after import (`-W error` turns CPython's re-enable warning into a
@@ -173,7 +173,7 @@ jobs:
             echo "::group::$py: $wheel"
             rm -rf "$RUNNER_TEMP/venv"
             uv venv --python "$py" "$RUNNER_TEMP/venv"
-            VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$wheel" . pytest
+            VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$wheel" . ./packages/archivey-package-formats pytest
             py_exe="$RUNNER_TEMP/venv/bin/python"
             [ -x "$py_exe" ] || py_exe="$RUNNER_TEMP/venv/Scripts/python.exe"
             sh scripts/ci/speedups_test_installed.sh "$py_exe"
@@ -193,7 +193,7 @@ jobs:
               rm -rf /tmp/venv
               py="/opt/python/$tag/bin/python"
               "$py" -m venv /tmp/venv
-              /tmp/venv/bin/pip install -q "$wheel" . pytest
+              /tmp/venv/bin/pip install -q "$wheel" . ./packages/archivey-package-formats pytest
               sh scripts/ci/speedups_test_installed.sh /tmp/venv/bin/python
             done
           '
@@ -243,7 +243,7 @@ jobs:
       - name: The sdist builds and passes the tests
         run: |
           uv venv --python 3.12 "$RUNNER_TEMP/venv"
-          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install dist/archivey_speedups-*.tar.gz . pytest
+          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install dist/archivey_speedups-*.tar.gz . ./packages/archivey-package-formats pytest
           sh scripts/ci/speedups_test_installed.sh "$RUNNER_TEMP/venv/bin/python"
       - name: Upload sdist
         uses: actions/upload-artifact@v4
@@ -438,7 +438,7 @@ jobs:
             echo "::group::$py"
             venv="$RUNNER_TEMP/venv-$py"
             uv venv --python "$py" "$venv"
-            VIRTUAL_ENV="$venv" uv pip install . pytest
+            VIRTUAL_ENV="$venv" uv pip install . ./packages/archivey-package-formats pytest
             # The simple index can lag the upload by a few minutes.
             for attempt in $(seq 1 20); do
               VIRTUAL_ENV="$venv" uv pip install --no-deps --only-binary :all: --no-cache \
@@ -460,7 +460,7 @@ jobs:
               echo "$tag"
               rm -rf /tmp/venv
               "/opt/python/$tag/bin/python" -m venv /tmp/venv
-              /tmp/venv/bin/pip install -q . pytest
+              /tmp/venv/bin/pip install -q . ./packages/archivey-package-formats pytest
               attempt=1
               until /tmp/venv/bin/pip install -q --no-deps --only-binary=:all: --no-cache-dir \
                   --index-url "$INDEX" "archivey-speedups==$VERSION"; do
