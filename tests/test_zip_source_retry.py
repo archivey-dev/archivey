@@ -46,7 +46,7 @@ class _FailsOnce(io.RawIOBase):
     ) -> None:
         super().__init__()
         self._inner = io.BytesIO(data)
-        self._fail_at = fail_at
+        self.fail_at = fail_at
         self._step = step
         self._can_seek = seekable
         self.reads = 0
@@ -69,7 +69,7 @@ class _FailsOnce(io.RawIOBase):
     def readinto(self, b: bytearray | memoryview) -> int:  # type: ignore[override]
         number = self.reads
         self.reads += 1
-        if number == self._fail_at:
+        if number == self.fail_at:
             self.failed = True
             raise OSError("transient")
         return self._inner.readinto(memoryview(b)[: self._step])
@@ -147,8 +147,12 @@ def _all_of(stream: Any, size: int) -> bytes:
     if size < 0:
         return _retry(stream.read)
     out = b""
-    while chunk := _retry(lambda: stream.read(size)):
-        out += chunk
+    try:
+        while chunk := _retry(lambda: stream.read(size)):
+            out += chunk
+    except _RaisedAgainError:
+        assert not out, "only a failed open may fail again"
+        raise
     return out
 
 
@@ -238,6 +242,45 @@ def test_a_read_retried_after_a_source_error_gives_every_byte(
         assert got == whole, fail_at
     # A file is read through a buffer that Python 3.15 makes larger: 5 reads there.
     assert inside > (3 if how == "file" else 5)
+
+
+@pytest.mark.parametrize("size", [-1, 30_000])
+@pytest.mark.parametrize(
+    ("layout", "method"),
+    # A password list matters to the open only.
+    [case for case in _CASES if "-list" not in str(case.id)],
+)
+def test_a_read_of_an_open_member_of_a_file_recovers_from_a_source_error(
+    layout: str, method: int, size: int
+) -> None:
+    """Once the member has given a byte its open is over, so the retry must give the
+    rest: the test above lets a file's member raise again, as a failed open does."""
+    build, password = _LAYOUTS[layout]
+    # Large enough that most of it is unread after the first bytes, on any buffer.
+    content = random.Random(82).randbytes(300_000)
+    data = with_plain_member(build(content, method))
+    failures = 0
+    while True:
+        source = _FailsOnce(data, None, step=20_000, seekable=True)
+        with open_archive(source, password=password) as reader:  # type: ignore[arg-type]
+            member = reader.members()[0]
+            with reader.open(member) as stream:
+                out = stream.read(100)
+                assert out == content[:100]
+                source.fail_at = source.reads + failures
+                if size < 0:
+                    out += _retry(stream.read)
+                    assert _retry(stream.read) == b""
+                else:
+                    while chunk := _retry(lambda: stream.read(size)):
+                        out += chunk
+                source.fail_at = None
+        assert out == content, failures
+        if not source.failed:
+            break
+        assert member.verified is Verification.CHECKSUM, failures
+        failures += 1
+    assert failures > 5
 
 
 @pytest.mark.parametrize(
