@@ -122,8 +122,11 @@ def test_the_accelerator_is_listed_when_it_runs(tmp_path: Path) -> None:
 def test_lz4_is_listed_for_7z_and_squashfs(fixture: Path) -> None:
     with open_archive(fixture) as reader:
         _read_first_file(reader)
-        libraries = [u for u in reader.backends_used if u.kind == "library"]
-    assert [u.name for u in libraries] == ["lz4"]
+        used = [(u.kind, u.name) for u in reader.backends_used[1:]]
+    assert [name for kind, name in used if kind == "library"] == ["lz4"]
+    codecs = [name for kind, name in used if kind == "codec"]
+    assert len(codecs) == 1
+    assert codecs[0].startswith("archivey_compressors.")
 
 
 @requires("cryptography")

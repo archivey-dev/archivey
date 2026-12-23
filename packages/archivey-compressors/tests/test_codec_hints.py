@@ -7,6 +7,7 @@ import pytest
 
 from archivey.formats import CodecHandler
 from archivey.internal.codec_adapter import PackagedCodec
+from archivey.internal.resource_usage import handler_name
 from archivey.internal.streams.codecs.codec_hints import CODEC_HINTS
 from archivey.internal.streams.codecs.registry import stream_codecs
 
@@ -32,3 +33,15 @@ def test_a_hint_repeats_what_the_handler_declares(entry: PackagedCodec) -> None:
     assert (hint.install_both is None) == (hint.requirement is None)
     if hint.requirement is not None:
         assert hint.requirement.install_hint == handler.install_hint
+
+
+@pytest.mark.parametrize("entry", _ENTRIES, ids=lambda e: str(e.name))
+def test_a_decode_lists_the_handler_and_its_library(entry: PackagedCodec) -> None:
+    """``backends_used`` names the package's code for every codec, with or without a
+    library, and the library by archivey's name for it."""
+    codec, *libraries = entry.backend_uses()
+    assert codec == ("codec", handler_name(entry.handler))
+    assert codec[1].startswith("archivey_compressors.")
+    requirement = entry.requirement
+    expected = [] if requirement is None else [("library", str(requirement.name))]
+    assert libraries == expected

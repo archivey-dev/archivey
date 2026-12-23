@@ -1283,10 +1283,12 @@ class PackagedCodec(PluginCodec):
 
     @override
     def backend_uses(self) -> tuple[tuple[BackendKindStr, str], ...]:
-        if self.requirement is not None:
-            # By the name archivey has for the library, not the module's.
-            return StreamCodec.backend_uses(self)
-        return super().backend_uses()
+        uses = super().backend_uses()
+        if self.requirement is None:
+            return uses
+        # The library by the name archivey has for it, not the module's.
+        codec = tuple(use for use in uses if use[0] == "codec")
+        return codec + StreamCodec.backend_uses(self)
 
     @override
     def missing_speedups(
