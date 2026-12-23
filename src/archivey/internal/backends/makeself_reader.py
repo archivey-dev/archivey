@@ -66,7 +66,9 @@ from archivey.formats import (
     ReaderContext,
     SequentialFormatHandler,
     SequentialReader,
+    SpanningCheck,
 )
+from archivey.internal.watched_take import take_watched
 from archivey.types import (
     ArchiveFormat,
     ArchiveInfoExtra,
@@ -216,6 +218,10 @@ class _Digests:
     sha: Any = None
     hashers: list[Any] = field(default_factory=list)
 
+    def update(self, data: bytes) -> None:
+        for hasher in self.hashers:
+            hasher.update(data)
+
 
 class MakeselfReader(SequentialReader):
     """Walks a makeself archive: its header, then the TAR in each payload."""
@@ -248,6 +254,29 @@ class MakeselfReader(SequentialReader):
         inner = ArchiveFormat(ContainerFormat.TAR, header.compressor)
         for index, size in enumerate(header.sizes):
             digests = _digests_for(header, index)
+            check = (
+                self._context.spanning_check(("makeself payload", index))
+                if digests.hashers
+                else None
+            )
+            if header.encoding is None:
+                # On a seekable source the TAR reader reads the file's own bytes,
+                # with random access, so a member opened out of order is reached
+                # through the compression's restart points (``open_nested``).
+                watched = take_watched(
+                    stream, size, digests.update, unread=len(pending.data)
+                )
+                if watched is not None:
+                    pending.data = b""
+                    taken, finish = watched
+                    for span in self._context.open_nested(taken, inner):
+                        if check is not None:
+                            check.cover(span.member)
+                        yield span
+                    if check is not None:
+                        finish()
+                        self._conclude(check, header, index, digests)
+                    continue
             payload = _Payload(pending, stream, size, digests.hashers, index)
             data: BinaryIO = io.BufferedReader(payload, _READ_SIZE)
             if header.encoding == "base64" or (
@@ -260,11 +289,6 @@ class MakeselfReader(SequentialReader):
                     data, header.cipher, header.compressor, index
                 )
                 data = io.BufferedReader(decrypted, _READ_SIZE)
-            check = (
-                self._context.spanning_check(("makeself payload", index))
-                if digests.hashers
-                else None
-            )
             for span in self._context.open_nested(data, inner):
                 if check is not None:
                     # The digests cover the stored bytes: with them intact, the
@@ -285,12 +309,18 @@ class MakeselfReader(SequentialReader):
                 pass
             payload.drain()
             if check is not None:
-                failure = _mismatch(header, index, digests)
-                if failure is None:
-                    check.passed()
-                else:
-                    raise check.failed(failure)
+                self._conclude(check, header, index, digests)
         self._check_end(pending, stream)
+
+    @staticmethod
+    def _conclude(
+        check: SpanningCheck, header: _Header, index: int, digests: _Digests
+    ) -> None:
+        """Compare payload ``index``'s digests, all its bytes counted."""
+        failure = _mismatch(header, index, digests)
+        if failure is not None:
+            raise check.failed(failure)
+        check.passed()
 
     def _decrypt(
         self, data: BinaryIO, cipher: _Cipher, compressor: StreamFormat, index: int
