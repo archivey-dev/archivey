@@ -2192,7 +2192,8 @@ class ArchiveInfo:
     needs the password: a 7z or RAR with encrypted headers, an encrypted disk image, an
     encrypted makeself archive. ``False`` when only members' data is encrypted, in
     every format. To know whether any member is, ask the members, which reads the whole
-    list: ``any(member.is_encrypted for member in archive.members())``."""
+    list: ``any(member.is_encrypted for member in archive.members())``. A streaming
+    reader has no ``members()``: check each member that ``stream_members()`` yields."""
 
     is_multivolume: bool
     """Whether the archive spans multiple volumes."""

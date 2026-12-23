@@ -136,7 +136,7 @@ line. How to write the entry: see
   encrypted, as its documentation says and as ZIP and ARJ already did. For a 7z or RAR
   whose members' data alone is encrypted it was `True` and is now `False`: use
   `any(member.is_encrypted for member in archive.members())`. The line of
-  `archivey info` that shows it is now `encrypted headers`.
+  `archivey info` that shows it is now `enc_headers`.
 
 ### Removed
 

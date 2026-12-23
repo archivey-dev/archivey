@@ -838,6 +838,15 @@ def test_encrypted_header_lists_with_password(name: str) -> None:
         assert archive.read("file1.txt") == b"Hello, world!"
 
 
+@pytest.mark.parametrize("name", ["encryption__.rar", "encryption__rar4.rar"])
+def test_encrypted_data_leaves_the_archive_flag_false(name: str) -> None:
+    """Only members' data is encrypted: the list of members is not."""
+    with open_archive(_fixture(name)) as archive:
+        secret = archive.get("secret.txt")
+        assert secret is not None and secret.is_encrypted
+        assert archive.info.is_encrypted is False
+
+
 @requires_binary("unrar")
 @pytest.mark.parametrize(
     "name",
@@ -846,8 +855,6 @@ def test_encrypted_header_lists_with_password(name: str) -> None:
 def test_encrypted_data_requires_password(name: str) -> None:
     path = _fixture(name)
     with open_archive(path) as archive:
-        # Only members' data is encrypted: the list of members is not.
-        assert archive.info.is_encrypted is False
         secret = archive.get("secret.txt")
         assert secret is not None and secret.is_encrypted
         with pytest.raises((EncryptionError, CorruptionError)):

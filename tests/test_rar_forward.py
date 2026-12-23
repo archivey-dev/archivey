@@ -869,6 +869,31 @@ def test_a_header_password_is_found(password: str | list[str]) -> None:
     assert got == expected
 
 
+@requires_unrar_cli()
+@pytest.mark.usefixtures("rolling_unrar")
+@pytest.mark.parametrize("name", ["encryption__.rar", "encryption__rar4.rar"])
+def test_encrypted_data_leaves_the_archive_flag_false(name: str) -> None:
+    raw = (_FIXTURES / name).read_bytes()
+    with open_archive(_pipe(raw), pipe=True) as reader:
+        encrypted = {m.name: m.is_encrypted for m, _ in reader.stream_members()}
+        assert encrypted["secret.txt"]
+        assert reader.info.is_encrypted is False
+
+
+@requires_unrar_cli()
+@requires("cryptography")
+@pytest.mark.usefixtures("rolling_unrar")
+@pytest.mark.parametrize(
+    "name", ["encrypted_header__.rar", "encrypted_header__rar4.rar"]
+)
+def test_encrypted_headers_set_the_archive_flag(name: str) -> None:
+    raw = (_FIXTURES / name).read_bytes()
+    with open_archive(_pipe(raw), pipe=True, password="header_password") as reader:
+        for _ in reader.stream_members():
+            pass
+        assert reader.info.is_encrypted is True
+
+
 @pytest.mark.usefixtures("rolling_unrar")
 def test_a_volume_set_is_refused_from_a_pipe() -> None:
     raw = (_FIXTURES / "tinyvol_rnn.rar").read_bytes()
