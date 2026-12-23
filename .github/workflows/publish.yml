@@ -1,46 +1,14 @@
 name: Publish
 
-# Build the sdist + wheel and publish to PyPI, triggered by pushing a version tag
-# (`vX.Y.Z`, including pre-releases like `v0.2.0a1`). Each run publishes two projects:
-# `archivey` and `archivey-cli` (packages/archivey-cli: no code, depends on
-# `archivey[recommended]` at the same version, so `uvx archivey-cli` gets the full CLI).
-# Ported from the v1/dev repo's `deploy-pypi.yml` and modernised:
-#   - builds with `uv build` (the repo's standard tooling) instead of bare hatch;
-#   - publishes via PyPI **Trusted Publishing (OIDC)** — no API token secret to rotate;
-#   - guards on `github.repository` so only the canonical repos ever publish, and a
-#     fork that pushes a tag builds but uploads nothing.
+# TEMPORARY BRANCH, never merged. The normal workflow of this name (on main) publishes
+# archivey and archivey-cli. This one claims the names of the five format packages with
+# empty 0.0.0 releases, built from placeholders/.
 #
-# The version is a STATIC literal in pyproject.toml (`[project].version`), not derived
-# from the tag, so the `build` job fails loudly if the pushed tag disagrees with the
-# packaged version — i.e. you forgot to bump `version` or drop the `.devN` suffix.
-#
-# ── One-time setup required before the first release ────────────────────────────────
-# Trusted Publishing must be configured on the index side (Settings are per-project):
-#   • PyPI  (https://pypi.org/manage/account/publishing/):
-#       project `archivey`, owner `archivey-dev`, repo `archivey`,
-#       workflow `publish.yml`, environment `pypi`.
-#   • TestPyPI (https://test.pypi.org/manage/account/publishing/):
-#       project `archivey`, owner `archivey-dev`, repo `archivey`,
-#       workflow `publish.yml`, environment `testpypi`.
-#   • The same two entries again for project `archivey-cli` (a "pending publisher"
-#     until its first upload). Without them the upload of `archivey-cli` is refused.
-# Also create the GitHub environments `pypi` and `testpypi` (Settings → Environments)
-# and add protection rules (e.g. required reviewer) to the `pypi` one.
-#
-# ── Choosing a target (post-rename) ─────────────────────────────────────────────────
-# The repo rename to `davitf/archivey` is done, so the old "archivey-2 means TestPyPI"
-# routing no longer applies. Now:
-#   • pushing a `v*` tag            -> real PyPI
-#   • Run workflow -> target=testpypi -> TestPyPI (dry run, no tag needed)
-#   • Run workflow -> target=pypi     -> real PyPI from the chosen ref
-# Do the TestPyPI dry run first: it exercises Trusted Publishing, the built metadata and
-# the upload path without burning a version number on real PyPI (a filename can never be
-# re-uploaded there, even after deletion).
+# PyPI takes one pending publisher per (repository, workflow, environment) at a time, so
+# the publishers are added one after another, in the order below. The job waits for each:
+# it tries the upload every 30 seconds until the index accepts it, then goes on.
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       target:
@@ -54,136 +22,40 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build distributions
+  claim:
+    name: Claim the names on ${{ inputs.target }}
+    if: github.repository == 'archivey-dev/archivey'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 120
+    environment: ${{ inputs.target }}
+    permissions:
+      contents: read
+      id-token: write  # OIDC token for Trusted Publishing
+    env:
+      UPLOAD_URL: ${{ inputs.target == 'pypi' && 'https://upload.pypi.org/legacy/' || 'https://test.pypi.org/legacy/' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
         with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-      - name: Set up Python
-        run: uv python install 3.12
-      - name: Build sdist + wheel
-        # One folder per project, so each uploads in its own step (see the publish jobs).
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+      - name: Build and check
         run: |
-          uv build --out-dir dist/archivey
-          uv build packages/archivey-cli --out-dir dist/archivey-cli
-      - name: Verify tag matches packaged version
-        if: startsWith(github.ref, 'refs/tags/')
+          for package in placeholders/*; do
+            uv build "$package" --out-dir "dist/$(basename "$package")"
+          done
+          uvx twine check --strict dist/*/*
+      - name: Upload each package once its publisher exists
         run: |
-          tag="${GITHUB_REF_NAME#v}"
-          pkg="$(ls dist/archivey/archivey-*.whl | sed -E 's|.*/archivey-([^-]+)-.*|\1|')"
-          cli="$(ls dist/archivey-cli/archivey_cli-*.whl | sed -E 's|.*/archivey_cli-([^-]+)-.*|\1|')"
-          echo "tag version = $tag"
-          echo "built version = $pkg (archivey), $cli (archivey-cli)"
-          if [ "$tag" != "$pkg" ] || [ "$tag" != "$cli" ]; then
-            echo "::error::Tag '$GITHUB_REF_NAME' does not match packaged versions '$pkg' / '$cli'. Bump [project].version in pyproject.toml and packages/archivey-cli/pyproject.toml (and drop any .devN suffix) before tagging." >&2
-            exit 1
-          fi
-      # Metadata problems (bad README rendering, malformed classifiers) are rejected by
-      # PyPI *after* upload, when the filename can no longer be reused. Catch them here.
-      - name: Check distribution metadata
-        run: uvx twine check --strict dist/*/*
-      # Each sdist must hold only what a build needs (packaging-and-extras spec, "Source
-      # distributions"). For archivey that is the [tool.hatch.build.targets.sdist] list in
-      # pyproject.toml; tests/test_sdist_contents.py keeps that list and the expected names
-      # below in step. Without the list hatch packs every tracked file, and the 0.2.0rc1
-      # sdist shipped openspec/, review/, dev-docs/ and tests/ (about 7.5 MB).
-      # packages/archivey-cli/ holds only LICENSE, README.md and pyproject.toml, so it needs
-      # no list. In both, hatch generates PKG-INFO and copies the repo-root .gitignore.
-      # A new top-level name here means the list changed: update the names below on purpose.
-      - name: Check sdist contents
-        run: |
-          check() {
-            got="$(tar tzf "$1" | cut -d/ -f2 | sed "/^$/d" | LC_ALL=C sort -u | paste -sd' ')"
-            want="$(printf '%s\n' $2 | LC_ALL=C sort -u | paste -sd' ')"
-            if [ "$got" != "$want" ]; then
-              echo "::error::$1 holds top-level entries [$got], expected [$want]" >&2
-              exit 1
-            fi
-          }
-          check dist/archivey/archivey-*.tar.gz ".gitignore CHANGELOG.md LICENSE PKG-INFO README.md pyproject.toml src"
-          check dist/archivey-cli/archivey_cli-*.tar.gz ".gitignore LICENSE PKG-INFO README.md pyproject.toml"
-      - name: Upload distributions
-        uses: actions/upload-artifact@v4
-        with:
-          name: dist
-          path: dist/
-
-  pypi:
-    name: Publish to PyPI
-    needs: [build]
-    # Real PyPI only from the canonical repo: a version tag pushed, or a manual run with
-    # target=pypi. The event is checked too: a manual run started on a tag has a tag
-    # ref, and with target=testpypi it must not reach PyPI.
-    if: >-
-      github.repository == 'archivey-dev/archivey'
-      && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/'))
-          || (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi'))
-    runs-on: ubuntu-latest
-    environment: pypi
-    permissions:
-      id-token: write  # OIDC token for Trusted Publishing
-    steps:
-      - name: Download distributions
-        uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist/
-      # Two steps, not one over dist/: each project gets its own token, and a refused
-      # archivey-cli upload leaves archivey published. skip-existing lets a re-run finish
-      # the missing one instead of failing on the files that are already up (a PyPI
-      # filename can never be uploaded twice).
-      # attestations: the action signs each file and uploads a PEP 740 attestation, which
-      # PyPI shows as provenance (the 0.2.0rc1 files of both projects have one). Setting it
-      # pins today's default. It still needs Trusted Publishing (no password:) and a
-      # pypi.org URL: without either the action only warns, skips the attestation and
-      # uploads anyway. The release checklist checks the provenance on PyPI.
-      - name: Publish archivey
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: dist/archivey/
-          skip-existing: true
-          attestations: true
-      - name: Publish archivey-cli
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: dist/archivey-cli/
-          skip-existing: true
-          attestations: true
-
-  testpypi:
-    name: Publish to TestPyPI
-    needs: [build]
-    # Dry run: manual dispatch only, so a tag push can never land on TestPyPI by accident.
-    if: >-
-      github.repository == 'archivey-dev/archivey'
-      && github.event_name == 'workflow_dispatch' && inputs.target == 'testpypi'
-    runs-on: ubuntu-latest
-    environment: testpypi
-    permissions:
-      id-token: write
-    steps:
-      - name: Download distributions
-        uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist/
-      - name: Publish archivey
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          repository-url: https://test.pypi.org/legacy/
-          packages-dir: dist/archivey/
-          skip-existing: true
-          attestations: true
-      - name: Publish archivey-cli
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          repository-url: https://test.pypi.org/legacy/
-          packages-dir: dist/archivey-cli/
-          skip-existing: true
-          attestations: true
+          for name in package-formats legacy-formats disk-images dmg compressors; do
+            package="archivey-$name"
+            echo "Waiting for the publisher of $package"
+            until uv publish --trusted-publishing always --publish-url "$UPLOAD_URL" \
+                "dist/$package"/*.whl "dist/$package"/*.tar.gz > upload.log 2>&1; do
+              tail -n 3 upload.log
+              sleep 30
+            done
+            cat upload.log
+            echo "::notice::$package 0.0.0 is on ${{ inputs.target }}"
+          done
