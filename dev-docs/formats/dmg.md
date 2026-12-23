@@ -166,7 +166,8 @@ open stay within 64 MiB (`udif.OPEN_BUDGET`), else `ResourceLimitError`.
    partitions found. Beside them, another partition with contents is
    `ARCHIVE_UNLISTED_DATA`.
 5. Each HFS+ volume header is checked (block size, total blocks inside the partition),
-   and a journaled volume's journal state: a pending or external journal is refused.
+   and a journaled volume's journal state: a pending or external journal is refused
+   (beside another volume, by item 7's rule).
 6. Each APFS container's block 0 is read at its declared block size (4 KiB to 64 KiB,
    a power of two) and its Fletcher-64 checked; the block count must fit the partition,
    the checkpoint ring the container, and Fusion and version 1 containers are refused.
@@ -174,8 +175,8 @@ open stay within 64 MiB (`udif.OPEN_BUDGET`), else `ResourceLimitError`.
    refused one is `ARCHIVE_UNLISTED_DATA`, a damaged one raises after the others are
    listed.
 7. The same holds for a partition whose probe cannot be read (an unknown run type is
-   refused, a run that does not decode is damaged) and for a damaged HFS+ volume
-   header. An HFS+ volume refused for its journal refuses the image.
+   refused, a run that does not decode is damaged) and for an HFS+ volume (one with a
+   damaged header is damaged, one with a pending or external journal is refused).
 
 The first listing, per volume (`_VolumeWalk`):
 
@@ -441,6 +442,9 @@ Choices made in Part E:
 - **The listing order is a directory at a time from the root**, entries sorted by
   stored name, not the tree's key order (which on a hashed volume is hash order).
 - **A damaged APFS container beside other volumes fails after them**, not at open.
+  Since December 2026 an HFS+ volume follows the same rule, and one refused for its
+  journal is reported, as a refused container is: one volume archivey cannot read
+  leaves the others readable (DR-2).
 - **Sibling-link records are cross-checked against `nlink`** for each listed file:
   a mismatch is `ARCHIVE_STRUCTURE_INCONSISTENT` (`structure="link_count"`), not a
   refusal (design §6A.5). Hashed-name hashes are not checked (optional in §6A.5).

@@ -114,15 +114,16 @@ devices, FIFOs and sockets as `OTHER`. A `/` stored in a name SHALL be listed as
 and names SHALL keep their stored Unicode form. The private hard-link folders
 (`\0\0\0\0HFS+ Private Data`, `.HFS+ Private Directory Data\r`) and the journal files of
 a journaled volume SHALL NOT be listed. A journaled volume with pending transactions or
-an external journal SHALL raise `UnsupportedFeatureError` at open; a clean journal SHALL
-be read. A file hard link SHALL list its first path in listing order as `FILE` with the
-data, and each later path as `HARDLINK` to it. A directory hard link SHALL raise
-`UnsupportedFeatureError` for that member. Mode, owner, modification time and birth time
-SHALL come from the catalog record. A B-tree node or a folder reached twice, an extent
-outside the volume, and a record outside its node SHALL raise `CorruptionError`; members
-listed before the damage SHALL be delivered first. Extended attribute names, and values
-up to 1 KiB, SHALL be listed in `ArchiveMember.extra` and SHALL NOT be written on
-extraction.
+an external journal SHALL raise `UnsupportedFeatureError` at open, or, when another
+volume of the image can be listed, SHALL be reported as `ARCHIVE_UNLISTED_DATA` and left
+out; a clean journal SHALL be read. A file hard link SHALL list its first path in
+listing order as `FILE` with the data, and each later path as `HARDLINK` to it. A
+directory hard link SHALL raise `UnsupportedFeatureError` for that member. Mode, owner,
+modification time and birth time SHALL come from the catalog record. A B-tree node or a
+folder reached twice, an extent outside the volume, and a record outside its node SHALL
+raise `CorruptionError`; members listed before the damage SHALL be delivered first.
+Extended attribute names, and values up to 1 KiB, SHALL be listed in
+`ArchiveMember.extra` and SHALL NOT be written on extraction.
 
 #### Scenario: HFS+ listing
 
@@ -136,6 +137,7 @@ extraction.
 | A `/` in a stored name | Listed with `:` |
 | A symlink set only in the BSD mode | `SYMLINK` |
 | A journal with `start != end` | `UnsupportedFeatureError` naming the unreplayed journal |
+| The same volume beside one that can be read | The other volume's members; `ARCHIVE_UNLISTED_DATA` naming the partition and the unreplayed journal |
 
 ### Requirement: Decode transparently compressed files
 

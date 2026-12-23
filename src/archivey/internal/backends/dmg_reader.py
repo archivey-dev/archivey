@@ -211,9 +211,10 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
         self._scheme = layout.scheme
         candidates = layout.candidates or [partitions.whole_disk(image)]
         found: list[tuple[partitions.Candidate, str | None]] = []
-        # A partition whose first bytes cannot be read, or a damaged APFS container or
-        # HFS+ volume header, does not stop the open when other volumes can be listed:
-        # they are, then the first such error is raised (DR-2).
+        # A partition whose first bytes cannot be read, or an APFS container or HFS+
+        # volume that is damaged or refused, does not stop the open when other volumes
+        # can be listed: a refused one is reported, and the first damage is raised after
+        # the others are listed (DR-2).
         self._open_failure: ArchiveyError | None = None
         first_error: ArchiveyError | None = None
         for candidate in candidates:
@@ -255,7 +256,7 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
             if filesystem != partitions.APFS:
                 try:
                     volume = hfsplus.HfsVolume(view, context)
-                except CorruptionError as exc:
+                except (CorruptionError, UnsupportedFeatureError) as exc:
                     if len(readable) == 1:
                         raise
                     first_error = first_error or exc
@@ -479,17 +480,22 @@ class DmgReader(IndexedReader[FileData | ApfsData | None]):
             if len(units) == 1:
                 self._names = [""]
             else:
-                self._names = volume_names([self._label(u) for u in units])
+                self._names = volume_names(
+                    [self._label(u, listing=True) for u in units]
+                )
         return self._names
 
-    def _label(self, unit: _Unit) -> str:
+    def _label(self, unit: _Unit, *, listing: bool = False) -> str:
+        """The volume's name, or ``""`` for one that cannot be read. A ``listing`` that
+        has crossed its limit raises instead; ``archive_info()`` runs outside one, where
+        ``listing_refused`` is what an earlier listing left."""
         if unit.apfs is not None:
             return unit.apfs.name
         assert unit.hfs is not None
         try:
             return unit.hfs.volume_name()
         except ArchiveyError:
-            if self._image.listing_refused:
+            if listing and self._image.listing_refused:
                 raise
             return ""  # the listing reaches the same damage and raises it
 

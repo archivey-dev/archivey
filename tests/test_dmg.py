@@ -2661,6 +2661,30 @@ def test_an_hfs_folder_reached_twice_is_listed_once_then_corruption(
             assert sorted(seen) == ["b/", "b/x", "top"]
 
 
+@pytest.mark.parametrize(
+    ("state", "message"),
+    [("pending", "unreplayed journal"), ("external", "external journal")],
+)
+def test_a_volume_refused_for_its_journal_leaves_the_other_volume_readable(
+    state: str, message: str
+) -> None:
+    refused = d.write_hfsplus([d.Node("a.txt", data=b"a")], name="Busy", journal=state)
+    good = d.write_hfsplus([d.Node("b.txt", data=b"b")], name="Good")
+    disk = d.write_gpt(
+        [d.Partition(refused.volume, name="Busy"), d.Partition(good.volume)]
+    )
+    image = d.write_udif(disk.segments, tables=disk.tables).image
+    with _open(image) as reader:
+        assert [m.name for m in reader.members()] == ["b.txt"]
+        assert reader.read("b.txt") == b"b"
+        (found,) = [
+            x
+            for x in reader.diagnostics.retained
+            if x.code is DiagnosticCode.ARCHIVE_UNLISTED_DATA
+        ]
+    assert "Busy" in found.message and message in found.message
+
+
 # ── max_decoded_bytes crossed inside one member's record ─────────────────────────────
 
 
@@ -2788,6 +2812,29 @@ def test_a_volume_name_past_max_decoded_bytes_is_not_an_unnamed_volume() -> None
                     except ResourceLimitError:
                         met += 1
     assert met
+
+
+def test_a_refused_listing_leaves_the_archive_info_as_it_was() -> None:
+    # ``info`` names a volume whose catalog is damaged "", before and after a listing
+    # that crossed the limit.
+    good = d.write_hfsplus(
+        [d.Node(f"f{i}.txt", data=bytes([i]) * 5000) for i in range(40)], name="Good"
+    )
+    bad = d.write_hfsplus(
+        [d.Node("b.txt", data=b"b")],
+        name="Bad",
+        patch_catalog_nodes=lambda nodes: nodes[1].__setitem__(8, 0x55),
+    )
+    disk = d.write_gpt([d.Partition(good.volume), d.Partition(bad.volume)])
+    image = d.write_udif(
+        disk.segments, tables=disk.tables, codec=d.ZLIB, run_sectors=8
+    ).image
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_decoded_bytes=4095))
+    with _open(image, config=config) as reader:
+        assert reader.info.extra["dmg.volumes"] == ["Good", ""]
+        with pytest.raises(ResourceLimitError, match="max_decoded_bytes"):
+            reader.members()
+        assert reader.info.extra["dmg.volumes"] == ["Good", ""]
 
 
 def _open_source(source: io.BytesIO, limits: ListingLimits):
