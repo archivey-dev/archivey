@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import random
 import tarfile
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -798,6 +799,66 @@ class TestLz4:
         assert segment.compressed_start == failed + 5
         assert furthest <= failed + 5 * before + 4096
         assert read <= 8 * 5 * before + 8192
+
+    @pytest.mark.parametrize("container", ["file", "tar"])
+    @pytest.mark.parametrize("more_damage", [(), (3,)])
+    def test_a_failed_block_that_was_handed_out_is_not_passed_over(
+        self, more_damage: tuple[int, ...], container: str, tmp_path: Path
+    ) -> None:
+        """liblz4 hands a stored block out before it checks it. Where the input it was
+        fed ends between the two, the reader has all of the failed block."""
+        size, failed, count = 64 << 10, 64, 70
+        noise = random.Random(1).randbytes(count * size)
+        after = (failed + 1) * size
+        first = late = b""
+        if container == "tar":
+            for_first = tarfile.TarInfo("first")
+            for_first.size = after - 512
+            first = for_first.tobuf(tarfile.USTAR_FORMAT)
+            for_late = tarfile.TarInfo("late")
+            for_late.size = count * size - after - 512
+            late = for_late.tobuf(tarfile.USTAR_FORMAT)
+
+        def compressed(data: bytes) -> _Lz4File:
+            return _lz4_file(
+                data, block_size=4, block_checksum=True, content_checksum=False
+            )
+
+        # The blocks after block 0 are stored: 8 bytes more than their data. Block 0's
+        # size must put the end of the failed block's data 3 bytes before a multiple of
+        # 64 KiB, or on it, so that the checksum is in the reader's next read.
+        ends = range((failed + 1) * size - 3, (failed + 1) * size + 1)
+        for kept in range(size - 1000, size):
+            start = (first + noise)[:kept] + bytes(size - kept)
+            block_1 = compressed(start).end
+            if block_1 + (failed - 1) * (size + 8) + 4 + size in ends:
+                break
+        else:
+            pytest.fail("no block 0 of the size wanted")
+        data = start + noise[size:after] + late + noise[after + len(late) :]
+        file = compressed(data + (bytes(1024) if container == "tar" else b""))
+        assert file.blocks[failed] + 4 + size in ends
+        bad = [failed, *(failed + more for more in more_damage)]
+        blob = bytearray(file.blob)
+        for block in bad:
+            blob[file.blocks[block + 1] - 1] ^= 0xFF
+        name = "x.tar" if container == "tar" else "data.txt"
+        path = _write(tmp_path, LZ4, bytes(blob), name)
+
+        seen: list[Diagnostic] = []
+        with open_archive(path, config=SALVAGE, on_diagnostic=seen.append) as reader:
+            members = reader.members_report().members
+            if container == "tar":
+                assert [member.name for member in members] == ["first", "late"]
+            else:
+                with reader.open(members[1]) as second:
+                    assert second.read(size) == data[after : after + size]
+        regions = [
+            (record.offset, record.length)
+            for record in _codes(seen, DiagnosticCode.ARCHIVE_REGION_SKIPPED)
+        ]
+        if container == "file":
+            assert regions == [(file.blocks[block], size + 8) for block in bad]
 
     def test_blocks_passed_over_count_as_examined_once(self) -> None:
         file = _lz4_file()

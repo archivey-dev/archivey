@@ -255,7 +255,9 @@ class _Lz4Segments(FrameSegments):
             if found is None:
                 return None
             at, blocks = found
-            for _ in range(failed_output // blocks.block_max):
+            # Never past the block that holds the last byte handed out: a stored block
+            # is handed out before its checksum, so the one that failed may be whole.
+            for _ in range(max(0, failed_output - 1) // blocks.block_max):
                 size = _block_size(counted, at, blocks)
                 if not size:
                     return Trial(None, counted.used), None
