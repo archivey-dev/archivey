@@ -1327,23 +1327,25 @@ def test_a_program_stream_raises_its_exit_status_again_on_a_retry() -> None:
 
 
 class _FailsOnceFrom(io.BytesIO):
-    """An inner whose first read from offset ``at`` on fails once, taking nothing."""
+    """An inner whose first read from offset ``at`` on raises ``error`` once, taking
+    nothing."""
 
     def __init__(self, data: bytes, at: int) -> None:
         super().__init__(data)
         self.failed = False
+        self.error = OSError("transient")
         self._at = at
 
     def read(self, n: int | None = -1, /) -> bytes:
         if n != 0 and not self.failed and self.tell() >= self._at:
             self.failed = True
-            raise BlockingIOError("transient")
+            raise self.error
         return super().read(n)
 
     def readinto(self, b: WriteableBuffer, /) -> int:
         if not self.failed and self.tell() >= self._at:
             self.failed = True
-            raise BlockingIOError("transient")
+            raise self.error
         return super().readinto(b)
 
 
@@ -1352,11 +1354,14 @@ def test_a_source_drain_that_raised_gives_its_chunks_back(
     wrap: Callable[[BinaryIO], io.RawIOBase],
 ) -> None:
     """A source of unknown length reads to its end in steps; when a later step
-    raises, the earlier ones are given back, so the retry returns every byte."""
+    raises, the earlier ones are given back, so the retry returns every byte. A pipe
+    is read on only after a stall."""
     from archivey.internal.source import ArchiveSource
 
     data = bytes(range(256)) * 1024
     inner = _FailsOnceFrom(data, at=len(data) - 1000)
+    if wrap is _Unseekable:
+        inner.error = BlockingIOError("transient")
     source = ArchiveSource.for_stream(cast("BinaryIO", wrap(cast("BinaryIO", inner))))
     with pytest.raises(OSError, match="transient"):
         source.read()

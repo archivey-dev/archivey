@@ -506,8 +506,8 @@ class _Interrupt(BaseException):
 def _in_its_own_thread(test: Callable[..., None]) -> Callable[..., None]:
     """Run ``test`` in a new thread. CPython 3.11 keeps the exception being handled when
     a trace function raises inside an ``except`` block's own bookkeeping, and every
-    later
-    error in that thread then gets it as its ``__context__``, also in other tests."""
+    later error in that thread then gets it as its ``__context__``, also in other
+    tests."""
 
     @functools.wraps(test)
     def run(*args: Any, **kwargs: Any) -> None:
