@@ -63,6 +63,12 @@ SEGMENT_BYTES = 32 << 10
 # The most one read of :meth:`SalvageSegments.confirm_hint` decodes on the way to a
 # header.
 _PROBE_STEP = 1 << 20
+# And the most it keeps of what follows the first header: a format's walk reads up
+# to 64 KiB at once. Each hint replaces what the one before kept.
+_KEPT_BYTES = 64 << 10
+# And of what precedes the second one: the padding after the member's data, which a
+# walk reads on its own (CPIO's 3 bytes at most, AR's 1).
+_KEPT_PADDING = 16
 
 
 # The compression formats whose decoders hand out bytes before the check of the unit
@@ -88,7 +94,8 @@ def counts_exactly(stream_format: object) -> bool:
     """Whether every byte ``stream_format``'s decoder hands out stands at its own
     offset in the decoded stream, whatever the damage. Where it does not, a container's
     headers after damage may lie at any offset, so a salvage walk searches every byte
-    (design §5 of ``openspec/changes/archive/2026-12-23-salvage-stream-segments``, "the phase")."""
+    (design §5 of ``openspec/changes/archive/2026-12-23-salvage-stream-segments``,
+    "the phase")."""
     return stream_format not in _INEXACT_COUNTS
 
 
@@ -333,7 +340,13 @@ class SalvageSegments:
         (design §4): the header the walk expected at ``expected`` when codec damage
         ended the segment before passes ``search``'s check where the hint puts it, and
         so does the one after its data, or the archive's end mark. A header at the
-        hinted place alone may lie inside a member's data."""
+        hinted place alone may lie inside a member's data.
+
+        The look decodes ahead to the second header. The walk then comes back for both,
+        so they stay in memory (:meth:`SegmentedStream.remember`), with what follows
+        the first one: a long name, or the records of an extended header. Only a wrong
+        hint makes the walk decode again, from the segment's first byte to where the
+        look stopped, and so does a read of that first member's data."""
         number, segment = self.segment(origin)
         if (
             segment is None
@@ -359,7 +372,13 @@ class SalvageSegments:
             gap = search.next_header(header)
             if gap is None or at + gap >= SEGMENT_SPAN:
                 return
-            after = self._read_on(origin + at + gap, search.max_header_size)
+            # What the walk may read after the first header, up to the second.
+            rest = min(gap, _KEPT_BYTES) - len(header)
+            header += read_view_at(stream, max(0, rest))
+            lead = min(gap, _KEPT_PADDING)
+            second = origin + at + gap - lead
+            ahead = self._read_on(second, lead + search.max_header_size)
+            after = ahead[lead:]
         except AlwaysStopResourceLimitError:
             return
         except CorruptionError as exc:
@@ -371,6 +390,7 @@ class SalvageSegments:
             stream.seek(position)
         if search.find_header(after, 0, 1) == 0 or after == search.end_mark:
             stream.set_decoded_start(number, segment.decoded_hint)
+            stream.remember([(origin + at, header), (second, ahead)])
 
     def _read_on(self, offset: int, size: int) -> bytes:
         """``size`` bytes of the segments' stream at ``offset``, decoding up to it when

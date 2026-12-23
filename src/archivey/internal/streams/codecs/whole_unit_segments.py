@@ -186,7 +186,8 @@ class WholeUnitSegments(ABC):
         memo: dict[str, Any],
     ) -> int | None:
         """Never known: a size the failed unit stores is a field no check covers
-        (design §4 of ``openspec/changes/archive/2026-12-23-salvage-stream-segments``)."""
+        (design §4 of
+        ``openspec/changes/archive/2026-12-23-salvage-stream-segments``)."""
         return None
 
     def decoded_hint(

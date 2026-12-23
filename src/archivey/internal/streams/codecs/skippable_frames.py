@@ -1,4 +1,4 @@
-"""Skippable frames, for detection and salvage: the frame zstd and LZ4 share that holds no data.
+"""Skippable frames, for detection and salvage: zstd's and LZ4's frame without data.
 
 A **skippable frame** (RFC 8878 §3.1.2, and the LZ4 frame format) is a 4-byte magic in
 ``0x184D2A50 .. 0x184D2A5F``, a little-endian ``uint32`` payload size and that many

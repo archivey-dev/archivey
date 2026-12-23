@@ -2656,10 +2656,16 @@ class TarWalker:
         return self._peek(pos, count)
 
     def _far_look(self, pos: int) -> bool:
-        """Whether ``pos`` is past the hold on a random-access salvage walk, which
-        can move its window forward to it (a plain file seeks, a codec stream
-        decodes)."""
-        return self._seekable and self._win is not None and self._beyond_hold(pos)
+        """Whether a random-access salvage walk moves its window forward to ``pos``
+        (a plain file seeks, a codec stream decodes): past the hold, or where the
+        block there was read ahead, since filling the window up to it would decode
+        the bytes before it again."""
+        win = self._win
+        return (
+            self._seekable
+            and win is not None
+            and (self._beyond_hold(pos) or win.remembers(pos))
+        )
 
     def _beyond_hold(self, pos: int) -> bool:
         held = self._held_block
@@ -3392,6 +3398,12 @@ class RestartPoints(Protocol):
         where the stream stands, and so skip decoding the bytes in between."""
         ...
 
+    def remembers(self, target: int) -> bool:
+        """Whether the bytes at ``target`` were read ahead of the walk and kept, so
+        that everything before them has been decoded once already
+        (``SegmentedStream.remember``)."""
+        ...
+
 
 class _Window:
     """A walk's stream that keeps bytes around where it reads: those a look ahead
@@ -3444,6 +3456,11 @@ class _Window:
     def _jumps(self, offset: int) -> bool:
         """Whether a seek of the inner to ``offset`` skips decoding to it."""
         return self._restarts is not None and self._restarts.jumps(offset)
+
+    def remembers(self, offset: int) -> bool:
+        """Whether a seek of the inner to ``offset`` finds bytes read ahead there
+        (:meth:`RestartPoints.remembers`)."""
+        return self._restarts is not None and self._restarts.remembers(offset)
 
     @property
     def furthest(self) -> int:

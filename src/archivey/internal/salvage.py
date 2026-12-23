@@ -1271,7 +1271,9 @@ class WalkSalvage:
         if self._segment_of(position)[0] != key:
             position = origin
         start = max(position, self._held.get(key, origin))
-        if offset <= start:
+        segments = self._segments
+        read_ahead = segments is not None and segments.stream.remembers(offset)
+        if offset <= start or read_ahead:
             data = self._read_at_refused_as_nothing(offset, n)
         else:
             data = self._read_forward(key, start, offset, n)

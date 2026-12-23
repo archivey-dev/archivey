@@ -1230,6 +1230,9 @@ class _Restarts:
     def jumps(self, target: int) -> bool:
         return self.ahead
 
+    def remembers(self, target: int) -> bool:
+        return False
+
 
 @pytest.mark.parametrize("indexed", [True, False])
 def test_the_window_seeks_to_a_restart_point_and_otherwise_reads_through(

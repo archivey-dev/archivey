@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import random
 import struct
+import tarfile
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
@@ -20,6 +21,7 @@ from archivey import ArchiveFormat, open_archive
 from archivey.config import ListingLimits
 from archivey.diagnostics import Diagnostic, SalvageScanContext
 from archivey.exceptions import CorruptionError, ResourceLimitError
+from archivey.internal.streams.codecs.segmented import SegmentedStream
 from archivey.internal.streams.codecs.segments import SegmentCodec
 from archivey.types import ContainerFormat, StreamFormat
 from tests.conftest import requires, requires_zstd
@@ -216,6 +218,69 @@ def test_the_confirming_reads_count_toward_the_listings_decoded_bytes() -> None:
         pytest.raises(ResourceLimitError),
     ):
         reader.members_report()
+
+
+@pytest.mark.parametrize(
+    ("container", "long_name", "size"),
+    [
+        (ContainerFormat.TAR, False, 3_000_000),
+        # Past the bytes the TAR walk holds while it looks ahead.
+        (ContainerFormat.TAR, False, 6_000_000),
+        (ContainerFormat.TAR, True, 3_000_000),
+        (ContainerFormat.CPIO, False, 3_000_000),
+        (ContainerFormat.CPIO, True, 3_000_000),
+        (ContainerFormat.AR, False, 3_000_000),
+    ],
+)
+def test_a_confirmed_hint_decodes_nothing_twice(
+    container: ContainerFormat, long_name: bool, size: int
+) -> None:
+    """The look at the header after the first member decodes that member's data, and
+    the walk goes on from there."""
+    rng = random.Random(9)
+    first = "tail00" + "x" * (140 if long_name else 0) + ".bin"
+    files = [("head.bin", rng.randbytes(5001)), ("big.bin", rng.randbytes(230_401))]
+    files += [(first, rng.randbytes(size)), ("tail01.bin", rng.randbytes(3001))]
+    if container is ContainerFormat.TAR:
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode="w", format=tarfile.GNU_FORMAT) as tar:
+            for name, data in files:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        raw = out.getvalue()
+    else:
+        raw, _ = (_cpio if container is ContainerFormat.CPIO else _ar)(files)
+    units = _units(raw, make_bgzf_block)
+    _damage(units[2])
+    limits = ListingLimits(max_decoded_bytes=len(raw) + 3 * PART)
+    seen: list[Diagnostic] = []
+    with open_archive(
+        io.BytesIO(b"".join(units)),
+        format=ArchiveFormat(container, StreamFormat.GZIP),
+        config=replace(SALVAGE, listing_limits=limits),
+        on_diagnostic=seen.append,
+    ) as reader:
+        report = reader.members_report()
+    assert isinstance(report.error, CorruptionError)
+    assert [m.name for m in report.members][-2:] == [first, "tail01.bin"]
+    assert _found(seen)[0].method == "stream_segment"
+
+
+def test_remembered_bytes_come_before_the_damage_after_them() -> None:
+    """A read that starts in what the look kept and runs into damage gives the kept
+    bytes; the next read raises."""
+
+    class Damaged(io.BytesIO):
+        def read(self, n: int | None = -1, /) -> bytes:
+            raise CorruptionError("damage")
+
+    stream = SegmentedStream(Damaged())
+    stream.remember([(0, b"header")])
+    assert stream.read(4) == b"head"
+    assert stream.read(512) == b"er"
+    with pytest.raises(CorruptionError):
+        stream.read(512)
 
 
 @requires_zstd()

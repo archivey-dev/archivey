@@ -711,6 +711,12 @@ class _DecodeThroughSkips(ReadOnlyIOStream):
     def nearest_resume_offset(self, target: int) -> int | None:
         return ask_resume_offset(self._inner, target)
 
+    def remembers(self, target: int) -> bool:
+        """Whether a salvage walk's segment search read the bytes at ``target`` ahead
+        (``tar.parser.RestartPoints``)."""
+        inner = self._inner
+        return isinstance(inner, SegmentedStream) and inner.remembers(target)
+
 
 def _text_weight(raw: bytes) -> int:
     """At least what the text decoded from ``raw`` weighs in the listing limits

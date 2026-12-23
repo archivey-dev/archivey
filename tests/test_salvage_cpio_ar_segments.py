@@ -1,5 +1,6 @@
 """Salvage step 6, PR 2b: CPIO and ar walks over the segments of a damaged
-compressed stream (``openspec/changes/archive/2026-12-23-salvage-stream-segments``, task 2.5).
+compressed stream (``openspec/changes/archive/2026-12-23-salvage-stream-segments``,
+task 2.5).
 
 Where a damaged bzip2 or xz block ends the decoded stream, the format API's walk
 goes on in the next block that passes, as the TAR walk does: a later segment whose

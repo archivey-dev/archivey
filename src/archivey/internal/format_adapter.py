@@ -3108,6 +3108,10 @@ class SequentialReaderAdapter(_PluginAdapter):
                 if read_blocking(stream, 1):
                     return
                 stream.seek(offset)
+            if segments is not None and segments.stream.remembers(end):
+                # The segment search decoded these bytes to look at the header there.
+                stream.seek(end)
+                return
             left = n
             while left:
                 try:
