@@ -706,6 +706,9 @@ class Catalog(NamedTuple):
     # or name, by folder id. Paths come from the folder records; a thread only
     # cross-checks them.
     bad_threads: tuple[int, ...] = ()
+    # The folder ids that more than one folder record carries. The first record is the
+    # folder; the later ones are damage.
+    repeated: frozenset[int] = frozenset()
 
 
 def read_catalog(
@@ -718,6 +721,7 @@ def read_catalog(
     folders: dict[int, tuple[int, str]] = {}
     private_files: int | None = None
     hidden: set[int] = set()
+    repeated: set[int] = set()
     inode_records: list[Entry] = []
     failure: ArchiveyError | None = None
     threads: dict[int, tuple[int, bytes] | None] = {}
@@ -745,6 +749,9 @@ def read_catalog(
                 (cnid,) = struct.unpack_from(">I", data, 8)
                 name = _decode_name(raw)
                 charge(len(raw) + 64, "the HFS+ folder names")
+                if cnid in folders:
+                    repeated.add(cnid)
+                    continue
                 folders[cnid] = (parent, name)
                 if parent == ROOT_FOLDER and name == PRIVATE_DATA:
                     private_files = cnid
@@ -777,7 +784,9 @@ def read_catalog(
             or thread[0] != parent
             or _decode_name(thread[1]) != name
         )
-    return Catalog(folders, inodes, frozenset(hidden), bad_threads), failure
+    return Catalog(
+        folders, inodes, frozenset(hidden), bad_threads, frozenset(repeated)
+    ), failure
 
 
 def _thread_record(data: bytes) -> tuple[int, bytes] | None:

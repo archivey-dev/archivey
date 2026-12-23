@@ -672,6 +672,8 @@ _CLI_PRINT_ALLOWED = {
     "extract_cmd.py: dest_label": (
         "the hoist's label, built with escape_path in maybe_hoist_single_root"
     ),
+    "info_cmd.py: probe_content_hint(exc)": "a fixed sentence, no archive text",
+    "main.py: probe_content_hint(exc)": "a fixed sentence, no archive text",
     "info_cmd.py: key": "_field's key; its call sites are checked here",
     "info_cmd.py: text": "_field's text; its call sites are checked here",
     "test_cmd.py: max(members_total - ok - failed, 0)": (

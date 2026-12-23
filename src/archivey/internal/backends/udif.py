@@ -395,6 +395,11 @@ class UdifImage:
         self._budget: int | None = OPEN_BUDGET
         self._budget_total = OPEN_BUDGET
         self._budget_what = "opening the UDIF image"
+        # Whether the listing under way crossed ``max_decoded_bytes``: the error is then
+        # the listing's, also where it was met reading one member's attribute or link
+        # target. Any other limit met there (a run that stores too much) is damage to
+        # that member. ``DmgReader.iter_members`` clears it.
+        self.listing_refused = False
         # Whether served zeros count against the budget (only inside ``budget()``).
         self._count_zeros = False
         size = source.size
@@ -466,7 +471,10 @@ class UdifImage:
             )
         for what, (start, end) in (("data fork", fork), ("property list", plist)):
             if end > size:
-                raise CorruptionError(
+                # With the koly block first (an old image), a cut file still has its
+                # koly block and loses what follows it.
+                error = TruncatedError if koly.at == 0 else CorruptionError
+                raise error(
                     f"the UDIF {what} ({_shown_range(start, end - start)}) runs past "
                     f"the end of the {size}-byte file"
                 )
@@ -563,6 +571,8 @@ class UdifImage:
             # KeyError and IndexError from the parser, and an XML declaration that
             # names an unknown or non-text codec.
             LookupError,
+            # A ``<date>`` that is not a date: plistlib uses the failed match.
+            AttributeError,
             OverflowError,
             RecursionError,
             struct.error,
@@ -804,7 +814,11 @@ class UdifImage:
         self._spend(decoded)
         # Every miss counts toward the listing's cap: the cache holds a few runs, so a
         # catalog spread over more runs than that decodes some of them again and again.
-        self._context.charge_listing_decoded(decoded)
+        try:
+            self._context.charge_listing_decoded(decoded)
+        except ResourceLimitError:
+            self.listing_refused = True
+            raise
         if keep:
             reading: _MemberRead | None = getattr(self._reading, "member", None)
             if reading is not None and reading.again(index):
