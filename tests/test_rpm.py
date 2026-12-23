@@ -662,6 +662,8 @@ def test_the_digest_algorithm(algo: int | None, verified: bool) -> None:
     an algorithm rpm does not name leaves the files unchecked."""
     data = _build(_Package(_tree(), digest_algo=algo))
     with _open(data) as reader:
+        listed = {None: ["md5"], 99: [], 8: ["sha256"]}
+        assert list(reader.get("opt/t/a.txt").hashes) == listed[algo]
         if algo is None:
             with pytest.raises(CorruptionError):
                 reader.read("opt/t/a.txt")

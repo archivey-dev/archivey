@@ -60,7 +60,7 @@ cases.
 | Guarantee | Why |
 | --- | --- |
 | Each digest of the main header that the signature header stores, SHA-256 (tag 273) and SHA-1 (tag 269), is checked at the open, before any member is listed, from a file and from a pipe. A mismatch, or a digest that is not hexadecimal, raises `CorruptionError` naming the first that differs, SHA-256 before SHA-1. A package that stores neither is read unchecked | The member list comes from the header, and no member read checks names, modes, owners or link targets. The digests catch damage, not tampering: they are not signed, and signatures are not checked (§6) |
-| A regular file's digest from `FILEDIGESTS`, in the algorithm `FILEDIGESTALGO` names (MD5 when absent), is checked on a full read. A mismatch raises `CorruptionError`; a match sets `verified` to `Verification.CHECKSUM`. An algorithm id rpm does not define leaves the file unchecked. The digests are not in `member.hashes` | Bytes that differ from the package's own record must not pass as the file (DR-1). An unknown algorithm cannot be checked, which is not damage (DR-4) |
+| A regular file's digest from `FILEDIGESTS`, in the algorithm `FILEDIGESTALGO` names (MD5 when absent), is checked on a full read. A mismatch raises `CorruptionError`; a match sets `verified` to `Verification.CHECKSUM`. An algorithm id rpm does not define leaves the file unchecked. Listing gives the digest in `member.hashes`, except under an algorithm id rpm does not define | Bytes that differ from the package's own record must not pass as the file (DR-1). An unknown algorithm cannot be checked, which is not damage (DR-4) |
 
 **Refusals and damage**
 
@@ -202,7 +202,8 @@ How the reader behaves past those rules today, not promised:
   not reported.
 
 A regular file's digest (Guarantees, Checksums) is a `MemberDigest`, checked as the data
-is read. It is not in `ArchiveMember.hashes`, which holds only `HashAlgorithm` names.
+is read. The listing puts it in `ArchiveMember.hashes`, under the name `FILEDIGESTALGO`
+gives.
 
 ### 2.4 Extract
 
