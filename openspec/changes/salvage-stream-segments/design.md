@@ -435,6 +435,10 @@ under it as follows:
   the TAR walk's decode of later segments) counts toward `max_decoded_bytes` and the
   archive-wide `max_ratio` as one running total over the listing, across segments and
   trials, not one count per trial. Only the per-member ratio check may run per segment.
+  A segment's first unit is decoded twice, by its trial and by the read. The ratio is
+  about what the archive holds, so it counts that unit once: a gzip member has no size
+  bound, and counting it twice would refuse a file at half the caller's ratio.
+  `max_decoded_bytes` caps the decode work of one listing, so it counts both decodes.
   So a crafted file of many small high-ratio units whose checks fail (94 bytes of bzip2
   decode to 44.8 MB) stops at `max_decoded_bytes`, uncapped `max_search_bytes` or not.
 - When the budget runs out in either layer, step 3's rule applies: one
@@ -523,7 +527,8 @@ container. `detect_format(config=)` with the same config agrees; without salvage
   codec (§10.1 of the design).
 - `DecoderLimits` apply to every segment read and trial decode, and their totals run
   over the whole listing (§7): a trial's output counts toward `max_decoded_bytes` and
-  the archive-wide ratio. A limit error inside a trial ends the segment search with that
+  the archive-wide ratio, where the segment it finds adds only what follows that
+  output. A limit error inside a trial ends the segment search with that
   error, as any limit ends a listing; it is not a failed candidate. An intact
   single-file stream larger than `max_decoded_bytes` with `salvage=True` lists member 1,
   and `members_report()` then ends in the limit error, since the listing decodes the

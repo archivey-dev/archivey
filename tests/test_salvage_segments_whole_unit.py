@@ -6,7 +6,9 @@ what lzip shares with those after it. gzip, which also stores its members' sizes
 
 from __future__ import annotations
 
+import gzip
 import io
+import tarfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -375,3 +377,52 @@ def test_an_lzip_version_0_member_ends_the_listing_as_without_salvage(
             [member] = reader.members()
             with pytest.raises(UnsupportedFeatureError):
                 reader.read(member)
+
+
+# -- the ratio counts a segment's first unit once ----------------------------------------
+
+
+@pytest.mark.parametrize("container", ["file", "tar"])
+@pytest.mark.parametrize("suffix", ["gz", "lz"])
+def test_a_first_unit_the_trial_decoded_counts_once(
+    suffix: str, container: str, tmp_path: Path
+) -> None:
+    make = make_lzip_member if suffix == "lz" else gzip.compress
+    big = bytes(4 << 20)
+    if container == "tar":
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+            for name, data in (("first", DATA[:PART]), ("big", big), ("last", b"end")):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        cut = 512 + PART + -PART % 512
+        units = [raw.getvalue()[:cut], raw.getvalue()[cut:]]
+        path = tmp_path / f"x.tar.{suffix}"
+        last = "last"
+    else:
+        units = [DATA[:PART], big]
+        path = tmp_path / f"x.{suffix}"
+        last = "x.segment-0002"
+    blobs = [bytearray(make(unit)) for unit in units]
+    blobs[0][len(blobs[0]) // 2] ^= 0xFF
+    path.write_bytes(b"".join(blobs))
+    ratio = sum(map(len, units)) / path.stat().st_size
+
+    def listed(max_ratio: float | None) -> Any:
+        limits = DecoderLimits(
+            max_ratio=max_ratio,
+            ratio_activation_threshold=1 << 20,
+            live_ratio_activation_threshold=1 << 20,
+        )
+        config = ArchiveyConfig(salvage=SalvageLimits(), decoder_limits=limits)
+        with open_archive(path, config=config) as reader:
+            return reader.members_report()
+
+    for allowed in (ratio * 1.2, None):
+        report = listed(allowed)
+        assert isinstance(report.error, CorruptionError)
+        assert report.members[-1].name == last
+    # Past the ratio when counted once is still past it.
+    with pytest.raises(ResourceLimitError, match="Archive-wide"):
+        listed(ratio * 0.8)

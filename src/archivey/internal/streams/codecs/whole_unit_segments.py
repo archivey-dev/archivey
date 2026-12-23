@@ -52,15 +52,16 @@ class UnitDecode(Protocol):
 
 class WholeUnitSegments(ABC):
     """A :class:`~.segments.StructuredCodec` whose units are whole members or frames
-    (module docstring). As built here the stream has no structure step, no known
-    decoded offsets and no stored sizes; a codec overrides what it has."""
+    (module docstring). As built here the stream has no structure step and no known
+    decoded offsets; a codec overrides what it has, and says whether each unit stores
+    its decoded size."""
 
     name: str
     unit: str
     magic: bytes
     header_bytes: int
     every_unit_checked = True
-    sizes_stored = False
+    sizes_stored: bool
 
     @abstractmethod
     def starts_unit(self, head: bytes) -> bool:
@@ -148,7 +149,9 @@ class WholeUnitSegments(ABC):
             passed = unit.eof and produced > 0
         finally:
             unit.close()
-        return Trial((start, None) if passed else None, fed, work=work + fed)
+        if not passed:
+            return Trial(None, fed, work=work + fed)
+        return Trial((start, None), fed, work=work + fed, output=produced)
 
     def _refused(self, exc: Exception) -> bool:
         # ResourceLimitError: a dictionary or window over the caller's

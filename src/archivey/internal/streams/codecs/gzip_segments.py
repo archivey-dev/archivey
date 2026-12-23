@@ -94,6 +94,7 @@ class _GzipSegments(WholeUnitSegments):
     magic = _MEMBER_START
     # The magic, the method and the flags; zlib checks the rest in the trial.
     header_bytes = 4
+    sizes_stored = True
 
     @override
     def starts_unit(self, head: bytes) -> bool:

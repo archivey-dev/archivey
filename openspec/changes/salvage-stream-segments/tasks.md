@@ -72,8 +72,8 @@ treated as unknown until PR 2b.
   header there fails; a hint becomes known when that header is confirmed): known
   offsets done in PR 2b (xz's index, and the failed block's sizes when the index is
   lost: the segment counts in decoded offsets at a proven phase, and the walk goes on
-  at `H` when `H ≥ S`, flagging that member `"stream_segment"`). Hinted offsets come
-  with the first codec that gives one (BGZF, mgzip, lzip, zstd, LZ4: tasks 5 to 7).
+  at `H` when `H ≥ S`, flagging that member `"stream_segment"`). Hinted offsets are task
+  2.8.
 - [x] 2.1a #1774's two passes over segments: gaps, `known`, `clean_end` and
   `clean_span` in the walk's one offset space, so per segment; pass 2 revisits a gap
   in its segment's search position, and its rewind is a seek in that segment; the
@@ -100,13 +100,18 @@ treated as unknown until PR 2b.
   expected header past the lost bytes (`"stream_segment"`).
 - [x] 2.6 Tests on `.tar.bz2` (PR 1's codec); a deb's `data.tar.bz2` on a plain file
   (segments run). **PR 2b**: a decoded gzip layer with a byte flip that shifts the
-  count; the deb read forward only (no segments, one search); a member at a hinted
-  offset whose header is not confirmed (`"position"` in `unchecked`); the GNU tar
+  count; the deb read forward only (no segments, one search); the GNU tar
   oracle.
 - [x] 2.7 End-to-end caller tests on a damaged `.tar.bz2` (design §12):
   `members_report()`, `members()` raising, `open()` of a segment-2 member and of a
   member across the gap, `extract_all(on_problem="keep_partial")` and its note; also
   a damaged first block named by `format=` (design §10).
+- [ ] 2.8 Hinted offsets, in a PR after the codecs' own: a stored size is a hint of the
+  lost size, never a known offset alone. BGZF and mgzip (ISIZE, when the member size
+  lands on the next header), lzip (the failed member's trailer, when its member size
+  equals the distance), zstd (`Frame_Content_Size`) and LZ4 (the content size). Tests
+  include a member at a hinted offset whose header is not confirmed (`"position"` in
+  `unchecked`).
 
 ## 3. Single-file segment members (PR 3)
 
@@ -155,17 +160,15 @@ treated as unknown until PR 2b.
 ## 5. gzip, BGZF, mgzip (PR 5)
 
 - [x] 5.1 Member finder and header check (`FHCRC` when set); member CRC-32 and ISIZE.
-- [x] 5.2 BGZF `BC` and mgzip `MZ` structure steps. **Hints PR**, for every codec that
-  gives one, with 2.6's test of an unconfirmed one: ISIZE as a hint of the lost size
-  when the member size lands on the next header, never a known offset alone.
+- [x] 5.2 BGZF `BC` and mgzip `MZ` structure steps. ISIZE as a hint of the lost size:
+  task 2.8.
 - [x] 5.3 Segment 1 through rapidgzip unchanged; later segments through zlib.
 - [x] 5.4 Tests: concatenated `.gz`, `bgzip` and mgzip fixtures; single-member `.gz`
   gains nothing.
 
 ## 6. lzip (PR 6)
 
-- [x] 6.1 Member finder; trailer check. **Hints PR**: a hint of the lost size from the
-  failed member's trailer when its member size equals the distance.
+- [x] 6.1 Member finder; trailer check. The trailer's size as a hint: task 2.8.
 - [x] 6.2 Tests: multi-member `.lz` (generated with archivey's writer or committed
   fixtures; `lzip` is not installed in the container).
 

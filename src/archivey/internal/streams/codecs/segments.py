@@ -180,7 +180,9 @@ class StreamSegment:
     later unit's size is needed, it is read from that unit's own header). A segment
     runs on into the streams after that one, which the search did not read:
     the flags say nothing of them, and the segment's ``CheckedSpans`` (its
-    ``DecompressorStream.checked_spans``) cover only the output a check passed."""
+    ``DecompressorStream.checked_spans``) cover only the output a check passed.
+    ``trial_output``: the decoded bytes of its first unit, which the trial that found it
+    decoded and a read of the segment decodes again."""
 
     number: int
     compressed_start: int
@@ -188,6 +190,7 @@ class StreamSegment:
     decoded_start: int | None
     every_unit_checked: bool
     sizes_stored: bool
+    trial_output: int
 
 
 @dataclass(frozen=True)
@@ -196,12 +199,14 @@ class Trial:
     segment the candidate starts, when its first unit passed; ``None`` when it did not.
     ``fed`` is the input it read. ``limit_reached``: the search budget ran out before
     the unit ended. ``work``: what it cost, for the bound on failed trials' work
-    (``fed``, the bytes its header check read, and a share for each decoder built)."""
+    (``fed``, the bytes its header check read, and a share for each decoder built).
+    ``output``: the decoded bytes of the unit that passed."""
 
     start: tuple[int, Hashable] | None
     fed: int
     limit_reached: bool = False
     work: int = 0
+    output: int = 0
 
 
 class SegmentCodec(Protocol):
@@ -395,9 +400,9 @@ def find_next_segment(
                 undecodable=codec.unit,
             )
 
-    def found(
-        compressed_start: int, token: Hashable, decoded: int | None
-    ) -> StreamSegment:
+    def found(trial: Trial, decoded: int | None) -> StreamSegment:
+        assert trial.start is not None
+        compressed_start, token = trial.start
         skipped(compressed_start)
         if decoded is None and isinstance(codec, StructuredCodec) and after_bit >= 0:
             decoded = codec.decoded_start(
@@ -413,6 +418,7 @@ def find_next_segment(
             decoded_start=decoded,
             every_unit_checked=checked,
             sizes_stored=sizes,
+            trial_output=trial.output,
         )
 
     memo = state.structures.setdefault((layer, volume_index), {})
@@ -431,7 +437,7 @@ def find_next_segment(
             trial, decoded = jumped
             state.spend(trial.fed)
             if trial.start is not None:
-                return found(*trial.start, decoded)
+                return found(trial, decoded)
             if trial.limit_reached:
                 limit()
                 return None
@@ -464,7 +470,7 @@ def find_next_segment(
             )
             state.spend(trial.fed)
             if trial.start is not None:
-                return found(*trial.start, None)
+                return found(trial, None)
             if trial.limit_reached:
                 limit()
                 return None
@@ -578,6 +584,14 @@ class _Bzip2Segments:
             looked += len(data)
             return data
 
+        output = 0
+
+        def drawn(count: int) -> None:
+            nonlocal output
+            output += count
+            if draw is not None:
+                draw(count)
+
         if not _plausible_block(counted, bit):
             return Trial(None, 0, work=looked)
         byte = bit // 8
@@ -591,19 +605,20 @@ class _Bzip2Segments:
         work = looked
         for start, start_token, restart in tries:
             room = None if max_input is None else max_input - fed
+            output = 0
             passed, used, limit_reached = _decode_first_block(
                 read_at,
                 start,
                 restart,
                 room=room,
-                draw=draw,
+                draw=drawn,
                 config=config,
                 end=input_end,
             )
             fed += used
             work += used + decoder_work(config)
             if passed:
-                return Trial((start, start_token), fed, work=work)
+                return Trial((start, start_token), fed, work=work, output=output)
             if limit_reached:
                 return Trial(None, fed, limit_reached=True, work=work)
         return Trial(None, fed, work=work)
@@ -982,7 +997,7 @@ class _XzSegments:
             need = padded + _check_size(kind) - start
             if max_input is not None and fed + need > max_input:
                 return Trial(None, fed, limit_reached=True, work=work)
-            verdict, used, _out = decode_one_block(
+            verdict, used, output = decode_one_block(
                 read_at,
                 block,
                 data_end,
@@ -996,7 +1011,7 @@ class _XzSegments:
             work += used + decoder_work(config)
             if verdict == "pass":
                 token = None if head is not None else XzBlockStart(kind, walks)
-                return Trial((start, token), fed, work=work)
+                return Trial((start, token), fed, work=work, output=output)
             if verdict == "data":
                 break
         return Trial(None, fed, work=work)

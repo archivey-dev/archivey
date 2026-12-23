@@ -40,6 +40,7 @@ class _LzipSegments(WholeUnitSegments):
     unit = "lzip member"
     magic = MAGIC
     header_bytes = HEADER_SIZE
+    sizes_stored = True
 
     @override
     def starts_unit(self, head: bytes) -> bool:

@@ -102,7 +102,9 @@ class SegmentSearch:
         self._codec = codec
         self._read_at = read_at
         self._tally: ReadRatioTally | None = None
-        self._trials = 0
+        # The searches so far, and the output of the last one's trials.
+        self._searches = 0
+        self._trial_output = 0
 
     @property
     def tally(self) -> ReadRatioTally:
@@ -117,7 +119,7 @@ class SegmentSearch:
     def restart(self) -> None:
         """Count from zero again, for a walk started over."""
         self._tally = None
-        self._trials = 0
+        self._searches = 0
 
     def find(
         self,
@@ -129,7 +131,9 @@ class SegmentSearch:
     ) -> StreamSegment | None:
         """Segment ``number``, after the unit that failed at ``after_bit``
         (:func:`~.streams.codecs.segments.find_next_segment`)."""
-        return find_next_segment(
+        self._searches += 1
+        self._trial_output = 0
+        segment = find_next_segment(
             self._reader._salvage_mode,
             self._codec,
             self._read_at,
@@ -140,6 +144,11 @@ class SegmentSearch:
             config=config,
             failed_decoded=failed_decoded,
         )
+        if segment is not None and segment.trial_output:
+            # A read of the segment decodes its first unit again: the ratio is about
+            # what the archive holds, so it counts that output once.
+            self.tally.move(segment.trial_output, -self._searches, number)
+        return segment
 
     def sizes_stored(self) -> bool:
         """Whether the stream's structure gives each unit's decoded size
@@ -154,8 +163,10 @@ class SegmentSearch:
     def _draw_trial(self, count: int) -> None:
         """Count a trial decode's output toward the listing's decoded bytes and the
         archive-wide ratio, as a segment's read counts (design §7)."""
-        self._trials += 1
-        self._reader._draw_stage_bytes(count, self.tally, -self._trials)
+        self._trial_output += count
+        self._reader._draw_stage_bytes(
+            count, self.tally, -self._searches, position=self._trial_output
+        )
 
 
 def read_view_at(view: BinaryIO, size: int) -> bytes:
