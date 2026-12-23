@@ -3046,8 +3046,9 @@ class ExtractionCoordinator:
         ``dest_path`` for ``_prepare_destination`` to skip.
 
         A parent that is a real directory, the common case, needs neither step, so one
-        ``lstat`` answers for both. ``_prepare_destination`` removes nothing above
-        ``dest_path``, so the answer holds until the write."""
+        ``lstat`` answers for both. The answer is asked again only when
+        ``_prepare_destination`` removed an entry, because the destination itself can be
+        spelled through it (``out/a/..``)."""
         parent = self._parent(dest_path)
         has_parent = _is_real_directory(parent)
         if not (
@@ -3058,7 +3059,7 @@ class ExtractionCoordinator:
             return ExtractionResult(
                 original, None, ExtractionStatus.NOT_OVERWRITTEN, None
             )
-        if not has_parent:
+        if not has_parent or self._current.old_entry is _OldEntry.REMOVED:
             self._makedirs(parent, transformed)
         return None
 

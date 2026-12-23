@@ -8896,3 +8896,22 @@ def test_a_callers_entry_on_the_way_is_found_under_missing_directories(
         assert folder.joinpath(*inside).read_bytes() == b"new"
         assert os.path.lexists(entry)
         assert entry.is_dir() is not renamed
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows drops '..' from a path by text")
+def test_a_destination_spelled_through_an_entry_it_replaces_stays_usable(
+    tmp_path: Path,
+) -> None:
+    """The destination is spelled through a directory inside it (``out/a/..``), and the
+    member ``a`` removes that directory under REPLACE. The directory is made again, so
+    the next member still reaches the destination."""
+    out = tmp_path / "out"
+    (out / "a").mkdir(parents=True)
+    (out / "b").write_bytes(b"old")
+    archive = _tar_bytes([("file", "a", b"1"), ("file", "b/c", b"2")])
+    with open_archive(io.BytesIO(archive)) as reader:
+        results = reader.extract_all(
+            out / "a" / "..", overwrite=OverwritePolicy.REPLACE, on_problem="continue"
+        ).results
+    assert results[1].status is ExtractionStatus.EXTRACTED
+    assert (out / "b" / "c").read_bytes() == b"2"
