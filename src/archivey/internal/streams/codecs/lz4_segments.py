@@ -27,10 +27,12 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 
 from archivey.formats import BlockStart
 from archivey.internal.overrides import override
+from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs.base import CodecParams
 from archivey.internal.streams.codecs.frame_segments import FrameSegments
 from archivey.internal.streams.codecs.lz4_codec import LZ4_FRAME_MAGIC
 from archivey.internal.streams.codecs.segments import (
+    TRIAL_CHUNK,
     CountedReads,
     ReadBudgetSpent,
     SegmentCodec,
@@ -50,6 +52,7 @@ if TYPE_CHECKING:
     from archivey.formats import Decompressor
     from archivey.internal.config import StreamConfig
     from archivey.internal.streams.codecs.base import StreamCodec
+    from archivey.internal.streams.codecs.whole_unit_segments import UnitDecode
 
 __all__ = ["LZ4_SEGMENTS"]
 
@@ -69,6 +72,8 @@ _MAX_HEADER = 19
 _STORED = 0x80000000
 _FIELD = 4
 _END_MARK = bytes(_FIELD)
+# The most one call hands out while the failed block is looked for.
+_RUN_OUTPUT = 1 << 20
 
 _MASK = 0xFFFFFFFF
 
@@ -210,6 +215,7 @@ class _Lz4Segments(FrameSegments):
         draw: Callable[[int], None] | None,
         config: StreamConfig,
         memo: dict[str, Any],
+        charge: Callable[[int, int], bool],
         failed_output: int = 0,
     ) -> tuple[Trial, int | None] | None:
         """The trial of the first block that decodes after the one that failed, by the
@@ -221,9 +227,6 @@ class _Lz4Segments(FrameSegments):
         # says what its blocks are.
         starts: dict[int, _Lz4BlockStart] = memo.setdefault("lz4_blocks", {})
         failed: int | None = None
-        # Only what follows the failed block counts as a failed trial's work. The rest
-        # of this frame was just decoded once for its reader.
-        before = decoders = 0
         try:
             found = self._first_block(counted, failed_byte, starts)
             if found is None:
@@ -234,29 +237,84 @@ class _Lz4Segments(FrameSegments):
                 if not size:
                     return Trial(None, counted.used), None
                 at += size
-            while size := _block_size(counted, at, blocks):
-                output = self._block_output(
-                    counted, at, size, blocks, None if failed is None else draw, config
-                )
-                if failed is None:
-                    if not output:
-                        failed, before = at, counted.used
-                elif output and _block_size(counted, at + size, blocks) is not None:
-                    starts[at] = blocks
-                    trial = Trial(
-                        (at, blocks), counted.used, output=output, failed=failed
-                    )
-                    return trial, None
-                else:
-                    decoders += 1
-                at += size
-            if failed is None and size is None:
-                # The size itself is damaged, or cut off.
-                failed, before = at, counted.used
+            # Not charged as a failed trial's work: one decoder, over what the frame's
+            # reader just decoded.
+            failed = self._failed_block(counted, at, blocks, config)
+            if failed is None:
+                return Trial(None, counted.used), None
+            at = failed
+            size = _block_size(counted, at, blocks)
+            while size:
+                after = at + size
+                if at > failed:
+                    output = self._block_output(counted, at, size, blocks, draw, config)
+                    if output and _block_size(counted, after, blocks) is not None:
+                        starts[at] = blocks
+                        trial = Trial(
+                            (at, blocks), counted.used, output=output, failed=failed
+                        )
+                        return trial, None
+                    if not charge(size + decoder_work(config), size):
+                        break
+                at = after
+                size = _block_size(counted, at, blocks)
         except ReadBudgetSpent:
             return Trial(None, counted.used, limit_reached=True, failed=failed), None
-        work = counted.used - before + decoders * decoder_work(config)
-        return Trial(None, counted.used, work=work, failed=failed), None
+        return Trial(None, counted.used, failed=failed), None
+
+    def _failed_block(
+        self,
+        read_at: Callable[[int, int], bytes],
+        at: int,
+        blocks: _Lz4BlockStart,
+        config: StreamConfig,
+    ) -> int | None:
+        """Where the first block from ``at`` on that does not decode starts, or whose
+        size is damaged or cut off; ``None`` when each decodes up to the end mark. One
+        decoder takes them in runs of up to ``TRIAL_CHUNK`` bytes, and a second takes
+        the run that fails block by block: a frame may hold a block every 5 bytes, and
+        each call is a round trip under ``process_isolation``."""
+        config = replace(config, seekable=False, usage=None)
+        unit = self.decode_unit(config)
+        try:
+            head = blocks.header()
+            size: int | None = 1
+            while size:
+                run: list[bytes] = []
+                run_start, held = at, 0
+                while held < TRIAL_CHUNK and (size := _block_size(read_at, at, blocks)):
+                    data = read_at(at, size)
+                    if len(data) < size:
+                        size = None
+                        break
+                    run.append(data)
+                    held += size
+                    at += size
+                if not self._decodes(unit, head + b"".join(run), config):
+                    unit.close()
+                    unit = self.decode_unit(config)
+                    at, head = run_start, blocks.header()
+                    for data in run:
+                        if not self._decodes(unit, head + data, config):
+                            break
+                        head = b""
+                        at += len(data)
+                    return at
+                head = b""
+        finally:
+            unit.close()
+        return at if size is None else None
+
+    def _decodes(self, unit: UnitDecode, data: bytes, config: StreamConfig) -> bool:
+        """Whether ``unit`` takes ``data``, whole blocks, without an error."""
+        try:
+            while unit.decompress(data, _RUN_OUTPUT):
+                data = b""
+        except Exception as exc:
+            if from_source_callback(exc) or not self.refuses(exc, config):
+                raise
+            return False
+        return True
 
     def _first_block(
         self,

@@ -44,7 +44,8 @@ its start; ``process_isolation`` applies as for any decode.
 
 **Codecs.** bzip2 (:data:`BZIP2_SEGMENTS`), xz (:data:`XZ_SEGMENTS`), gzip
 (:mod:`.gzip_segments`: its members, those of BGZF and mgzip included), lzip
-(:mod:`.lzip_segments`) and zstd (:mod:`.zstd_segments`). xz stores where its units
+(:mod:`.lzip_segments`), zstd (:mod:`.zstd_segments`) and LZ4
+(:mod:`.lz4_segments`). xz stores where its units
 start: a codec that does (:class:`StructuredCodec`) is asked first for the unit after
 the failed one (the xz index), and that unit is trial-decoded as a found candidate is;
 when it fails, the jump is dropped and the search runs from the failed unit (design §2,
@@ -149,10 +150,11 @@ _HEADER_CHECK_MAX = 40 << 10
 # header checks read, the input they are fed, and a share for each decoder built
 # (``_DECODER_WORK`` in process, ``_ISOLATED_DECODER_WORK`` in a child process under
 # ``process_isolation``, whose round trips cost about 60 ms a decoder) stay within
-# ``_TRIAL_WORK_PER_BYTE`` times the bytes the finder examined, plus
-# ``_TRIAL_WORK_ALLOWANCE`` (a damaged real block fed whole, before the finder walks
-# its bytes). A trial that passes starts a segment: its input is a real block, which
-# no later search reads again, and its output counts through ``draw``.
+# ``_TRIAL_WORK_PER_BYTE`` times the bytes the finder examined or a structure step
+# passed over with a failed trial, plus ``_TRIAL_WORK_ALLOWANCE`` (a damaged real block
+# fed whole, before the finder walks its bytes). A trial that passes starts a segment:
+# its input is a real block, which no later search reads again, and its output counts
+# through ``draw``.
 _DECODER_WORK = 4 << 10
 _ISOLATED_DECODER_WORK = 64 << 10
 _TRIAL_WORK_PER_BYTE = 4
@@ -281,6 +283,7 @@ class StructuredCodec(SegmentCodec, Protocol):
         draw: Callable[[int], None] | None,
         config: StreamConfig,
         memo: dict[str, Any],
+        charge: Callable[[int, int], bool],
         failed_output: int = 0,
     ) -> tuple[Trial, int | None] | None:
         """The trial of the unit the stream's structure puts after the unit that
@@ -289,7 +292,13 @@ class StructuredCodec(SegmentCodec, Protocol):
         layer across its searches (``SalvageState.structures``): the structure is
         read once there, not once per search. ``failed_output``: the bytes the failed
         unit handed out before it failed, as far as the caller knows (at least that
-        many), for a unit made of smaller ones (an LZ4 frame's blocks)."""
+        many), for a unit made of smaller ones (an LZ4 frame's blocks).
+
+        A step that tries several units calls ``charge(work, passed)`` after each that
+        failed, before it builds the next decoder: the trial's ``work``, and the bytes
+        the step passed over with it. ``False`` says the bound on failed trials' work
+        is spent, and the step stops. The ``work`` of the trial it returns is what it
+        has not charged."""
         ...
 
     def decoded_start(
@@ -435,6 +444,16 @@ def find_next_segment(
         allowed = _TRIAL_WORK_PER_BYTE * state.segment_scanned
         return state.trial_work > allowed + _TRIAL_WORK_ALLOWANCE
 
+    spent = False
+
+    def charge(work: int, passed: int) -> bool:
+        """Count a structure step's failed trial (:meth:`StructuredCodec.jump`)."""
+        nonlocal spent
+        state.trial_work += work
+        state.segment_scanned += passed
+        spent = overworked()
+        return not spent
+
     memo = state.structures.setdefault((layer, volume_index), {})
     if state.limit_reached:
         return None
@@ -446,6 +465,7 @@ def find_next_segment(
             draw=draw,
             config=config,
             memo=memo,
+            charge=charge,
             failed_output=failed_output,
         )
         if jumped is not None:
@@ -460,6 +480,9 @@ def find_next_segment(
                 return found(trial, decoded)
             if trial.limit_reached:
                 limit()
+                return None
+            if spent:
+                limit(_TRIAL_WORK_CAUSE)
                 return None
             state.trial_work += trial.work
     window = _FIRST_WINDOW
@@ -1048,6 +1071,7 @@ class _XzSegments:
         draw: Callable[[int], None] | None,
         config: StreamConfig,
         memo: dict[str, Any],
+        charge: Callable[[int, int], bool],
         failed_output: int = 0,
     ) -> tuple[Trial, int | None] | None:
         # The index walk reads the input's end once per layer; it counts as searched

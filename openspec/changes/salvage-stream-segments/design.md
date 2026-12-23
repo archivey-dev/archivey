@@ -431,6 +431,9 @@ under it as follows:
   with or without `max_search_bytes`; past that the search ends with a `search_limit`
   record. A trial that passes is outside this bound: its input is a real unit that no
   later search reads again.
+  A structure step that tries several units (LZ4's blocks) charges each one that fails
+  before it builds the next decoder. The bytes it passes over with them count as
+  examined.
 - **Decoded layer.** Segments do not overlap, and the container's search cursor in a
   segment only moves forward. Each decoded byte is searched at most once.
 - **Decoding** is not searching: segment reads and trial decodes count against

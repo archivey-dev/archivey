@@ -721,6 +721,36 @@ class TestLz4:
             (file.blocks[a], file.blocks[b]) for a, b in zip(runs, starts, strict=True)
         ]
 
+    @pytest.mark.parametrize("before", [0, 20_000])
+    def test_a_flood_of_tiny_blocks_is_bounded(
+        self, before: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each block that fails after the damaged one costs a decoder, and so may not
+        be tried without end. The blocks before it cost two in all."""
+        file = _lz4_file()
+        good, bad = b"\x01\0\0\x80x", b"\x01\0\0\0\xf0"
+        head = file.blob[: file.blocks[0]]
+        blob = head + good * before + bad * 20_000 + bytes(4)
+        built = 0
+        decode_unit = type(LZ4.segments).decode_unit
+
+        def counting(self: Any, config: StreamConfig) -> Any:
+            nonlocal built
+            built += 1
+            return decode_unit(self, config)
+
+        monkeypatch.setattr(type(LZ4.segments), "decode_unit", counting)
+        segment, state = _search(LZ4, blob, 0)
+        assert segment is None and state.limit_reached
+        assert state.trial_work < 4 * state.segment_scanned + (1 << 20) + (1 << 17)
+        assert built <= 2 + state.trial_work // 4096 < 400
+        # The bound stops the search, not a flood of blocks that decode.
+        blob = head + good * 20_000 + bad + good * 3 + bytes(4)
+        built = 0
+        segment, state = _search(LZ4, blob, 0)
+        assert segment.compressed_start == len(head) + 5 * 20_001
+        assert not state.limit_reached and built <= 4
+
     @pytest.mark.parametrize("back", [0, 7, 2 * BLOCK + 5])
     def test_a_segment_inside_a_frame_seeks_back(self, back: int) -> None:
         file = _lz4_file()
