@@ -568,7 +568,8 @@ def load(path: str) -> object:
 
 def handler_entry(fmt: ArchiveFormat) -> HandlerEntry | None:
     """archivey's own entry for ``fmt`` when its reader is written against
-    ``archivey.formats``, the hint for a package's format included, else ``None``."""
+    ``archivey.formats``, the hint for a package's format included, else ``None``.
+    A hint's ``handler`` is the package's name, not a path to load."""
     for entry in (*CORE_FORMATS, *HINTED_FORMATS):
         if isinstance(entry, HandlerEntry) and entry.format == fmt:
             return entry

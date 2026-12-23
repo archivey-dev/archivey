@@ -529,7 +529,7 @@ raises it.
 | Case | Expected |
 | --- | --- |
 | A plugin declares magic `PK\x03\x04`; a ZIP is detected | `ArchiveFormat.ZIP` |
-| A plugin declares magic `55 AA` at 510; an isohybrid ISO is detected | `ArchiveFormat.ISO` (far magic is a built-in signal) |
+| A plugin declares magic `55 AA` at 510; an isohybrid ISO is detected | `ArchiveFormat("iso")` (far magic is a signal archivey keeps for the format) |
 | A plugin declares magic `MZ` at 0; a ZIP behind a PE stub is detected | `ArchiveFormat.ZIP` (the SFX scan is a built-in signal) |
 
 ### Requirement: Plugin member data is checked like built-in member data

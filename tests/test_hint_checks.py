@@ -18,7 +18,12 @@ import pytest
 from archivey import ArchiveFormat, StreamFormat, detect_format
 from archivey.detection import DetectionConfidence
 from archivey.exceptions import FormatDetectionError
-from archivey.internal.hint_checks import arj_main_header, binary_cpio, lha_member
+from archivey.internal.hint_checks import (
+    arj_main_header,
+    binary_cpio,
+    lha_member,
+    raw_cd_image,
+)
 from archivey.internal.sfx import HitOutcome
 from tests.arj_util import archive as arj_archive
 from tests.conftest import requires
@@ -40,6 +45,14 @@ def test_the_binary_cpio_check_answers_with_a_verdict() -> None:
     assert binary_cpio(data[:25]) is DetectionConfidence.REJECTED
     assert binary_cpio(b"\xc7\x71" + b"\0" * 30) is DetectionConfidence.REJECTED
     assert binary_cpio(b"not a cpio archive at all") is DetectionConfidence.REJECTED
+
+
+def test_the_raw_cd_check_goes_by_a_whole_sector_header() -> None:
+    sync = b"\0" + b"\xff" * 10 + b"\0"
+    assert raw_cd_image(sync + bytes(12)) == "a raw CD sector image"
+    assert raw_cd_image(sync + bytes(11)) is None
+    assert raw_cd_image(b"\0" * 64) is None
+    assert raw_cd_image(b"") is None
 
 
 _SCRIPT = """
