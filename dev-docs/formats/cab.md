@@ -388,10 +388,11 @@ are added.)
   `wsusscn2.cab`), and the signature follows `cbCabinet`. The reader skips exactly that
   span, so bytes before or after the signature are still reported. Rejected: skipping
   everything after a signed cabinet, which would hide what is appended to one.
-  `cbCabinet` is otherwise unused, so it is checked where a wrong one would mislead:
-  past the end of the file, or before a non-zero byte. The end is then that of the last
-  folder's data blocks. A `cbCabinet` that is too large but inside the file is believed:
-  finding it wrong would read every block header of the folder on each listing.
+  `cbCabinet` is otherwise used only to find the next cabinet of a set, so it is checked
+  where a wrong one would mislead: past the end of the file, or before a non-zero byte.
+  The end is then that of the last folder's data blocks. A `cbCabinet` that is too large
+  but inside the file is believed: finding it wrong would read every block header of the
+  folder on each listing.
 - **A set is found by the names in its headers.** The maintainer's call to read sets is
   of 2026-12-23. Until then a cabinet of a set was refused at the open. `makecab` lets
   the author name each cabinet freely, so no pattern in the names finds the others, and

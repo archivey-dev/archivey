@@ -224,6 +224,26 @@ def test_a_damaged_piece_of_a_block_fails_its_checksum() -> None:
             reader.read("a")
 
 
+@pytest.mark.parametrize("size", [0, 0x40, 0xFFFFFFFF])
+def test_a_wrong_size_in_a_cabinet_of_the_set(size: int) -> None:
+    def resized(cab: bytes) -> bytes:
+        return cab[:8] + struct.pack("<I", size) + cab[12:]
+
+    first, second, last = _set()
+    for tail, reports in ((b"", 0), (b"\0JUNK", 1)):
+        cabs = [first, second, resized(last) + tail]
+        with open_archive([io.BytesIO(cab) for cab in cabs]) as reader:
+            assert {m.name: reader.read(m) for m in reader.members()} == _CONTENTS
+            assert reader.diagnostics.total_count == reports
+    # The next cabinet is not found from a wrong size.
+    cabs = [first, resized(second), last]
+    with (
+        open_archive([io.BytesIO(cab) for cab in cabs]) as reader,
+        pytest.raises(TruncatedError, match="set3.cab"),
+    ):
+        reader.members()
+
+
 def test_data_after_a_cabinet_of_the_set() -> None:
     first, middle, last = _set()
     # Zeros between cabinets, as padding to a disk's sector is.
