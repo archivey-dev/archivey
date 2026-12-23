@@ -877,9 +877,9 @@ def _toya(files: Mapping[str, bytes], encoding: str = "utf-8") -> bytes:
 def test_the_guide_s_package_works_as_written(site: Path) -> None:
     project = tomllib.loads(_guide_block("toml", 'name = "archivey-toya"'))["project"]
     ((point, package),) = project["entry-points"]["archivey.plugins"].items()
-    module, call, after = _guide_block("python", "class ToyHandler(").partition(
-        "register_format(ToyHandler)\n"
-    )
+    module, call, after = _guide_block(
+        "python", "\nregister_format(ToyHandler)\n"
+    ).partition("register_format(ToyHandler)\n")
     assert call and not after
     files = {
         f"{package}/__init__.py": "",
