@@ -19,6 +19,7 @@ import pytest
 
 from archivey import open_archive
 from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.internal import base_reader
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.internal.streams.kept_errors import (
     EarlierRaise,
@@ -26,7 +27,7 @@ from archivey.internal.streams.kept_errors import (
     copy_to_raise,
     without_frames,
 )
-from archivey.reader import ArchiveReader
+from archivey.reader import ArchiveReader, MemberListReport
 from tests.conftest import CPYTHON
 from tests.test_decompressor_stream_read import _FailsOnFeed
 
@@ -391,6 +392,85 @@ def test_a_copy_without_frames_keeps_the_causes() -> None:
     assert cause.__traceback__ is None
     assert isinstance(cause.__cause__, EarlierRaise)
     assert "bad block" in str(cause.__cause__)
-    again = copy_to_raise(copied)
-    assert again is not copied
-    assert again.__cause__ is cause
+
+
+def test_a_copy_to_raise_shares_nothing_a_caller_can_change() -> None:
+    """Its causes are copies too, down to the text of the first raise, and so are its
+    notes: a raise or a note of the caller's reaches no later copy."""
+    try:
+        try:
+            raise zlib.error("bad block")
+        except zlib.error as exc:
+            exc.add_note("from the decoder")
+            raise CorruptionError("damaged") from exc
+    except CorruptionError as exc:
+        kept = without_frames(exc)
+    again = copy_to_raise(kept)
+    ours: BaseException | None = kept
+    theirs: BaseException | None = again
+    types = []
+    while ours is not None and theirs is not None:
+        types.append(type(theirs))
+        assert theirs is not ours
+        assert str(theirs) == str(ours)
+        theirs.add_note("from the caller")
+        with pytest.raises(type(theirs)):
+            raise theirs
+        assert ours.__traceback__ is None
+        ours, theirs = ours.__cause__, theirs.__cause__
+    assert ours is theirs is None
+    assert types == [CorruptionError, zlib.error, EarlierRaise]
+    later = "".join(traceback.format_exception(copy_to_raise(kept)))
+    assert "from the decoder" in later
+    assert "from the caller" not in later
+
+
+def _cut_tar() -> bytes:
+    """A TAR whose listing gives one member and then ends on damage."""
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for name in ("a", "b"):
+            info = tarfile.TarInfo(name)
+            info.size = 1000
+            tar.addfile(info, io.BytesIO(bytes(info.size)))
+    return out.getvalue()[: 1536 + 512 + 100]
+
+
+def test_raising_the_cause_of_a_listing_error_keeps_no_stream_open() -> None:
+    """The frames a caller's raise adds stay on the caller's own objects."""
+
+    def raise_the_cause(reader: ArchiveReader) -> None:
+        """Let go of an open member stream by raising with it in a local."""
+        report = reader.members_report()
+        stream = reader.open(report.members[0])
+        assert stream.read(1) == b"\0"
+        assert report.error is not None
+        cause = report.error.__cause__
+        assert cause is not None
+        raise cause
+
+    with open_archive(io.BytesIO(_cut_tar())) as reader:
+        with contextlib.suppress(EarlierRaise):
+            raise_the_cause(reader)
+        gc.collect()
+        with reader.open(reader.members_report().members[0]) as stream:
+            assert stream.read() == bytes(1000)
+
+
+def test_two_calls_that_copy_a_report_at_once_return_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second call runs whole while the first makes its copy of the error."""
+    others: list[MemberListReport] = []
+
+    def copy_after_another_call(kept: CorruptionError) -> CorruptionError:
+        monkeypatch.setattr(base_reader, "copy_to_raise", copy_to_raise)
+        others.append(reader.members_report())
+        return copy_to_raise(kept)
+
+    with open_archive(io.BytesIO(_cut_tar()), concurrent_operations=True) as reader:
+        monkeypatch.setattr(base_reader, "copy_to_raise", copy_after_another_call)
+        report = reader.members_report()
+        assert report.error is not None
+        assert others[0] is report
+        assert reader.members_report() is report

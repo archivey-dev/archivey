@@ -1308,6 +1308,9 @@ class BaseArchiveReader(ArchiveReader):
         # The report the caller was last given (with the report the reader keeps), for
         # as long as the caller holds it.
         self._given_report: tuple[MemberListReport, ref[MemberListReport]] | None = None
+        # Makes the check and the store of ``_given_report`` one step. Held for nothing
+        # else, so a call never waits for a walk in another thread here.
+        self._given_report_lock = threading.RLock()
         # Poisons a streaming walk that failed any other way, since its prefix was
         # already handed out and cannot be walked again.
         self._walk_failure: BaseException | None = None
@@ -3214,13 +3217,22 @@ class BaseArchiveReader(ArchiveReader):
         it."""
         if report is None or report.error is None:
             return report
-        if self._given_report is not None and self._given_report[0] is report:
-            given = self._given_report[1]()
-            if given is not None:
-                return given
-        given = replace(report, error=self._listing_error())
-        self._given_report = (report, ref(given))
+        given = self._report_given(report)
+        if given is not None:
+            return given
+        made = replace(report, error=self._listing_error())
+        with self._given_report_lock:
+            # Another call can have given one out since: both callers get that one.
+            given = self._report_given(report)
+            if given is None:
+                given = made
+                self._given_report = (report, ref(given))
         return given
+
+    def _report_given(self, report: MemberListReport) -> MemberListReport | None:
+        """The copy of ``report`` that a caller got and still holds, if there is one."""
+        entry = self._given_report
+        return entry[1]() if entry is not None and entry[0] is report else None
 
     def _listed_in_index_order(self) -> list[ArchiveMember]:
         """``_listed`` in the order the archive's index lists them, which decides which

@@ -55,8 +55,8 @@ def unraised(exc: _E) -> _E:
     """A copy of ``exc`` that has never been raised, or ``exc`` itself when its type
     cannot be rebuilt from its arguments.
 
-    The copy is shallow: a mutable attribute (``__notes__``, say) is shared with
-    ``exc``. It has no traceback, cause or context. Every archivey error copies
+    The copy is shallow, except for its notes: any other mutable attribute is shared
+    with ``exc``. It has no traceback, cause or context. Every archivey error copies
     (``ArchiveyError.__reduce__``); the fallback is for a third-party type whose
     ``__init__`` takes other arguments than its ``args``. It forfeits the guarantee:
     the stream keeps the raised instance, whose traceback holds the raising frames.
@@ -65,9 +65,28 @@ def unraised(exc: _E) -> _E:
     retry's traceback does not grow with every raise.
     """
     try:
-        return copy.copy(exc)
+        again = copy.copy(exc)
     except Exception:  # noqa: BLE001 - a type copy cannot rebuild: keep the instance
         return exc
+    notes = getattr(exc, "__notes__", None)
+    if again is not exc and isinstance(notes, list):
+        again.__notes__ = list(notes)
+    return again
+
+
+def _unraised_with_causes(exc: _E) -> tuple[_E, BaseException]:
+    """:func:`unraised` of ``exc`` with copies of its explicit causes, and the last
+    copy of that chain. It ends before the first cause that cannot be copied."""
+    again = unraised(exc)
+    last: BaseException = again
+    if again is not exc:
+        for cause in _causes(exc):
+            cause_copy = unraised(cause)
+            if cause_copy is cause:
+                break
+            last.__cause__ = cause_copy
+            last = cause_copy
+    return again, last
 
 
 def without_frames(raised: _E) -> _E:
@@ -86,17 +105,9 @@ def without_frames(raised: _E) -> _E:
     first_raise = EarlierRaise(
         f"first raised here:\n{''.join(traceback.format_exception(raised))}"
     )
-    kept = unraised(raised)
-    if kept is raised:
-        return raised
-    copied: BaseException = kept
-    for cause in _causes(raised):
-        cause_copy = unraised(cause)
-        if cause_copy is cause:
-            break
-        copied.__cause__ = cause_copy
-        copied = cause_copy
-    copied.__cause__ = first_raise
+    kept, last = _unraised_with_causes(raised)
+    if kept is not raised:
+        last.__cause__ = first_raise
     return kept
 
 
@@ -128,11 +139,11 @@ def _causes(exc: BaseException) -> list[BaseException]:
 
 
 def copy_to_raise(kept: _E) -> _E:
-    """A copy of ``kept`` (:func:`without_frames`), with its causes, for one raise or
-    for one caller, whose frames then hold the copy and not ``kept``."""
-    again = unraised(kept)
-    again.__cause__ = kept.__cause__
-    return again
+    """A copy of ``kept`` (:func:`without_frames`) for one raise or for one caller.
+
+    Its causes are copies too, the text of the first raise included: a caller can raise
+    a cause or add a note to it, and nothing of that may reach ``kept``."""
+    return _unraised_with_causes(kept)[0]
 
 
 @dataclass(frozen=True)
