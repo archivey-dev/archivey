@@ -763,7 +763,7 @@ class RarForwardReader(RarReader):
             excluded=self._excluded,
             max_members=self._config.listing_limits.max_members,
             max_metadata_bytes=self._config.listing_limits.max_metadata_bytes,
-            name_encoding=self._encoding,
+            name_fallback=self._names,
         )
         gen = public_walk_errors(walk.walk())
         first = next(gen, None)

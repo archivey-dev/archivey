@@ -95,6 +95,14 @@ Self-validating data beats a caller hint: `fallback_encoding` fills only the gap
 leaves ([DR-7](../design-rules.md#dr-7-trust-self-validating-data-over-caller-hints)). A
 wrong `fallback_encoding` cannot then break names that were fine.
 
+**Why is the name encoding guessed only when asked (`fallback_encoding="auto"`)?** A
+cp437 name in a Japanese archive is visibly wrong; a wrong guess can look right. The
+guess is wrong in under 1% of real archives, but it is a statistic, not a fact the
+archive holds ([DR-1](../design-rules.md)), so the caller chooses it. Every name says
+which codec was guessed. It works from the names in listing order, never from the whole
+archive at once: otherwise a pipe and a file would name the same member differently
+(DR-5).
+
 **Why is a FIFO or device entry `OTHER`, when `unzip` writes an empty file?**
 An empty file in place of a device is useless to a caller, so consistency across formats
 won over the tools (2026-10-06,

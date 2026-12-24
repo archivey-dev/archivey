@@ -1123,7 +1123,8 @@ as `a\ufffdq.txt` and the second superseded the first. `unrar` 7.00 reads both a
 name reaches `unrar` (§2.3).
 
 UTF-8 is tried first for an undeclared name in every format (design rules, ruled
-2026-10-07). §7 has the evidence for cp437 and windows-1252. Almost any even-length byte
+2026-10-07). The guess of `"auto"` is made in `internal/name_encoding.py`. §7 has the
+evidence for cp437 and windows-1252. Almost any even-length byte
 string decodes as UTF-16LE: `caf\xe9.txt` used to list as `慣琮瑸`, and a comment
 `caf\xe9 ok!` as CJK. A UTF-16 name decodes with `surrogatepass`, as 7z names do (7z.md
 §2). It used to decode with `replace`, which also left the U+D800–U+DFFF arm of
