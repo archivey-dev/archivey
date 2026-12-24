@@ -201,9 +201,10 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   same file gives you members that other tools and archivey's default reading don't list. A header
   of an archive stored inside a member passes too, and a crafted file can put one anywhere.
   Extraction checks every found member as it checks any other, so the guarantees at the top of this
-  page still hold. TAR (compressed or not), CPIO, ar (a `.deb` package's outer layer among them),
-  RAR, 7z, and single `.bz2` and `.xz` files have salvage support; every other format reads as it
-  does without salvage and records `SALVAGE_UNAVAILABLE`.
+  page still hold. In an undamaged ZIP, salvage also lists what the archive's index leaves out. TAR
+  (compressed or not), ZIP, CPIO, ar (a `.deb` package's outer layer among them), RAR, 7z, and
+  single `.bz2` and `.xz` files have salvage support; every other format reads as it does without
+  salvage and records `SALVAGE_UNAVAILABLE`.
 
 ## Decoders in a child process
 

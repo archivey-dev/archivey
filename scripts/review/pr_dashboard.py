@@ -27,7 +27,8 @@ One row per pull request:
   once per head, where a first read would be queued, and posts its decision as a
   comment; `gate_due`).
 - **CI**, **conflict** or **behind** `main`, and **stacked on** (a base other than
-  main).
+  main). A pull request to main whose head ran only as a stacked one is pending until
+  the macOS legs that run left out have passed (`mac_legs_owed`).
 - **Maintainer**: what waits on the maintainer: a review requested from them, a
   `needs-decision` label, or a `merge: maintainer` pull request that is approved, green
   and mergeable.
@@ -116,6 +117,15 @@ TRUSTED_REVIEWERS = frozenset({MAINTAINER, "cursor", "cursor[bot]"})
 SIGNAL_CHECK = "Signal the PR dashboard"
 #: Conclusions that say nothing about the code: a cancelled run is usually superseded.
 NEUTRAL = frozenset({"CANCELLED", "SKIPPED", "NEUTRAL", "STALE"})
+#: The macOS legs `speedups-publish.yml` and `python-distributions.yml` leave out of a
+#: stacked pull request's run, by a leg of the same run that is always there with them.
+#: On a pull request to main they are owed (`mac_legs_owed`).
+MAC_LEGS = {
+    "wheels / Windows x86_64": ("wheels / macOS arm64", "wheels / macOS x86_64"),
+    "python.org 3.14 / Windows": ("python.org 3.11 / macOS",),
+}
+#: How many of a head's checks `QUERY` reads.
+ROLLUP_LIMIT = 100
 UPDATED_PREFIX = "_Updated "
 #: GitHub's refusal once a commit holds its cap of statuses for one context. Nothing a
 #: run can do changes it, so the status is left as it is.
@@ -342,6 +352,8 @@ class Row:
     #: The loop's rounds in the current review phase (`_phase_rounds`), which the
     #: agent rounds (`LOOP_AGENT_ROUNDS`) count; ``None``: every round counts.
     phase_rounds: int | None = None
+    #: `ci` is pending only because of `mac_legs_owed`.
+    macs_owed: bool = False
 
     @property
     def agent_rounds_spent(self) -> bool:
@@ -844,10 +856,9 @@ def _approvals(pr: dict, commits: list[dict]) -> dict[str, int | None]:
     return approvals
 
 
-def ci_state(rollup: dict | None) -> str:
-    """The head's CI: the latest run of each check, this workflow and neutral results
-    left out. GitHub's own rollup state counts a cancelled run as a failure even when a
-    later run of the same check passed."""
+def _latest_results(rollup: dict | None) -> dict[str, str]:
+    """Each check's latest result (failure, pending, success or neutral), this workflow's
+    left out."""
     latest: dict[str, tuple[str, str]] = {}
     for c in _nodes(rollup, "contexts"):
         if c.get("__typename") == "StatusContext":
@@ -876,7 +887,35 @@ def ci_state(rollup: dict | None) -> str:
                 result = "failure"
         if name not in latest or at >= latest[name][0]:
             latest[name] = (at, result)
-    results = {r for _, r in latest.values()}
+    return {name: result for name, (_, result) in latest.items()}
+
+
+def mac_legs_owed(rollup: dict | None) -> bool:
+    """Whether the head has a run without its `MAC_LEGS`, or with one cancelled. That is
+    a stacked pull request's run; once the base becomes main, a run with them starts
+    (`edited`), and until it reports the older run's green checks are the only ones. Not
+    decided on a head with more checks than `QUERY` reads: a macOS leg that ran could be
+    among those left out, and the pull request would wait for good.
+
+    Names alone decide, so a head can wait for legs that never come: when no run
+    started, or when the new run found nothing to build on macOS (`main` already had the
+    package's change). A push ends that wait, since the new head has only its own runs.
+    The CI cell says "no macOS run" meanwhile."""
+    if len(_nodes(rollup, "contexts")) >= ROLLUP_LIMIT:
+        return False
+    latest = _latest_results(rollup)
+    return any(
+        latest.get(leg, "neutral") != "neutral"
+        and any(latest.get(mac, "neutral") == "neutral" for mac in macs)
+        for leg, macs in MAC_LEGS.items()
+    )
+
+
+def ci_state(rollup: dict | None) -> str:
+    """The head's CI: the latest run of each check, this workflow and neutral results
+    left out. GitHub's own rollup state counts a cancelled run as a failure even when a
+    later run of the same check passed."""
+    results = set(_latest_results(rollup).values())
     for state in ("failure", "pending", "success"):
         if state in results:
             return state
@@ -923,6 +962,12 @@ def summarize(
             None,
         )
     )
+    ci = ci_state(rollup)
+    macs_owed = (
+        ci == "success"
+        and pr.get("baseRefName") == QUEUE_BRANCH
+        and mac_legs_owed(rollup)
+    )
     row = Row(
         number=pr["number"],
         title=pr.get("title", ""),
@@ -937,7 +982,8 @@ def summarize(
         ),
         approvals=_approvals(pr, commits),
         needed=needed,
-        ci=ci_state(rollup),
+        ci="pending" if macs_owed else ci,
+        macs_owed=macs_owed,
         conflict=pr.get("mergeable") == "CONFLICTING"
         or pr.get("mergeStateStatus") == "DIRTY",
         behind=pr.get("mergeStateStatus") == "BEHIND",
@@ -1558,7 +1604,7 @@ def _line(row: Row) -> str:
         rounds,
         str(row.open_threads or ""),
         _approval_cell(row),
-        _CI.get(row.ci, row.ci),
+        _CI.get(row.ci, row.ci) + (" no macOS run" if row.macs_owed else ""),
         ", ".join(state),
         row.stacked_on,
         waits,

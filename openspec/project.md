@@ -60,13 +60,13 @@ See `openspec/schemas/library/README.md` and the `rules:` / `context:` blocks in
 | `access-mode-and-cost` | the `streaming: bool` access mode and the `CostReceipt` cost surface |
 | `safe-extraction` | `extract_all()`, extraction policies, the path-safety checks no option turns off, decompression-bomb limits, and the extraction report |
 | `format-detection` | `detect_format()`, magic table, non-seekable peek/replay |
-| `detection-cost` | What detection may spend (`DetectionBudget`) and what it reports having spent |
 | `backend-registry` | How a format finds its reader, what each format can do in this install, and optional dependencies |
 | `format-manifest` | Core's formats described as data, so `import archivey` loads no reader |
 | `format-plugins` | `archivey.formats`: what a format or stream plugin declares and which services it gets |
 | `error-handling` | The `ArchiveyError` hierarchy and error-translation contract |
 | `diagnostics` | Lifecycle-aware advisory data: stable codes, exact bounded summaries, reader/stream/format/member/extraction aggregates, policy/callback delivery, and typed escalation |
 | `logging` | The `archivey` logger hierarchy (cross-cutting; library never configures handlers) |
+| (makeself) | No spec: the Guarantees section of its handbook page (`dev-docs/formats/makeself.md`) is the contract, and the format's tests check it |
 | `format-zip` / `format-tar` / `format-single-file-compressors` / `format-7z` / `format-rar` / `format-iso` / `format-directory` | Per-format behavioral contracts |
 | (ar, deb, lha, rpm, cab, xar, cpio, squashfs, arj) | No spec: the Guarantees section of the handbook page (`dev-docs/formats/ar.md`, `dev-docs/formats/deb.md`, `dev-docs/formats/lha.md`, `dev-docs/formats/rpm.md`, `dev-docs/formats/cab.md`, `dev-docs/formats/xar.md`, `dev-docs/formats/cpio.md`, `dev-docs/formats/squashfs.md`, `dev-docs/formats/arj.md`) is the contract, and the format's tests check it |
 | `compressed-streams` | Uniform pull-based codec decompressor layer (single-file + 7z/ZIP container codecs + AES stage); format parsers compose it instead of calling codec libs |
@@ -94,8 +94,8 @@ These are **decided** deferrals (a conscious "not for v1"):
 - NTFS junction recreation on non-Windows.
 - Async API.
 
-Multi-volume **joining** is **no longer deferred**: `format-rar` and `format-7z` now
-specify reading a split set as one logical archive (RAR volume stitching; 7z volume
-concatenation). See those specs.
+Multi-volume **joining** is **no longer deferred**: a split set reads as one logical
+archive (RAR volume stitching; 7z volume concatenation). See `archive-reading`,
+"Multi-volume and multi-source input", and the RAR and 7z handbook pages.
 
 For looser, speculative "might do later" ideas see `dev-docs/IDEAS.md`.
