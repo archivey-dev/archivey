@@ -139,10 +139,6 @@ line. How to write the entry: see
   folder, in a real run and in a dry run. `overwrite="replace"` replaces the junction
   itself, where it failed unless the folder it points to was empty. A directory member
   of the same name is a clash too, where it went into that folder.
-- When the destination itself is a symlink to a folder, a `./` member merges into that
-  folder. It failed with `overwrite="error"`, was skipped with `"skip"`, raised a
-  `ValueError` with `"rename"`, and with `"replace"` it replaced the symlink with a new
-  folder.
 - `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
@@ -258,6 +254,9 @@ line. How to write the entry: see
   it would replace and then fail. Its checks run before anything is removed, so a link
   refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will
   not create without Developer Mode leaves the old file there, still `EXTRACTED`.
+- When the destination itself is a symlink to a folder, a `./` member merges into that
+  folder and no longer clashes with the symlink. With `OverwritePolicy.REPLACE` the
+  symlink was deleted, and the files went into a new folder in its place.
 - `extract_all()` with a `members=` predicate on a solid RAR no longer keeps the data of
   files whose copies the predicate did not select (since 0.6.2).
 
