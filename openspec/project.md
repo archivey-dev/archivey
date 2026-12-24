@@ -94,8 +94,8 @@ These are **decided** deferrals (a conscious "not for v1"):
 - NTFS junction recreation on non-Windows.
 - Async API.
 
-Multi-volume **joining** is **no longer deferred**: `format-rar` and `format-7z` now
-specify reading a split set as one logical archive (RAR volume stitching; 7z volume
-concatenation). See those specs.
+Multi-volume **joining** is **no longer deferred**: a split set reads as one logical
+archive (RAR volume stitching; 7z volume concatenation). See `archive-reading`,
+"Multi-volume and multi-source input", and the RAR and 7z handbook pages.
 
 For looser, speculative "might do later" ideas see `dev-docs/IDEAS.md`.
