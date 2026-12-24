@@ -1158,8 +1158,9 @@ promise.
    path that climbs out of the root with `..` names no source.
 2. A copy with no source lists. Reading it raises `LinkTargetNotFoundError`.
 3. Extraction writes the copy under its own name from its source's bytes, also when the
-   source itself was refused. A hard link is not written then (`safe-extraction`). Under
-   `on_problem="stop"` the refusal of the source ends the run before the copy.
+   source itself was refused. A hard link is not written then ([Hard
+   links](../topics/extraction.md#4-hard-links)). Under `on_problem="stop"` the refusal
+   of the source ends the run before the copy.
 4. From a pipe a copy lists, and reading it raises `UnsupportedFeatureError`: its source
    has gone by.
 
