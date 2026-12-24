@@ -11,9 +11,10 @@ uses that one answer in two ways:
 - On a pull request push, ``full=false`` runs only the lint job, which runs the script
   tests, and skips the library legs of the pull request set.
 - In the merge queue, ``full=false`` (through ``core=false``, below) skips the jobs a
-  pull request push never runs: the `test-queue` legs, the distribution unar packages
-  and PyPy. The group still runs every job of the pull request set, on the merged tree,
-  so the library is tested once before the change merges.
+  pull request push never runs: the `test-queue` leg (macOS) and PyPy. The group still
+  runs lint, Linux 3.15 [all], Linux 3.11 core-only, Windows, the free-threaded legs,
+  the format packages and the benchmark job on the merged tree, so the library is tested
+  once before the change merges.
 
 ``core=false`` (every path of `FULL` in the diff belongs to a format package, on
 `FORMAT_PACKAGES`) skips the same queue-only jobs and nothing of the pull request set,

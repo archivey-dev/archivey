@@ -91,7 +91,8 @@ RELEASE_GATE_WORKFLOWS = (
     "rapidgzip-resume-stress.yml",
     # Pull requests run a reduced set of jobs and the merge queue skips PyPy's core-only
     # suite; a dispatched run includes everything, as the daily run on main does. The
-    # `test-daily` legs (Linux 3.12-3.14, macOS and Windows 3.11) run nowhere else
+    # `test-daily` legs (Linux 3.12-3.14, macOS and Windows 3.11, core-only on 3.15 and
+    # the 3.16 prerelease) and the distribution unar packages run nowhere else
     # before a release, and the minimum versions only when the dependencies change.
     # The `test-newest` legs (every dependency at its newest release, not uv.lock's)
     # run only there too: a release that breaks them breaks a fresh install.
