@@ -5,7 +5,7 @@ Written by Cursor (cloud agent) for [PR #1822](https://github.com/archivey-dev/a
 ## Brief
 
 A direction note for the maintainer. It is not a defect review.
-[`review/README.md`](../README.md) asks a commissioned review for a green baseline, a
+[`review/README.md`](../../README.md) asks a commissioned review for a green baseline, a
 findings table, theme files, and file-and-line evidence. Those do not fit this ask, and
 this brief does not pretend they were done. The test suite was not run. Nothing under
 `src/` or `tests/` changes. `./scripts/check.sh` was run on the prose.

@@ -42,7 +42,10 @@ content probes (only for a name that claims the format):
   base64 fails. A single trailing word with no space cannot be told from data and decodes as
   more of the file.
 - A uuencoded line is decoded only as far as its length character declares, so the checksum
-  character some old encoders add after it is ignored, as libarchive does.
+  character some old encoders add after it is ignored, as libarchive does. The
+  zero-length line before `end` may carry one too. A longer line whose length character
+  says 0 is `CorruptionError`: libarchive ends the data there, but it is a data line
+  with a damaged length, and ending at it would drop its bytes with no error.
 - A zero-byte `.b64` file is the encoding of an empty file and reads as one.
 - A uuencode line over 4 096 bytes (`_MAX_LINE`), in the text before `begin` or after
   it, is `CorruptionError`, and detection stops looking for a `begin` line at one. An

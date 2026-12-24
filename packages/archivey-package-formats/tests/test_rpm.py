@@ -32,9 +32,11 @@ from archivey.config import ListingLimits
 from archivey.cost import AccessCost, ListingCost
 from archivey.diagnostics import (
     DiagnosticCode,
+    DigestContext,
     HeaderAmbiguityContext,
     UnknownMemberTypeContext,
 )
+from archivey.exceptions import DiagnosticRaisedError
 from archivey.formats import SequentialReader
 from archivey.testing import (
     SAMPLE_CHECKS,
@@ -472,7 +474,7 @@ def test_a_digest_mismatch_raises() -> None:
 )
 def test_the_digest_algorithm(algo: int | None, verified: bool) -> None:
     """Without FILEDIGESTALGO the digests are MD5, which a SHA-256 does not match;
-    an algorithm rpm does not name leaves the files unchecked."""
+    an algorithm rpm does not name leaves the files unchecked, and each read says so."""
     data = _build(_Package(_tree(), digest_algo=algo))
     with _open(data) as reader:
         if algo is None:
@@ -483,6 +485,28 @@ def test_the_digest_algorithm(algo: int | None, verified: bool) -> None:
             stream.read()
             checked = stream.verified is archivey.types.Verification.CHECKSUM
         assert checked is verified
+        unchecked = [
+            d.context
+            for d in reader.diagnostics.retained
+            if d.code is DiagnosticCode.DIGEST_UNVERIFIABLE
+        ]
+        if verified:
+            assert unchecked == []
+        else:
+            (context,) = unchecked
+            assert isinstance(context, DigestContext)
+            assert context.member_name == "opt/t/a.txt"
+            assert context.algorithm == "99"
+            assert context.reason == "unknown_algorithm_or_backend"
+
+
+def test_strict_refuses_a_read_no_digest_checks() -> None:
+    data = _build(_Package(_tree(), digest_algo=99))
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with _open(data, config=config) as reader:
+        assert reader.members()
+        with pytest.raises(DiagnosticRaisedError):
+            reader.read("opt/t/a.txt")
 
 
 def test_a_ghost_stored_anyway_is_skipped() -> None:
@@ -601,15 +625,35 @@ def test_a_cut_package_raises_truncated() -> None:
             UnsupportedFeatureError,
             "delta RPM",
         ),
-        (_Package([], compressor=b"lzip"), UnsupportedFeatureError, "'lzip'"),
     ],
-    ids=["lead-1", "drpm", "compressor"],
+    ids=["lead-1", "drpm"],
 )
 def test_refused_packages(
     package: _Package, error: type[Exception], match: str
 ) -> None:
     with pytest.raises(error, match=match), _open(_build(package)) as reader:
         reader.members()
+
+
+@pytest.mark.parametrize("pipe", [False, True], ids=["file", "pipe"])
+def test_an_unknown_payload_compressor_lists_and_refuses_reads(pipe: bool) -> None:
+    """The header lists every file and is not compressed, so only the data needs the
+    codec."""
+    data = _build(_Package(_tree(), compressor=b"lzip"))
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with open_archive(source, pipe=pipe) as reader:
+        assert reader.info.extra["rpm.payload_compressor"] == "lzip"
+        assert reader.cost.access_cost is AccessCost.SOLID
+        names, refused = [], 0
+        for member, stream in reader.stream_members():
+            names.append(member.name)
+            if stream is not None and member.is_file and member.size:
+                with pytest.raises(UnsupportedFeatureError, match="'lzip'"):
+                    stream.read()
+                refused += 1
+        assert refused
+    with _open(_build(_Package(_tree()))) as reader:
+        assert names == [m.name for m in reader.members()]
 
 
 def test_an_empty_package() -> None:

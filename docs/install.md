@@ -129,7 +129,7 @@ or build `unar` 1.10.8 from [The Unarchiver's source](https://github.com/MacPaw/
 
 If your program needs to know at run time which formats work with what's installed,
 [`format_availability()`](api.md#archivey.format_availability) says whether a format is fully
-supported, partly supported (it opens, but some members need a missing package) or not available,
+supported, partly supported (some archives or members need a missing package) or not available,
 and which packages would add the rest. RAR counts as partly supported without RARLAB's `unrar`, even
 when `unar` is installed. To find out, it runs each `unrar` or `rar` on your `PATH` once to read its
 version, whatever `RarOptions.decompressor` says; pass `check_programs=False` to run nothing.

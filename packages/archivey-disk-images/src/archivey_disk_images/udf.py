@@ -161,7 +161,15 @@ def has_volume_recognition(read_at: _ReadAt) -> bool:
     for stride in _VRS_STRIDES:
         begun = extended = False
         for index in range(_VRS_MAX):
-            data = read_at(VRS_START + index * stride, 6)
+            try:
+                data = read_at(VRS_START + index * stride, 6)
+            except CorruptionError:
+                if stride == _VRS_STRIDES[0]:
+                    raise
+                # A place only the wider step looks at. ``cue_sheet.DiscSource`` reads
+                # a sector past the session's descriptors at its address on the whole
+                # disc, which can be in another session's audio track: an error there.
+                break
             ident = data[1:6]
             if ident == b"BEA01":
                 begun = extended = True
@@ -172,8 +180,10 @@ def has_volume_recognition(read_at: _ReadAt) -> bool:
                 extended = False
             elif ident not in (b"CD001", b"CDW02", b"BOOT2"):
                 break
-        if not begun:
-            # A plain ISO 9660 image: nothing to look for at a wider step.
+        if not begun and index % 2 == 0:
+            # A plain ISO 9660 image: the wider step meets this place too, and stops.
+            # At an odd one, a UDF volume of 4096-byte blocks may start at the next
+            # block, after an odd number of 2048-byte ISO 9660 descriptors.
             return False
     return False
 
