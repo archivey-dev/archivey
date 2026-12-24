@@ -114,8 +114,8 @@ when detection refuses the bytes outright.
 `PROBE_FORMAT_UNCONFIRMED` is a **separate code**, not a widening of
 `EXTENSION_FORMAT_UNCONFIRMED`. The two describe different provenance and fire on
 different events: the extension code keys on `detected_by="extension"` **and an empty
-listing or a decode failure** (see `error-handling`, *A decode failure on an
-extension-only format names its provenance*); the probe code keys on **probe-only
+listing or a decode failure** (see `dev-docs/topics/errors.md`,
+*A guessed format*); the probe code keys on **probe-only
 provenance** — `detected_by="content_probe"` with nothing corroborating the claim (no
 matching extension, no inner-TAR upgrade, no self-checking header) — **and a decode
 failure**. A probe-only read failure MUST NOT double-report under the extension code.
@@ -126,9 +126,9 @@ compressed-first Brotli hit (`PROBABLE`) are stamped exactly as an uncorroborate
 `GUESS` hit is. Confidence grades how strong the evidence looked; this code answers
 whether anything independent corroborated it. Keying the diagnostic on confidence left
 53% of measured fabrications unsignalled, and made a probe's confidence value double as
-a switch for error behaviour. This matches `error-handling`'s `format_unconfirmed`, and
-the two SHALL agree by construction: the diagnostic is emitted while stamping that
-attribute, never on a separate test.
+a switch for error behaviour. This matches `dev-docs/topics/errors.md`'s
+`format_unconfirmed`, and the two SHALL agree by construction: the diagnostic is emitted
+while stamping that attribute, never on a separate test.
 
 `ExtractionOutcomeContext`, `NameCollisionContext` and `NameSanitizedContext` SHALL
 NOT exist: per-member extraction outcomes are carried by `ExtractionResult` (see
@@ -694,8 +694,9 @@ that is a property of the current call sites, not of the type: a future message 
 as `f"...{name}"` would look exactly like its neighbours and emit raw control bytes, and
 only for a hostile archive.
 
-`Diagnostic.message` is subject to the escape-exactly-once rule in `error-handling`:
-values interpolated into it SHALL be raw, via `quoted()` rather than `!r`.
+`Diagnostic.message` is subject to the escape-exactly-once rule in
+`dev-docs/topics/errors.md`: values interpolated into it SHALL be raw, via `quoted()`
+rather than `!r`.
 
 #### Scenario: a diagnostic message cannot spoof a terminal line
 
@@ -709,8 +710,8 @@ values interpolated into it SHALL be raw, via `quoted()` rather than `!r`.
 ### Requirement: A probe-only decode failure is filterable as unconfirmed
 
 When a single-file decode fails and `ArchiveyError.format_unconfirmed` is true (see
-`error-handling`), the system SHALL also emit `PROBE_FORMAT_UNCONFIRMED` so callers
-that filter diagnostics — without inspecting exception attributes — see the same
+`dev-docs/topics/errors.md`), the system SHALL also emit `PROBE_FORMAT_UNCONFIRMED` so
+callers that filter diagnostics — without inspecting exception attributes — see the same
 fact. The exception attribute and the diagnostic are two views of one provenance;
 neither replaces the other.
 

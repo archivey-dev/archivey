@@ -520,8 +520,7 @@ listing it in `missing` with the policy as its `reason`; `list_supported_formats
 it (`backend-registry`, *Format support is tri-state and compositional*).
 
 The `PackageNotInstalledError` for an excluded package SHALL list it in `missing` (see
-`error-handling`, *PackageNotInstalledError carries its missing components*), with the
-policy as its `reason`.
+`dev-docs/topics/errors.md`), with the policy as its `reason`.
 
 `exclude_libraries` SHALL take `OptionalLibrary` values or import names as strings, and
 store `frozenset[OptionalLibrary]`. A string that spells the import name of one of

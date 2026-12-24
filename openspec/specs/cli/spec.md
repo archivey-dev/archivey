@@ -353,9 +353,9 @@ Escaping SHALL happen where archive-derived text **becomes a message**, not wher
 message is displayed:
 
 - **Exception and diagnostic messages** escape themselves at construction
-  (`error-handling`, `diagnostics`). This is the only placement that also covers a
-  message the CLI never prints itself — an uncaught exception whose traceback the
-  interpreter writes to stderr, whose final line is the exception's message.
+  (`dev-docs/topics/errors.md`, `diagnostics`). This is the only placement that also
+  covers a message the CLI never prints itself — an uncaught exception whose traceback
+  the interpreter writes to stderr, whose final line is the exception's message.
 - **Print sites** escape the member names and member-derived paths they format
   themselves — listings, report lines, summaries — and every archive-level value they
   print, of which the archive comment `archivey info` shows is the widest: arbitrary

@@ -1563,7 +1563,7 @@ class BaseArchiveReader(ArchiveReader):
         """Map a raw exception (from a codec/library while reading a member) to an
         ``ArchiveyError`` subclass, or return ``None`` to let it propagate unchanged.
 
-        This is the backend's per-library translator hook (see ``error-handling`` and
+        This is the backend's per-library translator hook (see ``topics/errors.md`` and
         CONTRIBUTING). The default translates nothing; backends override it to map their
         library's known exceptions. It MUST NOT contain a catch-all that converts any
         ``Exception`` — an unrecognized error returns ``None`` so it surfaces and can be

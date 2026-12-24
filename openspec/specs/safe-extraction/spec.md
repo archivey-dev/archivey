@@ -14,7 +14,7 @@ results. It is the caller-facing path for putting archive contents on disk.
 | `archive-reading` | `open_archive()`, `ArchiveReader`, selectors, reader diagnostics, access methods |
 | `access-mode-and-cost` | `extract_all()` as a forward-pass method and streaming legality |
 | `diagnostics` | Diagnostic values, retention budgets, watermarks, extraction outcome codes |
-| `error-handling` | Exception classes and ordered diagnostic/exception behavior |
+| `dev-docs/topics/errors.md` | Exception classes and ordered diagnostic/exception behavior |
 | TAR handbook page (`dev-docs/formats/tar.md`, Guarantees) | How many passes over a TAR the hardlinks of an extraction cost |
 ## Requirements
 ### Requirement: Per-Reader Extract-All Helper
@@ -2082,7 +2082,7 @@ The CLI passes `OnBlocked.SKIP`: it reports refused members itself.
 ### Requirement: Dry-run extraction
 
 `extract_all()` SHALL accept `dry_run: bool = False`, refusing a value that is not a
-`bool` as the other boolean flags do (`error-handling`).
+`bool` as the other boolean flags do (`dev-docs/topics/errors.md`).
 
 With `dry_run=True`, the extraction SHALL run the same pass as a real extraction into
 a private scratch directory, and SHALL NOT create or change anything under `dest`.

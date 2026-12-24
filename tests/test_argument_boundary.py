@@ -16,7 +16,7 @@ when an argument has neither a row nor a written exemption — which is what mak
 argument added with no check a failure here rather than a silence.
 
 **What the contract permits**, and therefore what this test allows through
-(``error-handling`` and ``archive-reading``):
+(``topics/errors.md`` and ``archive-reading``):
 
 * :class:`~archivey.ArchiveyUsageError` — a detected caller bug (ADR 0012), outside
   ``ArchiveyError`` so ``except ArchiveyError`` cannot swallow it. The only answer, and

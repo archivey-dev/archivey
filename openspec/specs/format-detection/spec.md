@@ -83,7 +83,7 @@ confidence=CERTAIN, detected_by="directory")` without reading anything, the same
 format `open_archive` reads it as. Its `cost_receipt` SHALL be the zero receipt (one pass, no
 bytes read). It SHALL NOT raise `IsADirectoryError` or any
 other `OSError`. An empty string is not a directory path, although `Path("")` is
-`Path(".")`: `detect_format("")` SHALL raise `ValueError` (`error-handling`).
+`Path(".")`: `detect_format("")` SHALL raise `ValueError` (`dev-docs/topics/errors.md`).
 
 A **path to a volume of a set** SHALL be detected on the source `open_archive` resolves
 for it: any part of a numbered split set (`set.7z.002`, `set.zip.003`, `set.exe.002`) on
@@ -1257,8 +1257,8 @@ When a result's format came from a content probe with **no corroborating evidenc
 itself) — at any `DetectionConfidence` — a
 decode failure while reading the fabricated single member SHALL report that the format
 identification was unconfirmed, rather than presenting as a plain truncation of a file
-whose format is settled. See `error-handling` for the attribute, message, and diagnostic
-contract.
+whose format is settled. See `dev-docs/topics/errors.md` for the attribute, message, and
+diagnostic contract.
 
 The system SHALL NOT refuse the open on this basis — a genuine extensionless stream that
 the probe correctly identified must still be readable, and a probe-only result that reads
@@ -1292,7 +1292,7 @@ The upgrade is not a second guess about the same bytes: reaching it required the
 decompression to actually produce output, and that output to contain a `ustar` signature
 at the offset TAR specifies. Two independent things had to hold. A result reached that way
 SHALL therefore report `PROBABLE` rather than `GUESS`, and SHALL NOT be stamped
-`format_unconfirmed` on a later decode failure (see `error-handling`).
+`format_unconfirmed` on a later decode failure (see `dev-docs/topics/errors.md`).
 
 The population is small — a `.tar.br` with no filename to go on — but the alternative is
 treating a stream that decompressed successfully into a recognisable TAR as no better
