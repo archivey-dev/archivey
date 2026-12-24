@@ -93,6 +93,21 @@ def test_list_details_salvage_marks_found_members(
     assert line.split(None, 1)[1] == "by salvage (header_search)"
 
 
+def test_list_salvage_marks_a_zip_member_its_directory_leaves_out(
+    tmp_path: Path,
+) -> None:
+    from tests.test_zip_salvage import _make
+
+    path = tmp_path / "two.zip"
+    path.write_bytes(_make({"first.txt": b"1"}) + _make({"second.txt": b"2"}))
+    code, out, _ = _run(["list", str(path), "--salvage"])
+    assert code == EXIT_OK
+    assert [FOUND in line for line in out.splitlines() if ".txt" in line] == [
+        True,
+        False,
+    ]
+
+
 def test_salvage_on_an_intact_archive_changes_nothing(tmp_path: Path) -> None:
     path = tmp_path / "intact.tar"
     path.write_bytes(_build(5).data)

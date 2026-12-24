@@ -1510,7 +1510,7 @@ def _account_sfx_scan(
         workspace.record_skip("sfx_scan", TierSkipReason.BUDGET_EXHAUSTED)
 
 
-#: The PE tail probe's reads (``detection-cost``, the *tail allowance*): the end-record
+#: The PE tail probe's reads (``dev-docs/topics/detection.md`` §4.1): the end-record
 #: search span, as long as the ZIP reader's, and the fixed parts of the two records
 #: that confirm it. Literals that mirror ``zip.parser.EOCD_SEARCH_WINDOW`` and
 #: ``zip.parser.TAIL_CONFIRM_READS``, since detection imports that module only when

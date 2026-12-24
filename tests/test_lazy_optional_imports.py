@@ -324,6 +324,10 @@ def test_a_package_whose_import_raises_any_exception_reads_as_absent(
     warning."""
     broken = tmp_path / "broken" / package
     broken.mkdir(parents=True)
+    if broken.parent != tmp_path / "broken":
+        # An installed `backports` with an `__init__.py` (backports.zstd 1.0.0 has one)
+        # wins over a folder without one, wherever each is on sys.path.
+        (broken.parent / "__init__.py").touch()
     (broken / "__init__.py").write_text("raise RuntimeError('broken build')")
     proc = subprocess.run(
         [
