@@ -20,7 +20,7 @@ a user what to install.
 | Guarantee | Why |
 | --- | --- |
 | `pip install archivey` installs no other package. What it reads is the first row of [the guide's table](../../docs/install.md#install) | archivey can be added to a project without a second thought ([ADR 0011](../decisions/0011-zero-dependency-core.md)) |
-| `[recommended]` holds the packages that add a format, a method or decryption and install on every supported platform, and a few that only make reading faster or draw progress bars. The one place where it does not install is free-threaded Python 3.13, because of `cryptography` | One name is enough for most users. If one package fails to install, the whole command fails |
+| `[recommended]` holds the packages that add a format, a method or decryption and install on every supported platform but one, and a few that only make reading faster or draw progress bars. The exception is free-threaded Python 3.13, where `cryptography` does not install, so `[recommended]` and `archivey-cli` do not either | One name is enough for most users. If one package fails to install, the whole command fails |
 | `[seekable]` is separate, and `[all]` is exactly those two | rapidgzip is a large build that can fail to compile |
 | `[bzip3]` is in none of the others | Its package has no wheel for several platforms, and no source package |
 | `[free-threaded]` holds only packages that leave the GIL off when they are imported. It can grow | The others turn the GIL on for the whole process. archivey itself needs none of them to be safe there |
@@ -109,7 +109,10 @@ functions, so a program that uses them gets the same names and the same selectio
 - **One crypto package**, `cryptography`, and only for AES blocks. Key derivation, HMAC
   and the hashes, BLAKE2sp included, are the standard library's. A second provider only
   because the first cannot be installed somewhere yet would double what has to be
-  trusted.
+  trusted. In core, only `internal/streams/crypto.py` imports it, and the readers reach
+  AES through its `CryptoBackend`, so the choice stays cheap to change. A test checks
+  this. A reader written on public names cannot reach that wrapper: it checks
+  `ReaderContext.require_library("cryptography", ...)` and imports the package itself.
 - **`pyproject.toml` says why each floor is what it is**, next to the floor.
 - When a package has no wheel for a new Python, see [the maintenance
   runbook](../maintenance.md#a-dependency-broke-or-stopped-shipping-wheels).
