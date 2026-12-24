@@ -883,7 +883,9 @@ def test_the_call_carries_the_zip_method_and_flags(
     make = zip_legacy_codec._decompressor
 
     def spy(call: CodecCall, *args: Any) -> Any:
-        seen.append(call)
+        # A member with one Implode flag tries both rules, each with its own decoder.
+        if call not in seen:
+            seen.append(call)
         return make(call, *args)
 
     monkeypatch.setattr(zip_legacy_codec, "_decompressor", spy)
