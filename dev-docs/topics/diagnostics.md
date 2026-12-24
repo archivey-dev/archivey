@@ -55,8 +55,8 @@ was read.
 
 | Guarantee | Why |
 | --- | --- |
-| An archive without members is not an error. `EMPTY_ARCHIVE` is recorded once for a reader, only when the listing ended without an error, and a second code says when the format was only assumed (`EXTENSION_FORMAT_UNCONFIRMED`, `EXPLICIT_FORMAT_LISTED_EMPTY`) | An empty TAR is nothing but zeros, so no check can tell it from a file of zeros ([ADR 0015](../decisions/0015-zero-filled-files-are-valid-empty-tars.md)) |
-| A password or `encoding=` that the format cannot use never fails the open. It is reported once, before `open_archive()` returns. A password function is not reported | A program may pass the same password for every file. A function is only asked when there is something to unlock |
+| An archive without members is an error only under a policy that raises on `EMPTY_ARCHIVE`, as `PEDANTIC` does and `STRICT` does not. The code is recorded once for a reader, only when the listing ended without an error, and a second code says when the format was only assumed (`EXTENSION_FORMAT_UNCONFIRMED`, `EXPLICIT_FORMAT_LISTED_EMPTY`) | An empty TAR is nothing but zeros, so no check can tell it from a file of zeros ([ADR 0015](../decisions/0015-zero-filled-files-are-valid-empty-tars.md)) |
+| A password or `encoding=` that the format cannot use fails the open only under a policy that raises on the report, as `PEDANTIC` does and `STRICT` does not. It is reported once, before `open_archive()` returns. A password function is not reported | A program may pass the same password for every file. A function is only asked when there is something to unlock |
 | A member read from a damaged header reports `MEMBER_HEADER_DAMAGED` at each read, before any byte, and not when it is listed | A policy that raises on it refuses that member, and the rest of the archive can be read |
 | `SOLID_OPEN_REDECOMPRESSES` is decided before the member is decoded | A policy that raises on it saves the work it is there to prevent |
 
@@ -79,10 +79,11 @@ already failed with its own error. The docstring of `ARCHIVE_INTEGRITY_CODES` ha
 reason for each code that is out. Every `DAMAGE` code is in `STRICT`, with three codes
 for names beside them.
 
-One code is used in several places only when it means the same in each. What differs is
-in its context. A step of detection that archivey's own fixed limit stops is not
-reported as `DETECTION_DECODER_LIMITED`: that code is only for the limit that the caller
-set, since only that can be raised.
+Several codes may share one kind of context when a field of it tells them apart.
+`validate_code_context()` checks that field. One code is used in several places only
+when it means the same in each. What differs is in its context. A step of detection that
+archivey's own fixed limit stops is not reported as `DETECTION_DECODER_LIMITED`: that
+code is only for the limit that the caller set, since only that can be raised.
 
 ## 2. How one is delivered
 
