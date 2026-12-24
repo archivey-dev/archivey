@@ -367,7 +367,7 @@ rows, as plain ISO 9660 does on an older file version (`format-iso`); the shared
 last-entry-wins pass MUST NOT overwrite a backend's `is_current=False`, and counts
 only the remaining rows, so it leaves a name that appears once among them
 unchanged. Anti entries (7z delete markers)
-supersede their targets per `format-7z`. Unavailable values SHALL be `None`;
+supersede their targets (7z's handbook page). Unavailable values SHALL be `None`;
 `name` follows normalization while `raw_name` preserves stored bytes; timestamp
 timezone semantics are preserved; digest keys name their real algorithms; there
 is no `crc32` alias. Sizes, link targets, hashes, and diagnostics MAY be
