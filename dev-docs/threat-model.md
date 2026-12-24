@@ -369,6 +369,13 @@ bytes. The outcome is the same on every platform. ADR
 `TRUSTED` keys collisions on the exact path and writes faithful bytes; the local OS
 decides.
 
+Under every policy, `internal/spellings.py` maps each name on a member's path to the
+spelling this run first used for that entry, where the disk makes the two one entry,
+before anything looks at the path. The run's records (what it wrote, which directory it
+renamed, what a hard link can link to) are by path, so without it a case variant would
+be missed by each of them. Each name costs a fixed number of lookups, so an archive of
+many variants of one name stays linear (`tests/test_spellings.py`).
+
 **Residual.** Directories are not in the collision map, because they merge structurally,
 so a file `Foo` against a directory `foo/` is OS-dependent (ADR 0013). The public
 [policy list](../docs/extracting.md#what-each-policy-does-with-unusual-members) covers
@@ -1074,10 +1081,11 @@ that are not errors are `Diagnostic` values with stable codes and a per-code pol
 the zero-configuration projection. Native
 decoders known to crash on crafted input run in a child process: the rapidgzip
 accelerator for gzip, zlib, raw DEFLATE and bzip2 (`internal/streams/codecs/rapidgzip_child.py`), and
-every PPMd member (`internal/streams/codecs/ppmd_child.py`), unless `process_isolation` is
-`NONE`. libbzip3 runs there too, as a precaution rather than for a known crash: it had
-seven memory-safety CVEs in 2023, and archivey checks each block's framing before the
-native call (`internal/streams/codecs/bzip3_codec.py`); `NATIVE_DECODERS` moves every other native decoder there too
+every PPMd member pyppmd decodes (`internal/streams/codecs/ppmd_child.py`), unless
+`process_isolation` is `NONE`. libbzip3 runs there too, as a precaution rather than for
+a known crash: it had seven memory-safety CVEs in 2023, and archivey checks each block's
+framing before the native call (`internal/streams/codecs/bzip3_codec.py`);
+`NATIVE_DECODERS` moves every other native decoder there too
 (`internal/streams/codecs/decoder_child.py`). A fault signal there becomes
 `CorruptionError` and costs only the member; a crash in a reused child is re-run in a
 fresh one before it is charged. A rapidgzip child stopped at its memory cap
@@ -1410,11 +1418,10 @@ raise. A table whose entries each name a one-byte frame, or a file of empty memb
 costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
 (36 MB) parses in 3.36 s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s.
 Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`
-([seekable-decompressor-streams](../openspec/specs/seekable-decompressor-streams/spec.md)
-§"zstd reads the Seekable Zstandard seek table", §"BGZF members are walked without
-decoding"). A zlib snapshot point holds about 40 KiB, so those entries alone could reach
+([single files §2.3](formats/single-file.md#23-member-data)). A zlib
+snapshot point holds about 40 KiB, so those entries alone could reach
 about 10 GiB under that cap; they are thinned at `MAX_SNAPSHOT_BYTES`, 32 MiB a stream,
-instead (§"Snapshot points have a memory cap"). A ZIP read from a pipe
+instead ([gzip §2.3](formats/gzip.md#23-member-data)). A ZIP read from a pipe
 consumes the stream once, and the entries its directory places in the bytes kept after
 its members consume those at most twice more, however many it names there
 ([Resource use is bounded](#resource-use-is-bounded)). A "work per output byte" limit
@@ -1435,22 +1442,29 @@ it checks. A CPIO or ar walk over such a segment searches at every byte too
 (`HeaderSearch.unaligned`), as an `odc` CPIO and a lost start already do on a plain
 file: bytes of nothing but `0707` (CPIO's magic prefix) or `` `\n `` (ar's header end)
 search at about 6 to 8 MB/s (CPython 3.11), against about 70 MB/s on bytes that hold
-them once in each header. Extraction resolves each member's parent from the destination
-root before it writes the member, because an earlier member can have changed the tree,
-and a dry run also walks each member's path from the scratch root to copy in what dest
-holds there (`DryRun.bring_in`). Each is one `lstat` per level, so a tree costs its
-members times its depth, and `PATH_MAX` is the only bound on the depth. A tar listing
-`a`, `a/a`, … 1000 levels deep (14 KB gzipped at 800 levels) extracts in about 6 s and
-dry-runs in about 19 s (CPython 3.11). The directories a run creates under one member
-are resolved from their parent's answer instead, so a single member that deep costs
-about 0.2 s. Callers who need a time bound run archivey in a worker they can kill.
-Public: [where the guarantees stop](../docs/security.md#where-the-guarantees-stop).
+them once in each header. The search for a 7z end header in the last 1 MiB (rule R4)
+runs on a zeroed start header, and on any source named `.7z` or opened as 7z that has no
+signature. It parses a header at each `01 04` and `17 06`, about 13 µs each, too short
+to reach the cap on parse work: 1 MiB of nothing but those pairs costs about 7 s an open
+(CPython 3.11), against about 0.1 s for 2 MiB of random bytes. Extraction resolves each
+member's parent from the destination root before it writes the member, because an
+earlier member can have changed the tree, and a dry run also walks each member's path
+from the scratch root to copy in what dest holds there (`DryRun.bring_in`). Each is one
+`lstat` per level, so a tree costs its members times its depth, and `PATH_MAX` is the
+only bound on the depth. A tar listing `a`, `a/a`, … 1000 levels deep (14 KB gzipped at
+800 levels) extracts in about 6 s and dry-runs in about 19 s (CPython 3.11). The
+directories a run creates under one member are resolved from their parent's answer
+instead, so a single member that deep costs about 0.2 s. Callers who need a time bound
+run archivey in a worker they can kill. Public: [where the guarantees
+stop](../docs/security.md#where-the-guarantees-stop).
 
 ### A native decoder crash or MemoryError
 
 Under the default `process_isolation` the stdlib `zlib`, `bz2` and `lzma`, zstd, lz4,
 brotli, inflate64 and compress-utils run in-process (`NATIVE_DECODERS` isolates them
-too; under `NONE` pyppmd decodes in-process as well and rapidgzip is not used). A crash
+too; under `NONE` pyppmd decodes in-process as well and rapidgzip is not used). So do
+archivey-speedups' kernels, its PPMd decoder included: Rust, with `unsafe` only in one
+allocation and in the generated Python bindings. A crash
 nobody has found yet would abort the process. pyppmd runs in a child by default because
 of a known pyppmd issue ([`known-issues.md`](known-issues.md) §`pyppmd` crashes on
 damaged or crafted PPMd data). libbzip3 runs in a child by default too, as a precaution:

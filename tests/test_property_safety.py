@@ -484,6 +484,9 @@ def test_resolve_symlink_absolute_is_none(link_name: str, target: str) -> None:
 
 
 @example(link_name="a/b", target="../x", member_type=MemberType.HARDLINK)
+@example(link_name="/", target="0", member_type=MemberType.SYMLINK)
+@example(link_name="/a/b", target="../../x", member_type=MemberType.SYMLINK)
+@example(link_name="b", target="/a", member_type=MemberType.HARDLINK)
 @given(link_name=_pathish, target=_pathish, member_type=_link_types)
 def test_resolve_link_never_returns_escaping_name(
     link_name: str, target: str, member_type: MemberType
@@ -496,10 +499,12 @@ def test_resolve_link_never_returns_escaping_name(
     if result is None:
         return
     # Returned names must not escape the archive namespace (same gate as the impl).
-    # A hardlink target keeps a leading "/": it names the member stored with one
-    # (``tar -P``).
-    if member_type is MemberType.HARDLINK:
-        result = result.lstrip("/")
+    # One leading "/" is part of the name of a member stored with one (``tar -P``): a
+    # hardlink's target spells it, and a symlink takes it from its own name.
+    named_from = target if member_type is MemberType.HARDLINK else link_name
+    if named_from.startswith("/"):
+        assert result.startswith("/")
+        result = result[1:]
     assert result not in ("", ".", "/", "..")
     assert not result.startswith("../")
     assert not result.startswith("/")

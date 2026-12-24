@@ -217,7 +217,7 @@ The rest depend on the policy:
   `"strict"` and `"standard"`, the second one counts as a file already there. `"trusted"` writes
   both, if the disk tells them apart. If it does not, the second one meets the first one's
   file, and the `overwrite` option decides as for any file already there: with
-  `overwrite="replace"` it lands on that file, and both results say `extracted`.
+  `overwrite="replace"` it takes that file's place, and the first result says `overwritten`.
 - **A file with mode `rwsr-xr-x`:** `"strict"` and `"standard"` write it as `rwxr-xr-x`. `"trusted"`
   writes it as is.
 - **A file with mode `rw-rw-rw-`:** `"strict"` writes it as `rw-r--r--`. `"standard"` and

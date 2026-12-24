@@ -5,7 +5,8 @@ in last, so an interrupted write leaves bytes 8 to 31 zero and the archive other
 whole. 7-Zip then finds the next header by its position: the file's last byte is zero,
 and the pair ``17 06`` or ``01 04`` nearest the end of the last 512 bytes starts it
 (``FORMAT_7Z_RECOVERY`` in ``7zIn.cpp``). archivey's default does the same and records
-``ARCHIVE_STRUCTURE_INCONSISTENT`` (``openspec/changes/salvage-7z`` decision 1).
+``ARCHIVE_STRUCTURE_INCONSISTENT`` (``openspec/changes/archive/2026-12-22-salvage-7z``
+decision 1).
 
 The archives are written by ``tests/sevenzip_salvage_util.write_7z`` in 7-Zip's
 layout, or built by the 7-Zip CLI in a temporary directory; the tests that need the

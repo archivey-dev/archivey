@@ -12,7 +12,7 @@ diagnostics). Detection never discards bytes the opener still needs.
 | --- | --- |
 | `archive-reading` | Auto-detect inside `open_archive`; caller sees events on `reader.diagnostics` |
 | `diagnostics` | Collector/budget/policy; this spec owns the open handoff |
-| `backend-registry` | Container `MAGIC` / `EXTENSIONS` / `CONTENT_PROBES` |
+| `dev-docs/topics/plugin-packages.md` §1 | Container `MAGIC` / `EXTENSIONS` / `CONTENT_PROBES` |
 | `compressed-streams` | Codec descriptors supply stream-codec magic/probes |
 
 ## Requirements
@@ -43,8 +43,8 @@ class FormatInfo:
     detected_by: Literal["magic", "extension", "content_probe", "sfx_scan", "directory"]
     payload_offset: int = 0
     diagnostics: DiagnosticSummary = DiagnosticSummary.empty()
-    cost_receipt: DetectionCostReceipt | None = None   # compare=False; see detection-cost
-    unavailable_tiers: tuple[TierSkip, ...] = ()       # compare=False; see detection-cost
+    cost_receipt: DetectionCostReceipt | None = None   # compare=False; see detection.md
+    unavailable_tiers: tuple[TierSkip, ...] = ()       # compare=False; see detection.md
     prefixed: bool = False
     payload_end: int | None = None
 ```
@@ -73,7 +73,7 @@ non-seekable source that states a size: the size counts from the object's offset
 detection cannot tell where such a stream starts in it. `None`,
 the common case, means the region runs to the end of the source. `open_archive` passes both bounds to the reader
 (`archive-reading`). `cost_receipt` and
-`unavailable_tiers` are part of this contract; `detection-cost` defines what they hold.
+`unavailable_tiers` are part of this contract; `detection.md` defines what they hold.
 `FormatInfo` also carries a provisional `corroborated: bool` for `open_archive`'s own use,
 which SHALL NOT be part of this contract: its `False` cannot tell an uncorroborated probe
 from a result that was not a probe.
@@ -694,12 +694,12 @@ found. A hit there that its validator returns as `VALID` or
 the exact-end preference below is a tie-break between needles of unknown standing, and
 the program's own layout outranks it. When nothing at the overlay start is accepted, the scan below runs
 unchanged. Every other scan bounded by `SFX_MAX` SHALL apply the same rule — the RAR, 7z,
-LHA and ARJ parsers' scans and the forward ZIP walk that reads a non-seekable source — so forced
-`format=`, seekable or not, opens the same payload. No scan SHALL accept a candidate that
-starts at or past a known payload end: the certificate table is not parsed, and a needle
-inside it would give a payload that starts where the archive's region has already ended.
-So `payload_offset` is always before `payload_end`. A PE whose layout does not parse SHALL
-be scanned as today.
+LHA, ARJ and CAB parsers' scans and the forward ZIP walk that reads a non-seekable
+source — so forced `format=`, seekable or not, opens the same payload. No scan SHALL
+accept a candidate that starts at or past a known payload end: the certificate table is
+not parsed, and a needle inside it would give a payload that starts where the archive's
+region has already ended. So `payload_offset` is always before `payload_end`. A PE whose
+layout does not parse SHALL be scanned as today.
 
 The scan takes the **earliest** matching needle in the window that its format's hit
 validator accepts, and resumes past one it rejects. A 7z hit whose declared end falls
@@ -720,14 +720,15 @@ a non-seekable source. A header that does not fit that allowance SHALL be reject
 `sfx_scan` recorded as *budget exhausted*.
 
 The scan SHALL cap rejected candidates only for a format whose parser runs its own capped
-scan (RAR, 7z, LHA and ARJ), and SHALL count them per format, as each of those parsers counts its own
-format's. Decoys of one format SHALL NOT spend another's allowance. A format whose reader
-runs no such scan SHALL NOT be capped: ZIP already locates the end of central directory
-from the tail, so a cap on ZIP candidates would refuse a file that forced `format=ZIP`
-opens. With both rules, a file of decoys means the same thing to detection as to a forced
-`format=`. After `MAX_VALIDATED_CANDIDATES` (256) rejected candidates of a capped format,
-the scan SHALL stop searching for that format's needles, so its later candidates are not
-judged, and SHALL record `sfx_scan` as *budget exhausted*, whether or not it answers.
+scan (RAR, 7z, LHA, ARJ and CAB), and SHALL count them per format, as each of those
+parsers counts its own format's. Decoys of one format SHALL NOT spend another's
+allowance. A format whose reader runs no such scan SHALL NOT be capped: ZIP already
+locates the end of central directory from the tail, so a cap on ZIP candidates would
+refuse a file that forced `format=ZIP` opens. With both rules, a file of decoys means
+the same thing to detection as to a forced `format=`. After `MAX_VALIDATED_CANDIDATES`
+(256) rejected candidates of a capped format, the scan SHALL stop searching for that
+format's needles, so its later candidates are not judged, and SHALL record `sfx_scan` as
+*budget exhausted*, whether or not it answers.
 
 #### Scenario: SFX matrix
 
@@ -736,6 +737,7 @@ judged, and SHALL record `sfx_scan` as *budget exhausted*, whether or not it ans
 | `MZ` + 7z magic at offset N | `SEVEN_Z`, `payload_offset == N`; backend opens at N |
 | `MZ` + RAR magic at offset N | `RAR`, `payload_offset == N`; backend opens at N |
 | `MZ` + ZIP local magic (`PK\x03\x04`) at offset N | `ZIP`, `payload_offset == N`; real ZIP members listed |
+| `MZ` + a cabinet (`MSCF`, version 1.3, tables inside its size) at offset N, in a section or after the program | `CAB`, `payload_offset == N`; backend opens at N |
 | `MZ` + low-entropy filler + RAR/7z/ZIP magic in window | Same as above — **not** `BROTLI` / fabricated single-file member |
 | **Strong** executable cue (validated PE / ELF), no RAR/7z/ZIP in window | No content probe runs; extension guess or `FormatDetectionError` — never a fabricated member |
 | **Weak** executable cue (bare `MZ` / `\x7fELF`), no RAR/7z/ZIP in window | Content probes run unchanged, so a probe may still claim the stub — the accepted residual, per the sibling requirement and `dev-docs/topics/detection.md` |
@@ -752,7 +754,7 @@ judged, and SHALL record `sfx_scan` as *budget exhausted*, whether or not it ans
 | Whole valid 7z in the stub, then a real ZIP payload | `SEVEN_Z` at the stub's 7z: a `VALID` hit of another format does not displace a held short hit |
 | A valid 7z followed by trailing bytes, nothing later | That 7z, at its offset |
 | Bare brotli / non-executable stream | Unchanged content-probe behaviour |
-| Random bytes, zeros or text, then a ZIP, 7z, RAR, LHA or ARJ inside the window | Found by the leading-bytes scan (step 8): that format, `payload_offset` at its start |
+| Random bytes, zeros or text, then a ZIP, 7z, RAR, LHA, ARJ or CAB inside the window | Found by the leading-bytes scan (step 8): that format, `payload_offset` at its start |
 | JPEG + appended ZIP | `ZIP` at the ZIP's local header, from the leading-bytes scan |
 | Leading bytes + ZIP, named `.lzma` | The extension's guess: the scan does not run for a name with a known extension, and `sfx_scan` is recorded as not enabled by policy |
 | Leading bytes + ZIP on a non-seekable source, inside the bytes detection already holds | Found, as on a seekable source |
@@ -947,7 +949,7 @@ not asked for the trailer, because a rewind would re-decode, and it decodes the 
 forward once. That holds whether the member stream reaches detection bare, under a
 pass-through buffer, wrapped in the `ArchiveSource` that `open_archive` builds, or as a
 volume in a list passed to `open_archive`. A source that is not asked records `trailer`
-as *capability unavailable* (detection-cost), unless it is shorter than the 512-byte
+as *capability unavailable* (`detection.md`), unless it is shorter than the 512-byte
 block: then there is no block to miss and nothing is recorded. The rule is stated flatly rather than
 derived from a cost model because `StreamCapability` cannot distinguish a cheap seek
 from an expensive one.
@@ -1183,7 +1185,7 @@ The walk SHALL be **bounded by a declared link count** (today: 8). Cheap random
 access SHALL retain header seeks at any offset, without buffering literal bodies.
 Sources requiring buffer growth SHALL retain the existing 1 MiB/read-ceiling limit.
 On forward-only sources, additional buffering SHALL also obey
-`max_probe_forward_bytes` (`detection-cost`); with a zero allowance, only bytes already
+`max_probe_forward_bytes` (`detection.md`); with a zero allowance, only bytes already
 buffered may be inspected. Exhausting a limit means *cannot disprove*: the probe
 SHALL keep the verdict the earlier rules reached and MUST NOT reject on that basis.
 Absence of evidence is not evidence against, so budget exhaustion cannot manufacture
@@ -1210,7 +1212,7 @@ decode is a sequential read of `[0, end)`, mostly a copy of the declared bytes. 
 stay within its own input cap (`end` at most 1 MiB, applied to every source),
 independently of cheap header-seek offsets, and inside the detection budget: it is
 charged to `max_decode_input` and SHALL NOT read past the budget's prefix/far/scan
-ceiling (see `detection-cost`). When `end` is out of reach, the budget cannot cover it,
+ceiling (see `detection.md`). When `end` is out of reach, the budget cannot cover it,
 or the read is declined, the walk's verdict stands (*cannot disprove*). A real stream
 decodes cleanly or runs out of input there, and both SHALL be accepted.
 

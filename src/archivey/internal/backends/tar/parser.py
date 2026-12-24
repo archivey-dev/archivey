@@ -4198,7 +4198,13 @@ class _ForwardSlice(ReadOnlyIOStream):
             # A read with no size asks for the whole member, so the error at the cut
             # belongs in this call and the bytes before it are not returned. The next
             # read raises a decoder's deferred error, or gets no bytes.
-            self._done += len(walker._read(want - len(data), DATA_READ_STEP))
+            # When that read raises, they are kept for the retry.
+            try:
+                rest = walker._read(want - len(data), DATA_READ_STEP, self._give_back)
+            except BaseException:
+                kept.data = data + kept.data
+                raise
+            self._done += len(rest)
             data = b""
         if data and len(data) < want:
             # A short read is the end (ADR 0014). The bytes go to the caller now, and

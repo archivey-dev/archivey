@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
 from archivey.cli.sources import http_error_text, redact, remote_error_text
@@ -22,8 +23,29 @@ from archivey.types import (
     MemberType,
 )
 
-# The note a listing line ends with for a member salvage found (``list --salvage``).
-FOUND_MARK = "(found by salvage)"
+
+@dataclass(frozen=True)
+class SalvageFind:
+    """How salvage found a member (``list --salvage``): the diagnostic's ``method``,
+    and whether archivey made the member's name up (``MEMBER_NAME_UNKNOWN``)."""
+
+    method: str
+    name_unknown: bool = False
+
+    @property
+    def mark(self) -> str:
+        """The note a listing line ends with."""
+        return f"(found by salvage{self._name_note})"
+
+    @property
+    def detail(self) -> str:
+        """The value of the ``found`` line of ``list --details``."""
+        return f"by salvage ({self.method}){self._name_note}"
+
+    @property
+    def _name_note(self) -> str:
+        return ", name unknown" if self.name_unknown else ""
+
 
 _TYPE_MARK = {
     MemberType.FILE: "f",
@@ -169,11 +191,11 @@ def _listing_suffix(
     *,
     digests: bool,
     verbose: bool,
-    found: Mapping[int, str] | None = None,
+    found: Mapping[int, SalvageFind] | None = None,
 ) -> str:
     """The ``[digests]`` and ``(diagnostics)`` a listing line ends with, when asked,
-    and ``(found by salvage)`` for a member salvage found: ``found`` holds the ids of
-    those members (``list --salvage``)."""
+    and ``(found by salvage)`` for a member salvage found: ``found`` maps the ids of
+    those members to how (``list --salvage``)."""
     suffix = ""
     if digests and member.hashes:
         digest_bits = " ".join(
@@ -189,7 +211,7 @@ def _listing_suffix(
         if diag:
             suffix += f"  ({diag})"
     if found and member.member_id in found:
-        suffix += f"  {FOUND_MARK}"
+        suffix += f"  {found[member.member_id].mark}"
     return suffix
 
 
@@ -198,7 +220,7 @@ def format_member_line(
     *,
     digests: bool = False,
     verbose: bool = False,
-    found: Mapping[int, str] | None = None,
+    found: Mapping[int, SalvageFind] | None = None,
 ) -> str:
     """Layer-1 listing line; optional stored digests and verbose extras, and the
     salvage mark (``found``, see :func:`_listing_suffix`)."""
@@ -265,7 +287,7 @@ def format_long_listing(
     *,
     digests: bool,
     verbose: bool,
-    found: Mapping[int, str] | None = None,
+    found: Mapping[int, SalvageFind] | None = None,
 ) -> list[str]:
     """``list --long``: a header line, then one line per member.
 
@@ -327,7 +349,7 @@ def _utf8_spelling(name: str) -> bytes | None:
 
 
 def format_member_details(
-    member: ArchiveMember, *, found: Mapping[int, str] | None = None
+    member: ArchiveMember, *, found: Mapping[int, SalvageFind] | None = None
 ) -> list[str]:
     """``list --details`` block: one ``key: value`` line per field the member has.
 
@@ -336,7 +358,7 @@ def format_member_details(
     it is not the UTF-8 spelling of ``name``. Every value from the archive is escaped
     (:func:`format_field_value`); a diagnostic's message arrives escaped and is not
     escaped again (see below). A member salvage found has a ``found`` line naming how
-    (``found`` maps member ids to ``SalvageScanContext.method``).
+    (``found`` maps member ids to a :class:`SalvageFind`).
     """
     fields: list[tuple[str, object]] = [
         ("name", member.name),
@@ -360,7 +382,7 @@ def format_member_details(
     if member.is_sparse:
         fields.append(("sparse", "yes"))
     if found and member.member_id in found:
-        fields.append(("found", f"by salvage ({found[member.member_id]})"))
+        fields.append(("found", found[member.member_id].detail))
     fields += [
         ("modified", _format_time_detail(member.modified)),
         ("accessed", _format_time_detail(member.accessed)),

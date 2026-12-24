@@ -1,5 +1,5 @@
 """RAR in salvage mode (``ArchiveyConfig(salvage=...)``,
-``openspec/changes/salvage-rar-search``).
+``openspec/changes/archive/2026-12-22-salvage-rar-search``).
 
 Where the default walk stops on damage, the walk searches forward for the next
 header that passes its CRC: a RAR5 header by its CRC-32, a RAR 1.5-4 header by its
@@ -951,6 +951,7 @@ def test_encrypted_headers_record_salvage_unavailable(name: str) -> None:
     assert "encrypted" in record.message
 
 
+@requires("cryptography")
 @requires_binary("rar")
 def test_a_set_salvaged_in_its_plain_volume_says_so_for_its_encrypted_one(
     tmp_path: Path,

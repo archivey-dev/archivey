@@ -783,7 +783,7 @@ def dry_run_top_level(report: ExtractionReport) -> tuple[tuple[str, bool], ...]:
     """A dry run's top-level entries, from the report's private field.
 
     One of the private ``ExtractionReport`` fields the CLI reads for ``--dry-run``;
-    the ``cli`` spec's public-API requirement lists them as exceptions. A dry run
+    ``dev-docs/topics/cli.md`` §5 names them as exceptions. A dry run
     writes nothing, so nothing else can say what a real run would leave at the top of
     ``dest``."""
     return report._dry_run_top_level or ()

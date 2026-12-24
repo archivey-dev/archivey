@@ -1,4 +1,5 @@
-> **Grab-bag / exploration.** Much of this was superseded by `MemberStreams` / `reader-concurrency`. Index: [history/index.md](../history/index.md).
+> **Grab-bag / exploration.** Much of this was superseded by `MemberStreams` /
+> `dev-docs/topics/concurrency.md`. Index: [history/index.md](../history/index.md).
 
 # Parallel-safe reader — exploration notes
 
