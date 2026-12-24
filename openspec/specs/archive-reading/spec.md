@@ -654,7 +654,7 @@ Crossing any guard SHALL raise `ResourceLimitError` naming the knob and
 limit. Format-local parser bounds (e.g. 7z header-size checks) MAY still raise
 at parse/open for nonsensical or hostile headers and are complementary, not a
 substitute. ZIP, 7z, RAR and ISO apply `listing_limits.max_members` at parse
-(`format-zip`, `format-7z`, `format-rar`, `format-iso`); `None` disables that
+(`format-zip`, 7z's handbook page, `format-rar`, `format-iso`); `None` disables that
 bound. Other formats that build an internal member table during `open_archive()`
 MAY still allocate up to their own parser ceilings before spine `ListingLimits`
 are evaluated as the reader lists members. Being indexed is not the same as
@@ -716,8 +716,8 @@ this cap.
 | Case | Expected |
 | --- | --- |
 | Default config, archive with ≤262_144 members and metadata under 64 MiB | `members()` / `members_report()` succeed |
-| Registered member count would exceed `max_members` | `ResourceLimitError` before/at that registration, or at `open_archive` on formats that apply `max_members` at parse (`format-zip`, `format-7z`, `format-rar`, `format-iso`); no full cache published |
-| Cumulative retained metadata would exceed `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes`, at `open_archive` on 7z and RAR, which weigh the names their headers hold at parse (`format-7z`, `format-rar`) |
+| Registered member count would exceed `max_members` | `ResourceLimitError` before/at that registration, or at `open_archive` on formats that apply `max_members` at parse (`format-zip`, 7z's handbook page, `format-rar`, `format-iso`); no full cache published |
+| Cumulative retained metadata would exceed `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes`, at `open_archive` on 7z and RAR, which weigh the names their headers hold at parse ("Listing metadata-byte accounting", `format-rar`) |
 | RAR archive whose compressed RAR 1.5-4 comments, each weighed by the larger of its declared size and its packed bytes, total more than `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` at `open_archive` (`format-rar`) |
 | `ListingLimits.UNLIMITED` | Count, metadata and decoded-bytes guards disabled |
 | `stream_members()` / `for member in reader` / `streaming=True` over an archive that would fail `members()` under defaults | The same `ResourceLimitError` `members()` raises: at `open_archive` on formats that apply `max_members` at parse (ZIP, 7z, RAR and ISO; ZIP also as its directory is walked; together with 7z's and RAR's weighing of the names and comments their headers hold against `max_metadata_bytes` (RAR's compressed comments by declared or packed size, whichever is larger) and ISO's weighing of the directory records, UDF directories, UDF File Entries and UDF Indirect Entries it parses against `max_metadata_bytes` and its count of UDF names (the UDF tree, parsed whole at open whether listed or not) against `max_members`); otherwise during the pass, as the next rows say |
@@ -985,9 +985,9 @@ while `read_link_targets` is `True` (see "Link targets stored as member data are
 only when configured"). A pass that finalizes then reads every such target, selected or
 not, so the complete report matches random access. That read MAY decompress data the
 caller did not select and MAY consult the password provider. On 7z it decodes the link's
-folder up to the link, within the budget of `format-7z` "A 7z folder is decoded at most
-once for its link targets". With `read_link_targets=False` the promise holds without
-exception.
+folder up to the link, within the budget of the "Link target rules" on 7z's handbook
+page (`dev-docs/formats/7z.md`). With `read_link_targets=False` the promise holds
+without exception.
 
 Yielded streams are iterator-owned and valid only until advance: the iterator SHALL
 close/invalidate the previous stream before the next yield. MUST NOT retain a
@@ -1225,6 +1225,12 @@ the provider SHALL be treated as having no more answers, the same as `None`. A n
 answer resets that count. Exhaustion (or provider `None`) →
 `EncryptionError`. No per-call password on `open()`/`read()`.
 
+An exception the provider raises SHALL end the public call that needed the password
+and reach the caller unchanged, whatever its type, `EncryptionError` included. It
+SHALL NOT count as archive damage, as one member's failure or as an unreadable link
+target, also when extraction continues past a failed member. A random-access reader
+stays usable, and a later call that needs the password asks the provider again.
+
 **Concurrent use (observable):** After materialization, workers MAY open
 differently encrypted members concurrently; known-good promotions are shared;
 provider callbacks are serialized, and a worker that needs the provider while
@@ -1245,6 +1251,7 @@ helper thread gets, is in `reader-concurrency`.
 | Provider re-types each wrong answer once (`a, a, b, b, c, c, right`) | Repeats never reach three in a row; each wrong answer decrypted once; unit opens |
 | Provider returns the same wrong answer on every call | Four calls, one decrypt; then treated as `None`: `EncryptionError` for that unit |
 | Provider returns `None` | `EncryptionError` for that unit |
+| Provider raises (`EOFError` from a cancelled prompt, its own `CorruptionError`), in any of listing, `open`/`read`, a streaming pass, `verify_all`, `extract_all` that continues past failures | The call raises that exception itself; no member is reported damaged, failed or unreadable |
 | Header-encrypted archive, provider only | Request with `member is None` |
 | Concurrent opens of different encrypted units (post-materialization) | Each decrypts correctly; promotions shared without races |
 | Two workers need the provider at once | Second waits for the first call; neither raises |
@@ -1287,7 +1294,10 @@ Backends SHALL apply the strongest signal reachable, in this order:
 
 1. **Cheap key check** — an O(1) test that confirms the *key* without decoding payload
    data. Confirms only at ≥ 2⁻³²; SHALL NOT reject on its own where a format permits
-   writers to vary the bytes it inspects.
+   writers to vary the bytes it inspects. Where the bytes are padding, which the format
+   gives no value, and another candidate may be tried, it SHALL run after rungs 2 and 3,
+   and only for a candidate they left `INCONCLUSIVE`: a crafted archive can make a wrong
+   candidate pass it.
 2. **Integrity anchor** — a stored checksum over a decodable prefix of the unit. The
    **earliest sufficient** anchor SHALL be used, and a plan SHALL stop once
    checksum-verified bytes reach 4; a shorter verified prefix carries less than 32 bits
@@ -1762,7 +1772,7 @@ for itself. A backend that hands the file to an external program (`unrar`) appli
 to its own checks only.
 
 An explicit `format=` that bypasses detection retains each backend’s own
-start-offset / SFX rules (`format-rar`, 7z's handbook page). For a backend whose format
+start-offset / SFX rules (the RAR and 7z handbook pages). For a backend whose format
 can carry a stub (RAR, 7z, ZIP), on a seekable source, `open_archive` SHALL read the
 source's first 4096 bytes and, when they are a PE whose layout parses, SHALL pass the
 payload end derived from them with the PE layout helper detection uses. A volume set is
@@ -1997,7 +2007,7 @@ the header (ZIP, 7z, RAR3/4), in both access modes.
 
 | Case | Expected |
 | --- | --- |
-| ZIP with an encrypted symlink, default config, no password, provider supplied | Provider consulted; on failure `link_target` unset with `SYMLINK_TARGET_UNAVAILABLE` |
+| ZIP with an encrypted symlink, default config, no password, provider supplied | Provider consulted; when it has no right password, `link_target` unset with `SYMLINK_TARGET_UNAVAILABLE` |
 | Same archive, `read_link_targets=False`, `members()` | No member data read; provider not consulted; `link_target` unset; no diagnostic |
 | Same archive, `read_link_targets=False`, password supplied, `extract_all()` | The filter sees the link with `link_target=None`, then the target is read, the filter sees the link again with its target, and the link is written |
 | Same archive, `read_link_targets=False`, filter rejects members with `link_target is None` | The target is never read; provider not consulted; the link is not written |
@@ -2466,15 +2476,16 @@ archivey started (the RAR volume feeder) SHALL NOT call it: the latest such repo
 be kept and delivered on the caller's next read of the archive or of the member being
 read. Reports in between are merged, so `requests` may skip numbers and a request may
 lack its pair of calls; the once-before, once-after rule and the calls as an HTTP answer
-comes in apply to requests sent from a caller's thread. Bytes that an external program
-(`unrar`) or the RAR backend reads from volume paths directly are outside this
-requirement. An exception it raises SHALL propagate out of the read that called it,
-unchanged; every later read of the file SHALL raise it again, bytes served from a cache
-or a replay included, and an extraction or verification that goes on past a member's
-error SHALL stop on it instead. A reader opened with `parent=` SHALL report to the
-callback its call passes, or else to its parent's, with or without a `config=` of its
-own, with `nest_level` one more than its parent's; a member stream opened without
-`parent=` is a source of its own and
+comes in apply to requests sent from a caller's thread. What a decoder process had read
+ahead when its member stream closed SHALL be reported with the next read of the archive,
+if there is one. Bytes that an external program (`unrar`) or the RAR backend reads from
+volume paths directly are outside this requirement. An exception it raises SHALL
+propagate out of the read that called it, unchanged; every later read of the file SHALL
+raise it again, bytes served from a cache or a replay included, and an extraction or
+verification that goes on past a member's error SHALL stop on it instead. A reader
+opened with `parent=` SHALL report to the callback its call passes, or else to its
+parent's, with or without a `config=` of its own, with `nest_level` one more than its
+parent's; a member stream opened without `parent=` is a source of its own and
 SHALL report at `nest_level` 0. A split set found beside a stub, and the track files of
 a `.cue` sheet, SHALL report as the file they stand in for. `position` and `read_start`
 SHALL count from the start of the file, also when a stream is opened where the caller

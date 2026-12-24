@@ -548,8 +548,9 @@ What archivey does with the spans:
   [What archivey checks](#what-archivey-checks)). A `HashAlgorithm` digest, such as the
   CRC-32 above, is also listed in `ArchiveMember.hashes`.
 - **Link targets stored as data.** With `link_target_in_data = True`, a symlink's data is
-  its target. archivey reads it while walking, up to 4096 bytes, as UTF-8. A longer one
-  is reported with `SYMLINK_TARGET_UNAVAILABLE` and left unset.
+  its target. archivey reads it while walking, up to 4096 bytes, as UTF-8, and drops
+  NULs at its end. A longer one, or one that does not match the span's digests, is reported
+  with `SYMLINK_TARGET_UNAVAILABLE` and left unset.
 - **Other members' data.** The data of a member that is not a file, a directory or such
   a symlink is skipped. A directory with data keeps it as its `size`: a read delivers
   the bytes, extraction creates the directory, and the listing reports
@@ -1350,8 +1351,9 @@ archivey raises `TruncatedError`.
 A format that wraps xz streams in a framing of its own, as Apple's pbzx does, gets
 archivey's xz decoder from `call.core_decompressor(StreamFormat.XZ)`, one decoder per
 xz stream. It refuses a dictionary over `limits.max_decoder_memory` before allocating
-it, runs in a decoder child when the caller's process isolation asks for one, and raises
-archivey's own exceptions, so `translate_exception` need not know liblzma. Bytes fed
+it, refuses a block that runs a filter the caller's `FormatPolicy` excludes, runs in a
+decoder child when the caller's process isolation asks for one, and raises archivey's own
+exceptions, so `translate_exception` need not know liblzma. Bytes fed
 after the end of its stream are in its `unused_data`. It gives back its decoder child
 when its xz stream ends, and archivey gives back one it still holds when the stream
 closes. No other stream format is served yet.

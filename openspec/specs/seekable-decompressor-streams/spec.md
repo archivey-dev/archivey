@@ -212,18 +212,19 @@ be ended and reaped when the stream closes or is collected. bzip2 through
 
 Where no child process can be started (a frozen application, an interpreter without
 `sys.executable`, an archivey imported from a zip with no worker script on disk, a spawn or
-temporary file the operating system refuses, a child that cannot import rapidgzip), `AUTO`
-SHALL decode with the stdlib backend, as it does when rapidgzip is absent, and SHALL log one
-warning per process on the `archivey.streams` logger naming the reason and
-`use_rapidgzip=OFF` (none where rapidgzip is absent). `ON` in that case SHALL raise
-`ResourceUnavailableError` naming the reason and `use_rapidgzip=OFF`; it MUST NOT decode
-in-process.
+temporary file the operating system refuses, a child that ends before its first reply or
+cannot import rapidgzip), `AUTO` SHALL decode with the stdlib backend, as it does when
+rapidgzip is absent, and SHALL log one warning per process on the `archivey.streams`
+logger naming the reason and `use_rapidgzip=OFF` (none where rapidgzip is absent). `ON`
+in that case SHALL raise `ResourceUnavailableError` naming the reason and
+`use_rapidgzip=OFF`; it MUST NOT decode in-process.
 
 rapidgzip keeps decoded chunks in memory, so its memory grows with what the data decodes to,
 not with the size of the file. The child's memory SHALL be capped by
 `DecoderLimits.max_decoder_memory`, counted from when the child has opened the source: a child
 whose peak resident memory grows past the cap SHALL be stopped, and the stdlib backend SHALL
-read the rest of the stream, so the bytes delivered and the errors match `OFF`. The check MAY
+read the rest of the stream (all of it when the child was stopped before it answered the
+open), so the bytes delivered and the errors match `OFF`. The check MAY
 run at intervals, so the peak MAY pass the cap by what the decoder allocates between two
 checks, but it SHALL also run before the child answers each read. `None` sets no cap, and
 nothing outside the caller's configuration, such as an environment variable, SHALL set one.
