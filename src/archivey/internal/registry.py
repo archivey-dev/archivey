@@ -622,12 +622,14 @@ class BackendRegistry:
         """Magic the inner-container probe matches in decoded bytes (``INNER_MAGIC``).
 
         Built-in backends first, so TAR's ``ustar`` is tried before any plugin's magic.
-        The plugins' are in the order of :meth:`magic_entries`, so that a file and its
-        compressed copy are detected as the same format.
+        Each group is in the order of :meth:`magic_entries` (a longer signature ahead of
+        what it starts with), so that a file and its compressed copy are detected as the
+        same format.
         """
-        entries: list[MagicSignature] = []
+        builtin: list[MagicSignature] = []
         for cls in self._reader_classes:
-            entries.extend(cls.INNER_MAGIC)
+            builtin.extend(cls.INNER_MAGIC)
+        entries = _order_longer_first(builtin)
         entries.extend(
             self._plugins_in_order(
                 [
