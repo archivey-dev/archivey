@@ -369,6 +369,13 @@ bytes. The outcome is the same on every platform. ADR
 `TRUSTED` keys collisions on the exact path and writes faithful bytes; the local OS
 decides.
 
+Under every policy, `internal/spellings.py` maps each name on a member's path to the
+spelling this run first used for that entry, where the disk makes the two one entry,
+before anything looks at the path. The run's records (what it wrote, which directory it
+renamed, what a hard link can link to) are by path, so without it a case variant would
+be missed by each of them. Each name costs a fixed number of lookups, so an archive of
+many variants of one name stays linear (`tests/test_spellings.py`).
+
 **Residual.** Directories are not in the collision map, because they merge structurally,
 so a file `Foo` against a directory `foo/` is OS-dependent (ADR 0013). The public
 [policy list](../docs/extracting.md#what-each-policy-does-with-unusual-members) covers
