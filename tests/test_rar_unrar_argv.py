@@ -571,7 +571,7 @@ def test_timed_out_probe_is_cached_and_the_next_name_is_used(
         assert rar_unrar.find_rarlab_unrar() == os.path.abspath(good)
     assert probed == [os.path.abspath(hung), os.path.abspath(good)]
     entry = rar_unrar._cached_unrar[os.path.abspath(hung)]
-    assert entry.is_rarlab is False
+    assert entry.banner.is_rarlab is False
 
 
 @pytest.mark.usefixtures("empty_cache")

@@ -42,8 +42,9 @@ from archivey.detection import DetectionConfidence
 from archivey.formats import ReaderContext, ReaderSource
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
 from archivey.internal.format_adapter import registration_scope
+from archivey.internal.open_names import core_names
 from archivey.internal.streams.codecs import deps, stream_codec_for_format
-from archivey.types import FormatSupport, OptionalLibrary, OptionalLibraryStr
+from archivey.types import FormatSupport, OptionalLibrary
 from tests.conftest import requires, requires_binary, requires_zstd, run_7z
 from tests.test_format_api import _ENTRIES, _MAGIC, _plugin_with, build_toya
 from tests.test_format_policy import StdlibZipPlugin
@@ -77,13 +78,11 @@ def _both_forms(test: Callable[..., None]) -> Callable[..., None]:
     return pytest.mark.usefixtures("_policy_form")(test)
 
 
-def _excluding(
-    *libraries: OptionalLibrary | OptionalLibraryStr, **config: Any
-) -> ArchiveyConfig:
+def _excluding(*libraries: OptionalLibrary | str, **config: Any) -> ArchiveyConfig:
     """A config whose policy turns ``libraries`` off, with ``config``'s other fields."""
     if _FORM == "only":
         policy = FormatPolicy(
-            only_libraries=frozenset(L) - {L(lib) for lib in libraries}
+            only_libraries=frozenset(core_names(L)) - {L(lib) for lib in libraries}
         )
     else:
         policy = FormatPolicy(exclude_libraries=libraries)
@@ -118,12 +117,11 @@ def test_names_and_values_are_accepted_and_stored_as_members() -> None:
 @pytest.mark.parametrize(
     ("value", "match"),
     [
-        ({"pyppm"}, "Accepted: 'pyppmd'"),
-        ({"unrar"}, "not a valid OptionalLibrary"),
+        ({"py ppmd"}, "not a well-formed name"),
         ({"zlib"}, "standard library codecs cannot be turned off"),
         ({"lzma", "bz2"}, "'bz2', 'lzma'"),
-        ("pyppmd", "bare string"),
-        (L.PYPPMD, "single member"),
+        ("pyppmd", "takes a set of OptionalLibrary"),
+        (L.PYPPMD, "takes a set of OptionalLibrary"),
         ({3}, "OptionalLibrary"),
     ],
 )
@@ -427,18 +425,23 @@ def test_iso_needs_no_package_to_exclude(tmp_path: Path) -> None:
 
     path = tmp_path / "a.iso"
     path.write_bytes(minimal_iso())
-    with open_archive(path, config=_excluding(*L)) as reader:
+    with open_archive(path, config=_excluding(*core_names(L))) as reader:
         assert [m.name for m in reader.members()] == ["HELLO.TXT"]
         assert reader.read("HELLO.TXT") == b"hello\n"
 
 
 @pytest.mark.parametrize("param", ["exclude_libraries", "only_libraries"])
-def test_naming_pycdlib_is_a_usage_error(param: str) -> None:
+def test_naming_pycdlib_is_a_usage_error(
+    param: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """``OptionalLibrary.PYCDLIB`` was deprecated in 0.6.0 and removed in 0.7.0
     (DR-12a): ``"pycdlib"`` is now an unknown library name."""
     assert not hasattr(L, "PYCDLIB")
+    monkeypatch.setitem(sys.modules, "pycdlib", None)  # as when it is not installed
     with pytest.raises(ArchiveyUsageError, match="'pycdlib'"):
-        FormatPolicy(**{param: {"pycdlib"}})
+        list_supported_formats(
+            config=ArchiveyConfig(formats=FormatPolicy(**{param: {"pycdlib"}}))
+        )
 
 
 def test_supported_formats_do_not_filter_by_allows() -> None:

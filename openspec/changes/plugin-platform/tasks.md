@@ -190,75 +190,77 @@
   codecs and "may be replaced" as entry fields; a test that core's source names no
   moved format outside the hint table
   (done: the policy's two tables, the speed-up codecs and "may be replaced", all read
-  from `format_table`; left: the two public queries and the source test)
-- [ ] 2.1 `ContainerFormat`, `StreamFormat`, `OptionalLibrary` as open string types and
+  from `format_table`; the two queries, as `archivey.core.list_known_libraries()` and
+  `ArchiveFormat.outer_stream`; left: the source test, with step 3's hint table)
+- [x] 2.1 `ContainerFormat`, `StreamFormat`, `OptionalLibrary` as open string types and
   `CompressionAlgorithm` as an open non-string type, with core's constants;
   construction checks spelling only and touches no registry; membership is checked
   when a call resolves the name, before I/O
-  (done: `ContainerFormat` and `StreamFormat`; left: the library and method types)
-- [ ] 2.1a Tests: a known name whose package is missing, a typo at resolution, and a
+- [x] 2.1a Tests: a known name whose package is missing, a typo at resolution, and a
   value built from a stored string before any discovery
-  (done: the typo and the stored string, in `tests/test_open_names.py`; the missing
-  package needs the hint table of step 3)
+  (the typo and the stored string in `tests/test_open_names.py`, the missing package in
+  `tests/test_hinted_formats.py`)
 - [x] 2.1f Role and display name without enums (review AG8): `ArchiveFormat` refuses
   a typed name in the wrong position at construction; `ArchiveFormat("gz")` and
   `FormatPolicy(exclude={ContainerFormat("xz")})` raise `ArchiveyUsageError` at
   resolution; `display_name` from the entries, with every pair name of today pinned
-- [ ] 2.1b `FormatPolicy` stores containers, streams and methods by role;
-  `only_libraries` by membership; a test that `exclude={StreamFormat("xz")}` still
-  reads an xz member of a ZIP
-  (done for containers and streams, with the test. They stay in the public sets as
-  given: one namespace and the check at the start of a call leave a name one role)
+- [x] 2.1b `FormatPolicy` stores containers, streams and methods by role;
+  `only_libraries` by membership; a test that `exclude={StreamFormat("xz")}` still reads
+  an xz member of a ZIP (They stay in the public sets as given: one namespace and the
+  check at the start of a call leave a name one role)
 - [x] 2.1d One namespace for container and stream names (R10): the registry refuses a
   name the other role owns, and a test pins that core's two lists do not overlap
   (the hint table's reservation across roles is task 3.6)
-- [ ] 2.1e Every core constant of the four types passes the spelling rule; names are
+- [x] 2.1e Every core constant of the four types passes the spelling rule; names are
   case-sensitive and two names differing only in case are refused
-  (done: containers and streams)
+  (a library whose name differs from a known one only in case is refused with the name
+  meant, not at registration: an import name may have capitals)
 - [x] 2.1g `format="ZIP"`, a mixed-case extension and a spelling alias still resolve,
   on an explicit open and in `format_availability()`
-- [ ] 2.2 Remove `PluginContainer`, `PluginStream` and the `Literal` spelling lists
-  (done; left: `OptionalLibraryStr`)
+- [x] 2.2 Remove `PluginContainer`, `PluginStream` and the `Literal` spelling lists
 - [x] 2.2a `ExtraKey` and the generic overloads on `MemberExtra` and
   `ArchiveInfoExtra`; key constants for every format; the 62 per-key overloads
   removed; the conformance check that a reader sets only declared keys (R3); the two
   `get()` overloads ahead of the `str` ones, under both type checkers; the `EXTRA_*`
   constants retyped in place; keys declared on the handler, core's shared keys
   allowed to every reader
-- [ ] 2.3 `FormatInfo.provider` replaces `from_plugin`; `FormatPolicy(providers=...)`,
+- [x] 2.3 `FormatInfo.provider` replaces `from_plugin`; `FormatPolicy(providers=...)`,
   with `plugins=False` as a deprecated spelling of `providers={"archivey"}` (R2)
-- [ ] 2.3c `register_format()` and `register_codec()` take `provider=`, `None` by
+- [x] 2.3c `register_format()` and `register_codec()` take `provider=`, `None` by
   default (R17): tests that an entry without a provider opens under the default
   policy and is barred by every `providers=` value, `COMMON` included; that a named
   entry is allowed by its name; and that `archivey` or an installed manifest's
   distribution name is refused as a provider
-- [ ] 2.3a Detect first, judge after (R9), in the same pull request as `providers=`: a
+  (the refusal of an installed manifest's name lands with the manifests, in step 3)
+- [x] 2.3a Detect first, judge after (R9), in the same pull request as `providers=`: a
   policy that allows a base and bars its refinement refuses the refined file and
   names the refinement; a barred provider's check and probe never run; the
-  2026-10-28 "left out of detection" tests are rewritten. Until this lands, a plugin
-  format the policy turns off stays out of detection
-- [ ] 2.3b `FormatPolicy.COMMON` gains `providers={"archivey"}` (R11) with 2.3a, with a
+  2026-10-28 "left out of detection" tests are rewritten
+- [x] 2.3b `FormatPolicy.COMMON` gains `providers={"archivey"}` (R11) with 2.3a, with a
   **Breaking:** line; the docstring's recipe for building on `COMMON` rewritten as
-  `dataclasses.replace` (R22), with a test that its result carries `providers` and
-  bars an outside probe (review F9);
-  the recorder test uses a file that would run an outside probe
-  and one that would run an outside refinement check under another policy
-- [ ] 2.3d Format options (R24), the manifest's side: the options class named on an
+  `dataclasses.replace` (R22), with a test that its result carries `providers` and bars
+  an outside probe (review F9); the recorder test uses a file that would run an outside
+  probe and one that would run an outside refinement check under another policy (a
+  refinement check from outside needs a manifest: its half of the test is step 3's)
+- [x] 2.3d Format options (R24), the manifest's side: the options class named on an
   entry under a short name, core's `rar` included; tests that a field
   holding a callable is refused when the class is declared, and that a name with a
   mapping of plain values builds the same object. `ArchiveyConfig.format_options`,
   the context call and `RarOptions` land earlier, with the config trim
   (R21), which also tests that two objects of one class are refused
-- [ ] 2.4 `register_format` and `register_builtin_format` become one function that
-  takes an entry
-- [ ] 2.5 `CHANGELOG.md` **Breaking:** lines; `dev-docs/api-surface.txt` updated
-- [ ] 2.6 Spec deltas: `archive-data-model`, `format-plugins`
+- [x] 2.4 `register_format` and `register_builtin_format` become one function that
+  takes an entry (`format_adapter.register_entry`; the public functions still take a
+  handler and make the entry from it)
+- [x] 2.5 `CHANGELOG.md` **Breaking:** lines; `dev-docs/api-surface.txt` updated
+- [x] 2.6 Spec deltas: `archive-data-model`, `format-plugins` (as edits to the live
+  specs, each in the pull request that changes the behaviour)
 
 ## 3. Pilot wheel (after 0.6.0 is cut)
 
-- [ ] 3.1 Passive discovery: list the `archivey.plugins` entry points without loading,
+- [x] 3.1 Passive discovery: list the `archivey.plugins` entry points without loading,
   read `archivey-manifest.toml` as a file of the entry point's distribution; sorted,
   once, on first use; cost measured in a small and a large environment
+  (3 to 4 ms with 106 distributions installed; the crowded environment is 3.9b)
 - [ ] 3.1a Owner before code: a manifest's module names belong to one distribution, the
   manifest's own, and the resolved file is that distribution's; checked for handlers,
   probes, refinement checks, decoders and the child's `native` target; two
@@ -267,6 +269,7 @@
   refused with the parent's initializer not run; each part of a dotted path is
   executed from the spec whose origin was compared with the listed file, and a
   parent `__path__` that leads elsewhere is refused, in the host and in the child
+  (done in the host, by `PluginPackage.load`; the child's part comes with 4.6a)
 - [ ] 3.2 Policy before import: no dotted path of an installed package is imported
   before the call's policy allows its provider and every library its entry lists
   (`exclude_libraries={"brotli"}` and `only_libraries=set()` with the compressors
@@ -275,25 +278,30 @@
   probe or refinement of an allowed provider runs for a format the call refuses; a
   refinement check skipped for a barred library refuses the base's file with that
   reason
-- [ ] 3.3 The recorder test: a wheel whose `__init__` records that it ran; discovery,
+- [x] 3.3 The recorder test: a wheel whose `__init__` records that it ran; discovery,
   opening a core ZIP and `format_availability()` under the default policy,
   `plugins=False` and `FormatPolicy.COMMON`, in both orders; and the files of 2.3b,
   since opening a ZIP alone cannot show that a probe ran
-- [ ] 3.4 Ownership: one owner per name and signature, owner before length (an
+- [x] 3.4 Ownership: one owner per name and signature, owner before length (an
   outside signature at another offset, a stub needle and a trailer over a core ZIP:
   core's answer stands), longest first inside one owner, a
   clashing extension dropped alone; `refines` and `preempts` only with the owner's
   consent, never by a policy (an outside refinement is opened with `format=`); a
   refinement from another distribution is data only, and the file is refused, never read
   as its base, when that provider is missing or barred; a bad manifest skipped
-- [ ] 3.4a The provider query and `archivey --version -v`: found, refused, unparsable
+  (a manifest cannot carry `refines`, `preempts` or a trailer yet, so the consent rule
+  comes with the first package that needs one; core's own entries have them)
+- [x] 3.4a The provider query and `archivey --version -v`: found, refused, unparsable
   and incompatible providers, each with its reason
-- [ ] 3.5 The off switch (environment variable and function); it turns our own packages
+- [x] 3.5 The off switch (environment variable and function); it turns our own packages
   off too; `load_provider()` for one named distribution under the same checks; the
   error for an installed package that was not loaded differs from the install hint
 - [ ] 3.6 The hint table, and the test that keeps it equal to the packages' manifests;
   it reserves a name for both roles (R10) and lists the libraries and methods of the
   moved formats, so a policy that names one stays valid without the package
+  (the table and its rules are in, empty: `format_table.HINTED_FORMATS`; 3.7 adds the
+  first line, with the test against the manifest. Method slots come with the first
+  package that has a codec)
 - [ ] 3.7 `packages/archivey-package-formats` with rpm alone (cpio waits for pkg,
   which opens it nested; a test lists every `open_nested` target of a core reader
   and fails when one is not a core format), exporting a constant for every library
