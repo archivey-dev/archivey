@@ -208,8 +208,10 @@ class FormatDetectionError(OpenError):
     lists them for a format that was found.
 
     With a ``BUDGET_EXHAUSTED`` one, a larger ``ArchiveyConfig.detection_budget`` may
-    find the format. With a ``CAPABILITY_UNAVAILABLE`` one, a source that can seek or a
-    missing package may. With neither, the search the settings ask for was complete.
+    find the format. With a ``CAPABILITY_UNAVAILABLE`` one, a source that can seek may.
+    With neither, the search the settings ask for was complete, for the packages that
+    are installed and allowed: a probe that lacks its package answers no and is not
+    listed. :func:`~archivey.format_availability` names the missing packages.
     Empty when a format was detected and this call cannot use it."""
 
 

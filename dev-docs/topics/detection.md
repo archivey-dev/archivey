@@ -496,6 +496,11 @@ three reasons:
   (`header_check` with a `max_prefix_bytes` from 1 to 511, under its one block). The
   search is incomplete.
 
+A content probe whose package is absent, or turned off by `ArchiveyConfig.formats`,
+records nothing: it answers no. Otherwise almost every unrecognized file would carry a
+skip on an install without the optional packages. `format_availability()` names what is
+missing.
+
 The distinction matters to a caller deciding whether a miss means "not an archive" or "not
 found within what I allowed". The invariant a test holds: a receipt over its budget always
 names a step as cut short. The check lives in the tests; the library never asks it.

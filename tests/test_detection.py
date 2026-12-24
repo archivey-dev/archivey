@@ -1346,6 +1346,21 @@ def test_a_failed_detection_that_a_larger_budget_would_not_change_says_so() -> N
     )
 
 
+def test_the_error_does_not_list_a_probe_whose_package_is_turned_off() -> None:
+    """The limit that the attribute's documentation states: a package turned off reads
+    as an absent one, whose probe answers no and records nothing."""
+    brotli = pytest.importorskip("brotli")
+    data = brotli.compress(b"hello world " * 200)
+    found = detect_format(io.BytesIO(data), config=ALWAYS_PROBE)
+    assert found.format == ArchiveFormat.BROTLI
+    config = ArchiveyConfig(
+        always_probe_content=True, formats=FormatPolicy(only_libraries=set())
+    )
+    with pytest.raises(FormatDetectionError) as caught:
+        detect_format(io.BytesIO(data), config=config)
+    assert caught.value.unavailable_tiers == ()
+
+
 def test_the_error_for_a_format_that_was_detected_lists_no_skipped_steps() -> None:
     with pytest.raises(FormatDetectionError) as caught:
         open_stream(io.BytesIO(_zip_bytes()))
