@@ -37,7 +37,6 @@ from archivey.internal.streams.archive_stream import (
 from archivey.internal.streams.codecs import core_handler
 from archivey.internal.streams.codecs.base import (
     _DEFAULT_PARAMS,
-    AnyStreamFormat,
     Codec,
     CodecId,
     CodecParams,
@@ -80,6 +79,7 @@ from archivey.internal.streams.streamtools import (
 from archivey.types import (
     MissingComponent,
     OptionalLibrary,
+    StreamFormat,
 )
 
 if TYPE_CHECKING:
@@ -126,7 +126,7 @@ _STREAM_CODECS: list[StreamCodec] = [
 ]
 
 _BY_CODEC: dict[CodecId, StreamCodec] = {c.codec: c for c in _STREAM_CODECS}
-_BY_STREAM_FORMAT: dict[AnyStreamFormat, StreamCodec] = {
+_BY_STREAM_FORMAT: dict[StreamFormat, StreamCodec] = {
     c.stream_format: c for c in _STREAM_CODECS if c.stream_format is not None
 }
 
@@ -143,7 +143,7 @@ def single_file_codecs() -> tuple[StreamCodec, ...]:
     return tuple(c for c in _STREAM_CODECS if c.single_file_format is not None)
 
 
-def single_file_codec(stream_format: AnyStreamFormat) -> StreamCodec | None:
+def single_file_codec(stream_format: StreamFormat) -> StreamCodec | None:
     """The single-file codec for ``stream_format``, or ``None`` when no codec decodes
     it as a standalone stream (``UNCOMPRESSED`` included)."""
     sc = _BY_STREAM_FORMAT.get(stream_format)
@@ -182,12 +182,12 @@ def stream_codec(codec: CodecId) -> StreamCodec:
     return _BY_CODEC[codec]
 
 
-def stream_codec_for_format(stream_format: AnyStreamFormat) -> StreamCodec:
+def stream_codec_for_format(stream_format: StreamFormat) -> StreamCodec:
     """The codec object that decodes a single-file/TAR ``StreamFormat``."""
     return _BY_STREAM_FORMAT[stream_format]
 
 
-def codec_for_stream_format(stream_format: AnyStreamFormat) -> CodecId:
+def codec_for_stream_format(stream_format: StreamFormat) -> CodecId:
     """Map a single-file/TAR ``StreamFormat`` to its codec."""
     return _BY_STREAM_FORMAT[stream_format].codec
 
