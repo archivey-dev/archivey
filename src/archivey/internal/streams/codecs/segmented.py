@@ -39,6 +39,7 @@ from archivey.exceptions import CorruptionError, UnsupportedFeatureError
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.checked_spans import CheckedSpans, find_checked_spans
+from archivey.internal.streams.child_process import is_no_verdict
 from archivey.internal.streams.codecs.segments import (
     StreamSegment,
     later_unit_damage,
@@ -324,7 +325,9 @@ class SegmentedStream(ReadOnlyIOStream):
             try:
                 data = stream.read(n)
             except UnsupportedFeatureError as exc:
-                if number == 1 or from_source_callback(exc):
+                if number == 1 or from_source_callback(exc) or is_no_verdict(exc):
+                    # The first segment, the caller's own error, or a refusal by the
+                    # format policy: none of them says that this unit is damaged.
                     raise
                 raise later_unit_damage(exc) from exc
         except CorruptionError as exc:

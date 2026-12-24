@@ -17,7 +17,7 @@ result, and get a useful remedy when their environment or the archive gets in th
 Prioritize two jobs before 1.0. Let a developer unpack a download safely and know
 whether to publish the output. Let a developer index or hash a mixed collection in
 one pass and know what was read, recovered, or left unverified. Those jobs exercise
-the strengths already described in [the vision](../../VISION.md).
+the strengths already described in [the vision](../../../VISION.md).
 
 | Priority | Decision | Evidence that it worked |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ four neighboring switches. Teach three tasks first: open and inspect, read one
 member, and process all members in archive order. Teach `pipe=True` with stdin.
 Introduce member seeking and concurrency where the task needs them. Keep the current
 types and opt-ins while testing whether the task-based examples suffice.
-[Cheat sheet](../../docs/cheat-sheet.md) · [Opening and access](../../src/archivey/core.py#L391)
+[Cheat sheet](../../../docs/cheat-sheet.md) · [Opening and access](../../../src/archivey/core.py#L391)
 
 **Make extraction outcomes easy to act on.** With defaults, a blocked path is skipped
 and extraction can write other files before raising `FilterRejectionError`. A corrupt
@@ -50,7 +50,7 @@ The other keeps what it can and reads the report. Use the existing API to test b
 examples. Consider a named policy or helper only if users keep implementing the same
 workflow incorrectly. A library helper that publishes a directory would need an
 explicit contract for destination ownership, cleanup and filesystem boundaries.
-[Extraction options](../../docs/extracting.md#options) · [Security assumptions](../../docs/security.md#what-archivey-relies-on)
+[Extraction options](../../../docs/extracting.md#options) · [Security assumptions](../../../docs/security.md#what-archivey-relies-on)
 
 **Stabilize one way to answer whether a read job finished.** The experimental
 `verify_all()` and its report already offer a place to do this. Test whether users can
@@ -62,7 +62,7 @@ Require a full pass only when the caller asks for it. The reader's diagnostics a
 cost receipt should support those decisions when needed, with detailed codes and
 counters available for operations teams. Avoid adding a parallel `validate()` API
 while the verification report can serve the job.
-[Verification](../../docs/errors-and-diagnostics.md) · [Prior newcomer review](../outside-newcomer-2026-11-08/SUMMARY.md)
+[Verification](../../../docs/errors-and-diagnostics.md) · [Prior newcomer review](../2026-11-14-outside-newcomer/SUMMARY.md)
 
 ### What broad compatibility should buy
 
@@ -77,7 +77,7 @@ listing, full reads and extraction for representative producer variants. Check a
 clean core install and a recommended install on the supported systems. Explain when
 the answer depends on an individual member. Let real install failures decide whether
 a CLI capability check earns a place, and build it on the existing availability data.
-[Formats and extras](../../docs/formats.md) · [Installation](../../docs/install.md)
+[Formats and extras](../../../docs/formats.md) · [Installation](../../../docs/install.md)
 
 Treat compressed RAR as an adoption experiment. Can a new user get from `pip install`
 to extracting their RAR on Windows and Linux, including a container with no package
@@ -87,7 +87,7 @@ licensing, wheel coverage, malformed-data behavior and who supports each route i
 cost. Use the same test for optional codecs. Prioritize gaps that block a user job.
 A new extension in the format table has less value than getting the common producers
 and codecs for a widely used format to work on a fresh installation.
-[Known support boundaries](../../docs/formats.md#rar) · [RAR roadmap](../../dev-docs/IDEAS.md)
+[Known support boundaries](../../../docs/formats.md#rar) · [RAR roadmap](../../../dev-docs/IDEAS.md)
 
 Wide support earns its maintenance cost when it brings a corpus, a reference producer
 or reader, and a way to test the promised features. Ask for these before committing to
@@ -97,7 +97,7 @@ real users need creation for adoption, test a small reproducible ZIP and TAR wri
 as a separate API. Decide metadata loss, ownership, and cleanup after failed output
 before promising conversion or round-tripping. The previous writing design already
 identifies these decisions.
-[Writing investigation](../../dev-docs/investigations/archive-writing-design.md#before-re-specifying)
+[Writing investigation](../../../dev-docs/investigations/archive-writing-design.md#before-re-specifying)
 
 ### What a plugin should get for free
 
@@ -109,7 +109,7 @@ also covers passwords, nesting, budgets, codecs, diagnostic context and replacem
 That breadth pays for formats in this repo and creates a large compatibility promise
 if it all becomes stable. The experimental API currently asks external plugins to pin
 an exact Archivey version.
-[Adding a format](../../docs/adding-a-format.md) · [Adapter](../../src/archivey/internal/format_adapter.py)
+[Adding a format](../../../docs/adding-a-format.md) · [Adapter](../../../src/archivey/internal/format_adapter.py)
 
 Start the stability experiment with the declarations needed to identify a format,
 bounded source access, records and byte streams for the two reader shapes, and an
@@ -122,7 +122,7 @@ name handling, limits, partial reads and resource cleanup through public imports
 Have one author wrap an existing parser and another write one directly. Measure time
 to first usable plugin, how much glue it took, and how many private imports it needed.
 Re-run the unchanged packages against the next host minor before promising stability.
-[Plugin spec](../../openspec/specs/format-plugins/spec.md) · [Corpus contract](../../openspec/specs/testing-contract/spec.md)
+[Plugin spec](../../../openspec/specs/format-plugins/spec.md) · [Corpus contract](../../../openspec/specs/testing-contract/spec.md)
 
 Keep explicit opt-in. Installed packages contain executable code, and a plugin's probe
 and parser can run on untrusted input. Host checks can constrain member records and
@@ -134,7 +134,7 @@ uploads and a chosen plugin for its collection. Have the outside pilots exercise
 If that conflict occurs in practice, try explicit per-call plugin selection through the
 existing format policy before committing to a new public registry. Protect built-in
 detection precedence and measure plugin detection request counts for remote sources.
-[Registration and trust](../../docs/adding-a-format.md#registration-and-trust) · [Detection](../../docs/adding-a-format.md#detection)
+[Registration and trust](../../../docs/adding-a-format.md#registration-and-trust) · [Detection](../../../docs/adding-a-format.md#detection)
 
 ### Where the internals carry too much
 
@@ -145,7 +145,7 @@ passwords, span-based streams and sequential walk state. A new concern can touch
 backend, adapter and base class because state and policy cross all three. Moving
 methods to more files leaves that problem in place. `ReaderState` shows a better
 kind of split. It owns call admission and leases, with no archive data or I/O.
-[Base reader](../../src/archivey/internal/base_reader.py#L843) · [Format adapter](../../src/archivey/internal/format_adapter.py) · [Reader state](../../src/archivey/internal/reader_state.py)
+[Base reader](../../../src/archivey/internal/base_reader.py#L843) · [Format adapter](../../../src/archivey/internal/format_adapter.py) · [Reader state](../../../src/archivey/internal/reader_state.py)
 
 Prove one boundary with existing behavior first. Give listing state one owner for
 registering members, resolving names and links, and settling a partial listing.
@@ -157,7 +157,7 @@ byte accounting to the point where decoded member streams become public streams.
 Measure duplicate rule implementations and the modules touched for the next policy
 change. Retain a fast path if the shared version costs a second decode or breaks a
 remote I/O budget. Use the existing cost and corpus checks for that decision.
-[Reader contract](../../openspec/specs/archive-reading/spec.md) · [Cost contract](../../openspec/specs/access-mode-and-cost/spec.md) · [Engineering rules](../../dev-docs/design-rules.md)
+[Reader contract](../../../openspec/specs/archive-reading/spec.md) · [Cost contract](../../../openspec/specs/access-mode-and-cost/spec.md) · [Engineering rules](../../../dev-docs/design-rules.md)
 
 The physical distinctions are worth keeping. A ZIP central directory, a forward TAR
 walk and a solid 7z block imply different costs. Link policy and destination writes
@@ -166,7 +166,7 @@ verification on read, cost signals, and read-once paths are investments to prote
 Keep native acceleration behind the existing kernel and decoder boundaries. Promote a
 new fast path when its parity tests and measured workload justify carrying it. Avoid
 rewriting every backend to prove that the extension API can handle everything.
-[Codec kernels](../../dev-docs/topics/codec-kernels.md) · [Threat model](../../dev-docs/threat-model.md)
+[Codec kernels](../../../dev-docs/topics/codec-kernels.md) · [Threat model](../../../dev-docs/threat-model.md)
 
 ### What to learn before freezing the API
 
@@ -182,23 +182,23 @@ rewriting every backend to prove that the extension API can handle everything.
   what Archivey should enforce and what the process supervisor should own. The threat
   model already describes linked archive budgets and per-decoder limits. The experiment
   tests how those controls compose for an entire job.
-  [Threat model](../../dev-docs/threat-model.md)
+  [Threat model](../../../dev-docs/threat-model.md)
 - **Does the support promise hold on the user's storage?** Try a case-insensitive disk,
   a network destination and a remote object store. Track name collisions, temporary
   bytes, requests and source changes. Record which filesystem and deployment features
   the desired guarantee depends on.
-  [Remote reads](../../docs/remote.md) · [Security assumptions](../../docs/security.md)
+  [Remote reads](../../../docs/remote.md) · [Security assumptions](../../../docs/security.md)
 - **What could make a plugin ecosystem fragment?** Install two outside plugins
   together, upgrade the host, and hand a plugin to a second maintainer. See whether a
   user can tell which package owns a failure, how to disable it, and which versions
   it supports. Decide who fields security reports for the archive parser and its
   native dependencies before labeling a plugin as supported.
-  [Registration and trust](../../docs/adding-a-format.md#registration-and-trust)
+  [Registration and trust](../../../docs/adding-a-format.md#registration-and-trust)
 - **Do the benchmarks predict when a user gives up?** Try a folder of tiny ZIPs, a
   large solid backup and a remote dataset. Measure end-to-end time, memory, decoded
   bytes, temporary bytes and remote requests. Establish which cost would make each
   user switch back. Pair early results with the existing performance measurements.
-  [Performance results](../../benchmarks/RESULTS.md)
+  [Performance results](../../../benchmarks/RESULTS.md)
 - **Is “all kinds” about unpacking, inspection or round trips?** Ask users to bring
   files they cannot handle today. Record the workarounds they use and their cost.
   Reopen writing or a new first-party format when a repeated job depends on it.
@@ -229,7 +229,7 @@ argument preserves today's behavior. Keep the normal file-object contract on
 `stream.read()`. This gives callers reading small manifests or configuration files a
 one-call way to bound memory used for the result. Test zero bytes, exactly the cap,
 one byte over, and a member whose size is unknown before reading.
-[Read API](../../src/archivey/reader.py#L957) · [Current limits](../../docs/security.md#where-the-guarantees-stop)
+[Read API](../../../src/archivey/reader.py#L957) · [Current limits](../../../docs/security.md#where-the-guarantees-stop)
 
 #### 2. Make the upload extraction recipe publish only on success
 
@@ -242,7 +242,7 @@ show the existing best-effort extraction recipe alongside it. Start in docs and 
 the example in a test. A failing extraction should leave neither a published output
 nor a staging directory, and a successful one should leave the published tree. This
 solves the publication problem without adding another extraction policy.
-[Current recipe](../../docs/recipes.md#extract-an-upload) · [Extraction options](../../docs/extracting.md#options)
+[Current recipe](../../../docs/recipes.md#extract-an-upload) · [Extraction options](../../../docs/extracting.md#options)
 
 #### 3. Lead installation docs with the support cases that change the outcome
 
@@ -255,7 +255,7 @@ stays explicit. Use the existing `format_availability()` and `MissingComponent` 
 for programmatic inspection. That API already reports the minimum source capability.
 Keep its answer about the installation distinct from whether a particular file can
 be read. The latter may require inspecting member methods or encryption.
-[Installation](../../docs/install.md) · [Format availability](../../src/archivey/types.py#L700)
+[Installation](../../../docs/install.md) · [Format availability](../../../src/archivey/types.py#L700)
 
 #### 4. Publish two plugin examples with the same reusable tests
 
@@ -268,7 +268,7 @@ Give the sequential example a pipe test. Keep tests for detection, link policy a
 resource limits in one shared harness so plugin authors do not have to learn
 Archivey's test internals. A clean virtual environment should be able to install
 an example wheel and run its tests without an Archivey checkout.
-[Format guide](../../docs/adding-a-format.md) · [Corpus contract](../../openspec/specs/testing-contract/spec.md)
+[Format guide](../../../docs/adding-a-format.md) · [Corpus contract](../../../openspec/specs/testing-contract/spec.md)
 
 #### 5. Cut the cost of listing small ZIP members
 
@@ -282,7 +282,7 @@ Require the same reports, metadata limits and source read counts, and a repeatab
 improvement on the names-only workload. Stop if the wrapper turns out to be cheap
 or storing deferred values erases the improvement. Start with ZIP so the experiment
 can identify the cost before the same representation spreads across formats.
-[Many small members](../../benchmarks/RESULTS.md#many-small-members-1) · [Member model](../../src/archivey/types.py#L1452)
+[Many small members](../../../benchmarks/RESULTS.md#many-small-members-1) · [Member model](../../../src/archivey/types.py#L1452)
 
 ### Five choices I would make in a rewrite
 
@@ -299,7 +299,7 @@ single-file compression. Callers would change `open_archive(..., streaming=True)
 and `open_archive(..., pipe=True)` to `scan_archive(...)`. The cost is two entry
 points and a migration for typed callers. The benefit is that the operation determines
 the return type and lifetime, without flag combinations.
-[Opening signatures](../../src/archivey/core.py#L391) · [Reading from a pipe](../../docs/reading.md#reading-from-a-pipe)
+[Opening signatures](../../../src/archivey/core.py#L391) · [Reading from a pipe](../../../docs/reading.md#reading-from-a-pipe)
 
 #### 2. Delete `concurrent_operations=` and make each reader single-owner
 
@@ -313,7 +313,7 @@ shutdown. It also makes multiple workers pay for extra listings, remote requests
 handles. Measure ZIP and remote workloads with independent readers before taking
 this option. If they need shared metadata, share a read-only index keyed to a stable
 source identity and keep each reader's I/O and lifetime separate.
-[Concurrency contract](../../openspec/specs/reader-concurrency/spec.md) · [Current state machinery](../../src/archivey/internal/reader_state.py)
+[Concurrency contract](../../../openspec/specs/reader-concurrency/spec.md) · [Current state machinery](../../../src/archivey/internal/reader_state.py)
 
 #### 3. Make member metadata immutable once it crosses the public API
 
@@ -327,7 +327,7 @@ between observed records and a settled listing, including in the format adapter.
 The cost is extra work for callers who used to keep a member object and get updates
 for free. The terminal report also needs an explicit memory budget. Prototype it on
 a pipe ZIP and TAR before choosing the report representation.
-[Duplicate names](../../docs/opening.md#members-with-the-same-name) · [Reading from a pipe](../../docs/reading.md#reading-from-a-pipe)
+[Duplicate names](../../../docs/opening.md#members-with-the-same-name) · [Reading from a pipe](../../../docs/reading.md#reading-from-a-pipe)
 
 #### 4. Replace process-global registration with explicit plugin sets
 
@@ -342,7 +342,7 @@ reader shapes at the public boundary. Add a CLI mechanism for explicit activatio
 when there is an outside package to use it with. The cost is application plumbing
 and a migration for packages that register at import. The benefit is reproducible
 behavior when two libraries in a process need different handlers or trust policies.
-[Registration and trust](../../docs/adding-a-format.md#registration-and-trust) · [Replacement readers](../../docs/adding-a-format.md#replacing-a-built-in-reader)
+[Registration and trust](../../../docs/adding-a-format.md#registration-and-trust) · [Replacement readers](../../../docs/adding-a-format.md#replacing-a-built-in-reader)
 
 #### 5. Move legacy format parsers into a first-party plugin pack
 
@@ -357,7 +357,7 @@ choices works. This makes an actual built-in consumer exercise the plugin bounda
 across package releases. It also breaks the current one-install promise for those
 formats and adds release coordination. I would accept that trade for legacy formats
 only after measuring how often users rely on opening them without setup.
-[Format support](../../docs/formats.md#older-and-unix-formats) · [Format adapter](../../src/archivey/internal/format_adapter.py)
+[Format support](../../../docs/formats.md#older-and-unix-formats) · [Format adapter](../../../src/archivey/internal/format_adapter.py)
 
 ### Where I would start
 

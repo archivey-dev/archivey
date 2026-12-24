@@ -273,10 +273,25 @@ def test_stored_blocks_before_a_member_are_not_read(
         assert min(payloads) == first
 
 
-def test_reserve_areas_are_skipped() -> None:
-    raw = write_cab(FILES, [CabFolder("mszip")], reserve=(20, 3, 5))
+@pytest.mark.parametrize("method", ["none", "mszip", "lzx"])
+@pytest.mark.parametrize("data_reserve", [1, 5, 8])
+def test_reserve_areas_are_skipped(method: str, data_reserve: int) -> None:
+    # A block's checksum covers its reserve area, which is not part of its data.
+    raw = write_cab(FILES, [CabFolder(method)], reserve=(20, 3, data_reserve))
     with open_archive(io.BytesIO(raw)) as reader:
         assert reader.read("blob.bin") == BLOB
+        assert reader.get("blob.bin").verified is Verification.CHECKSUM
+
+
+def test_damage_in_a_block_reserve_fails_its_checksum() -> None:
+    raw = bytearray(write_cab(FILES, [CabFolder("mszip")], reserve=(0, 0, 8)))
+    (start,) = struct.unpack_from("<I", raw, 40)
+    raw[start + 8] ^= 1
+    with (
+        open_archive(io.BytesIO(bytes(raw))) as reader,
+        pytest.raises(CorruptionError, match="checksum"),
+    ):
+        reader.read("docs/text.txt")
 
 
 def test_several_folders() -> None:

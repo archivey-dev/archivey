@@ -93,7 +93,7 @@ def node(
         labels = (*labels, "risk: standard")
     return {
         "number": number,
-        "title": f"PR {number}",
+        "title": f"[fix] ZIP: PR {number}",
         "url": f"https://github.com/o/r/pull/{number}",
         "isDraft": draft,
         "baseRefName": base,
@@ -452,6 +452,63 @@ def test_ci_leaves_out_the_approvals_status() -> None:
         "createdAt": "2026-11-29T10:00:00Z",
     }
     assert dash.summarize(node(checks=[check("tests"), current])).ci == "success"
+
+
+# --- the title's format ----------------------------------------------------------------
+
+
+def _titled(title: str, *, status: tuple[str, str] | None = None, **kw) -> dict:
+    pr = node(labels=("risk: standard", "ok:opus"), **kw)
+    pr["title"] = title
+    if status:
+        pr["headCommit"]["nodes"][0]["commit"]["status"] = {
+            "title": {"state": status[0].upper(), "description": status[1]}
+        }
+    return pr
+
+
+def test_a_title_off_the_format_fails_its_own_status_and_waits_for_a_fix() -> None:
+    row = dash.summarize(_titled("Read a damaged UDF directory"))
+    assert row.next == "fixes"
+    assert "⚠ title format" in dash._line(row)
+    posts = {n: c for n, _, c in dash.status_posts([row])}
+    assert posts["PR title"][0] == "failure"
+    assert "[type] Area: what changes" in posts["PR title"][1]
+    # The approvals do not depend on it, and its status is not the code's CI.
+    assert posts["approvals"][0] == "success"
+    failed = {
+        "__typename": "StatusContext",
+        "context": "PR title",
+        "state": "FAILURE",
+        "createdAt": "2026-11-29T10:00:00Z",
+    }
+    pr = _titled("x", checks=[check("tests"), failed])
+    assert dash.summarize(pr).ci == "success"
+    # Posted once, not on every run.
+    row = dash.summarize(_titled("Read a file", status=posts["PR title"]))
+    assert dash.title_change(row) is None
+
+
+def test_a_fixed_title_clears_its_status_and_a_good_one_gets_none() -> None:
+    good = "[fix] ISO: read a damaged UDF directory"
+    row = dash.summarize(_titled(good, status=("failure", "Start the title with x")))
+    assert row.next == "merge"
+    change = dash.title_change(row)
+    assert change is not None and change[0] == "success"
+    assert dash.title_change(dash.summarize(_titled(good, status=change))) is None
+    assert dash.title_change(dash.summarize(_titled(good))) is None
+
+
+def test_a_bot_s_title_is_its_tool_s() -> None:
+    pr = _titled("Bump pyo3 from 0.29 to 0.30")
+    pr["author"] = {"__typename": "Bot"}
+    row = dash.summarize(pr)
+    assert row.title_problem is None and row.next == "merge"
+
+
+def test_the_query_reads_what_the_title_check_needs() -> None:
+    assert "author { __typename }" in dash.QUERY
+    assert f'title: context(name: "{dash.TITLE_CONTEXT}")' in dash.QUERY
 
 
 # --- CI, mergeability, stacking ------------------------------------------------------
@@ -1377,8 +1434,8 @@ def test_two_prs_on_one_head_post_one_status(monkeypatch) -> None:
     both = dash.summarize_all(
         [node(1, labels=("ok:opus",)), node(2, labels=("ok:opus",))]
     )
-    assert [(r.number, c) for r, c in dash.status_posts(both)] == [
-        (1, ("success", "1/1 approvals: opus"))
+    assert [(n, r.number, c) for n, r, c in dash.status_posts(both)] == [
+        ("approvals", 1, ("success", "1/1 approvals: opus"))
     ]
 
 
@@ -1431,7 +1488,7 @@ def test_the_current_status_is_read_past_the_rollup_s_first_contexts() -> None:
     row = dash.summarize(pr)
     assert row.status == ("failure", "0/1 approvals; needs opus")
     assert dash.status_change(row) is None
-    assert 'status { context(name: "approvals") { state description } }' in dash.QUERY
+    assert 'context(name: "approvals") { state description }' in dash.QUERY
 
 
 def test_a_commit_at_github_s_status_cap_is_left_as_it_is(monkeypatch, capsys) -> None:
