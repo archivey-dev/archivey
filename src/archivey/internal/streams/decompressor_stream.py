@@ -1113,12 +1113,12 @@ class DecompressorStream(ReadOnlyIOStream):
     ``file_index=False`` keeps the seek points a decode finds but never reads the file's
     own index (restart points without declared seek demand).
     ``find_point(source, target)`` finds the last seek point at or before a decoded
-    offset without decoding, for data whose own framing shows them and has no index
-    (raw LZMA2's chunk headers). It is asked before a seek the decoder does not already
+    offset without decoding, for data whose own framing shows them and has no index (raw
+    LZMA2's chunk headers). It is asked before a seek the decoder does not already
     reach, may move the source, and may return a point the table holds already. Its
     points are as good as decoded ones: where the framing lies, a decode through it
-    raises.
-    ``readable``/``writable``/``write``/``readinto`` come from :class:`ReadOnlyIOStream`.
+    raises. ``readable``/``writable``/``write``/``readinto`` come from
+    :class:`ReadOnlyIOStream`.
 
     A stream ``path`` is borrowed by default (``owns_inner=False``): the archive
     handle / ``SharedView`` stays with the caller. Pipeline stages that wrap a
