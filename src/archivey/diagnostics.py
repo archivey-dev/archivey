@@ -382,9 +382,11 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     :class:`~archivey.exceptions.SourceChangedError` on the first fetch past its end,
     and over HTTP so does an answer that names another size, longer included. Over HTTP
     it is recorded when the server, asked for the size, sends no ``ETag`` or
-    ``Last-Modified``, or redirects. An ``OpenFile`` with ``compression=`` records it
-    too: it is read through fsspec's decompressing file, and archivey checks nothing
-    about the object. Advisory: it
+    ``Last-Modified``, or redirects. On S3 and Google Cloud Storage each request is held
+    to the version seen at open, so it is recorded only when the store or the installed
+    ``s3fs`` or ``gcsfs`` cannot tell that version. An ``OpenFile`` with
+    ``compression=`` records it too: it is read through fsspec's decompressing file, and
+    archivey checks nothing about the object. Advisory: it
     describes how the archive arrives, not its bytes."""
     MEMBER_PATH_REFUSED = "member_path_refused"
     """A member is left out of an ``archivey://`` file system's tree
