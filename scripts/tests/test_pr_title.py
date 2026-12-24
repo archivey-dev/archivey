@@ -29,6 +29,7 @@ _spec.loader.exec_module(pr_title)
         "[fix] macOS packages: list one: the nested kind",
         "[docs] Conversion: design draft (do not merge)",
         "[release] 0.7.0",
+        "[release] Start 0.7.1.dev0 after 0.7.0",
     ],
 )
 def test_a_title_in_the_format_passes(title: str) -> None:
@@ -49,8 +50,11 @@ def test_a_title_in_the_format_passes(title: str) -> None:
         ("[fix] Read a damaged UDF directory", "Name the area"),
         ("[fix] ISO: ", "Name the area"),
         ("[fix] ISO, TAR, ZIP, RAR: refuse a bad name", "at most 3"),
+        ("[fix] ISO,TAR,ZIP,RAR: refuse a bad name", "at most 3"),
+        ("[fix] ISO, : refuse a bad name", "1 to 3 words"),
         ("[fix] Reading a damaged directory now works: UDF", "1 to 3 words"),
         ("[release] ", "Start the title"),
+        ("[release] Release script: write new titles", "with the version"),
     ],
 )
 def test_any_other_title_says_what_to_change(title: str, says: str) -> None:

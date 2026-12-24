@@ -46,13 +46,16 @@ def title_problem(title: str) -> str | None:
     if kind not in TYPES:
         return f"`[{m[1][:20]}]` is not a type; use one of {', '.join(TYPES)}"
     if kind == "release":
-        return None  # It names the version, not an area.
+        # It names the version, not an area. A change to the release script is `ci`.
+        if re.match(r"(Start )?\d+\.\d", title[m.end() :]):
+            return None
+        return "Follow `[release]` with the version: `[release] 0.7.0`"
     areas, colon, what = title[m.end() :].partition(": ")
     if not colon or not what.strip():
         return (
             f"Name the area and a colon after the type: `[{m[1]}] Area: what changes`"
         )
-    names = areas.split(", ")
+    names = areas.split(",")
     if len(names) > MAX_AREAS:
         return f"Name at most {MAX_AREAS} areas, or `Formats` for more"
     if not all(0 < len(name.split()) <= MAX_AREA_WORDS for name in names):
