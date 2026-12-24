@@ -1699,15 +1699,27 @@ def missing_end_record_error(
     return None
 
 
-def local_entry_at(read_at: ReadAt, index: int, offset: int) -> LocalEntry:
+def local_entry_at(
+    read_at: ReadAt, index: int, offset: int, *, damaged_signature: bool = False
+) -> LocalEntry:
     """The local entry at stream ``offset`` as the walk reads it, sizes from a ZIP64
-    extra field included: for a file read listing the members a walk found."""
+    extra field included: for a file read listing the members a walk found.
+    ``damaged_signature`` is for one the walk followed over a damaged signature
+    (``LocalEntry.damaged_signature``): its other fields are read as they are."""
+    if damaged_signature:
+        read_file = read_at
+
+        def read_at(at: int, n: int) -> bytes:
+            data = read_file(at, n)
+            return LOCAL_HEADER_SIGNATURE + data[4:] if at == offset else data
+
     header = read_local_header(read_at, offset, zip64_sizes=True)
     return LocalEntry(
         index=index,
         offset=offset,
         header=header,
         zip64=_has_zip64_extra(header.extra),
+        damaged_signature=damaged_signature,
     )
 
 

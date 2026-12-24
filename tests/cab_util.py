@@ -452,8 +452,11 @@ def checksum(data: bytes, seed: int = 0) -> int:
     return value ^ ul
 
 
-def block_checksum(payload: bytes, decoded_size: int) -> int:
-    return checksum(struct.pack("<HH", len(payload), decoded_size), checksum(payload))
+def block_checksum(payload: bytes, decoded_size: int, reserve: bytes = b"") -> int:
+    """A block's checksum by the MS-CAB rule: the stored bytes, then everything from the
+    stored size to them, the block's reserve area included."""
+    sizes = struct.pack("<HH", len(payload), decoded_size)
+    return checksum(sizes + reserve, checksum(payload))
 
 
 @dataclass
@@ -543,15 +546,16 @@ def write_cab(
     data_start = head_len + folder_len + len(entries)
     folder_records = b""
     data = b""
+    reserve_area = bytes(range(1, data_resv + 1))
     for folder, content in zip(folders, contents, strict=True):
         blocks = _folder_blocks(folder, bytes(content))
         start = data_start + len(data)
         for payload, size in blocks:
-            csum = block_checksum(payload, size) if folder.checksums else 0
+            csum = (
+                block_checksum(payload, size, reserve_area) if folder.checksums else 0
+            )
             data += (
-                struct.pack("<IHH", csum, len(payload), size)
-                + b"\0" * data_resv
-                + payload
+                struct.pack("<IHH", csum, len(payload), size) + reserve_area + payload
             )
         method = _METHODS[folder.method]
         if folder.method in ("lzx", "quantum"):

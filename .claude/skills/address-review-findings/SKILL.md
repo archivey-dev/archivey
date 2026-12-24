@@ -143,7 +143,7 @@ escalation (§6), not a disposition.
 already edits and the fix is proportionate, fix it here — that is a standing ruling
 ([`design-rules.md`](../../../dev-docs/design-rules.md) DR-23), not a scope question to
 re-ask. What is genuinely out of scope is a *sweep*: the same mistake across files this
-PR does not touch, or a rename rippling through specs and archived changes. Split that
+PR does not touch, or a rename rippling through many pages. Split that
 into its own PR.
 
 **A disproven finding is rarely nothing.** The review skill's routing rule runs in this
@@ -270,19 +270,20 @@ Standard repo rules apply — they are not relaxed because the change is review-
   reply which sites you checked — "the same pattern one backend or one call over" is
   one of the commonest finding shapes here.
 - **Check every "every", "all", "never", "always" and "only" you write.** A comment,
-  docstring, spec line or PR description with one of those words is a claim about every
-  path, and the path you were looking at is one of them. Check it against the axes this
-  repo's claims keep failing on — the seven backends (ZIP, 7z, RAR, TAR, ISO, directory,
-  single-file compressors), streaming vs random access, seekable vs non-seekable
-  sources, detection probes vs the reader, and Python 3.11 — or narrow the sentence to
-  what you checked ("the LZMA dictionary is capped" while detection probes ran uncapped).
-- **Contract moves ⇒ spec and docs move with it**, in the same PR. If a fix contradicts
-  `openspec/specs/`, the threat model, or a published doc, that is a §6 escalation, not a
-  silent divergence.
+  docstring, handbook line or PR description with one of those words is a claim about
+  every path, and the path you were looking at is one of them. Check it against the axes
+  this repo's claims keep failing on — the seven backends (ZIP, 7z, RAR, TAR, ISO,
+  directory, single-file compressors), streaming vs random access, seekable vs
+  non-seekable sources, detection probes vs the reader, and Python 3.11 — or narrow the
+  sentence to what you checked ("the LZMA dictionary is capped" while detection probes
+  ran uncapped).
+- **Contract moves ⇒ the handbook page and docs move with it**, in the same PR. If a fix
+  contradicts a handbook guarantee, a rule in a remaining spec, the threat model, or a
+  published doc, that is a §6 escalation, not a silent divergence.
 - **Clean-as-you-go.** Leave touched code in the shape it should have. A deliberate
   shortcut needs a recorded, justified decision.
 - **Consistency across documents.** When you change a claim, grep for every place that
-  states it — the proposal, `design.md`, `tasks.md`, the threat model, spec tables.
+  states it — the proposal, `design.md`, `tasks.md`, the threat model, handbook tables.
   Fixing only the copy the finding named leaves the source of it.
 - **Re-read the comments around every hunk before you push.** The largest finding category
   in this repo's reviews is comments that no longer match the code: one naming a call site
@@ -382,18 +383,18 @@ onto the person you are asking.
   it's fine" — that is a disproven finding, §2, and belongs in a reply).
 - The fix requires a **product or contract call** that no rule in
   [`dev-docs/design-rules.md`](../../../dev-docs/design-rules.md) settles: a VISION
-  trade-off, a spec that would have to change, a public-API shape, a threat-model residual
-  moving between "closed" and "accepted".
-- Two authoritative sources **conflict** (spec vs docs vs code), which is the standing
-  pause-and-ask rule.
+  trade-off, a guarantee that would have to change, a public-API shape, a threat-model
+  residual moving between "closed" and "accepted".
+- Two authoritative sources **conflict** (handbook or remaining spec vs docs vs code),
+  which is the standing pause-and-ask rule.
 - The fix is **out of proportion** to the PR and you want a scope ruling.
 - The fix makes an operation **significantly more expensive** at run time to cover a
   corner case: for example, re-decoding a whole member, an extra pass over the archive,
   or holding much more in memory (maintainer, 2026-11-03). Measure the cost, and ask
   before you push it.
 
-**Do not escalate** routine implementation choices, anything the specs or the design rules
-already settle, or questions manufactured to look thorough.
+**Do not escalate** routine implementation choices, anything the handbook or the design
+rules already settle, or questions manufactured to look thorough.
 
 ### Decision packet (required escalate shape)
 
@@ -452,12 +453,13 @@ Once the round is done, the PR should record what happened to every finding.
   An open thread also blocks the merge. The `main-rules` ruleset requires conversation
   resolution (maintainer, 2026-10-27), so every unresolved review thread blocks, whatever
   its tier and whoever wrote it: a 💡, 📚 or 🎉 annotation, a disproven finding, and an
-  outdated thread too. Each one gets its reply. With the GitHub connector tool, not raw
-  `gh api`, resolve what you fixed, the annotations, a split-off once its PR or issue is
-  linked, and anything the maintainer settled on the thread. Everything else, a
-  disproven, not reproduced or won't-fix finding included, stays open for the maintainer
-  to read and resolve (maintainer, 2026-11-03: a false finding can hint at another
-  problem); name each one in your summary. If a merge is refused with every thread resolved, check that the
+  outdated thread too. Each one gets its reply. Resolve what you fixed, the annotations,
+  a split-off once its PR or issue is linked, and anything the maintainer settled on the
+  thread, with the GitHub connector tool or, in a session without it, with `gh api`
+  ("Without the connector tools" below). Everything else, a disproven, not reproduced or
+  won't-fix finding included, stays open for the maintainer to read and resolve
+  (maintainer, 2026-11-03: a false finding can hint at another problem); name each one
+  in your summary. If a merge is refused with every thread resolved, check that the
   ruleset still has that requirement.
 - **Say what you did not do, and why.** Split-off and disproven findings get a line each.
 - **Attribute every settled decision to the maintainer** (§6). A bullet decided by a human
@@ -555,12 +557,13 @@ dashboard puts nothing on: it shows `rounds`, and the maintainer decides. A rech
 label you take off after Opus approved stays off.
 
 **After an approving verdict with CI green**, turn on squash auto-merge
-(`enable_pr_auto_merge`, the connector tool, not `gh pr merge` or raw `gh api`) for a
-PR whose reviews approved (on standard and deep, after the Opus pass approves; on deep,
-after a second model's review approves too), unless it is one of the few the maintainer
-merges. Decide with the tier script as the pull request's base branch has it (the same
-ref `risk-label.yml` uses), never the pull request's copy, and never from the labels
-alone (a label can be removed, and a fork's pull request gets none):
+(`enable_pr_auto_merge`, the connector tool, or its `gh api` call below; never
+`gh pr merge`) for a PR whose reviews approved (on standard and deep, after the Opus
+pass approves; on deep, after a second model's review approves too), unless it is one of
+the few the maintainer merges. Decide with the tier script as the pull request's base
+branch has it (the same ref `risk-label.yml` uses), never the pull request's copy, and
+never from the labels alone (a label can be removed, and a fork's pull request gets
+none):
 
 ```bash
 base=main  # the pull request's base branch
@@ -579,3 +582,32 @@ fixed, or the merge queue will not take the PR (the rule is in the list above). 
 you cannot resolve yet, such as an escalated question or a finding you disproved, did not
 reproduce or will not fix (the maintainer reads and resolves those), keeps the PR out of
 the queue until it is answered, which is the intent: auto-merge stays pending until then.
+
+**Without the connector tools**, resolve threads and turn on auto-merge with `gh api`
+(maintainer, 2026-12-24). In a Claude Code cloud session the calls are these; the first
+lists the threads with their comment ids:
+
+```bash
+gh api repos/archivey-dev/archivey/pulls/<PR>/ccr/review_threads
+gh api -X POST repos/archivey-dev/archivey/pulls/<PR>/ccr/comments/<comment id>/resolve
+gh api -X PUT repos/archivey-dev/archivey/pulls/<PR>/ccr/auto_merge -f merge_method=squash
+```
+
+Those `ccr` paths exist only behind that session's proxy; anywhere else they answer 404.
+Any other session (Codex, Cursor, a GitHub Actions job) uses GitHub's GraphQL API, which
+the cloud session's proxy refuses in turn. The first call lists the thread ids:
+
+```bash
+gh api graphql -F n=<PR> -f query='query($n: Int!) {
+  repository(owner: "archivey-dev", name: "archivey") { pullRequest(number: $n) {
+    id reviewThreads(first: 100) { nodes {
+      id isResolved path comments(first: 1) { nodes { body } } } } } } }'
+gh api graphql -f id=<thread id> -f query='mutation($id: ID!) {
+  resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }'
+gh api graphql -f id=<pull request id> -f query='mutation($id: ID!) {
+  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) {
+    pullRequest { number } } }'
+```
+
+What you may resolve, and which pull requests you may queue, does not change with the
+tool.

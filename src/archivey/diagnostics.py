@@ -429,6 +429,16 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     The context (``SalvageScanContext``, ``method="content"``) says where the
     content starts and which fields no check covers. Reported once per member, at
     listing, in place of ``MEMBER_FOUND_BY_SCAN``. Salvage only."""
+    MEMBER_HIDDEN = "member_hidden"
+    """A reader opened with ``ArchiveyConfig(salvage=...)`` listed this member of an
+    archive that reads whole without it: its header is in the file, but the archive's
+    own index leaves it out, so the format's usual tools do not show it. For a ZIP, a
+    local header no entry of the central directory points at: an archive with another
+    one appended to it, or an entry a tool deleted from the directory alone. The
+    context (``SalvageScanContext``, ``method="unlisted_header"``) says where the
+    header is. In a damaged archive the code is ``MEMBER_FOUND_BY_SCAN`` instead, since
+    the damage may be why nothing lists the member. Reported once per member, at
+    listing. Salvage only."""
     # No per-member extraction outcome has a code here. Extraction returns a structured
     # per-item report, so ``ExtractionResult`` is the sole carrier of those facts — see
     # the placement clause in ``openspec/specs/diagnostics``.
@@ -563,6 +573,8 @@ DiagnosticCodeStr = Literal[
     "salvage-unavailable",
     "member_name_unknown",
     "member-name-unknown",
+    "member_hidden",
+    "member-hidden",
     # The codes merged in 0.6.0 (``_MERGED_IN_0_6``), which convert with a warning
     # through the 0.6 series; 0.7.0 drops them.
     "scan_directory_vanished",
@@ -824,7 +836,10 @@ class ArchiveEofContext(_JsonSafeContext):
       end-of-central-directory record and its declared comment, ``"cpio"`` for the
       CPIO trailer, ``"lha"`` for an LHA archive's end byte, ``"arj"`` for an ARJ
       archive's end header (where the scan covers 64 KiB and also allows the DOS
-      end-of-file byte 0x1A) and ``"dmg"`` for the end of an encrypted DMG image's last
+      end-of-file byte 0x1A), ``"cab"`` for the end a cabinet's header declares (a
+      signature the header places after it is skipped), ``"xar"`` for the furthest byte
+      a XAR or ``.pkg`` table of contents names (a stapled notarization ticket is
+      skipped) and ``"dmg"`` for the end of an encrypted DMG image's last
       encrypted block; a format plugin names its own format. ``observed_bytes`` is that
       byte's offset past the end. RAR emits one per volume, and its offset counts from
       that volume's end block, unlike member offsets, which count across the whole set;
@@ -1289,6 +1304,8 @@ class SolidReopenContext(_JsonSafeContext):
     how much of what this open decompressed an earlier open on the same reader had
     already decompressed: the part of the solid block before the member, and the
     member's own bytes only when an earlier open decompressed them for another member.
+    On a 7z archive, a member whose stream is still open counts as decompressed to its
+    end, since it may still be read that far.
     """
 
     kind: Literal["solid_reopen"] = "solid_reopen"
@@ -1534,8 +1551,8 @@ class UnexpectedNameDuplicateContext(_JsonSafeContext):
     """A member has the name of an earlier member in a format whose layout gives no
     way to repeat a name, so no writer produced it (``MEMBER_NAME_DUPLICATE_UNEXPECTED``).
 
-    ``format`` names the format whose rule it breaks (``"cab"``). Names are compared
-    after normalization, as the listing presents them. The member also reports
+    ``format`` names the format whose rule it breaks (``"cab"`` or ``"xar"``). Names are
+    compared after normalization, as the listing presents them. The member also reports
     ``MEMBER_NAME_DUPLICATE`` with :class:`NameDuplicateContext`, which names the
     earlier member; this code adds that the format allows no repeat, and
     ``DiagnosticPolicy.STRICT`` raises on it.
@@ -1612,7 +1629,8 @@ class ReaderDisagreementContext(_JsonSafeContext):
 class SalvageScanContext(_JsonSafeContext):
     """A salvage search found a member past damage (``MEMBER_FOUND_BY_SCAN``), or
     the walk reached it from a member the search found, or content no header names
-    (``MEMBER_NAME_UNKNOWN``).
+    (``MEMBER_NAME_UNKNOWN``), or a member an undamaged archive's index leaves out
+    (``MEMBER_HIDDEN``).
 
     ``format`` is the archive format's name. ``method`` says how the member was
     found:
@@ -1636,7 +1654,10 @@ class SalvageScanContext(_JsonSafeContext):
       which only salvage goes on to after a volume that ended in damage;
     - ``"stream_segment"``: a member the walk reached without a search in a later
       segment of a compressed stream, after compressed bytes the codec could not
-      decode (``RegionSkippedContext`` with ``reason="undecodable"``).
+      decode (``RegionSkippedContext`` with ``reason="undecodable"``);
+    - ``"unlisted_header"`` (``MEMBER_HIDDEN``): the same search as
+      ``"header_search"``, over the bytes of an undamaged archive that nothing it lists
+      accounts for (for ZIP, a local header the central directory leaves out).
 
     ``offset`` is where the member's header starts, counted from the start of its
     layer (``RegionSkippedContext.layer``), and in a multi-volume set from the start
@@ -1653,15 +1674,17 @@ class SalvageScanContext(_JsonSafeContext):
     then counts from the segment's first byte, not from the stream's start.
 
     ``confirmed`` is ``True`` when the header after the member's data passes the same
-    checks, or is the format's clean end. A format whose headers carry a 32-bit check
-    confirms a header by that check alone: RAR5 by its CRC-32, while RAR 1.5-4, with
-    a CRC16, needs the position after the data. A header that fails its own check is
-    confirmed only when the walk follows its sizes to a position that confirms, and
-    the message says so. For 7z, ``confirmed`` is ``True`` when a CRC-32 confirmed the
-    end header used. An unconfirmed member's sizes are checked by nothing, so its
-    data may run into other members' bytes. A ``"held_link"`` member has size 0 and
-    no data of its own, and the normal walk read its header whole: ``confirmed`` is
-    ``False`` only because the header after it is the damage.
+    checks, or is the format's clean end. For ZIP, whose headers carry no check, it is
+    ``True`` when a ZIP record follows the member's data, when the data ends exactly
+    where the searched bytes do, or when stored data matches its CRC-32. A format whose
+    headers carry a 32-bit check confirms a header by that check alone: RAR5 by its
+    CRC-32, while RAR 1.5-4, with a CRC16, needs the position after the data. A header
+    that fails its own check is confirmed only when the walk follows its sizes to a
+    position that confirms, and the message says so. For 7z, ``confirmed`` is ``True``
+    when a CRC-32 confirmed the end header used. An unconfirmed member's sizes are
+    checked by nothing, so its data may run into other members' bytes. A ``"held_link"``
+    member has size 0 and no data of its own, and the normal walk read its header whole:
+    ``confirmed`` is ``False`` only because the header after it is the damage.
 
     ``unchecked`` names the fields no check covers. For a format that searches for
     member headers it always holds ``"position"``: nothing says the member belongs at
@@ -1685,6 +1708,7 @@ class SalvageScanContext(_JsonSafeContext):
         "content",
         "next_volume",
         "stream_segment",
+        "unlisted_header",
     ] = "header_search"
     offset: int = 0
     confirmed: bool = False
@@ -1851,6 +1875,7 @@ _CODE_CONTEXT_KINDS: Mapping[DiagnosticCode, str | tuple[str, ...]] = MappingPro
         DiagnosticCode.ARCHIVE_REGION_SKIPPED: "region_skipped",
         DiagnosticCode.SALVAGE_UNAVAILABLE: "salvage_unavailable",
         DiagnosticCode.MEMBER_NAME_UNKNOWN: "salvage_scan",
+        DiagnosticCode.MEMBER_HIDDEN: "salvage_scan",
     }
 )
 
@@ -1905,6 +1930,7 @@ _CODE_GROUPS: Mapping[DiagnosticCode, DiagnosticGroup] = MappingProxyType(
         DiagnosticCode.EMPTY_ARCHIVE: DiagnosticGroup.DETECTION,
         DiagnosticCode.MEMBER_FOUND_BY_SCAN: DiagnosticGroup.SALVAGE,
         DiagnosticCode.MEMBER_NAME_UNKNOWN: DiagnosticGroup.SALVAGE,
+        DiagnosticCode.MEMBER_HIDDEN: DiagnosticGroup.SALVAGE,
         DiagnosticCode.ARCHIVE_REGION_SKIPPED: DiagnosticGroup.SALVAGE,
         DiagnosticCode.SALVAGE_UNAVAILABLE: DiagnosticGroup.SALVAGE,
     }
@@ -2027,11 +2053,11 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deli
   Their sibling ``MEMBER_NAME_DUPLICATE_UNEXPECTED`` is **in** the set: it reports a
   repeated name only in a format with no way to repeat one (CAB), where no writer
   makes the shape (maintainer, 2026-11-11).
-- ``MEMBER_FOUND_BY_SCAN``, ``MEMBER_NAME_UNKNOWN``, ``ARCHIVE_REGION_SKIPPED`` and
-  ``SALVAGE_UNAVAILABLE`` — recorded only when the caller turned salvage on,
-  which lists past damage on purpose. ``STRICT`` would stop the salvage listing at its
-  first found member. The damage itself still raises at the end of the listing, as
-  without salvage.
+- ``MEMBER_FOUND_BY_SCAN``, ``MEMBER_NAME_UNKNOWN``, ``MEMBER_HIDDEN``,
+  ``ARCHIVE_REGION_SKIPPED`` and ``SALVAGE_UNAVAILABLE`` — recorded only when the caller
+  turned salvage on, which lists past damage, and what an index leaves out, on purpose.
+  ``STRICT`` would stop the salvage listing at its first found member. The damage itself
+  still raises at the end of the listing, as without salvage.
 
 ``ARCHIVE_UNREAD_SESSION`` is **in** the set, as ``ARCHIVE_UNLISTED_DATA`` is: the
 listing leaves out a filesystem the file holds, which another reading of the same file
@@ -2100,6 +2126,7 @@ _SHARED_KIND_DISCRIMINATORS: Mapping[DiagnosticCode, tuple[str, frozenset[str]]]
                 ),
             ),
             DiagnosticCode.MEMBER_NAME_UNKNOWN: ("method", frozenset({"content"})),
+            DiagnosticCode.MEMBER_HIDDEN: ("method", frozenset({"unlisted_header"})),
             DiagnosticCode.ENCODING_ARGUMENT_UNUSED: (
                 "argument",
                 frozenset({"encoding"}),
