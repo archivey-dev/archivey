@@ -23,6 +23,6 @@ High-value paths inside it:
 
 - `openspec/changes/sevenzip-native-reader/` and
   `openspec/changes/rar-native-metadata-reader/` (+ `docs/*-native-reader-design.md`) —
-  the native-parser designs this repo's `format-7z` / `format-rar` specs follow.
+  the native-parser designs this repo's 7z and RAR readers follow.
 - `src/archivey/` — the v1 source this repo was ported from.
 - `tests/` — the declarative test harness and fixtures.

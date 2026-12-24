@@ -24,9 +24,9 @@ from typing import Any
 
 import pytest
 
-from archivey import open_archive
+from archivey import open_archive, open_stream
 from archivey.config import ProcessIsolation
-from archivey.exceptions import ArchiveyError
+from archivey.exceptions import ArchiveyError, TruncatedError
 from archivey.internal.config import AcceleratorMode, StreamConfig
 from archivey.internal.streams.codecs import (
     Codec,
@@ -730,6 +730,32 @@ def test_a_damaged_second_stream_start_keeps_the_first_stream(
     assert expected == 200_000
     source = NonSeekableBytesIO(damaged) if pipe else io.BytesIO(damaged)
     assert _prefix(source, Codec.LZOP, size) == (expected, "CorruptionError")
+
+
+def test_small_reads_of_a_cut_lz4_frame_get_every_decoded_byte() -> None:
+    """python-lz4 asks for input once it has taken what it was given, also while it
+    holds output past ``max_length``. In a frame cut right after a block that output
+    comes before the ``TruncatedError``, as it does for one large read."""
+    lz4_frame = pytest.importorskip("lz4.frame")
+    data = b"".join(b"line %d\n" % i for i in range(20_000))[:150_000]
+    # Without a checksum the frame ends with a 4-byte end mark: cut before it.
+    raw = lz4_frame.compress(data)[:-4]
+
+    def delivered(n: int) -> int:
+        got = b""
+        with (
+            open_stream(io.BytesIO(raw), format="lz4", seekable=True) as stream,
+            pytest.raises(TruncatedError),
+        ):
+            while True:
+                chunk = stream.read(n)
+                assert chunk, "a cut frame ended with no error"
+                got += chunk
+        assert got == data[: len(got)]
+        return len(got)
+
+    assert delivered(1 << 20) == len(data)
+    assert delivered(1000) == len(data)
 
 
 def _flip(blob: bytes, at: int) -> bytes:

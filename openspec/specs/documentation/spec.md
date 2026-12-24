@@ -118,9 +118,11 @@ defaults, and the zipfile/tarfile equivalents, linking to the full pages), openi
 archive, choosing how to read, extracting, security,
 errors and diagnostics, the command line, formats/extras, migration, philosophy, how
 the library works and how it is built (`how-it-works.md` and `how-it-is-built.md`,
-after philosophy), the API reference, and acknowledgements. Each page SHALL do one
-job, stated in its opening lines. A published page SHALL NOT link to a path outside `docs/`;
-where maintainer depth is worth preserving the link MUST be an absolute
+after philosophy), the API reference, versioning and stability (`versioning.md`: what
+each kind of release may change, and what is not part of the public API), and
+acknowledgements. Each page SHALL do one job, stated in its opening lines. A published
+page SHALL NOT link to a path outside `docs/`; where maintainer depth is worth
+preserving the link MUST be an absolute
 `https://github.com/archivey-dev/archivey/blob/main/…` URL.
 
 #### Scenario: docs information architecture

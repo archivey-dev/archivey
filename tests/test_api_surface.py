@@ -2,7 +2,7 @@
 
 ``dev-docs/api-surface.txt`` is how a pull request shows that it changes the public API,
 and ``scripts/release/release.py notes`` reads the same lines to say whether a release can be a
-patch (``docs/how-it-is-built.md`` §Versioning and stability).
+patch (``docs/versioning.md``).
 """
 
 from __future__ import annotations

@@ -416,6 +416,19 @@ def test_7z_lzma1_with_one_zero_byte_after_it_reads(
 
 
 @requires_binary("7z")
+def test_7z_lzma1_with_an_end_marker_and_one_zero_byte_is_corrupt(
+    tmp_path: Path, payload: bytes
+) -> None:
+    raw = _7zip(tmp_path, payload, "-t7z", "-mhc=off", "-m0=LZMA:eos")
+    packed, props = _7z_coder_stream(raw)
+    coder = _coder(_LZMA, props=props)
+    blob = _codec_archive([coder], [len(payload)], packed, payload)
+    assert _outcome(blob) == _ok(payload)
+    blob = _codec_archive([coder], [len(payload)], packed + bytes(1), payload)
+    _assert_surplus(_outcome(blob))
+
+
+@requires_binary("7z")
 def test_7z_lzma1_with_a_cut_size_is_corrupt(
     sz_lzma1: tuple[bytes, bytes], payload: bytes
 ) -> None:
