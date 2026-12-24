@@ -144,3 +144,22 @@ conflicts rather than open space.
   2026-10-31, in the thread that ran the corpus. The STRICT promise in decision 4 becomes:
   a member either extracts to the same portable result on every OS or is refused, and
   refusal also covers names that read as another name on another OS.
+
+## Amendment (2026-12-24): one spelling for each entry
+
+- **A run uses one spelling for each entry the disk keeps.** Where the filesystem makes
+  two spellings one entry, every later member is written and reported under the spelling
+  this run used first (`internal/spellings.py`), under every policy. Files that the
+  filesystem keeps apart are not affected, so the `STRICT` and `STANDARD` rule in
+  decision 3 is unchanged.
+- **`TRUSTED` with `REPLACE` reports the file it replaced.** `README`, then `readme` on
+  a case-insensitive filesystem left both results `EXTRACTED`, for one file with the
+  second one's content. The first is now `OVERWRITTEN`. There is still no collision
+  event.
+- **Why.** The run's records are by path, and each one that a case variant could miss
+  had been repaired on its own, by file identity, after the write. In 2026-12, 12,000
+  random archives extracted to a case-insensitive Linux disk still gave 188 untrue
+  results. Settling the spelling before the write gave none, and removed the repairs.
+- **Ruling.** The maintainer chose "Rework and add tests", with the changed `TRUSTED`
+  report, on 2026-12-23, on the decision card in the thread that explored how names that
+  differ in case are handled.

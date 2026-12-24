@@ -317,14 +317,17 @@ class SegmentedStream(ReadOnlyIOStream):
         except CorruptionError as exc:
             # TruncatedError included: a segment's decode that ends on damage.
             if not from_source_callback(exc):
+                # A later read can raise the kept error again, from a decoder
+                # already given back: the bit is the first raise's. Finding it may
+                # read the source, and a read that raises there keeps nothing here:
+                # the next read meets the failure again and looks again.
+                if number not in self._failed_bits:
+                    bit, decoded = self._unit_bit(number), self._unit_decoded(number)
+                    self._failed_decoded[number] = decoded
+                    self._failed_bits[number] = bit
                 self._failure = (number, exc)
                 if number not in self._failed_at or offset < self._failed_at[number][0]:
                     self._failed_at[number] = (offset, KeptError.of(exc))
-                # A later read can raise the kept error again, from a decoder
-                # already given back: the bit is the first raise's.
-                if number not in self._failed_bits:
-                    self._failed_bits[number] = self._unit_bit(number)
-                    self._failed_decoded[number] = self._unit_decoded(number)
                 if number > 1:
                     # Its decoder is spent: nothing feeds it again, and a read that
                     # comes back restarts from a seek point (module docstring).
