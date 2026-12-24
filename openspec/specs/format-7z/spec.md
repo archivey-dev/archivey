@@ -71,6 +71,7 @@ parser limit, separate from this budget.
 | `NumUnpackStreams` (or the sum across folders) greater than the header buffer size | `CorruptionError` at parse; no giant `* count` allocation |
 | Pack-stream, folder, unpack-stream, or file count greater than the header buffer size | `CorruptionError` at parse |
 | Legitimate archive whose header is large enough for its file count | Parse succeeds; listing still subject to `ListingLimits` |
+| A header section that holds more than 4096 properties | `CorruptionError` at parse |
 | Folder, unpack-stream, or file count over `listing_limits.max_members` | `ResourceLimitError` at parse (`open_archive`), including `stream_members()` |
 | `listing_limits.max_members is None` (`UNLIMITED`) | Header-size bound only; a large honest archive opens |
 | Plain, encoded or encrypted header, under `max_members`, whose names weigh more than `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` at `open_archive`, including `stream_members()` |

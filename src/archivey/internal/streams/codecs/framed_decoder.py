@@ -31,6 +31,7 @@ from archivey.internal.streams.decompressor_stream import (
     near_stream_magic,
     release_decoder,
 )
+from archivey.internal.streams.streamtools.binaryio import resolve_seek
 from archivey.types import BlockStart
 
 if TYPE_CHECKING:
@@ -918,21 +919,18 @@ class _ReopenedInput(io.RawIOBase):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._check_open()
-        if whence == io.SEEK_CUR:
-            offset += self._position
-        elif whence == io.SEEK_END:
-            source = self._source
-            back = source.tell()
-            try:
-                offset += source.seek(0, io.SEEK_END) - self._start
-            finally:
-                source.seek(back)
-        elif whence != io.SEEK_SET:
-            raise ValueError(f"invalid whence {whence}")
-        if offset < 0:
-            raise ValueError("negative seek position")
-        self._position = offset
-        return offset
+        self._position = resolve_seek(
+            offset, whence, pos=self._position, end=self._length
+        )
+        return self._position
+
+    def _length(self) -> int:
+        source = self._source
+        back = source.tell()
+        try:
+            return source.seek(0, io.SEEK_END) - self._start
+        finally:
+            source.seek(back)
 
     @override
     def readinto(self, buffer: Any) -> int:
