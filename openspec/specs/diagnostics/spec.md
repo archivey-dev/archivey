@@ -750,7 +750,7 @@ itself, and re-emitting would buy a duplicate record rather than a stop.
 
 On a solid RAR, every `open()` decodes its member's run from the run's start. On a 7z
 folder, one does unless it goes on from the decoder an earlier `open()` left
-(`format-7z`, "Keep the last folder's decoder between opens"). The system SHALL emit
+(7z's handbook page, "Kept decoder rules"). The system SHALL emit
 `SOLID_OPEN_REDECOMPRESSES` with a `SolidReopenContext` when an `open()` on a reader
 would decode again bytes an earlier `open()` on the same reader decoded. `bytes_again`
 SHALL be the part of the member's prefix this open decodes that an earlier open decoded,
