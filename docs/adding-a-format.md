@@ -17,7 +17,7 @@ and it is not public.
 
 !!! warning "Experimental"
     `archivey.formats` is experimental and outside the
-    [stability policy](how-it-is-built.md#versioning-and-stability): any release, a patch
+    [stability policy](versioning.md): any release, a patch
     release included, may change or remove it with no deprecation warning first. So may
     the name that exists only for it, `FormatPolicy.replace`. A program that calls
     `register_format()` itself should pin the exact archivey version it is tested with

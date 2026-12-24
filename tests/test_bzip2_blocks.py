@@ -3,7 +3,7 @@ block's CRC, a damaged block gives none of its bytes, and every block checked is
 seek point.
 
 Spec ``compressed-streams`` §"In-house decoders hand back their bytes before an error"
-and ``seekable-decompressor-streams`` §"bzip2 uses its blocks".
+and ``dev-docs/formats/bzip2.md`` §2.3.
 """
 
 from __future__ import annotations

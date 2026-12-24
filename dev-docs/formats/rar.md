@@ -2349,7 +2349,7 @@ need `-qo+` or live AUTO; the gap and what would close it are in
   `archivey-dev` `rar-native-metadata-reader` exploration; the RAR3 SHA-1 string-to-key and
   Unicode filename decompression are adapted from `rarfile` 4.3 under the ISC licence
 - Specs: [`format-rar`](../../openspec/specs/format-rar/spec.md) ·
-  [`access-mode-and-cost`](../../openspec/specs/access-mode-and-cost/spec.md) ·
+  [`access-modes.md`](../topics/access-modes.md) ·
   [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
   [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md)
 - Code: `internal/backends/rar/parser.py` (picks the walk, volumes) · `rar/rar3.py` and
