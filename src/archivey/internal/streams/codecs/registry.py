@@ -425,7 +425,7 @@ def _prepared_backend(
         # SlicingStream view), because codec backends address the source with absolute
         # offsets — the seekable XZ/lzip index, stdlib gzip's rewind — and would
         # otherwise read the wrong bytes. Streams at position 0 pass through unchanged
-        # (see the stream-position contract in ``format-detection``). Expected to be a
+        # (``dev-docs/topics/detection.md``, Guarantees). Expected to be a
         # no-op for every caller today: ``open_stream`` rebases its source first, and the
         # readers hand in views that start at 0. It stays for a direct caller that does
         # not.

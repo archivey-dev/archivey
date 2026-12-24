@@ -133,7 +133,8 @@ loop; count the results that come back `ArchiveFormat.BROTLI`.
 - `src/archivey/internal/streams/codecs.py` — `_PROBE_PREFIX`, `_decodes_sample`,
   `BrotliCodec.content_probe`, and the zlib / LZMA-Alone gates to compare against
 - `src/archivey/internal/detection.py` — where the probe result becomes the answer
-- `openspec/specs/format-detection/spec.md` — the normative probe requirements
+- the `format-detection` spec, since replaced by `dev-docs/topics/detection.md` — the
+  normative probe requirements
 - `openspec/changes/archive/…/sfx-format-detection/design.md` — the measurements above in
   their original context, and why scan-before-probe was chosen over probe tuning
 - `dev-docs/threat-model.md` O10

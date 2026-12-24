@@ -74,9 +74,9 @@ needle hit suppresses the content probes; a weak one does not.
 
 **The cue does two jobs, and only one of them is about cost.** Deciding whether to spend
 the scan window is a cost question (§3). Suppressing the content probes, which only a
-`STRONG` cue does, is a correctness one, recorded in
-[`format-detection`](../../openspec/specs/format-detection/spec.md) §"Executable-looking
-prefixes must not silently become a wrong stream format" and settled by measurement in the
+`STRONG` cue does, is a correctness one, a guarantee on
+[`detection.md`](detection.md) ("A program with no archive inside is not taken for a
+compressed stream") and settled by measurement in the
 archived `sfx-format-detection` design. The failure that one prevents is not a wrong *error* but
 a wrong *success*: a content probe claims a stream codec on a stub, and `open_archive`
 returns a fabricated single-file member — `installer.uncompressed` — with no complaint. So
@@ -85,8 +85,8 @@ outright: it is not a compressed stream, and saying so costs nothing.
 
 It has to be graded rather than a flat "skip probing executables", because two or four
 bytes are not proof. Refusing a probe on a bare `MZ` would reject a genuine Brotli stream
-whose first bytes happen to look executable, and the spec forbids fixing that by tightening
-the probe instead: measured, a 16× larger prefix moves the false-positive rate 8.27% →
+whose first bytes happen to look executable, and tightening the probe instead costs real
+files: measured, a 16× larger prefix moves the false-positive rate 8.27% →
 8.13%, and demanding decoded output loses real streams roughly one for one.
 
 Worth knowing what the measurements did **not** show. Real PE binaries do not trip the
@@ -145,13 +145,16 @@ DLL with nothing appended past its sections other than a certificate never pays;
 other bytes there (an unstripped MinGW build's symbol table, padding, debug data) pays the
 read and is declined. The six `PK\x05\x06`
 false positives of §4 are ELF, so the gate excludes them, and the record checks
-(`zip.parser.confirm_tail_record`) reject them anyway. A remote source pays one more round
-trip on a gated file. The hit reports the base the end record implies as
-`payload_offset`, which is 0 for a ZIP whose offsets count from the start of the file,
-so `FormatInfo.prefixed`, not the offset, says that detection found a prefix. It is
-`False` for an answer taken from the name, which comes with no search on a file that gives no
-cue, and after a search that was off or missed on an executable. ELF, Mach-O and non-executables (a
-JPEG with a ZIP appended) still get no tail probe.
+(`zip.parser.confirm_tail_record`) reject them anyway: one disk, equal entry counts
+above zero, no ZIP64 placeholder, a central header where the record says the directory
+starts, and a local header at or past the overlay start where that central header
+points. A remote source pays one more round trip on a gated file. The hit reports the
+base the end record implies as `payload_offset`, which is 0 for a ZIP whose offsets
+count from the start of the file, so `FormatInfo.prefixed`, not the offset, says that
+detection found a prefix. It is `False` for an answer taken from the name, which comes
+with no search on a file that gives no cue, and after a search that was off or missed on
+an executable. ELF, Mach-O and non-executables (a JPEG with a ZIP appended) still get no
+tail probe.
 
 ## 4. Validate the hit, do not trust the magic
 
@@ -169,6 +172,9 @@ structural match and open at a decoy; they now call the same validators.
 ZIP's other two magics are deliberately **not** needles;
 [`formats/zip.md`](../formats/zip.md) §2.1 has the reasoning, which is ZIP's own. The survey
 below is the evidence behind it.
+
+A validator sees the candidate from its own first byte, not from the start of the
+source, so its offsets are the format's own.
 
 Validators return a `HitOutcome` rather than a boolean, so a later policy can treat a
 damaged-but-identified payload as identified without changing any signature. `VALID_SHORT`
@@ -305,7 +311,7 @@ behaviour a test holds.
 | ZIP self-corrects from the tail, so a decoy hit does not move the answer (§5) |
 | 7z and RAR are opened *at* the offset, and a format with no stub story refuses one (§5) |
 | The shapes in §1 detect end to end: `zipapp`, a shebang concatenation, a real SFX |
-| An uncued prefix (JPEG polyglot) is **not** detected — the §6 gap |
+| An uncued prefix (JPEG polyglot) is detected inside the window, and not past it (§6) |
 | Among CRC-valid 7z hits, one that ends exactly at EOF beats an earlier one that ends short |
 
 **Building fixtures.** Most stubs here are synthetic — `MZ` plus filler, a seven-byte ELF
@@ -319,8 +325,8 @@ the full stub matrix is task 4.3 of `prefixed-archive-detection`.
 
 ## 9. References
 
-- Specs: [`format-detection`](../../openspec/specs/format-detection/spec.md) · the
-  budget: [`detection.md`](detection.md) Guarantees and §4.1
+- What callers can rely on, and the budget: [`detection.md`](detection.md) Guarantees
+  and §4.1
 - Archived undone: `openspec/changes/archive/2026-11-05-prefixed-archive-detection/` (the four implementation blocks;
   Block 1 ships today; Block 2 and `prefix_kind` were struck on 2026-09-25) · shipped:
   `openspec/changes/archive/2026-11-11-pe-aware-sfx-location/` (a PE's layout: `prefixed`,
