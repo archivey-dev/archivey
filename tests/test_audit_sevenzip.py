@@ -439,7 +439,7 @@ def test_too_many_key_rounds_are_unsupported_not_a_wrong_password(
     )
     with open_archive(_bio(_archive(packed, header)), password=password) as reader:
         (member,) = reader.members()
-        assert reader.info.is_encrypted
+        assert member.is_encrypted
         with pytest.raises(UnsupportedFeatureError, match="NumCyclesPower 25"):
             reader.read(member)
 
