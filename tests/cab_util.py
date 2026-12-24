@@ -13,6 +13,7 @@ Layout from the Microsoft Cabinet Format specification (MS-CAB) and libmspack.
 from __future__ import annotations
 
 import heapq
+import itertools
 import struct
 import zlib
 from collections.abc import Iterable, Sequence
@@ -587,3 +588,167 @@ def write_cab(
         )
     head += set_names
     return head + folder_records + entries + data
+
+
+# ── Sets ─────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class _Block:
+    folder: int
+    payload: bytes
+    size: int
+    at: int
+    """Where its payload starts among all the payloads of the set."""
+    out: int
+    """Where its output starts in its folder."""
+
+
+def write_cab_set(
+    files: Sequence[CabFile],
+    folders: Sequence[CabFolder] = (CabFolder(),),
+    *,
+    cuts: Sequence[int],
+    names: Sequence[str] | None = None,
+    reserves: Sequence[int] | None = None,
+    set_id: int = 0x1234,
+) -> list[bytes]:
+    """The cabinets of a set holding ``files``, as ``makecab`` splits one.
+
+    ``cuts`` are where the set's stored bytes (every block's, one after another) go on
+    in the next cabinet. A block cut in two has one header in each cabinet, the first
+    with a decoded size of 0. ``reserves`` is each cabinet's reserve size per block.
+    """
+    count = len(cuts) + 1
+    names = names or [f"set{n}.cab" for n in range(1, count + 1)]
+    reserves = reserves or [0] * count
+    contents = [bytearray() for _ in folders]
+    offsets = []
+    for f in files:
+        offsets.append(len(contents[f.folder]))
+        contents[f.folder] += f.data
+    blocks: list[_Block] = []
+    at = 0
+    for number, folder in enumerate(folders):
+        out = 0
+        for payload, size in _folder_blocks(folder, bytes(contents[number])):
+            blocks.append(_Block(number, payload, size, at, out))
+            at += len(payload)
+            out += size
+    edges = [0, *cuts, at]
+    ranges = list(itertools.pairwise(edges))
+
+    def cabinets_of(block: _Block) -> list[int]:
+        end = block.at + max(len(block.payload), 1)
+        return [n for n, (a, b) in enumerate(ranges) if block.at < b and end > a]
+
+    homes = []
+    for f, offset in zip(files, offsets, strict=True):
+        last = offset + max(len(f.data), 1) - 1
+        homes.append(
+            [
+                cabinet
+                for block in blocks
+                if block.folder == f.folder
+                and block.out <= last
+                and block.out + max(block.size, 1) > offset
+                for cabinet in cabinets_of(block)
+            ]
+            # An empty file after the folder's last byte.
+            or [cabinets_of([b for b in blocks if b.folder == f.folder][-1])[-1]]
+        )
+    return [
+        _set_cabinet(
+            number,
+            ranges[number],
+            blocks,
+            folders,
+            [
+                (f, offset, min(home), max(home))
+                for f, offset, home in zip(files, offsets, homes, strict=True)
+                if min(home) <= number <= max(home)
+            ],
+            names,
+            reserves[number],
+            set_id,
+        )
+        for number in range(count)
+    ]
+
+
+def _set_cabinet(
+    number: int,
+    span: tuple[int, int],
+    blocks: Sequence[_Block],
+    folders: Sequence[CabFolder],
+    files: Sequence[tuple[CabFile, int, int, int]],
+    names: Sequence[str],
+    data_resv: int,
+    set_id: int,
+) -> bytes:
+    start, end = span
+    pieces: dict[int, list[tuple[bytes, int]]] = {}
+    for block in blocks:
+        a = max(start - block.at, 0)
+        b = min(end - block.at, len(block.payload))
+        if a < b:
+            size = block.size if b == len(block.payload) else 0
+            pieces.setdefault(block.folder, []).append((block.payload[a:b], size))
+    flags = 0
+    set_names = b""
+    if number:
+        flags |= 1
+        # The cabinet where the file that continues into this one starts.
+        first = min((home for _, _, home, _ in files), default=number)
+        set_names += names[first if first < number else number - 1].encode() + b"\0\0"
+    if number < len(names) - 1:
+        flags |= 2
+        set_names += names[number + 1].encode() + b"\0\0"
+    reserve = b""
+    if data_resv:
+        flags |= 4
+        reserve = struct.pack("<HBB", 0, 0, data_resv)
+    own = sorted(pieces)
+    entries = b""
+    for f, offset, first, last in files:
+        folder = own.index(f.folder)
+        if first < number < last:
+            folder = 0xFFFF
+        elif first < number:
+            folder = 0xFFFD
+        elif number < last:
+            folder = 0xFFFE
+        entries += (
+            struct.pack("<IIHHHH", len(f.data), offset, folder, f.date, f.time, 0x20)
+            + f.name.encode()
+            + b"\0"
+        )
+    files_at = 36 + len(reserve) + len(set_names) + 8 * len(own)
+    records = data = b""
+    area = bytes(range(1, data_resv + 1))
+    for folder in own:
+        at = files_at + len(entries) + len(data)
+        method = _METHODS[folders[folder].method]
+        if folders[folder].method == "lzx":
+            method |= folders[folder].window_bits << 8
+        records += struct.pack("<IHH", at, len(pieces[folder]), method)
+        for payload, size in pieces[folder]:
+            csum = block_checksum(payload, size, area)
+            data += struct.pack("<IHH", csum, len(payload), size) + area + payload
+    head = struct.pack(
+        "<4sIIIIIBBHHHHH",
+        b"MSCF",
+        0,
+        files_at + len(entries) + len(data),
+        0,
+        files_at,
+        0,
+        3,
+        1,
+        len(own),
+        len(files),
+        flags,
+        set_id,
+        number,
+    )
+    return head + reserve + set_names + records + entries + data

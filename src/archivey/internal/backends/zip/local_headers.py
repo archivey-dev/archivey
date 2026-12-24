@@ -190,6 +190,7 @@ class _WalkedMembers:
         "compressed_sizes",
         "crcs",
         "cut",
+        "damaged_signatures",
         "error",
         "file_sizes",
         "members_end",
@@ -212,6 +213,9 @@ class _WalkedMembers:
         #: The member whose data or descriptor the walk could not get past: listed
         #: last, and its read raises ``error``.
         self.cut: int | None = None
+        #: The members the walk followed over a damaged signature
+        #: (``LocalEntry.damaged_signature``): listed, and their reads fail.
+        self.damaged_signatures: set[int] = set()
         #: Why the walk stopped short of the directory; ``None`` when it reached
         #: bytes that are no local header.
         self.error: ArchiveyError | None = None
