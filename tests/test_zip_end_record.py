@@ -233,3 +233,63 @@ def test_end_record_mismatch_refused_under_strict() -> None:
         pytest.raises(DiagnosticRaisedError),
     ):
         reader.members()
+
+
+_STUB = b"#!/usr/bin/env python3\n"
+
+
+def _zip64_counting_its_stub(
+    monkeypatch: pytest.MonkeyPatch, *, saturated: bool
+) -> bytearray:
+    """What stdlib writes for a zipapp of more than 65535 members, with three: ZIP64
+    end records, and offsets that count the ``#!`` stub. ``saturated``: the classic
+    record's counts are the ZIP64 sentinel, as they are at that size."""
+    monkeypatch.setattr(zipfile, "ZIP_FILECOUNT_LIMIT", 2)
+    target = io.BytesIO()
+    target.write(_STUB)
+    with zipfile.ZipFile(target, "w") as archive:
+        for index in range(3):
+            info = zipfile.ZipInfo(f"f{index}.txt")
+            info.create_system = 3
+            info.external_attr = 0o100755 << 16
+            archive.writestr(info, b"data %d" % index)
+    data = bytearray(target.getvalue())
+    if saturated:
+        end = data.rfind(_EOCD)
+        data[end + 8 : end + 12] = b"\xff" * 4
+    return data
+
+
+@pytest.mark.parametrize("saturated", [False, True], ids=["counted", "saturated"])
+def test_a_zip64_whose_offsets_count_its_stub_reads_clean(
+    monkeypatch: pytest.MonkeyPatch, saturated: bool
+) -> None:
+    """Detection cuts the stub off, so the locator's record offset is past the record
+    by the stub's length. The archive is sound: ``STRICT`` lists and reads it."""
+    data = bytes(_zip64_counting_its_stub(monkeypatch, saturated=saturated))
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        assert archive.testzip() is None
+    with open_archive(io.BytesIO(data), config=_STRICT) as reader:
+        report = reader.members_report()
+        assert report.error is None
+        assert [(member.name, member.mode) for member in report.members] == [
+            (f"f{index}.txt", 0o755) for index in range(3)
+        ]
+        for index, member in enumerate(report.members):
+            assert reader.read(member) == b"data %d" % index
+        assert reader.diagnostics.counts == {}
+
+
+def test_a_zip64_locator_past_a_record_that_does_not_end_there_is_corrupt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record right before the locator stands in only when its directory ends at
+    the offset the locator stores: a locator that is merely damaged is refused."""
+    data = _zip64_counting_its_stub(monkeypatch, saturated=True)
+    locator = data.rfind(b"PK\x06\x07")
+    (record_at,) = struct.unpack_from("<Q", data, locator + 8)
+    struct.pack_into("<Q", data, locator + 8, record_at + 1)
+    with open_archive(io.BytesIO(bytes(data))) as reader:
+        error = reader.members_report().error
+    assert isinstance(error, CorruptionError)
+    assert "Corrupt ZIP64 end of central directory locator" in str(error)

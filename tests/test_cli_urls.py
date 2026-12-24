@@ -1,4 +1,4 @@
-"""The CLI's archive argument as a URL, read through fsspec (``cli`` spec, URL inputs).
+"""The CLI's archive argument as a URL, read through fsspec (``topics/cli.md`` §4).
 
 Most cases use fsspec's ``memory://`` file system. The HTTP cases run against a local
 server that answers range requests, and skip where aiohttp is not installed (the

@@ -68,6 +68,9 @@ line. How to write the entry: see
   list of them, as one archive, where it raised `UnsupportedFeatureError`. archivey
   finds the others by the names in the cabinets' headers. With one missing, the files
   present are listed and `TruncatedError` names it.
+- The cabinet inside a Windows installer (`.exe`) is found and read, where it raised
+  `FormatDetectionError`: IExpress and Microsoft's update packages, and the first
+  cabinet of a WiX bundle.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
@@ -112,6 +115,9 @@ line. How to write the entry: see
   counted.
 - A XAR that lists one name twice reports `MEMBER_NAME_DUPLICATE_UNEXPECTED`, as a
   cabinet does, and `STRICT` refuses it. Two directories with one name are not reported.
+- `STRICT` reads a cabinet that lists one file under two spellings of its name, such as
+  `.\a` and `.\.\a`, as the Visual C++ 2010 installer does. That is now an ordinary
+  `MEMBER_NAME_DUPLICATE`; the same stored name twice is still refused.
 - In a binary or odc CPIO, a file that shares its inode number with an earlier one but
   has another size, mode, owner or time is listed as a file with its own data. It was
   listed as a hard link to the earlier file, whose data it then gave.
@@ -251,6 +257,9 @@ line. How to write the entry: see
 
 ### Fixed
 
+- Bytes appended after a Windows installer that holds its ZIP, 7z or RAR as a resource,
+  as Squirrel's do, are reported as `ARCHIVE_TRAILING_DATA`. They were passed over with
+  the rest of the program.
 - Listing a damaged `.tar.bz2` in salvage mode with rapidgzip in use (by default for a
   file of 1 MiB or more on Linux and macOS) no longer runs forever.
 - A `.cue` sheet opened through fsspec or from a stream raises `UnsupportedFeatureError`
