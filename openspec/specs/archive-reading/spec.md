@@ -1287,7 +1287,10 @@ Backends SHALL apply the strongest signal reachable, in this order:
 
 1. **Cheap key check** — an O(1) test that confirms the *key* without decoding payload
    data. Confirms only at ≥ 2⁻³²; SHALL NOT reject on its own where a format permits
-   writers to vary the bytes it inspects.
+   writers to vary the bytes it inspects. Where the bytes are padding, which the format
+   gives no value, and another candidate may be tried, it SHALL run after rungs 2 and 3,
+   and only for a candidate they left `INCONCLUSIVE`: a crafted archive can make a wrong
+   candidate pass it.
 2. **Integrity anchor** — a stored checksum over a decodable prefix of the unit. The
    **earliest sufficient** anchor SHALL be used, and a plan SHALL stop once
    checksum-verified bytes reach 4; a shorter verified prefix carries less than 32 bits
