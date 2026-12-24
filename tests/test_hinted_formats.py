@@ -10,7 +10,7 @@ import importlib
 import io
 import sys
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -634,3 +634,28 @@ def test_a_refinement_the_table_does_not_have_is_left_out(site: Path) -> None:
     (info,) = [p for p in list_providers() if p.name == OWNER]
     assert "refinement of 'zoo'" in info.problems[0]
     assert detect_format(io.BytesIO(PACKAGE_DATA)).format == ZOO
+
+
+# -- a longer signature of archivey's own table -----------------------------------------
+
+
+@pytest.mark.parametrize("wrap", [bytes, gzip.compress])
+@pytest.mark.parametrize(
+    ("data", "name"),
+    [
+        (
+            b"!<arch>\ndebian-binary   1700000000  0     0     100644  4         `\n",
+            "deb",
+        ),
+        (
+            b"!<arch>\nhello.o/        1700000000  0     0     100644  4         `\n",
+            "ar",
+        ),
+    ],
+)
+def test_a_longer_signature_wins_inside_a_stream_too(
+    data: bytes, name: str, wrap: Callable[[bytes], bytes]
+) -> None:
+    """Whatever the table's order, and with or without the package."""
+    found = detect_format(io.BytesIO(wrap(data + b"2.0\n"))).format
+    assert found.container == ContainerFormat(name)

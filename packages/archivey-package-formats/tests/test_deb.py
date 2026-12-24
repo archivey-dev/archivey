@@ -4,6 +4,7 @@ file and from a pipe."""
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import time
@@ -131,6 +132,16 @@ def test_detection_and_the_raw_ar_view() -> None:
     with open_archive(path, format=AR) as reader:
         names = [m.name for m in reader.members()]
     assert names == ["debian-binary", "control.tar.xz", "data.tar.xz"]
+
+
+def test_a_package_inside_a_gzip_stream_lists_as_the_package() -> None:
+    """Not as the ar archive that its bytes start as."""
+    raw = (DATA / "hello-xz.deb").read_bytes()
+    wrapped = io.BytesIO(gzip.compress(raw))
+    assert detect_format(wrapped).format.container == DEB.container
+    with open_archive(io.BytesIO(raw)) as plain, open_archive(wrapped) as reader:
+        assert reader.format.container == DEB.container
+        assert [m.name for m in reader.members()] == [m.name for m in plain.members()]
 
 
 def test_a_gnu_ar_name_with_a_slash_is_a_deb() -> None:
