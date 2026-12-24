@@ -150,7 +150,10 @@ prerelease, 3.15t core-only and the distribution unar packages run only on the d
 and a dispatched run, so the release gate's dispatch is their last run before a release;
 Atheris runs nightly and in the release gates. `python-distributions.yml` runs the suite
 daily on python.org, Ubuntu 22.04, Fedora and conda-forge Pythons, whose liblzma, zlib
-and bzip2 differ from the ones uv's Pythons bundle. A queued change that touches no path
+and bzip2 differ from the ones uv's Pythons bundle. That workflow and
+`speedups-publish.yml` leave their macOS jobs out of a stacked pull request, and run
+again with them when its base becomes `main`; the PR dashboard queues it only once they
+pass. A queued change that touches no path
 on `FULL` in `scripts/ci/ci_scope.py` (the library, the library tests and the files they
 read, the benchmarks, the dependencies, the CI, and every script outside the folders its
 `NOT_FULL` lists, [`scripts/README.md`](scripts/README.md)) skips macOS and PyPy there.
