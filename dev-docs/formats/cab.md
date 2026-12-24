@@ -18,7 +18,7 @@ SquashFS and ar are.
 | Core dependencies | None. MSZIP through stdlib `zlib`; LZX through `internal/streams/codecs/lzx_decoder.py`, archivey's own, in Python, or `archivey-speedups`' port of it when installed |
 | Encryption | None in the format |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format. The `_A_NAME_IS_UTF` attribute adds nothing: valid UTF-8 already wins |
-| Checksums | A 32-bit XOR checksum per data block, over its stored bytes and two size fields; 0 means none |
+| Checksums | A 32-bit XOR checksum per data block, over its stored bytes, two size fields and reserve area; 0 means none |
 | Refuses | Cabinet sets (a `PREV`/`NEXT` flag) at open; Quantum folders and unknown methods when a member is read; a pipe, with `StreamNotSeekableError` |
 | Contract | [Guarantees](#guarantees) below, with the tests in §3. No OpenSpec spec |
 
@@ -90,11 +90,14 @@ From the Microsoft Cabinet Format specification (MS-CAB) and libmspack's `cabd.c
   (`_A_EXEC`, `_A_NAME_IS_UTF`); the **Reading a cabinet** rows of Guarantees say what
   that means for the member.
 - **`CFDATA`** blocks per folder: checksum, stored size, decoded size (at most 32 KiB),
-  the data reserve, then the stored bytes. A decoded size of 0 marks a block split across
-  cabinets; libmspack fails it when there is no next cabinet. archivey refuses cabinet
-  sets, so it raises `CorruptionError` for such a block, and for one over the size
-  limits. As in libmspack, which reads each header only when it needs that block, the
-  error comes when a read reaches the block: the members before it still read.
+  the data reserve, then the stored bytes. The checksum covers all of it from the stored
+  size on, as MS-CAB says and 7-Zip, libarchive and Wine do; libmspack leaves the
+  reserve out, so it refuses a cabinet whose reserve bytes are not zero. A decoded size
+  of 0 marks a block split across cabinets; libmspack fails it when there is no next
+  cabinet. archivey refuses cabinet sets, so it raises `CorruptionError` for such a
+  block, and for one over the size limits. As in libmspack, which reads each header only
+  when it needs that block, the error comes when a read reaches the block: the members
+  before it still read.
 
 The methods are 0 stored, 1 MSZIP, 2 Quantum and 3 LZX.
 

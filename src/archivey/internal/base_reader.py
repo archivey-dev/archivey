@@ -2956,7 +2956,11 @@ class BaseArchiveReader(ArchiveReader):
                 raise
 
     def _report_unreadable_link_target(
-        self, member: ArchiveMember, exc: ArchiveyError
+        self,
+        member: ArchiveMember,
+        exc: ArchiveyError,
+        *,
+        member_id: int | None = None,
     ) -> None:
         """Leave a link whose target data cannot be read listed, targetless, and reported.
 
@@ -2992,6 +2996,7 @@ class BaseArchiveReader(ArchiveReader):
             # The archive does carry the target; reading it failed. Extraction fails
             # this member rather than dropping it under a status that reads as success.
             target_in_archive=True,
+            member_id=member_id,
         )
         # After the emit: if a strict policy raises there, the next look reports again.
         member._link_target_unreadable = True
@@ -5490,6 +5495,9 @@ class BaseArchiveReader(ArchiveReader):
             # A ``replace()`` copy opens as the member it stands for
             # (``_open_with_link_follow``): its read reports and errors name that one.
             own = self._level_member(member)
+            if member._raw is None:
+                # A copy, or one that was pickled, comes without the backend's handle.
+                member._raw = own._raw
             if self._reports_member_read(own):
                 # Before anything opens: under a policy that raises, this member's
                 # open is refused and nothing was spawned for it.
