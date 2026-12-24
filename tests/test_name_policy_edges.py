@@ -6,12 +6,14 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
 
 from archivey import ExtractionPolicy
 from archivey.exceptions import FilterRejectionError
+from archivey.internal import filters
 from archivey.internal.filters import (
     SYMLINK_ESCAPES,
     SYMLINK_LOOPS,
@@ -88,7 +90,7 @@ def test_a_trailing_separator_does_not_change_the_collision_key(
     policy: ExtractionPolicy,
 ) -> None:
     assert collision_key("a/", policy) == collision_key("a", policy) == "a"
-    assert collision_key("d\\a/", policy) == collision_key("d/a", policy)
+    assert collision_key("d\\a/", policy) == collision_key("d\\a", policy)
 
 
 def test_a_segment_ending_in_a_space_shares_a_key_without_it() -> None:
@@ -139,3 +141,44 @@ def test_a_link_problem_names_a_loop_apart_from_an_escape(tmp_path: Path) -> Non
     assert link_resolution_problem(root / "a", root) == SYMLINK_LOOPS
     assert link_resolution_problem(root / "out", root) == SYMLINK_ESCAPES
     assert link_resolution_problem(root / "file", root) is None
+
+
+def test_a_backslash_name_shares_the_slash_names_key_where_they_are_one_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``STRICT`` and ``STANDARD`` never write a literal backslash, and Windows takes
+    it for a separator. Under ``TRUSTED`` on POSIX ``a\\x`` is a file of its own."""
+    trusted = ExtractionPolicy.TRUSTED
+    for windows in (False, True):
+        monkeypatch.setattr(filters, "_BACKSLASH_SEPARATES", windows)
+        for policy in (ExtractionPolicy.STRICT, ExtractionPolicy.STANDARD):
+            assert collision_key("a\\x", policy) == collision_key("a/x", policy)
+        assert (collision_key("a\\x", trusted) == collision_key("a/x", trusted)) is (
+            windows
+        )
+
+
+def test_the_collision_key_ignores_case_and_normalization_of_every_character() -> None:
+    """Every spelling a filesystem that ignores both takes for one name has one key:
+    each case, composed and decomposed, for every character."""
+    for code in range(sys.maxunicode + 1):
+        char = chr(code)
+        if char in "\\/. " or 0xD800 <= code <= 0xDFFF:
+            continue
+        cases = {char, char.upper(), char.lower(), char.title(), char.casefold()}
+        if len(cases) == 1 and unicodedata.normalize("NFD", char) == char:
+            continue
+        # ``upper`` maps a few letters to one that folds to another (dotless i): only
+        # the spellings that fold to the same characters are one name.
+        folded = unicodedata.normalize("NFD", char).casefold()
+        spellings = {
+            unicodedata.normalize(form, case)
+            for case in cases
+            if unicodedata.normalize(
+                "NFD", unicodedata.normalize("NFD", case).casefold()
+            )
+            == unicodedata.normalize("NFD", folded)
+            for form in ("NFC", "NFD")
+        }
+        keys = {collision_key(s, ExtractionPolicy.STANDARD) for s in spellings}
+        assert len(keys) == 1, (hex(code), spellings)

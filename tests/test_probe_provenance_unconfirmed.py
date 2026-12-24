@@ -11,6 +11,7 @@ import lzma
 import random
 import sys
 import tarfile
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -33,7 +34,9 @@ from archivey.exceptions import (
     ResourceLimitError,
     ResourceUnavailableError,
 )
+from archivey.formats import CodecCall, CodecHandler, register_codec
 from archivey.internal.detection import _extension_corroborates
+from archivey.internal.format_adapter import registration_scope
 from archivey.internal.streams.codecs.brotli_framing import BrotliBlock, parse_metablock
 from archivey.types import ContainerFormat, StreamFormat
 from tests.conftest import requires
@@ -477,6 +480,53 @@ def test_strict_extension_only_failure_keeps_typed_error(tmp_path: Path) -> None
     assert caught.value.format_unconfirmed is True
 
 
+class _CodeError(CorruptionError):
+    """A plugin's own error, built from its library's error code."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(f"library error {code}")
+        self.code = code
+
+
+class _FailingDecompressor:
+    eof = False
+    needs_input = True
+    unused_data = b""
+
+    def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+        raise _CodeError(7)
+
+
+class _CodedFailureHandler(CodecHandler):
+    stream_format = StreamFormat("codedfailure")
+
+    def decompressor(self, call: CodecCall) -> _FailingDecompressor:
+        return _FailingDecompressor()
+
+
+@pytest.mark.parametrize(
+    "policy", ["DEFAULT", "STRICT", "PEDANTIC"], ids=["default", "strict", "pedantic"]
+)
+def test_a_plugin_s_own_error_arrives_with_the_mark(
+    policy: str, tmp_path: Path
+) -> None:
+    config = ArchiveyConfig()
+    if policy != "DEFAULT":
+        config = ArchiveyConfig(diagnostic_policy=getattr(DiagnosticPolicy, policy))
+    path = tmp_path / "data.codedfailure"
+    path.write_bytes(b"not a known format " * 20)
+    with registration_scope():
+        register_codec(_CodedFailureHandler)
+        with (
+            pytest.raises(_CodeError) as caught,
+            open_archive(path, config=config) as reader,
+        ):
+            reader.read(reader.members()[0])
+    assert caught.value.code == 7
+    assert caught.value.format_unconfirmed is True
+    assert "library error 7" in str(caught.value)
+
+
 def test_magic_confirmed_failure_is_not_stamped_as_extension_only(
     tmp_path: Path,
 ) -> None:
@@ -491,3 +541,61 @@ def test_magic_confirmed_failure_is_not_stamped_as_extension_only(
     assert DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED not in {
         d.code for d in diagnostics
     }
+
+
+def _zip_behind_junk_with_a_damaged_directory(path: Path) -> None:
+    """Four members, the third one's directory header damaged, and bytes in front, so
+    only the ``.zip`` name gives the format."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf:
+        for i in range(4):
+            zf.writestr(f"m{i}", b"x" * 10 * i)
+    data = bytearray(out.getvalue())
+    third = -1
+    for _ in range(3):
+        third = data.index(b"PK\x01\x02", third + 1)
+    data[third : third + 4] = b"XXXX"
+    path.write_bytes(b"not an archive at all " * 5 + data)
+
+
+@pytest.mark.parametrize("stop", ["policy", "callback"])
+def test_a_refused_damaged_listing_does_not_come_back_empty(
+    tmp_path: Path, stop: str
+) -> None:
+    """The refusal comes as the listing ends. A later call lists what was recovered,
+    or, after a callback's own exception, raises that again."""
+    path = tmp_path / "junk.zip"
+    _zip_behind_junk_with_a_damaged_directory(path)
+    with open_archive(path) as reader:
+        plain = reader.members_report()
+    recovered = [m.name for m in plain.members]
+    assert recovered and plain.error is not None
+
+    def refuse(diagnostic: Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED:
+            raise KeyError("the caller's own")
+
+    code = DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED
+    if stop == "policy":
+        reader = open_archive(
+            path,
+            config=ArchiveyConfig(diagnostic_policy=DiagnosticPolicy(raise_on={code})),
+        )
+        with reader:
+            with pytest.raises(CorruptionError):
+                reader.members_report()
+            report = reader.members_report()
+            assert [m.name for m in report.members] == recovered
+            assert type(report.error) is type(plain.error)
+            assert str(report.error) == str(plain.error)
+            assert reader.diagnostics.counts[code] == 1
+        return
+    with open_archive(path, on_diagnostic=refuse) as reader:
+        for ask in (
+            reader.members_report,
+            reader.members,
+            reader.members_report_if_available,
+            reader.members_report,
+        ):
+            with pytest.raises(KeyError, match="the caller's own"):
+                ask()

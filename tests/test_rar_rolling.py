@@ -14,8 +14,11 @@ import dataclasses
 import os
 import stat
 import subprocess
+import sys
+import threading
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -25,6 +28,7 @@ from archivey.exceptions import (
     ArchiveyError,
     ReadError,
     ResourceLimitError,
+    ResourceUnavailableError,
     TruncatedError,
 )
 from archivey.internal.backends.rar import (
@@ -363,6 +367,53 @@ def test_the_feeder_stops_unrar_on_a_question_it_does_not_answer() -> None:
         assert isinstance(feeder.error, ReadError)
         assert "[R]etry" in str(feeder.error)
         assert volumes.count == 1
+    finally:
+        volumes.close()
+
+
+def test_no_thread_for_the_feeder_stops_unrar_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At the process's thread limit ``Thread.start`` raises ``RuntimeError``: the
+    ``unrar`` already started is ended, its pipes are closed, and the caller gets an
+    archivey error."""
+
+    def no_thread(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    started: list[subprocess.Popen[bytes]] = []
+
+    def opener(*args: Any, **kwargs: Any) -> tuple[subprocess.Popen[bytes], Any]:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdin.read()"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        started.append(proc)
+        return proc, proc.stdout
+
+    volumes = rl.RollingVolumes(
+        5, [_member(_rar5_header(10), b"z" * 10)] * 3, solid=False, volume_bytes=80
+    )
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(threading.Thread, "start", no_thread)
+            with pytest.raises(ResourceUnavailableError, match="thread") as caught:
+                rl.start_rolling_unrar(
+                    volumes,
+                    password=None,
+                    member=None,
+                    version_control=False,
+                    rar5=True,
+                    opener=opener,
+                )
+        assert isinstance(caught.value.__cause__, RuntimeError)
+        (proc,) = started
+        assert proc.returncode is not None
+        assert proc.stdin is not None and proc.stdin.closed
+        assert proc.stdout is not None and proc.stdout.closed
+        assert proc.stderr is not None and proc.stderr.closed
     finally:
         volumes.close()
 

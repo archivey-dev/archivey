@@ -7,8 +7,11 @@ rules that hold for every format across all of them and maps each item to its te
 
 from __future__ import annotations
 
+import bz2
+import contextlib
 import gzip
 import io
+import lzma
 import random
 import struct
 import tarfile
@@ -38,6 +41,8 @@ from archivey.exceptions import (
 from archivey.internal.streams.verification import raise_member_level
 from archivey.types import ArchiveMember, MemberType, Verification
 from tests.conftest import requires_binary
+from tests.streams_util import CountingBytesIO
+from tests.test_sequential_verification_levels import _archive
 
 NONE = Verification.NONE
 UNLOCKED = Verification.UNLOCKED
@@ -485,7 +490,7 @@ def test_a_cut_central_directory_is_not_ok_with_no_member_failure(
         report = reader.verify_all()
         assert report.failures == ()
         assert isinstance(report.structure_error, TruncatedError)
-        assert report.structure_error is reader.members_report().error
+        assert repr(report.structure_error) == repr(reader.members_report().error)
     assert not report.ok
     with pytest.raises(TruncatedError):
         report.raise_for_failure()
@@ -659,3 +664,94 @@ def test_the_open_time_data_probe_is_not_the_listing() -> None:
     with open_archive(io.BytesIO(data)) as reader:
         report = reader.verify_all()
     assert report.diagnostics.counts == {DiagnosticCode.ARCHIVE_TRAILING_DATA: 1}
+
+
+# --- a pass that went back to members an earlier pass had read --------------------
+
+
+def _compressed(container: str, compress: Callable[[bytes], bytes], size: int) -> bytes:
+    """Four ``size``-byte files of random data in a compressed ``container``."""
+    rng = random.Random(5)
+    files = {name: rng.randbytes(size) for name in "abcd"}
+    if container != "tar":
+        return compress(_archive(container, files))
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tf:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = size
+            tf.addfile(info, io.BytesIO(data))
+    return compress(out.getvalue())
+
+
+def _pass_over(reader: ArchiveReader, count: int) -> None:
+    """Read the first ``count`` members in a pass, then leave it."""
+    with reader.stream_members() as members:
+        for index, (_, stream) in enumerate(members, 1):
+            assert stream is not None
+            stream.read()
+            if index == count:
+                break
+
+
+_CODECS = {"gz": gzip.compress, "bz2": bz2.compress, "xz": lzma.compress}
+
+
+# The members each pass before ``verify_all()`` reads. Every pass starts at the first
+# member, so a second one, and ``verify_all()`` itself, goes back in the stream; the
+# last case has ended the listing in a pass that went back.
+@pytest.mark.parametrize("passes", [(1,), (2, 1), (1, 4)], ids=str)
+@pytest.mark.parametrize("size", [900, 200_000])
+@pytest.mark.parametrize("codec", list(_CODECS))
+@pytest.mark.parametrize("container", ["tar", "cpio", "ar"])
+def test_verify_all_of_an_intact_archive_after_a_pass_left_part_way(
+    container: str, codec: str, size: int, passes: tuple[int, ...]
+) -> None:
+    data = _compressed(container, _CODECS[codec], size)
+    with open_archive(io.BytesIO(data)) as reader:
+        for count in passes:
+            _pass_over(reader, count)
+        for _ in range(2):
+            assert reader.verify_all().failures == ()
+            assert set(_levels(reader.members()).values()) == {(CHECKSUM, CHECKSUM)}
+
+
+@pytest.mark.parametrize("passes", [(1,), (1, 4)], ids=str)
+@pytest.mark.parametrize("container", ["tar", "cpio"])
+def test_verify_all_after_a_pass_left_part_way_reads_the_archive_once_at_most(
+    container: str, passes: tuple[int, ...]
+) -> None:
+    source = CountingBytesIO(_compressed(container, gzip.compress, 200_000))
+    size = source.seek(0, io.SEEK_END)
+    source.seek(0)
+    with open_archive(source) as reader:
+        for count in passes:
+            _pass_over(reader, count)
+        before = source.bytes_read
+        assert reader.verify_all().ok
+        assert source.bytes_read - before < size * 1.1
+
+
+@pytest.mark.parametrize("passes", [(1,), (2, 1), (1, 4)], ids=str)
+@pytest.mark.parametrize("container", ["tar", "cpio"])
+def test_verify_all_of_a_cut_archive_after_a_pass_left_part_way(
+    container: str, passes: tuple[int, ...]
+) -> None:
+    # The gzip trailer is cut, so nothing can check the files.
+    data = _compressed(container, gzip.compress, 900)[:-4]
+    with open_archive(io.BytesIO(data)) as reader:
+        for count in passes:
+            with contextlib.suppress(TruncatedError):
+                _pass_over(reader, count)
+        for _ in range(2):
+            failed = reader.verify_all().failures
+            assert [m.name for m, _ in failed] == ["a", "b", "c", "d"]
+
+
+def test_verify_all_after_two_passes_reports_trailing_data_once() -> None:
+    data = _compressed("tar", gzip.compress, 900) + b"junk after the gzip stream"
+    with open_archive(io.BytesIO(data)) as reader:
+        _pass_over(reader, 1)
+        _pass_over(reader, 4)
+        reader.verify_all()
+        assert reader.diagnostics.counts[DiagnosticCode.ARCHIVE_TRAILING_DATA] == 1

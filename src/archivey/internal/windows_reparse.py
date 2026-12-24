@@ -18,6 +18,7 @@ target — the parser below is correct and simply never sees one from that write
 from __future__ import annotations
 
 import os
+import re
 import struct
 from dataclasses import dataclass
 
@@ -32,6 +33,7 @@ __all__ = [
     "normalize_windows_link_target",
     "parse_reparse_data",
     "reparse_payload_length",
+    "shorten_reparse_data",
 ]
 
 # winnt.h: the attribute bit shared by every reparse point, symlink and junction alike.
@@ -77,14 +79,18 @@ _SYMLINK_FLAGS_SIZE = 4
 
 # The NT object-manager prefix on a substitute name ("\??\C:\dir"), and the Win32
 # long-path one ("\\?\C:\dir"), after ``\`` has become ``/``. Each is how Windows
-# names the target and is meaningless as a path, so it is stripped. RAR 5.1 and later
-# store a Windows link's target with ``/`` separators, so ``/??/`` is also how the
-# prefix arrives from a RAR5 redirect record (unrar ``ExtractUnixLink50``).
+# names the target and is meaningless as a path, so it is stripped from a drive path.
+# RAR 5.1 and later store a Windows link's target with ``/`` separators, so ``/??/`` is
+# also how the prefix arrives from a RAR5 redirect record (unrar ``ExtractUnixLink50``).
 _NT_PREFIXES = ("/??/", "//?/")
 # What follows that prefix for a network target: "\??\UNC\server\share" names
 # "\\server\share". Stripping the prefix alone would leave "UNC/server/share", a
 # relative path to a directory called UNC.
 _NT_UNC_PREFIX = "UNC/"
+_DRIVE = re.compile("[A-Za-z]:")
+# The prefix kept on what is neither, in its Win32 spelling: the name after it is in
+# the device namespace ("Volume{guid}"), and reads as a relative path without it.
+_WIN32_DEVICE_PREFIX = "//?/"
 
 
 @dataclass(frozen=True)
@@ -115,18 +121,23 @@ def normalize_windows_link_target(target: str) -> str:
     ``DosSlashToUnix`` does, because a Windows path never holds a literal backslash.
     Then a leading ``\\??\\`` or ``\\\\?\\`` is removed, and ``UNC\\`` after it
     becomes ``//``: ``\\??\\C:\\Windows`` gives ``C:/Windows`` and
-    ``\\??\\UNC\\srv\\share`` gives ``//srv/share``. An absolute result is kept as
-    it is; extraction refuses it (``filters.check_universal``).
+    ``\\??\\UNC\\srv\\share`` gives ``//srv/share``. Any other name after the prefix
+    is a device's, with no spelling without one: a junction to a mounted volume,
+    ``\\??\\Volume{guid}\\``, gives ``//?/Volume{guid}/``, the Win32 form, and not the
+    relative path ``Volume{guid}/``. An absolute result is kept as it is; extraction
+    refuses it (``filters.check_universal``).
 
     A POSIX symlink target must not come here: there ``\\`` is an ordinary character.
     """
     target = target.replace("\\", "/")
     for prefix in _NT_PREFIXES:
         if target.startswith(prefix):
-            target = target[len(prefix) :]
-            if target[: len(_NT_UNC_PREFIX)].upper() == _NT_UNC_PREFIX:
-                target = "//" + target[len(_NT_UNC_PREFIX) :]
-            break
+            rest = target[len(prefix) :]
+            if rest[: len(_NT_UNC_PREFIX)].upper() == _NT_UNC_PREFIX:
+                return "//" + rest[len(_NT_UNC_PREFIX) :]
+            if _DRIVE.match(rest):
+                return rest
+            return _WIN32_DEVICE_PREFIX + rest
     return target
 
 
@@ -178,6 +189,40 @@ def parse_reparse_data(data: bytes) -> ReparsePoint | None:
     parses the bytes that are there: a name that falls outside them decodes as ``""``,
     so the result is a link with no target rather than ``None``.
     """
+    names = _parse_names(data)
+    if names is None:
+        return None
+    tag, target = names
+    return ReparsePoint(
+        tag=tag,
+        target=normalize_windows_link_target(target),
+        is_junction=tag == IO_REPARSE_TAG_MOUNT_POINT,
+    )
+
+
+def shorten_reparse_data(data: bytes, max_target_chars: int) -> bytes:
+    """``data`` cut to what :func:`parse_reparse_data` uses of it, for a caller that
+    keeps many: the parse of the result is the parse of ``data``.
+
+    A buffer can hold 64 KiB around a name of a few bytes, or be no link buffer at all;
+    one that is not a link buffer comes back as its first byte. A name of more than
+    ``max_target_chars`` characters is cut, and stays longer than that when it is
+    normalized: what is past the caller's cap says no more than that it is past it.
+    """
+    names = _parse_names(data)
+    if names is None:
+        return data[:1]
+    tag, target = names
+    # Normalizing takes at most 6 characters off a name.
+    path = target[: max_target_chars + 8].encode("utf-16-le", errors="surrogatepass")
+    flags = bytes(_SYMLINK_FLAGS_SIZE if tag == IO_REPARSE_TAG_SYMLINK else 0)
+    payload = _NAMES.pack(0, 0, 0, len(path)) + flags + path
+    return _HEADER.pack(tag, len(payload), 0) + payload
+
+
+def _parse_names(data: bytes) -> tuple[int, str] | None:
+    """The tag of a link buffer and the name it gives, as stored, or ``None``: the
+    parse behind :func:`parse_reparse_data`."""
     if len(data) < _HEADER.size:
         return None
     tag, data_length, _reserved = _HEADER.unpack_from(data, 0)
@@ -210,9 +255,4 @@ def parse_reparse_data(data: bytes) -> ReparsePoint | None:
     target = _decode_path(paths, print_offset, print_length)
     if not target:
         target = _decode_path(paths, subst_offset, subst_length)
-
-    return ReparsePoint(
-        tag=tag,
-        target=normalize_windows_link_target(target),
-        is_junction=tag == IO_REPARSE_TAG_MOUNT_POINT,
-    )
+    return tag, target
