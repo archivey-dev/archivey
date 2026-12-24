@@ -209,6 +209,7 @@ class _Payload(io.RawIOBase):
 class PkgReader(XarReader):
     """One open installer package: a XAR whose payloads are listed as their files."""
 
+    # The most a package can cost: one with uncompressed payloads, or none, costs less.
     listing_cost = ListingCost.REQUIRES_DECOMPRESSION
 
     @override

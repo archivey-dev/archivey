@@ -85,7 +85,9 @@ line. How to write the entry: see
 ### Changed
 
 - A macOS package (`.pkg`, `.xip`) reports `ListingCost.REQUIRES_DECOMPRESSION`, where
-  it reported `REQUIRES_SCANNING`: listing one decompresses every payload.
+  it reported `REQUIRES_SCANNING`: its files are listed from inside its payloads, which
+  are normally compressed. A package with uncompressed payloads, or with none, reports it
+  too and costs less to list.
 - **Breaking:** A format plugin's `IndexedReader` declares what its listing costs with
   `listing_cost`, a `ListingCost`, in place of `member_list_upfront`. Replace
   `member_list_upfront = False` with `listing_cost = ListingCost.REQUIRES_SCANNING`, or
