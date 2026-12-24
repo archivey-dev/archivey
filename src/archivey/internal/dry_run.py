@@ -22,7 +22,6 @@ import errno
 import os
 import stat
 import tempfile
-import unicodedata
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
@@ -31,6 +30,7 @@ from typing import BinaryIO, NamedTuple
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.filters import (
     collision_key,
+    folded_name,
     resolve_or_raise_on_loop,
     strip_absolute_root,
 )
@@ -65,7 +65,7 @@ def _dir_copy_mode(mode: int) -> int:
 
 def _fold(name: str) -> str:
     """``name`` as a case-insensitive, normalizing filesystem compares it."""
-    return unicodedata.normalize("NFC", name).casefold()
+    return folded_name(name)
 
 
 def _trim(name: str) -> str:
@@ -341,6 +341,10 @@ class DryRun:
     # translated back to (``shown``).
     scratch: Path
     shown_dest: Path
+    # The destination exactly as the caller gave it, which a real run looks at and
+    # creates; every path it reports is under ``shown_dest``
+    # (``extraction._fixed_dest``).
+    named_dest: Path
     # The scratch directory spelled as the pass is handed it, and where a path under
     # its ``os.path.abspath`` spelling is shown. A real run reports paths built from
     # ``dest`` as given, but an OSError about a staging file names it as ``tempfile``
@@ -907,7 +911,7 @@ class DryRun:
         return True
 
     def check_creatable(self) -> None:
-        """Raise what ``mkdir(parents=True)`` would raise for the absent ``shown_dest``,
+        """Raise what ``mkdir(parents=True)`` would raise for the absent ``named_dest``,
         without creating it.
 
         The pass itself writes into the scratch directory, which exists already. Here
@@ -918,7 +922,7 @@ class DryRun:
         the real user and group ids where ``mkdir`` uses the effective ones, the
         directory can change after it is asked, and on Windows it is not asked.
         """
-        dest = self.shown_dest
+        dest = self.named_dest
         child, ancestor = dest, dest.parent
         while not os.path.lexists(long_path(ancestor)) and ancestor != ancestor.parent:
             child, ancestor = ancestor, ancestor.parent
@@ -948,9 +952,10 @@ class DryRun:
 
 
 @contextlib.contextmanager
-def scratch_for(dest: Path) -> Generator[DryRun, None, None]:
+def scratch_for(dest: Path, named: Path | None = None) -> Generator[DryRun, None, None]:
     """A ``DryRun`` for ``dest``, its scratch copy created, and removed with everything
-    under it when the block ends.
+    under it when the block ends. ``named`` is the destination as the caller gave it,
+    where ``dest`` is another spelling of it.
 
     The scratch copy is a directory named like dest, one level down in a private
     directory, so a relative link target that climbs out of dest by name
@@ -982,6 +987,7 @@ def scratch_for(dest: Path) -> Generator[DryRun, None, None]:
             dry = DryRun(
                 scratch=work,
                 shown_dest=dest,
+                named_dest=dest if named is None else named,
                 scratch_given=work_given,
                 shown_abspath=given if work_given != work else dest,
                 dest_spellings=(given, resolved),
