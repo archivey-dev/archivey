@@ -380,8 +380,9 @@ def test_pipe_records_the_trailer_it_could_not_read() -> None:
 def test_pipe_receipt_matches_the_pipe_behaviour_rows(
     data: bytes, expected: ArchiveFormat, skipped: tuple[TierSkip, ...]
 ) -> None:
-    # The *pipe behaviour* rows in ``detection-cost``: a pipe's ``unavailable_tiers``
-    # is empty only when detection does not reach the trailer step.
+    # How a pipe degrades (``dev-docs/topics/detection.md`` §4.3): a pipe's
+    # ``unavailable_tiers`` is empty only when detection does not reach the trailer
+    # step.
     info = detect_format(NonSeekableBytesIO(data))
     assert info.format == expected
     assert info.unavailable_tiers == skipped

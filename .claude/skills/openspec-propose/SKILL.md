@@ -1,6 +1,6 @@
 ---
 name: openspec-propose
-description: Propose a new change with all artifacts generated in one step. Use when the user wants to quickly describe what they want to build and get a complete proposal with design, specs, and tasks ready for implementation.
+description: Propose a new change with all artifacts generated in one step. Use when the user wants to quickly describe what they want to build and get a complete proposal with design and tasks ready for implementation.
 license: MIT
 compatibility: Requires openspec CLI.
 metadata:
@@ -85,7 +85,7 @@ When ready to implement, run /opsx:apply
    d. **Always generate the `brief` artifact last, after the apply-required loop.**
       - `brief` is deliberately **not** in `applyRequires` (it never blocks implementation), so
         the loop above stops before it — generate it explicitly here. It becomes `ready` once
-        `proposal`/`design`/`specs`/`tasks` exist.
+        `proposal`/`design`/`tasks` exist.
       - Get its instructions the same way (`openspec instructions brief --change "<name>" --json`),
         read `proposal.md`/`design.md`/`tasks.md` for context, and write `brief.md` to its
         `resolvedOutputPath`.

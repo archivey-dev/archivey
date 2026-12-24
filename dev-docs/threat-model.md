@@ -419,27 +419,27 @@ data its pass keeps for link targets beside it.
   (`archivey_package_formats/xar.py`). ISO weighs the UDF tree's directory data and File
   Entries in its image-wide `max_metadata_bytes` sum, and every full UDF path as it
   builds it in a separate sum held to the same cap, for the same reason (`udf.py`,
-  `archivey_disk_images/iso.py`). Before parsing, XAR refuses a table of contents that holds a NUL
-  byte (so not UTF-8, such as UTF-16, which expat would read in a way the scan cannot
-  see) and a tag of more than 65 536 pieces (characters outside quotes, or whole quoted
-  values), since expat builds a tag's attributes before any handler can weigh them.
-  makeself weighs its shell header against `max_metadata_bytes` as it reads it, at open,
-  and refuses a header that lists more payloads than `max_members`; it parses the header
-  in one pass and keeps only the variables it uses; the header is parsed, never run
-  (`archivey_package_formats/makeself.py`). CAB weighs the block tables it keeps, one
-  per folder read, against `max_metadata_bytes` as they are read, at 256 bytes a block:
-  folders may all name one run of block headers, so the tables are not bounded by the
-  file (`archivey_package_formats/cab.py`). A ZIP read from a pipe has no directory at
-  open: its forward pass charges `max_members` on each local header as it yields the
-  member, and again on the directory's entries after the last member, whose text it
-  weighs against `max_metadata_bytes` as it arrives (`zip/forward_reader.py`). Until the
-  directory says which members are links, the pass also keeps the data of every member
-  short enough to be one (4096 bytes decoded, 8 KiB of an unread encrypted member's
-  ciphertext, a reparse buffer's start of longer data). That is files' data, which a
-  file read never holds, so it is bounded separately rather than inside the listing
-  budget: at most `max_metadata_bytes` of it, the longest dropped first
-  (`ZipForwardReader._hold`). A piped listing can therefore hold about twice
-  `max_metadata_bytes`, 128 MiB at the defaults, plus one member's kept data while
+  `archivey_disk_images/iso.py`). Before parsing, XAR refuses a table of contents that
+  holds a NUL byte (so not UTF-8, such as UTF-16, which expat would read in a way the
+  scan cannot see) and a tag of more than 65 536 pieces (characters outside quotes, or
+  whole quoted values), since expat builds a tag's attributes before any handler can
+  weigh them. makeself weighs its shell header against `max_metadata_bytes` as it reads
+  it, at open, and refuses a header that lists more payloads than `max_members`; it
+  parses the header in one pass and keeps only the variables it uses; the header is
+  parsed, never run (`archivey_package_formats/makeself.py`). CAB weighs the block
+  tables it keeps, one per folder read, against `max_metadata_bytes` as they are read,
+  at 256 bytes a block: folders may all name one run of block headers, so the tables are
+  not bounded by the file (`archivey_package_formats/cab.py`). A ZIP read from a pipe
+  has no directory at open: its forward pass charges `max_members` on each local header
+  as it yields the member, and again on the directory's entries after the last member,
+  whose text it weighs against `max_metadata_bytes` as it arrives
+  (`zip/forward_reader.py`). Until the directory says which members are links, the pass
+  also keeps the data of every member short enough to be one (4096 bytes decoded, 8 KiB
+  of an unread encrypted member's ciphertext, a reparse buffer's start of longer data).
+  That is files' data, which a file read never holds, so it is bounded separately rather
+  than inside the listing budget: at most `max_metadata_bytes` of it, the longest
+  dropped first (`ZipForwardReader._hold`). A piped listing can therefore hold about
+  twice `max_metadata_bytes`, 128 MiB at the defaults, plus one member's kept data while
   the drop runs. A link whose data was dropped is listed without its target
   (`SYMLINK_TARGET_UNAVAILABLE`, `reason="target_data_dropped"`). A ZIP file whose end
   record sits behind more trailing bytes than the end-record search reads is walked
@@ -1073,14 +1073,14 @@ Advisories that are not errors are `Diagnostic` values with stable codes and a p
 policy (`IGNORE` / `COLLECT` / `RAISE`), attached to the surface they concern, with
 logging as the zero-configuration projection. Native decoders known to crash on crafted
 input run in a child process: the rapidgzip accelerator for gzip, zlib, raw DEFLATE and
-bzip2 (`internal/streams/codecs/rapidgzip_child.py`), and every PPMd member
-(`internal/streams/codecs/ppmd_child.py`), unless `process_isolation` is
-`NONE`. libbzip3 runs there too, as a precaution rather than for a known crash: it had
-seven memory-safety CVEs in 2023, and archivey checks each block's framing before the
-native call (`internal/streams/codecs/bzip3_codec.py`); `NATIVE_DECODERS` moves every other native decoder there too
-(`internal/streams/codecs/decoder_child.py`). A fault signal there becomes
-`CorruptionError` and costs only the member; a crash in a reused child is re-run in a
-fresh one before it is charged. A rapidgzip child stopped at its memory cap
+bzip2 (`internal/streams/codecs/rapidgzip_child.py`), and every PPMd member pyppmd
+decodes (`internal/streams/codecs/ppmd_child.py`), unless `process_isolation` is `NONE`.
+libbzip3 runs there too, as a precaution rather than for a known crash: it had seven
+memory-safety CVEs in 2023, and archivey checks each block's framing before the native
+call (`internal/streams/codecs/bzip3_codec.py`); `NATIVE_DECODERS` moves every other
+native decoder there too (`internal/streams/codecs/decoder_child.py`). A fault signal
+there becomes `CorruptionError` and costs only the member; a crash in a reused child is
+re-run in a fresh one before it is charged. A rapidgzip child stopped at its memory cap
 ([Decoder memory](#decoder-memory)) raises no error to the caller: the standard library
 reads the rest of the stream.
 
@@ -1451,7 +1451,9 @@ Public: [where the guarantees stop](../docs/security.md#where-the-guarantees-sto
 
 Under the default `process_isolation` the stdlib `zlib`, `bz2` and `lzma`, zstd, lz4,
 brotli, inflate64 and compress-utils run in-process (`NATIVE_DECODERS` isolates them
-too; under `NONE` pyppmd decodes in-process as well and rapidgzip is not used). A crash
+too; under `NONE` pyppmd decodes in-process as well and rapidgzip is not used). So do
+archivey-speedups' kernels, its PPMd decoder included: Rust, with `unsafe` only in one
+allocation and in the generated Python bindings. A crash
 nobody has found yet would abort the process. pyppmd runs in a child by default because
 of a known pyppmd issue ([`known-issues.md`](known-issues.md) §`pyppmd` crashes on
 damaged or crafted PPMd data). libbzip3 runs in a child by default too, as a precaution:

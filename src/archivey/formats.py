@@ -2745,8 +2745,9 @@ class CodecCall:
 
     input_runs_on: bool = False
     """Whether the input goes on after the codec's data: a ZIP member read from a pipe,
-    with its sizes stored after it, is followed by the rest of the archive. A codec whose
-    data has no end marker cannot find its end there without :attr:`size`, and refuses
+    with its sizes stored after it, is followed by the rest of the archive. A codec
+    whose data has no end marker cannot find its end there without :attr:`size`, and
+    refuses
     it with ``UnsupportedFeatureError``."""
 
     # What ``speedup()`` needs, set by archivey (``codec_adapter``): the caller's

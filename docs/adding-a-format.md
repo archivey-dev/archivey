@@ -21,9 +21,8 @@ and it is not public.
     release included, may change or remove it with no deprecation warning first. So may
     the name that exists only for it, `FormatPolicy.replace`. A program that calls
     `register_format()` itself should pin the exact archivey version it is tested with
-    (`archivey==X.Y.Z`). A package that archivey finds by its manifest should not: its `api`
-    key says which versions it works with
-    ([below](#a-package-archivey-finds-by-itself)).
+    (`archivey==X.Y.Z`). A package that archivey finds by its manifest should not: its `api` key
+    says which versions it works with ([below](#a-package-archivey-finds-by-itself)).
 
 A format reader reads one of two kinds of format:
 
@@ -198,23 +197,20 @@ a constant for each container archivey reads, and takes any other name.
 the same members in the same order if archivey calls it again.
 
 Each record holds an `ArchiveMember` and a locator. The member carries the public fields
-your format stores: at least `type`, `name` and, for a file, `size`. The others (`mode`,
-`modified`, `link_target` and so on) are the fields of
-[`ArchiveMember`](api.md#archivey.ArchiveMember). The name is decoded
-but not cleaned up. archivey normalizes it (`./a//b` becomes `a/b`) and reports
-`MEMBER_NAME_NORMALIZED` when that changes it, as for a built-in format. A leading `./`
-alone, or a directory's added `/`, is not reported. A hard link's `link_target` names
-another member, so archivey normalizes it the same way, as in every format: give it as
-the archive stores it too.
-`ReaderContext.decode_name()` decodes stored bytes the way the built-in formats do: valid
-UTF-8 wins, then the caller's `ArchiveyConfig(fallback_encoding=...)`, then UTF-8 with no
-byte lost. For a member's name, `decode_name_and_encoding()` also returns the codec that decoded it
-(`None` for valid UTF-8): set it as the member's `name_encoding`, and archivey reports
-the member as `MEMBER_NAME_FALLBACK_ENCODING`, naming that codec. A reader that decodes a
-path one component at a time sets the codec of the deepest component that went through
-the fallback. Set `uses_encoding = True` on the handler when it decodes names this way, and
-`encoding = true` in the manifest if it has one: without it the caller's encoding never
-reaches the reader.
+your format stores: at least `type`, `name` and, for a file, `size`. The others (`mode`, `modified`,
+`link_target` and so on) are the fields of [`ArchiveMember`](api.md#archivey.ArchiveMember). The
+name is decoded but not cleaned up. archivey normalizes it (`./a//b` becomes `a/b`) and reports
+`MEMBER_NAME_NORMALIZED` when that changes it, as for a built-in format. A leading `./` alone, or a
+directory's added `/`, is not reported. A hard link's `link_target` names another member, so
+archivey normalizes it the same way, as in every format: give it as the archive stores it too.
+`ReaderContext.decode_name()` decodes stored bytes the way the built-in formats do: valid UTF-8
+wins, then the caller's `ArchiveyConfig(fallback_encoding=...)`, then UTF-8 with no byte lost. For a
+member's name, `decode_name_and_encoding()` also returns the codec that decoded it (`None` for valid
+UTF-8): set it as the member's `name_encoding`, and archivey reports the member as
+`MEMBER_NAME_FALLBACK_ENCODING`, naming that codec. A reader that decodes a path one component at a
+time sets the codec of the deepest component that went through the fallback. Set
+`uses_encoding = True` on the handler when it decodes names this way, and `encoding = true` in the
+manifest if it has one: without it the caller's encoding never reaches the reader.
 
 Three helpers fill fields many formats store the same way, and report a bad value as a
 built-in format does:
@@ -1234,8 +1230,8 @@ the path the archive was opened from, or `None` when it was opened from a stream
 
 ## Fast decoders from archivey-speedups
 
-archivey-speedups, archivey's optional Rust package, has fast versions of some
-decoders. A reader asks for one by name with `context.speedup()`, and a codec with
+archivey-speedups, archivey's optional Rust package, makes some decoders faster and safer, with the
+same results either way. A reader asks for one by name with `context.speedup()`, and a codec with
 `call.speedup()`. The call returns the speedup when it can run, and `None` when it can't:
 the package is not installed or too old, the caller's `FormatPolicy` turns it off, or,
 for a decoder under `ProcessIsolation.NATIVE_DECODERS`, no decoder child can run it.
