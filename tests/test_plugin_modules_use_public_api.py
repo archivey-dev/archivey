@@ -57,6 +57,7 @@ PUBLIC_ONLY_MODULES = (
     "archivey.internal.streams.codecs.lzo_codec",
     "archivey.internal.backends.squashfs_reader",
     "archivey.internal.backends.dmg_reader",
+    "archivey.internal.backends.dmg_listing",
     "archivey.internal.backends.dmg_encrypted",
     "archivey.internal.backends.hfsplus",
     "archivey.internal.backends.apfs",
@@ -85,6 +86,7 @@ SAME_PACKAGE = (
     (
         # archivey-dmg: DMG with HFS+, APFS and encryption.
         "archivey.internal.backends.dmg_reader",
+        "archivey.internal.backends.dmg_listing",
         "archivey.internal.backends.dmg_encrypted",
         "archivey.internal.backends.hfsplus",
         "archivey.internal.backends.apfs",

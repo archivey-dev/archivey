@@ -169,11 +169,6 @@ def fletcher64(block: bytes) -> int:
     return (c2 << 32) | c1
 
 
-def seal(block: bytearray) -> None:
-    """Write ``block``'s Fletcher-64 into its first 8 bytes."""
-    struct.pack_into("<Q", block, 0, fletcher64(bytes(block)))
-
-
 class Damage(NamedTuple):
     """A node the walk skipped: the range of order keys its parent gave it (``None``
     for no bound), and its block, or ``None`` when its virtual id ``node`` did not
