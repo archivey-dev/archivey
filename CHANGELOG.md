@@ -100,6 +100,16 @@ line. How to write the entry: see
 
 ### Changed
 
+- A macOS package (`.pkg`, `.xip`) reports `ListingCost.REQUIRES_DECOMPRESSION`, where
+  it reported `REQUIRES_SCANNING`: its files are listed from inside its payloads, which
+  are normally compressed. A package with uncompressed payloads, or with none, reports it
+  too and costs less to list.
+- **Breaking:** A format plugin's `IndexedReader` declares what its listing costs with
+  `listing_cost`, a `ListingCost`, in place of `member_list_upfront`. Replace
+  `member_list_upfront = False` with `listing_cost = ListingCost.REQUIRES_SCANNING`, or
+  with `REQUIRES_DECOMPRESSION` where the reader decompresses the archive to list it.
+  Opening an archive with a reader that still sets `member_list_upfront` raises
+  `TypeError`.
 - **Breaking:** `ContainerFormat` and `StreamFormat` are open string types instead of
   enums, so a plugin's format is a name like any other: `ArchiveFormat("zoo")`. The
   constants keep their values and still work with `is`, `==`, `match`, `.name`,
@@ -158,7 +168,10 @@ line. How to write the entry: see
 - An LHA member header that fails its checksum no longer ends the listing when the
   header or end byte its size points at confirms it: the member is listed, each read of
   it records `MEMBER_HEADER_DAMAGED`, and the listing ends in `CorruptionError`, as for
-  TAR and RAR.
+  TAR and RAR. ARJ does the same.
+- A damaged inode or directory listing in a SquashFS image no longer ends the listing:
+  the entries it holds are left out, the rest of the image is listed, and the listing
+  then ends in `CorruptionError`.
 - An ISO image that ends before the size it declares, such as a partial download, now
   records `ARCHIVE_EOF_MARKER_MISSING` when it opens, and `STRICT` refuses it. It still
   lists every file, and the files before the cut still read.
@@ -168,6 +181,10 @@ line. How to write the entry: see
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
+- An RPM package whose payload is in a compression archivey can't decode opens and
+  lists; only reading a file's data raises `UnsupportedFeatureError`. A file whose
+  digest is of an algorithm archivey doesn't have records `DIGEST_UNVERIFIABLE` when it
+  is read, and `STRICT` refuses that read.
 - **Breaking:** For type checkers only, `extra["zip.compress_type"]` with a string
   literal now reads as `object`. Use the key's constant for the value's type:
   `extra[ZipExtra.COMPRESS_TYPE]` is an `int`. The dictionaries hold the same keys and

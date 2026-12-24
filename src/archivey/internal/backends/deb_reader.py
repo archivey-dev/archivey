@@ -552,8 +552,9 @@ class DebReader(SequentialReader):
         self._context.charge_metadata(size, what=f"the Debian package {what}")
 
     def _read_control(self, data: bytes) -> None:
-        """The first paragraph's Package, Version and Architecture fields."""
-        for line in data.split(b"\n"):
+        """The first paragraph's Package, Version and Architecture fields. As dpkg does,
+        skip blank lines before it."""
+        for line in data.lstrip().split(b"\n"):
             if not line.strip():
                 break
             field, colon, value = line.partition(b":")

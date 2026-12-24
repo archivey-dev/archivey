@@ -210,9 +210,11 @@ def _checksum(data: bytes, seed: int = 0) -> int:
     return value ^ seed ^ tail
 
 
-def _block_checksum(payload: bytes, decoded: int) -> int:
-    # Over the stored bytes, then the block's two size fields.
-    return _checksum(_DATA.pack(0, len(payload), decoded)[4:], _checksum(payload))
+def _block_checksum(payload: bytes, decoded: int, reserve: bytes = b"") -> int:
+    # Over the stored bytes, then the block's two size fields and its reserve area
+    # (MS-CAB, ``CFDATA.csum``). libmspack leaves the reserve out.
+    sizes = _DATA.pack(0, len(payload), decoded)[4:]
+    return _checksum(sizes + reserve, _checksum(payload))
 
 
 class CabReader(IndexedReader[_Location]):
@@ -833,8 +835,17 @@ class _FolderStream:
 
     def _payload(self, number: int) -> bytes:
         block = self._table.blocks[number]
-        data = self._reader._read(block.payload, block.stored, "a data block")
-        if block.checksum and block.checksum != _block_checksum(data, block.decoded):
+        # The reserve area lies between the block's header and its stored bytes.
+        extra = self._reader._data_reserve
+        data = self._reader._read(
+            block.payload - extra, extra + block.stored, "a data block"
+        )
+        reserve = b""
+        if extra:
+            reserve, data = data[:extra], data[extra:]
+        if block.checksum and block.checksum != _block_checksum(
+            data, block.decoded, reserve
+        ):
             raise CorruptionError(
                 f"data block {number} of folder {self.index} fails its checksum"
             )

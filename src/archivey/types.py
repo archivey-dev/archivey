@@ -614,8 +614,8 @@ class FormatSupport(Enum):
     FULL = "full"
     """The format can be read, with every optional codec and program it can use."""
     PARTIAL = "partial"
-    """Archives open and list, and members in the common methods read, but an optional
-    codec or program is missing."""
+    """Archives in the common methods open, list and read, but an optional codec or
+    program is missing."""
     NONE = "none"
     """The format cannot be read: its reader is missing, or for a single-file format,
     its only codec."""
@@ -1769,6 +1769,18 @@ class ArchiveMember:
     (``StreamCodec.checks_content``) or whose frames may each carry a check
     (``StreamCodec.checks_frames``). Only the listing's estimate of ``verifiable``
     reads it. Not part of the public contract."""
+
+    @override
+    def __getstate__(self) -> tuple[dict[str, object] | None, dict[str, object]]:
+        """The state of a pickle or a copy: the default one, a subclass's own
+        attributes included, but for ``_raw``, which belongs to the open reader and may
+        hold its locks and closures. The reader gives it back when the copy is
+        opened."""
+        attributes, slots = cast(
+            "tuple[dict[str, object] | None, dict[str, object]]",
+            object.__getstate__(self),
+        )
+        return attributes, {**slots, "_raw": None}
 
     # Mutable members are intentionally unhashable. ``@dataclass`` (``eq=True``, not
     # frozen) sets ``__hash__ = None``, which is what makes ``isinstance(m, Hashable)``

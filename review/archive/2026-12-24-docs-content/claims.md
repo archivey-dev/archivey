@@ -286,7 +286,7 @@ were walked line by line. What is deliberately **not** a row:
 Specs: `format-detection`, `archive-reading`, `compressed-streams`.
 Pages: `opening-and-listing`, `install`, `formats`, `index`, `migrating`, `philosophy`.
 
-Evidence: [`worker-inputs/verdicts-A.md`](worker-inputs/verdicts-A.md); harvest [`../problem-catalogue/harvest/A-opening.md`](../problem-catalogue/harvest/A-opening.md).
+Evidence: [`worker-inputs/verdicts-A.md`](worker-inputs/verdicts-A.md); harvest [`../problem-catalogue/harvest/A-opening.md`](../../problem-catalogue/harvest/A-opening.md).
 
 | # | Claim | Stated at | Settles it | Ruling | V |
 |---|---|---|---|---|---|
@@ -352,7 +352,7 @@ Specs: `archive-reading`, `reader-concurrency`, `archive-data-model`.
 Pages: `reading-members`, `access-and-cost`, `gotchas`, `support-matrix`,
 `opening-and-listing`, `migrating`, `philosophy`.
 
-Evidence: [`worker-inputs/verdicts-B.md`](worker-inputs/verdicts-B.md); harvest [`../problem-catalogue/harvest/B-reading.md`](../problem-catalogue/harvest/B-reading.md).
+Evidence: [`worker-inputs/verdicts-B.md`](worker-inputs/verdicts-B.md); harvest [`../problem-catalogue/harvest/B-reading.md`](../../problem-catalogue/harvest/B-reading.md).
 
 | # | Claim | Stated at | Settles it | Ruling | V |
 |---|---|---|---|---|---|
@@ -423,7 +423,7 @@ Evidence: [`worker-inputs/verdicts-B.md`](worker-inputs/verdicts-B.md); harvest 
 Spec: `safe-extraction`.
 Pages: `extracting`, `index`, `cli`, `gotchas`, `migrating`, `opening-and-listing`.
 
-Evidence: [`worker-inputs/verdicts-C.md`](worker-inputs/verdicts-C.md); harvest [`../problem-catalogue/harvest/C-extraction.md`](../problem-catalogue/harvest/C-extraction.md).
+Evidence: [`worker-inputs/verdicts-C.md`](worker-inputs/verdicts-C.md); harvest [`../problem-catalogue/harvest/C-extraction.md`](../../problem-catalogue/harvest/C-extraction.md).
 
 | # | Claim | Stated at | Settles it | Ruling | V |
 |---|---|---|---|---|---|
@@ -524,7 +524,7 @@ Specs: `error-handling`, `diagnostics`, `logging`.
 Pages: `errors-and-diagnostics`, `extracting`, `gotchas`, `opening-and-listing`,
 `reading-members`, `support-matrix`.
 
-Evidence: [`worker-inputs/verdicts-D.md`](worker-inputs/verdicts-D.md); harvest [`../problem-catalogue/harvest/D-errors.md`](../problem-catalogue/harvest/D-errors.md).
+Evidence: [`worker-inputs/verdicts-D.md`](worker-inputs/verdicts-D.md); harvest [`../problem-catalogue/harvest/D-errors.md`](../../problem-catalogue/harvest/D-errors.md).
 
 | # | Claim | Stated at | Settles it | Ruling | V |
 |---|---|---|---|---|---|
@@ -604,7 +604,7 @@ Evidence: [`worker-inputs/verdicts-D.md`](worker-inputs/verdicts-D.md); harvest 
 Specs: the seven `format-<name>` specs, `archive-data-model`.
 Pages: `formats`, `install`, `support-matrix`, `gotchas`, `index`, `migrating`.
 
-Evidence: [`worker-inputs/verdicts-E.md`](worker-inputs/verdicts-E.md); harvest [`../problem-catalogue/harvest/E-formats.md`](../problem-catalogue/harvest/E-formats.md).
+Evidence: [`worker-inputs/verdicts-E.md`](worker-inputs/verdicts-E.md); harvest [`../problem-catalogue/harvest/E-formats.md`](../../problem-catalogue/harvest/E-formats.md).
 
 | # | Claim | Stated at | Settles it | Ruling | V |
 |---|---|---|---|---|---|
@@ -700,13 +700,13 @@ Evidence: [`worker-inputs/verdicts-E.md`](worker-inputs/verdicts-E.md); harvest 
 Specs: `access-mode-and-cost`, `seekable-decompressor-streams`.
 Pages: `access-and-cost`, `gotchas`, `formats`, `philosophy`, `reading-members`.
 
-Evidence: [`worker-inputs/verdicts-F.md`](worker-inputs/verdicts-F.md); harvest [`../problem-catalogue/harvest/F-cost.md`](../problem-catalogue/harvest/F-cost.md).
+Evidence: [`worker-inputs/verdicts-F.md`](worker-inputs/verdicts-F.md); harvest [`../problem-catalogue/harvest/F-cost.md`](../../problem-catalogue/harvest/F-cost.md).
 
 | # | Claim | Stated at | Settles it | Ruling | V |
 |---|---|---|---|---|---|
 | F-1 | The wall-time bands are **targets, not CI hard-fails**; the PR gate enforces structural invariants (bytes decompressed, seeks, solid decode-once) instead | `access-and-cost.md:8-9`, `philosophy.md:70-72` | `testing-contract`, `benchmarks/harness` | Keep | verified |
 | F-2 | `[code]` the harness command runs as written: `uv run --extra all python -m benchmarks.harness --mode full --scale realistic` | `access-and-cost.md:12-14` | `benchmarks/harness.py` | Keep | verified |
-| F-3 | **S-1 (pre-seeded, = [O-4](../archive/2026-10-06-docs/observations.md), already open — do not re-file).** The nightly-run link points at `github.com/davitf/archivey-**2**/actions/runs/29992136861`; the repo was renamed 2026-07-25 and GitHub redirects, so it resolves but is stale | `access-and-cost.md:17-18` | [O-4](../archive/2026-10-06-docs/observations.md) | `Trim to ~6` | verified |
+| F-3 | **S-1 (pre-seeded, = [O-4](../2026-10-06-docs/observations.md), already open — do not re-file).** The nightly-run link points at `github.com/davitf/archivey-**2**/actions/runs/29992136861`; the repo was renamed 2026-07-25 and GitHub redirects, so it resolves but is stale | `access-and-cost.md:17-18` | [O-4](../2026-10-06-docs/observations.md) | `Trim to ~6` | verified |
 | F-4 | The four aspirational bands are the stated ones (≤1.3× read, ≤~2× extract, ≤2–3× open+list, ≈1.25× 7z/RAR open+list) | `access-and-cost.md:21-26` | `benchmarks/harness.py`, `dev-docs/IDEAS.md` | `Trim to ~6` — the band table is the half that stays | verified |
 | F-5 | The measured column, the corpus description, the above-band ZIP-extract admission and the **L5** lazy-derivation follow-up are accurate as of run 29992136861 | `access-and-cost.md:16-33` | `dev-docs/IDEAS.md`, the nightly run | `Trim to ~6` — this is the maintainer-evidence half being removed | verified |
 | F-6 | `reader.cost` is a machine-readable receipt whose fields are `listing_cost`, `access_cost`, `stream_capability`, `solid_block_count` | `access-and-cost.md:37-44` | `src/archivey/cost.py:86-108`, `access-mode-and-cost:151` | `→ DS` — a field table is D-f's own example of a lookup; `CostReceipt` has an `api.md` entry | verified |
@@ -764,7 +764,7 @@ Evidence: [`worker-inputs/verdicts-F.md`](worker-inputs/verdicts-F.md); harvest 
 Spec: `packaging-and-extras`.
 Pages: `install`, `support-matrix`, `acknowledgements`, `migrating`, `index`, `formats`.
 
-Evidence: [`worker-inputs/verdicts-G.md`](worker-inputs/verdicts-G.md); harvest [`../problem-catalogue/harvest/G-packaging.md`](../problem-catalogue/harvest/G-packaging.md).
+Evidence: [`worker-inputs/verdicts-G.md`](worker-inputs/verdicts-G.md); harvest [`../problem-catalogue/harvest/G-packaging.md`](../../problem-catalogue/harvest/G-packaging.md).
 
 | # | Claim | Stated at | Settles it | Ruling | V |
 |---|---|---|---|---|---|
@@ -817,7 +817,7 @@ Evidence: [`worker-inputs/verdicts-G.md`](worker-inputs/verdicts-G.md); harvest 
 Spec: `cli`. Page: `cli` (48 lines — the thinnest page against the largest recent change
 to CLI output).
 
-Evidence: [`worker-inputs/verdicts-H.md`](worker-inputs/verdicts-H.md); harvest [`../problem-catalogue/harvest/H-cli.md`](../problem-catalogue/harvest/H-cli.md).
+Evidence: [`worker-inputs/verdicts-H.md`](worker-inputs/verdicts-H.md); harvest [`../problem-catalogue/harvest/H-cli.md`](../../problem-catalogue/harvest/H-cli.md).
 
 | # | Claim | Stated at | Settles it | Ruling | V |
 |---|---|---|---|---|---|
@@ -855,7 +855,7 @@ Evidence: [`worker-inputs/verdicts-H.md`](worker-inputs/verdicts-H.md); harvest 
 Spec: `documentation` (the coordinator's own — `brief.md` §Capability clusters).
 Pages: `api`, `index`, `philosophy`, `acknowledgements`.
 
-Evidence: [`worker-inputs/verdicts-I.md`](worker-inputs/verdicts-I.md); harvest [`../problem-catalogue/harvest/I-docs-shape.md`](../problem-catalogue/harvest/I-docs-shape.md).
+Evidence: [`worker-inputs/verdicts-I.md`](worker-inputs/verdicts-I.md); harvest [`../problem-catalogue/harvest/I-docs-shape.md`](../../problem-catalogue/harvest/I-docs-shape.md).
 
 | # | Claim | Stated at | Settles it | Ruling | V |
 |---|---|---|---|---|---|
