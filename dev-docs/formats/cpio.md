@@ -184,8 +184,9 @@ above.
    is `5d 00`, as in the kernel: the bytes after it are the dictionary size. From a pipe
    it is decoded from what has arrived.
 3. What rule 1 or 2 starts is an archive, so one that is damaged, cut, or not a CPIO
-   inside its compressor raises, after a pass has given the members before it. In salvage
-   mode, where an earlier archive was damaged too, the pass ends in that first damage.
+   inside its compressor raises, after a pass has given the members before it. In
+   salvage mode, where an earlier archive was damaged too, the pass ends in that first
+   damage.
 4. A binary archive after a trailer is not looked for: its 2-byte magic does not tell a
    header from other data, and the kernel reads none. It is reported as trailing data.
 5. An archive after a compressed one is not listed, and is reported as trailing data.
