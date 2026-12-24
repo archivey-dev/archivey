@@ -5032,7 +5032,7 @@ def _crc_is_digest(
     The pipe pass (``zip.forward_reader``) keeps its own rule for a bit-3 member:
     it verifies as it lists, so it lists a descriptor's CRC only once the CRC it
     computed matched, and a directory gets none until the central directory
-    arrives (``zip.md``, "Missing end record rules" 5). A pass that reads a
+    arrives (``zip.md``, "Pipe rules" 10). A pass that reads a
     directory's data checks it by this rule all the same
     (``_PassData._crc_is_digest``)."""
     if aes is not None and aes.is_ae2:

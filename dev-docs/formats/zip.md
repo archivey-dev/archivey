@@ -72,7 +72,7 @@ passwords and providers are asked, how a weak check is confirmed) is not repeate
 | A creation time is in `created` when the entry was written on DOS, Windows or OS/2, and in `ctime` for any other system | On Linux and macOS, 7-Zip and libarchive store the time of the last inode change there, and `created` is never that (`archive-data-model`) |
 | `uid` and `gid` come from the owner extra field that unzip would use. When that field is damaged, both are `None`, also when another field has ids, and `MEMBER_HEADER_RECORD_SKIPPED` reports it. `uname` and `gname` are always `None` | The archive should have one owner whatever tool reads it (DR-6). No ZIP field stores the names |
 | A name that ends in `/` is a directory, and so is one that ends in `\` from DOS or Windows, on every system that archivey runs on. From Unix, `a\` is a file of that name | On Unix `\` is a character of the name. The type must not depend on who reads |
-| A name is the text that the archive declares for it, in UTF-8 or in a Unicode Path field. Where it declares none, the [Name rules](#name-rules) say how it is read. Decoding never raises | Old ZIP writers do not say which code page they used. One name that does not decode is no reason to lose the archive (DR-2) |
+| A name is the text that the archive declares for it, in UTF-8 or in a Unicode Path field. Where it declares none, the [Name rules](#name-rules) say how it is read. Decoding never raises `UnicodeDecodeError`: a name that does not read as declared is a diagnostic (Name rules 4 and 6), which `STRICT` turns into an error | Old ZIP writers do not say which code page they used. One name that does not decode is no reason to lose the archive (DR-2) |
 | `raw_name` is the stored bytes that `name` was decoded from. When a Unicode Path field gave the name, `extra["alternate_raw_name"]` has the header's | A caller can decode them again |
 | A comment is decoded as [Comment text rules](#comment-text-rules) say. No byte of it is dropped | No byte is lost (DR-1) |
 | A directory with data stays a directory, and reports `MEMBER_DATA_IGNORED` with both sizes. `open()` gives the data, checked as a file's is. When its CRC-32 field is 0 and nothing else checks the data, `DIGEST_UNVERIFIABLE` says so | Other tools drop the data with no word (DR-3). 0 is what writers put there for a directory |
@@ -123,7 +123,7 @@ passwords and providers are asked, how a weak check is confirmed) is not repeate
 | A member whose local header offset points past the file's end, before its start, or at a header that the file's end cuts, lists. Opening it raises `CorruptionError`, never `TruncatedError`. When the archive lost its first bytes, the message says how many seem to be missing | The directory comes after every local header, so the offset is wrong; the file is not cut. The other members read (DR-2) |
 | When bytes were lost from the middle of the archive, or added there, a file read and a pipe write the same members: those after the change, and those before it that [Directory rules](#directory-rules) 5 and 6 find at their stored offset. A file or link found that way reports `MEMBER_LOCAL_HEADER_DIFFERS` (`field="offset"`) at its first open, which `STRICT` refuses | The members on both sides of the change are whole. The report says that the archive is not as it was written (DR-3) |
 | An entry count in the end record that differs from the entries in the directory, or an archive comment length that runs past the file's end, is reported as `ARCHIVE_EOF_MARKER_MISSING` after the last member. The archive lists and reads, and `STRICT` refuses it. A count in a classic record is compared modulo 65 536 | unzip and 7-Zip also read every member and then complain (DR-6). Old versions of 7-Zip stored only the low 16 bits of a larger count, and those archives are whole |
-| A comment that holds an end record does not hide the members: an end record inside the comment is not the archive's. When two records can both be read, the one not used is reported as `ARCHIVE_STRUCTURE_INCONSISTENT`, which `STRICT` refuses. [End record rules](#end-record-rules) 2 has the one exception | Info-ZIP `unzip` and `zipfile` take the last one, and see an empty archive or another one (DR-3) |
+| A comment that holds an end record does not hide the members: an end record inside the comment is not the archive's. When two records can both be read, the one not used is reported as `ARCHIVE_STRUCTURE_INCONSISTENT`, which `STRICT` refuses. The [End record rules](#end-record-rules) say how the record is found, and name two shapes that are not detected | Info-ZIP `unzip` and `zipfile` take the last one, and see an empty archive or another one (DR-3) |
 | An archive that is cut before its end record gives the members that its local headers hold, then raises ([Missing end record rules](#missing-end-record-rules)) | A download that stopped early still has most of its files (DR-2), and must not look whole (DR-1) |
 | A digital signature record (`PK\x05\x05`) between the directory and the end record is passed over. It is not checked | It belongs to the format (APPNOTE 4.3.13), and no member is behind it |
 | In salvage mode, a file read also lists the members that the directory leaves out and those past damage, and marks each one ([Salvage rules](#salvage-rules)) | The caller asked for everything that is in the file, and must be able to tell it from what the archive says it holds |
@@ -411,27 +411,30 @@ numbered rule is a promise.
 #### End record rules
 
 These rules are part of the guarantee about a comment that holds an end record: each
-numbered rule is a promise.
+numbered rule is a promise, outside the two shapes named after them.
 
 1. The end record is the last one in the last 65 558 bytes of the file, unless that one
    lies in the comment that an earlier end record declares and the earlier one names a
    directory. Then the earlier one is the archive's, also when its comment runs past the
    end of the file.
-2. A whole archive inside the comment is the one that is read, with no report, when it
-   ends where the file does, has no comment, and stores offsets that count from the
-   start of the file. Any archive with that shape fills the file by its own account.
-3. An end record that lies inside the archive that a later one names is in a member's
+2. An end record that lies inside the archive that a later one names is in a member's
    data, and does not win over the later one.
-4. Where the bytes do not show whether a record is in a comment, or is the archive's own
+3. Where the bytes do not show whether a record is in a comment, or is the archive's own
    and the earlier one is in a member's data, the end record is found from the members.
-5. When both records can be read, one `ARCHIVE_STRUCTURE_INCONSISTENT` is reported
+4. When both records can be read, one `ARCHIVE_STRUCTURE_INCONSISTENT` is reported
    (`structure="end_record"`, `offset` where the one not used is). So it is when the
    later one names no directory but its own comment ends where the file does. A file
    read also reports a record in a member's data whose comment would hold the record
    taken. Text in a comment that only has the signature is not reported.
-6. The search spends at most 32 reads on checking earlier records. Past that, the end
+5. The search spends at most 32 reads on checking earlier records. Past that, the end
    record is found from the members, at most 32 records of its comment are checked, and
    a comment that holds more is reported.
+
+Two shapes are not detected today, and are read with no report. They are limits, not
+promises ([§5](#5-sharp-edges)): an archive inside the comment that ends where the
+file does and whose offsets count from the start of the file; and, when the archive's
+own record is damaged, a crafted record in a member's data, or an archive inside the
+comment.
 
 #### Missing end record rules
 
@@ -457,9 +460,9 @@ rule is a promise.
    - A deflated or encrypted member whose descriptor states a wrong size or CRC-32 lists
      from a file with what the descriptor says, and from a pipe with the size that was
      measured and no wrong CRC-32. Its read fails in both.
-   - A directory with bit 3 that declares data: the pipe has passed it before it knows
-     the size, so `stream_members()` gives `None` for it. It lists no CRC-32 either.
-   - Bytes that are not ZIP after such a bit-3 member are an error in other words.
+   - A directory with bit 3 that declares data has no stream and lists no CRC-32 (Pipe
+     rule 10).
+   - Bytes that are not ZIP after any bit-3 member raise the same error in other words.
 
 #### How the walk applies the directory rules
 
@@ -593,7 +596,8 @@ These rules are part of the guarantee about names: each numbered rule is a promi
 4. A flagged name whose bytes are not UTF-8 takes rule 3 too, and reports
    `MEMBER_NAME_ENCODING_MISMATCH`, which `STRICT` refuses.
 5. A name that went past UTF-8 to a fallback, flagged or not, reports
-   `MEMBER_NAME_FALLBACK_ENCODING` with the codec.
+   `MEMBER_NAME_FALLBACK_ENCODING` with the codec. A name read as UTF-8, flagged or not,
+   reports neither code.
 6. A Unicode Path field that is damaged is dropped, and the name read as if it were not
    there: shorter than 5 bytes, or with a matching CRC-32 and a name that is empty, not
    UTF-8 or cut by the end of the extra field. `MEMBER_HEADER_RECORD_SKIPPED` says so
@@ -833,16 +837,16 @@ when the covering record's archive starts at byte 0. Going from the members inst
 reads every member's header; an archive behind a stub whose comment holds the signature
 opens that way.
 
-Rule 2 is the price of the cheap open: a record with that shape is taken without reading
-the window, and most files are one, so an open costs one small read. Rule 5 reports the
-record in a member's data because the span of an archive is only what its record claims,
-and one in a comment can claim to reach back over the archive's own record. A stored ZIP
-is silent, because its record's comment ends inside the member. A read from a pipe is
-past the members when it looks, so it reports only records in the comment. 0xFFFF in a
-disk or count field with no ZIP64 record is taken as it is, in this check as in the
-read. A ZIP64 locator with no ZIP64 record right before it or where it points claims no
-span. Only a crafted comment or stub reaches the bound of rule 6
-(`_MAX_RECORD_CHECK_READS`).
+The first undetected shape is the price of the cheap open: a record that ends the file
+and describes an archive that fills it is taken without reading the window, and most
+files are one, so an open costs one small read. Rule 4 reports the record in a member's
+data because the span of an archive is only what its record claims, and one in a comment
+can claim to reach back over the archive's own record. A stored ZIP is silent, because
+its record's comment ends inside the member. A read from a pipe is past the members when
+it looks, so it reports only records in the comment. 0xFFFF in a disk or count field
+with no ZIP64 record is taken as it is, in this check as in the read. A ZIP64 locator
+with no ZIP64 record right before it or where it points claims no span. Only a crafted
+comment or stub reaches the bound of rule 5 (`_MAX_RECORD_CHECK_READS`).
 
 **A digital signature record is passed over.** APPNOTE 4.3.13 puts it (`PK\x05\x05`, a
 length and the data) between the directory's headers and the end records. The
@@ -890,6 +894,10 @@ so is in `archive-reading` and `access-mode-and-cost`.
    rest of the damaged header is valid, and its sizes lead to another ZIP record at most
    4 MiB on. The member lists, and reading it raises `CorruptionError`, as from a file.
 9. `max_members` counts the local headers, and then the directory's entries.
+10. A directory with bit 3 that declares data has gone past before its size is known. So
+    `stream_members()` gives `None` for it, and it lists no CRC-32 until the central
+    directory arrives. `MEMBER_DATA_IGNORED` is reported then, on a listing too.
+    `open()` from a seekable source without `pipe=True` gives the bytes.
 
 ##### How the pass works
 
