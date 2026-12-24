@@ -646,9 +646,7 @@ def _metadata_end_size(stream: object) -> int | None:
         return None
     target = stream
     if isinstance(stream, io.BufferedReader):
-        raw = stream.raw
-        if raw is not None:
-            target = raw
+        target = _under_buffer(stream)
     if isinstance(target, io.BytesIO):
         view = target.getbuffer()
         try:
@@ -714,7 +712,7 @@ def _under_buffer(stream: object) -> object:
     if isinstance(stream, _BUFFER_TYPES):
         raw = stream.raw
         if raw is not None:  # None once detached (see _NonClosingBufferedReader)
-            return raw
+            return raw._inner if isinstance(raw, _CallersRaw) else raw
     return stream
 
 
@@ -1166,6 +1164,94 @@ class BinaryIOWrapper(io.RawIOBase, BinaryIO):
         return f"BinaryIOWrapper({self._raw!r})"
 
 
+class _CallersRaw(io.RawIOBase):
+    """A caller's ``io.RawIOBase`` for an ``io.BufferedReader`` to read, whose
+    ``readinto`` may refuse.
+
+    A class can define ``readinto`` only to raise from it, with a ``read`` that works.
+    ``BufferedReader`` reads through ``readinto`` alone, so that refusal would end every
+    read of the source. This falls back to ``read``, as :func:`readinto_or_read` does,
+    and otherwise passes each call on unchanged: a non-blocking ``None`` too, which the
+    buffer handles itself.
+
+    :class:`BinaryIOWrapper` is not used because it is for objects that are not an
+    ``io.RawIOBase``: it raises for that ``None``, has no ``fileno``, and never closes.
+    """
+
+    # It changes no byte, so the walks that go down ``_inner`` pass through it.
+    forwards_verification = True
+
+    def __init__(self, raw: io.RawIOBase, *, owns: bool) -> None:
+        super().__init__()
+        self._inner = raw
+        self._owns = owns
+
+    @override
+    def readinto(self, b: WriteableBuffer, /) -> int | None:
+        try:
+            return self._inner.readinto(b)
+        except (NotImplementedError, io.UnsupportedOperation):
+            pass
+        with memoryview(b) as outer, outer.cast("B") as view:
+            data: bytes | None = self._inner.read(len(view))
+            if data is None:
+                return None
+            if len(data) > len(view):
+                raise OverReadError(
+                    f"read({len(view)}) returned {len(data)} bytes; the excess is "
+                    "already consumed and cannot be delivered without losing it"
+                )
+            view[: len(data)] = data
+            return len(data)
+
+    @override
+    def readall(self) -> bytes:
+        # ``None`` when nothing is ready, which typeshed leaves out of this method.
+        return cast(bytes, self._inner.read(-1))
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        return self._inner.seek(offset, whence)
+
+    @override
+    def tell(self) -> int:
+        return self._inner.tell()
+
+    @override
+    def readable(self) -> bool:
+        return self._inner.readable()
+
+    @override
+    def seekable(self) -> bool:
+        return self._inner.seekable()
+
+    @override
+    def fileno(self) -> int:
+        return self._inner.fileno()
+
+    @override
+    def isatty(self) -> bool:
+        return self._inner.isatty()
+
+    @property
+    def name(self) -> Any:
+        return getattr(self._inner, "name")  # noqa: B009 - RawIOBase declares none
+
+    @property
+    def mode(self) -> Any:
+        return getattr(self._inner, "mode")  # noqa: B009 - RawIOBase declares none
+
+    @property
+    @override
+    def closed(self) -> bool:
+        return self._inner.closed
+
+    @override
+    def close(self) -> None:
+        if self._owns:
+            self._inner.close()
+
+
 def ensure_binaryio(obj: object) -> BinaryIO:
     """Return ``obj`` as a ``BinaryIO``, wrapping it only if it doesn't already qualify.
 
@@ -1228,6 +1314,15 @@ class _NonClosingBufferedReader(io.BufferedReader):
             raise ValueError("flush of closed file")
 
 
+def _readinto_is_sound(cls: type[io.RawIOBase]) -> bool:
+    """Whether ``cls.readinto`` is known to work: ``io.FileIO``'s, or a class this
+    package ships. A plugin package's (``archivey_zoo``) is not known: trusting one
+    wrongly breaks the read, and adapting one needlessly costs a call per buffer fill."""
+    return getattr(cls, "readinto", None) is io.FileIO.readinto or (
+        cls.__module__.partition(".")[0] == "archivey"
+    )
+
+
 def ensure_bufferedio(obj: object, *, owns: bool = False) -> io.BufferedIOBase:
     """Return ``obj`` as a buffered reader; with ``owns``, one whose close closes it.
 
@@ -1246,9 +1341,9 @@ def ensure_bufferedio(obj: object, *, owns: bool = False) -> io.BufferedIOBase:
     A ``RawIOBase`` whose ``readinto`` is the ``RawIOBase`` default (raises
     ``NotImplementedError``) is also wrapped: ``BufferedReader.read(n)`` drives
     ``readinto``, and a class that only implemented ``read()`` would otherwise
-    raise a bare ``NotImplementedError`` from the buffer. A class that
-    *overrides* ``readinto`` and then refuses is **not** wrapped — that is the
-    MRO probe's trade-off (see the comment at the branch).
+    raise a bare ``NotImplementedError`` from the buffer. A class from outside
+    archivey that *overrides* ``readinto`` may still refuse the call, so it goes
+    through :class:`_CallersRaw`, which then uses ``read``.
     """
     raise_if_text_stream(obj)
     if isinstance(obj, io.BufferedIOBase):
@@ -1259,9 +1354,10 @@ def ensure_bufferedio(obj: object, *, owns: bool = False) -> io.BufferedIOBase:
     # ArchiveStream opens). Compare the unbound method: the RawIOBase default
     # raises NotImplementedError, so wrap those.
     #
-    # A class that *overrides* readinto and then refuses is not wrapped. The
-    # buffer raises that refusal at read time. A call-based probe would catch
-    # it, at the cost of a skip-decode of a pending solid member at wrap time.
+    # A class that *overrides* readinto can still refuse the call, and only the call
+    # tells, so a class of someone else's is read through an adapter that falls back
+    # to read(). It costs one Python call for each buffer filled. FileIO's readinto
+    # and archivey's own never refuse, so those are read directly.
     #
     # getattr, because PyPy's io.RawIOBase has no readinto attribute at all: there
     # the default lives nowhere, so a subclass without its own readinto has none.
@@ -1269,7 +1365,7 @@ def ensure_bufferedio(obj: object, *, owns: bool = False) -> io.BufferedIOBase:
         None,
         getattr(io.RawIOBase, "readinto", None),
     ):
-        raw = obj
+        raw = obj if _readinto_is_sound(type(obj)) else _CallersRaw(obj, owns=owns)
     elif owns:
         raise TypeError(
             f"{type(obj).__name__} is neither buffered nor an io.RawIOBase with a "
