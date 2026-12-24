@@ -1,0 +1,189 @@
+"""Members of an archive read inside another (``ReaderContext.open_nested``) opened out
+of order: a jump back into the inner archive a walk is inside starts no new walk. The
+outer archive is the BOXES format of ``test_format_api_nested.py``. The packages whose
+formats hold other archives test the same rules for theirs."""
+
+from __future__ import annotations
+
+import io
+import random
+import threading
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from archivey import open_archive
+from archivey.formats import ForwardStream, MemberSpan
+from archivey.internal.watched_take import take_watched
+from tests.nested_samples import FILES, jump_reads, shuffled
+from tests.test_format_api_nested import (
+    BoxesHandler,
+    BoxesReader,
+    _boxes,
+    _tar as _box_tar,
+    boxes,  # noqa: F401 -- a fixture
+)
+
+_FORMAT = BoxesHandler.format
+
+
+def _two_boxes() -> bytes:
+    """The files in two boxes, a plain tar and a tar.xz, as ``0/`` and ``1/``."""
+    files = list(FILES.items())
+    return _boxes((b"T", _box_tar(files)), (b"X", _box_tar(files, xz=True)))
+
+
+@pytest.fixture
+def walks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """One entry per walk a BOXES reader starts."""
+    started: list[str] = []
+    original = BoxesReader.walk
+
+    def walk(self: Any, stream: ForwardStream) -> Iterator[MemberSpan]:
+        started.append(type(self).__name__)
+        return original(self, stream)
+
+    monkeypatch.setattr(BoxesReader, "walk", walk)
+    return started
+
+
+@pytest.mark.usefixtures("boxes")
+def test_members_read_out_of_order_share_a_walk_per_inner_archive(
+    walks: list[str],
+) -> None:
+    names = [f"{box}/{name}" for box in (0, 1) for name in FILES]
+    with open_archive(io.BytesIO(_two_boxes()), format=_FORMAT) as reader:
+        reader.members()
+        for name in shuffled(names, 1):
+            assert reader.read(name) == FILES[name[2:]], name
+    # The listing's, and at most one kept in each box after the one that crossed them.
+    assert len(walks) <= 4
+
+
+@pytest.mark.usefixtures("boxes")
+@pytest.mark.parametrize("xz", [False, True], ids=["tar", "tar.xz"])
+def test_a_jump_back_reads_no_more_than_in_the_tar_alone(xz: bool) -> None:
+    tar = _box_tar(list(FILES.items()), xz=xz)
+    inside = jump_reads(_boxes((b"X" if xz else b"T", tar)), "0/", format=_FORMAT)
+    assert inside == jump_reads(tar)
+
+
+@pytest.mark.usefixtures("boxes")
+def test_streams_open_at_once_each_have_a_walk() -> None:
+    names = [f"{box}/{name}" for box in (0, 1) for name in FILES]
+    with open_archive(
+        io.BytesIO(_two_boxes()), format=_FORMAT, concurrent_operations=True
+    ) as reader:
+        reader.members()
+        wrong: list[str] = []
+
+        def read(seed: int) -> None:
+            for name in shuffled(names, seed)[:25]:
+                with reader.open(name) as stream:
+                    got = stream.read(1000) + stream.read()
+                if got != FILES[name[2:]]:
+                    wrong.append(name)
+
+        threads = [threading.Thread(target=read, args=(seed,)) for seed in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert wrong == []
+
+
+@pytest.mark.usefixtures("boxes")
+def test_a_reader_that_leaves_an_inner_archive_early(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The walk closed the inner reader after two members: an open behind it walks
+    again, and never reads through the closed one."""
+    monkeypatch.setattr(BoxesReader, "consume", "first2")
+    data = _boxes(
+        (b"T", _box_tar([("a", b"a"), ("b", b"b"), ("c", b"c")])),
+        (b"X", _box_tar([("x", b"x"), ("y", b"y"), ("z", b"z")], xz=True)),
+    )
+    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
+        assert [m.name for m in reader.members()] == ["0/a", "0/b", "1/x", "1/y"]
+        for name in ("1/y", "0/b", "0/a", "1/x", "0/a", "1/y", "1/x", "0/b"):
+            assert reader.read(name) == name[-1:].encode()
+
+
+@pytest.mark.usefixtures("boxes")
+def test_a_walk_that_lists_other_members_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A member the second walk passed under another name is not handed out as the
+    listed one: the open walks again and refuses it, as a walk forward does."""
+    names: list[str] = []
+
+    def rename(box: int, place: int, name: str) -> str:
+        names.append(name)
+        return f"{len(names)}" if place == 0 else name
+
+    monkeypatch.setattr(BoxesReader, "rename", staticmethod(rename))
+    data = _boxes((b"T", _box_tar([("a", b"a"), ("b", b"b"), ("c", b"c")])))
+    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
+        members = reader.members()
+        assert reader.read(members[2]) == b"c"
+        assert reader.read(members[1]) == b"b"
+        with pytest.raises(ValueError, match="when walked again"):
+            reader.read(members[0])
+
+
+# A range the reader follows as the inner reader reads it ---------------------------
+
+
+def _forward(data: bytes) -> ForwardStream:
+    """A walk's stream over ``data``, as the adapter builds it for a file."""
+    source = io.BytesIO(data)
+
+    def skip(offset: int, n: int) -> None:
+        source.seek(offset + n)
+
+    def view(offset: int, n: int) -> io.BytesIO | None:
+        return (
+            io.BytesIO(data[offset : offset + n]) if offset + n <= len(data) else None
+        )
+
+    forward = ForwardStream(source.read, skip)
+    forward._view_fn = view
+    forward._seek_fn = source.seek
+    return forward
+
+
+def test_a_watched_take_shows_each_byte_once_and_in_order() -> None:
+    from archivey.formats import _view_of_taken
+
+    data = bytes(range(256)) * 40
+    rng = random.Random(6)
+    for _ in range(200):
+        forward = _forward(data)
+        header = rng.randrange(1, 3000)
+        forward.read(header)
+        unread = rng.randrange(header)
+        start = header - unread
+        size = rng.randrange(0, len(data) - start)
+        seen: list[bytes] = []
+        watched = take_watched(forward, size, seen.append, unread=unread)
+        assert watched is not None
+        taken, finish = watched
+        view = _view_of_taken(taken) if rng.random() < 0.7 else taken
+        for _ in range(rng.randrange(6)):
+            if view is not taken and rng.random() < 0.5:
+                view.seek(rng.randrange(size + 1))
+            view.read(rng.randrange(size + 1))
+        if view is not taken:
+            view.close()
+        finish()
+        assert b"".join(seen) == data[start : start + size]
+        assert forward.read(5) == data[start + size : start + size + 5]
+
+
+def test_a_watched_take_needs_bytes_it_can_read_again() -> None:
+    forward = _forward(b"x" * 100)
+    assert take_watched(forward, 101, lambda _: None) is None
+    assert forward.offset == 0
+    pipe = ForwardStream(io.BytesIO(b"x" * 100).read, lambda offset, n: None)
+    assert take_watched(pipe, 10, lambda _: None) is None
