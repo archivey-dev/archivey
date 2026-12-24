@@ -56,21 +56,19 @@ See `openspec/schemas/library/README.md` and the `rules:` / `context:` blocks in
 |------------|---------|
 | `archive-reading` | `open_archive()`, the caller-facing `ArchiveReader` surface, iteration, random/sequential access, link following, passwords |
 | `archive-data-model` | `ArchiveMember`, `ArchiveInfo`, `ArchiveFormat`, `MemberType`, compression methods |
-| `access-mode-and-cost` | the `streaming: bool` access mode and the `CostReceipt` cost surface |
 | `safe-extraction` | `extract_all()`, extraction policies, the path-safety checks no option turns off, decompression-bomb limits, and the extraction report |
 | `format-detection` | `detect_format()`, magic table, non-seekable peek/replay |
 | `backend-registry` | How a format finds its reader, what each format can do in this install, and optional dependencies |
 | `format-manifest` | Core's formats described as data, so `import archivey` loads no reader |
 | `format-plugins` | `archivey.formats`: what a format or stream plugin declares and which services it gets |
-| `error-handling` | The `ArchiveyError` hierarchy and error-translation contract |
 | `diagnostics` | Lifecycle-aware advisory data: stable codes, exact bounded summaries, reader/stream/format/member/extraction aggregates, policy/callback delivery, and typed escalation |
-| (makeself) | No spec: the Guarantees section of its handbook page (`dev-docs/formats/makeself.md`) is the contract, and the format's tests check it |
-| `format-zip` / `format-tar` / `format-single-file-compressors` / `format-7z` / `format-rar` / `format-iso` / `format-directory` | Per-format behavioral contracts |
-| (ar, deb, lha, rpm, cab, xar, cpio, squashfs, arj) | No spec: the Guarantees section of the handbook page (`dev-docs/formats/ar.md`, `dev-docs/formats/deb.md`, `dev-docs/formats/lha.md`, `dev-docs/formats/rpm.md`, `dev-docs/formats/cab.md`, `dev-docs/formats/xar.md`, `dev-docs/formats/cpio.md`, `dev-docs/formats/squashfs.md`, `dev-docs/formats/arj.md`) is the contract, and the format's tests check it |
+| `logging` | The `archivey` logger hierarchy (cross-cutting; library never configures handlers) |
+| `format-*` | Per-format behavioral contracts, for the formats that still have a spec here |
+| (every other format) | No spec: the Guarantees section of its handbook page (`dev-docs/formats/<format>.md`) is the contract, and the format's tests check it. Where another spec names `format-<x>` or "the format's capability spec" for such a format, read that section |
 | `compressed-streams` | Uniform pull-based codec decompressor layer (single-file + 7z/ZIP container codecs + AES stage); format parsers compose it instead of calling codec libs |
-| `seekable-decompressor-streams` | Random access inside single compressed streams (builds on `compressed-streams`) |
 | `format-dmg` | macOS disk images: UDIF, partitions, HFS+ and APFS |
 | `testing-contract` | Equivalence matrix, adversarial corpus, round-trip and non-seekable coverage |
+| `fsspec-integration` | Remote archives through fsspec, and an archive as an fsspec file system |
 | `cli` | The `archivey` command-line interface |
 | `packaging-and-extras` | Install-time contract: zero-dep core (incl. native 7z read + RAR metadata), extras→capability mapping, Python/OS matrix, `__version__` |
 | `documentation` | Source-derived API reference (MkDocs + mkdocstrings/Griffe extensions); strict docs build in CI |
@@ -92,7 +90,7 @@ These are **decided** deferrals (a conscious "not for v1"):
 - Async API.
 
 Multi-volume **joining** is **no longer deferred**: a split set reads as one logical
-archive (RAR volume stitching; 7z volume concatenation). See
-`dev-docs/topics/volumes.md`, and the RAR and 7z handbook pages.
+archive (RAR volume stitching; 7z volume concatenation). See `archive-reading`,
+"Multi-volume and multi-source input", and the RAR and 7z handbook pages.
 
 For looser, speculative "might do later" ideas see `dev-docs/IDEAS.md`.

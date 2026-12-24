@@ -1,0 +1,660 @@
+"""Reading on from a decoded stream after a call that raised.
+
+After a failed source read or seek, or an interrupt, the next read returns the bytes at
+``tell()`` or raises: never other bytes, and never a verdict on a file that is intact.
+Spec ``compressed-streams``, "A decoder seek decodes at the next read".
+"""
+
+from __future__ import annotations
+
+import contextlib
+import functools
+import gzip
+import io
+import lzma
+import random
+import sys
+import tarfile
+import threading
+import zipfile
+import zlib
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from types import FrameType
+from typing import Any
+
+import pytest
+
+from archivey import ArchiveyConfig, ArchiveyUsageError, open_archive, open_stream
+from archivey.exceptions import CorruptionError, TruncatedError
+from archivey.internal.source import ArchiveSource
+from archivey.internal.streams import decompressor_stream
+from archivey.internal.streams.codecs.deflate_decoder import GzipDecompressorStream
+from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
+from archivey.internal.streams.codecs.xz_decoder import XzDecoder
+from archivey.internal.streams.decompressor_stream import DecodeOut, DecompressorStream
+from tests.streams_util import (
+    FailsAfter,
+    NonSeekableBytesIO,
+    TransientSourceError,
+    make_multi_member_lzip,
+    make_multi_stream_xz,
+)
+
+_NO_ACCELERATOR = ArchiveyConfig(use_rapidgzip="off")
+
+
+_PARTS = [random.Random(82).randbytes(n) for n in (7_000, 5, 20_000, 15_000)]
+_NOISE = random.Random(83).randbytes(100_000)
+
+
+@pytest.mark.parametrize(
+    "error", [TransientSourceError("once"), KeyboardInterrupt()], ids=repr
+)
+@pytest.mark.parametrize("on", ["read", "seek"])
+@pytest.mark.parametrize("case", ["lzip", "lzip-start", "xz", "gzip"])
+def test_a_read_after_a_source_error_reads_on_from_the_position(
+    case: str, on: str, error: BaseException
+) -> None:
+    """Each source call from a seek and the read after it fails in turn. The read that
+    follows gives the bytes at ``tell()``. The one other answer is xz's: a source error
+    met inside the decoder call is kept, and raised again, until a seek."""
+    if case == "gzip":
+        raw, data = gzip.compress(_NOISE), _NOISE
+        warm, target = 10, 99_000
+    else:
+        data = b"".join(_PARTS)
+        build = make_multi_stream_xz if case == "xz" else make_multi_member_lzip
+        raw, warm, target = build(_PARTS), 7_100, 7_000
+        if case == "lzip-start":
+            warm = target = 0
+
+    fired = 0
+    for size_first in (False, True):
+        for fail_after in range(40):
+            source = FailsAfter(raw)
+            source.on, source.error = on, error
+            with open_stream(source, seekable=True, config=_NO_ACCELERATOR) as stream:
+                assert stream.read(warm) == data[:warm]
+                source.fail_after = fail_after
+                try:
+                    if size_first:
+                        stream.seek(0, io.SEEK_END)
+                    stream.seek(target)
+                    stream.read(10)
+                except type(error):
+                    pass
+                if not source.fired:
+                    break
+                fired += 1
+                at = stream.tell()
+                try:
+                    got = stream.read(1000)
+                except TransientSourceError:
+                    assert case == "xz"
+                    stream.seek(at)
+                    got = stream.read(1000)
+                assert got == data[at : at + 1000]
+                assert stream.read() == data[at + 1000 :]
+        else:
+            pytest.fail("the source calls never ended")
+    assert fired
+
+
+class _FailsOnceRaw(io.RawIOBase):
+    """:class:`FailsAfter` as a raw stream: a short read may have more behind it, so its
+    end is only known once a read returns nothing."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__()
+        self._data = io.BytesIO(data)
+        self.fail_after: int | None = None
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        return self._data.seek(offset, whence)
+
+    def readinto(self, buffer: Any, /) -> int:
+        if self.fail_after is not None:
+            if self.fail_after == 0:
+                self.fail_after = None
+                raise TransientSourceError("the source failed once")
+            self.fail_after -= 1
+        return self._data.readinto(buffer)
+
+
+def test_a_source_error_at_the_end_is_not_a_truncation() -> None:
+    """The buffer between the source and the decoder makes several source reads for one
+    feed. The one that fails at the end of the file drops the bytes of those before it,
+    and the retry reads them again."""
+    payload = random.Random(1).randbytes(3000)
+    raw = gzip.compress(payload)
+    fired = 0
+    for fail_after in range(40):
+        source = _FailsOnceRaw(raw)
+        with open_stream(source, seekable=True, config=_NO_ACCELERATOR) as stream:
+            source.fail_after = fail_after
+            try:
+                stream.read()
+            except TransientSourceError:
+                fired += 1
+                assert stream.tell() == 0
+                assert stream.read() == payload
+            else:
+                break
+    assert fired > 1
+
+
+def test_a_source_error_after_xz_moved_the_source_itself() -> None:
+    """A resume at an xz block ends with that block's stream, and the decoder then moves
+    the source to the next stream. A source read that fails after that is made again
+    from there."""
+    parts = [random.Random(i).randbytes(150_000) for i in range(3)]
+    data, raw = b"".join(parts), make_multi_stream_xz(parts)
+    fired = 0
+    for fail_after in range(40):
+        source = FailsAfter(raw)
+        with open_stream(source, seekable=True) as stream:
+            stream.seek(0, io.SEEK_END)
+            stream.seek(100_000)
+            assert stream.read(100_000) == data[100_000:200_000]
+            source.fail_after = fail_after
+            got = b""
+            while True:
+                try:
+                    chunk = stream.read(10_000)
+                except TransientSourceError:
+                    fired += 1
+                    assert stream.tell() == 200_000 + len(got)
+                    continue
+                if not chunk:
+                    break
+                got += chunk
+            assert got == data[200_000:]
+            if not source.fired:
+                break
+    assert fired
+
+
+def test_a_source_error_while_looking_for_the_bytes_before_damage() -> None:
+    """Damaged data is decoded a second time to find the last good byte. A source error
+    there is the source's own: it does not leave the data error behind as the answer
+    for a member that ends before the damage."""
+    content = random.Random(1).randbytes(9000)
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for name, body in (("a", content), ("b", bytes(900))):
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            tar.addfile(info, io.BytesIO(body))
+    raw = bytearray(gzip.compress(out.getvalue()))
+    raw[-8] ^= 0xFF  # the gzip CRC-32
+
+    fired = 0
+    for fail_after in range(20):
+        source = FailsAfter(raw)
+        with open_archive(source) as reader:
+            assert reader.members_report().error is not None
+            source.fail_after = fail_after
+            try:
+                reader.read("a")
+            except TransientSourceError:
+                fired += 1
+            else:
+                break
+            assert reader.read("a") == content
+    assert fired
+
+
+# --- interrupts -------------------------------------------------------------------------
+
+
+def _interrupt_one_feed(monkeypatch: pytest.MonkeyPatch, decoder: type) -> None:
+    """Have the next decoder call decode, and lose its result to an interrupt: Python
+    raises for a signal that arrives in library code as the call returns."""
+    real = decoder.feed
+
+    def interrupted(self: Any, chunk: bytes, max_length: int = -1) -> DecodeOut:
+        monkeypatch.setattr(decoder, "feed", real)
+        real(self, chunk, max_length)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(decoder, "feed", interrupted)
+
+
+_STEPS = ["read", "read-all", "size", "gap"]
+
+
+def _alone(data: bytes) -> bytes:
+    return lzma.compress(data, format=lzma.FORMAT_ALONE)
+
+
+@pytest.mark.parametrize(
+    ("fmt", "compress", "decoder", "step"),
+    [
+        *(("lzma", _alone, FramedDecoder, step) for step in _STEPS),
+        # xz knows its size without a decode.
+        *(("xz", lzma.compress, XzDecoder, s) for s in _STEPS if s != "size"),
+    ],
+)
+def test_a_read_after_an_interrupted_decode_skips_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    fmt: str,
+    compress: Callable[[bytes], bytes],
+    decoder: type,
+    step: str,
+) -> None:
+    """The decoder has moved past output that nobody got, so the next read replaces it
+    and decodes back to the position. The interrupted call is a read, a read to the
+    end, a seek to the end or the decode of a seek's gap."""
+    data = random.Random(5).randbytes(200_000)
+    with open_stream(io.BytesIO(compress(data)), format=fmt, seekable=True) as stream:
+        assert stream.read(10_000) == data[:10_000]
+        while stream.tell() < 100_000 and step == "read":
+            stream.read(7_000)
+        at = stream.tell()
+        _interrupt_one_feed(monkeypatch, decoder)
+        with pytest.raises(KeyboardInterrupt):
+            if step == "read":
+                while chunk := stream.read(10_000):
+                    at += len(chunk)
+            elif step == "read-all":
+                stream.read()
+            elif step == "size":
+                stream.seek(0, io.SEEK_END)
+                stream.read()
+            else:
+                at = stream.seek(150_000)
+                stream.read(10)
+        if step != "size":
+            assert stream.tell() == at
+        at = stream.tell()
+        assert stream.read(1000) == data[at : at + 1000]
+        assert stream.read() == data[at + 1000 :]
+
+
+def test_a_seek_after_an_interrupted_decode_restarts_the_decoder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A seek that would decode nothing, to the position or into the buffered bytes,
+    does not go on with the interrupted decoder."""
+    data = random.Random(5).randbytes(200_000)
+    for ahead in (0, 10, 50_000):
+        source = io.BytesIO(_alone(data))
+        with open_stream(source, format="lzma", seekable=True) as stream:
+            assert stream.read(10) == data[:10]
+            _interrupt_one_feed(monkeypatch, FramedDecoder)
+            with pytest.raises(KeyboardInterrupt):
+                stream.read()
+            assert stream.seek(ahead, io.SEEK_CUR) == 10 + ahead
+            assert stream.read(1000) == data[10 + ahead : 1010 + ahead]
+
+
+def test_a_pipe_refuses_to_read_on_after_an_interrupt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pipe cannot be decoded again, so the bytes the interrupt took are lost: every
+    later read says so, and the position does not move."""
+    data = random.Random(5).randbytes(200_000)
+    with open_stream(NonSeekableBytesIO(_alone(data)), format="lzma") as stream:
+        assert stream.read(10) == data[:10]
+        _interrupt_one_feed(monkeypatch, FramedDecoder)
+        with pytest.raises(KeyboardInterrupt):
+            stream.read()
+        for n in (10, -1):
+            with pytest.raises(ArchiveyUsageError, match="interrupted"):
+                stream.read(n)
+        assert stream.tell() == 10
+
+
+class _FailingPipe(io.RawIOBase):
+    """A pipe whose read number ``fail_at`` (with no ``error``, the one after it too, as
+    a buffer over the pipe hides a lone stall) takes ``taken`` bytes, then raises
+    ``error``, or returns ``None`` when there is none."""
+
+    def __init__(
+        self, data: bytes, fail_at: int, taken: int = 0, error: OSError | None = None
+    ) -> None:
+        super().__init__()
+        self._data = io.BytesIO(data)
+        self._reads_left = fail_at
+        self._taken = taken
+        self._error = error
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any, /) -> int | None:
+        self._reads_left -= 1
+        if self._error is None and self._reads_left in (0, -1):
+            return None
+        if self._reads_left == 0 and self._error is not None:
+            self._data.read(self._taken)
+            raise self._error
+        with memoryview(buffer) as view, view[:20_000] as part:
+            return self._data.readinto(part)
+
+
+def _pipe_bytes(kind: str, data: bytes) -> bytes:
+    out = io.BytesIO()
+    if kind == "gz":
+        return gzip.compress(data)
+    if kind.startswith("tar"):
+        with tarfile.open(fileobj=out, mode="w") as tar:
+            info = tarfile.TarInfo("a")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        return gzip.compress(out.getvalue()) if kind == "tar.gz" else out.getvalue()
+    method = zipfile.ZIP_DEFLATED if kind == "zip deflated" else zipfile.ZIP_STORED
+    with zipfile.ZipFile(out, "w", method) as zf:
+        zf.writestr("a", data)
+    return out.getvalue()
+
+
+@contextmanager
+def _one_content(kind: str, source: Any) -> Iterator[Any]:
+    if kind == "gz":
+        with open_stream(source) as stream:
+            yield stream
+        return
+    with open_archive(source, pipe=True) as reader:
+        for _member, stream in reader.stream_members():
+            yield stream
+            return  # the rest of the pipe is not asked for
+
+
+_PIPE_KINDS = ["gz", "tar", "tar.gz", "zip", "zip deflated"]
+
+
+@pytest.mark.parametrize("error", [TransientSourceError, BlockingIOError])
+@pytest.mark.parametrize("buffered", [False, True], ids=["raw", "buffered"])
+@pytest.mark.parametrize("kind", _PIPE_KINDS)
+def test_a_pipe_refuses_to_read_on_after_a_source_error(
+    kind: str, buffered: bool, error: type[OSError]
+) -> None:
+    """A read that raised may have taken bytes, and nothing can go back to them: every
+    later read says so. Reading on gave wrong bytes. An ``io.BufferedReader`` loses
+    bytes even when the pipe under it does not: it drops what it had gathered, also when
+    that pipe raises ``BlockingIOError``."""
+    data = random.Random(5).randbytes(300_000)
+    raw = _pipe_bytes(kind, data)
+    met = 0
+    for fail_at in range(2, 12):
+        taken = 0 if buffered else 5
+        pipe = _FailingPipe(raw, fail_at, taken, error("once"))
+        source = io.BufferedReader(pipe, 50_000) if buffered else pipe
+        got = b""
+        try:
+            with _one_content(kind, source) as stream:
+                try:
+                    while chunk := stream.read(5000):
+                        got += chunk
+                except error:
+                    met += 1
+                    # What was decoded before the failure may still come out.
+                    for size in (1000, 1):
+                        with pytest.raises(ArchiveyUsageError, match="seek back"):
+                            while chunk := stream.read(size):
+                                got += chunk
+                    for n in (10, -1):
+                        with pytest.raises(
+                            ArchiveyUsageError, match="cannot seek back"
+                        ):
+                            stream.read(n)
+                    assert stream.tell() == len(got)
+        except error:
+            pass  # the open, or the walk to the member, met it
+        assert data.startswith(got), fail_at
+    assert met
+
+
+@pytest.mark.parametrize("buffered", [False, True], ids=["raw", "buffered"])
+@pytest.mark.parametrize("kind", _PIPE_KINDS)
+def test_a_pipe_reads_on_after_a_stall(kind: str, buffered: bool) -> None:
+    """``None`` from the pipe says that nothing was ready, so nothing was taken: the
+    read raises ``BlockingIOError`` and the next one goes on from the first byte not
+    returned."""
+    data = random.Random(5).randbytes(300_000)
+    raw = _pipe_bytes(kind, data)
+    met = 0
+    for fail_at in range(2, 12):
+        pipe = _FailingPipe(raw, fail_at)
+        source = io.BufferedReader(pipe, 50_000) if buffered else pipe
+        got = b""
+        try:
+            with _one_content(kind, source) as stream:
+                while True:
+                    try:
+                        chunk = stream.read(5000)
+                    except BlockingIOError:
+                        met += 1
+                        continue
+                    if not chunk:
+                        break
+                    got += chunk
+        except BlockingIOError:
+            continue  # the open, or the walk to the member, met it
+        assert got == data, fail_at
+    assert met
+
+
+def test_a_refused_seek_does_not_stop_the_reads_of_a_pipe() -> None:
+    """The refusal does not touch the pipe."""
+    source = ArchiveSource.for_stream(NonSeekableBytesIO(b"abc"))
+    assert source.read(1) == b"a"
+    with pytest.raises(io.UnsupportedOperation):
+        source.seek(0)
+    assert source.read() == b"bc"
+
+
+def test_a_pipe_whose_read_raised_a_verdict_raises_it_again() -> None:
+    """A nested archive's data ends early: the reader inside gives up the member, and
+    its next read says "truncated" again, not that the source was misused."""
+
+    class _Cut(io.RawIOBase):
+        def readable(self) -> bool:
+            return True
+
+        def readinto(self, b: bytearray) -> int:  # type: ignore[override]
+            raise TruncatedError("the archive ends here")
+
+    source = ArchiveSource.for_stream(_Cut())  # type: ignore[arg-type]
+    for _ in range(2):
+        with pytest.raises(TruncatedError, match="the archive ends here"):
+            source.read(10)
+
+
+def test_an_archivey_stream_as_a_pipe_is_read_on_after_its_error() -> None:
+    """A member stream that failed goes on from its position, so an archive read from
+    it as a pipe does too."""
+    data = random.Random(5).randbytes(300_000)
+    inner = gzip.compress(data)
+    source = FailsAfter(_pipe_bytes("tar", inner))
+    with (
+        open_archive(source) as outer,
+        outer.open("a") as member,
+        open_stream(member) as stream,
+    ):
+        assert not member.seekable()
+        got = stream.read(10)
+        source.fail_after = 1
+        with pytest.raises(TransientSourceError):
+            stream.read()
+        assert got + stream.read() == data
+
+
+def test_memory_that_runs_out_after_the_decode_loses_no_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The decoder has moved on when the stream fails to take its output."""
+    data = random.Random(5).randbytes(200_000)
+    stream = GzipDecompressorStream(io.BytesIO(gzip.compress(data)))
+    with stream:
+        assert stream.read(10) == data[:10]
+        real = DecompressorStream._ingest_decode
+
+        def fails(self: DecompressorStream, out: DecodeOut) -> bytes:
+            monkeypatch.setattr(DecompressorStream, "_ingest_decode", real)
+            real(self, out)
+            raise MemoryError
+
+        monkeypatch.setattr(DecompressorStream, "_ingest_decode", fails)
+        with pytest.raises(MemoryError):
+            stream.read(100_000)
+        assert stream.tell() == 10
+        assert stream.read(100_000) == data[10:100_010]
+
+
+def test_a_restart_that_fails_is_tried_again() -> None:
+    """The seek back of a restart fails, once after it moved the source: a seek to
+    where the old decoder stood does not go on with it from the wrong place."""
+
+    class _MovesThenFails(io.BytesIO):
+        armed = False
+
+        def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+            at = super().seek(offset, whence)
+            if self.armed:
+                self.armed = False
+                raise TransientSourceError("moved, then failed")
+            return at
+
+    data = random.Random(5).randbytes(400_000)
+    source = _MovesThenFails(zlib.compress(data))
+    with open_stream(source, format="zlib", seekable=True) as stream:
+        assert stream.read(100_000) == data[:100_000]
+        stream.seek(0)
+        source.armed = True
+        with pytest.raises(TransientSourceError):
+            stream.read(10)
+        assert stream.tell() == 0
+        stream.seek(100_000)
+        assert stream.read() == data[100_000:]
+
+
+class _Interrupt(BaseException):
+    """What a signal handler raises, on any line of the code it stops."""
+
+
+def _in_its_own_thread(test: Callable[..., None]) -> Callable[..., None]:
+    """Run ``test`` in a new thread. CPython 3.11 keeps the exception being handled when
+    a trace function raises inside an ``except`` block's own bookkeeping, and every
+    later error in that thread then gets it as its ``__context__``, also in other
+    tests."""
+
+    @functools.wraps(test)
+    def run(*args: Any, **kwargs: Any) -> None:
+        raised: list[BaseException] = []
+
+        def body() -> None:
+            try:
+                test(*args, **kwargs)
+            except BaseException as exc:  # noqa: BLE001 - raised again below
+                raised.append(exc)
+
+        thread = threading.Thread(target=body)
+        thread.start()
+        thread.join()
+        if raised:
+            raise raised[0]
+
+    return run
+
+
+@contextmanager
+def _interrupt_at(line: int) -> Iterator[list[int]]:
+    """Raise :class:`_Interrupt` before the ``line``-th line of the decompressor
+    stream's module that runs inside this block; gives how many lines ran."""
+    module, ran = decompressor_stream.__file__, [0]
+
+    def each_line(frame: FrameType, event: str, arg: object) -> Any:
+        if frame.f_code.co_filename != module:
+            return None
+        if event == "line":
+            ran[0] += 1
+            if ran[0] == line:
+                raise _Interrupt
+        return each_line
+
+    before = sys.gettrace()
+    sys.settrace(each_line)
+    try:
+        yield ran
+    finally:
+        sys.settrace(before)
+
+
+_CALLS: dict[str, Callable[[DecompressorStream], object]] = {
+    "read": lambda s: (s.read(9_000), s.read(20)),
+    "read-all": lambda s: s.read(),
+    "seek-back": lambda s: (s.seek(3), s.read(20)),
+    "seek-on": lambda s: (s.seek(25_000), s.read(20)),
+    "size": lambda s: (s.seek(0, io.SEEK_END), s.seek(5), s.read(20)),
+}
+
+
+@_in_its_own_thread
+@pytest.mark.parametrize("call", _CALLS)
+def test_an_interrupt_on_any_line_loses_no_bytes(
+    monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    """A signal lands anywhere in a read, not only in the decoder call: also between
+    the call and the lines that take its output and move the position."""
+    monkeypatch.setattr(decompressor_stream, "_FEED_SLICE", 8192)
+    monkeypatch.setattr(decompressor_stream, "_SEEKABLE_FEED_OUTPUT", 4096)
+    data = random.Random(5).randbytes(30_000)
+    raw = gzip.compress(data)
+    for line in range(1, 100_000):
+        with GzipDecompressorStream(io.BytesIO(raw)) as stream:
+            assert stream.read(10) == data[:10]
+            with _interrupt_at(line) as ran, contextlib.suppress(_Interrupt):
+                _CALLS[call](stream)
+            at = stream.tell()
+            got = stream.read(100)
+            # Compared outside the assert: a diff of the bytes says nothing.
+            right = got == data[at : at + 100] and stream.read() == data[at + 100 :]
+            assert right, f"line {line}, at {at}"
+            if ran[0] < line:
+                break
+    assert line > 10
+
+
+@_in_its_own_thread
+def test_an_interrupt_on_any_line_before_damage_keeps_the_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bytes before a decode error wait in the buffer with the error behind them.
+    An interrupt while a read takes some of them does not shift the rest."""
+    monkeypatch.setattr(decompressor_stream, "_SEEKABLE_FEED_OUTPUT", 64)
+    data = random.Random(5).randbytes(1_500)
+    raw = bytearray(gzip.compress(data))
+    raw[-8] ^= 0xFF  # the CRC-32
+
+    def rest(stream: DecompressorStream) -> bytes:
+        got = b""
+        while True:
+            try:
+                got += stream.read(400)
+            except CorruptionError:
+                return got
+
+    with GzipDecompressorStream(io.BytesIO(raw)) as stream:
+        whole = rest(stream)
+    assert data.startswith(whole) and len(whole) > 1_000
+    for line in range(1, 100_000):
+        with GzipDecompressorStream(io.BytesIO(raw)) as stream:
+            assert stream.read(10) == data[:10]
+            with _interrupt_at(line) as ran, contextlib.suppress(_Interrupt):
+                rest(stream)
+            at = stream.tell()
+            got = rest(stream)
+            right = got == whole[at:]
+            assert right, f"line {line}, at {at}"
+            if ran[0] < line:
+                break
+    assert line > 10

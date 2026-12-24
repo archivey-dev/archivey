@@ -1,7 +1,7 @@
 """``ArchiveStreamImpl``, archivey's ``ArchiveStream``: wraps a member/codec stream and
 translates raw exceptions.
 
-This is the carrier for the exception-translation contract (see ``error-handling`` and
+This is the carrier for the exception-translation contract (see ``topics/errors.md`` and
 CONTRIBUTING). Any exception raised while opening or reading the wrapped stream is routed
 through a per-library *translator* (raw third-party exception → ``ArchiveyError`` subclass
 or ``None`` to let it propagate), then *stamped* with format/archive/member context.

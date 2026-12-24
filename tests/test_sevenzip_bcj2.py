@@ -40,12 +40,21 @@ from archivey.internal.password import _PasswordCandidates
 from archivey.internal.streams.codecs import bcj2_filter as bcj2_mod, deps
 from archivey.internal.streams.codecs.bcj2_filter import Bcj2DecoderStream
 from archivey.types import CompressionAlgorithm
+from tests.bcj2_util import bcj2_encode
 from tests.conftest import requires, requires_binary
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.kernels_util import use_python_twin
 from tests.streams_util import (
+    FailsOnce,
+    FailsOnceAtCall,
     assert_non_integer_seek_is_type_error,
     assert_seek_underflow_matches_bytesio,
+)
+from tests.test_sevenzip_parser_hardening import (
+    _archive,
+    _coder as _coder_record,
+    _folder,
+    _header,
 )
 
 _BCJ2 = b"\x03\x03\x01\x1b"
@@ -1074,3 +1083,55 @@ def test_an_empty_output_with_empty_inputs_reads_as_empty() -> None:
     stream = _bcj2(*map(io.BytesIO, [b"", b"", b"", b"\x00" * 5]), unpack_size=0)
     assert stream.read(1) == b""
     assert stream.read() == b""
+
+
+def test_a_seek_in_a_bcj2_member_that_raised_leaves_the_right_bytes_at_tell() -> None:
+    """The seek decodes what it skips. A source error stops it with the decoder past
+    the member's position, which the member's slice must not read on from."""
+    size = 600_000
+    streams = bcj2_encode(random.Random(82), size)
+    data = _archive(
+        b"".join(streams),
+        _header(
+            folders=[
+                _folder(
+                    [_coder_record(_BCJ2, num_in=4, num_out=1)], packed=[0, 1, 2, 3]
+                )
+            ],
+            coder_unpack_sizes=[[size]],
+            pack_sizes=[len(part) for part in streams],
+            names=["a"],
+        ),
+    )
+    payload = _bcj2(*map(io.BytesIO, streams), unpack_size=size).read()
+    source = FailsOnce(data)
+    with open_archive(source, seekable_members=True) as reader:
+        (member,) = reader.members()
+        with reader.open(member) as stream:
+            assert stream.read(100) == payload[:100]
+            source.arm()
+            with pytest.raises(OSError, match="failed once"):
+                stream.seek(size - 1_000)
+            at = stream.tell()
+            assert stream.read(300) == payload[at : at + 300]
+
+
+@pytest.mark.parametrize("at", [0, 1, 2, 3], ids=["main", "call", "jump", "rc"])
+def test_a_bcj2_rewind_that_raised_part_way_starts_over(at: int) -> None:
+    """A seek back rewinds the four inputs in turn. When one fails, those before it are
+    at their start and the decoder is not, so no read may go on from there."""
+    size = 600_000
+    streams = bcj2_encode(random.Random(5), size)
+    payload = _bcj2(*map(io.BytesIO, streams), unpack_size=size).read()
+    inputs = [
+        FailsOnceAtCall(data, 0, seekable=True, seek_moves=False) for data in streams
+    ]
+    stream = _bcj2(*inputs, unpack_size=size)
+    assert stream.read(300_000) == payload[:300_000]
+    inputs[at].fail_at_call(1)
+    with pytest.raises(OSError, match="failed once"):
+        stream.seek(100)
+    here = stream.tell()
+    assert stream.read() == payload[here:]
+    assert stream.seek(100) == 100
+    assert stream.read(50) == payload[100:150]

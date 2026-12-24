@@ -4,7 +4,8 @@ holds its ZIP.
 Other resources, other sections and the certificate table follow the archive. They
 belong to the program, so the ZIP, 7z and RAR readers do not report them as data after
 the archive, whether the format was detected or forced (``ProgramResources``). A
-non-zero byte inside the archive's own resource, after the archive, is still reported.
+non-zero byte inside the archive's own resource, after the archive, is still reported,
+and so is one after the program.
 """
 
 from __future__ import annotations
@@ -68,6 +69,59 @@ def test_bytes_after_the_archive_resource_are_not_reported(
 
 @pytest.mark.parametrize("forced", [False, True], ids=["detected", "forced"])
 @pytest.mark.parametrize("fmt", _FORMATS, ids=_IDS)
+@pytest.mark.parametrize("signed", [False, True], ids=["unsigned", "signed"])
+@pytest.mark.parametrize("before", [False, True], ids=["after", "before-certificate"])
+def test_bytes_after_the_program_are_reported(
+    before: bool, signed: bool, fmt: ArchiveFormat, forced: bool
+) -> None:
+    """What follows the program is data after the archive, whether its certificate
+    table comes before it or after. Zero padding there is silent."""
+    payload = _payload(fmt)
+
+    def build(overlay: bytes) -> bytes:
+        return pe_with_resources(
+            [payload, _ICON],
+            after_resources=_RELOC,
+            overlay=overlay,
+            certificate_size=0x400 if signed else None,
+        )[0]
+
+    padded = build(bytes(8)) + bytes(600)
+    data = build(b"\0\0\0JUNK\0") if before else padded + b"JUNK"
+    at = data.index(b"JUNK") - (data.index(payload) + len(payload))
+    assert _trailing(padded, fmt, forced=forced, config=_STRICT) == []
+    assert _trailing(data, fmt, forced=forced) == [at]
+
+
+@pytest.mark.parametrize("fmt", _FORMATS, ids=_IDS)
+def test_a_certificate_table_past_the_file_hides_nothing(fmt: ArchiveFormat) -> None:
+    """The program's headers name a table larger than the file: it is no table."""
+    program, _ = pe_with_resources(
+        [_payload(fmt), _ICON], after_resources=_RELOC, certificate_size=8
+    )
+    end = len(program) - 8
+    data = bytearray(program[:end] + b"\0\0JUNK")
+    entry = data.index(struct.pack("<II", end, 8))
+    struct.pack_into("<I", data, entry + 4, 10**9)
+    (at,) = _trailing(bytes(data), fmt, forced=True)
+    assert data[data.index(_payload(fmt)) + len(_payload(fmt)) + at :] == b"JUNK"
+
+
+@pytest.mark.parametrize("forced", [False, True], ids=["detected", "forced"])
+@pytest.mark.parametrize("fmt", _FORMATS, ids=_IDS)
+def test_bytes_after_an_archive_outside_the_resources_are_reported(
+    fmt: ArchiveFormat, forced: bool
+) -> None:
+    """In the resource section and in no resource: only Microsoft's cabinets are known
+    to sit there, so only the CAB reader takes what follows for the program's."""
+    data, _ = pe_with_resources(
+        [_ICON], in_section=_payload(fmt) + b"JUNK", after_resources=_RELOC
+    )
+    assert _trailing(data, fmt, forced=forced) == [0]
+
+
+@pytest.mark.parametrize("forced", [False, True], ids=["detected", "forced"])
+@pytest.mark.parametrize("fmt", _FORMATS, ids=_IDS)
 def test_zero_padding_inside_the_resource_is_silent(
     fmt: ArchiveFormat, forced: bool
 ) -> None:
@@ -82,7 +136,7 @@ def test_zero_padding_inside_the_resource_is_silent(
 def test_bytes_inside_the_archive_resource_are_reported(
     fmt: ArchiveFormat, forced: bool
 ) -> None:
-    """The resource ends the check, it does not skip it: junk after the archive and
+    """The program is skipped from the resource's end: junk after the archive and
     before the resource's end is data after the archive, as for any other file."""
     data, _ = pe_with_resources(
         [_payload(fmt) + bytes(8) + b"junk", _ICON], after_resources=_RELOC
@@ -110,10 +164,10 @@ def test_extents_are_the_resources_data() -> None:
     assert sorted(resources.extents()) == sorted(extents)
     start, end = extents[0]
     assert data[start:end] == b"first"
-    assert resources.explains(end, end)
-    assert resources.explains(end - 2, len(data) - 1)
-    assert not resources.explains(end - 2, end - 1)
-    assert not resources.explains(start, end)
+    assert resources.data_after(end, end) is None
+    assert resources.data_after(end - 2, len(data) - 1) is None
+    assert resources.data_after(end - 2, end - 1) == end - 1
+    assert resources.data_after(start, end) == end
 
 
 def test_reads_nothing_until_asked_and_keeps_the_position() -> None:
@@ -138,7 +192,7 @@ def test_reads_nothing_until_asked_and_keeps_the_position() -> None:
 def test_no_resources(data: bytes) -> None:
     resources = ProgramResources(io.BytesIO(data), len(data))
     assert resources.extents() == ()
-    assert not resources.explains(10, 20)
+    assert resources.data_after(10, 20) == 20
 
 
 def _table(entries: list[int]) -> bytes:

@@ -4298,7 +4298,7 @@ def test_hoist_reports_what_the_merge_renamed(
     assert hoisted == direct
     assert _as_direct(hoist_err) == _as_direct(direct_err)
     if archive_name == "t3.tar":
-        # The order the cli spec states: the merge's own line, then the per-member ones.
+        # The merge comes first: the merge's own line, then the per-member ones.
         lines = hoist_err.split("\n")
         rewritten = [
             i for i, ln in enumerate(lines) if ln.startswith("name rewritten: ")

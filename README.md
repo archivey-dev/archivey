@@ -43,7 +43,7 @@ It can't create or change archives yet.
 
 The API is not frozen until 1.0, but no large changes are expected. Until then, a removed or
 renamed name warns for one minor release before it goes ([versioning and
-stability](https://archivey-dev.github.io/archivey/how-it-is-built/#versioning-and-stability)).
+stability](https://archivey-dev.github.io/archivey/versioning/)).
 
 ## Install and use
 
