@@ -1,5 +1,12 @@
 # Outside review 1: triage
 
+> **Closed 2026-11-14.** The maintainer ruled on all five design objections on 2026-11-08.
+> O1: `verify_all()` returns one report and `extract_all()` raises after a refused member
+> (#1349, #1351). O2: the streaming docs lead with the warning, and members stay mutable
+> (#1357). O3: re-decoding a solid archive is a diagnostic (#1348). O4: `Budget` is shared
+> by many readers (#1372). O5: a caller can pin the packages and the RAR program, and see
+> what a reader used (#1353, #1354, #1356, #1530). The gotchas page followed (#1539).
+
 Verdict from the reviewer: **adopt with caveats**. Every task worked on ZIP, tar.gz, 7z and ISO.
 No malicious fixture escaped extraction, the ratio guard and the extraction limits stopped the
 bomb, wrong passwords gave clear errors, and a 1 GiB stream used about 34 MiB of memory. For a

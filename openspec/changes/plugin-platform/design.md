@@ -1296,7 +1296,7 @@ and the evidence in front of him (review round A):
 - **R21. All four breaking trims ship in 0.6.0** (decision 10; maintainer,
   2026-11-27): one extraction error setting, the tiered root namespace, the smaller
   `ArchiveyConfig`, and the diagnostic-code audit
-  (`review/direction-2026-11/assessment.md`, items 4 to 7). They are a separate
+  (`review/archive/2026-12-04-direction/assessment.md`, items 4 to 7). They are a separate
   change and share no files with step 0. The root tiering lands before step 2, so
   that a root name step 2 retypes moves once.
 
