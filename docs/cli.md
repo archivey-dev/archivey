@@ -191,8 +191,12 @@ archivey extract damaged.tar --salvage -d recovered
 `found:` line that says how it was found. `extract` keeps the bytes of a member whose data fails
 part-way, rather than removing the file. With `--overwrite replace`, that partial file replaces a
 file already at its name, so extract into an empty folder. The damage still ends the command with
-the exit code it gives without `--salvage`. TAR (compressed or not), CPIO, ar, `.deb`, RAR and 7z
-can search; other formats read as usual.
+the exit code it gives without `--salvage`. TAR (compressed or not), CPIO, ar, `.deb`, RAR, 7z,
+`.bz2` and `.xz` can search; other formats read as usual.
+
+In a damaged `.bz2` or `.xz` file, each stretch that decodes again after damage becomes a file of
+its own: `data.txt.bz2` gives `data.txt`, then `data.txt.segment-0002`, and so on. An `.xz` written
+as one block, as `xz` before 5.6 or with one thread does, has nowhere to start again.
 
 A found member may not belong to the archive: a header inside a member's data, or one planted
 there, passes the same checks. Use `--salvage` to recover files from an archive you trust, never

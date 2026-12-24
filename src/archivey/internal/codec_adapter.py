@@ -40,6 +40,7 @@ from archivey.internal.format_args import (
 )
 from archivey.internal.kernels import CallSpeedups, KernelLease, speedups_of
 from archivey.internal.native_codec import NativeTarget
+from archivey.internal.open_names import is_plugin_name
 from archivey.internal.overrides import override
 from archivey.internal.registry import _optional, get_registry
 from archivey.internal.resource_usage import handler_name
@@ -64,7 +65,7 @@ from archivey.internal.streams.codecs.framed_decoder import (
     weigh_plugin_block_state,
 )
 from archivey.internal.streams.codecs.isolated import IN_PROCESS, ISOLATED
-from archivey.internal.streams.codecs.registry import add_stream_codec, stream_codecs
+from archivey.internal.streams.codecs.registry import add_stream_codec
 from archivey.internal.streams.codecs.xz_decoder import XzStreamDecompressor
 from archivey.internal.streams.decompressor_stream import (
     BlockState,
@@ -82,7 +83,6 @@ from archivey.types import (
     MagicSignature,
     MissingComponent,
     OptionalLibrary,
-    PluginStream,
     StreamFormat,
 )
 
@@ -991,7 +991,7 @@ def plugin_codec_class(handler: type[CodecHandler]) -> type[PluginCodec]:
     return type(f"{handler.__name__}Codec", (PluginCodec,), attrs)
 
 
-def _check_handler(handler: type[CodecHandler]) -> PluginStream:
+def _check_handler(handler: type[CodecHandler]) -> StreamFormat:
     """Refuse a handler ``register_codec`` cannot take, before anything is registered;
     return its stream format.
 
@@ -1008,22 +1008,12 @@ def _check_handler(handler: type[CodecHandler]) -> PluginStream:
         )
     name = handler.__name__
     stream = getattr(handler, "stream_format", None)
-    if not isinstance(stream, PluginStream):
+    if not isinstance(stream, StreamFormat):
         raise ArchiveyUsageError(
-            f"{name}.stream_format must be a PluginStream member, got {stream!r}"
+            f"{name}.stream_format must be a StreamFormat, got {stream!r}"
         )
-    if stream.value in {s.value for s in StreamFormat}:
-        raise ArchiveyUsageError(
-            f"{name}: stream value {stream.value!r} is a built-in format's"
-        )
-    for codec in stream_codecs():
-        other = codec.stream_format
-        if other is not None and other.value == stream.value:
-            raise ArchiveyUsageError(
-                f"{name}: stream value {stream.value!r} is already used by "
-                f"{type(other).__name__}.{other.name}"
-            )
     registry = get_registry()
+    registry.check_new_name(name, stream)
     raw = ArchiveFormat(ContainerFormat.RAW_STREAM, stream)
     pairs = [
         ArchiveFormat(base.container, stream) for base in registry.stream_pair_bases()
@@ -1034,7 +1024,7 @@ def _check_handler(handler: type[CodecHandler]) -> PluginStream:
             spelling, owner = clash
             raise ArchiveyUsageError(
                 f"{name}: format= spelling {spelling!r} already names "
-                f"{owner.display_name}; choose a stream value and member name no "
+                f"{owner.display_name}; choose a stream name no "
                 "format uses"
             )
     extensions = [f".{stream.value}", *handler.extension_aliases]
@@ -1144,10 +1134,7 @@ def _spelled(pair: ArchiveFormat) -> bool:
     """Whether a codec's pair with ``pair.container`` takes a spelling (``zoo.toy``,
     ``ar.toy``): a plugin container's does, and a built-in's only when its pairs are
     spelled that way already (``PAIR_SPELLED_CONTAINERS``), which TAR's are not."""
-    return (
-        not isinstance(pair.container, ContainerFormat)
-        or pair.container in PAIR_SPELLED_CONTAINERS
-    )
+    return is_plugin_name(pair.container) or pair.container in PAIR_SPELLED_CONTAINERS
 
 
 def register_plugin_codec(handler: type[CodecHandler]) -> None:
