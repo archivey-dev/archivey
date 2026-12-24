@@ -646,7 +646,8 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   needs a seekable source (7z, RAR) raises `UnsupportedFeatureError`, and so does an
   archive nested more than 8 deep, which a format that reads its inner format from its
   own bytes can be made to reach. A format whose provider `FormatPolicy(providers=)` leaves out
-  raises it too. Call it from `walk()` only. Stop early by closing the iterator it returns; archivey
+  raises it too. Call it from `walk()`, or from an indexed reader's `iter_members()` and
+  `open_member()`. Stop early by closing the iterator it returns; archivey
   closes one left open when the archive closes.
 - **One archive to the caller.** The inner reader works for the outer one: it shares the
   outer archive's limits rather than getting its own. What it keeps counts toward the

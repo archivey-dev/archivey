@@ -1,4 +1,4 @@
-"""Passwords through the plugin API: ``NeedsPassword`` (``format-plugins``).
+"""Passwords through the plugin API: ``NeedsPassword``.
 
 The test format, TOYX, is an indexed format whose members may be XORed with a key made
 from the password. An archive is in one of two modes: ``checked`` stores a 4-byte check
