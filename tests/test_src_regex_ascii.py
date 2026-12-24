@@ -49,6 +49,8 @@ _GENERATED_PATTERN_SITES: dict[tuple[str, str], str] = {
     # ``.*`` and group syntax.
     ("archivey/paths.py", "_MemberGlob.__init__"): "built by _glob_to_regex",
     ("archivey/paths.py", "_compile_alternatives"): "joins _glob_to_regex output",
+    # A ``re.escape``d module name in a constant pattern, with ``re.ASCII``.
+    ("archivey/internal/discovery.py", "_exposes"): "re.ASCII is passed",
 }
 
 

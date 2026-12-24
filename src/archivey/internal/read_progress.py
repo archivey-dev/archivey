@@ -146,6 +146,17 @@ class SourceReadReporter:
         self.raise_if_stopped()
         return SourceReadReporter(self.callback, name, size, self.step, self.nest_level)
 
+    def take_over(self, earlier: SourceReadReporter) -> None:
+        """Count on from ``earlier``, which reported the reads that found out how this
+        source is put together, and hold the stop its callback raised."""
+        self._bytes_read = earlier._bytes_read
+        self._reported_at = earlier._reported_at
+        self._requests = earlier._requests
+        self._in_flight = earlier._in_flight
+        self._stopped = earlier._stopped
+        self._stopped_traceback = earlier._stopped_traceback
+        self._deferred = earlier._deferred
+
     def request_started(self, start: int, end: int) -> None:
         """A range request for ``[start, end)`` of the whole source is about to be
         sent (a volume's base offset already added)."""

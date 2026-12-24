@@ -25,7 +25,10 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.backends.zip.extras import iter_extra_fields
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+)
 from archivey.internal.overrides import override
 from archivey.internal.password import wrong_password_error
 from archivey.internal.streams.crypto import (
@@ -44,10 +47,10 @@ from archivey.internal.streams.streamtools import (
 )
 from archivey.internal.streams.streamtools.binaryio import (
     ask_resume_offset,
+    decode_to,
     read_blocking,
 )
 from archivey.internal.streams.verification import VerificationProofs
-from archivey.types import OptionalLibrary
 
 # The wrong-password message of every ZIP decrypt path (ZipCrypto and WinZip AES), so
 # the paths cannot drift apart.
@@ -200,7 +203,7 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
         enc_key: bytes,
         auth_key: bytes,
         cipher_len: int,
-        excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> None:
         super().__init__()
         # First: close() reads it, and IOBase.__del__ runs close() on a refused instance.
@@ -456,22 +459,39 @@ class WinZipAesCodecEnd(DelegatingStream):
         try:
             data = read_blocking(self._inner, n)
         except (CorruptionError, UnsupportedFeatureError) as exc:
-            # A codec read can also make a finding about the bytes it decoded, at its
-            # end or before it: damage (its own stream cut short, a declared size it
-            # checks) or a setting it cannot decode, which a changed byte can produce.
-            # The read fails either way, so the HMAC verdict comes first: a mismatch is
-            # the stronger finding, and a match lets the codec's error through. Any
-            # other error (a resource limit, a missing package, a raised diagnostic)
-            # is not about the bytes: it passes as it is, and the ciphertext stays
-            # unread.
-            try:
-                self._stage.authenticate()
-            except CorruptionError as mismatch:
-                raise mismatch from exc
+            self._authenticate_before(exc)
             raise
         if n < 0 or (n and not data):
             self._stage.authenticate()
         return data
+
+    def decode_to(self, target: int) -> int:
+        """The codec's own move (``binaryio.decode_to``). One that finds the end runs the
+        check, as a read that finds it does."""
+        self._checkClosed()
+        try:
+            reached = decode_to(self._inner, target)
+        except (CorruptionError, UnsupportedFeatureError) as exc:
+            self._authenticate_before(exc)
+            raise
+        if reached < target:
+            self._stage.authenticate()
+        return reached
+
+    def _authenticate_before(self, exc: Exception) -> None:
+        """Run the check before ``exc``, the codec's finding about the bytes, is raised.
+
+        A codec can make one at its end or before it: damage (its own stream cut short,
+        a declared size it checks) or a setting it cannot decode, which a changed byte
+        can produce. The call fails either way, so the HMAC verdict comes first: a
+        mismatch is the stronger finding, and a match lets the codec's error through.
+        Any other error (a resource limit, a missing package, a raised diagnostic) is
+        not about the bytes: it passes as it is, and the ciphertext stays unread.
+        """
+        try:
+            self._stage.authenticate()
+        except CorruptionError as mismatch:
+            raise mismatch from exc
 
     @override
     def close(self) -> None:
@@ -514,7 +534,7 @@ class WinZipAesForwardStream(ReadOnlyIOStream):
         header_len: int,
         hold_back: int | None,
         read_ahead: bytes = b"",
-        excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> None:
         # First: close() reads it, and IOBase.__del__ runs close() on a refused instance.
         self._source = source
@@ -698,7 +718,7 @@ def open_winzip_aes_forward(
     aes: WinZipAesInfo,
     password: bytes,
     hold_back: int | None,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
 ) -> WinZipAesForwardStream:
     """Like :func:`open_winzip_aes_member`, for data whose size is not known up front
     (see :class:`WinZipAesForwardStream` for ``hold_back``).
@@ -744,7 +764,7 @@ def open_winzip_aes_member(
     aes: WinZipAesInfo,
     password: bytes,
     compress_size: int,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
 ) -> BinaryIO:
     """Peel salt/pw_verify from ``raw``, verify the password, return a decrypt stream.
 

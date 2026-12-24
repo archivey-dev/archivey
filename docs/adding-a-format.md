@@ -19,7 +19,7 @@ and it is not public.
     `archivey.formats` is experimental and outside the
     [stability policy](how-it-is-built.md#versioning-and-stability): any release, a patch
     release included, may change or remove it with no deprecation warning first. So may
-    the names that exist only for it: `FormatPolicy.replace` and `FormatInfo.from_plugin`. Pin the
+    the name that exists only for it, `FormatPolicy.replace`. Pin the
     exact archivey version your plugin is tested with (`archivey==X.Y.Z`).
 
 A format reader reads one of two kinds of format:
@@ -220,9 +220,11 @@ tuple, or an object from the library you wrap. archivey keeps it and hands it ba
 `open_member()` without looking inside. `IndexedReader[Locator]` tells a type checker what
 it is, so `open_member()` gets a `tuple[int, int]` and not an `object`.
 
-Set `member_list_upfront = False` on the reader when `iter_members()` reads headers from
-all through the file, not from one index. archivey then reports the listing as needing a
-scan in `archive.cost`.
+Set `listing_cost` on the reader to the `archivey.cost.ListingCost` that says what
+`iter_members()` does, and archivey reports it in `archive.cost`. The default, `INDEXED`,
+means it reads one index. Use `REQUIRES_SCANNING` when it reads headers from all through
+the file, and `REQUIRES_DECOMPRESSION` when it has to decompress the archive's data to
+find the members, as a macOS package does.
 
 ## Reading member data
 
@@ -643,9 +645,9 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
   `MemberSpan` per inner member, its decoded data in `MemberSpan.data`. A format that
   needs a seekable source (7z, RAR) raises `UnsupportedFeatureError`, and so does an
   archive nested more than 8 deep, which a format that reads its inner format from its
-  own bytes can be made to reach. Under `FormatPolicy(plugins=False)` a plugin format
-  inside raises it too. Call it from `walk()` only. Stop early by closing the
-  iterator it returns; archivey closes one left open when the archive closes.
+  own bytes can be made to reach. A format whose provider `FormatPolicy(providers=)` leaves out
+  raises it too. Call it from `walk()` only. Stop early by closing the iterator it returns; archivey
+  closes one left open when the archive closes.
 - **One archive to the caller.** The inner reader works for the outer one: it shares the
   outer archive's limits rather than getting its own. What it keeps counts toward the
   same `max_metadata_bytes`, its decoders get the `max_decoder_memory` the outer levels
@@ -1163,7 +1165,8 @@ archivey recognises a plugin's format by its `magic`, its `extensions`, and an o
   prefix alone and do not reach outside it. Use a probe only for a format with no fixed
   signature.
 
-`FormatInfo.from_plugin` is `True` when detection chose a plugin's format.
+`FormatInfo.provider` is the name your registration gave as `provider=` when detection chose your
+format, and `"archivey"` for a built-in one. See [Registration and trust](#registration-and-trust).
 
 ## Optional dependencies
 
@@ -1181,10 +1184,11 @@ When a module is missing, `format_availability()` reports the format as
 `PackageNotInstalledError`, as for a built-in format whose extra is not installed.
 
 A caller can turn an optional package off with `FormatPolicy(exclude_libraries=)`, or
-allow only some with `FormatPolicy(only_libraries=)`.
-archivey checks `requires` against it, so a plugin that names the package there needs
-nothing more: the format is reported as not available, and its content probe does not run. A
-probe is not handed the policy, so it must not import anything `requires` does not
+allow only some with `FormatPolicy(only_libraries=)`. Both take any package, yours included, so a
+caller who allows only some has to list every package your plugin needs. Say in your documentation
+which ones those are. archivey checks `requires` against it, so a plugin that names the package
+there needs nothing more: the format is reported as not available, and its content probe does not
+run. A probe is not handed the policy, so it must not import anything `requires` does not
 name. A plugin that imports an optional package only for some files, outside
 `requires`, checks `context.config.formats.allows_library("pyppmd")` itself before it imports
 the package, and raises `PackageNotInstalledError` with a `MissingComponent` whose
@@ -1289,9 +1293,9 @@ with open_archive("a.zip", config=MY_ZIP) as reader:
 The replacement is an indexed plugin whose `format` is the built-in one, here
 `ArchiveFormat.ZIP`, and it declares no `extensions`, `magic` or `probe`: the file is
 found by the built-in detection, which does not change. `reader.format` is the built-in
-format and `format_info.from_plugin` is false. ZIP, 7z, RAR, ISO, SquashFS, XAR, CAB, LHA, ARJ and
-DMG can be replaced. `FormatPolicy` checks the plugin when it is built, so a plugin that does not
-fit fails there, before any open.
+format and `format_info.provider` is `"archivey"`. ZIP, 7z, RAR, ISO, SquashFS, XAR, CAB, LHA, ARJ
+and DMG can be replaced. `FormatPolicy` checks the plugin when it is built, so a plugin that does
+not fit fails there, before any open.
 
 The replacement gets what any indexed plugin gets: a source that can seek, from the
 start of the archive. archivey refuses, before `open()` runs, a multi-volume set and an
@@ -1692,23 +1696,84 @@ gets there:
 
 ## Registration and trust
 
-`register_format()` and `register_codec()` are the only ways to add a format: nothing is
-loaded automatically because a package is installed. The program that calls it chooses which parsers read its
-input.
+There are two ways to add a format. A program calls `register_format()` or `register_codec()`
+itself. Or it installs a package that says which formats it adds, and archivey finds the package
+([below](#a-package-archivey-finds-by-itself)).
 
 A plugin's code runs in your process like any other import. archivey's limits cover what
 the plugin hands over: listing limits, member names, extraction limits, and the size and
 checksum checks on member data. They cannot cover the plugin's own parser, which could use
 unbounded memory or crash on a crafted file; [Reading untrusted bytes](#reading-untrusted-bytes)
 lists what a plugin's author can do about that. A program that reads untrusted archives
-can turn plugin formats and plugin codecs off for a call with
-`ArchiveyConfig(formats=FormatPolicy(plugins=False))`; a format turned off is not detected
-either, so its code does not run. A plugin codec is off inside an archive too: a
-`ReaderContext.decompress` or `ForwardStream.decompress` call that asks for it raises
-`UnsupportedFeatureError`, and so does a `ReaderContext.open_nested` call for a plugin
-format. A
-[replacement](#replacing-a-built-in-reader) is not a plugin format, so `plugins=False` does not
-turn it off: a replacement runs only in a call whose config names it in `replace=`.
+can choose whose code runs in a call with
+`ArchiveyConfig(formats=FormatPolicy(providers={"archivey", "archivey-zoo"}))`, or keep every plugin
+out with `providers={"archivey"}`, as `FormatPolicy.COMMON` does. A format whose provider is not
+listed is not detected either, so its code does not run. The rule holds inside an archive too: a
+`ReaderContext.decompress` or `ForwardStream.decompress` call that asks for such a codec raises
+`UnsupportedFeatureError`, and so does a `ReaderContext.open_nested` call for such a format. A
+[replacement](#replacing-a-built-in-reader) runs whatever `providers=` says, and only in a call
+whose config names it in `replace=`.
+
+Give your package's name when you register, so that a program can list it:
+
+```python
+register_format(ZooHandler, provider="archivey-zoo")
+```
+
+A handler registered without `provider=` opens files under the default policy only: every value of
+`providers=` leaves it out. `only=` and `exclude=` choose which formats open, not whose code runs:
+the magic, extensions and probe of a plugin format they refuse still count in detection, and the
+open then refuses the file.
+
+### A package archivey finds by itself
+
+An installed package adds a format with no call in the program when it has two things. One is an
+entry point in the `archivey.plugins` group that names its top-level package:
+
+```toml
+[project.entry-points."archivey.plugins"]
+zoo = "archivey_zoo"
+```
+
+The other is a data file in that package, `archivey_zoo/archivey-manifest.toml`, which says the same
+as the handler's class attributes and where the handler is:
+
+```toml
+api = "1.0"
+
+[[format]]
+name = "zoo"
+extensions = [".zoo"]
+signatures = [{ offset = 20, hex = "dca7c4fd" }]
+handler = "archivey_zoo.reader:ZooHandler"
+```
+
+`api` is the version of this interface the package needs, which archivey has as
+`archivey.formats.API_VERSION`. It accepts a package that asks for the same major version and a
+minor version no higher than its own. The other keys of a format are optional: `probe` (a path like
+`handler`), `sequential` (needed for a `SequentialFormatHandler`), `password`, `encoding`,
+`requires`, `install_hint` and `non_seekable_reason`. A key archivey doesn't know is an error, so a
+typo doesn't go unnoticed. A package can't add a codec this way yet: call `register_codec()`.
+
+The manifest may say more than the handler, but not less. A handler that sets an attribute its
+manifest leaves out, such as `uses_encoding` without `encoding`, is refused when a file is opened.
+A package with a manifest must not call `register_format()` for that format too.
+
+archivey reads the file when it first needs its list of formats, and runs none of the package's code
+then. The reader's module is imported when a file of its format is opened, and the probe's when a
+file has to be identified by it, and neither in a call whose `providers=` leaves the package out.
+The name to list there is the package's own.
+
+A plugin adds formats and takes nothing over. A format whose name or signature another format has is
+refused, and an extension another format has is dropped. The same holds for a format that archivey
+knows and a package of its own reads, even where that package isn't installed.
+`archivey.formats.list_providers()` lists the packages found, with what was refused and why, and
+`archivey --version -v` prints it. When two installed packages contain the same top-level package,
+neither one's code runs.
+
+To load only the packages your program names, set `ARCHIVEY_PLUGIN_AUTOLOAD=0` in the environment or
+call `archivey.formats.disable_autoload()` before anything else, then
+`archivey.formats.load_provider("archivey-zoo")` for each one.
 
 ## What is not supported yet
 

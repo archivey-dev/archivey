@@ -224,7 +224,7 @@ re-decode from block start) stays under `AccessCost` / `solid_block_count` /
 | `stream_members()` handle with `seekable_members=True`, `streaming=False` or `True`, file source, every format | `seekable()` false; `seek()` → `io.UnsupportedOperation`; `tell()` + forward reads OK |
 | `extract_all()` with nothing declared | Completes; internal opens ungated |
 | `open_archive(p, member_streams=...)` | `TypeError` — the parameter no longer exists |
-| Seek before the start of a random `open()` stream with `seekable_members=True` | Relative (`SEEK_CUR` / `SEEK_END`) underflow clamps to 0, as `io.BytesIO`; negative `SEEK_SET` or unknown `whence` → `ValueError`, never a translated archive error; a non-integer offset or `whence` (`seek(1.5)`) → `TypeError` with `io.BytesIO`'s message, before the stream moves. Directory member: relative underflow is the OS file's `OSError` |
+| Seek before the start of a random `open()` stream with `seekable_members=True`, or of an `open_stream(seekable=True)` one | Relative (`SEEK_CUR` / `SEEK_END`) underflow clamps to 0, as `io.BytesIO`; negative `SEEK_SET` or unknown `whence` → `ValueError`, never a translated archive error; a non-integer offset or `whence` (`seek(1.5)`) → `TypeError` with `io.BytesIO`'s message, before the stream moves. Directory member: relative underflow is the OS file's `OSError` |
 | Seek back from the end (`seek(-n, SEEK_END)`) of a member with a declared size | Counts from the declared size, where the reads end, also when damaged data decodes to another length (DR-5; `compressed-streams`: a read stops at the declared size) |
 | Seek after a read or a seek that raised | Reads from the new position, up to the damage; the error comes again from the read that reaches it. A seek that raised at a limit: until the next seek, every read raises the limit again, or the member's content error if a read already raised one (`compressed-streams`: a seek re-decodes from the nearest seek point) |
 | `read(n)` on any member stream with a size that is neither an integer nor `None` (`read(1.5)`, `read("3")`), or an integer outside the `Py_ssize_t` range (`read(2**70)`) | `TypeError`, or `OverflowError` for the out-of-range integer, with `io.BytesIO`'s message, before anything is read; later reads return the member's bytes, never a translated archive error. `read(None)` reads to EOF |
@@ -236,7 +236,7 @@ logical `ArchiveReader`:
 
 - **Single path in a volume set** (e.g. `name.7z.001`, `name.exe.001`,
   `name.tar.gz.part01`, `name.part1.rar`, `name.part1.sfx`, `name.rar` + `name.r00`…,
-  `name.arj` + `name.a01`… (`format-arj`), the
+  `name.arj` + `name.a01`… (`dev-docs/formats/arj.md`, Volume rules), the
   cabinets a CAB header names (`dev-docs/formats/cab.md`, Set rules), or
   an old-scheme SFX first volume `name.exe` / `name.sfx` + `name.r00`): discover
   siblings in natural order. When two files carry the same part number in different zero
@@ -297,28 +297,36 @@ the header chain of a member with no data. When the members are listed, each `M`
 header strictly inside a member SHALL be checked against it: inside a member with
 data, it names the member (cut to 100 bytes); in the member's data, its offset and
 size add up to the member's size and its size is the bytes left from there; among
-the member's headers, its offset is 0. A volume with no `M` header SHALL join on a
-member boundary, inside the header chain of a member with no data, or in the end of
-the archive; an unlabelled volume whose `M` header falls on a member boundary SHALL
-give offset 0; a volume join among headers that do not parse SHALL raise
-`TruncatedError`. A list with no `M` header and no label anywhere whose joins fail is
-no GNU set (a plain TAR cut by `split`), and SHALL raise `UnsupportedFeatureError`.
-A first volume that starts with an `M` header, a check that fails, a `V` label whose
-volume number ("LABEL Volume N") is not the volume's place in the set, and a last
-volume after which the archive has no end-of-archive marker SHALL raise
-`TruncatedError` naming the volume. A missing volume that both started and ended on a
-member boundary leaves the bytes around the gap whole, so it is not seen unless the
-volumes are labelled; GNU tar does not see it either. Nor is one that started inside
-the header chain of a member with no data, whose `M` header names a later member,
-nor one after which only members with no data follow. A member with data at or after
-a volume with no `M` header SHALL raise `TruncatedError` (or, in a list with no `M`
-header and no label anywhere, `UnsupportedFeatureError`); a set in GNU tar's POSIX
-format
-(`g` headers with `GNU.volume.*` records) SHALL raise `UnsupportedFeatureError`. Any
-other list of two or more sources that are not named parts of one byte-slice set
-SHALL be read only as a multi-volume format (7z, RAR, ZIP, ARJ, CAB), and any other
-detected format SHALL raise `UnsupportedFeatureError`, since nothing says the sources
-are one file. RAR parses self-describing volumes in order and stitches
+the member's headers, its offset is 0. For a sparse member the offset counts logical
+bytes and the size stored ones, so before its data the offset is its logical size less
+its stored size instead of 0. A volume with no `M` header SHALL join on a member
+boundary, inside the header chain of a member with no data, or in the end of the
+archive; an unlabelled volume whose `M` header falls on a member boundary SHALL give
+offset 0, or that sparse offset; an `M` header with the sparse offset at, or inside the
+header chain of, a member with no data SHALL be the one of the next member with data (or
+of a sparse member that is all hole before it), by its name, its size and its offset. GNU
+tar names a member with data in one `M` header only: a later volume that opens at that
+member's own header or among its headers SHALL also join with no `M` header, or with one
+that names the member after it. A volume join among headers that do not parse SHALL
+raise `TruncatedError`. A list with no
+`M` header and no label anywhere whose joins fail is no GNU set (a plain TAR cut by
+`split`), and SHALL raise `UnsupportedFeatureError`. A first volume that starts with an
+`M` header, a check that fails, a `V` label whose volume number ("LABEL Volume N") is
+not the volume's place in the set, and a last volume after which the archive has no
+end-of-archive marker SHALL raise `TruncatedError` naming the volume. A missing volume
+that both started and ended on a member boundary leaves the bytes around the gap whole,
+so it is not seen unless the volumes are labelled; GNU tar does not see it either. Nor
+is one that started inside the header chain of a member with no data, whose `M` header
+names a later member, nor one after which only members with no data follow. A member
+with data SHALL raise `TruncatedError` when a volume with no `M` header opens in its
+data, or, unless an earlier `M` header named the member, at its header or among its
+headers (in a list with no `M` header and no label anywhere it SHALL raise
+`UnsupportedFeatureError`); a set in GNU
+tar's POSIX format (`g` headers with `GNU.volume.*` records) SHALL raise
+`UnsupportedFeatureError`. Any other list of two or more sources that are not named
+parts of one byte-slice set SHALL be read only as a multi-volume format (7z, RAR, ZIP,
+ARJ, CAB), and any other detected format SHALL raise `UnsupportedFeatureError`, since
+nothing says the sources are one file. RAR parses self-describing volumes in order and stitches
 boundary-spanning members. Incomplete/out-of-order sets SHALL raise
 `UnsupportedFeatureError` or a truncated/corrupt error — never a partial result
 presented as complete. A RAR set with volumes missing (first, middle or last) lists
@@ -995,8 +1003,9 @@ caller read that stream: the pass SHALL yield the members after it whenever the 
 the archive's structure can reach them, and SHALL end without raising. Members after the
 damage in the same solid block fail too, each from its own read, as `7z t` and `unrar t`
 fail them; a later solid block reads cleanly. Random `open()` / `read()` give each member
-the same outcome; on a solid block `open()` decodes from the block start up to the member,
-so the error MAY be raised from `open()` instead of the first read. A format that stores
+the same outcome; on a solid block `open()` decodes from the block start, or from where
+a 7z reader's last read of the block stopped, up to the member, so the error MAY be
+raised from `open()` instead of the first read. A format that stores
 no member checksum (ISO, TAR) returns damaged bytes with no error. Of the damage cases,
 only damage to the archive's structure that stops the walk makes the pass itself raise
 (DR-2): a TAR cut inside a member, a compressed TAR whose stream fails, a ZIP read from a
@@ -1049,7 +1058,7 @@ advancing a closed pass SHALL end the iteration. Closing a pass that is executin
 | Close/abandon partial generator | Current stream closed; pass ownership released once |
 | `reader.close()` / `with`-exit while the pass is suspended at a yield | Reader closed; yielded stream closed; next `next()` → `ArchiveyUsageError`; a body exception propagates unchanged |
 | `reader.close()` while the pass is executing (another thread inside `next()`) | `close()` returns; the pass raises `ArchiveyUsageError` at its next checkpoint; teardown after it |
-| Random `open()` into solid block | Re-decode from block start + skip; no diagnostic, no warning — discoverable via `reader.cost.access_cost` and the `open()` docstring |
+| Random `open()` into solid block | Decode from the block start, or on from a 7z reader's kept decoder, + skip; an open that decodes data again → `SOLID_OPEN_REDECOMPRESSES` (`diagnostics`) |
 | Unencrypted solid 7z, selector excludes a symlink, pass to the end (default config), either access mode | The link's target is resolved; its folder is decoded up to the link once |
 | Pass to the end without `members()`, either access mode, over a ZIP, 7z, RAR4 or RAR5 holding symlinks (default config) | Each yielded symlink ends with the same `link_target` a `members()` call would set, unset where that read cannot produce one |
 | Encrypted solid 7z `[a.txt, link, b.txt]`, `read_link_targets=False`, `stream_members(lambda m: False)` to the end | Nothing decoded; provider never consulted; `link_target` unset; no `SYMLINK_TARGET_UNAVAILABLE` |
@@ -1753,8 +1762,8 @@ for itself. A backend that hands the file to an external program (`unrar`) appli
 to its own checks only.
 
 An explicit `format=` that bypasses detection retains each backend’s own
-start-offset / SFX rules (`format-rar`, `format-7z`). For a backend whose format can carry
-a stub (RAR, 7z, ZIP), on a seekable source, `open_archive` SHALL read the
+start-offset / SFX rules (`format-rar`, 7z's handbook page). For a backend whose format
+can carry a stub (RAR, 7z, ZIP), on a seekable source, `open_archive` SHALL read the
 source's first 4096 bytes and, when they are a PE whose layout parses, SHALL pass the
 payload end derived from them with the PE layout helper detection uses. A volume set is
 read as its joined bytes, as detection reads it, so the last part's table ends the join.

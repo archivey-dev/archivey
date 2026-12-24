@@ -104,10 +104,7 @@ For the accelerator tests (INV-1a), each fix they led to was taken out again:
 | A CAB read after an error skips a block, or raises a plain `ValueError` | not caught: the same with speedups on and off; pinned in `test_cab.py` |
 
 The differences these tests make room for are ruled or documented; the module's
-docstring lists them. One is open, not ruled: a ZIP member that declares gigabytes and
-holds a few bytes. The ratio limit judges a far seek by its target, so the read after it
-can raise `ResourceLimitError` with one decoder and `TruncatedError` with the other.
-Both refuse the member. Not covered yet: 7z with rapidgzip, `.Z`, the old ZIP methods,
+docstring lists them. Not covered yet: 7z with rapidgzip, `.Z`, the old ZIP methods,
 BCJ2, SquashFS LZO and DMG with speedups.
 
 ## Running and extending

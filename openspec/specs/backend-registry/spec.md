@@ -222,6 +222,7 @@ def list_supported_formats(
     *, config: ArchiveyConfig | None = None
 ) -> list[ArchiveFormat]: ...
 def list_known_formats() -> list[ArchiveFormat]: ...
+def list_known_libraries() -> list[OptionalLibrary]: ...
 ```
 
 Support SHALL be computed across the format backend and codecs/tools:
@@ -278,7 +279,9 @@ The policy's `only`, `exclude` and `plugins` SHALL NOT change the answer;
 `list_supported_formats()` SHALL return FULL plus PARTIAL formats; with `config`, the
 formats that are FULL or PARTIAL under that config. It SHALL NOT filter by
 `config.formats.allows()`. `list_known_formats()` SHALL return every known format
-including NONE.
+including NONE. `list_known_libraries()` SHALL return the packages archivey and the
+registered plugins may decode with, installed or not (`packaging-and-extras`, *An
+excluded optional library reads as not installed*).
 
 `format_availability()` SHALL answer only for an `ArchiveFormat`. Any other argument —
 a `StreamFormat`, `None`, or a value of an unrelated type — SHALL raise
@@ -495,28 +498,29 @@ The container and stream format entries of `FormatPolicy.only` and
 excludes is not decoded*). A stream format there is the compression around that whole file, not
 a codec: a member's compression, or a compression stream a reader decodes inside its
 archive (`ReaderContext.decompress`, `ForwardStream.decompress`), SHALL NOT be refused
-by them. `FormatPolicy.plugins` and `FormatPolicy.exclude_libraries` SHALL hold for
-every decode in the call. Under `plugins=False`, a `ReaderContext.decompress` or
-`ForwardStream.decompress` call for a plugin's stream SHALL raise
-`UnsupportedFeatureError` that names `plugins=False`, before the codec's code runs, and
-so SHALL a `ReaderContext.open_nested` call whose format has a plugin's container or
+by them. `FormatPolicy.providers` and `FormatPolicy.exclude_libraries` SHALL hold for
+every decode in the call. A `ReaderContext.decompress` or `ForwardStream.decompress`
+call for a stream format whose provider is barred SHALL raise `UnsupportedFeatureError`
+that names `providers=`, before the codec's code runs, and so SHALL a
+`ReaderContext.open_nested` call whose format has a barred provider's container or
 stream, before the inner reader runs. A package `exclude_libraries` names SHALL read as
 not installed for a nested decode as for the outer file (`packaging-and-extras`, *An
 excluded optional library reads as not installed*).
 
-#### Scenario: A plugin codec inside an archive is refused under plugins=False
+#### Scenario: A barred provider's codec inside an archive is refused
 
-- **WHEN** a caller opens a ZIP with `FormatPolicy(plugins=False, replace={ContainerFormat.ZIP: P})`
-  and `P` returns a member through `ReaderContext.decompress` with a registered
-  plugin codec's `StreamFormat`
-- **THEN** reading the member raises `UnsupportedFeatureError` that names `plugins=False`
+- **WHEN** a caller opens a ZIP with
+  `FormatPolicy(providers={"archivey"}, replace={ContainerFormat.ZIP: P})` and `P`
+  returns a member through `ReaderContext.decompress` with a registered plugin codec's
+  `StreamFormat`
+- **THEN** reading the member raises `UnsupportedFeatureError` that names `providers=`
 - **AND** that codec's decoder is not created
 
-#### Scenario: A plugin format nested inside an archive is refused under plugins=False
+#### Scenario: A barred provider's format nested inside an archive is refused
 
 - **WHEN** a reader's walk calls `ReaderContext.open_nested` with an `ArchiveFormat`
-  whose container is a registered plugin's, under `FormatPolicy(plugins=False)`
-- **THEN** the walk raises `UnsupportedFeatureError` that names `plugins=False`
+  whose container is a registered plugin's, under `FormatPolicy(providers={"archivey"})`
+- **THEN** the walk raises `UnsupportedFeatureError` that names `providers=`
 - **AND** that format's reader is not created
 
 ### Requirement: A method the format policy excludes is not decoded
@@ -556,8 +560,9 @@ listed without a target and reported with `SYMLINK_TARGET_UNAVAILABLE`, reason
 `target_data_unsupported`.
 
 `FormatPolicy.COMMON` SHALL be `FormatPolicy(only={ZIP, TAR, RAR, SEVEN_Z, RAW_STREAM,
-GZIP, BZIP2, XZ, ZSTD}, exclude={SHRINK, IMPLODE, REDUCE, DCL_IMPLODE})`. A change to
-its entries is a user-visible change.
+GZIP, BZIP2, XZ, ZSTD}, exclude={SHRINK, IMPLODE, REDUCE, DCL_IMPLODE},
+providers={"archivey"})`. A change to its entries is a user-visible change.
+`dataclasses.replace(FormatPolicy.COMMON, only=...)` SHALL keep every other setting.
 
 #### Scenario: An imploded ZIP member is refused before it decodes
 
@@ -591,11 +596,41 @@ its entries is a user-visible change.
   `CompressionAlgorithm.BCJ`, and no BCJ decoder runs
 - **AND** a `.xz` file whose blocks declare no BCJ filter reads in full
 
+### Requirement: The format policy lists whose code may run
+
+`FormatPolicy(providers=)` SHALL take the distribution names whose formats and codecs
+may run in the call, or `None` (the default) for any, compared in the normalized form of
+PEP 503. `"archivey"` is the provider of every built-in format and codec; a set without
+it, a bare string, and a value that is not a distribution name SHALL be refused with
+`ArchiveyUsageError`. A format or codec registered without a `provider=` SHALL be barred
+by every value but `None`. A barred provider's code SHALL NOT run in the call: not in
+detection (`format-detection`, *Magic-first detection*), not for the outer file and not
+inside an archive. `FormatPolicy(plugins=)` SHALL be a deprecated spelling, with a
+`DeprecationWarning`: `False` for `providers={"archivey"}`, `True` for `None`; given
+with a different `providers=` it SHALL be refused. In
+`dataclasses.replace(policy, plugins=...)` the new value SHALL win over the providers the
+policy holds, which it keeps when they already mean that value.
+
+#### Scenario: providers
+
+| Policy, with a format from `other-dist` and one registered with no provider | Expected |
+| --- | --- |
+| `FormatPolicy()` | both open |
+| `providers={"archivey", "Other_Dist"}` | the first opens; the second is refused, "registered with no provider=" |
+| `providers={"archivey"}`, or `FormatPolicy.COMMON` | neither opens, and neither is detected |
+| `providers={"other-dist"}` | `ArchiveyUsageError` |
+| `plugins=False` | equal to `providers={"archivey"}`, with a `DeprecationWarning` |
+
 ### Requirement: A replacement plugin reads a built-in container
 
 A `FormatPolicy(replace={container: plugin})` SHALL open that built-in container with
 the plugin's reader. Detection SHALL stay the built-in's, `reader.format` SHALL be the
-built-in format, and `format_info.from_plugin` SHALL stay false.
+built-in format, and `format_info.provider` SHALL stay `"archivey"`. `providers=` SHALL
+NOT bar the replacement: the caller named it.
+
+A replaceable format that a package of its own reads (`format-manifest`, a hinted format)
+is the exception to the last two: `format_info.provider` SHALL be that package's name,
+and `providers=` SHALL have to list it.
 
 The replacement SHALL NOT be given a multi-volume set or an archive found behind an SFX
 stub; each SHALL raise `UnsupportedFeatureError` that names the replacement. A read-once

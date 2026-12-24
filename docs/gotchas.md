@@ -68,10 +68,11 @@ doesn't either: those members stay `False` for good.
 **Read a solid archive with `stream_members()`.** In a `.tar.xz` or most 7z archives, members are
 compressed together, so reaching a member means decompressing the data before it. `stream_members()`
 decompresses it once. Reading members by name can decompress the same data many times, which is slow
-on a large archive. A `.tar.gz` is cheaper to read by name, because archivey keeps a restart point
-about every MiB while it lists one ([not under PyPy](install.md#pypy)). On a solid 7z or RAR
-archive, archivey records `SOLID_OPEN_REDECOMPRESSES` the first time it decompresses data again.
-[Solid archives](reading.md#solid-archives)
+on a large archive. In most 7z archives, reading them in archive order avoids that, unless you open
+with `seekable_members=True`. A `.tar.gz` is cheaper to read by name, because archivey keeps a
+restart point about every MiB while it lists one ([not under PyPy](install.md#pypy)). On a solid 7z
+or RAR archive, archivey records `SOLID_OPEN_REDECOMPRESSES` the first time it decompresses data
+again. [Solid archives](reading.md#solid-archives)
 
 **Open with `streaming=True` when you process each member once.** It's a promise to read the
 archive once, from start to end. `open()`, `read()` and `members()` then raise, so a read out of
