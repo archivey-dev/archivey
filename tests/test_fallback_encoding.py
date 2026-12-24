@@ -19,6 +19,7 @@ import pytest
 import archivey
 from archivey import ArchiveyConfig, ArchiveyUsageError
 from archivey.exceptions import DiagnosticRaisedError
+from archivey.types import ContainerFormat
 from tests.conftest import requires_unrar_cli
 
 
@@ -812,10 +813,6 @@ def test_a_rar5_name_inside_a_plugin_archive_is_reported_once(
         register_format,
     )
     from archivey.internal.format_adapter import registration_scope
-    from archivey.types import PluginContainer
-
-    class Box(PluginContainer):
-        RARBOX = "rarbox"
 
     class BoxReader(SequentialReader):
         def __init__(self, context: ReaderContext) -> None:
@@ -826,7 +823,7 @@ def test_a_rar5_name_inside_a_plugin_archive_is_reported_once(
             yield from self._context.open_nested(stream, ArchiveFormat.RAR)
 
     class BoxHandler(SequentialFormatHandler):
-        format = ArchiveFormat(Box.RARBOX, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(ContainerFormat("rarbox"), StreamFormat.UNCOMPRESSED)
         magic = (Magic(0, b"RARBOX"),)
 
         def open_sequential(self, context: ReaderContext) -> BoxReader:

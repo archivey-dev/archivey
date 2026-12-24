@@ -54,13 +54,13 @@ from archivey.formats import (
 from archivey.internal.detection import probe_config
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.format_table import replaceable_containers
+from archivey.internal.open_names import core_names
 from archivey.types import OptionalLibrary
-from tests.test_codec_api import TAR_TOY, TOY, ToyHandler, ToyStream, toy_compress
+from tests.test_codec_api import TAR_TOY, TOY, ToyHandler, toy_compress
 from tests.test_format_api import _ENTRIES, _MAGIC, _plugin_with, build_toya
 from tests.test_format_api_sequential import (
     _ENTRIES as _TOYS_ENTRIES,
     _MAGIC as _TOYS_MAGIC,
-    ToysContainer,
     ToysHandler,
     ToysReader,
     build_toys,
@@ -166,7 +166,7 @@ def test_archivey_config_refuses_a_policy_of_the_wrong_type() -> None:
             ],
         ),
         (
-            {"only": {C.TAR, *StreamFormat}},
+            {"only": {C.TAR, *core_names(StreamFormat)}},
             [ArchiveFormat.TAR, ArchiveFormat.TAR_GZ, ArchiveFormat.TAR_ZST],
             [ArchiveFormat.GZ, ArchiveFormat.ZIP],
         ),
@@ -358,7 +358,7 @@ def _probe_only_sequential(
 ) -> ArchiveFormat:
     """A sequential TOYS variant with no magic, found by a probe that records its
     calls."""
-    fmt = ArchiveFormat(ToysContainer.PROBED, S.UNCOMPRESSED)
+    fmt = ArchiveFormat(ContainerFormat("toys-probed"), S.UNCOMPRESSED)
 
     def probe(prefix: bytes) -> DetectionConfidence:
         calls.append(prefix)
@@ -392,7 +392,7 @@ def test_an_off_plugin_is_not_found_inside_a_compression_stream(
     gzip file into a format the open then refuses."""
     register_format(ToysHandler)
     data = gzip.compress(build_toys(_TOYS_ENTRIES))
-    toys_gz = ArchiveFormat(ToysContainer.TOYS, S.GZIP)
+    toys_gz = ArchiveFormat(ContainerFormat("toys"), S.GZIP)
     assert detect_format(io.BytesIO(data)).format == toys_gz
     config = _config(**kwargs)
     info = detect_format(io.BytesIO(data), config=config)
@@ -436,7 +436,7 @@ def test_an_off_plugin_runs_no_probe_inside_a_compression_stream(
     )
     assert detect_format(io.BytesIO(data), config=config).format == ArchiveFormat.GZ
     assert not calls
-    assert fmt.container is ToysContainer.PROBED
+    assert fmt.container == ContainerFormat("toys-probed")
 
 
 def test_a_plugin_codec_allowed_only_under_a_container_is_still_detected(
@@ -447,7 +447,7 @@ def test_a_plugin_codec_allowed_only_under_a_container_is_still_detected(
     gzip's under ``only={TAR, GZIP}``. The bare stream is refused at open."""
     register_codec(ToyHandler)
     data = toy_compress(_tar_bytes())
-    config = _config(only={C.TAR, ToyStream.TOY})
+    config = _config(only={C.TAR, StreamFormat("toy")})
     assert detect_format(io.BytesIO(data), config=config).format == TAR_TOY
     with open_archive(io.BytesIO(data), config=config) as reader:
         assert reader.format == TAR_TOY
@@ -469,7 +469,7 @@ def test_the_policy_error_names_each_off_plugin_once(clean_registry: None) -> No
     with pytest.raises(FormatDetectionError) as exc_info:
         detect_format(io.BytesIO(data), config=_config(plugins=False))
     message = str(exc_info.value)
-    assert "turns off the plugin formats PROBED, TOY, TOYS, so " in message
+    assert "turns off the plugin formats TOY, TOYS, TOYS-PROBED, so " in message
     assert "GZIP" not in message
 
 

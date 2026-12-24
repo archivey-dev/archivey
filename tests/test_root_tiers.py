@@ -124,8 +124,6 @@ MOVED = {
     "OnError": "archivey.types",
     "OptionalLibrary": "archivey.types",
     "OverwritePolicy": "archivey.types",
-    "PluginContainer": "archivey.types",
-    "PluginStream": "archivey.types",
     "SourceProgress": "archivey.types",
     "Verification": "archivey.types",
 }
@@ -143,9 +141,6 @@ CORE_MOVED = {
     "MissingComponent": "archivey.types",
 }
 
-#: Experimental names leave the root with no deprecation release (DR-12a).
-EXPERIMENTAL_MOVED = frozenset({"PluginContainer", "PluginStream"})
-
 
 def test_root_all_is_the_chosen_tier() -> None:
     assert set(archivey.__all__) == ROOT_NAMES
@@ -158,7 +153,7 @@ def test_a_moved_name_is_public_in_its_submodule(name: str) -> None:
     assert name not in archivey.__all__
 
 
-@pytest.mark.parametrize("name", sorted(set(MOVED) - EXPERIMENTAL_MOVED))
+@pytest.mark.parametrize("name", sorted(MOVED))
 def test_a_moved_name_still_works_from_the_root_with_a_warning(name: str) -> None:
     new_path = f"{MOVED[name]}.{name}"
     with pytest.warns(DeprecationWarning, match=re.escape(new_path)) as caught:
@@ -287,12 +282,6 @@ def test_a_type_checker_sees_every_moved_name(module_name: str, table: str) -> N
                         if alias.asname == alias.name:
                             seen[alias.name] = stmt.module
     assert seen == getattr(module, table)
-
-
-@pytest.mark.parametrize("name", sorted(EXPERIMENTAL_MOVED))
-def test_experimental_names_leave_the_root_at_once(name: str) -> None:
-    with pytest.raises(AttributeError):
-        getattr(archivey, name)
 
 
 def test_a_root_name_does_not_warn() -> None:

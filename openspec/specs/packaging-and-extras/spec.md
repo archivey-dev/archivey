@@ -12,7 +12,7 @@ format specs.
 | Spec | Relationship |
 | --- | --- |
 | `backend-registry` | Runtime registration, graceful degradation, install hints |
-| `format-7z` | Native 7z reading, optional codecs, AES, unsupported BCJ2 |
+| `format-7z` | Native 7z reading, optional codecs, AES |
 | `format-rar` | Native RAR metadata, `unrar` data path, crypto/checksum extras |
 | `archive-reading` | Reader API exposed by core installs |
 | `access-mode-and-cost` | Seekable gzip/bzip2 capability and access-cost reporting |
@@ -313,9 +313,9 @@ private.
 A name that left the root in 0.6.0 SHALL still work as `archivey.<name>` for the 0.6
 series, with a `DeprecationWarning` that names its submodule and points at the
 caller's line (DR-12a); 0.7.0 removes that spelling. The experimental `PluginContainer`
-and `PluginStream` left the root with no deprecation release. A name that left
-`archivey.core.__all__` follows the same rule, except `ArchiveyConfig` and
-`FormatInfo`, which `archivey.core`'s signatures name and which stay importable from
+and `PluginStream` left the root with no deprecation release, and 0.7.0 removes them. A
+name that left `archivey.core.__all__` follows the same rule, except `ArchiveyConfig`
+and `FormatInfo`, which `archivey.core`'s signatures name and which stay importable from
 it, with no warning, through 0.6.
 
 A public class SHALL be defined in a public module, so its own `__module__` is a

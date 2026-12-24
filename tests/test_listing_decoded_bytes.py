@@ -14,6 +14,7 @@ import pytest
 import archivey
 from archivey import ArchiveyConfig, ResourceLimitError
 from archivey.config import DecoderLimits, ListingLimits
+from archivey.types import ContainerFormat
 
 _MEMBER = 100_000
 
@@ -300,7 +301,6 @@ def test_a_decompress_layer_counts() -> None:
     """A format adapter ``decompress()`` layer counts what listing decodes."""
     from archivey.internal.format_adapter import registration_scope
     from tests.test_format_api_sequential import (
-        ToysContainer,
         _RpmishReader,
         _variant,
         build_rpmish,
@@ -308,7 +308,7 @@ def test_a_decompress_layer_counts() -> None:
 
     data = build_rpmish()
     with registration_scope():
-        fmt = _variant(_RpmishReader, ToysContainer.RPMISH)
+        fmt = _variant(_RpmishReader, ContainerFormat("toys-rpmish"))
         with archivey.open_archive(
             io.BytesIO(data), format=fmt, config=_config(None)
         ) as reader:
