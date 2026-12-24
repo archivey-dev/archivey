@@ -1,6 +1,6 @@
 # Versioning and stability
 
-What an upgrade may change, which parts of archivey you can rely on, and what comes before 1.0.
+What an upgrade may change, which parts of archivey you can rely on, and when 1.0 comes.
 
 ## What each release may change
 
