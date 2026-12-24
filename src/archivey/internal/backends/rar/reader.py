@@ -1923,16 +1923,15 @@ class RarReader(BaseArchiveReader):
         self._spool.choose_unrar_paths(is_volume=self._archive.is_volume)
         # unrar only consults the password when something is actually encrypted, so
         # a spawn for a plain archive is not given one: nothing is decrypted with it,
-        # and handing a secret to a subprocess that ignores it buys nothing. This is
-        # also what ``get_archive_info`` reports as ``is_encrypted``: one predicate,
-        # so what the caller is told and what reaches the subprocess cannot drift.
+        # and handing a secret to a subprocess that ignores it buys nothing.
+        # ``ArchiveInfo.is_encrypted`` is narrower: encrypted headers only.
         #
         # ``info.is_encrypted`` here is the definite answer, not the fail-closed one
         # the member is presented with: a member whose header was cut short says
         # nothing about the archive around it. Reading the presented flag instead
-        # would let one damaged member report a wholly plaintext archive as
-        # encrypted, hand the caller's password to every ``unrar`` spawn for it, and
-        # relabel an ordinary empty read as a wrong password.
+        # would let one damaged member of a wholly plaintext archive hand the caller's
+        # password to every ``unrar`` spawn, and relabel an ordinary empty read as a
+        # wrong password.
         self._archive_has_encryption = self._archive.has_header_encryption or any(
             info.is_encrypted for info in self._archive.members
         )
@@ -3164,8 +3163,8 @@ class RarReader(BaseArchiveReader):
             # record could be ruled out is presented as encrypted. Answering
             # "not encrypted" from a header nobody finished reading is a wrong
             # answer rather than a missing one, which is the class this library
-            # ranks worst. ``ArchiveInfo.is_encrypted`` deliberately does *not*
-            # follow: see ``_archive_has_encryption``.
+            # ranks worst. ``_archive_has_encryption`` deliberately does *not*
+            # follow.
             is_encrypted=info.is_encrypted or info.encryption_unknown,
             is_current=not version_history,
             create_system=create_system,
@@ -4745,7 +4744,7 @@ class RarReader(BaseArchiveReader):
         the encrypted marker); what it actually does is refuse when a digest that
         survived the damage fails against the bytes, and hand them back unverified
         when none survived. Archivey applies the same digest test and refuses the
-        second case, which is the maintainer's ruling (see ``format-rar``).
+        second case (``dev-docs/formats/rar.md``, extra record rule 7).
 
         Which digest survives is the writer's choice, not ours: RAR5 keeps CRC32 in
         the fixed FILE header and BLAKE2sp in the extra area, so a cut area destroys
@@ -6275,7 +6274,7 @@ class RarReader(BaseArchiveReader):
             is_solid=is_solid,
             member_count=len(self._members),
             comment=archive_comment,
-            is_encrypted=self._archive_has_encryption,
+            is_encrypted=self._archive.has_header_encryption,
             is_multivolume=is_multivolume,
             cost=cost,
             extra=info_extra,
