@@ -5380,14 +5380,16 @@ def _lazy(
     return call
 
 
-def load_probe(target: str, load: Callable[[str], object] = load) -> object:
-    """The probe that ``target`` (``"module:name"``) names. A module that fails to load with an ``OSError`` (a
-    shared library it needs is not there) raises ``ImportError``: :func:`prefix_probe`
-    lets an ``OSError`` through as the source's, and this one is the package's."""
+def load_probe(probe: str, load: Callable[[str], object] = load) -> object:
+    """The probe that ``probe`` (``"module:name"``) names. A module that fails to load
+    with an ``OSError`` (a shared library it needs is not there) raises ``ImportError``:
+    :func:`prefix_probe` lets an ``OSError`` through as the source's, and this one is
+    the
+    package's."""
     try:
-        return load(target)
+        return load(probe)
     except OSError as exc:
-        raise ImportError(f"importing {target} failed: {exc}") from exc
+        raise ImportError(f"importing {probe} failed: {exc}") from exc
 
 
 def _refinement_check(
