@@ -503,6 +503,10 @@ def test_a_key_constant_is_final() -> None:
     assert not not_final
 
 
+# A handler whose members are built in a module beside its own: that module's keys
+# count.
+_LISTING_MODULES = {"dmg_reader.py": "dmg_listing.py"}
+
 _HANDLERS: list[tuple[type[FormatHandler], Path]] = []
 for _entry in CORE_FORMATS:
     if isinstance(_entry, HandlerEntry):
@@ -521,11 +525,16 @@ for _entry in CORE_FORMATS:
 def test_a_handler_declares_the_keys_its_reader_sets(
     handler: type[FormatHandler], path: Path
 ) -> None:
-    member, info, either = _written_keys_from_source(
-        path.read_text(encoding="utf-8"), path
-    )
+    paths = [path]
+    if path.name in _LISTING_MODULES:
+        paths.append(path.with_name(_LISTING_MODULES[path.name]))
+    written: set[str] = set()
+    for each in paths:
+        written |= set().union(
+            *_written_keys_from_source(each.read_text(encoding="utf-8"), each)
+        )
     shared = {key for key in _CONST_KEYS.values() if "." not in key}
-    assert set(handler.extra_keys) == (member | info | either) - shared
+    assert set(handler.extra_keys) == written - shared
     assert len(set(handler.extra_keys)) == len(handler.extra_keys)
 
 
