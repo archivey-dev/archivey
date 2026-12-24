@@ -31,6 +31,7 @@ from archivey.config import AcceleratorMode
 from archivey.core import list_known_formats
 from archivey.cost import StreamCapability
 from archivey.exceptions import CorruptionError, StreamNotSeekableError, TruncatedError
+from archivey.internal.open_names import core_names
 from archivey.types import (
     ArchiveFormat,
     CompressionAlgorithm,
@@ -1197,9 +1198,14 @@ _UNTESTED_FORMATS = {
     ArchiveFormat.DMG: "udif",
     ArchiveFormat.MOZLZ4: "mozlz4",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.MOZLZ4): "mozlz4",
-    **{ArchiveFormat(ContainerFormat.AR, stream): "ar" for stream in StreamFormat},
-    **{ArchiveFormat(ContainerFormat.CPIO, s): "cpio" for s in StreamFormat},
-    **{ArchiveFormat(ContainerFormat.DEB, s): "deb" for s in StreamFormat},
+    **{
+        ArchiveFormat(ContainerFormat.AR, stream): "ar"
+        for stream in core_names(StreamFormat)
+    },
+    **{
+        ArchiveFormat(ContainerFormat.CPIO, s): "cpio" for s in core_names(StreamFormat)
+    },
+    **{ArchiveFormat(ContainerFormat.DEB, s): "deb" for s in core_names(StreamFormat)},
     ArchiveFormat.SQUASHFS: "squashfs",
     ArchiveFormat.BZIP3: "bzip3",
     ArchiveFormat(ContainerFormat.TAR, StreamFormat.BZIP3): "bzip3",
@@ -1216,8 +1222,11 @@ _UNTESTED_FORMATS = {
     ArchiveFormat.CAB: "cab",
     ArchiveFormat.LHA: "lha",
     ArchiveFormat.ARJ: "arj",
-    **{ArchiveFormat(ContainerFormat.RPM, s): "rpm" for s in StreamFormat},
-    **{ArchiveFormat(ContainerFormat.MAKESELF, s): "makeself" for s in StreamFormat},
+    **{ArchiveFormat(ContainerFormat.RPM, s): "rpm" for s in core_names(StreamFormat)},
+    **{
+        ArchiveFormat(ContainerFormat.MAKESELF, s): "makeself"
+        for s in core_names(StreamFormat)
+    },
 }
 
 

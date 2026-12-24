@@ -180,8 +180,11 @@ archives. Nothing is loaded automatically (no entry points); the maintainer chos
 registration (2026-10-25). After the call, `open_archive`, `detect_format`,
 `format_availability`, the format lists and `format="<ext>"` all know the format.
 
-A plugin's format is a `PluginContainer` value rather than a `ContainerFormat`, so
-`ArchiveFormat.container` can hold either. `FormatInfo.from_plugin` says which.
+A plugin's format is a name like any other: `ContainerFormat` and `StreamFormat` are
+open string types with a constant for each name archivey ships, and
+`ArchiveFormat("zoo")` is a plugin's. Building a name checks its spelling only;
+`open_archive` and the other calls refuse one no format goes by.
+`FormatInfo.from_plugin` says whether a format is a plugin's.
 
 Three safety rules apply to plugins:
 
@@ -191,9 +194,9 @@ Three safety rules apply to plugins:
   extension.
 - **Plugin code is trusted code.** It runs in the caller's process. archivey's limits
   cover what the reader hands over (members, names, bytes), not the reader's own parser.
-- **No stability promise.** The interface, `PluginContainer`, `PluginStream`,
-  `FormatPolicy.replace` and `FormatInfo.from_plugin` may change in any release, a patch
-  release included. Pin the exact version.
+- **No stability promise.** The interface, `FormatPolicy.replace` and
+  `FormatInfo.from_plugin` may change in any release, a patch release included. Pin the
+  exact version.
 
 ### Codecs from outside
 

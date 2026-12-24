@@ -513,6 +513,21 @@ def test_find_signature_offset_names_the_candidate_cap() -> None:
         find_signature_offset(io.BytesIO(b"MZ" + data), limit=2 + len(data))
 
 
+@pytest.mark.parametrize(
+    ("data", "match"),
+    [
+        (b"MZ" + b"\x90" * 1000, "self-extracting scan window"),
+        (b"MZ" + MAGIC_7Z * 257, "stopped after 256 rejected candidates"),
+    ],
+    ids=["no signature", "too many decoys"],
+)
+def test_forced_format_7z_miss_names_what_ended_the_scan(
+    data: bytes, match: str
+) -> None:
+    with pytest.raises(CorruptionError, match=match):
+        open_archive(io.BytesIO(data), format=ArchiveFormat.SEVEN_Z)
+
+
 def test_forced_format_truncated_7z_names_the_truncation() -> None:
     payload = _sevenzip_signature(next_size=100) + b"\x00" * 10
     with pytest.raises(

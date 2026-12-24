@@ -1,8 +1,7 @@
 """The shared structures archivey reads formats with, open to formats from outside.
 
 **Experimental.** This interface, and the names that exist only for it
-(:class:`~archivey.types.PluginContainer`, :class:`~archivey.types.PluginStream`,
-``FormatPolicy.replace`` and ``FormatInfo.from_plugin``), is outside the stability
+(``FormatPolicy.replace`` and ``FormatInfo.from_plugin``), is outside the stability
 policy: any release may change or remove it, a patch release included, with no
 deprecation warning first. Pin the exact archivey version a plugin is tested with.
 
@@ -131,8 +130,6 @@ from archivey.types import (
     ExtraKey,
     MemberType,
     PasswordConfirmVerdict,
-    PluginContainer,
-    PluginStream,
     SpecialFileType,
     StreamFormat,
 )
@@ -158,8 +155,6 @@ __all__ = [
     "NativeError",
     "NeedsPassword",
     "PasswordConfirmVerdict",
-    "PluginContainer",
-    "PluginStream",
     "ProbeContext",
     "ReadProgress",
     "ReaderArchiveInfo",
@@ -762,8 +757,7 @@ class ForwardStream:
         self,
         read: Callable[[int], bytes],
         skip: Callable[[int, int], None],
-        decompress: Callable[[int, StreamFormat | PluginStream], ForwardStream]
-        | None = None,
+        decompress: Callable[[int, StreamFormat], ForwardStream] | None = None,
     ) -> None:
         self._read_fn = read
         self._skip_fn = skip
@@ -781,6 +775,9 @@ class ForwardStream:
         # or a decoded layer) and that source holds them (``_view_of_taken``).
         # ``None`` when the source ends first.
         self._view_fn: Callable[[int, int], BinaryIO | None] | None = None
+        # Internal, set with ``_view_fn``: moves what the stream reads to an offset
+        # (``take_watched``).
+        self._seek_fn: Callable[[int], object] | None = None
 
     @property
     def offset(self) -> int:
@@ -871,10 +868,10 @@ class ForwardStream:
             self._skip_fn(self._offset, left)
             self._offset += left
 
-    def decompress(self, stream_format: StreamFormat | PluginStream) -> ForwardStream:
+    def decompress(self, stream_format: StreamFormat) -> ForwardStream:
         """The rest of the archive, from :attr:`offset` on, decoded as a
         ``stream_format`` compression stream (``StreamFormat.GZIP``, ``XZ``, ``ZSTD``,
-        …, or the :class:`~archivey.types.PluginStream` of a codec added with
+        …, or the stream format of a codec added with
         :func:`register_codec`): the payload of an RPM after its headers, say.
 
         Read the archive from the returned stream after this call: this one refuses
@@ -892,7 +889,7 @@ class ForwardStream:
         :attr:`SequentialReader.data_on_demand`) is right from the open.
 
         The caller's ``FormatPolicy`` holds here as for a member: under
-        ``plugins=False`` a ``PluginStream`` raises ``UnsupportedFeatureError``, and a
+        ``plugins=False`` a plugin's stream raises ``UnsupportedFeatureError``, and a
         package the policy turns off (``exclude_libraries`` or ``only_libraries``)
         reads as missing. ``only`` and the
         format entries of ``exclude`` do not apply, since they check only the file the
@@ -926,6 +923,50 @@ class ForwardStream:
         seek(offset)
         self._offset = offset
 
+    def _take_watched(
+        self, n: int, update: Callable[[bytes], object], *, unread: int
+    ) -> tuple[BinaryIO, Callable[[], None]] | None:
+        """:func:`archivey.internal.watched_take.take_watched`, which says what it
+        does."""
+        self._check_not_handed_off()
+        # Before the offset is read: the last take()'s bytes are behind it only now.
+        self._end_take()
+        view_fn, seek = self._view_fn, self._seek_fn
+        if view_fn is None or seek is None:
+            return None
+        start = self._offset - unread
+        if self._owed or start < 0:
+            return None
+        # The source must hold all n bytes. Checked before the stream moves, so that
+        # None leaves it where it was.
+        whole = view_fn(start, n)
+        if whole is None:
+            return None
+        whole.close()
+        if unread:
+            self._move_to(start, seek)
+        data = self.take(n)
+        taken = cast("_TakenBytes", data)
+        watch = taken.watch = _TakeWatch(update, start)
+
+        def finish() -> None:
+            left = start + n - watch.seen
+            if not left:
+                return
+            view = view_fn(watch.seen, left)
+            if view is not None:
+                with view:
+                    while chunk := view.read(min(left, _WATCH_READ)):
+                        watch.saw(watch.seen, chunk)
+                        left -= len(chunk)
+            if left:
+                raise TruncatedError(
+                    f"the archive ends {left} bytes before offset {start + n}, "
+                    f"inside the {n} bytes at offset {start}"
+                )
+
+        return data, finish
+
     def _skip_later(self, n: int) -> None:
         """Count ``n`` bytes as skipped, and skip them only before the next read,
         skip, take or decompress. Internal (salvage: archivey moving past the data of
@@ -952,6 +993,29 @@ class ForwardStream:
             )
 
 
+# One read of ``_take_watched``'s ``finish``.
+_WATCH_READ = 256 * 1024
+
+
+class _TakeWatch:
+    """Gives ``update`` every byte of a taken range once, in order, as reads reach
+    it (``ForwardStream._take_watched``). ``seen`` is the offset it is up to. A read
+    past it leaves a gap, which waits for a later read or for ``finish``."""
+
+    __slots__ = ("_update", "seen")
+
+    def __init__(self, update: Callable[[bytes], object], start: int) -> None:
+        self._update = update
+        self.seen = start
+
+    def saw(self, offset: int, data: bytes) -> None:
+        """A read returned ``data`` from ``offset``."""
+        new = offset + len(data) - self.seen
+        if offset <= self.seen and new > 0:
+            self.seen += new
+            self._update(data if new == len(data) else data[-new:])
+
+
 class _TakenBytes(io.RawIOBase):
     """What :meth:`ForwardStream.take` reads: the next bytes of its stream, up to
     ``end``. A read fills what it asks for, up to ``end``, as a buffered stream's
@@ -963,6 +1027,8 @@ class _TakenBytes(io.RawIOBase):
         self.end = forward.offset + n
         # Set once the walk moved past these bytes: a read then is a plugin bug.
         self.ended = False
+        # What follows the reads of these bytes (``ForwardStream._take_watched``).
+        self.watch: _TakeWatch | None = None
 
     @override
     def readable(self) -> bool:
@@ -985,6 +1051,8 @@ class _TakenBytes(io.RawIOBase):
                     f"the archive ends at offset {forward._offset}, inside the "
                     f"{self.end - forward._offset} bytes up to offset {self.end}"
                 )
+            if self.watch is not None:
+                self.watch.saw(forward._offset, data)
             forward._offset += len(data)
             buffer[got : got + len(data)] = data
             got += len(data)
@@ -1003,8 +1071,13 @@ class _TakenView(io.BufferedIOBase):
     # What close() reads, set before __init__ runs.
     _view: BinaryIO | None = None
 
-    def __init__(self, view: BinaryIO, end: int, size: int) -> None:
+    def __init__(
+        self, view: BinaryIO, end: int, size: int, watch: _TakeWatch | None = None
+    ) -> None:
         self._view = view
+        # What follows the reads (``ForwardStream._take_watched``), told each one's
+        # offset in the walk's stream.
+        self._watch = watch
         self.end = end
         # The view's length, which ``_view_fn`` checked the source holds: the
         # inner reader's source takes it as a fact (``ArchiveSource.for_stream``),
@@ -1031,9 +1104,7 @@ class _TakenView(io.BufferedIOBase):
 
     @override
     def readinto(self, buffer: Any) -> int:
-        self._check()
-        assert self._view is not None
-        data = self._view.read(len(buffer))
+        data = self.read(len(buffer))
         buffer[: len(data)] = data
         return len(data)
 
@@ -1041,7 +1112,14 @@ class _TakenView(io.BufferedIOBase):
     def read(self, size: int | None = -1, /) -> bytes:
         self._check()
         assert self._view is not None
-        return self._view.read(-1 if size is None else size)
+        wanted = -1 if size is None else size
+        watch = self._watch
+        if watch is None:
+            return self._view.read(wanted)
+        at = self.end - self.size + self._view.tell()
+        data = self._view.read(wanted)
+        watch.saw(at, data)
+        return data
 
     @override
     def read1(self, size: int = -1, /) -> bytes:
@@ -1087,7 +1165,9 @@ def _view_of_taken(data: BinaryIO) -> BinaryIO:
     if view is None:
         return data
     data.ended = True
-    taken = forward._taken = _TakenView(view, data.end, data.end - data.start)
+    taken = forward._taken = _TakenView(
+        view, data.end, data.end - data.start, data.watch
+    )
     return cast(BinaryIO, taken)
 
 
@@ -1176,7 +1256,7 @@ class ReaderContext:
     # What :meth:`decompress_block` calls. Internal, set by the adapter.
     _decompress_block: (
         Callable[
-            [bytes, CompressionAlgorithm | StreamFormat | PluginStream, int, bool],
+            [bytes, CompressionAlgorithm | StreamFormat, int, bool],
             bytes,
         ]
         | None
@@ -1225,7 +1305,7 @@ class ReaderContext:
         decompress: Callable[
             [
                 BinaryIO,
-                CompressionAlgorithm | StreamFormat | PluginStream,
+                CompressionAlgorithm | StreamFormat,
                 int | None,
                 bytes | None,
                 bool,
@@ -1837,7 +1917,7 @@ class ReaderContext:
         while skipped < n:
             want = n - skipped
             if nest is not None:
-                want = nest._read_cap(want)
+                want = nest._read_cap(min(want, nest._step()))
             got = len(read(want))
             if not got:
                 break
@@ -1986,7 +2066,7 @@ class ReaderContext:
     def decompress(
         self,
         data: BinaryIO,
-        method: CompressionAlgorithm | StreamFormat | PluginStream,
+        method: CompressionAlgorithm | StreamFormat,
         *,
         size: int | None = None,
         properties: bytes | None = None,
@@ -2011,12 +2091,11 @@ class ReaderContext:
         with its own framing, decoded as a file of that format is: ``ZLIB`` (deflate
         with the zlib header and Adler-32), ``GZIP``, ``XZ``, ``LZMA_ALONE``, ``LZIP``
         and the others ``StreamFormat`` names, or a registered codec's
-        :class:`~archivey.types.PluginStream` member. Any other method raises
-        ``UnsupportedFeatureError``, and one whose optional package is missing raises
-        ``PackageNotInstalledError``.
+        own name. Any other method raises ``UnsupportedFeatureError``, and one whose
+        optional package is missing raises ``PackageNotInstalledError``.
 
         The caller's ``FormatPolicy`` holds for each member: under ``plugins=False`` a
-        ``PluginStream`` raises ``UnsupportedFeatureError`` before the codec runs, and
+        plugin's stream raises ``UnsupportedFeatureError`` before the codec runs, and
         a package the policy turns off (``exclude_libraries`` or ``only_libraries``)
         raises ``PackageNotInstalledError``.
         ``only`` and the format entries of ``exclude`` do not apply: they check only the
@@ -2081,7 +2160,7 @@ class ReaderContext:
     def decompress_block(
         self,
         data: bytes,
-        method: CompressionAlgorithm | StreamFormat | PluginStream,
+        method: CompressionAlgorithm | StreamFormat,
         *,
         max_size: int,
         one_stream: bool = False,
@@ -2272,11 +2351,11 @@ class FormatHandler(ABC):
     instantiated by a caller; archivey makes the instance it opens with."""
 
     format: ClassVar[ArchiveFormat]
-    """The format, with ``StreamFormat.UNCOMPRESSED``. A plugin builds it from a
-    :class:`~archivey.types.PluginContainer` member; a built-in format keeps its
-    :class:`~archivey.ContainerFormat` member. A handler that replaces a built-in reader
-    through ``FormatPolicy(replace=)`` uses the built-in format, such as
-    ``ArchiveFormat.ZIP``, and is not registered."""
+    """The format, with ``StreamFormat.UNCOMPRESSED``. A plugin gives it a name no
+    other container or compression has: ``ArchiveFormat("zoo")``. Another case, or
+    ``-`` for ``_``, does not make a name free: registration refuses it. A handler that
+    replaces a built-in reader through ``FormatPolicy(replace=)`` uses the built-in
+    format, such as ``ArchiveFormat.ZIP``, and is not registered."""
 
     extensions: ClassVar[tuple[str, ...]] = ()
     """File extensions with the dot (``".zoo"``). An extension a built-in format uses
@@ -2824,9 +2903,9 @@ class CodecHandler(ABC):
     file of the format reports it as ``ARCHIVE_TRAILING_DATA``.
     """
 
-    stream_format: ClassVar[PluginStream]
-    """The format, a member of a :class:`~archivey.types.PluginStream` subclass. Its value
-    is the file extension, without the dot."""
+    stream_format: ClassVar[StreamFormat]
+    """The format's name, which no other container or compression has, in any case:
+    ``StreamFormat("lzham")``. It is also the file extension, without the dot."""
 
     extension_aliases: ClassVar[tuple[str, ...]] = ()
     """Other file extensions, with the dot, besides ``"." + stream_format.value``.
