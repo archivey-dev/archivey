@@ -246,8 +246,8 @@ class DiagnosticCode(StrEnum, metaclass=_DiagnosticCodeType):
     the walk was about to list (``"directory"``) or another entry (``"entry"``)."""
     ARCHIVE_EOF_MARKER_MISSING = "archive_eof_marker_missing"
     """The record that marks the end of the archive is missing or short, such as a
-    TAR's two zero blocks or a ZIP's end of central directory record. The archive may
-    be truncated."""
+    TAR's two zero blocks or a ZIP's end of central directory record, or an ISO image
+    ends before the size it declares. The archive may be truncated."""
     ARCHIVE_TRAILING_DATA = "archive_trailing_data"
     """Bytes other than zeros follow the end of the archive or of the compressed
     stream, or fill padding the format says is zero, such as the rest of an ISO
@@ -809,6 +809,10 @@ class ArchiveEofContext(_JsonSafeContext):
       00``) its writers put last. Every member is listed. ``format`` is ``"arj"``,
       ``observed_kind`` is ``"absent"``, ``expected_bytes`` is 4 and
       ``observed_bytes`` 0.
+    - ``"end_of_volume_space"`` (``ARCHIVE_EOF_MARKER_MISSING``) — an ISO image ends
+      before the volume space its primary volume descriptor declares, so the file was
+      most likely cut. ``format`` is ``"iso"``, ``observed_kind`` is ``"short"``,
+      ``expected_bytes`` is the declared size and ``observed_bytes`` the file's.
     - ``"zeros_to_eof"`` (``ARCHIVE_TRAILING_DATA``) — a non-zero byte follows the
       archive's end within the first MiB past it (64 KiB for LHA), so the file carries something the
       listing did not account for. ``format`` names where the end was: ``"tar"`` for
@@ -2127,6 +2131,7 @@ _SHARED_KIND_DISCRIMINATORS: Mapping[DiagnosticCode, tuple[str, frozenset[str]]]
                         "zip64_end_of_central_directory",
                         "end_of_archive_byte",
                         "end_of_archive_header",
+                        "end_of_volume_space",
                     }
                 ),
             ),

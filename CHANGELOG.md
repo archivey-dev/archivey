@@ -155,6 +155,9 @@ line. How to write the entry: see
   header or end byte its size points at confirms it: the member is listed, each read of
   it records `MEMBER_HEADER_DAMAGED`, and the listing ends in `CorruptionError`, as for
   TAR and RAR.
+- An ISO image that ends before the size it declares, such as a partial download, now
+  records `ARCHIVE_EOF_MARKER_MISSING` when it opens, and `STRICT` refuses it. It still
+  lists every file, and the files before the cut still read.
 - A cut LHA or ARJ member, of any compressed method, raises `TruncatedError` at the
   first command past its data, where it often raised `CorruptionError` from the CRC.
   Valid members read the same.
@@ -169,6 +172,11 @@ line. How to write the entry: see
   when the new one has the same length too, if the server sends an `ETag` or
   `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at
   open, unless the server redirects.
+- **Breaking:** `ArchiveInfo.is_encrypted` is `True` only when the list of members is
+  encrypted, as its documentation says and as ZIP and ARJ already did. For a 7z or RAR
+  whose members' data alone is encrypted it was `True` and is now `False`: use
+  `any(member.is_encrypted for member in archive.members())`. The line of
+  `archivey info` that shows it is now `enc_headers`.
 
 ### Deprecated
 
