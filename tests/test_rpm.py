@@ -656,14 +656,17 @@ def test_a_digest_mismatch_raises() -> None:
 
 @pytest.mark.parametrize(
     ("algo", "verified"),
-    [(None, False), (99, False), (8, True)],
-    ids=["md5-default-but-sha256-stored", "unknown", "sha256"],
+    [(None, False), (99, False), (3, False), (8, True)],
+    ids=["md5-default-but-sha256-stored", "unknown", "ripemd160", "sha256"],
 )
 def test_the_digest_algorithm(algo: int | None, verified: bool) -> None:
     """Without FILEDIGESTALGO the digests are MD5, which a SHA-256 does not match;
-    an algorithm rpm does not name leaves the files unchecked, and each read says so."""
+    an algorithm archivey does not read leaves the files unchecked, whether rpm
+    defines it (3, RIPEMD-160) or not (99), and each read says so."""
     data = _build(_Package(_tree(), digest_algo=algo))
     with _open(data) as reader:
+        listed = {None: ["md5"], 99: [], 3: [], 8: ["sha256"]}
+        assert list(reader.get("opt/t/a.txt").hashes) == listed[algo]
         if algo is None:
             with pytest.raises(CorruptionError):
                 reader.read("opt/t/a.txt")
@@ -683,7 +686,7 @@ def test_the_digest_algorithm(algo: int | None, verified: bool) -> None:
             (context,) = unchecked
             assert isinstance(context, DigestContext)
             assert context.member_name == "opt/t/a.txt"
-            assert context.algorithm == "99"
+            assert context.algorithm == str(algo)
             assert context.reason == "unknown_algorithm_or_backend"
 
 
