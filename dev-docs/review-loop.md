@@ -251,7 +251,9 @@ evidence for it.
 - **A decision.** If block 3 of the review holds a packet
   ([pair-workflow §Decision packet](pair-workflow.md#decision-packet-canonical-escalate-form)),
   the verdict is `decision` and the closing comment carries the question. Once it is
-  answered, the implementer acts on the answer and adds `review` to carry on. The
+  answered, the implementer acts on the answer and adds `review` to carry on. For an
+  approval that the review lists as "not opened from here", the answer is an agent's
+  reply that it read the approval at its source (`code-review-skill` §3, block 3). The
   workflow cannot tell an answered question from an open one, so waiting for the answer
   is the implementer's job.
 - **To stop a pull request from being reviewed**, do not label it, or add `no-review`

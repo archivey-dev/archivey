@@ -415,10 +415,13 @@ change is not one: an agent merges those. **A public name, a config default, a b
 change users would notice or a reversed ruling that the maintainer has already approved
 is not one either** (maintainer, 2026-12-22), once the approval has been read at its
 source and covers the change. You read it when it is a comment or review of theirs on
-GitHub, or a plan merged in the repo; name it in block 1. An approval in a chat or on a
-card you cannot open: list the change here in one line, as "approved on <date>
-in <place>, not opened from here", so that the PR stops. It is not a question to the
-maintainer. An agent that can open the approval reads it and replies on the PR
+GitHub with no agent header or footer (`address-review-findings` §1, "Who actually said
+this"), or a plan merged in the repo; name it in block 1. An approval in a chat or on a
+card you cannot open: list the change here in one line instead of the six fields, as
+"approved on <date> in <place>, not opened from here: can an agent that can open it
+confirm on the PR that it covers <change>?" The verdict is `decision`, so the PR stops,
+and that is its question. The maintainer has nothing to answer when an agent does: an
+agent that can open the approval reads it and replies on the PR
 (`address-review-findings` §7), and the next round accepts that reply. A weakened
 defence, a weakened gate and everything else `AGENTS.md` has the maintainer merge stay
 here even when approved. Put a question here only when `AGENTS.md` §Decide or ask keeps
