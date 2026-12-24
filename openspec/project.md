@@ -47,7 +47,7 @@ See `openspec/schemas/library/README.md` and the `rules:` / `context:` blocks in
 | Core dependencies | None (stdlib only) |
 | Optional extras | `[recommended]`, `[seekable]`, `[free-threaded]` and `[all]`, named for what they add, not for a format (member codecs are shared across containers), plus `[bzip3]`, whose library is in none of them. Compressed RAR data needs an outside program, `unrar` or `unar`, which no extra can supply (see `packaging-and-extras`) |
 | OS support | Linux, macOS, Windows |
-| Thread safety | One thread at a time by default. A reader opened with `concurrent_operations=True` takes member opens and reads from many threads; a pass over the archive still has the reader to itself, and `close()` never waits for another thread (see `reader-concurrency`). CI runs the concurrency tests on free-threaded CPython |
+| Thread safety | One thread at a time by default. A reader opened with `concurrent_operations=True` takes member opens and reads from many threads; a pass over the archive still has the reader to itself, and `close()` never waits for another thread (see `dev-docs/topics/concurrency.md`). CI runs the concurrency tests on free-threaded CPython |
 | Concurrency model | Synchronous API only (async is deferred, ADR 0005) |
 
 ## Capability map
@@ -55,12 +55,10 @@ See `openspec/schemas/library/README.md` and the `rules:` / `context:` blocks in
 | Capability | Concern |
 |------------|---------|
 | `archive-reading` | `open_archive()`, the caller-facing `ArchiveReader` surface, iteration, random/sequential access, link following, passwords |
-| `reader-concurrency` | `concurrent_operations=True`: many open members at once, one pass at a time, the shared member list, `close()` while other threads read, password providers, free-threaded builds |
 | `archive-data-model` | `ArchiveMember`, `ArchiveInfo`, `ArchiveFormat`, `MemberType`, compression methods |
 | `access-mode-and-cost` | the `streaming: bool` access mode and the `CostReceipt` cost surface |
 | `safe-extraction` | `extract_all()`, extraction policies, the path-safety checks no option turns off, decompression-bomb limits, and the extraction report |
 | `format-detection` | `detect_format()`, magic table, non-seekable peek/replay |
-| `detection-cost` | What detection may spend (`DetectionBudget`) and what it reports having spent |
 | `backend-registry` | How a format finds its reader, what each format can do in this install, and optional dependencies |
 | `format-manifest` | Core's formats described as data, so `import archivey` loads no reader |
 | `format-plugins` | `archivey.formats`: what a format or stream plugin declares and which services it gets |
@@ -93,8 +91,8 @@ These are **decided** deferrals (a conscious "not for v1"):
 - NTFS junction recreation on non-Windows.
 - Async API.
 
-Multi-volume **joining** is **no longer deferred**: `format-rar` and `format-7z` now
-specify reading a split set as one logical archive (RAR volume stitching; 7z volume
-concatenation). See those specs.
+Multi-volume **joining** is **no longer deferred**: a split set reads as one logical
+archive (RAR volume stitching; 7z volume concatenation). See `archive-reading`,
+"Multi-volume and multi-source input", and the RAR and 7z handbook pages.
 
 For looser, speculative "might do later" ideas see `dev-docs/IDEAS.md`.

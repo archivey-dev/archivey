@@ -931,7 +931,7 @@ URL the line SHALL also show the range requests so far and the bytes they fetche
 `extract`, `info` and `cat` with `ArchiveyConfig(salvage=SalvageLimits())`.
 `extract --salvage` SHALL extract with `on_problem="keep_partial"` (with
 `--stop-on-error` it still stops). `list` SHALL mark each member salvage found
-(`MEMBER_FOUND_BY_SCAN` or `MEMBER_NAME_UNKNOWN`): the line ends in
+(`MEMBER_FOUND_BY_SCAN`, `MEMBER_NAME_UNKNOWN` or `MEMBER_HIDDEN`): the line ends in
 `(found by salvage)`, and `list --details` adds a `found: by salvage (<method>)` line.
 The exit code SHALL be the one the damage gives without `--salvage`. `--salvage` on
 stdin (`-`) or on a path that can be read only once (a pipe) SHALL fail with a usage
