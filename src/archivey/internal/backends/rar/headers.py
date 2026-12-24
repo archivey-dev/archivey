@@ -40,7 +40,10 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends.rar.crypto import (
     _HeaderDecryptStream,
+    convert_blake2sp_to_mac,
+    convert_crc_to_mac,
 )
+from archivey.internal.hashing.blake2sp import blake2sp
 from archivey.internal.listing_limits import metadata_limit_error, text_bytes
 from archivey.internal.password import wrong_password_error
 from archivey.internal.sfx import (
@@ -283,9 +286,10 @@ class RarMemberInfo:
     split_after: bool
     comment: str | _Rar3Comment | None = None
     spanned_volumes: bool = False
-    # RAR5 ``_RAR5_FILE_UNKNOWN_SIZE``: ``file_size`` is not the member's size. A
-    # merge takes the size from a later part that knows it; a plaintext stored member
-    # that no part sizes takes its packed size, which is its size.
+    # RAR5 ``_RAR5_FILE_UNKNOWN_SIZE``, or a RAR 1.5-4 ``UNP_SIZE`` of all ones:
+    # ``file_size`` is not the member's size. A merge takes the size from a later part
+    # that knows it; a plaintext stored member that no part sizes takes its packed
+    # size, which is its size.
     size_unknown: bool = False
     # Where each part's packed bytes sit, as ``(data_offset, size)`` in the
     # concatenated volume space, for a member merged across volumes; empty for a
@@ -1124,6 +1128,24 @@ def _read_comment(
     return _require_exact(stream, n, what)
 
 
+def _comment_digest_matches(
+    member: RarMemberInfo, data: bytes, hash_key: bytes | None = None
+) -> bool:
+    """Whether a comment's bytes match the digest its service header has, if it has
+    one. ``hash_key``: a RAR5 digest is tweaked with it (``ConvertHashToMAC``)."""
+    if member.crc32 is not None:
+        crc = zlib.crc32(data)
+        if hash_key is not None:
+            crc = convert_crc_to_mac(crc, hash_key)
+        return crc == member.crc32
+    if member.blake2sp_hash is not None:
+        digest = blake2sp(data)
+        if hash_key is not None:
+            digest = convert_blake2sp_to_mac(digest, hash_key)
+        return digest == member.blake2sp_hash
+    return True
+
+
 def _packed_span_end(data_offset: int, add_size: int) -> int:
     """First byte after a packed-data region, or CorruptionError on a hostile span."""
     if data_offset < 0 or add_size < 0:
@@ -1326,20 +1348,6 @@ def _solid_damage_after(
     if current == "service" or (service and data_size):
         return "service"
     return current if service else "member"
-
-
-def _restarts_solid(member: RarMemberInfo, *, damaged: bool) -> bool:
-    """Whether the decoder restarts at ``member``: a file with its own solid flag
-    clear. Nothing before it reaches its data or the data after it, so the walk's
-    solid-damage mark ends there and nothing before it marks its group. A directory
-    has no data and restarts nothing. A RAR 1.3-1.5 member (``UNP_VER`` 15 or lower)
-    never sets the flag (:func:`_settle_rar15_solid`), so it never restarts here.
-    A ``damaged`` header (one that failed its CRC) never restarts: its flag may be
-    the damaged byte."""
-    if damaged or member.file_solid or member.is_directory:
-        return False
-    version = member.extract_version
-    return version is None or version > 15
 
 
 def _forward_hold_note(source: BinaryIO) -> str:

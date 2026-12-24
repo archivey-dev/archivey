@@ -578,7 +578,10 @@ Windows path, so the parser normalizes it (`normalize_windows_link_target`, shar
 7z and with RAR5 redirect types 2 and 3): every `\` becomes `/`, a leading `\??\` or
 `\\?\` is dropped, and `UNC\` after it becomes `//`. So `\??\C:\Windows` lists as
 `C:/Windows`, `\??\UNC\srv\share` as `//srv/share` and `..\up\x` as `../up/x`, in
-all three formats. Extraction refuses a symlink target with a drive letter or a UNC root
+all three formats. A name that is neither a drive path nor `UNC\` after the prefix keeps
+it, spelled `//?/`: a junction to a mounted volume, `\??\Volume{guid}\`, lists as
+`//?/Volume{guid}/`, as `Volume{guid}/` alone would be a relative path the archive never
+stored (DR-1). Extraction refuses a symlink target with a drive letter or a UNC root
 at every policy and on every OS (maintainer ruling 2026-10-06, `safe-extraction`): on
 POSIX `C:/Windows` would otherwise be created as a relative link into a directory named
 `C:`, and on Windows the same archive is refused, so one archive would extract two ways.
@@ -818,7 +821,10 @@ ordinary archive can reach:
   writes it.
 - The bomb limits count what the pass stages while it is staged, so a member staged and
   then not placed, a member the `filter` drops included, can still stop a run under
-  `max_entries` or `max_extracted_bytes` that the file read completes.
+  `max_entries` or `max_extracted_bytes` that the file read completes. A member whose
+  name the destination already holds under `SKIP` or `ERROR` is staged without an entry
+  counted, for at most `max_entries` such members. So extracting into the same folder
+  again counts only what is missing, unless the folder already holds more than that.
 - A run stopped before placement (`on_problem="stop"`, `abort_on`, a limit, a `STRICT`
   refusal at the directory) leaves nothing of its own in the destination, where the
   file read keeps every member it wrote before the stop, links made.
