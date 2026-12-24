@@ -3035,6 +3035,7 @@ def _assert_hint_is_installable(message: str) -> None:
         (Codec.BZIP3, "bzip3"),
     ],
 )
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_absent_codec_backend_hint_is_installable(
     codec: Codec, absent_global: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

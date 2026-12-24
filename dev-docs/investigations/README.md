@@ -19,6 +19,7 @@ Add a line here when you add a page.
 | [ZIP member replacement](zip-member-replacement-2026-12.md) | How ZIP writers replace a member, and which copy of a duplicate name readers take |
 | [Where listing time goes](listing-speed.md) | A profile of listing large archives of small members |
 | [ZIP listing: shared attributes](zip-listing-sharing-2026-12.md) | What the December 2026 listing speedup bought, and how to measure it again |
+| [ZipDiff's ambiguous ZIPs](2026-12-zipdiff.md) | What archivey and eight other readers read from the 5,927 ZIPs of the "My ZIP isn't your ZIP" paper |
 
 ## What real archives and writers do
 
@@ -74,7 +75,8 @@ whether it was filed.
 | Page | What it answers |
 | --- | --- |
 | [`close()` while threads read](close-under-concurrency/README.md) | Whether `close()` should wait, refuse or return at once |
-| [Parallel-safe reader](parallel-reader.md) | The early exploration; superseded by the `reader-concurrency` spec |
+| [Parallel-safe reader](parallel-reader.md) | The early exploration; superseded by [`topics/concurrency.md`](../topics/concurrency.md) |
+| [Parallel extraction](parallel-extraction-2026-12.md) | What decoding on several threads buys, and four shapes for it; nothing is built |
 | [ADR 0014 background](adr-0014-investigation.md) | The trade-offs behind reporting integrity from reads, not from `close()` |
 | [Capability declaration vs behaviour](capability-declaration-vs-behaviour.md) | Whether each reader does what its declared capabilities say |
 

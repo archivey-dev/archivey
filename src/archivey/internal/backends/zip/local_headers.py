@@ -87,6 +87,9 @@ def _shifted_bound(bounds: _DataBounds, listed: int, index: int, end: EndRecord)
     """Where the data of the entry at directory position ``index`` must end when it is
     read from its stored offset, ``listed`` less ``end.base``: before the next stored
     offset above it, or the directory (``ZipReader._shifted_local_header``)."""
+    if bounds.moved is not None:
+        # The bounds are where the headers are, stored offsets included.
+        return bounds.end_after(listed - end.base, index)
     return min(bounds.end_after(listed, index) - end.base, end.cd_start)
 
 
@@ -109,11 +112,12 @@ class _PastDamage:
     (``ZipReader._past_damage``)."""
 
     walked: _WalkedMembers
-    #: The directory's offsets, then those of the members past the damage.
+    #: The directory's offsets (a moved member's stored one, ``_DataBounds.moved``),
+    #: then those of the members past the damage.
     offsets: array[int]
-    #: The overlap guard's offsets, one per member as ``offsets`` is: -1, which bounds
+    #: The overlap guard's, one per member as ``offsets`` is, but -1, which bounds
     #: nothing, for a directory entry that points at no local header.
-    bounds: array[int]
+    bounds: _DataBounds
     #: Each member past the damage's position in ``walked``.
     positions: list[int]
     #: The id of the member whose data the walk could not get past, if listed.
@@ -142,9 +146,23 @@ class _DataBounds:
     give the same bounds.
     """
 
-    __slots__ = ("_cd_start", "_first_at", "_sorted")
+    __slots__ = ("_cd_start", "_first_at", "_sorted", "moved")
 
-    def __init__(self, offsets: array[int], *, cd_start: int) -> None:
+    def __init__(
+        self,
+        offsets: array[int],
+        *,
+        cd_start: int,
+        moved: frozenset[int] | None = None,
+    ) -> None:
+        #: Set past a damaged directory that does not sit at its stored offset: the
+        #: positions of the entries whose local header is at their stored offset. The
+        #: offsets are then where each header was found, so each entry reads from
+        #: there and nowhere else: read from the other place, one that did not count
+        #: there could share another member's bytes. ``None``: the offsets are the
+        #: directory's own, and an entry's read finds out which place holds its header
+        #: (``ZipReader._checked_local_header``).
+        self.moved = moved
         self._sorted = array("q", sorted(offsets))
         self._cd_start = cd_start
         ordered = self._sorted
@@ -190,6 +208,7 @@ class _WalkedMembers:
         "compressed_sizes",
         "crcs",
         "cut",
+        "damaged_signatures",
         "error",
         "file_sizes",
         "members_end",
@@ -212,6 +231,9 @@ class _WalkedMembers:
         #: The member whose data or descriptor the walk could not get past: listed
         #: last, and its read raises ``error``.
         self.cut: int | None = None
+        #: The members the walk followed over a damaged signature
+        #: (``LocalEntry.damaged_signature``): listed, and their reads fail.
+        self.damaged_signatures: set[int] = set()
         #: Why the walk stopped short of the directory; ``None`` when it reached
         #: bytes that are no local header.
         self.error: ArchiveyError | None = None

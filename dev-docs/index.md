@@ -25,13 +25,12 @@ site: everything under `docs/` is for users, and everything here is not.
 | [Release-repo cutover](release-repo-cutover.md) | One-time move of this repository to the `archivey` name: done except for the last clean-up steps |
 | [Decision log](decisions/index.md) | Rare repo-wide ADRs; prefer light notes on format/topic handbook pages for new decisions |
 | [Investigations](investigations/README.md) | Finished evidence, listed by topic: measurements, library comparisons, crash hunts, upstream reports, and the designs kept for later |
-| [Discussions](discussions/) | Design questions written for circulation. Includes [specs → handbook + tests](discussions/2026-09-specs-to-handbook-and-tests.md) (thin-as-you-go) |
+| [Discussions](discussions/) | Design questions written for circulation. Includes [specs → handbook + tests](discussions/2026-09-specs-to-handbook-and-tests.md) (decided: the specs are being retired) |
 | [Ideas](IDEAS.md) | Public ideas page: what we are thinking about, with a status per idea and the ones that make a good first contribution. Committed work is the open OpenSpec changes under `openspec/changes/` |
 | [History](history/index.md) | Superseded prose (SPEC / ARCHITECTURE / COMPARISON / ASYNC / the pre-0.2.0 PLAN) |
 
 **Maintainer reading surface:** pair workflow + handbook pages above.
-`openspec/specs/` remain the **authoritative contract** for agents/CI, not the primary
-human UI.
+Their Guarantees, the promises in `docs/` and the tests are the contract.
 
 ## Outside `dev-docs/`
 
@@ -41,6 +40,6 @@ human UI.
 | `CONTRIBUTING.md` | Coding and testing standards, the gates, OpenSpec mechanics, and where a new doc goes |
 | `AGENTS.md` | What every agent session needs; `CLAUDE.md` adds Claude Code specifics |
 | `docs/` | The **published** user guide, and nothing else. Every page has a nav entry in `mkdocs.yml` (`scripts/checks/check_docs_nav.py`) |
-| `openspec/specs/<capability>/spec.md` | The authoritative machine-checkable contract. When it disagrees with the handbook or prose docs, pause and ask (`CONTRIBUTING.md` §Working with the specs) |
+| `openspec/specs/<capability>/spec.md` | The rules that have not moved to a handbook page yet. The folder goes away when they all have (`CONTRIBUTING.md` §Working with the contract) |
 | `openspec/changes/<change>/` | Committed work in flight: proposal, design, tasks. `openspec/project.md` has the capability map |
 | `review/` | Commissioned deep reviews: the lifecycle and brief conventions in `review/README.md`, finished rounds under `review/archive/` |

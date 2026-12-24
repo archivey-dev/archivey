@@ -1,9 +1,9 @@
 # Archivey — Vision
 
 > What this project is trying to become, why it should exist, and the priorities that
-> follow. `openspec/specs/` defines *what the library does* (historical prose in
-> `dev-docs/history/`); this document defines *what it is for* and how to make trade-offs
-> when they conflict. End-user distill: `docs/philosophy.md`.
+> follow. The handbook (`dev-docs/formats/`, `dev-docs/topics/`) and the tests define
+> *what the library does*; this document defines *what it is for* and how to make
+> trade-offs when they conflict. End-user distill: `docs/philosophy.md`.
 
 ## The one-sentence pitch
 
@@ -72,7 +72,7 @@ That origin story encodes priorities that remain core:
 
 - Behavior differences between formats are surfaced as **data** (explicit fields,
   `None`, documented sentinels) — never silent guesses. This is the standing design
-  authority (`openspec/project.md`).
+  authority.
 - Anything the library warns about is also **queryable as data**: a `Diagnostic`
   with a stable code, on the format info, the reader, the member and the extraction
   report, with a per-code policy to ignore, collect or raise. A logging warning most
@@ -125,11 +125,10 @@ path meets them today. Measured figures, with their host and commit, live in
 
 No "bug-free" promises. Instead, machinery that catches bugs before release:
 
-- The spec corpus (`openspec/specs/`): every requirement has scenarios, and tests
-  cite them.
+- The handbook's **Guarantees**: each page states what callers may rely on and why, and
+  tests check it.
 - The **declarative archive corpus + cross-format conformance sweep**
-  (`tests/test_corpus_sweep.py`, specified in the `testing-contract` spec): every
-  corpus archive must open/list/extract or raise
+  (`tests/test_corpus_sweep.py`): every corpus archive must open/list/extract or raise
   its documented error, across every implemented backend — the regression net that
   catches "backend X broke shape Y" without a hand-written test per pair.
 - **Fuzzing** in three layers: property-based tests (Hypothesis) for the pure safety
@@ -160,7 +159,7 @@ No "bug-free" promises. Instead, machinery that catches bugs before release:
 ## Non-goals
 
 - **Not an everything-tool**: no in-place archive modification, no encryption-write for
-  7z/RAR, no async API before 1.0 (decided deferrals: `openspec/project.md`, ADR 0005).
+  7z/RAR, no async API before 1.0 (decided deferrals, ADR 0005).
 - **Not a backup engine** — but see the open metadata-fidelity decision (`dev-docs/IDEAS.md`):
   whether xattrs/ACLs/owners round-trip determines whether backup tools can *build on*
   archivey. Read-side fidelity is cheap to add later (fields are additive); the
@@ -179,13 +178,13 @@ No "bug-free" promises. Instead, machinery that catches bugs before release:
 Developed for fun, released when ready, maintained by one person plus AI agents. The
 consequences are deliberate: a small dependency surface (bare `pip install archivey`
 has no third-party runtime dependency, ADR 0011), heavy investment in
-self-checking scaffolding (specs, corpus sweep, fuzzing, CI matrix) over manual
-vigilance, a conservative public-API surface (easy to keep stable), and no promised
-support matrix beyond what CI actually exercises. The API is not frozen until 1.0, but
-no large changes are expected, and each change is listed in `CHANGELOG.md`. Before 1.0 a
-minor release may break the API, but a removed or renamed name keeps working for one more
-minor release with a `DeprecationWarning`
-([versioning and stability](docs/how-it-is-built.md#versioning-and-stability)). 1.0 is
+self-checking scaffolding (written guarantees, corpus sweep, fuzzing, CI matrix) over
+manual vigilance, a conservative public-API surface (easy to keep stable), and no
+promised support matrix beyond what CI actually exercises. The API is not frozen until
+1.0, but no large changes are expected, and each change is listed in `CHANGELOG.md`.
+Before 1.0 a minor release may break the API, but a removed or renamed name keeps
+working for one more minor release with a `DeprecationWarning` ([versioning and
+stability](docs/versioning.md)). 1.0 is
 declared once early users have run archivey for a while and the API has held up.
 
 [How it is built](https://archivey-dev.github.io/archivey/how-it-is-built/) tells users how

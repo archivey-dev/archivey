@@ -13,6 +13,7 @@ from archivey_speedups import (
     lzvn as lzvn,
     lzw as lzw,
     lzx as lzx,
+    ppmd as ppmd,
     zip_legacy as zip_legacy,
     zipcrypto as zipcrypto,
 )

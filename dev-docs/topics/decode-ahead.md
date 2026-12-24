@@ -2,15 +2,16 @@
 
 **In one minute.** With `ArchiveyConfig(decode_threads=4)`, a pass (`stream_members()`,
 `extract_all()`, `verify_all()`) decodes the next independent parts of the archive on
-worker threads while the caller handles the current one. `zlib` and `lzma` release the GIL,
-so this uses more cores: about three times faster on four of them for large ZIP members
-and default 7z archives. The threads only turn bytes into bytes, so the order, the
-bytes, the errors and the limits are those of a pass without them. It is off by default.
+worker threads while the caller handles the current one. `zlib` and `lzma` release the
+GIL, so this uses more cores: about three times faster on four of them for large ZIP
+members and default 7z archives. The threads only turn bytes into bytes, so the order,
+the bytes, the errors and the limits are those of a pass without them. It is off by
+default.
 
 The code is `streams/decode_ahead.py`. Each format says what it can decode ahead: the
 ZIP reader in `ZipReader._ahead_units`, the 7z reader in
-`SevenZipReader._ahead_segments`. The measurements and the shapes that were not chosen are in
-the parallel extraction investigation of December 2026.
+`SevenZipReader._ahead_segments`. The measurements and the shapes that were not chosen
+are in the parallel extraction investigation of December 2026.
 
 ## 1. Rules
 
@@ -40,10 +41,10 @@ A **unit** is a run of packed bytes that decodes on its own to a known size.
 | 7z | A folder that is one LZMA2 stream, or each part of it between two dictionary resets ([restart rules](../formats/7z.md#restart-rules)) |
 
 `DecodeAhead` keeps a window of units, one more than it has threads. Each `read()` of
-the pass gives the units in the window packed bytes, up to 2 MiB each and the current one
-first. A worker takes the earliest unit that has input and room for output, runs one decoder
-call of at most 1 MiB of output, and looks again. So no worker waits inside a unit, and a full
-buffer stops the units further ahead first.
+the pass gives the units in the window packed bytes, up to 2 MiB each and the current
+one first. A worker takes the earliest unit that has input and room for output, runs one
+decoder call of at most 1 MiB of output, and looks again. So no worker waits inside a
+unit, and a full buffer stops the units further ahead first.
 
 **Errors.** A unit must decode to exactly its declared size with exactly its input. If
 it does not, or a read of the source fails, the bytes decoded so far are given and
@@ -51,13 +52,13 @@ it does not, or a read of the source fails, the bytes decoded so far are given a
 member or folder, so its checks (`max_decoder_memory`, the format policy) ran there too,
 and it raises what it always raised. No error is worded here.
 
-**Skipped members.** A pass cannot know which members its caller will read. When a unit in the
-window is skipped, only the current one is decoded until one is read to its end. The
-window then doubles with each.
+**Skipped members.** A pass cannot know which members its caller will read. When a unit
+in the window is skipped, only the current one is decoded until one is read to its end.
+The window then doubles with each.
 
-**When it is off.** Reading ahead reads several places in turn, so not on a source whose seeks
-cost (a remote file, a member of another archive). Not on a source of unknown size either:
-the bytes read so far are the ratio guard's denominator there. Not under
+**When it is off.** Reading ahead reads several places in turn, so not on a source whose
+seeks cost (a remote file, a member of another archive). Not on a source of unknown size
+either: the bytes read so far are the ratio guard's denominator there. Not under
 `NATIVE_DECODERS`, whose decoders run in a child process, and not for a ZIP opened with
 `seekable_members=True` or `use_rapidgzip` on.
 
@@ -73,6 +74,6 @@ the bytes read so far are the ratio guard's denominator there. Not under
 
 ## 4. Open questions
 
-- Members under 1 MiB gain nothing. Several could share one unit, which decodes them in one
-  step.
+- Members under 1 MiB gain nothing. Several could share one unit, which decodes them in
+  one step.
 - BCJ-filtered 7z folders, bzip2 members and compressed TARs have independent parts too.

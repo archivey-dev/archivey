@@ -146,8 +146,8 @@ Each idea carries a status:
   inside a truncated archive, `TruncatedError` is the right answer, so first find out
   which sources raise it, and when.
 - **Salvage mode.** *In progress* (the OpenSpec changes `salvage-mode`,
-  `salvage-rar-search`, `salvage-7z` and `salvage-stream-segments`). The design and the
-  maintainer rulings of 2026-11-20 are in
+  `salvage-zip`, `salvage-rar-search`, `salvage-7z` and `salvage-stream-segments`). The
+  design and the maintainer rulings of 2026-11-20 are in
   [`investigations/salvage-design.md`](investigations/salvage-design.md), whose §11 says
   which steps are built. Backups are full of truncated and corrupt archives. Reads
   already return the readable prefix and then raise, and a member's data error already
@@ -156,19 +156,14 @@ Each idea carries a status:
   by its own sizes when the next header confirms them, and its member is listed with
   `MEMBER_HEADER_DAMAGED` (`salvage-step-1`). For damage a size cannot cross,
   `ArchiveyConfig(salvage=SalvageLimits())` searches for the next valid header in TAR,
-  CPIO, ar, RAR and 7z and lists every member it finds, flagged. In bzip2 and xz streams
-  it also restarts the decoder past a damaged block: a TAR, CPIO or ar walk goes on in
-  the segments after it, and a single-file stream lists each as a member
-  (`data.txt.segment-0002`). Not built yet: segments for other compressed streams, and
-  the later steps.
+  CPIO, ar, RAR and 7z and lists every member it finds, flagged. In gzip, lzip, bzip2
+  and xz streams it also restarts the decoder past a damaged member or block: a TAR,
+  CPIO or ar walk goes on in the segments after it, and a single-file stream lists each
+  as a member (`data.txt.segment-0002`). Not built yet: segments for other compressed
+  streams, and the later steps.
 
 ## Performance
 
-- **Batch small members into one `unrar` call.** *Open idea.* A non-solid
-  `stream_members()` pass spawns one `unrar` per member, about 5 ms each. Small adjacent
-  members could share a process and be split by size, as the solid path already does.
-  This needs a measured threshold and a spec change, because `format-rar` forbids
-  multiple member paths per call today.
 - **zstd frame index from frame headers.** *Open idea.* zstd seeks from frame starts a
   forward read has reached, and from the seekable format's seek table. A multi-frame file
   with no table (`pzstd`) could have its frames found by walking frame and block headers,
@@ -195,9 +190,12 @@ Each idea carries a status:
   `benchmarks/archive_workloads.py`; the 2026-12 numbers are in
   [`investigations/zip-listing-sharing-2026-12.md`](investigations/zip-listing-sharing-2026-12.md).
 - **Parallel extraction.** *Open idea.* Extract independent members, or independent
-  solid blocks of a 7z, in parallel. The concurrent member stream seam exists; any speed
-  claim needs measurement. Pairs with independent file handles per view (below) and with
-  a position on free-threaded Python.
+  solid blocks of a 7z, in parallel. Measured on 2026-12-24 with a prototype: 2.4 to 3
+  times faster on 4 cores for large members and 7z archives, nothing for many small
+  files. Shapes and open questions:
+  [`investigations/parallel-extraction-2026-12.md`](investigations/parallel-extraction-2026-12.md).
+  Pairs with independent file handles per view (below) and with a position on
+  free-threaded Python.
 - **Independent handles for a file source.** *Open idea.* A path source reaches the codecs
   by being turned back into a path in three places, because a path is what gives a fresh
   descriptor. `ArchiveSource.open_independent()` would remove those branches and let

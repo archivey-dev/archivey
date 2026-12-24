@@ -3,8 +3,8 @@
 ## What you can open
 
 `open_archive` takes a path, a binary file object or a folder. A folder opens like an archive of the
-files inside it. For a 7z, RAR or ARJ archive split into several volumes, the path of any one of
-them is enough, and archivey finds the others. If it can't find them by name, such as volumes you
+files inside it. For a 7z, RAR, ARJ or CAB archive split into several volumes, the path of any one
+of them is enough, and archivey finds the others. If it can't find them by name, such as volumes you
 hold as open file objects, you can pass a list of them, in order. A ZIP split by 7-Zip into
 `.zip.001`, `.zip.002` and so on opens the same way. So does any archive cut into pieces named
 `.part1`, `.part2` and so on, as `split` or a download site leaves it: `lean.tar.gz.part01` through
@@ -68,9 +68,11 @@ detection found, so `False` is not proof that nothing comes first: a file named 
 whose first bytes are neither an archive signature nor a program or `#!` header is taken at its
 name's word, with no search for leading bytes. For a signed Windows
 program, `payload_end` is where its signature starts, and archivey reads the archive only up to
-there. A file in no format archivey knows raises `FormatDetectionError`. The confidence grade is
-for a person reading it and may change between releases, so decide what to do from the format,
-not the grade.
+there. A file in no format archivey knows raises `FormatDetectionError`. If you lowered
+`detection_budget`, look at the error's `unavailable_tiers`: a step with the reason
+`TierSkipReason.BUDGET_EXHAUSTED` means a larger budget may still find a format. The confidence
+grade is for a person reading it and may change between releases, so decide what to do from the
+format, not the grade.
 
 ## Single compressed files
 
@@ -387,10 +389,10 @@ COMMON_AND_LZ4 = dataclasses.replace(
 ```python
 from archivey.types import OptionalLibrary as L
 
-NO_PPMD = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={L.PYPPMD, "inflate64"}))
+NO_DEFLATE64 = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={L.INFLATE64, "lz4"}))
 ```
 
-archivey then reads as if those packages weren't there. A PPMd member raises
+archivey then reads as if those packages weren't there. A Deflate64 member raises
 `PackageNotInstalledError` when you open it, while the other members can still be read; a `.lz4`
 file with `lz4` excluded doesn't open; and an accelerator such as rapidgzip under `AUTO` falls back
 to the standard library. The error's `missing` names the package, and its `reason` says the policy

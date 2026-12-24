@@ -8,7 +8,8 @@ Deliberately coarse, so it does not rot: directory shape, the call path through 
 and a task→files index. If you find yourself wanting to add a per-file row here, add the
 detail to that file's docstring instead.
 
-Normative behavior lives in `openspec/specs/`; this describes the tree, not the contract.
+The contract is the handbook pages and the tests; this describes the tree, not the
+contract.
 
 ---
 
@@ -31,6 +32,8 @@ src/archivey/
     ├── extraction.py    extraction coordinator
     ├── placements.py    which result owns each file a run wrote, by key and by file
     │                    identity (the coordinator's collision claims)
+    ├── spellings.py     which names the disk makes one entry, and the one spelling a run
+    │                    uses for each
     ├── bomb_tracker.py  decompression-bomb tracker: byte, ratio and entry-count limits
     ├── dry_run.py       the dry run's scratch tree, what it copies in from dest, and
     │                    its path translation
@@ -132,14 +135,14 @@ Three things about this path are worth knowing before you debug it:
 | Directory pseudo-archive | `directory_reader.py` (the `scandir` walk, scan-race diagnostics, hardlink grouping, open-by-path); handbook [`formats/directory.md`](formats/directory.md) |
 | A codec, or adding one | `streams/codecs/`: one `<name>_codec.py` per codec (`registry.py` lists them), its engine beside it (`<name>_decoder.py`, framing and resume helpers, the PPMd and rapidgzip child processes and workers), and the rapidgzip modules for the accelerator; which decoders run in a child and why: handbook [`topics/process-isolation.md`](topics/process-isolation.md); handbook [`formats/single-file.md`](formats/single-file.md) and the codec's own page |
 | archivey-speedups (Rust kernels) and their Python twins | `internal/kernels/` (the switch, `python/` twins, `rust.py` wrappers, `child.py` for `NATIVE_DECODERS`) · `packages/archivey-speedups/`; handbook [`topics/codec-kernels.md`](topics/codec-kernels.md) |
-| Seeking inside a compressed stream | `streams/decompressor_stream.py`; spec `seekable-decompressor-streams` |
+| Seeking inside a compressed stream | `streams/decompressor_stream.py`; [`topics/seeking.md`](topics/seeking.md) |
 | Decoding ahead of a pass on threads (`decode_threads`) | `streams/decode_ahead.py`; handbook [`topics/decode-ahead.md`](topics/decode-ahead.md) |
 | Stream wrapping / slicing / locking | `streams/streamtools/`; handbook [`topics/stream-ownership.md`](topics/stream-ownership.md); archived review `review/archive/2026-07-19-stream-layering/` |
 | Extraction safety, path traversal, symlinks | `internal/filters.py` + `internal/extraction.py`; a later member changing where an earlier link resolves: `internal/link_watch.py`; Windows paths past `MAX_PATH`: `internal/long_paths.py`; `dev-docs/threat-model.md` |
 | Verification levels, `verify()`, `verify_all()` | `internal/streams/verification.py` (proofs, level lock) · `streams/archive_stream.py` (level and ceiling) · `reader.py` (`ArchiveStream.verify`) · `base_reader.py` (`verify_all`); handbook [`topics/verification.md`](topics/verification.md) |
 | Decompression-bomb limits | `internal/bomb_tracker.py`; listing-side caps in `internal/listing_limits.py` |
 | Member names, encoding, bidi, cross-platform safety | `internal/naming.py`; ADRs 0013, 0017 |
-| The error hierarchy or a translation | `exceptions.py` + the backend's translator; spec `error-handling` |
+| The error hierarchy or a translation | `exceptions.py` + the backend's translator; [`topics/errors.md`](topics/errors.md) |
 | Warnings-as-data | `diagnostics.py` (public types) + `internal/diagnostics_collector.py` (emission) |
 | Cost or IO accounting | `cost.py` · `internal/measurement.py` (not public: harness, tests, CLI `--track-io`) · `streams/counting.py` |
 | Concurrency, locking, `MemberStreams` | `internal/reader_state.py` + `streams/streamtools/locked.py`; spec `reader-concurrency` |
@@ -173,10 +176,11 @@ often they turn out to be the right place:
 | Why is a review round running, or not running, on this PR? | `dev-docs/review-loop.md` |
 | Did a change to the review skill, prompt or model make reviews better or worse? | [`review-eval/README.md`](review-eval/README.md): rerun the bugs the loop missed |
 | What is true *here* for a format / topic? | `dev-docs/formats/<format>.md` / `dev-docs/topics/<topic>.md` when present; else code-map + threat model + ADRs/investigations — create the handbook page in the PR that needs it ([`formats/README.md`](formats/README.md)) |
-| What is the authoritative agent/CI contract? | `openspec/specs/<capability>/spec.md` — capability map in `openspec/project.md` (not the primary human reading surface) |
+| What does archivey promise? | The Guarantees of the format and topic pages ([`formats/README.md`](formats/README.md) lists them), the user docs in `docs/`, and the tests. A rule that has not moved yet is in `openspec/specs/<capability>/spec.md` |
 | Why was this chosen? (legacy / repo-wide) | `dev-docs/decisions/` (ADR log, `index.md` first); new answers prefer handbook pages |
 | Something went red or broke (a scheduled job, a dependency, a new CPython), or a security report or issue arrived: what is the smallest next step? | `dev-docs/maintenance.md` |
 | How does the TAR reader do on crafted archives, next to GNU tar and tar-codec? | [`tar-minefield-results.md`](tar-minefield-results.md): 81 cases, per policy, with a reason per difference |
+| How does the ZIP reader do on crafted, ambiguous archives, next to other tools? | [`2026-12-zipdiff.md`](investigations/2026-12-zipdiff.md): the first run on ZipDiff's 5,927 ZIPs, with a reason per difference; `tests/test_zipdiff_corpus.py` pins the current results |
 | Is this a known defect / upstream bug? | `dev-docs/known-issues.md`, `dev-docs/investigations/` |
 | Where does listing time go, and how do I measure it? | [`investigations/listing-speed.md`](investigations/listing-speed.md), [`investigations/zip-listing-sharing-2026-12.md`](investigations/zip-listing-sharing-2026-12.md) (end-to-end workloads); `benchmarks/zip_listing_baseline.py`, `benchmarks/tar_listing_baseline.py`, `benchmarks/archive_workloads.py` |
 | What went wrong for apps built on the public API (archive-inventory apps, #2066/#2069), and where each finding went | [`investigations/archive-inventory-apps-2026-12.md`](investigations/archive-inventory-apps-2026-12.md) |

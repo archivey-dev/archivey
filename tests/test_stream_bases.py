@@ -607,7 +607,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         zip_forward_reader._PassStream,
         # The member's data under a pipe pass's decrypt stage: compressed offsets,
         # read forward once.
-        zip_forward_reader._CutShortWatch,
+        zip_forward_reader._WatchedData,
         # Kept ciphertext, read once from the start for a link target.
         zip_forward_reader._KeptData,
         # A password candidate's view of the spooled member data, and the winner's

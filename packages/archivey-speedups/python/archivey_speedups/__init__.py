@@ -12,6 +12,8 @@
   known output size.
 - :mod:`archivey_speedups.lzfse` and :mod:`archivey_speedups.lzvn`: Apple's LZFSE streams
   and raw LZVN (DMG images, HFS+ compressed files), one-shot to a known output size.
+- :mod:`archivey_speedups.ppmd`: PPMd as 7z and ZIP store it, a decompressor like
+  :class:`lzma.LZMADecompressor`.
 - :mod:`archivey_speedups.zip_legacy`: ZIP's DOS-era methods (Shrink, Reduce, Implode,
   DCL Implode), a decompressor like :class:`lzma.LZMADecompressor`.
 - :mod:`archivey_speedups.zipcrypto`: traditional PKWARE ZIP encryption.
@@ -35,6 +37,7 @@ from archivey_speedups import (
     lzvn,
     lzw,
     lzx,
+    ppmd,
     zip_legacy,
     zipcrypto,
 )
@@ -65,6 +68,7 @@ __all__ = [
     "lzvn",
     "lzw",
     "lzx",
+    "ppmd",
     "zip_legacy",
     "zipcrypto",
 ]

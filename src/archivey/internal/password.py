@@ -70,7 +70,7 @@ class _PasswordCandidatesExhausted(EncryptionError):
 
 # Set on an ``EncryptionError`` by :func:`wrong_password_error`. An attribute, not a
 # subclass, so the exception a caller catches, prints and names stays a plain
-# ``EncryptionError`` (the error-handling spec's hierarchy has no private classes).
+# ``EncryptionError`` (every type a caller can meet is public).
 _WRONG_PASSWORD_MARK = "_archivey_wrong_password"
 
 
@@ -330,7 +330,7 @@ class _PasswordCandidates:
                     "back into archivey from the provider."
                 )
             # Another thread's provider call is running: wait for it rather than
-            # refuse, so callbacks stay serialized (reader-concurrency).
+            # refuse, so callbacks stay serialized (topics/concurrency.md).
             while self._provider_owner is not None:
                 self._provider_turn.wait()
             self._provider_owner = (me, token)

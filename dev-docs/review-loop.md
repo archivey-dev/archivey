@@ -112,11 +112,14 @@ request's rounds end with a security pass, and so do those of a pull request tha
 touches a release or review-loop file, or whose format or codec code the template's
 `Security:` rules cover (skill §1). The same step adds `merge: maintainer` when the
 script's `merge:` line names a decision of the maintainer's, and takes it off when a
-push removes the last one. That label reports too: a fork's pull request gets none, a
-cancelled run leaves it stale, and a label can be removed by hand, so the merging agent
-runs the base branch's script itself (`address-review-findings` §7). While a pull request
-has no `risk:` label, its `approvals` status fails and the dashboard does not queue it,
-since nothing says whether it needs a second model.
+push removes the last one. The script cannot see whether the maintainer has already
+approved a public name or a config default. Once they have, an agent merges that pull
+request with the label still on (`AGENTS.md` §Working with the maintainer). That label
+reports too: a fork's pull request gets none, a cancelled run leaves it stale, and a
+label can be removed by hand, so the merging agent runs the base branch's script itself
+(`address-review-findings` §7). While a pull request has no `risk:` label, its
+`approvals` status fails and the dashboard does not queue it, since nothing says whether
+it needs a second model.
 
 **Opus reviews standard and deep pull requests, first look and fixes; Sonnet reviews
 light ones.** The round installs the project at the pull request's own lockfile (`uv
@@ -248,7 +251,9 @@ evidence for it.
 - **A decision.** If block 3 of the review holds a packet
   ([pair-workflow §Decision packet](pair-workflow.md#decision-packet-canonical-escalate-form)),
   the verdict is `decision` and the closing comment carries the question. Once it is
-  answered, the implementer acts on the answer and adds `review` to carry on. The
+  answered, the implementer acts on the answer and adds `review` to carry on. For an
+  approval that the review lists as "not opened from here", the answer is an agent's
+  reply that it read the approval at its source (`code-review-skill` §3, block 3). The
   workflow cannot tell an answered question from an open one, so waiting for the answer
   is the implementer's job.
 - **To stop a pull request from being reviewed**, do not label it, or add `no-review`
@@ -461,7 +466,7 @@ one on; nobody puts one on by hand. Drafts, sweep hubs and design drafts (titles
 | `next: proof` | the proof pass of a deep pull request that gets its own cold read: `proof` is on, or the dashboard adds it and runs the pass once the last commit is 30 minutes old and nobody is on it, once per head, unless a person took `proof` off (the implementer may add it sooner) |
 | `next: cold-review` | the first cold read: the dashboard puts `cold-review: codex` on in the same run, unless a person took a ready label off (then the implementer puts one on) |
 | `next: codex`, `next: antigravity` | that model's read: it is running (`working:` marker), or its ready label is on (for a recheck, the dashboard puts it on once Opus has approved the fixes and a conditional's fixes are pushed, or the description edited with no thread open; until then, `next: fixes`) |
-| `next: ci` | CI, pending or red, on an approved head |
+| `next: ci` | CI, pending or red, on an approved head; when the dashboard's CI cell says "no macOS run", the head ran only as a stacked pull request: if no run with the macOS jobs starts, push (merge `main` in) |
 | `next: merge` | the merge queue: the dashboard enables squash auto-merge with the merge-queue App's token (once per head; not on a stacked pull request, and not again after a person turned it off or a queue run failed), or an agent does |
 | `next: hold` | the maintainer taking `hold` off: approved and green, held back on purpose (for the next minor, say). Nothing queues it and the `approvals` status fails while it is on. Put on a queued pull request, the dashboard's run on that label event takes it out of the queue (`release_held`, with the merge-queue App's token; without it, dequeue by hand), and the queue's own `approvals` job fails a held pull request whenever it builds a group. Those two `approvals` failures stop a merge only while `approvals` is a required check in the `main` ruleset (not yet, 2026-12-17); until then the dashboard alone enforces the hold, so never enable auto-merge on a held pull request by hand. Once the label comes off, the dashboard queues the head again |
 
@@ -580,7 +585,8 @@ assistant, answers only people.
 
 - **Merging.** Nothing here merges, approves, or pushes to `main`. An agent merges a PR
   by hand once its reviews approve and CI is green, unless it is one of the few the
-  maintainer keeps (`AGENTS.md` §Working with the maintainer). Every review thread must
+  maintainer merges, or makes a change users would notice that the maintainer has not
+  approved yet (`AGENTS.md` §Working with the maintainer). Every review thread must
   be resolved first ([`address-review-findings`](../.claude/skills/address-review-findings/SKILL.md) §7).
 - **The review's own judgement.** `code-review-skill` runs with `Read`, `Grep`, `Glob`,
   `Bash` and `WebFetch`. It reports; it does not edit.

@@ -369,6 +369,13 @@ bytes. The outcome is the same on every platform. ADR
 `TRUSTED` keys collisions on the exact path and writes faithful bytes; the local OS
 decides.
 
+Under every policy, `internal/spellings.py` maps each name on a member's path to the
+spelling this run first used for that entry, where the disk makes the two one entry,
+before anything looks at the path. The run's records (what it wrote, which directory it
+renamed, what a hard link can link to) are by path, so without it a case variant would
+be missed by each of them. Each name costs a fixed number of lookups, so an archive of
+many variants of one name stays linear (`tests/test_spellings.py`).
+
 **Residual.** Directories are not in the collision map, because they merge structurally,
 so a file `Foo` against a directory `foo/` is OS-dependent (ADR 0013). The public
 [policy list](../docs/extracting.md#what-each-policy-does-with-unusual-members) covers
@@ -1077,10 +1084,11 @@ that are not errors are `Diagnostic` values with stable codes and a per-code pol
 the zero-configuration projection. Native
 decoders known to crash on crafted input run in a child process: the rapidgzip
 accelerator for gzip, zlib, raw DEFLATE and bzip2 (`internal/streams/codecs/rapidgzip_child.py`), and
-every PPMd member (`internal/streams/codecs/ppmd_child.py`), unless `process_isolation` is
-`NONE`. libbzip3 runs there too, as a precaution rather than for a known crash: it had
-seven memory-safety CVEs in 2023, and archivey checks each block's framing before the
-native call (`internal/streams/codecs/bzip3_codec.py`); `NATIVE_DECODERS` moves every other native decoder there too
+every PPMd member pyppmd decodes (`internal/streams/codecs/ppmd_child.py`), unless
+`process_isolation` is `NONE`. libbzip3 runs there too, as a precaution rather than for
+a known crash: it had seven memory-safety CVEs in 2023, and archivey checks each block's
+framing before the native call (`internal/streams/codecs/bzip3_codec.py`);
+`NATIVE_DECODERS` moves every other native decoder there too
 (`internal/streams/codecs/decoder_child.py`). A fault signal there becomes
 `CorruptionError` and costs only the member; a crash in a reused child is re-run in a
 fresh one before it is charged. A rapidgzip child stopped at its memory cap
@@ -1392,55 +1400,56 @@ liblzma's near-instant decode; a walk kept only to raise members from block chec
 up on such a stream (`_XzBlockWalker._chunk`). The walk that looks for restarts in a 7z
 LZMA2 folder costs the same Python step per chunk header, but gives up once chunks
 average under 4 KiB packed ([7z restart rules](formats/7z.md#restart-rules)), so it
-costs under 1 ns a packed byte, and an `open()` looks its restart up by bisection. A
-file cut into many tiny units costs calls, not bytes, under
-`ProcessIsolation.NATIVE_DECODERS`, where each decoder call is a round trip to the
-child. A plain decode makes about one call per 64 KiB of input. A concatenated stream
-(gzip members, bzip2 or xz streams, zstd or lz4 frames) opens a new decoder in the child
-for each unit and makes about three round trips a unit. One child serves them all: a
-child is replaced after `MAX_DECODERS_PER_CHILD` (64) decoders, and one stream's
-decoders count as one (`decoder_child.py`). 6 000 one-byte units, CPython 3.11: gzip
-(126 KB) 1.0 s isolated against 0.3 s or less in the parent, about 8 s a MB; zstd (60
-KB) 1.8 s against 0.3 s, about 30 s a MB; xz (360 KB) 1.7 s; lz4 (144 KB) 1.5 s; bzip2
-streams (222 KB) 1.9 s. A normal 30 MB gzip member decodes isolated in 0.11 s. Inside
-one bzip2 stream, one-byte blocks cost at least two `bz2` calls a block in the standard
-library engine (the feed up to the block marker, which returns the block, and one empty
-drain call; [bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them (671 KB)
-decode isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match of the
-block magic inside block data costs the same feed and drain. All of these are linear in
-the input and need the caller to opt into `NATIVE_DECODERS`. On declared seek demand, a
-forward seek past the known points, a `SEEK_END` or a size query reads a Seekable
-Zstandard seek table, and a forward seek past the known points or a `SEEK_END` walks a
-BGZF file's members. Both scans are linear but run one Python step per table entry or
-member, and the scan is paid before the table's final consistency check can raise. A
-table whose entries each name a one-byte frame, or a file of empty members, costs about
-70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table (36 MB) parses in 3.36
-s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s. Memory stays bounded,
-because the seek-point table is thinned at `MAX_SEEK_POINTS`
-([seekable-decompressor-streams](../openspec/specs/seekable-decompressor-streams/spec.md)
-§"zstd reads the Seekable Zstandard seek table", §"BGZF members are walked without
-decoding"), and the walk for 7z restarts ends at that many points ([7z restart
-rules](formats/7z.md#restart-rules)). A zlib snapshot point holds about 40 KiB, so those
-entries alone could reach about 10 GiB under that cap; they are thinned at
-`MAX_SNAPSHOT_BYTES`, 32 MiB a stream, instead (§"Snapshot points have a memory cap"). A
-ZIP read from a pipe consumes the stream once, and the entries its directory places in
-the bytes kept after its members consume those at most twice more, however many it names
-there ([Resource use is bounded](#resource-use-is-bounded)). A "work per output byte"
-limit for BCJ2 was considered and not added: no other codec has one, and
-`ExtractionLimits` still bounds the amount, only the rate is lower. Detection of an
-unrecognised file with no known extension scans up to 2 MiB for an archive behind
-leading bytes, and 2 MiB of back-to-back ZIP local-header signatures costs about 2.4 s
-to reject, one validation each ([prefixed archives
-§3](topics/prefixed-archives.md#3-cost-is-what-tiers-this-not-false-positives)).
-In salvage mode, the search for a TAR header in a later segment of a damaged `.tar.bz2`
-runs at every byte offset (`tar_unaligned_header_search`) and checks the header at each
-`ustar` it meets. Bytes made of nothing but `ustar\0` repeated hold about 85 of them in
-512 bytes, so they search at about 5 MB/s (CPython 3.11), against about 1.5 GB/s on
-random bytes or in the search at the walk's phase. bzip2 compresses such bytes to almost
-nothing: a 125 KB file that decodes to 100 MB of them lists in about 12 s before the
-default `max_ratio` refuses it, about 93 µs an input byte. The search counts one byte
-for each offset it examines against `max_search_bytes`, not one block for each header
-it checks. A CPIO or ar walk over such a segment searches at every byte too
+costs under 1 ns a packed byte, and an `open()` looks its restart up by bisection.
+A file cut into many tiny units costs
+calls, not bytes, under `ProcessIsolation.NATIVE_DECODERS`, where each decoder call is a
+round trip to the child. A plain decode makes about one call per 64 KiB of input. A
+concatenated stream (gzip members, bzip2 or xz streams, zstd or lz4 frames) opens a new
+decoder in the child for each unit and makes about three round trips a unit. One child
+serves them all: a child is replaced after `MAX_DECODERS_PER_CHILD` (64) decoders, and
+one stream's decoders count as one (`decoder_child.py`). 6 000 one-byte units, CPython
+3.11: gzip (126 KB) 1.0 s isolated against 0.3 s or less in the parent, about 8 s a MB;
+zstd (60 KB) 1.8 s against 0.3 s, about 30 s a MB; xz (360 KB) 1.7 s; lz4 (144 KB) 1.5
+s; bzip2 streams (222 KB) 1.9 s. A normal 30 MB gzip member decodes isolated in 0.11 s.
+Inside one bzip2 stream, one-byte blocks cost at least two `bz2` calls a block in the
+standard library engine (the feed up to the block marker, which returns the block, and
+one empty drain call; [bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them
+(671 KB) decode isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match
+of the block magic inside block data costs the same feed and drain. All of these are
+linear in the input and need the caller to opt into `NATIVE_DECODERS`. On declared seek
+demand, a forward seek past the known points, a `SEEK_END` or a size query reads a
+Seekable Zstandard seek table, and a forward seek past the known points or a `SEEK_END`
+walks a BGZF file's members. Both scans are linear but run one Python step per table
+entry or member, and the scan is paid before the table's final consistency check can
+raise. A table whose entries each name a one-byte frame, or a file of empty members,
+costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
+(36 MB) parses in 3.36 s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s.
+Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`
+([single files §2.3](formats/single-file.md#23-member-data)), and the walk for 7z
+restarts ends at that many points
+([7z restart rules](formats/7z.md#restart-rules)). A zlib
+snapshot point holds about 40 KiB, so those entries alone could reach
+about 10 GiB under that cap; they are thinned at `MAX_SNAPSHOT_BYTES`, 32 MiB a stream,
+instead ([gzip §2.3](formats/gzip.md#23-member-data)). A ZIP read from a pipe
+consumes the stream once, and the entries its directory places in the bytes kept after
+its members consume those at most twice more, however many it names there
+([Resource use is bounded](#resource-use-is-bounded)). A "work per output byte" limit
+for BCJ2 was considered and not added: no other codec has one, and `ExtractionLimits`
+still bounds the amount, only the rate is lower. Detection of an unrecognised file with
+no known extension scans up to 2 MiB for an archive behind leading bytes, and 2 MiB of
+back-to-back ZIP local-header signatures costs about 2.4 s to reject, one validation each
+([prefixed archives §3](topics/prefixed-archives.md#3-cost-is-what-tiers-this-not-false-positives)).
+In salvage mode, the search for a TAR header in a later segment of a damaged compressed
+tar runs at every byte offset (`tar_unaligned_header_search`), and so does every search
+over a codec whose damage can shift the bytes after it, gzip first among them
+(`salvage_segments.counts_exactly`, `tar_shifted_header_search`). It checks the header
+at each `ustar` it meets. Bytes made of nothing but `ustar\0` repeated hold about 85 of
+them in 512 bytes, so they search at about 5 MB/s (CPython 3.11), against about 1.5 GB/s
+on random bytes or in the search at the walk's phase. bzip2 compresses such bytes to
+almost nothing: a 125 KB file that decodes to 100 MB of them lists in about 12 s before
+the default `max_ratio` refuses it, about 93 µs an input byte. The search counts one
+byte for each offset it examines against `max_search_bytes`, not one block for each
+header it checks. A CPIO or ar walk over such a stream searches at every byte too
 (`HeaderSearch.unaligned`), as an `odc` CPIO and a lost start already do on a plain
 file: bytes of nothing but `0707` (CPIO's magic prefix) or `` `\n `` (ar's header end)
 search at about 6 to 8 MB/s (CPython 3.11), against about 70 MB/s on bytes that hold
@@ -1459,7 +1468,9 @@ Public: [where the guarantees stop](../docs/security.md#where-the-guarantees-sto
 
 Under the default `process_isolation` the stdlib `zlib`, `bz2` and `lzma`, zstd, lz4,
 brotli, inflate64 and compress-utils run in-process (`NATIVE_DECODERS` isolates them
-too; under `NONE` pyppmd decodes in-process as well and rapidgzip is not used). A crash
+too; under `NONE` pyppmd decodes in-process as well and rapidgzip is not used). So do
+archivey-speedups' kernels, its PPMd decoder included: Rust, with `unsafe` only in one
+allocation and in the generated Python bindings. A crash
 nobody has found yet would abort the process. pyppmd runs in a child by default because
 of a known pyppmd issue ([`known-issues.md`](known-issues.md) §`pyppmd` crashes on
 damaged or crafted PPMd data). libbzip3 runs in a child by default too, as a precaution:
