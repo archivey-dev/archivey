@@ -395,8 +395,8 @@ def test_a_symlink_target_ends_before_its_nul(tmp_path: Path) -> None:
     # The kernel's gen_init_cpio counts the target's ending NUL in its size.
     data = _newc(
         (b"busybox", _FILE, 1, 1, b"ELF"),
-        (b"sh", _LINK, 2, 1, b"busybox\0"),
-        (b"odd", _LINK, 3, 1, b"a\0b\0"),
+        (b"sh", 0o120777, 2, 1, b"busybox\0"),
+        (b"odd", 0o120777, 3, 1, b"a\0b\0"),
     )
     with open_archive(io.BytesIO(data)) as reader:
         assert reader.get("sh").link_target == "busybox"
