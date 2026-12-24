@@ -79,8 +79,12 @@ From `makeself-header.sh` at each release tag:
 - **The variable block**, before the first function (`MS_Printf()`): `CRCsum`, `MD5`,
   `SHA` (2.4.0+), `label`, `script`, `licensetxt`, `targetdir`, `filesizes`,
   `totalsize` (2.4.x+), `decrypt_cmd` (2.4.2+), `skip` (2.4.2+), `SIGNATURE`. Values
-  are double-quoted; `licensetxt` is escaped by makeself and may span lines; `label`
-  and `scriptargs` are not escaped.
+  are double-quoted; `licensetxt` and `helpheader` may span lines. makeself escapes the
+  license since 2.4.0 (2.2.0 to 2.3.1 write it as it is), and the help header in no
+  release that double-quotes it (2.5.0 to 2.7.1); `label` and `scriptargs` are never
+  escaped. A quoted word in such a text, as in MIT's `(the "Software")`, closes the
+  value and opens it again, and one with a space in it (`"AS IS"`) makes the shell run
+  the rest as a command, which fails; the script goes on and installs either way.
 - **The header is `skip` lines.** 2.4.2+ state `skip="N"`; 2.2.0 to 2.4.0 write N into
   each ``offset=`head -n N "$0" | wc -c | tr -d " "` `` line of the script.
 - **The payload command** is the one the script pipes each payload through:
@@ -129,12 +133,13 @@ that lists them. The *variables* are the ones the reader uses: `CRCsum`, `MD5`, 
 2. The header ends after the number of lines it states, and the payloads follow it back
    to back, with the sizes `filesizes` lists.
 3. A header that contradicts itself raises `CorruptionError`: a variable assigned twice,
-   or plainly assigned (`NAME=`) on a line the parse does not read as an assignment; a
-   quote after a value on its line; a missing `filesizes`, `CRCsum` or `MD5`, or a
-   `filesizes` with no size; a number that is not a number; a digest that is not
-   hexadecimal of its length; a `totalsize` that is not the sum of `filesizes`; a line
-   count that ends before the variables do; old line counts that disagree; no payload
-   command, or more than one.
+   or plainly assigned (`NAME=`) on a line the parse does not read as an assignment;
+   anything but blanks, a `;` or a comment after the value of any variable but `label`,
+   `script` and `targetdir`; a missing `filesizes`, `CRCsum` or `MD5`, or a `filesizes`
+   with no size; a number that is not a number or has over 40 digits; a digest that is
+   not hexadecimal of its length; a `totalsize` that is not the sum of `filesizes`; a
+   line count that ends before the variables do; old line counts that disagree; no
+   payload command, or more than one.
 4. `CRCsum` and `MD5` list one value for each payload, and so does `SHA` unless all its
    values are zeros; another count is `CorruptionError`. A value of zeros states no
    digest.
@@ -143,6 +148,11 @@ that lists them. The *variables* are the ones the reader uses: `CRCsum`, `MD5`, 
 6. The header counts against `max_metadata_bytes`, the only bound on its length, and the
    number of payloads against `max_members`. Crossing either raises
    `ResourceLimitError`. The parse takes time in proportion to the header's length.
+7. A license, help text, `label`, `script` or `targetdir` may hold quoted words, as in
+   `(the "Software")`. Its line is then read on as the shell reads it, to the newline
+   outside quotes. A `label`, `script` or `targetdir` followed by more than blanks, a
+   `;` or a comment is not reported. A backtick, `$(`, `${`, `$'` or `<<` between the
+   quotes raises `CorruptionError`.
 
 #### How the parse works
 
@@ -154,6 +164,12 @@ repeat possessively (`*+`), since a repeated alternation keeps about 150 bytes o
 backtracking state per byte of a value. Payloads are counted before the list of sizes is
 built: each one builds a TAR reader, which costs far more than the bytes of header that
 list it, and an empty one adds no member to count.
+
+`_read_rest` reads the lines of rule 7: quoted and bare parts, comments, escapes, and
+lines a backslash joins. The shell syntax the rule refuses has its own rules for a quote
+inside it. What follows a `label` is most often a command, and then the shell sets the
+variable for that command only. A redirection, `&&`, `||` or another assignment
+(`label="a" b=c`) also leaves it out, though the shell keeps the value there.
 
 The all-zeros exception of rule 4 is for makeself 2.4.0, whose `--append` leaves `SHA`
 at one entry. The `NAME=` check of rule 3 catches a header edited by hand or by a
@@ -213,6 +229,7 @@ that reports its reads would be a new API.
 | --- | --- | --- |
 | The listing is what the TARs hold, not what running the script does | **format** | Threat model §4 "A self-extracting archive's stub is not run" |
 | An old archive lists `.` as a directory member | **format** | makeself before 2.4.2 tars `.` itself |
+| A license or help text with a quoted word is refused when `NAME=` for a variable the reader uses comes after that word | **archivey** | The text after the first inner quote is partly shell code, so all of it is checked for a hidden `NAME=` (§2.2) |
 | A 2.4.x header whose `--help-header` text holds `NAME=` for a variable the reader uses (`label=`, `skip=`) is refused | **archivey** | That makeself writes `helpheader='…'` single-quoted, which the parse does not read as a value, so its lines are checked for a hidden `NAME=` (§2.2) |
 | gpg payloads are refused | **archivey** | Decided 2026-11-08: no OpenPGP implementation here |
 | A wrong password is told from the first decrypted bytes; damaged padding only at the payload's end | **format** | §1 "Encryption" |
@@ -232,5 +249,5 @@ digest checked; makeself 2.2.0 and later.
 - `tests/test_makeself.py`: `tests/fixtures/makeself` (`.run` files from makeself 2.2.0,
   2.4.0, 2.4.5 and 2.7.1: compressors, base64, `--append`, openssl), edited headers, and
   payloads built in the test.
-- `tests/test_nested_random_access.py`: members of a makeself archive opened out of order,
-  and what each open reads.
+- `tests/test_nested_random_access.py`: members of a makeself archive opened out of
+  order, and what each open reads.

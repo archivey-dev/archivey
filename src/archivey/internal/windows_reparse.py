@@ -18,6 +18,7 @@ target — the parser below is correct and simply never sees one from that write
 from __future__ import annotations
 
 import os
+import re
 import struct
 from dataclasses import dataclass
 
@@ -77,14 +78,18 @@ _SYMLINK_FLAGS_SIZE = 4
 
 # The NT object-manager prefix on a substitute name ("\??\C:\dir"), and the Win32
 # long-path one ("\\?\C:\dir"), after ``\`` has become ``/``. Each is how Windows
-# names the target and is meaningless as a path, so it is stripped. RAR 5.1 and later
-# store a Windows link's target with ``/`` separators, so ``/??/`` is also how the
-# prefix arrives from a RAR5 redirect record (unrar ``ExtractUnixLink50``).
+# names the target and is meaningless as a path, so it is stripped from a drive path.
+# RAR 5.1 and later store a Windows link's target with ``/`` separators, so ``/??/`` is
+# also how the prefix arrives from a RAR5 redirect record (unrar ``ExtractUnixLink50``).
 _NT_PREFIXES = ("/??/", "//?/")
 # What follows that prefix for a network target: "\??\UNC\server\share" names
 # "\\server\share". Stripping the prefix alone would leave "UNC/server/share", a
 # relative path to a directory called UNC.
 _NT_UNC_PREFIX = "UNC/"
+_DRIVE = re.compile("[A-Za-z]:")
+# The prefix kept on what is neither, in its Win32 spelling: the name after it is in
+# the device namespace ("Volume{guid}"), and reads as a relative path without it.
+_WIN32_DEVICE_PREFIX = "//?/"
 
 
 @dataclass(frozen=True)
@@ -115,18 +120,23 @@ def normalize_windows_link_target(target: str) -> str:
     ``DosSlashToUnix`` does, because a Windows path never holds a literal backslash.
     Then a leading ``\\??\\`` or ``\\\\?\\`` is removed, and ``UNC\\`` after it
     becomes ``//``: ``\\??\\C:\\Windows`` gives ``C:/Windows`` and
-    ``\\??\\UNC\\srv\\share`` gives ``//srv/share``. An absolute result is kept as
-    it is; extraction refuses it (``filters.check_universal``).
+    ``\\??\\UNC\\srv\\share`` gives ``//srv/share``. Any other name after the prefix
+    is a device's, with no spelling without one: a junction to a mounted volume,
+    ``\\??\\Volume{guid}\\``, gives ``//?/Volume{guid}/``, the Win32 form, and not the
+    relative path ``Volume{guid}/``. An absolute result is kept as it is; extraction
+    refuses it (``filters.check_universal``).
 
     A POSIX symlink target must not come here: there ``\\`` is an ordinary character.
     """
     target = target.replace("\\", "/")
     for prefix in _NT_PREFIXES:
         if target.startswith(prefix):
-            target = target[len(prefix) :]
-            if target[: len(_NT_UNC_PREFIX)].upper() == _NT_UNC_PREFIX:
-                target = "//" + target[len(_NT_UNC_PREFIX) :]
-            break
+            rest = target[len(prefix) :]
+            if rest[: len(_NT_UNC_PREFIX)].upper() == _NT_UNC_PREFIX:
+                return "//" + rest[len(_NT_UNC_PREFIX) :]
+            if _DRIVE.match(rest):
+                return rest
+            return _WIN32_DEVICE_PREFIX + rest
     return target
 
 

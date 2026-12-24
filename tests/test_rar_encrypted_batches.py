@@ -18,7 +18,7 @@ from archivey import open_archive
 from archivey.exceptions import ArchiveyError
 from archivey.internal.backends.rar import reader as rr
 from archivey.internal.backends.rar.reader import RarReader
-from tests.conftest import requires_unrar_cli
+from tests.conftest import requires, requires_unrar_cli
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "rar"
 _RUNS = _FIXTURES / "encrypted_runs"
@@ -100,6 +100,7 @@ def test_one_password_needs_at_most_one_more_run(
     assert len(runs) == (1 if version == "rar5" else 2)
 
 
+@requires("cryptography")  # archivey reads the encrypted headers itself
 def test_members_of_a_header_encrypted_archive_share_a_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

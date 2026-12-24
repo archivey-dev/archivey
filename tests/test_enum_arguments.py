@@ -67,8 +67,6 @@ from archivey.types import (
     OnErrorStr,
     OnProblem,
     OnProblemStr,
-    OptionalLibrary,
-    OptionalLibraryStr,
     OverwritePolicy,
     OverwritePolicyStr,
 )
@@ -369,7 +367,6 @@ LITERAL_ALIASES: tuple[tuple[type[Enum], object], ...] = (
     (AbortOn, AbortOnStr),
     (OnBlocked, OnBlockedStr),
     (DiagnosticCode, DiagnosticCodeStr),
-    (OptionalLibrary, OptionalLibraryStr),
     (AcceleratorMode, AcceleratorModeStr),
     (ProcessIsolation, ProcessIsolationStr),
     (RarDecompressor, RarDecompressorStr),

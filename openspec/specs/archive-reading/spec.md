@@ -225,6 +225,8 @@ re-decode from block start) stays under `AccessCost` / `solid_block_count` /
 | `extract_all()` with nothing declared | Completes; internal opens ungated |
 | `open_archive(p, member_streams=...)` | `TypeError` — the parameter no longer exists |
 | Seek before the start of a random `open()` stream with `seekable_members=True` | Relative (`SEEK_CUR` / `SEEK_END`) underflow clamps to 0, as `io.BytesIO`; negative `SEEK_SET` or unknown `whence` → `ValueError`, never a translated archive error; a non-integer offset or `whence` (`seek(1.5)`) → `TypeError` with `io.BytesIO`'s message, before the stream moves. Directory member: relative underflow is the OS file's `OSError` |
+| Seek back from the end (`seek(-n, SEEK_END)`) of a member with a declared size | Counts from the declared size, where the reads end, also when damaged data decodes to another length (DR-5; `compressed-streams`: a read stops at the declared size) |
+| Seek after a read or a seek that raised | Reads from the new position, up to the damage; the error comes again from the read that reaches it. A seek that raised at a limit: until the next seek, every read raises the limit again, or the member's content error if a read already raised one (`compressed-streams`: a seek re-decodes from the nearest seek point) |
 | `read(n)` on any member stream with a size that is neither an integer nor `None` (`read(1.5)`, `read("3")`), or an integer outside the `Py_ssize_t` range (`read(2**70)`) | `TypeError`, or `OverflowError` for the out-of-range integer, with `io.BytesIO`'s message, before anything is read; later reads return the member's bytes, never a translated archive error. `read(None)` reads to EOF |
 
 ### Requirement: Multi-volume and multi-source input
@@ -234,7 +236,7 @@ logical `ArchiveReader`:
 
 - **Single path in a volume set** (e.g. `name.7z.001`, `name.exe.001`,
   `name.tar.gz.part01`, `name.part1.rar`, `name.part1.sfx`, `name.rar` + `name.r00`…,
-  `name.arj` + `name.a01`… (`format-arj`), or
+  `name.arj` + `name.a01`… (`dev-docs/formats/arj.md`, Volume rules), or
   an old-scheme SFX first volume `name.exe` / `name.sfx` + `name.r00`): discover
   siblings in natural order. When two files carry the same part number in different zero
   padding (`q.part2.rar` and `q.part02.rar`, `x.7z.002` and `x.7z.0002`, `x.tar.part2`
@@ -992,8 +994,9 @@ caller read that stream: the pass SHALL yield the members after it whenever the 
 the archive's structure can reach them, and SHALL end without raising. Members after the
 damage in the same solid block fail too, each from its own read, as `7z t` and `unrar t`
 fail them; a later solid block reads cleanly. Random `open()` / `read()` give each member
-the same outcome; on a solid block `open()` decodes from the block start up to the member,
-so the error MAY be raised from `open()` instead of the first read. A format that stores
+the same outcome; on a solid block `open()` decodes from the block start, or from where
+a 7z reader's last read of the block stopped, up to the member, so the error MAY be
+raised from `open()` instead of the first read. A format that stores
 no member checksum (ISO, TAR) returns damaged bytes with no error. Of the damage cases,
 only damage to the archive's structure that stops the walk makes the pass itself raise
 (DR-2): a TAR cut inside a member, a compressed TAR whose stream fails, a ZIP read from a
@@ -1046,7 +1049,7 @@ advancing a closed pass SHALL end the iteration. Closing a pass that is executin
 | Close/abandon partial generator | Current stream closed; pass ownership released once |
 | `reader.close()` / `with`-exit while the pass is suspended at a yield | Reader closed; yielded stream closed; next `next()` → `ArchiveyUsageError`; a body exception propagates unchanged |
 | `reader.close()` while the pass is executing (another thread inside `next()`) | `close()` returns; the pass raises `ArchiveyUsageError` at its next checkpoint; teardown after it |
-| Random `open()` into solid block | Re-decode from block start + skip; no diagnostic, no warning — discoverable via `reader.cost.access_cost` and the `open()` docstring |
+| Random `open()` into solid block | Decode from the block start, or on from a 7z reader's kept decoder, + skip; an open that decodes data again → `SOLID_OPEN_REDECOMPRESSES` (`diagnostics`) |
 | Unencrypted solid 7z, selector excludes a symlink, pass to the end (default config), either access mode | The link's target is resolved; its folder is decoded up to the link once |
 | Pass to the end without `members()`, either access mode, over a ZIP, 7z, RAR4 or RAR5 holding symlinks (default config) | Each yielded symlink ends with the same `link_target` a `members()` call would set, unset where that read cannot produce one |
 | Encrypted solid 7z `[a.txt, link, b.txt]`, `read_link_targets=False`, `stream_members(lambda m: False)` to the end | Nothing decoded; provider never consulted; `link_target` unset; no `SYMLINK_TARGET_UNAVAILABLE` |
@@ -1064,10 +1067,8 @@ advancing a closed pass SHALL end the iteration. Closing a pass that is executin
 logic; `open()` SHALL keep returning `ArchiveStream` after following.
 
 **Hardlinks (positional):** most recent matching target **strictly before** the
-link (TAR/RAR5 model). Malformed later-only source: RA falls back to the later
-member (extraction recovers — see `format-tar`); streaming cannot resolve forward
-and fails per `OnError`. Modes SHALL agree on hardlink resolution for the same
-archive.
+link (TAR/RAR5 model). A link whose only such member comes later has no target.
+Modes SHALL agree on hardlink resolution for the same archive.
 
 **Symlinks:** RA → the current matching target (the last overall, except where
 `get()` says otherwise); streaming → latest seen so far
@@ -1126,7 +1127,7 @@ that one `open()` operation.
 | Hardlink → `../a` or `/../a`, archive holds a member of that name | Resolves to that member |
 | Duplicate names, hardlink | Most recent occurrence strictly before the link |
 | Duplicate names, symlink (RA) | The current occurrence (the last overall, except as for `get()`) |
-| Hardlink source only later | No target in either mode, in every format (`LinkTargetNotFoundError`): a hardlink refers to an earlier member, as `tar(1)` and `unrar` treat it (`format-tar`, `format-rar`) |
+| Hardlink source only later | No target in either mode, in every format (`LinkTargetNotFoundError`): a hardlink refers to an earlier member, as `tar(1)` and `unrar` treat it |
 | Two distinct same-named members on one chain | Not a cycle (id-based tracking) |
 
 ### Requirement: Context-manager and close lifecycle
@@ -1752,8 +1753,8 @@ for itself. A backend that hands the file to an external program (`unrar`) appli
 to its own checks only.
 
 An explicit `format=` that bypasses detection retains each backend’s own
-start-offset / SFX rules (`format-rar`, `format-7z`). For a backend whose format can carry
-a stub (RAR, 7z, ZIP), on a seekable source, `open_archive` SHALL read the
+start-offset / SFX rules (`format-rar`, 7z's handbook page). For a backend whose format
+can carry a stub (RAR, 7z, ZIP), on a seekable source, `open_archive` SHALL read the
 source's first 4096 bytes and, when they are a PE whose layout parses, SHALL pass the
 payload end derived from them with the PE layout helper detection uses. A volume set is
 read as its joined bytes, as detection reads it, so the last part's table ends the join.

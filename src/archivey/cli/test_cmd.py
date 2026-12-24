@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import BinaryIO, TextIO, cast
 
 from archivey import ArchiveReader
@@ -33,6 +33,7 @@ from archivey.exceptions import (
     ReadError,
     UnsupportedFeatureError,
 )
+from archivey.reader import ForwardArchiveReader
 from archivey.types import ArchiveMember, ExtractionProgress, MemberType
 
 # Codes saying a digest went unchecked: the bytes were read but nothing confirmed them,
@@ -63,10 +64,7 @@ def run_test(
     err = err if err is not None else sys.stderr
     pwd: PasswordInput = resolve_password(password)
     selection = MemberSelection(patterns, exclude)
-    pred = selection.predicate
 
-    ok = 0
-    failed = 0
     members_total: int | None = None
     # --outer tests the compression layer alone, as gzip -t does: the one member is
     # the whole decompressed stream, checked against the codec's own trailer.
@@ -105,118 +103,15 @@ def run_test(
             members_total, total_bytes = _indexed_totals(selected)
 
         progress = _PassProgress(members_total=members_total, total_bytes=total_bytes)
-        pending_links: list[ArchiveMember] = []
-        untested_dirs = 0
-        pass_ended_early = False
-        # The error the member read that just ran raised, or None once the pass yields
-        # another member. A pass that raises right after a failed member read is
-        # ending on the fault that member already reported, whether it raises the same
-        # object (a truncated compressed TAR) or a new, equal one (a truncated plain
-        # TAR): it gets a stop notice and is not counted a second time. Requiring the
-        # failure to be the immediately preceding read is safe: a stream that re-raises
-        # a parked fault fails the next read as well, so no member reads cleanly
-        # between the failure and the end of the pass.
-        member_error: BaseException | None = None
         try:
-            # Manual iteration so open-time failures (wrong password, corrupt header)
-            # count as FAIL and still reach the summary. A member's data error is
-            # raised from its own stream read and the pass goes on, solid archives
-            # included. Of the damage cases, only damage to the archive's structure (a
-            # cut TAR, a failed compressed TAR stream, a pipe ZIP whose local-header
-            # walk loses its place) makes the pass raise; so can non-damage errors such
-            # as a ListingLimits bound. Further next() then yields StopIteration and
-            # the remaining members are reported "not tested".
-            # The ``with`` ends the pass here, deterministically, whatever leaves the
-            # loop (Ctrl-C, a broken stderr pipe), rather than leaving a suspended
-            # pass for ``reader.close()`` or the garbage collector to end while the
-            # error travels up to ``main()``.
-            with reader.stream_members(pred) as it:
-                while True:
-                    try:
-                        member, stream = next(it)
-                    except StopIteration:
-                        break
-                    except BrokenPipeError:
-                        # A progress line lost its reader: not a fault of the pass.
-                        raise
-                    except _fault_types() as exc:
-                        pass_ended_early = True
-                        if member_error is None:
-                            failed += 1
-                            print(f"FAIL: {format_error_detail(exc)}", file=err)
-                        else:
-                            if not _same_fault(exc, member_error):
-                                print(f"archivey: {format_error_detail(exc)}", file=err)
-                            print(
-                                "test stopped; remaining members were not tested",
-                                file=err,
-                            )
-                        continue
-                    member_error = None
-
-                    if stream is None and _link_needs_verification(member):
-                        # Verified after the pass: the reader refuses an open() while
-                        # stream_members() is running.
-                        pending_links.append(member)
-                        continue
-                    if stream is None:
-                        # No data to verify: a link, a special entry, a tombstone, a
-                        # directory that declares no data, or a bit-3 ZIP directory
-                        # read from a pipe, whose size arrives after its data. Left
-                        # out of the counts. A directory that declares data gets a
-                        # stream and is read like a file, as `unzip -t` tests it.
-                        if verbose:
-                            print(f"skip {escape_member_name(member.name)}", file=err)
-                        continue
-                    try:
-                        member_bytes = _read_member(
-                            stream, member, progress, on_progress
-                        )
-                        progress.files_done += 1
-                        if on_progress is not None:
-                            on_progress(progress.event(member, member_bytes))
-                        if verbose:
-                            print(f"OK   {escape_member_name(member.name)}", file=err)
-                        # Counted after the member's last progress event and its -v
-                        # line, the writes in this ``try``: an OSError from either
-                        # fails the member below, and a member is counted only once,
-                        # OK or failed.
-                        ok += 1
-                    except BrokenPipeError:
-                        # The -v line or the progress bar lost its reader: not a
-                        # member failure. main() exits 141 for it, with no message.
-                        raise
-                    except (UnsupportedFeatureError, PackageNotInstalledError) as exc:
-                        if not member.is_dir:
-                            failed += 1
-                            member_error = exc
-                            print(
-                                f"FAIL {escape_member_name(member.name)}: "
-                                f"{format_error_detail(exc)}",
-                                file=err,
-                            )
-                            continue
-                        # A directory's data archivey cannot decode is not tested
-                        # rather than failed (DR-4), as `unzip -t` skips it: the
-                        # archive extracts in full, since the bytes are never written.
-                        # A body that needs a password is an EncryptionError and stays
-                        # a failure, as for a file. Recorded so that a pass ending on
-                        # this fault gets the stop notice, not a second count.
-                        untested_dirs += 1
-                        member_error = exc
-                        print(
-                            f"skip {escape_member_name(member.name)}: "
-                            f"{format_error_detail(exc)}",
-                            file=err,
-                        )
-                    except _fault_types() as exc:
-                        failed += 1
-                        member_error = exc
-                        print(
-                            f"FAIL {escape_member_name(member.name)}: "
-                            f"{format_error_detail(exc)}",
-                            file=err,
-                        )
+            result = _run_pass(
+                reader,
+                selection,
+                progress=progress,
+                on_progress=on_progress,
+                verbose=verbose,
+                err=err,
+            )
         finally:
             if on_progress is not None:
                 on_progress.close()
@@ -227,7 +122,7 @@ def run_test(
         # listing checks a ZIP link's, and the link is skipped like a ZIP link. Only a
         # link the pass could not read a target for is opened again here.
         unverified: list[ArchiveMember] = []
-        for link in pending_links:
+        for link in result.links:
             if _link_needs_verification(link):
                 unverified.append(link)
             elif verbose:
@@ -243,24 +138,28 @@ def run_test(
         links_failed = _verify_links(
             cast(ArchiveReader, reader), unverified, verbose=verbose, err=err
         )
-        failed += links_failed
-        ok += len(unverified) - links_failed
+        failed = result.failed + links_failed
+        ok = result.ok + len(unverified) - links_failed
 
         # Without a complete index, the pass that just ran offered every member to the
         # patterns. Only the generator raising ends that pass early and leaves later
         # members unseen; a failure inside one member's read does not. So the
         # patterns are judged after any pass that reached its end.
-        if not selection.settled and not pass_ended_early and selection.report(err=err):
+        if (
+            not selection.settled
+            and not result.ended_early
+            and selection.report(err=err)
+        ):
             return EXIT_FAIL
 
         # Read before the reader closes; each such diagnostic was already logged with
         # its reason, so the summary only counts them.
         counts = reader.diagnostics.counts
         not_verified = sum(counts.get(code, 0) for code in _UNVERIFIED_CODES)
-        if untested_dirs and members_total is None:
+        if result.untested_dirs and members_total is None:
             # No index counted them in advance: count the skipped directories here,
             # so they show as not tested either way.
-            members_total = ok + failed + untested_dirs
+            members_total = ok + failed + result.untested_dirs
 
     print(
         _test_summary(
@@ -307,6 +206,153 @@ class _PassProgress:
             members_extracted=0,
             members_blocked=0,
         )
+
+
+@dataclass
+class _PassResult:
+    """What the pass over the members' data found."""
+
+    ok: int = 0
+    failed: int = 0
+    # Directories holding data archivey cannot decode: skipped, not failed.
+    untested_dirs: int = 0
+    # The pass raised, so later members were never offered.
+    ended_early: bool = False
+    # Links whose target the pass had not read when it yielded them.
+    links: list[ArchiveMember] = field(default_factory=list)
+
+
+def _run_pass(
+    reader: ForwardArchiveReader,
+    selection: MemberSelection,
+    *,
+    progress: _PassProgress,
+    on_progress: ProgressCallback | None,
+    verbose: bool,
+    err: TextIO,
+) -> _PassResult:
+    """Read the data of every selected member in one pass, printing each failure."""
+    result = _PassResult()
+    # The error the member read that just ran raised, or None once the pass yields
+    # another member. A pass that raises right after a failed member read is
+    # ending on the fault that member already reported, whether it raises the same
+    # object (a truncated compressed TAR) or a new, equal one (a truncated plain
+    # TAR): it gets a stop notice and is not counted a second time. Requiring the
+    # failure to be the immediately preceding read is safe: a stream that re-raises
+    # a parked fault fails the next read as well, so no member reads cleanly
+    # between the failure and the end of the pass.
+    member_error: BaseException | None = None
+    # Manual iteration so open-time failures (wrong password, corrupt header)
+    # count as FAIL and still reach the summary. A member's data error is
+    # raised from its own stream read and the pass goes on, solid archives
+    # included. Of the damage cases, only damage to the archive's structure (a
+    # cut TAR, a failed compressed TAR stream, a pipe ZIP whose local-header
+    # walk loses its place) makes the pass raise; so can non-damage errors such
+    # as a ListingLimits bound. Further next() then yields StopIteration and
+    # the remaining members are reported "not tested".
+    # The ``with`` ends the pass here, deterministically, whatever leaves the
+    # loop (Ctrl-C, a broken stderr pipe), rather than leaving a suspended
+    # pass for ``reader.close()`` or the garbage collector to end while the
+    # error travels up to ``main()``.
+    with reader.stream_members(selection.predicate) as it:
+        while True:
+            try:
+                member, stream = next(it)
+            except StopIteration:
+                return result
+            except BrokenPipeError:
+                # A progress line lost its reader: not a fault of the pass.
+                raise
+            except _fault_types() as exc:
+                result.ended_early = True
+                if member_error is None:
+                    result.failed += 1
+                    print(f"FAIL: {format_error_detail(exc)}", file=err)
+                else:
+                    if not _same_fault(exc, member_error):
+                        print(f"archivey: {format_error_detail(exc)}", file=err)
+                    print(
+                        "test stopped; remaining members were not tested",
+                        file=err,
+                    )
+                continue
+            member_error = None
+
+            if stream is None and _link_needs_verification(member):
+                # Verified after the pass: the reader refuses an open() while
+                # stream_members() is running.
+                result.links.append(member)
+                continue
+            if stream is None:
+                # No data to verify: a link, a special entry, a tombstone, a
+                # directory that declares no data, or a bit-3 ZIP directory
+                # read from a pipe, whose size arrives after its data. Left
+                # out of the counts. A directory that declares data gets a
+                # stream and is read like a file, as `unzip -t` tests it.
+                if verbose:
+                    print(f"skip {escape_member_name(member.name)}", file=err)
+                continue
+            member_error = _test_member(
+                stream,
+                member,
+                result,
+                progress=progress,
+                on_progress=on_progress,
+                verbose=verbose,
+                err=err,
+            )
+
+
+def _test_member(
+    stream: BinaryIO,
+    member: ArchiveMember,
+    result: _PassResult,
+    *,
+    progress: _PassProgress,
+    on_progress: ProgressCallback | None,
+    verbose: bool,
+    err: TextIO,
+) -> BaseException | None:
+    """Read ``member``'s data, count it in ``result`` and print its line.
+
+    Returns the error its read raised, or ``None`` when it read cleanly.
+    """
+    try:
+        member_bytes = _read_member(stream, member, progress, on_progress)
+        progress.files_done += 1
+        if on_progress is not None:
+            on_progress(progress.event(member, member_bytes))
+        if verbose:
+            print(f"OK   {escape_member_name(member.name)}", file=err)
+    except BrokenPipeError:
+        # The -v line or the progress bar lost its reader: not a member failure.
+        # main() exits 141 for it, with no message.
+        raise
+    except _fault_types() as exc:
+        if member.is_dir and isinstance(
+            exc, (UnsupportedFeatureError, PackageNotInstalledError)
+        ):
+            # A directory's data archivey cannot decode is not tested rather than
+            # failed (DR-4), as `unzip -t` skips it: the archive extracts in full,
+            # since the bytes are never written. A body that needs a password is an
+            # EncryptionError and stays a failure, as for a file. The error is
+            # returned so that a pass ending on this fault gets the stop notice, not
+            # a second count.
+            result.untested_dirs += 1
+            verdict = "skip"
+        else:
+            result.failed += 1
+            verdict = "FAIL"
+        print(
+            f"{verdict} {escape_member_name(member.name)}: {format_error_detail(exc)}",
+            file=err,
+        )
+        return exc
+    # Counted after the member's last progress event and its -v line, the writes in
+    # the ``try``: an OSError from either fails the member, and a member is counted
+    # only once, OK or failed.
+    result.ok += 1
+    return None
 
 
 def _read_member(

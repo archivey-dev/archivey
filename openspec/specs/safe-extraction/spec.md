@@ -15,7 +15,7 @@ results. It is the caller-facing path for putting archive contents on disk.
 | `access-mode-and-cost` | `extract_all()` as a forward-pass method and streaming legality |
 | `diagnostics` | Diagnostic values, retention budgets, watermarks, extraction outcome codes |
 | `error-handling` | Exception classes and ordered diagnostic/exception behavior |
-| `format-tar` | TAR hardlink ordering, link recovery, and TAR-specific extraction constraints |
+| TAR handbook page (`dev-docs/formats/tar.md`, Guarantees) | How many passes over a TAR the hardlinks of an extraction cost |
 ## Requirements
 ### Requirement: Per-Reader Extract-All Helper
 
@@ -167,7 +167,8 @@ escape, as `..\x` is; `TRUSTED` keeps it. A HARDLINK target rooted by a single `
 names a member, so it gets what that member gets. A Windows symlink or junction's
 target is normalized before this check in ZIP, 7z and RAR5 alike (`\` to `/`, the
 `\??\` prefix dropped, `UNC\` to `//`), so `\??\C:\Windows` is checked as
-`C:/Windows`.
+`C:/Windows`. A name that is neither a drive path nor `UNC\` after that prefix, such as
+a mounted volume's (`\??\Volume{guid}\`), keeps it as `//?/`, so it is refused too.
 
 **Bidi overrides are rejected by the *policy*, not universally.** Every other
 constraint in this requirement meets one of two criteria: the **write itself** is
@@ -380,17 +381,18 @@ There is no extract-all flag to force writing non-current revisions; callers tha
 
 A streaming pass learns that a member is shadowed only when the later same-name member
 arrives. So does a random-access TAR extraction, which is one forward pass too
-(`format-tar`); everything below about a streaming pass holds for it, except that it can
-read a hardlink's source again. At that point it SHALL report the earlier member `SUPERSEDED`, before the later
-member reaches the filter, and stop counting it against `max_entries` and
-`max_extracted_bytes`. Its bytes stay counted while a hardlink written in between still
-holds them, and the archive-wide ratio still counts its decoded bytes. What the
-earlier member wrote in this run SHALL stay in place until the later member is done, so
-a later member that lands at the same path replaces it atomically under any overwrite
-policy; if the later member does not land there, the earlier member's entry SHALL then be
-removed. If the filesystem refuses that removal, a warning is logged and the entry stays
-the run's own: other names still collide with it, and the next member of the same name
-may replace it. A directory that other members were written into stays, as their parent.
+(TAR's handbook page); everything below about a streaming pass holds for it, except that
+it can read a hardlink's source again. At that point it SHALL report the earlier member
+`SUPERSEDED`, before the later member reaches the filter, and stop counting it against
+`max_entries` and `max_extracted_bytes`. Its bytes stay counted while a hardlink written
+in between still holds them, and the archive-wide ratio still counts its decoded bytes.
+What the earlier member wrote in this run SHALL stay in place until the later member is
+done, so a later member that lands at the same path replaces it atomically under any
+overwrite policy; if the later member does not land there, the earlier member's entry
+SHALL then be removed. If the filesystem refuses that removal, a warning is logged and
+the entry stays the run's own: other names still collide with it, and the next member of
+the same name may replace it. A directory that other members were written into stays, as
+their parent.
 
 Results and the tree on disk then match random access, except where something that
 happened before the later member arrived depended on the earlier member. A streaming pass
@@ -574,10 +576,10 @@ scan to find them: a seekable source gets one conditional second pass after the 
 pass, and a forward-only source makes the orphaned link unrecoverable and therefore a
 per-member failure governed by `OnError`. When a free member list exists
 (`members_report_if_available()`), the coordinator MAY plan recovery into the first
-pass instead, as `format-tar` describes; archivey does not, so recovering an orphan in
-a solid archive decodes the solid stream a second time. A hardlink that merely precedes
-its selected source is linked after the source is written, with one read and one
-bomb-limit count for the source bytes.
+pass instead, writing the excluded source's bytes at the first selected link's path;
+archivey does not, so recovering an orphan in a solid archive decodes the solid stream a
+second time. A hardlink that merely precedes its selected source is linked after the
+source is written, with one read and one bomb-limit count for the source bytes.
 
 A link held back for the second pass SHALL be made at its place in archive order as an
 empty placeholder file, which the second pass fills with the source's bytes, so the
@@ -1155,10 +1157,10 @@ member, `members_done` = the number of members fully completed *before* this one
 and a non-decreasing `member_bytes_written` that has not yet reached the member's
 size. Each processed member SHALL additionally produce a terminal report in which
 `member_bytes_written` equals the member's `size` (or, when `size` is unknown,
-the final observed byte count), so a consumer can always complete a per-member
-progress bar. Members without a streamed body (directories, symlinks, hardlinks)
-SHALL produce a single report with `member_bytes_written == 0`. The reporting
-frequency is bounded by the extraction copy chunk size; when `on_progress` is
+the final observed byte count), and no report before it SHALL say so, so a consumer can
+always complete a per-member progress bar. Members without a streamed body (directories,
+symlinks, hardlinks) SHALL produce a single report with `member_bytes_written == 0`. The
+reporting frequency is bounded by the extraction copy chunk size; when `on_progress` is
 `None`, no additional per-chunk work is performed beyond existing byte counting.
 
 #### Scenario: progress matrix
@@ -1167,6 +1169,7 @@ frequency is bounded by the extraction copy chunk size; when `on_progress` is
 | --- | --- |
 | `extract_all(..., on_progress=cb)` | `cb` called with cumulative bytes, per-member bytes, and counters |
 | Large FILE member streamed | `cb` invoked multiple times with non-decreasing `member_bytes_written`, ending at the member `size` |
+| A member of exactly two copy chunks, its size stored or unknown | Two reports; only the last gives the full size |
 | FILE member smaller than one copy chunk | `cb` invoked once with `member_bytes_written == size` |
 | Directory / symlink / hardlink member | Single report with `member_bytes_written == 0` |
 | Member with unknown `size` (late-bound / streaming) | `member_bytes_written` still reported; terminal report equals final observed byte count |
@@ -1524,11 +1527,17 @@ from its staged data:
   SHALL be removed when the run ends, whatever the outcome; one the filesystem refuses
   to remove stays, with a warning.
 - The bomb limits SHALL count staged data as decoded output, and each staged file
-  toward `max_entries`, when it is staged: a staged file is an entry on disk. A staged
+  toward `max_entries`, when it is staged: a staged file is an entry on disk. One the
+  overwrite policy (`SKIP`, `ERROR`) looks set to keep out, as the destination holds an
+  entry at the name its local header gives, SHALL count toward `max_entries` only when
+  it is placed after all, and at most `max_entries` such members SHALL go uncounted: the
+  staging directory never holds more than twice `max_entries` files. So a second
+  extraction into the same folder counts only what it writes, as from a file. A staged
   member that is not placed SHALL stop counting toward `max_extracted_bytes` and
-  `max_entries`, and SHALL still count toward the archive-wide ratio. Placing a staged
-  member adds nothing to any count; a member placed with no staged data (a directory, a
-  link, an empty file) SHALL count toward `max_entries` when it is placed.
+  `max_entries`, and SHALL still count toward the archive-wide ratio. Placing a member
+  counted while it was staged adds nothing to any count; a member placed with no staged
+  data (a directory, a link, an empty file) SHALL count toward `max_entries` when it is
+  placed.
 
 Where the two reads MAY differ (DR-5a, shapes only crafted archives have): the
 descriptor mismatch and the reversed pair fail a member the extraction from a file
@@ -1538,7 +1547,8 @@ local header's name and accepted on the directory's fails, its data not staged; 
 does a member whose local name ends in a backslash, which the pass takes for a folder,
 when the directory makes it a file with data; and the bomb limits count what the pass
 stages, so a member staged and then not placed can still stop a run under
-`max_entries` or `max_extracted_bytes`, a member the filter skips included.
+`max_extracted_bytes`, or under `max_entries` unless the destination already held its
+name, a member the filter skips included.
 
 #### Scenario: ZIP from a pipe, settled at the end of the pass
 
@@ -1708,11 +1718,13 @@ guard. The counter protects against inode/per-directory/syscall bombs made of ma
 tiny entries and is independent of byte and ratio limits.
 
 Only members that will create disk entries SHALL count: selector exclusions, user
-filter skips, and members dropped before writing do not increment the counter. The
+filter skips, and members dropped before writing, those that `SKIP` or `ERROR` keeps out
+because the destination exists included, do not increment the counter. The
 exception is a ZIP read from a pipe, whose pass stages a file for each member the
 selection may take before the filter runs ("A ZIP extracted from a non-seekable source
 is settled at the end of the pass"): each staged file counts while it is on disk, and
-stops counting if its member is not placed.
+stops counting if its member is not placed. One whose name the destination already
+holds under `SKIP` or `ERROR` counts only if it is placed, up to `max_entries` of them.
 Every written FILE, DIR, SYMLINK, and HARDLINK counts. This is a global resource
 guard and halts even under `OnError.CONTINUE`. The same limit separately bounds the
 symlink rechecks of "Symlink Escape Re-Validated at Extraction Time".
@@ -1804,7 +1816,8 @@ keyed off `ExtractionPolicy`, so the same archive yields the same logical outcom
 rules compose with — and never bypass — the non-bypassable path-safety constraints.
 
 **Collision determinism (O2).** Under `STRICT` and `STANDARD`, the coordinator SHALL track
-a `casefold(NFC(path))` key per written destination, with a trailing dot or space dropped
+a key per written destination that ignores case and Unicode normalization
+(`NFC(casefold(NFD(path)))`), with a trailing dot or space dropped
 from each segment that has other characters (Win32 trims it, so `foo.` and `foo` are one
 file there), and treat a second member resolving to the same key as an existing
 destination on **all** platforms. The key is taken on where
@@ -1838,7 +1851,9 @@ SHALL NOT silently merge distinct members on case-insensitive filesystems: the e
 member's result SHALL be revised to `ExtractionStatus.OVERWRITTEN` so the merge is
 observable in `results`. Under `TRUSTED` the coordinator SHALL key on the exact `Path`
 and defer to the local OS (today's behavior), so genuinely distinct files on a
-case-sensitive filesystem both extract.
+case-sensitive filesystem both extract. `a\x` and `a/x` are distinct there on POSIX. A
+member that a later one replaces at that exact path under `REPLACE` (`/a`, re-rooted,
+then `a`) is still revised to `OVERWRITTEN`, as a directory is, with no collision event.
 
 `OverwritePolicy` SHALL add a `RENAME` member that extracts a colliding entry under a
 deterministic derived name, using the same collision key, for archives with intentional
