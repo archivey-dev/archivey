@@ -543,6 +543,7 @@ def test_undecodable_7z_link_target_in_a_pass(tmp_path: Path, streaming: bool) -
 
 
 @requires_binary("7z")
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_7z_link_target_without_its_codec_keeps_the_listing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

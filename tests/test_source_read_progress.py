@@ -1592,3 +1592,23 @@ def test_a_stop_holds_for_replayed_bytes_of_a_piped_url_source() -> None:
             piped.read(10)
     finally:
         piped.close()
+
+
+def test_a_read_left_for_later_takes_no_lock() -> None:
+    """Garbage collection can close a stream inside any allocation, the reporter's own
+    under its lock included. The close leaves its reads there and must not wait."""
+    seen: list[int] = []
+    reporter = SourceReadReporter(lambda p: seen.append(p.bytes_read), None, None, 1)
+
+    def close_in_a_collection() -> None:
+        reporter.read_later(5, 5)
+        reporter.read_later(9, 4)
+
+    with reporter._lock:
+        thread = threading.Thread(target=close_in_a_collection, daemon=True)
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive()
+    assert seen == []
+    reporter.read(10, 1)
+    assert seen == [5, 9, 10]

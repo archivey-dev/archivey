@@ -1303,23 +1303,21 @@ def _rar5_file(
     name: str,
     payload: bytes,
     *,
-    padded: bool = False,
+    tail: bytes = b"",
     blake2sp: bool | bytes = False,
 ) -> bytes:
     """A stored RAR5 FILE header and its data, with a CRC32 or a BLAKE2sp digest.
 
     ``blake2sp`` may be the digest itself: the pure-Python hasher takes about two
-    seconds per MiB. With ``padded``, the header's extra area holds one padding
-    byte. The native walk permits this byte, and RARLAB unrar tests the complete
-    member successfully.
+    seconds per MiB. ``tail`` ends the header's extra area: a byte of padding there is
+    no record, and RARLAB unrar tests the complete member successfully.
     """
     extra = b""
     if blake2sp:
         digest = blake2sp if isinstance(blake2sp, bytes) else blake2sp_digest(payload)
         record = _rar5_vint(2) + _rar5_vint(0) + digest  # HASH, BLAKE2sp
         extra += _rar5_vint(len(record)) + record
-    if padded:
-        extra += b"\x00"
+    extra += tail
     fields = (
         _rar5_vint(0 if blake2sp else 4)  # file flags: CRC32 unless BLAKE2sp
         + _rar5_vint(len(payload))
@@ -1511,14 +1509,17 @@ def test_a_volume_thread_failure_still_raises_from_close() -> None:
     not unrar_reads_from_pipes(), reason="requires RARLAB unrar 7.00 or later"
 )
 @requires_unrar_cli()
-@pytest.mark.xfail(
-    strict=True,
-    raises=CorruptionError,
-    reason="R2: Splitting a RAR5 member rejects extra-area padding that unrar accepts",
+@pytest.mark.parametrize("blake2sp", [False, True], ids=["crc32", "blake2sp"])
+@pytest.mark.parametrize(
+    "tail",
+    [b"\x00", b"\x80", b"\x01\x80"],
+    ids=["padding", "size-cut", "type-cut"],
 )
-def test_extra_area_padding_survives_a_rolling_volume_split(tmp_path: Path) -> None:
+def test_extra_area_padding_survives_a_rolling_volume_split(
+    tail: bytes, blake2sp: bool, tmp_path: Path
+) -> None:
     payload = bytes(range(251)) * 40
-    raw = _rar5_archive(_rar5_file("a", payload, padded=True))
+    raw = _rar5_archive(_rar5_file("a", payload, blake2sp=blake2sp, tail=tail))
     path = tmp_path / "padded.rar"
     path.write_bytes(raw)
     subprocess.run(

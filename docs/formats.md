@@ -476,10 +476,13 @@ Microsoft cabinets: Windows updates and drivers, the payloads inside many instal
 `makecab` and `gcab` write. Cabinets need nothing extra: MSZIP is read with Python's `zlib`, and
 LZX is decoded by archivey itself, in Python, at a few megabytes a second.
 
-- **Supported:** stored, MSZIP and LZX folders.
+- **Supported:** stored, MSZIP and LZX folders, and cabinets split across several files.
 - **Not supported:** Quantum-compressed members are listed, and reading one raises
-  `UnsupportedFeatureError`. A cabinet split across several files (`file.cab`, `file2.cab`) raises
-  `UnsupportedFeatureError` at open.
+  `UnsupportedFeatureError`.
+- **Split cabinets:** open any one file of the set (`disk1.cab`, `disk2.cab`), and archivey finds
+  the others beside it by the names their headers give. If the files were renamed, pass them as a
+  list, in order. With one missing, `members()` raises `TruncatedError` naming it, and the files
+  that don't need it still read.
 - **Solid folders:** a cabinet groups its files into folders, each one compressed stream.
   Reaching a file decodes its folder from the start. Reading the files in listed order, as
   `stream_members()` does, decodes each folder once.
@@ -582,7 +585,9 @@ compressor (`.cpio.gz`, …) one after another, as in a compressed TAR.
   `always_probe_content=True`.
 - **Hard links:** names that share a device and inode are one file. newc and crc store the data
   with the last name, so archivey lists that name first and the others right after it as
-  `HARDLINK` members.
+  `HARDLINK` members. binary and odc store the data with every name, but cut the inode number
+  short, so two files can share one: when their size, mode, owner or time differs, archivey lists
+  both as files.
 - **Endings:** an archive cut before its trailer raises `TruncatedError`.
 
 The [CPIO development
