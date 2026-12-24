@@ -403,6 +403,8 @@ def test_an_unlisted_backend_exception_propagates(memfs: Any) -> None:
         "ftp://u@h/x#y",
         "htps://user:s3c#ret@host/a.zip",
         "ftp://user:s3c/ret@host/a.zip",
+        "ftp://a@b:s3c#ret@host/a.zip",
+        "https://host?next=a@b.com",
         "https://[::1]:8080/pkg@v1/a.zip",
     ],
 )

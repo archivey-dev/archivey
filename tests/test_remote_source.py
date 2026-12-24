@@ -712,6 +712,10 @@ def _assert_no_secret(text: str) -> None:
         ("htps://user:s3c#r?et@host/a@b.zip", "htps://host/a@b.zip"),
         ("ftp://user:s3c/ret@host/a.zip", "ftp://host/a.zip"),
         ("ftp://user:s3]c/ret@host/a.zip", "ftp://host/a.zip"),
+        ("ftp://a@b:s3c#ret@host/a.zip", "ftp://host/a.zip"),
+        # An "@" after the host is no user part.
+        ("https://host?next=a@b.com", "https://host"),
+        ("s3://bucket?v=a@b", "s3://bucket?v=a@b"),
         ("https://host:8080/pkg@v1/a.zip", "https://host:8080/pkg@v1/a.zip"),
         ("https://[::1]:8080/pkg@v1/a.zip", "https://[::1]:8080/pkg@v1/a.zip"),
         ("https://[fe80::a]/pkg@v1/a.zip", "https://[fe80::a]/pkg@v1/a.zip"),
