@@ -18,7 +18,7 @@ Registers keep the status — this page states the behaviour and links the row.
 | Core dependencies | None to list an unencrypted archive. Compressed member data needs RARLAB `unrar` or `rar` **6.0 or later** on `PATH` (§1), or, by default, `unar` 1.10+ when no RARLAB binary is found (§3). Stored encrypted members need `cryptography` instead |
 | Optional | `[recommended]` (`cryptography`): header decryption, RAR3/RAR4 and RAR5 alike. BLAKE2sp needs nothing — stdlib `hashlib` |
 | Refuses | Non-seekable sources without RARLAB `unrar` 7.00 or later, and a volume set from one (§2.6) · a non-RARLAB `unrar`/`rar` (no fallback to `7z` / `bsdtar` / `unrar-free`; `unar` when no RARLAB binary is found, unless `RarOptions(decompressor="unrar")`) · with `unar`: encrypted RAR 2.x-4.x data and, in a solid archive, compressed members after it in the same solid stream, a non-ASCII password, a header-encrypted RAR5 volume set, RAR5 solid members after an empty entry, RAR 1.5 compression, a prefixed multi-volume set · a RARLAB binary older than 6.0, or one whose banner version cannot be parsed · a later volume opened without its first · a member that can only be read in place in the original archive (a RAR4 member past 4 GiB, a solid chain with unreachable data) when its name is not plain enough to select it alone (§2.3); a large member on a path source whose name is not plain is copied instead, and refused (`ResourceLimitError`) only when that copy is over `SpoolLimits.max_bytes` · a member whose dictionary, as the chosen program allocates it, is over `DecoderLimits.max_decoder_memory` (`ResourceLimitError`, §7) · writing |
-| Contract | Archives behind a program, encrypted headers, file versions, compression versions, damage and the end of the archive: [Guarantees](#guarantees) below. Everything else, volume sets included: the [`format-rar`](../../openspec/specs/format-rar/spec.md) spec |
+| Contract | Archives behind a program, encrypted headers, file versions, archives of old RAR versions, compression methods and versions, damage and the end of the archive: [Guarantees](#guarantees) below. Everything else, volume sets included: the [`format-rar`](../../openspec/specs/format-rar/spec.md) spec |
 
 **Two things a reader might expect and will not find.** Nothing amortizes repeated
 random reads of a solid archive: there is no `unrar x` anywhere in `src/`, so every
@@ -1210,7 +1210,8 @@ one that continues it, by the members' own solid flags.
 1. The versions that can be read are 0 and 1 in RAR5, and 13 to 29 in RAR 1.5-4.
 2. A stored member reads, whatever version it declares.
 3. In a solid archive, a compressed member after one with an unknown version in the same
-   solid stream raises `UnsupportedFeatureError` too, and the message names that member.
+   solid stream raises `UnsupportedFeatureError` too, and the message names the member
+   with the unknown version.
 4. A member of a later solid stream reads, with one exception. When `unrar` has to read
    the original archive with an include mask (below), and the archive's main header has
    the solid bit, `unrar` decodes from the archive's start, so every later compressed

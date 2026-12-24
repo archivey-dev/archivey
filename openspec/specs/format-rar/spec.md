@@ -14,12 +14,12 @@ This native-metadata/system-decompressor split follows the `archivey-dev`
 of scope because RAR compression is proprietary and `unrar` is the reference
 implementation.
 
-An archive behind a program, encrypted headers, file versions, unknown compression
-methods and versions, what an archive that is cut short or damaged gives, and what is
-reported about its end are not in this spec: the Guarantees section of
-[`dev-docs/formats/rar.md`](../../../dev-docs/formats/rar.md) is the contract for them.
-A volume that is missing is here, and so is a header record of a service block (a
-comment or the quick-open index).
+An archive behind a program, encrypted headers, file versions, archives of old RAR
+versions, unknown compression methods and versions, what an archive that is cut short or
+damaged gives, and what is reported about its end are not in this spec: the Guarantees
+section of [`dev-docs/formats/rar.md`](../../../dev-docs/formats/rar.md) is the contract
+for them. A volume that is missing is here, and so is a header record of a service block
+(a comment or the quick-open index).
 
 ## Related specs
 
@@ -646,9 +646,10 @@ can and raise at the first that cannot. This matches `unrar` 7.00: from before a
 after it, it skips the member continued from the gap ("You need to start extraction
 from a previous volume") and tests the rest. A lone volume 1, as a stream or a path, is
 such a set, and so is a lone later volume opened by path. A later volume opened as a
-stream has no name to number it: alone it SHALL raise `UnsupportedFeatureError`, never
-join its members to anything. Archive-level data only
-volume 1 carries (the archive comment, an SFX stub) is absent when volume 1 is.
+stream has no name to number it: alone, when its headers mark it as a later volume, it
+SHALL raise `UnsupportedFeatureError`. Its members SHALL never be joined to anything.
+Archive-level data only volume 1 carries (the archive comment, an SFX stub) is absent
+when volume 1 is.
 
 #### Scenario: Missing middle or first volume
 
