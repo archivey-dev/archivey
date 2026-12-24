@@ -13,14 +13,12 @@ first.
 
 from __future__ import annotations
 
+import threading
+from bisect import bisect_right
 from dataclasses import dataclass
 from typing import BinaryIO
 
-from archivey.internal.streams.decompressor_stream import (
-    MAX_SEEK_POINTS,
-    SeekPoint,
-    spaced_subset,
-)
+from archivey.internal.streams.decompressor_stream import SeekPoint
 from archivey.internal.streams.streamtools.binaryio import read_exact
 
 # Decoded bytes that are cheaper to decode than to look for a restart in, so also the
@@ -46,13 +44,13 @@ _LONGEST_HEADER = 5  # The bytes with sizes in them; a properties byte may follo
 
 @dataclass(frozen=True)
 class _Walk:
-    """How far the chunk chain was followed, and the restarts on the way."""
+    """How far the chunk chain was followed."""
 
-    points: tuple[SeekPoint, ...] = ()
+    last: SeekPoint  # The last point kept.
     compressed: int = 0
     decompressed: int = 0
     chunks: int = 0
-    spacing: int = MIN_RESTART_DISTANCE
+    count: int = 0  # Points kept.
     # No later chunk is looked at: the chain ended, broke, or has tiny chunks.
     done: bool = False
 
@@ -60,49 +58,56 @@ class _Walk:
 class Lzma2Restarts:
     """The restart points of one LZMA2 stream, found as far as they are asked for.
 
-    One object serves every decoder of the same bytes, on any thread: a walk goes on
-    from a copy of the state and publishes the result in one assignment, so two walks at
-    once repeat work and lose nothing. A chain that breaks keeps the points before the
-    break, and the decode from the last of them raises what a decode from the start
-    raises there.
+    One object serves every decoder of the same bytes, on any thread. A walk reads the
+    source under no lock and publishes what it found if no other did meanwhile, so two
+    walks at once repeat work and lose nothing. A chain that breaks keeps the points
+    before the break, and the decode from the last of them raises what a decode from the
+    start raises there.
+
+    A lookup costs the same however many points are known: every open makes one.
     """
 
     def __init__(self) -> None:
-        self._walk = _Walk()
+        self._walk = _Walk(_START)
+        self._points: list[SeekPoint] = []  # Only grows; ``_walk.count`` are valid.
+        self._publish = threading.Lock()
 
-    def points_to(self, source: BinaryIO, target: int) -> tuple[SeekPoint, ...]:
-        """The points found, at least up to decoded offset ``target``.
+    def nearest(self, source: BinaryIO, target: int) -> SeekPoint | None:
+        """The last restart at or before decoded offset ``target``, if there is one.
 
         ``source`` holds the stream's packed bytes from offset 0. The walk moves it and
         does not put it back; only chunk headers are read.
         """
         walk = self._walk
-        last = walk.points[-1].decompressed_offset if walk.points else 0
         # Nearer than that to the last point, no other is kept.
-        if (
+        while (
             not walk.done
             and walk.decompressed <= target
-            and target - last >= walk.spacing
+            and target - walk.last.decompressed_offset >= MIN_RESTART_DISTANCE
         ):
-            walk = _walk_on(walk, source, target)
-            if walk.compressed > self._walk.compressed or walk.done:
-                self._walk = walk
-        return walk.points
+            further, points = _walk_on(walk, source, target)
+            with self._publish:
+                if self._walk is walk:
+                    self._points[walk.count :] = points
+                    self._walk = further
+            walk = self._walk
+        index = bisect_right(
+            self._points,
+            target,
+            hi=walk.count,
+            key=lambda point: point.decompressed_offset,
+        )
+        return self._points[index - 1] if index else None
 
-    def nearest(self, source: BinaryIO, target: int) -> int:
-        """The last restart at or before ``target``, or 0; see :meth:`points_to`."""
-        found = 0
-        for point in self.points_to(source, target):
-            if point.decompressed_offset > target:
-                break
-            found = point.decompressed_offset
-        return found
 
-
-def _walk_on(walk: _Walk, source: BinaryIO, target: int) -> _Walk:
-    points = list(walk.points)
+def _walk_on(
+    walk: _Walk, source: BinaryIO, target: int
+) -> tuple[_Walk, list[SeekPoint]]:
+    """Follow the chain past ``target``; the points found on the way are new ones."""
+    points: list[SeekPoint] = []
+    last = walk.last
     compressed, decompressed = walk.compressed, walk.decompressed
-    chunks, spacing = walk.chunks, walk.spacing
+    chunks = walk.chunks
     done = False
     while decompressed <= target:
         if chunks > _CHUNK_SLACK + compressed // _PACKED_PER_CHUNK:
@@ -122,19 +127,15 @@ def _walk_on(walk: _Walk, source: BinaryIO, target: int) -> _Walk:
             # The end byte, no chunk header, or the end of the source.
             done = True
             break
-        last = points[-1] if points else _START
         if (
             (control == 1 or control >= 0xE0)
-            and decompressed - last.decompressed_offset >= spacing
+            and decompressed - last.decompressed_offset >= MIN_RESTART_DISTANCE
             and compressed - last.compressed_offset >= _PACKED_PER_POINT
         ):
-            points.append(SeekPoint(decompressed, compressed))
-            if len(points) > MAX_SEEK_POINTS:
-                spacing *= 2
-                points = spaced_subset(
-                    points, lambda point: point.decompressed_offset, spacing
-                )
+            last = SeekPoint(decompressed, compressed)
+            points.append(last)
         compressed += packed
         decompressed += unpacked
         chunks += 1
-    return _Walk(tuple(points), compressed, decompressed, chunks, spacing, done)
+    count = walk.count + len(points)
+    return _Walk(last, compressed, decompressed, chunks, count, done), points

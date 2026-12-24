@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import contextlib
 import io
+import lzma
 import random
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from itertools import pairwise
 from typing import BinaryIO, cast
 
@@ -17,6 +19,7 @@ from archivey.config import DecoderLimits
 from archivey.diagnostics import SolidReopenContext, StreamRewindContext
 from archivey.exceptions import ArchiveyError
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
+from archivey.internal.config import StreamConfig
 from archivey.internal.measurement import enable_measurement
 from archivey.internal.streams.codecs import lzma2_restarts
 from archivey.internal.streams.codecs.base import Codec, CodecParams
@@ -25,6 +28,7 @@ from archivey.internal.streams.codecs.lzma2_restarts import (
     Lzma2Restarts,
 )
 from archivey.internal.streams.codecs.registry import open_codec_stream
+from archivey.internal.streams.decompressor_stream import SeekPoint
 from tests.conftest import run_7z
 from tests.sevenzip_salvage_util import (
     PASSWORD,
@@ -97,7 +101,7 @@ def test_reading_in_order_reads_each_chunk_header_once(
 
     def spy(walk, source: BinaryIO, target: int):
         found = real(walk, source, target)
-        walks.append((walk.compressed, found.compressed))
+        walks.append((walk.compressed, found[0].compressed))
         return found
 
     monkeypatch.setattr(lzma2_restarts, "_walk_on", spy)
@@ -240,8 +244,9 @@ def test_a_damaged_chunk_header_never_changes_the_bytes_read(seed: int) -> None:
 
 
 def _points(data: bytes, target: int) -> list[int]:
-    points = Lzma2Restarts().points_to(io.BytesIO(data), target)
-    return [point.decompressed_offset for point in points]
+    restarts = Lzma2Restarts()
+    restarts.nearest(io.BytesIO(data), target)
+    return [point.decompressed_offset for point in restarts._points]
 
 
 def test_the_walk_stops_at_the_target() -> None:
@@ -267,9 +272,9 @@ def test_a_chain_of_tiny_chunks_is_given_up_on() -> None:
 
     source = Source(chunk * 100_000 + b"\x00")
     restarts = Lzma2Restarts()
-    assert restarts.points_to(source, 1 << 30) == ()
+    assert restarts.nearest(source, 1 << 30) is None
     assert Source.seeks < 2000
-    restarts.points_to(source, 1 << 30)
+    restarts.nearest(source, 1 << 30)
     assert Source.seeks < 2000
 
 
@@ -292,17 +297,72 @@ def test_the_walk_costs_what_the_packed_bytes_allow(chunk: bytes) -> None:
 
     packed = chunk * (3_000_000 // len(chunk)) + b"\x00"
     source = Source(packed)
-    points = Lzma2Restarts().points_to(source, 1 << 62)
+    restarts = Lzma2Restarts()
+    restarts.nearest(source, 1 << 62)
     assert source.seeks <= 300 + len(packed) // 256
-    assert len(points) <= len(packed) // 1024
+    assert len(restarts._points) <= len(packed) // 1024
 
 
-def test_points_are_thinned_past_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(lzma2_restarts, "MAX_SEEK_POINTS", 8)
-    block = lzma2_stream(random.Random(0).randbytes(2048) * 512)[:-1]
-    points = _points(block * 100 + b"\x00", 1 << 40)
-    assert 4 <= len(points) <= 8
-    assert all(point % MIN_RESTART_DISTANCE == 0 for point in points)
+# 1,030 packed bytes that claim 2 MiB: as many restarts as the packed bytes allow.
+_CLAIMS = b"\xff\xff\xff\x03\xff\x5d" + bytes(1024)
+_CLAIMED = 2 << 20
+
+
+def test_an_open_costs_the_same_however_many_restarts_there_are(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Counts the offsets read from points, in walks and in lookups."""
+    count = 5000
+    source = io.BytesIO(_CLAIMS * count + b"\x00")
+    reads = 0
+
+    class Counted(SeekPoint):
+        def __getattribute__(self, name: str) -> object:
+            nonlocal reads
+            reads += name == "decompressed_offset"
+            return super().__getattribute__(name)
+
+    monkeypatch.setattr(lzma2_restarts, "SeekPoint", Counted)
+    restarts = Lzma2Restarts()
+    for target in range(_CLAIMED, count * _CLAIMED, _CLAIMED):  # Each walks on.
+        point = restarts.nearest(source, target)
+        assert point is not None and point.decompressed_offset == target
+    assert len(restarts._points) == count - 1
+    assert reads < 30 * count
+
+    reads = 0
+    stream = open_codec_stream(
+        Codec.LZMA2,
+        source,
+        params=CodecParams(
+            filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 1 << 20}],
+            restarts=restarts,
+        ),
+        config=StreamConfig(seekable=True),
+    )
+    stream.seek((count - 1) * _CLAIMED)
+    assert reads < 100
+
+
+def test_threads_that_walk_at_once_agree() -> None:
+    count = 2000
+    data = _CLAIMS * count + b"\x00"
+    restarts = Lzma2Restarts()
+
+    def lookups(seed: int) -> None:
+        source = io.BytesIO(data)
+        rng = random.Random(seed)
+        top = 1
+        while top < count - 1:
+            top = min(count - 1, top + rng.randrange(1, 40))
+            index = rng.randrange(1, top + 1)
+            for at in (top, index):
+                point = restarts.nearest(source, at * _CLAIMED + 5)
+                assert point == SeekPoint(at * _CLAIMED, at * len(_CLAIMS))
+
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(lookups, range(6)))
+    assert len(restarts._points) == count - 1
 
 
 @requires_7zip
