@@ -21,7 +21,7 @@ from archivey.detection import DetectionConfidence
 from archivey.exceptions import FormatDetectionError
 from archivey.internal.hint_checks import arj_main_header, binary_cpio, lha_member
 from archivey.internal.sfx import HitOutcome
-from tests.arj_util import archive as arj_archive
+from tests.arj_util import archive as arj_archive, header as arj_header
 from tests.conftest import requires
 from tests.lha_util import Member, archive as lha_archive
 from tests.pe_build import pe_file
@@ -164,7 +164,27 @@ def test_a_program_with_arjs_two_bytes_by_chance_is_no_arj() -> None:
     assert info.payload_offset == len(pe_file(0x1000, payload=bytes(image[: 1 << 20])))
 
 
-@pytest.mark.parametrize("damage", ["size", "crc", "type"])
+def _arj_verdict(data: bytes, remaining: int | None) -> HitOutcome:
+    return arj_main_header(lambda n: data[:n], remaining)
+
+
+def test_the_arj_check_reads_the_extended_headers() -> None:
+    """The reader refuses an archive whose main header has a bad one."""
+    data = arj_header(b"a.arj", file_type=2, extended=(b"first", b"second" * 99))
+    assert _arj_verdict(data, len(data)) is HitOutcome.VALID
+    assert _arj_verdict(data, None) is HitOutcome.VALID
+    for name in (b"first", b"second"):
+        broken = data.replace(name, name[::-1], 1)
+        assert _arj_verdict(broken, len(data)) is HitOutcome.NOT_THIS_FORMAT
+    cut = data[:-20]
+    assert _arj_verdict(cut, len(cut)) is HitOutcome.DAMAGED
+    assert _arj_verdict(cut, None) is HitOutcome.NOT_THIS_FORMAT
+    # A chain past what the check may peek.
+    data = arj_header(b"a.arj", file_type=2, extended=(bytes(60_000),) * 3)
+    assert _arj_verdict(data, len(data)) is HitOutcome.NOT_THIS_FORMAT
+
+
+@pytest.mark.parametrize("damage", ["size", "crc", "type", "name"])
 def test_the_arj_check_refuses_a_header_that_does_not_hold(damage: str) -> None:
     data = bytearray(_ARJ)
     size = int.from_bytes(data[2:4], "little")
@@ -177,8 +197,11 @@ def test_the_arj_check_refuses_a_header_that_does_not_hold(damage: str) -> None:
         data[2:4] = (2601).to_bytes(2, "little")
     elif damage == "crc":
         data[4 + size] ^= 1
-    else:  # a member's header
-        data[4 + 6] = 0
+    else:
+        if damage == "type":  # a member's header
+            data[4 + 6] = 0
+        else:  # no NUL after the name
+            data[4 + data[4] : 4 + size] = b"x" * (size - data[4])
         data[4 + size : 8 + size] = zlib.crc32(data[4 : 4 + size]).to_bytes(4, "little")
     assert verdict() is HitOutcome.NOT_THIS_FORMAT
 

@@ -192,8 +192,10 @@ def _lha_long_end(
 def arj_main_header(
     peek_more: Callable[[int], bytes], remaining: int | None
 ) -> HitOutcome:
-    """Whether an ARJ main header starts at the candidate: its size, its CRC-32, and
-    its file type (2, where a member's header has another).
+    """Whether an ARJ main header starts at the candidate: its size, its CRC-32, its
+    file type (2, where a member's header has another), the end of its name, and the
+    CRC-32 of each extended header after it. One that fails any of these the reader
+    refuses, so it must not end the scan ahead of an archive that opens.
 
     The signature is two bytes, which any program holds by chance. The CRC-32 leaves
     them a chance of 1 in 2^32, so, unlike LHA's 8-bit sum, one header is enough. A
@@ -204,14 +206,28 @@ def arj_main_header(
         size = int.from_bytes(source.read_exact(0, 4)[2:], "little")
         if not 30 <= size <= 2600:
             return HitOutcome.NOT_THIS_FORMAT
-        raw = source.read_exact(4, size + 4)
+        body = _arj_block(source, 4, size)
+        if body is None or body[6] != 2 or not 30 <= body[0] <= size:
+            return HitOutcome.NOT_THIS_FORMAT
+        if b"\0" not in body[body[0] :]:
+            return HitOutcome.NOT_THIS_FORMAT
+        # Each extended header: its size in two bytes (0 ends them), then as the main
+        # one. The peek's own bound (``VALIDATOR_PEEK_MAX``) ends a long chain.
+        pos = 4 + size + 4
+        while length := int.from_bytes(source.read_exact(pos, 2), "little"):
+            if _arj_block(source, pos + 2, length) is None:
+                return HitOutcome.NOT_THIS_FORMAT
+            pos += 2 + length + 4
     except ShortPeek:
         return HitOutcome.NOT_THIS_FORMAT
     except TruncatedError:
         return HitOutcome.DAMAGED
-    body = raw[:size]
-    if zlib.crc32(body) != int.from_bytes(raw[size:], "little"):
-        return HitOutcome.NOT_THIS_FORMAT
-    if body[6] != 2 or not 30 <= body[0] <= size:
-        return HitOutcome.NOT_THIS_FORMAT
     return HitOutcome.VALID
+
+
+def _arj_block(source: PeekSource, at: int, size: int) -> bytes | None:
+    """The ``size`` bytes at ``at``, or ``None`` when the CRC-32 after them is not
+    theirs."""
+    raw = source.read_exact(at, size + 4)
+    body = raw[:size]
+    return body if zlib.crc32(body) == int.from_bytes(raw[size:], "little") else None

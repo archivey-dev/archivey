@@ -114,14 +114,15 @@ and file type then confirm it at open, so another file that starts with `60 EA` 
 ARJSFX, ARJSFXV or ARJSFXJR, DOS `MZ` programs (no PE header) from ARJ for DOS, ELF ones
 from ARJ for Unix. No DOS ARJ module is a `.COM`. The needle is `60 EA` at offset 0, and
 `arj_main_header` (`internal/hint_checks.py`) the check: the header there must pass its
-size bounds and its CRC-32, have a fixed part that fits, and be file type 2. Its
-extended headers are the reader's to check. The CRC-32 leaves a stub's stray `60 EA` a
-chance of 1 in 2^32, so, unlike LHA's, the check does not walk on to the members. A main
-header the source ends inside is `DAMAGED`. The scan is archivey's, not the package's,
-as for [LHA](lha.md#26-self-extracting-archives): when byte 0 is not `60 EA`, archivey
-runs it (overlay start first) before it opens the reader, so `format="arj"` opens what
-detection finds; a scan that finds only decoys falls back to the first, as RAR and 7z
-do, and the error names what is wrong there.
+size bounds and its CRC-32, have a fixed part that fits and a name that ends, and be
+file type 2, and each extended header after it must pass its CRC-32: a header that the
+reader would refuse must not end the scan ahead of a whole archive. The CRC-32 leaves a
+stub's stray `60 EA` a chance of 1 in 2^32, so, unlike LHA's, the check does not walk on
+to the members. A main header the source ends inside is `DAMAGED`. The scan is
+archivey's, not the package's, as for [LHA](lha.md#26-self-extracting-archives): when
+byte 0 is not `60 EA`, archivey runs it (overlay start first) before it opens the
+reader, so `format="arj"` opens what detection finds; a scan that finds only decoys
+falls back to the first, as RAR and 7z do, and the error names what is wrong there.
 
 Measured once (2026-11-11): ARJ 2.41a's own distribution, `arj241a.exe` (a DOS ARJSFX
 stub, the archive at byte 16 959, an ARJ-SECURITY envelope after it, from the IF Archive),
