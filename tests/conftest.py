@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import functools
+import gc
 import importlib.util
 import os
 import re
@@ -660,3 +661,15 @@ def no_rolling_volumes(monkeypatch: pytest.MonkeyPatch) -> None:
     from archivey.internal.backends.rar.reader import RarReader
 
     monkeypatch.setattr(RarReader, "_rolling_ok", lambda self: False)
+
+
+@pytest.fixture
+def no_old_garbage() -> None:
+    """Collect what earlier tests left, before a test that checks an object is freed.
+
+    An old object whose finalizer raises, collected while this test runs, gives pytest
+    a traceback to report. Its frame refers to the frame that was running (seen on
+    CPython 3.15), so the test's own locals stay alive until pytest drops it.
+    """
+    for _ in range(3):  # PyPy can need more than one
+        gc.collect()

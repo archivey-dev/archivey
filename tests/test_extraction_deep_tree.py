@@ -16,6 +16,7 @@ import stat
 import subprocess
 import tarfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -264,9 +265,9 @@ def test_a_deep_chain_of_implied_directories_is_resolved_once_per_level(
     walks: list[str] = []
     real_walk = filters_module._realpath_posix
 
-    def counted(path: str, asked: str, *, start: str = "") -> str:
+    def counted(path: str, asked: str, **options: Any) -> str:
         walks.append(path)
-        return real_walk(path, asked, start=start)
+        return real_walk(path, asked, **options)
 
     monkeypatch.setattr(filters_module, "_realpath_posix", counted)
     statuses = _extract(

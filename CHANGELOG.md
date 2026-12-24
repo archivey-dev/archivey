@@ -15,10 +15,12 @@ line. How to write the entry: see
 
 ### Added
 
-- `ArchiveyConfig(fallback_encoding="auto")` guesses the encoding of member names that
-  are not valid UTF-8, for each archive, from the names in it. It works best on scripts
-  other than Latin (Japanese, Chinese, Korean, Russian). `member.name_encoding` says
-  what it guessed, and the default is unchanged.
+- Salvage mode (`ArchiveyConfig(salvage=SalvageLimits())`, `--salvage`) reads ZIP. It
+  lists the members past damage in a ZIP with no usable index, and in an undamaged ZIP
+  the members its index leaves out, such as those of an archive another one was appended
+  to. The members an undamaged index leaves out carry the new
+  `DiagnosticCode.MEMBER_HIDDEN`, and nothing is raised for them; members past damage
+  carry `MEMBER_FOUND_BY_SCAN`, as for the other formats.
 - Salvage mode reads a damaged `.bz2` or multi-block `.xz` file past the damage: each
   part that decodes again is listed as its own member (`data.txt.segment-0002`), flagged
   `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too,
@@ -97,9 +99,22 @@ line. How to write the entry: see
   `ArchiveInfo.extra`: `ZipExtra.COMPRESS_TYPE`, `DebExtra.PACKAGE` and so on in
   `archivey.types`. A type checker knows the value's type from a subscript and, new,
   from `.get()`. A plugin makes its own and lists them in its handler's `extra_keys`.
+- `ArchiveyConfig(fallback_encoding="auto")` guesses the encoding of member names that
+  are not valid UTF-8, for each archive, from the names in it. It works best on scripts
+  other than Latin (Japanese, Chinese, Korean, Russian). `member.name_encoding` says
+  what it guessed, and the default is unchanged.
 
 ### Changed
 
+- Bytes after the end of a cabinet, a XAR or a macOS `.pkg` are reported as
+  `ARCHIVE_TRAILING_DATA`, so `DiagnosticPolicy.STRICT` refuses such a file. The
+  signature of a signed cabinet and the ticket stapled to a notarized package are not
+  counted.
+- A XAR that lists one name twice reports `MEMBER_NAME_DUPLICATE_UNEXPECTED`, as a
+  cabinet does, and `STRICT` refuses it. Two directories with one name are not reported.
+- In a binary or odc CPIO, a file that shares its inode number with an earlier one but
+  has another size, mode, owner or time is listed as a file with its own data. It was
+  listed as a hard link to the earlier file, whose data it then gave.
 - A macOS package (`.pkg`, `.xip`) reports `ListingCost.REQUIRES_DECOMPRESSION`, where
   it reported `REQUIRES_SCANNING`: its files are listed from inside its payloads, which
   are normally compressed. A package with uncompressed payloads, or with none, reports it

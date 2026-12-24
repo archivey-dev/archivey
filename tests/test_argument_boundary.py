@@ -1259,6 +1259,21 @@ _BUILTIN_CASES: list[tuple[str, Callable[[Path, Path], Any], type[Exception]]] =
         ValueError,
     ),
     (
+        "open_archive(encoding='utf-8\\0')",
+        lambda a, t: open_archive(a, encoding="utf-8\0"),
+        ValueError,
+    ),
+    (
+        "open_archive(encoding='\\ud800')",
+        lambda a, t: open_archive(a, encoding="\ud800"),
+        ValueError,
+    ),
+    (
+        "ArchiveyConfig(fallback_encoding='utf-8\\0')",
+        lambda a, t: ArchiveyConfig(fallback_encoding="utf-8\0"),
+        ValueError,
+    ),
+    (
         "open_archive(format='nonsense')",
         lambda a, t: open_archive(a, format="nonsense"),
         ValueError,

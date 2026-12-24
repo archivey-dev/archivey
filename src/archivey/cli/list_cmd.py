@@ -21,7 +21,11 @@ from archivey.diagnostics import Diagnostic, DiagnosticCode, SalvageScanContext
 
 # The codes salvage marks a member it found with; the context names the member.
 _FOUND_CODES = frozenset(
-    {DiagnosticCode.MEMBER_FOUND_BY_SCAN, DiagnosticCode.MEMBER_NAME_UNKNOWN}
+    {
+        DiagnosticCode.MEMBER_FOUND_BY_SCAN,
+        DiagnosticCode.MEMBER_NAME_UNKNOWN,
+        DiagnosticCode.MEMBER_HIDDEN,
+    }
 )
 
 

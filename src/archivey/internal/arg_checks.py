@@ -220,7 +220,8 @@ def check_encoding(value: object, *, call: str) -> None:
     )
     try:
         info = codecs.lookup(value)
-    except LookupError:
+    except (LookupError, ValueError):
+        # A NUL or a lone surrogate in the name is a ``ValueError`` of the lookup's own.
         raise _UsageValueError(
             f"{call} got {value!r}, which is not a codec Python knows. {advice}"
         ) from None
