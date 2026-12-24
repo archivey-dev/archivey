@@ -204,10 +204,15 @@ class _FilterStage:
     filter id: ``BranchFilterDecoder`` decodes ARM64 and RISC-V (archivey-speedups or
     Python), and ``FilterDecoder`` runs every other filter through liblzma over its own
     LZMA2 framing.
+
+    ``pack_size`` is the coder's input length where the stage before may give more: an
+    AES stage gives its padding too, which can complete an instruction the data ends
+    inside, and the filter would convert it. ``None`` where the input ends by itself.
     """
 
     lzma_filter: dict
     unpack_size: int
+    pack_size: int | None = None
 
 
 @dataclass
@@ -483,7 +488,15 @@ def _plan_lzma_family(
     while index < len(run):
         if not _is_lzma_codec(run[index]):
             # liblzma will not build a raw chain without an LZMA1/LZMA2 terminator.
-            stages.append(_filter_stage(run[index], unpack_sizes[index]))
+            # Only the first coder of the run can follow an AES coder: the others read
+            # a filter or a codec, which end at their size.
+            stages.append(
+                _filter_stage(
+                    run[index],
+                    unpack_sizes[index],
+                    pack_size=input_size if index == 0 else None,
+                )
+            )
             index += 1
             continue
         end = index + 1
@@ -756,13 +769,15 @@ def aes_tail_confirms(
     return len(plain) == AES_BLOCK_SIZE and plain[-padding:] == bytes(padding)
 
 
-def _filter_stage(coder: SevenZipCoder, unpack_size: int) -> _FilterStage:
+def _filter_stage(
+    coder: SevenZipCoder, unpack_size: int, *, pack_size: int | None = None
+) -> _FilterStage:
     method = require(coder.method)
     if not method.is_filter:
         raise UnsupportedFeatureError(
             f"Unsupported 7z filter-only coder {_method_hex(coder.method)}"
         )
-    return _FilterStage(_lzma_filter(coder), unpack_size)
+    return _FilterStage(_lzma_filter(coder), unpack_size, pack_size)
 
 
 def _lzma_chain_stage(
@@ -1047,6 +1062,14 @@ def _execute_stage(
         return out
     if isinstance(stage, _CopyStage):
         return _DecodedPastSizeCheck(stream, size=stage.unpack_size, label="Copy")
+    if stage.pack_size is not None:
+        stream = SlicingStream(
+            stream,
+            length=stage.pack_size,
+            owns_inner=owns_input,
+            probe_source_size=False,
+        )
+        owns_input = True
     return FilterStream(
         stream,
         lzma_filter=stage.lzma_filter,

@@ -136,7 +136,11 @@ and also to a TAR file opened with `streaming=True`: there the error says to ope
 LHA works the same way. When an LHA header fails its checksum, archivey takes the member's size
 from it and goes on if the header at that position is intact, or if the archive ends there. The
 damaged member is listed and records `MEMBER_HEADER_DAMAGED` on each read, and its data is still
-checked against its CRC-16.
+checked against its CRC-16. ARJ does the same, with a CRC-32.
+
+A SquashFS image stores each file's details in its own place, so when some of them are damaged,
+archivey leaves those files out, lists the rest, and then raises an exception that names the first
+one it left out. When a folder's details are damaged, everything inside it is left out too.
 
 Where the format stores a checksum for each member, reading a member from start to end checks it,
 and the read that reaches the end raises if the data is damaged. If you stop early, nothing is

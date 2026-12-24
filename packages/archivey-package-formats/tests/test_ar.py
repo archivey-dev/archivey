@@ -396,6 +396,9 @@ def test_an_empty_archive(tmp_path: Path) -> None:
 _SYMBOL_TABLES = [
     ((b"/", b"\0" * 4), "gnu"),
     ((b"/SYM64/", b"\0" * 8), "gnu"),
+    # Windows libraries: the ARM64EC symbols, and a hash map in the Windows 11 SDK's.
+    ((b"/<ECSYMBOLS>/", b"\0" * 4), "gnu"),
+    ((b"/<XFGHASHMAP>/", b"\0" * 4), "gnu"),
     ((b"__.SYMDEF", b"\0" * 4), "bsd"),
     ((b"__.SYMDEF SORTED", b"\0" * 4), "bsd"),
     ((b"__.SYMDEF_64", b"\0" * 4), "bsd"),

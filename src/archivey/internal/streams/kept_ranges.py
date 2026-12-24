@@ -57,6 +57,7 @@ from archivey.internal.streams.streamtools import DelegatingStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_resume_offset,
     read_blocking,
+    resolve_seek,
     source_byte_size,
 )
 
@@ -617,24 +618,14 @@ class KeptRangesStream(DelegatingStream):
         return here
 
     def _seek_keeping(self, offset: int, whence: int) -> int:
-        if whence == io.SEEK_SET:
-            target = offset
-        elif whence == io.SEEK_CUR:
-            target = self._pos + offset
-        else:
-            size = source_byte_size(self._inner)
-            if size is None:
-                # Find the end by reading to it, keeping what is decoded on the way:
-                # a seek to the end decodes the whole member either way.
-                size = self._reach_end()
-            target = size + offset
-        if target < 0:
-            if whence == io.SEEK_SET:
-                raise ValueError(f"negative seek position {target}")
-            # A relative seek before the start stops at it, as on ``io.BytesIO``.
-            target = 0
-        self._pos = target
-        return target
+        self._pos = resolve_seek(offset, whence, pos=self._pos, end=self._size)
+        return self._pos
+
+    def _size(self) -> int:
+        size = source_byte_size(self._inner)
+        # Found by reading to the end, keeping what is decoded on the way: a seek to
+        # the end decodes the whole member either way.
+        return self._reach_end() if size is None else size
 
     def _reach_end(self) -> int:
         """Decode from the furthest kept or decoded point to the end; the size."""

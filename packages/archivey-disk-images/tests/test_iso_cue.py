@@ -270,6 +270,28 @@ def test_a_mixed_mode_disc_reads_its_data_track(tmp_path: Path) -> None:
 
 
 @requires("pycdlib")
+@pytest.mark.parametrize("sheet", [True, False], ids=["cue", "raw"])
+def test_a_disc_whose_volume_space_is_larger_than_its_track_is_silent(
+    sheet: bool, tmp_path: Path
+) -> None:
+    """Only a plain image is checked for a cut: a data track's volume may count the
+    whole disc. Without ``_report_cut``'s ``CookedSource``/``DiscSource`` guard both
+    cases report ``ARCHIVE_EOF_MARKER_MISSING``."""
+    iso = bytearray(_plain_iso())
+    at = 16 * 2048 + 80  # the primary volume descriptor's volume space size
+    space = int.from_bytes(iso[at : at + 4], "little") + 151
+    iso[at : at + 8] = space.to_bytes(4, "little") + space.to_bytes(4, "big")
+    (tmp_path / "disc.bin").write_bytes(to_raw(bytes(iso)))
+    path = tmp_path / "disc.bin"
+    if sheet:
+        path = tmp_path / "disc.cue"
+        path.write_text(
+            'FILE "disc.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n'
+        )
+    assert _contents(path)["big.dat"] == _PAYLOAD
+
+
+@requires("pycdlib")
 def test_data_past_the_volume_in_its_track_is_trailing_data(tmp_path: Path) -> None:
     (tmp_path / "disc.bin").write_bytes(to_raw(_plain_iso() + b"\x01" * 2048))
     cue = tmp_path / "disc.cue"

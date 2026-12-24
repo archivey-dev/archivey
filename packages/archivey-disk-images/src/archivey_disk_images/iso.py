@@ -297,6 +297,13 @@ _MIN_GPT_HEADER_SIZE = 92
 _MBR_PROTECTIVE = 0xEE
 
 
+# The blocks an image may lack at its end with no report while its files are whole:
+# the padding mkisofs, genisoimage and xorriso add, which the volume space counts. It is
+# there because reads near the end of a CD track can fail (read-ahead, and the run-out
+# blocks of a track-at-once disc), so a copy of a disc can stop inside it.
+_MAX_MISSING_PADDING = 150
+
+
 def _image_end(fp: BinaryIO, *, volume_end: int, image_length: int) -> int:
     """Where an ISO image ends: its volume space or its furthest listed partition.
 
@@ -799,6 +806,7 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
                 self._namespace = "joliet"
             else:
                 self._namespace = "iso9660"
+            self._report_cut()
             self._report_trailing_data()
         except BaseException:
             # No reader is returned for anyone to close, so release the view now. The
@@ -947,6 +955,43 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
             ),
             UnreadSessionContext(
                 archive_name=self._archive_name, format="iso", sector=sector
+            ),
+        )
+
+    def _report_cut(self) -> None:
+        """Report an image that ends before its volume space does, as a partial
+        download leaves it.
+
+        ``ARCHIVE_EOF_MARKER_MISSING`` with ``expected_marker="end_of_volume_space"``:
+        a warning by default, refused under ``DiagnosticPolicy.STRICT``. Up to
+        ``_MAX_MISSING_PADDING`` missing blocks are silent when every file listed in
+        the primary tree is whole. A raw or ``.cue`` image is not checked: it holds
+        tracks of a disc, and what a data track's volume says of the disc's size was
+        not checked against real ones.
+        """
+        volume = self._volume
+        if volume is None or isinstance(self._source, (CookedSource, DiscSource)):
+            return
+        declared = volume.space_size * volume.block_size
+        missing = declared - self._image_length
+        if missing <= 0 or (
+            not volume.data_cut and missing <= _MAX_MISSING_PADDING * volume.block_size
+        ):
+            return
+        self._context.report(
+            DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING,
+            (
+                f"ISO image is cut short: its volume space is {declared} bytes and the "
+                f"file holds {self._image_length}. The listing is what the image "
+                "declares; reading a file past the cut raises TruncatedError."
+            ),
+            ArchiveEofContext(
+                archive_name=self._archive_name,
+                format="iso",
+                expected_marker="end_of_volume_space",
+                expected_bytes=declared,
+                observed_bytes=self._image_length,
+                observed_kind="short",
             ),
         )
 
