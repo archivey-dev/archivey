@@ -65,9 +65,9 @@ def _module(name: str) -> str:
 @each_package
 def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
     """archivey recognises the format from its own copy where the package is missing, so
-    the copy has to be right. ``speedup_codecs`` is archivey's alone, and so are
-    ``probe``, a check of its own that stands in for a signature, and the search behind
-    a stub, which archivey runs itself."""
+    the copy has to be right. ``speedup_codecs`` and ``optional_codecs`` are
+    archivey's alone, and so are ``probe``, a check of its own that stands in for a
+    signature, and the search behind a stub, which archivey runs itself."""
     module = _module(name)
     path = PACKAGES[name] / "src" / module / "archivey-manifest.toml"
     manifest = read_manifest(path.read_bytes(), package=module)
@@ -78,6 +78,7 @@ def test_the_hint_table_says_what_the_manifest_says(name: str) -> None:
             handler="",
             probe=None,
             speedup_codecs=(),
+            optional_codecs=(),
             behind_stub=False,
             stub_validator=None,
             stub_parser_scans=False,

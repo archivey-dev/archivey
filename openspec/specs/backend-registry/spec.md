@@ -160,7 +160,7 @@ command from the same metadata exposed by `format_availability()`.
 | Missing component kind | Support | Later error |
 | --- | --- | --- |
 | Single-codec format backend/codec missing (`.zst` without zstd backend before 3.14, `.lz4` without `lz4`) | NONE | `PackageNotInstalledError` at open with hint, except a non-seekable source for a format that needs seek, which gets `StreamNotSeekableError` (`access-mode-and-cost`) |
-| Multi-codec container missing optional member codec/tool | PARTIAL | Opens/lists; member read raises `PackageNotInstalledError` or documented missing-tool error |
+| Multi-codec container missing optional member codec/tool | PARTIAL | Opens; a member read, or the listing of an archive whose payload needs the missing codec (deb, RPM, SquashFS, makeself), raises `PackageNotInstalledError` or a documented missing-tool error |
 | 7z writing (not yet implemented) | Read support unaffected | Write raises `UnsupportedFeatureError` |
 
 #### Scenario: graceful degradation matrix
@@ -239,6 +239,11 @@ Support SHALL be computed across the format backend and codecs/tools:
 - The optional member codecs of 7z are PPMd, Deflate64, Zstd, Brotli and LZ4: every
   codec in its method table that needs a package. A test pins the list against that
   table, and ZIP's against its own.
+- A package or image format with a compressed payload counts the codecs of its own
+  compressor table the same way: zstd for deb and RPM; zstd and LZ4 for SquashFS; zstd,
+  LZ4 and bzip3 for makeself. It reads the archives that need no missing package, and an
+  archive whose payload needs one raises `PackageNotInstalledError` when it lists or
+  reads.
 - RAR counts one optional tool: a RARLAB `unrar` or `rar` 6.0 or later on `PATH`, the
   program the default `RarOptions.decompressor` (`AUTO`) uses. Without one RAR is PARTIAL and
   `missing` names `unrar`; it still opens and lists, and stored members read. A usable
@@ -315,6 +320,7 @@ conservative answer.
 | GZIP availability | FULL; no missing components |
 | 7z with the optional 7z packages installed | FULL even though an unknown method ID still raises `UnsupportedFeatureError` |
 | 7z without `lz4` | PARTIAL; `missing` names `lz4` |
+| deb, RPM, SquashFS or makeself without a zstd package | PARTIAL; `missing` names it |
 | RAR with no usable RARLAB `unrar` or `rar` on `PATH` | PARTIAL; `missing` names `unrar` with the probe's refusal as its hint (a too-old binary is named with its version); RAR is in `list_supported_formats()` |
 | `format_availability(RAR, check_programs=False)` | No program runs; FULL when no codec is missing |
 | RAR with a usable RARLAB `unrar` on `PATH` | FULL; no missing components |

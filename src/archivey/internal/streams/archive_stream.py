@@ -1603,6 +1603,25 @@ class ArchiveStreamImpl(ArchiveStream):
             "nearest_resume_offset()", ask_resume_offset, self._inner, target
         )
 
+    def decode_to(self, target: int) -> int:
+        """``binaryio.decode_to`` with its own seek back to the end unreported.
+
+        A layer above asks for the end or for a stretch to be decoded. When the data
+        ends inside the move, the seek back is this method's, not a rewind of the
+        caller's.
+        """
+        return self._counted("decode_to()", self._in_scope, self._decode_to, target)
+
+    def _decode_to(self, target: int) -> int:
+        self._seek(target, io.SEEK_SET)
+        if self._read(1):
+            return target + 1
+        quiet, self._rewind_quiet = self._rewind_quiet, True
+        try:
+            return self._seek(0, io.SEEK_END)
+        finally:
+            self._rewind_quiet = quiet
+
     def _maybe_warn_rewind(self, before: int, after: int) -> None:
         """Report a backward seek that discards an expensive amount of decoded progress.
 

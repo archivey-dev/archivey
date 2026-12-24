@@ -37,8 +37,12 @@ From `makeself-header.sh` at each release tag:
 - **The variable block**, before the first function (`MS_Printf()`): `CRCsum`, `MD5`,
   `SHA` (2.4.0+), `label`, `script`, `licensetxt`, `targetdir`, `filesizes`,
   `totalsize` (2.4.x+), `decrypt_cmd` (2.4.2+), `skip` (2.4.2+), `SIGNATURE`. Values
-  are double-quoted; `licensetxt` is escaped by makeself and may span lines; `label`
-  and `scriptargs` are not escaped.
+  are double-quoted; `licensetxt` and `helpheader` may span lines. makeself escapes the
+  license since 2.4.0 (2.2.0 to 2.3.1 write it as it is), and the help header in no
+  release that double-quotes it (2.5.0 to 2.7.1); `label` and `scriptargs` are never
+  escaped. A quoted word in such a text, as in MIT's `(the "Software")`, closes the
+  value and opens it again, and one with a space in it (`"AS IS"`) makes the shell run
+  the rest as a command, which fails; the script goes on and installs either way.
 - **The header is `skip` lines.** 2.4.2+ state `skip="N"`; 2.2.0 to 2.4.0 write N into
   each ``offset=`head -n N "$0" | wc -c | tr -d " "` `` line of the script.
 - **The payload command** is the one the script pipes each payload through:
@@ -81,9 +85,20 @@ from where the last chunk stopped (`_LineCounter` likewise for the `skip` lines)
 hostile header costs time linear in its length, and it keeps only the variables in
 `_USED`, so memory does not grow with it. Its patterns repeat possessively (`*+`), since
 a repeated alternation keeps about 150 bytes of backtracking state per byte of a value.
+A line whose value a quoted word closes is read on as the shell reads it, through quoted
+and bare parts, comments, escapes and lines a backslash joins to it, to the newline
+outside quotes (`_read_rest`); command substitution, `${…}`, `$'…'` and `<<` between the
+quotes are `CorruptionError`, since a quote inside them follows other rules. `label`,
+`script` and `targetdir` get the value the shell gives them when only blanks, then a `;`
+or a comment, follow the word. Where anything else does they get none: most often it is a
+command, and the shell sets them for that command only. A redirection, `&&`, `||` or
+another assignment (`label="a" b=c`) gets none either, though the shell keeps the value
+there.
+
 A used variable assigned twice, or given a plain `NAME=` where the parse does not read
 assignments (an indented line, after a `;` or `export`, after another value on its
-line), text with a quote after a value, numbers that are not numbers, digests of the
+line), anything but a `;` or a comment after a value the payloads' reading depends on,
+numbers that are not numbers or have over 40 digits, digests of the
 wrong length or count, `totalsize` not the sum of `filesizes`, old offset lines
 that disagree, and payload commands that differ are `CorruptionError`. A command
 archivey does not know is `UnsupportedFeatureError` naming it. More payloads than
@@ -148,6 +163,7 @@ that reports its reads would be a new API.
 | --- | --- | --- |
 | The listing is what the TARs hold, not what running the script does | **format** | Threat model §4 "A self-extracting archive's stub is not run" |
 | An old archive lists `.` as a directory member | **format** | makeself before 2.4.2 tars `.` itself |
+| A license or help text with a quoted word is refused when `NAME=` for a variable the reader uses comes after that word | **archivey** | The text after the first inner quote is partly shell code, so all of it is checked for a hidden `NAME=` (§2.2) |
 | A 2.4.x header whose `--help-header` text holds `NAME=` for a variable the reader uses (`label=`, `skip=`) is refused | **archivey** | That makeself writes `helpheader='…'` single-quoted, which the parse does not read as a value, so its lines are checked for a hidden `NAME=` (§2.2) |
 | gpg payloads are refused | **archivey** | Decided 2026-11-08: no OpenPGP implementation here |
 | A wrong password is told from the first decrypted bytes; damaged padding only at the payload's end | **format** | §1 "Encryption" |
