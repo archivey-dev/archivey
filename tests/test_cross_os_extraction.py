@@ -2444,7 +2444,9 @@ def test_a_symlink_the_platform_refuses_keeps_a_directory_link_it_would_replace(
     (dest / "d").mkdir(parents=True)
     os.symlink("d", dest / "a")
     monkeypatch.setattr(
-        extraction, "_is_windows_directory_link", lambda st: stat.S_ISLNK(st.st_mode)
+        extraction,
+        "_is_windows_directory_link",
+        lambda path, st: stat.S_ISLNK(st.st_mode),
     )
 
     def no_symlinks(*_args: object, **_kwargs: object) -> None:
@@ -2492,7 +2494,9 @@ def test_a_file_link_replacing_a_directory_link_lands_by_rename(
     one renamed into place."""
     _record_symlinks(monkeypatch)
     monkeypatch.setattr(
-        extraction, "_is_windows_directory_link", lambda st: stat.S_ISLNK(st.st_mode)
+        extraction,
+        "_is_windows_directory_link",
+        lambda path, st: stat.S_ISLNK(st.st_mode),
     )
     real_replace = os.replace
 
@@ -2514,6 +2518,89 @@ def test_a_file_link_replacing_a_directory_link_lands_by_rename(
     assert [r.status for r in report] == [ExtractionStatus.EXTRACTED]
     assert os.readlink(dest / "a") == "f"
     assert sorted(os.listdir(dest)) == ["a", "d", "f"]
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["lands", "fails"])
+@pytest.mark.parametrize("kind", ["file", "hard"])
+def test_a_directory_link_goes_only_once_the_new_entry_is_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, fails: bool
+) -> None:
+    """On the Windows route, the caller's directory link ``a -> d``, then a file or a
+    hard link ``a`` under REPLACE. The old link was removed before the new entry was
+    read, so a member that failed its CRC left nothing at the name."""
+    monkeypatch.setattr(
+        extraction,
+        "_is_windows_directory_link",
+        lambda path, st: stat.S_ISLNK(st.st_mode),
+    )
+    real_replace = os.replace
+
+    def replace(src: str, dst: str) -> None:
+        if os.path.islink(dst):
+            raise PermissionError(errno.EACCES, "Access is denied", str(dst))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    dest = tmp_path / "out"
+    (dest / "d").mkdir(parents=True)
+    os.symlink("d", dest / "a")
+    if kind == "file":
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("a", b"PAYLOAD")
+        blob = buf.getvalue()
+        if fails:
+            blob = blob.replace(b"PAYLOAD", b"PAYLOAX", 1)
+    else:
+        blob = _tar([("file", "f", b"PAYLOAD"), ("hard", "a", "f")])
+        if fails:
+
+            def no_space(*_args: object, **_kwargs: object) -> None:
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+            monkeypatch.setattr(os, "link", no_space)
+    report = open_and_extract(
+        io.BytesIO(blob),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        on_problem="continue",
+    )
+    names = ["a", "d"] if kind == "file" else ["a", "d", "f"]
+    assert sorted(os.listdir(dest)) == names
+    if fails:
+        assert report.results[-1].status is ExtractionStatus.FAILED
+        assert os.readlink(dest / "a") == "d"
+    else:
+        assert report.results[-1].status is ExtractionStatus.EXTRACTED
+        assert not (dest / "a").is_symlink()
+        assert (dest / "a").read_bytes() == b"PAYLOAD"
+    assert os.listdir(dest / "d") == []
+
+
+def test_a_refused_move_onto_a_free_name_keeps_its_own_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``PermissionError`` from the landing's move asks whether a Windows directory link
+    is in the way. With nothing at the name, that question fails with "not found",
+    which must not replace the refusal."""
+
+    def refuse(src: str, dst: str) -> None:
+        raise PermissionError(errno.EACCES, "Access is denied", str(dst))
+
+    monkeypatch.setattr(os, "replace", refuse)
+    dest = tmp_path / "out"
+    report = open_and_extract(
+        io.BytesIO(_tar([("file", "a", b"x")])),
+        dest,
+        overwrite=OverwritePolicy.REPLACE,
+        on_problem="continue",
+    )
+    (result,) = report.results
+    assert result.status is ExtractionStatus.FAILED
+    assert result.error is not None
+    cause = result.error.__cause__ or result.error
+    assert isinstance(cause, PermissionError)
+    assert os.listdir(dest) == []
 
 
 def test_a_symlink_that_cannot_be_put_back_is_reported_gone(
