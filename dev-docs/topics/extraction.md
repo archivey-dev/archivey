@@ -31,7 +31,7 @@ this page describes how it works today and may change.
 
 | Guarantee | Why |
 | --- | --- |
-| Under `STRICT` and `STANDARD` a name gives the same result on every system: written, rewritten or refused. The list is in [`docs/extracting.md`](../../docs/extracting.md#what-each-policy-does-with-unusual-members). `TRUSTED` writes the name as stored and lets the system decide | A name that works on the developer's machine must not fail, or open a device, on a user's |
+| Under `STRICT` and `STANDARD` a name gives the same result on every system: written, rewritten or refused. One exception: a dot or space at the end under `STANDARD`, which Windows drops. The list is in [`docs/extracting.md`](../../docs/extracting.md#what-each-policy-does-with-unusual-members). `TRUSTED` writes the name as stored and lets the system decide | A name that works on the developer's machine must not fail, or open a device, on a user's |
 | A rewritten name shows in the result, with the name before it (`presented_name`) and what was done (`rewrites`), and an escaped one can be turned back | A program that looks for the stored name has to find its file |
 | Under `STRICT` and `STANDARD`, two names that differ only in case, in how Unicode writes a letter, or in a dot or space at the end count as one file on every system | On macOS and Windows the second would replace the first without a word |
 | Names in Arabic, Hebrew and other right-to-left scripts are not refused, and neither are direction marks. Only characters that reorder the text around them are | The first are ordinary names. The others can show `.exe` as `.png` |
@@ -63,8 +63,8 @@ this page describes how it works today and may change.
 | `path` is where the member is, `None` when nothing was written, and `requested_path` is where its name would have put it. When both are set, they differ only when `RENAME` moved it, or a folder it is in | A caller that renames can still join each file to its member |
 | **By default every member is tried and the call then raises the first problem**, with the whole report as `error.report`. `"stop"` raises at once, `"continue"` and `"keep_partial"` return the report | One bad name should not cost the rest, and a caller who looks at nothing must still hear of it |
 | No part of a member that failed is left on disk, except under `"keep_partial"`, where the result has the path and the error | A short file looks like a good one. Somebody who saves what they can wants it |
-| A limit, a diagnostic that the policy raises on, damage that ends the member list, and an exception from the caller's own `on_progress` or `on_source_read` end the run under every value. What was written stays | None of these is about one member |
-| When the member list is damaged, the members before the damage are extracted, and then the damage is raised | As `stream_members()`, `unrar` and 7-Zip do |
+| A limit, a diagnostic that the policy raises on, damage that ends the member list, and an exception from the caller's own `on_progress` or `on_source_read` end the run under every value. What was written stays, except from [a ZIP in a pipe](#7-a-zip-from-a-pipe) | None of these is about one member |
+| When the member list is damaged and the archive could be opened, the members before the damage are extracted, and then the damage is raised | As `stream_members()`, `unrar` and 7-Zip do |
 | `report.ok` and `report.raise_for_failure()` say whether anything was refused or failed. Testing the report for truth raises `TypeError` | An empty archive's clean report would be false, and a failed one true |
 
 **Permissions, owner, times**
