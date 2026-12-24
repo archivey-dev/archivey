@@ -117,8 +117,8 @@ RARLAB unrar only").
 | --- | --- |
 | A stored member that is not encrypted is read from the archive itself, with no program, also when it is split between volumes or lies in a solid archive | Its bytes are there. A program would have to be installed, and in a solid archive would decode all that comes before |
 | A stored, encrypted member in one part (RAR 2.9 and later) is decrypted by archivey when `cryptography` is installed. Otherwise the program reads it, and with neither, the `PackageNotInstalledError` names both. The bytes are checked against the member's own checksum in both cases | The same: the bytes are there. When it is split, each part is encrypted on its own, and the program reads it |
-| With `RarOptions(decompressor="none")` no program starts for that reader, not even to identify one or to decode a comment. Listing works. A member that needs a program raises `UnsupportedFeatureError`, which says why it needs one and names the setting that reads it. A stored, encrypted member without `cryptography` raises `PackageNotInstalledError`. When the archive has a member that this setting refuses, `ar.cost.notes` says so at open | The caller has ruled out running programs. The note comes before the first read fails |
-| With `RarOptions(unrar_path=)` or `unar_path=`, that file is the only one tried, by reads and by `format_availability(config=)`. It must pass the same checks. When it is missing or refused, `PackageNotInstalledError` names the setting, and `PATH` is not searched. A path that is not absolute raises `ArchiveyUsageError` when the options are made | The caller chose one program, and must not get another that was put on `PATH` later. A relative path would depend on the current directory |
+| With `RarOptions(decompressor="none")` no program starts for that reader, not even to identify one or to decode a comment. Listing works. A member that needs a program raises `UnsupportedFeatureError` before anything is copied, which says why it needs one and names the setting that reads it. A stored, encrypted member without `cryptography` raises `PackageNotInstalledError`. When the archive has a member that this setting refuses, `ar.cost.notes` says so at open | The caller has ruled out running programs. The note comes before the first read fails |
+| With `RarOptions(unrar_path=)` or `unar_path=`, that file is the only one tried, by reads and by `format_availability(config=)`. It must pass the same checks. When it is missing or refused, `PackageNotInstalledError` names the setting, and neither `PATH` nor the WinRAR folder is searched. A value that is not a path, is empty, has a NUL or is not absolute raises `ArchiveyUsageError` when the options are made | The caller chose one program, and must not get another that was put on `PATH` later. A relative path would depend on the current directory |
 | A read gives the bytes of its own member, or an error, whatever the member is called. A name is never read as a switch, a pattern or the name of a file to open | Whoever made the archive chose the names. `unrar` would take `-inul` as a switch, and `@list` as a file to read |
 | A program gets a password only when what it reads needs one ([Program password rules](#program-password-rules)). `unrar` gets it on its standard input. `unar` takes it only on its command line, where other users of the machine can see it; when `"auto"` picks `unar`, `ar.cost.notes` says so at open, and names the setting that avoids it | A password should go no further than it has to. The maintainer accepted the exposure with `unar` on condition that it is documented |
 | What `unar` is known to read wrong is refused with `UnsupportedFeatureError` before it runs ([`unar` rules](#unar-rules)). What it does read is checked against the member's size and checksum | `unar` can write nothing and report success (DR-1) |
@@ -1403,9 +1403,10 @@ These rules are part of the guarantee about what `unar` reads wrong: each number
 is a promise. Every error in rules 2 to 4 is `UnsupportedFeatureError`, raised before
 `unar` starts. Section 3 has the measurements.
 
-1. A stored member reads as it does with `unrar`, without `unar` when archivey can read
-   it itself. The one exception is a pass over a solid RAR 1.5-4 archive, which refuses
-   an encrypted member even when it is stored. `open()` reads that member.
+1. A stored member that archivey reads itself reads the same with `unar` selected, and
+   `unar` does not run for it. The one exception is a pass over a solid RAR 1.5-4
+   archive, which refuses an encrypted member that `open()` decrypts. A stored member
+   that a program has to read falls under rule 2.
 2. These members are refused, alone and in a pass:
    - an encrypted RAR 1.5-4 member that archivey does not decrypt itself, and every
      compressed member after it in the same solid stream;
@@ -1438,7 +1439,9 @@ rule is a promise. §7 has the measurements behind the counts.
    declare, up to and including the one read.
 3. With `unrar` it is no more than the data that is decoded. Outside a solid archive it
    is the smaller of the dictionary and the size of the member. In a solid archive it is
-   the smaller of the largest dictionary declared so far and the total size so far.
+   the smaller of the largest dictionary declared so far and the total size so far. The
+   archive's main header decides whether it is solid, as for `unrar`, not a member's own
+   flag.
 4. A stored member, a directory and a RAR5 link or file copy add nothing. Under `unrar`,
    one that the program reads in a solid archive still has the count of what comes
    before it.
