@@ -43,6 +43,18 @@ line. How to write the entry: see
   not see it either, in a set without `-V` labels: it both started and ended between
   files or among the headers before a file's data, or it ended inside a stored TAR and
   the next volume opens on a long name in it.
+- `FormatPolicy(providers={"archivey", "some-plugin"})` lists the packages whose code
+  may run in a call, by name. A format or codec from any other is not detected and not
+  decoded, inside an archive either. `register_format()` and `register_codec()` take the
+  name as `provider=`, and `FormatInfo.provider` reports it (`"archivey"` for a built-in
+  format).
+- An installed package can add formats with no call in the program: an entry point in
+  the `archivey.plugins` group and an `archivey-manifest.toml` file say what it adds.
+  archivey reads the file and runs the package's code only when a call that allows the
+  package needs it. `archivey.formats.list_providers()` and `archivey --version -v` list
+  the packages found and what was refused. `ARCHIVEY_PLUGIN_AUTOLOAD=0` or
+  `archivey.formats.disable_autoload()` turns this off, and
+  `archivey.formats.load_provider()` then loads one package by name.
 - ARJ volume sets (`.arj`, `.a01`, `.a02` …) open from any one volume, or from a list of
   them, as one archive, with the files split across volumes joined. One volume of a set
   opened without the others now raises `TruncatedError` once its files are listed.
@@ -105,6 +117,14 @@ line. How to write the entry: see
 - **Breaking:** A `format=` or a `FormatPolicy` naming a format or codec no plugin has
   registered raises `ArchiveyUsageError` when the call starts. `format=` raised
   `UnsupportedFeatureError`, and the policy was accepted.
+- **Breaking:** `FormatPolicy.COMMON` runs no plugin's code: it now has
+  `providers={"archivey"}`. Its `only=` already refused every plugin format, so what
+  opens is the same, unless you build on it with
+  `dataclasses.replace(FormatPolicy.COMMON, only=...)` to add a plugin's format: add the
+  plugin's provider there too.
+- **Breaking:** `only=` and `exclude=` no longer take a plugin's format out of
+  detection, so a file it recognises is refused at open instead of being read as another
+  plugin's format. Use `providers=` to keep a plugin's code from running at all.
 - `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
@@ -159,12 +179,37 @@ line. How to write the entry: see
   `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at
   open, unless the server redirects.
 
+### Deprecated
+
+- `FormatPolicy(plugins=)` and `FormatPolicy.plugins`, which go in the next minor
+  release: `plugins=False` is `providers={"archivey"}`.
+
 ### Removed
 
+- **Breaking:** The experimental `FormatInfo.from_plugin` is gone. Use
+  `info.provider != "archivey"`.
 - **Breaking:** The experimental `PluginContainer` and `PluginStream` are gone. A plugin
   declares `format = ArchiveFormat("zoo")`, a codec `stream_format =
   StreamFormat("lzham")`. A name a built-in or another plugin's container or
   compression has, in any case, is refused at registration.
+- **Breaking:** `OptionalLibrary` and `CompressionAlgorithm` are open types in the same
+  way: `OptionalLibrary("numpy")` is a value, and so is a method archivey has no
+  constant for. `CompressionAlgorithm` is still not a string. What the enums did
+  (iterating, `len()`, `X["NAME"]`, `__members__`) warns for this minor release.
+  `OptionalLibraryStr` is gone: the parameters take `str`.
+- **Breaking:** `FormatPolicy(only_libraries=)` turns off every package it does not
+  list, a plugin's own included. A plugin whose `requires` names a package needs it
+  listed; before, a package archivey did not use was always left on.
+  `exclude_libraries=` takes a plugin's packages too, and `allows_library()` answers for
+  them.
+- **Breaking:** A misspelled package in `exclude_libraries=` or `only_libraries=` is
+  refused by the call that uses the policy, not when the policy is built, still with
+  `ArchiveyUsageError`. A string there is an import name: `"bzip3"`, `"backports_zstd"`
+  and `"compression_zstd"`, the names of constants, are refused with the constant to use
+  (`OptionalLibrary.BZIP3`, imported as `bz3`).
+- `archivey.core.list_known_libraries()` lists the packages archivey and the registered
+  plugins may decode with, and `ArchiveFormat.outer_stream` is the compression around a
+  whole file (`GZIP` for a `.tar.gz`), or `None`.
 - **Breaking:** `OptionalLibrary.PYCDLIB` is gone, as 0.6.0 announced. ISO images have
   needed no optional package since 0.6.0; a policy that names `"pycdlib"` now raises a
   usage error instead of a `DeprecationWarning`.

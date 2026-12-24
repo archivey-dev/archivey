@@ -43,6 +43,12 @@ Older references use register ids (`O1` to `O22`, `C1` to `C4`). The
   accelerators, `unrar` / `rar` / `unar`) are trusted not to be malicious, but not
   trusted to be robust on hostile input. Their failures should surface as typed errors;
   where that cannot hold, it is an [accepted non-guarantee](#4-accepted-non-guarantees).
+- **An installed plugin package** is trusted code, as any dependency is. Its probe can
+  run by default, on any file that core's signals leave unidentified and that has the
+  plugin's extension. A caller bars it with `FormatPolicy(providers=)`, which
+  `FormatPolicy.COMMON` sets, or for the process with `ARCHIVEY_PLUGIN_AUTOLOAD=0`. That
+  a barred package runs no code, and that an allowed package's name runs only that
+  package's files, is defended.
 
 ## 2. Trust boundaries
 
@@ -52,6 +58,7 @@ Older references use register ids (`O1` to `O22`, `C1` to `C4`). The
 | Parsers to decoders | Compressed streams, declared decoder parameters; on POSIX, a read-only descriptor of the archive file for a rapidgzip child that reads a member's byte range itself (the child's copy outlives the parent's handle, so the parent checks before each call that its own source is still open) | `DecoderLimits` checked before allocation; crash-prone native decoders in a child process ([errors](#errors-are-typed-and-honest)) |
 | archivey to external programs | Archive path, member selection, password | RARLAB `unrar` / `rar`, or `unar` under `"auto"`; fixed argv; a member name only inside an include-mask switch, or an entry index ([external programs](#external-programs-get-a-fixed-command-line)) |
 | archivey to the destination | Names, link targets, modes, data | `check_universal` and the extraction coordinator ([extraction](#extraction-stays-in-the-destination), [names](#names-are-safe-on-the-target-filesystem)) |
+| Installed packages to archivey | A plugin package's entry point, its manifest, and the module paths in it | Entry points are listed and the manifest read as a file, nothing imported. A module path runs only after the call's policy allows the package, from a file the package's own distribution lists, and only when no other distribution has the same top-level name (`internal/discovery.py`) |
 | archivey to a terminal or log | Messages carrying archive-derived text | Escaped at construction ([terminal](#attacker-bytes-reaching-a-terminal-are-inert)) |
 | Directory source to other processes | The tree between listing and reading | No-follow opens and identity checks ([directory sources](#directory-sources-changed-concurrently)) |
 | Caller to fsspec, through `archivey://` | A `str` archive location given to `ArchiveyFileSystem`, which fsspec opens with whatever protocol it names; a URL chained on `::` | Not defended: the location is trusted caller input, unlike a `str` given to `open_archive`, which is only ever a local path. A member name belongs in the path given to `open()`, never formatted into a URL, where a `::` in it would name a protocol of its own (`ArchiveyFileSystem` docstring). The tree holds only paths extraction under the file system's policy writes |

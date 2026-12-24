@@ -136,7 +136,10 @@ from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
     collector_from_config,
 )
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+)
 from archivey.internal.logs import detection as logger
 from archivey.internal.open_names import is_plugin_name
 from archivey.internal.overrides import override
@@ -186,7 +189,6 @@ from archivey.types import (
 
 if TYPE_CHECKING:
     from archivey.internal.streams.codecs.base import CodecId
-    from archivey.types import OptionalLibrary
 
 # Decompressed bytes the inner-container probe decodes: enough to see a TAR ``ustar``
 # signature at offset 257 (one 512-byte header block covers it). Registration keeps a
@@ -376,28 +378,40 @@ def _match_trailer(
 
 
 def _is_plugin_format(fmt: ArchiveFormat) -> bool:
-    """Whether a plugin reads or decodes ``fmt``: its container or its stream is one."""
-    return is_plugin_name(fmt.container) or is_plugin_name(fmt.stream)
+    """Whether ``fmt`` is a plugin's: its container or its stream is one.
 
-
-def _plugin_name(fmt: ArchiveFormat) -> str:
-    """The plugin half of ``fmt``: its container, else its stream (``TOYS`` for
-    ``TOYS_GZIP``, ``TOY`` for ``TAR_TOY``)."""
-    if is_plugin_name(fmt.container):
-        return fmt.container.name
-    return fmt.stream.name
-
-
-def _plugin_off(formats: FormatPolicy | None, fmt: ArchiveFormat) -> bool:
-    """Whether ``fmt`` is a plugin format ``formats`` turns off. Built-in formats are
-    detected under every policy and refused after detection, so this is never true
-    for one."""
-    return (
-        formats is not None
-        and formats._turns_off_plugins
-        and _is_plugin_format(fmt)
-        and not formats.allows(fmt)
+    Not for a container that a package reads and archivey's own table knows
+    (``format_table.HINTED_FORMATS``). Its signatures and extensions are archivey's
+    data, so they count whatever the policy says of the package: the file is recognised
+    and then refused."""
+    return is_plugin_name(fmt.stream) or (
+        is_plugin_name(fmt.container)
+        and get_registry().hinted_package(fmt.container) is None
     )
+
+
+def _provider_off(formats: FormatPolicy | None, fmt: ArchiveFormat) -> bool:
+    """Whether ``fmt`` needs the code of a provider ``formats`` bars. Every other
+    format is detected whatever the policy says, and refused after detection, so that
+    one file never reads as two things under two policies (never true for a built-in
+    format)."""
+    return formats is not None and not formats._allows_provider(fmt)
+
+
+def _signals_off(formats: FormatPolicy | None, fmt: ArchiveFormat) -> bool:
+    """Whether ``formats`` turns off the signals of ``fmt`` that are data and run no code:
+    a signature or an extension. A half whose signals are archivey's own data
+    (``format_table.HINTED_FORMATS``) turns none off, whoever reads it."""
+    return _is_plugin_format(fmt) and bool(_barred_owners(formats, fmt))
+
+
+def _barred_owners(
+    formats: FormatPolicy | None, fmt: ArchiveFormat
+) -> list[ContainerFormat | StreamFormat]:
+    """The halves of ``fmt`` whose signals are the data of a provider ``formats`` bars."""
+    registry = get_registry()
+    barred = formats._barred_names(fmt) if formats is not None else ()
+    return [name for name in barred if registry.hinted_package(name) is None]
 
 
 def _match_magic(
@@ -528,8 +542,8 @@ def _probe_inner_container(
     (``CAPABILITY_UNAVAILABLE``), a budget that cannot cover the probe
     (``BUDGET_EXHAUSTED``).
 
-    ``formats`` leaves out what it leaves out of an uncompressed source: a plugin
-    format it turns off, judged as the pair ``(container, stream_format)``, and a probe
+    ``formats`` leaves out what it leaves out of an uncompressed source: a format of a
+    provider it bars, judged as the pair ``(container, stream_format)``, and a probe
     whose backend needs a package ``FormatPolicy._libraries_off`` lists. The off
     plugin's code does not run and its magic cannot claim the decoded bytes. When the
     probe runs with an off plugin left out, ``inner_tar`` is also recorded as
@@ -589,7 +603,7 @@ def _probe_inner_container(
 def _inner_probe_input_limit(
     codec: CodecId,
     workspace: PrefixWorkspace | None,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> int | None:
     """How much compressed input the inner-container probe may read, or ``None`` when
     the probe must not run.
@@ -680,7 +694,7 @@ def _inner_candidates(
     stream_format: StreamFormat,
     formats: FormatPolicy | None,
     workspace: PrefixWorkspace | None,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> _InnerCandidates:
     """The registry's inner-container signals for a payload of ``stream_format``.
 
@@ -690,7 +704,7 @@ def _inner_candidates(
     registry = get_registry()
 
     def kept(container: ContainerFormat) -> bool:
-        return not _plugin_off(formats, ArchiveFormat(container, stream_format))
+        return not _provider_off(formats, ArchiveFormat(container, stream_format))
 
     inner_magic = registry.inner_magic_entries()
     # A container's checks and probes only: a codec's names no container to find here.
@@ -708,7 +722,11 @@ def _inner_candidates(
         for f, p in registry.content_probes()
         if f.container is not ContainerFormat.RAW_STREAM and f in pair_bases
     ]
-    kept_magic = [sig for sig in inner_magic if kept(sig.format.container)]
+    kept_magic = [
+        sig
+        for sig in inner_magic
+        if not _signals_off(formats, ArchiveFormat(sig.format.container, stream_format))
+    ]
     kept_checks = [(f, c) for f, c in header_checks if kept(f.container)]
     kept_probes = [(f, p) for f, p in probes if kept(f.container)]
     if workspace is not None and (
@@ -733,7 +751,7 @@ def _decode_inner_head(
     *,
     view_arrived: bool,
     workspace: PrefixWorkspace | None,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> tuple[bytes, bool]:
     """Decode the first :data:`INNER_CONTAINER_PROBE_BYTES` of the payload.
 
@@ -2072,7 +2090,7 @@ def _detect_format_body(
             detection,
             probes_stopped_by=probes_stopped_by,
             leading_scan_window=leading_scan_window,
-            off_formats=candidates.off_formats,
+            off_names=candidates.off_names,
         )
 
 
@@ -2080,10 +2098,9 @@ def _detect_format_body(
 class _CandidateTables:
     """The registry's detection tables for one call, minus what ``formats`` leaves out.
 
-    A plugin format the policy turns off is not a candidate: its probe is its own
-    code, and its magic, matched in registration order, could claim a file that an
-    allowed plugin also matches. Built-in formats are candidates under every policy,
-    so their answer never depends on it.
+    A format whose provider the policy bars is not a candidate, since its probe is that
+    provider's code. ``only`` and ``exclude`` leave nothing out: the open refuses what
+    they do not allow, once detection has named it.
     """
 
     magic_entries: list[MagicSignature]
@@ -2094,8 +2111,8 @@ class _CandidateTables:
     """The tiers that lost an entry to the policy, to record as
     ``NOT_ENABLED_BY_POLICY`` once the workspace exists."""
 
-    off_formats: frozenset[ArchiveFormat]
-    """The plugin formats the policy left out, named in the final error."""
+    off_names: frozenset[str]
+    """The containers and streams of barred providers, named in the final error."""
 
 
 def _candidate_tables(
@@ -2105,27 +2122,23 @@ def _candidate_tables(
     extension_map = registry.extension_map()
     probes = registry.content_probes()
     off_near = off_far = off_extension = off_probe = False
-    off_formats: set[ArchiveFormat] = set()
-    if formats._turns_off_plugins:
-        pair_bases = [base.container for base in registry.stream_pair_bases()]
+    off_names: set[str] = set()
+    if formats.providers is not None:
 
-        def is_off(fmt: ArchiveFormat, *, signal: bool = False) -> bool:
-            # A plugin codec's magic or probe (a ``signal``) also finds each container
-            # read inside it, as gzip's finds a tarball: it stays while the policy
-            # allows the bare stream or one of those pairs, and the open refuses a bare
-            # stream the policy does not allow, as for a built-in codec. An extension
-            # names one pair, so it is judged as that pair.
-            candidates = [fmt]
-            if signal and fmt.container is ContainerFormat.RAW_STREAM:
-                candidates += [ArchiveFormat(c, fmt.stream) for c in pair_bases]
-            if all(_plugin_off(formats, c) for c in candidates):
-                off_formats.add(fmt)
-                return True
-            return False
+        def signals_off(fmt: ArchiveFormat) -> bool:
+            off = _signals_off(formats, fmt)
+            if off:
+                off_names.update(name.name for name in _barred_owners(formats, fmt))
+            return off
+
+        def is_off(fmt: ArchiveFormat) -> bool:
+            barred = formats._barred_names(fmt)
+            off_names.update(name.name for name in barred)
+            return bool(barred)
 
         kept_magic: list[MagicSignature] = []
         for e in magic_entries:
-            if not is_off(e.format, signal=True):
+            if not signals_off(e.format):
                 kept_magic.append(e)
             elif e.offset + len(e.magic) <= DETECTION_LIMIT:
                 off_near = True
@@ -2133,11 +2146,11 @@ def _candidate_tables(
                 off_far = True
         magic_entries = kept_magic
         kept_extensions = {
-            ext: fmt for ext, fmt in extension_map.items() if not is_off(fmt)
+            ext: fmt for ext, fmt in extension_map.items() if not signals_off(fmt)
         }
         off_extension = len(kept_extensions) < len(extension_map)
         extension_map = kept_extensions
-        kept_probes = [(f, p) for f, p in probes if not is_off(f, signal=True)]
+        kept_probes = [(f, p) for f, p in probes if not is_off(f)]
         off_probe = len(kept_probes) < len(probes)
         probes = kept_probes
     excluded = formats._libraries_off
@@ -2170,7 +2183,7 @@ def _candidate_tables(
         if left_out
     )
     return _CandidateTables(
-        magic_entries, extension_map, probes, off_tiers, frozenset(off_formats)
+        magic_entries, extension_map, probes, off_tiers, frozenset(off_names)
     )
 
 
@@ -2647,7 +2660,7 @@ def _undetected_error(
     *,
     probes_stopped_by: str | None,
     leading_scan_window: int,
-    off_formats: frozenset[ArchiveFormat],
+    off_names: frozenset[str],
 ) -> FormatDetectionError:
     """The :class:`FormatDetectionError` that ends a pass no step answered.
 
@@ -2690,13 +2703,22 @@ def _undetected_error(
             f"first {leading_scan_window} bytes behind other data either; for one "
             "further in, pass format=."
         )
-    if off_formats:
+    if off_names:
         # Added to the advice above, not in its place: the file may be one of the
         # formats that advice reaches, and only the policy reaches an off plugin.
-        # Each plugin once, not each compressed pair it reads.
-        names = ", ".join(sorted({_plugin_name(f) for f in off_formats}))
+        # Each barred half, not each pair: the other half of a pair may be allowed.
+        names = ", ".join(sorted(off_names))
         message += (
-            f" ArchiveyConfig.formats turns off the plugin formats {names}, so "
-            "they were not tried."
+            f" ArchiveyConfig.formats bars the providers of the plugin formats {names} "
+            "(providers=), so they were not tried."
+        )
+    # Imported here: only this error asks.
+    from archivey.internal.autoload import with_problems
+
+    if unread := with_problems():
+        have = "package {} has" if len(unread) == 1 else "packages {} have"
+        message += (
+            f" The installed {have.format(', '.join(unread))} formats archivey could "
+            "not add, and archivey.formats.list_providers() says why."
         )
     return FormatDetectionError(message, archive_name=name)
