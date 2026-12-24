@@ -220,9 +220,11 @@ tuple, or an object from the library you wrap. archivey keeps it and hands it ba
 `open_member()` without looking inside. `IndexedReader[Locator]` tells a type checker what
 it is, so `open_member()` gets a `tuple[int, int]` and not an `object`.
 
-Set `member_list_upfront = False` on the reader when `iter_members()` reads headers from
-all through the file, not from one index. archivey then reports the listing as needing a
-scan in `archive.cost`.
+Set `listing_cost` on the reader to the `archivey.cost.ListingCost` that says what
+`iter_members()` does, and archivey reports it in `archive.cost`. The default, `INDEXED`,
+means it reads one index. Use `REQUIRES_SCANNING` when it reads headers from all through
+the file, and `REQUIRES_DECOMPRESSION` when it has to decompress the archive's data to
+find the members, as a macOS package does.
 
 ## Reading member data
 
@@ -546,8 +548,9 @@ What archivey does with the spans:
   [What archivey checks](#what-archivey-checks)). A `HashAlgorithm` digest, such as the
   CRC-32 above, is also listed in `ArchiveMember.hashes`.
 - **Link targets stored as data.** With `link_target_in_data = True`, a symlink's data is
-  its target. archivey reads it while walking, up to 4096 bytes, as UTF-8. A longer one
-  is reported with `SYMLINK_TARGET_UNAVAILABLE` and left unset.
+  its target. archivey reads it while walking, up to 4096 bytes, as UTF-8, and drops
+  NULs at its end. A longer one, or one that does not match the span's digests, is reported
+  with `SYMLINK_TARGET_UNAVAILABLE` and left unset.
 - **Other members' data.** The data of a member that is not a file, a directory or such
   a symlink is skipped. A directory with data keeps it as its `size`: a read delivers
   the bytes, extraction creates the directory, and the listing reports
@@ -1197,8 +1200,8 @@ the path the archive was opened from, or `None` when it was opened from a stream
 
 ## Fast decoders from archivey-speedups
 
-archivey-speedups, archivey's optional Rust package, has fast versions of some
-decoders. A reader asks for one by name with `context.speedup()`, and a codec with
+archivey-speedups, archivey's optional Rust package, makes some decoders faster and safer, with the
+same results either way. A reader asks for one by name with `context.speedup()`, and a codec with
 `call.speedup()`. The call returns the speedup when it can run, and `None` when it can't:
 the package is not installed or too old, the caller's `FormatPolicy` turns it off, or,
 for a decoder under `ProcessIsolation.NATIVE_DECODERS`, no decoder child can run it.
@@ -1348,8 +1351,9 @@ archivey raises `TruncatedError`.
 A format that wraps xz streams in a framing of its own, as Apple's pbzx does, gets
 archivey's xz decoder from `call.core_decompressor(StreamFormat.XZ)`, one decoder per
 xz stream. It refuses a dictionary over `limits.max_decoder_memory` before allocating
-it, runs in a decoder child when the caller's process isolation asks for one, and raises
-archivey's own exceptions, so `translate_exception` need not know liblzma. Bytes fed
+it, refuses a block that runs a filter the caller's `FormatPolicy` excludes, runs in a
+decoder child when the caller's process isolation asks for one, and raises archivey's own
+exceptions, so `translate_exception` need not know liblzma. Bytes fed
 after the end of its stream are in its `unused_data`. It gives back its decoder child
 when its xz stream ends, and archivey gives back one it still holds when the stream
 closes. No other stream format is served yet.

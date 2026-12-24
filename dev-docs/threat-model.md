@@ -315,13 +315,13 @@ bytes. The outcome is the same on every platform. ADR
   passes through (`foo\x` and `foo. /x` both become `foo/x`), and the first check saw
   only the stored spelling, so a `foo` symlink in the destination that leaves it was
   not checked on the path actually written.
-- `collision_key` casefolds, NFC-normalizes and trims a trailing dot or space from each
-  segment. The coordinator (`_register_collision_key`, `_resolve_collision`,
-  `_derive_free_name`) treats a collision as an event: `OverwritePolicy` applies,
-  `RENAME` writes `photo (1).jpg`, and a `REPLACE` revises the clobbered member's
-  result to `OVERWRITTEN` (`_mark_overwritten`) so the merge is visible.
-  `ExtractionReport.results` is the only record.
-  The deprecated `abort_on={AbortOn.NAME_COLLISION}` makes any collision fatal, and
+- `collision_key` ignores case and Unicode normalization (`folded_name`) and trims a
+  trailing dot or space from each segment. The coordinator (`_register_collision_key`,
+  `_resolve_collision`, `_derive_free_name`) treats a collision as an event:
+  `OverwritePolicy` applies, `RENAME` writes `photo (1).jpg`, and a `REPLACE` revises
+  the clobbered member's result to `OVERWRITTEN` (`_mark_overwritten`) so the merge is
+  visible. `ExtractionReport.results` is the only record. The deprecated
+  `abort_on={AbortOn.NAME_COLLISION}` makes any collision fatal, and
   `abort_on={AbortOn.NAME_SANITIZED}` refuses any rewritten name, until 0.7.0.
 - A name the filter accepted but the filesystem refuses at write (`EILSEQ` on APFS,
   `ENAMETOOLONG`, Windows `winerror` 123 and 206) is translated to a typed
@@ -1074,10 +1074,11 @@ that are not errors are `Diagnostic` values with stable codes and a per-code pol
 the zero-configuration projection. Native
 decoders known to crash on crafted input run in a child process: the rapidgzip
 accelerator for gzip, zlib, raw DEFLATE and bzip2 (`internal/streams/codecs/rapidgzip_child.py`), and
-every PPMd member (`internal/streams/codecs/ppmd_child.py`), unless `process_isolation` is
-`NONE`. libbzip3 runs there too, as a precaution rather than for a known crash: it had
-seven memory-safety CVEs in 2023, and archivey checks each block's framing before the
-native call (`internal/streams/codecs/bzip3_codec.py`); `NATIVE_DECODERS` moves every other native decoder there too
+every PPMd member pyppmd decodes (`internal/streams/codecs/ppmd_child.py`), unless
+`process_isolation` is `NONE`. libbzip3 runs there too, as a precaution rather than for
+a known crash: it had seven memory-safety CVEs in 2023, and archivey checks each block's
+framing before the native call (`internal/streams/codecs/bzip3_codec.py`);
+`NATIVE_DECODERS` moves every other native decoder there too
 (`internal/streams/codecs/decoder_child.py`). A fault signal there becomes
 `CorruptionError` and costs only the member; a crash in a reused child is re-run in a
 fresh one before it is charged. A rapidgzip child stopped at its memory cap
@@ -1450,7 +1451,9 @@ Public: [where the guarantees stop](../docs/security.md#where-the-guarantees-sto
 
 Under the default `process_isolation` the stdlib `zlib`, `bz2` and `lzma`, zstd, lz4,
 brotli, inflate64 and compress-utils run in-process (`NATIVE_DECODERS` isolates them
-too; under `NONE` pyppmd decodes in-process as well and rapidgzip is not used). A crash
+too; under `NONE` pyppmd decodes in-process as well and rapidgzip is not used). So do
+archivey-speedups' kernels, its PPMd decoder included: Rust, with `unsafe` only in one
+allocation and in the generated Python bindings. A crash
 nobody has found yet would abort the process. pyppmd runs in a child by default because
 of a known pyppmd issue ([`known-issues.md`](known-issues.md) §`pyppmd` crashes on
 damaged or crafted PPMd data). libbzip3 runs in a child by default too, as a precaution:

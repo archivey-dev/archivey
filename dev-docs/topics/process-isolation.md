@@ -214,6 +214,11 @@ accelerator off. gzip.md §2.3 has the cases.
 
 ### 2.4 PPMd
 
+`ppmd_codec.py` decodes with archivey-speedups' Rust kernel when it can run
+([`codec-kernels.md`](codec-kernels.md)): in this process, or in the generic decoder
+child under `NATIVE_DECODERS`. The rest of this section is about pyppmd, which decodes
+otherwise.
+
 pyppmd has a known issue that can crash it on damaged or crafted data (ADR 0022,
 `ppmd_child.py`). Two measures work together:
 
@@ -257,7 +262,7 @@ cap, no temporary directory, too many open files).
 
 | Decoder | Then |
 | --- | --- |
-| PPMd under `KNOWN_CRASHES` or `NATIVE_DECODERS` | `ResourceUnavailableError`, which names `NONE` as the way to decode in-process (PPMd runs in a child under every other setting) |
+| pyppmd under `KNOWN_CRASHES` or `NATIVE_DECODERS` | `ResourceUnavailableError`, which names `NONE` as the way to decode in-process (PPMd runs in a child under every other setting) |
 | Any other decoder under `NATIVE_DECODERS` | `ResourceUnavailableError`, which names `KNOWN_CRASHES` |
 | rapidgzip under `AUTO` | The standard library, with one warning per process on `archivey.streams` |
 | rapidgzip under `ON` | `ResourceUnavailableError` |

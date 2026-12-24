@@ -251,6 +251,7 @@ def test_zip_deflate64_without_inflate64_raises(
 
 
 @requires_binary("7z")
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_zip_ppmd_without_pyppmd_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

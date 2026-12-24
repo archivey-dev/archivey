@@ -88,7 +88,7 @@ REFUSE_RAR5_SOLID_AFTER_EMPTY = (
 # which leaves most of the smallest of those for the environment, the fixed argv and
 # a long archive path. ``unar`` is not packaged for Windows, so its 32 767-character
 # command line is not the constraint. Only a pass with a refused member names entries
-# at all; the cap is in the ``format-rar`` spec and in ``docs/formats.md``.
+# at all; the cap is ``unar`` rule 4 in ``dev-docs/formats/rar.md``.
 MAX_SELECTED_ENTRIES = 4000
 
 REFUSE_TOO_MANY_SELECTED = (

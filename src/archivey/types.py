@@ -475,7 +475,8 @@ class OptionalLibrary(OpenName):
     _listing: ClassVar[str] = "archivey.core.list_known_libraries() lists the packages"
 
     PYPPMD: ClassVar[OptionalLibrary] = core_name("pyppmd")
-    """PPMd members in 7z and ZIP."""
+    """PPMd members in 7z and ZIP. archivey-speedups decodes them too, and is used
+    instead when it is installed and allowed."""
     INFLATE64: ClassVar[OptionalLibrary] = core_name("inflate64")
     """Deflate64 members in ZIP and 7z."""
     BROTLI: ClassVar[OptionalLibrary] = core_name("brotli")
@@ -506,12 +507,11 @@ class OptionalLibrary(OpenName):
     """``crc32c``: the CRC-32C of ``.sz`` files, used when ``google-crc32c`` is not
     installed."""
     ARCHIVEY_SPEEDUPS: ClassVar[OptionalLibrary] = core_name("archivey_speedups")
-    """``archivey-speedups``: Rust versions of decoders archivey otherwise runs in
-    Python: CAB's LZX, Unix ``compress`` (``.Z``), LZO, 7z's BCJ2, ARM64 and RISC-V
-    filters, traditional ZIP encryption, the CRC-16 of LHA archives, and the LZFSE
-    and LZVN of DMG images. They give the same bytes and the same errors, faster.
-    The package is not on PyPI yet; until it is installed, this switch changes
-    nothing."""
+    """``archivey-speedups``: archivey's own Rust decoders, faster and safer than the
+    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd, in a child process), and,
+    in place of Python decoders, CAB's LZX, Unix ``compress`` (``.Z``), LZO, 7z's BCJ2,
+    ARM64 and RISC-V filters, traditional ZIP encryption, the CRC-16 of LHA archives,
+    and the LZFSE and LZVN of DMG images. The results are the same either way."""
 
 
 BackendKindStr = Literal["reader", "codec", "library", "program"]
@@ -614,8 +614,8 @@ class FormatSupport(Enum):
     FULL = "full"
     """The format can be read, with every optional codec and program it can use."""
     PARTIAL = "partial"
-    """Archives open and list, and members in the common methods read, but an optional
-    codec or program is missing."""
+    """Archives in the common methods open, list and read, but an optional codec or
+    program is missing."""
     NONE = "none"
     """The format cannot be read: its reader is missing, or for a single-file format,
     its only codec."""
@@ -1614,7 +1614,8 @@ class ArchiveMember:
     """Raw Windows file-attribute bitmask, if recorded."""
 
     # compare=False: digests may be filled after first construction; equality is
-    # about the entry identity, not verification state (see archive-data-model).
+    # about the entry identity, not verification state (see
+    # dev-docs/topics/member-model.md).
     hashes: Mapping[HashAlgorithm, bytes] = field(default_factory=dict, compare=False)
     """Stored content digests keyed by :class:`HashAlgorithm` (values always ``bytes``).
 
@@ -1768,6 +1769,18 @@ class ArchiveMember:
     (``StreamCodec.checks_content``) or whose frames may each carry a check
     (``StreamCodec.checks_frames``). Only the listing's estimate of ``verifiable``
     reads it. Not part of the public contract."""
+
+    @override
+    def __getstate__(self) -> tuple[dict[str, object] | None, dict[str, object]]:
+        """The state of a pickle or a copy: the default one, a subclass's own
+        attributes included, but for ``_raw``, which belongs to the open reader and may
+        hold its locks and closures. The reader gives it back when the copy is
+        opened."""
+        attributes, slots = cast(
+            "tuple[dict[str, object] | None, dict[str, object]]",
+            object.__getstate__(self),
+        )
+        return attributes, {**slots, "_raw": None}
 
     # Mutable members are intentionally unhashable. ``@dataclass`` (``eq=True``, not
     # frozen) sets ``__hash__ = None``, which is what makes ``isinstance(m, Hashable)``

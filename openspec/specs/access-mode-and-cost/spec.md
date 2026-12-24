@@ -337,8 +337,8 @@ kinds of work, not strengths of the same resource.
 Examples: ZIP file → `INDEXED`+`DIRECT`+`SEEKABLE`; plain tar file →
 `REQUIRES_SCANNING`+`DIRECT`+`SEEKABLE`; tar on pipe → same + `FORWARD_ONLY`; ZIP on
 pipe → `REQUIRES_SCANNING`+`DIRECT`+`FORWARD_ONLY` (members found by local headers);
-`.tar.gz` file → `REQUIRES_DECOMPRESSION`+`SOLID`+`SEEKABLE`; solid 7z →
-`INDEXED`+`SOLID`+`SEEKABLE` with `solid_block_count` = the number of folders that hold
+`.tar.gz` file and macOS package → `REQUIRES_DECOMPRESSION`+`SOLID`+`SEEKABLE`; solid 7z
+→ `INDEXED`+`SOLID`+`SEEKABLE` with `solid_block_count` = the number of folders that hold
 more than one member.
 
 #### Scenario: cost receipt matrix
@@ -349,6 +349,8 @@ more than one member.
 | ZIP | `listing_cost=INDEXED`, `access_cost=DIRECT` |
 | ZIP on a pipe, `pipe=True` | `listing_cost=REQUIRES_SCANNING`, `access_cost=DIRECT`, `stream_capability=FORWARD_ONLY` |
 | `.tar.gz` | `REQUIRES_DECOMPRESSION` + `SOLID` |
+| macOS package (`.pkg`) | `REQUIRES_DECOMPRESSION` + `SOLID`, whatever its payloads: its files are listed from inside them, and they are normally compressed |
+| An `IndexedReader` plugin | The `listing_cost` its reader class declares, `INDEXED` by default; for any other value, no member list from a peek before a pass has listed them |
 | Same plain tar: file vs pipe | `stream_capability` SEEKABLE vs FORWARD_ONLY; `access_cost=DIRECT` both |
 | Solid 7z, multiple folders | `info.is_solid`, `access_cost=SOLID`, `solid_block_count` = folders with more than one member |
 
@@ -457,7 +459,7 @@ docstring's pointer to `stream_members()`. A caller who wants to be *stopped* ha
 
 `CostReceipt` describes an **opened archive**. Detection's I/O happens before a reader
 exists, so its measured work SHALL be reported through the separate `DetectionCostReceipt`
-(`detection-cost`) and SHALL NOT be folded into `CostReceipt` or `ArchiveInfo.cost`.
+(`detection.md`) and SHALL NOT be folded into `CostReceipt` or `ArchiveInfo.cost`.
 
 The two SHALL share vocabulary where they describe the same thing — the kinds of work
 counted — so a caller reading both sees one cost model rather than two.

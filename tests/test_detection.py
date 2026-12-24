@@ -5,12 +5,15 @@ Inner-TAR / ISO probes and SFX scanning land with their backends in later stages
 
 from __future__ import annotations
 
+import bz2
+import gzip
 import io
 import logging
 import lzma
 import random
 import struct
 import subprocess
+import tarfile
 import zipfile
 import zlib
 from pathlib import Path
@@ -26,13 +29,16 @@ from archivey.format_policy import FormatPolicy
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams import codecs as codecs_module
 from archivey.internal.streams.streamtools import source_name
-from archivey.types import MagicSignature, StreamFormat
+from archivey.types import ContainerFormat, MagicSignature, StreamFormat
 from tests.conftest import requires, requires_binary, requires_zstd, zstd_backend
 from tests.detection_cost_util import within_budget
 from tests.streams_util import NonSeekableBytesIO
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from _typeshed import WriteableBuffer
+
 
 # LZMA Alone, zlib and Brotli are recognised only by a content probe, and by default a
 # probe runs only when the source's name carries that format's extension. Tests of the
@@ -1838,9 +1844,9 @@ def test_the_leading_scan_error_names_every_format_it_searched_for() -> None:
     with pytest.raises(FormatDetectionError) as caught:
         detect_format(io.BytesIO(b"hello world " * 400))
     message = str(caught.value)
-    assert " No 7z, ARJ, LHA, RAR or ZIP archive starts in the first " in message
+    assert " No 7z, ARJ, CAB, LHA, RAR or ZIP archive starts in the first " in message
     validators = get_registry().sfx_hit_validators()
-    assert {ArchiveFormat.LHA, ArchiveFormat.ARJ} <= set(validators)
+    assert {ArchiveFormat.LHA, ArchiveFormat.ARJ, ArchiveFormat.CAB} <= set(validators)
 
 
 def test_mutable_receipt_freezes_every_public_counter() -> None:
@@ -1868,3 +1874,105 @@ def test_mutable_receipt_freezes_every_public_counter() -> None:
     assert {name: getattr(frozen, name) for name in public} == {
         name: 1000 + i for i, name in enumerate(public)
     }
+
+
+class _FailsOnce(io.BytesIO):
+    """Raises ``error`` on read number ``fail_at`` (from 1), before any byte is taken."""
+
+    def __init__(self, data: bytes, fail_at: int, error: Exception) -> None:
+        super().__init__(data)
+        self.reads = 0
+        self._fail_at = fail_at
+        self._error = error
+
+    def _count(self) -> None:
+        self.reads += 1
+        if self.reads == self._fail_at:
+            raise self._error
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._count()
+        return super().read(size)
+
+    def read1(self, size: int | None = -1, /) -> bytes:
+        self._count()
+        return super().read1(size)
+
+    def readinto(self, buffer: WriteableBuffer, /) -> int:
+        self._count()
+        return super().readinto(buffer)
+
+
+class _FailsOncePipe(_FailsOnce):
+    """The same as a pipe whose data arrives in short pieces."""
+
+    def read1(self, size: int | None = -1, /) -> bytes:
+        return super().read1(min(size, 100) if size and size > 0 else 100)
+
+    def seekable(self) -> bool:
+        return False
+
+    def seek(self, offset: int, whence: int = 0, /) -> int:
+        raise io.UnsupportedOperation("seek")
+
+    def tell(self) -> int:
+        raise io.UnsupportedOperation("tell")
+
+
+def _tar_of_noise() -> bytes:
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        info = tarfile.TarInfo("noise.bin")
+        info.size = 15_000
+        tar.addfile(info, io.BytesIO(random.Random(1).randbytes(info.size)))
+    return out.getvalue()
+
+
+def _odc_cpio_of_noise() -> bytes:
+    data = random.Random(1).randbytes(15_000)
+
+    def entry(name: bytes, body: bytes) -> bytes:
+        fields = (0o070707, 1, 1, 0o100644, 0, 0, 1, 0)
+        head = b"".join(b"%06o" % field for field in fields)
+        return head + b"%011o%06o%011o" % (0, len(name) + 1, len(body)) + name + b"\0"
+
+    return entry(b"noise.bin", data) + data + entry(b"TRAILER!!!", b"")
+
+
+@pytest.mark.parametrize("source_type", [_FailsOnce, _FailsOncePipe])
+@pytest.mark.parametrize(
+    "error", [OSError("boom"), BlockingIOError("nothing ready")], ids=["error", "stall"]
+)
+@pytest.mark.parametrize(
+    ("compress", "stream"),
+    [
+        pytest.param(gzip.compress, StreamFormat.GZIP, id="gz"),
+        pytest.param(bz2.compress, StreamFormat.BZIP2, id="bz2"),
+        pytest.param(lzma.compress, StreamFormat.XZ, id="xz"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("container", "payload"),
+    [
+        pytest.param(ContainerFormat.TAR, _tar_of_noise(), id="tar"),
+        pytest.param(ContainerFormat.CPIO, _odc_cpio_of_noise(), id="cpio"),
+    ],
+)
+def test_a_failed_source_read_is_not_taken_for_no_archive_inside(
+    container: ContainerFormat,
+    payload: bytes,
+    compress: Callable[[bytes], bytes],
+    stream: StreamFormat,
+    error: Exception,
+    source_type: type[_FailsOnce],
+) -> None:
+    # The probe that looks for a TAR or CPIO inside a compressed file reads the source
+    # too. An error there says nothing of the bytes: calling the file a bare ``.gz``
+    # would extract the archive as one file.
+    raw = compress(payload)
+    clean = source_type(raw, 0, error)
+    assert detect_format(clean).format == ArchiveFormat(container, stream)
+    assert clean.reads > 1
+    for fail_at in range(1, clean.reads + 1):
+        with pytest.raises(type(error), match=str(error)):
+            detect_format(source_type(raw, fail_at, error))

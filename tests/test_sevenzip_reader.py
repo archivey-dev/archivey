@@ -61,6 +61,7 @@ from tests.conftest import (
     requires_binary,
     requires_zstd,
     run_7z,
+    sevenzip_with_riscv,
 )
 from tests.corruption_util import raises_corruption_not_truncation
 
@@ -1407,6 +1408,7 @@ def test_unknown_folder_method_is_rejected() -> None:
         _open_pipeline(reader, io.BytesIO(b""), _folder(b"\x99"), password=None)
 
 
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_ppmd_without_pyppmd_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     reader = _reader_for_unit_tests()
     monkeypatch.setattr(
@@ -1805,6 +1807,7 @@ def test_member_scaled_counts_respect_max_members() -> None:
     parse_header_block(pack, max_members=100)
 
     folders = b"\x01" + pad + bytes.fromhex("04070b") + _sevenzip_uint64(200)
+    folders += b"\x00"  # not external
     with pytest.raises(ResourceLimitError, match="max_members"):
         parse_header_block(folders, max_members=100)
 
@@ -3275,3 +3278,48 @@ def test_real_7z_cli_created_slot_matches_its_host(tmp_path: Path) -> None:
         else:
             assert member.ctime is None
             assert member.created is not None
+
+
+# An instruction of each filter cut before its last byte. The zero byte the AES padding
+# puts there makes the BCJ, SPARC and RISC-V ones whole; the others need another value.
+_CUT_INSTRUCTIONS = {
+    "BCJ": b"\xe8\x10\x20\x30",
+    "SPARC": b"\x40\x00\x11",
+    "RISCV": b"\xef\x10\x20",
+    "ARM": b"\x01\x02\x03",
+    "ARMT": b"\x01\xf0\x02",
+    "ARM64": b"\x11\x22\x33",
+    "PPC": b"\x48\x11\x22",
+    "Delta:4": b"\x01\x02\x03",
+}
+
+
+@requires("cryptography")
+@requires_binary("7z")
+@pytest.mark.parametrize("after", [[], ["-m1=Copy"]], ids=["aes", "aes-copy"])
+@pytest.mark.parametrize("coder", _CUT_INSTRUCTIONS)
+def test_a_filter_over_an_encrypted_stream_does_not_read_the_padding(
+    coder: str, after: list[str], tmp_path: Path
+) -> None:
+    """``7z a -m0=BCJ -p``: the filter reads the AES output, whose last block is padded.
+    The end of the data must come out as stored, not as the start of an instruction."""
+    program = sevenzip_with_riscv() if coder == "RISCV" else "7z"
+    if program is None:
+        pytest.skip("no 7-Zip with the RISC-V filter")
+    payload = bytes(1000) + _CUT_INSTRUCTIONS[coder]
+    (tmp_path / "f.bin").write_bytes(payload)
+    archive = tmp_path / "a.7z"
+    made = run_7z(
+        ["a", "-t7z", f"-m0={coder}", *after, "-psecret", str(archive), "f.bin"],
+        cwd=tmp_path,
+        program=program,
+    )
+    if made.returncode:
+        pytest.skip(f"{program} cannot write {coder}: {made.stderr!r}")
+    with open_archive(archive, password="secret", seekable_members=True) as reader:
+        (member,) = reader.members()
+        assert reader.read(member) == payload
+        with reader.open(member) as stream:
+            stream.read()
+            stream.seek(998)
+            assert stream.read() == payload[998:]

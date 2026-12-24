@@ -1,10 +1,10 @@
 """Directory pseudo-backend: presents a filesystem directory as an ArchiveReader.
 
-Uniformity principle (`format-directory`): this reader is never more lenient than
-archive readers. Declared member-stream capabilities (`MemberStreams.CONCURRENT` /
-`SEEKABLE`) gate concurrent opens and seekability here exactly as for ZIP/TAR/ISO —
-the directory backend exists to keep archive-vs-directory code uniform, not to offer a
-more permissive escape hatch.
+Uniformity principle (`dev-docs/formats/directory.md`, Guarantees): this reader is never
+more lenient than archive readers. Declared member-stream capabilities
+(`MemberStreams.CONCURRENT` / `SEEKABLE`) gate concurrent opens and seekability here
+exactly as for ZIP/TAR/ISO — the directory backend exists to keep archive-vs-directory
+code uniform, not to offer a more permissive escape hatch.
 
 ``open_archive`` routes a directory path here (``ArchiveSource.is_directory``); there is
 no magic or extension to detect. Listing is a depth-first ``os.scandir`` walk that
@@ -51,6 +51,7 @@ from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import MemberStreamParts
 from archivey.internal.timestamps import unix_to_datetime
+from archivey.internal.unix_mode import special_file_type
 from archivey.internal.windows_reparse import (
     FILE_ATTRIBUTE_REPARSE_POINT,
     entry_is_junction,
@@ -59,6 +60,7 @@ from archivey.terminal import display_path, quoted
 from archivey.types import (
     EXTRA_IS_JUNCTION,
     EXTRA_IS_REPARSE_POINT,
+    EXTRA_SPECIAL_FILE_TYPE,
     ArchiveFormat,
     ArchiveInfo,
     ArchiveMember,
@@ -203,7 +205,7 @@ class DirectoryReader(BaseArchiveReader):
     # os.scandir walk (a scan). So this is False (like plain TAR) — members_report_if_available()
     # returns None rather than triggering an uncached walk on every call, and the walk only runs
     # once under the materialization election (which also removes the free-threaded cache race on
-    # _uname_cache/_gname_cache). See format-directory.
+    # _uname_cache/_gname_cache). See dev-docs/formats/directory.md §1.
     _MEMBER_LIST_UPFRONT = False
 
     def __init__(
@@ -445,7 +447,11 @@ class DirectoryReader(BaseArchiveReader):
                         rel_path, st, MemberType.FILE, None, identity=identity
                     )
             else:
-                yield self._make_member(rel_path, st, MemberType.OTHER, None)
+                member = self._make_member(rel_path, st, MemberType.OTHER, None)
+                special = special_file_type(st.st_mode)
+                if special is not None:
+                    member.extra[EXTRA_SPECIAL_FILE_TYPE] = special
+                yield member
 
         pending.extend(reversed(subdirs))
 

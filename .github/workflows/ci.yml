@@ -169,12 +169,9 @@ jobs:
     runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
     # Backstop for a hang outside a test (install/sync). A hung *test* fails much sooner via
     # pytest's per-test --timeout; this just bounds the whole job so it can't run for hours.
-    # Windows gets 30: on 2026-11-16 the 3.15 [all] job here took 15m34s in all, and
-    # the 3.11 [all] test step in `test-daily` alone took 18m47s, so that job hit a
-    # 20-minute limit. Linux gets 30 too: on 2026-12-10 the ubuntu 3.15 [all] coverage
-    # leg's test step took 16m58s on a slow runner (13 to 16 minutes for the whole job
-    # on the runs before), and the job hit a 20-minute limit in the property-safety
-    # step after every test had passed.
+    # 30: on 2026-12-10 the ubuntu 3.15 [all] coverage leg's test step took 16m58s on a
+    # slow runner (13 to 16 minutes for the whole job on the runs before), and the job hit
+    # a 20-minute limit in the property-safety step after every test had passed.
     timeout-minutes: 30
     # The full-suite pytest steps below run on all cores (`-n auto`, pytest-xdist): 4
     # vCPUs on Linux and Windows, 3 on macOS. Measured 2026-10-02 on 4 cores, 3.11: 13m15s
@@ -556,6 +553,37 @@ jobs:
           pytest tests/test_property_safety.py -q -n auto
           ${{ matrix.coverage && '--cov-report=term-missing' || '--no-cov' }}
 
+      # The tests that write to disk, again on a disk where `README` and `readme` are one
+      # entry, as on a Mac by default. Otherwise such a disk is met first in the merge
+      # queue's macOS leg (the Windows leg differs: a rename over the entry takes the new
+      # spelling on NTFS and keeps the old one here). A step here and not a job of its own,
+      # so it takes no extra runner. It took 84 s on 4 cores (2026-12-23). The rows without the
+      # `case_ignoring_disk` key skip it. The directory flag (`chattr +F`) can only be set
+      # on an empty directory, and new directories inside inherit it. The `test` line
+      # fails the step if the disk keeps the two spellings apart.
+      - name: Make a case-ignoring disk (Linux)
+        if: matrix.case_ignoring_disk
+        run: |
+          truncate -s 6G "$RUNNER_TEMP/case-ignoring.img"
+          mkfs.ext4 -q -O casefold -E encoding=utf8 "$RUNNER_TEMP/case-ignoring.img"
+          sudo mkdir /mnt/case-ignoring
+          sudo mount -o loop "$RUNNER_TEMP/case-ignoring.img" /mnt/case-ignoring
+          sudo mkdir /mnt/case-ignoring/tmp
+          sudo chattr +F /mnt/case-ignoring/tmp
+          sudo chown "$USER" /mnt/case-ignoring/tmp
+          mkdir /mnt/case-ignoring/tmp/probe
+          touch /mnt/case-ignoring/tmp/probe/readme
+          test -e /mnt/case-ignoring/tmp/probe/README
+      - name: Run the extraction, link and CLI tests on the case-ignoring disk (Linux)
+        if: matrix.case_ignoring_disk
+        env:
+          TMPDIR: /mnt/case-ignoring/tmp
+        run: >
+          uv run --python ${{ matrix.python-version }} --no-sync
+          pytest tests/test_extraction*.py tests/test_audit_extraction*.py
+          tests/test_cross_os_extraction.py tests/test_*link*.py tests/test_cli*.py
+          -q -n auto --no-cov
+
       # `gate` reads this through the job's outputs, which name each leg by its system. It
       # stays last, so that a leg says so only once every step above has passed.
       - name: Record that this leg ran
@@ -625,7 +653,12 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
     runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
-    timeout-minutes: 30 # see `test`
+    # 45 for Windows: between 2026-12-14 and 24 its 3.15 leg took 25 minutes (median of
+    # 122 passing runs) and up to 29.9, and on 2026-12-24 a 30-minute limit cut one off
+    # after its main test step had passed in 28. The runners differ that much: about the
+    # same tests took 16 minutes there on the same day. A merge group usually
+    # waits longer for the macOS leg in `test-queue` (36 minutes, median).
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 45 || 30 }}
     env: *test-env
     strategy:
       fail-fast: false
@@ -652,7 +685,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, python-version: "3.11", install: all }
+          - { os: ubuntu-24.04, python-version: "3.11", install: all, case_ignoring_disk: true }
     steps: *test-steps
 
   # The test leg that runs only past a pull request: in the merge queue, the daily run

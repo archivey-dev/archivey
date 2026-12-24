@@ -153,26 +153,10 @@ SPEEDUPS_WHEELS = [
 ]
 
 
-@pytest.mark.parametrize(
-    ("event", "changed", "full"),
-    [
-        ("pull_request", "packages/archivey-speedups/src/lib.rs", True),
-        ("pull_request", ".github/workflows/speedups-publish.yml", True),
-        ("pull_request", "scripts/ci/speedups_test_installed.sh", True),
-        ("pull_request", "src/archivey/internal/kernels/python/lzh.py", False),
-        ("pull_request", "tests/test_cab.py", False),
-        # Starts with the package's name, but is another folder.
-        ("pull_request", "packages/archivey-speedups-extra/a.py", False),
-        ("pull_request", None, True),  # no base commit to compare with
-        ("push", "tests/test_cab.py", True),
-        ("workflow_dispatch", "tests/test_cab.py", True),
-    ],
-)
-def test_speedups_builds_every_wheel_unless_a_pull_request_cannot_change_one(
-    tmp_path: Path, event: str, changed: str | None, full: bool
-) -> None:
-    """Runs the ``scope`` job's script on a repository whose HEAD changes one file. A
-    release (a tag or a dispatch) builds every wheel whatever the last commit changed."""
+def _scope(
+    tmp_path: Path, event: str, changed: str | None, base: str
+) -> dict[str, str]:
+    """The ``scope`` job's outputs for a repository whose HEAD changes one file."""
     yaml = pytest.importorskip("yaml")
     if shutil.which("jq") is None or shutil.which("bash") is None:
         pytest.skip("the script needs bash and jq")
@@ -200,13 +184,119 @@ def test_speedups_builds_every_wheel_unless_a_pull_request_cannot_change_one(
             **os.environ,
             **step["env"],
             "GITHUB_EVENT_NAME": event,
+            "BASE_REF": base,
             "GITHUB_OUTPUT": str(output),
         },
     )
-    got = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+
+@pytest.mark.parametrize(
+    ("event", "changed", "full"),
+    [
+        ("pull_request", "packages/archivey-speedups/src/lib.rs", True),
+        ("pull_request", ".github/workflows/speedups-publish.yml", True),
+        ("pull_request", "scripts/ci/speedups_test_installed.sh", True),
+        ("pull_request", "src/archivey/internal/kernels/python/lzh.py", False),
+        ("pull_request", "tests/test_cab.py", False),
+        # Starts with the package's name, but is another folder.
+        ("pull_request", "packages/archivey-speedups-extra/a.py", False),
+        ("pull_request", None, True),  # no base commit to compare with
+        ("push", "tests/test_cab.py", True),
+        ("workflow_dispatch", "tests/test_cab.py", True),
+    ],
+)
+def test_speedups_builds_every_wheel_unless_a_pull_request_cannot_change_one(
+    tmp_path: Path, event: str, changed: str | None, full: bool
+) -> None:
+    """Runs the ``scope`` job's script on a repository whose HEAD changes one file. A
+    release (a tag or a dispatch) builds every wheel whatever the last commit changed."""
+    got = _scope(tmp_path, event, changed, "main")
     assert got["full"] == ("true" if full else "false")
     names = [leg["name"] for leg in json.loads(got["legs"])]
     assert names == (SPEEDUPS_WHEELS if full else SPEEDUPS_WHEELS[:1])
+
+
+@pytest.mark.parametrize(
+    ("event", "base", "macs"),
+    [
+        ("pull_request", "main", True),
+        ("pull_request", "claude/lower", False),
+        ("push", "", True),
+        ("workflow_dispatch", "", True),
+    ],
+)
+def test_speedups_leaves_the_macs_to_pull_requests_on_main(
+    tmp_path: Path, event: str, base: str, macs: bool
+) -> None:
+    got = _scope(tmp_path, event, "packages/archivey-speedups/src/lib.rs", base)
+    assert got["full"] == "true"
+    names = [leg["name"] for leg in json.loads(got["legs"])]
+    assert names == [n for n in SPEEDUPS_WHEELS if macs or "macOS" not in n]
+
+
+# The event fields the retarget expressions below read, for each kind of run.
+_EVENTS = {
+    # name: (action, whether the base changed, the base now, does the run count)
+    "push to a pull request": ("synchronize", False, "main", True),
+    "opened": ("opened", False, "main", True),
+    "push to a stacked pull request": ("synchronize", False, "lower", True),
+    "base became main": ("edited", True, "main", True),
+    "base became another branch": ("edited", True, "lower", False),
+    "title or body edit": ("edited", False, "main", False),
+    "title or body edit, stacked": ("edited", False, "lower", False),
+    "tag push, dispatch or schedule": (None, False, None, True),
+}
+
+
+def _evaluate_event(expr: str, action: str | None, changed: bool, base: str | None):
+    """`expr`, of ``==``, ``!=``, ``&&``, ``||`` over the three event fields."""
+    for name, value in (
+        ("github.event.pull_request.base.ref", base),
+        ("github.event.changes.base", {} if changed else None),
+        ("github.event.action", action),
+    ):
+        expr = expr.replace(name, f"({value!r})")
+    expr = expr.replace("&&", " and ").replace("||", " or ").replace("null", "None")
+    assert "github." not in expr, expr
+    return bool(eval(expr, {"__builtins__": {}}))
+
+
+@pytest.mark.parametrize("name", ["speedups-publish.yml", "python-distributions.yml"])
+@pytest.mark.parametrize("event", sorted(_EVENTS))
+def test_a_change_of_base_to_main_starts_a_run_and_a_text_edit_does_not(
+    name: str, event: str
+) -> None:
+    """`edited` is sent for both. A text edit's run skips every job, and has a
+    concurrency group of its own, or it would cancel the push's run."""
+    yaml = pytest.importorskip("yaml")
+    workflow = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+    types = workflow[True]["pull_request"]["types"]
+    assert types == ["opened", "reopened", "synchronize", "edited"]
+    *fields, counts = _EVENTS[event]
+    jobs = workflow["jobs"]
+    roots = [job for job in jobs.values() if "needs" not in job]
+    assert roots
+    for job in roots:
+        assert _evaluate_event(job["if"], *fields) == counts
+    group = workflow["concurrency"]["group"]
+    own = re.search(
+        r"\$\{\{ (github\.event\.action .*) && format\('-edit-\{0\}', github\.run_id\)",
+        group,
+    )
+    assert own, group
+    assert _evaluate_event(own[1], *fields) != counts
+
+
+@pytest.mark.parametrize("name", ["speedups-publish.yml", "python-distributions.yml"])
+def test_a_skipped_job_does_not_take_a_real_check_s_name(name: str) -> None:
+    """GitHub names a skipped job by the text of its `name`, expressions unread unless
+    constant (seen on a trial pull request, 2026-12-24). A plain name would give a text
+    edit's skipped job the name of the check that ran, and the newer, skipped one would
+    hide a failure."""
+    for key, job in _jobs(name).items():
+        if key not in ("pypi", "testpypi", "published-files", "published-install"):
+            assert re.search(r"\$\{\{ (matrix|github)\.", job["name"]), key
 
 
 def test_speedups_jobs_follow_the_scope() -> None:

@@ -89,6 +89,7 @@ from typing import (
 )
 
 from archivey.config import ArchiveyConfig, DecoderLimits
+from archivey.cost import ListingCost
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import (
     DiagnosticCode,
@@ -111,6 +112,7 @@ from archivey.internal.manifest import API_VERSION
 from archivey.internal.naming import normalize_member_name
 from archivey.internal.nesting import NestDraws
 from archivey.internal.overrides import override
+from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.reader_state import closed_reader_error
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.salvage import WalkSalvage
@@ -602,6 +604,9 @@ class ReaderSource:
     # name file offsets (``sfx.file_offset``), so they point where a hex editor shows
     # the bytes. Set by archivey only; a plugin's source always starts the file.
     _origin: int = 0
+    # The resources of the program at the file's start, for the reader of a built-in
+    # format stored in one (``sfx.data_after_program``). Set by archivey only.
+    _program: ProgramResources | None = None
     # Tells archivey that ``[start, end)`` of this source is read next, so a remote
     # source fetches the span in one request (``ArchiveSource.will_read``). Set by
     # archivey only, for its built-in readers, and only on a remote source: ``None``
@@ -631,8 +636,9 @@ class ReaderSource:
 
     @property
     def path(self) -> Path | None:
-        """The file the archive was opened from, for a library that needs a name.
-        ``None`` for a stream."""
+        """The file the archive was opened from, for a library that needs a name. It is
+        absolute, so it names the same file after the program changes directory (the
+        archive's own name stays as given). ``None`` for a stream."""
         return self._path
 
     def view(self, start: int, length: int | None = None) -> BinaryIO:
@@ -788,8 +794,11 @@ class ForwardStream:
         # or a decoded layer) and that source holds them (``_view_of_taken``).
         # ``None`` when the source ends first.
         self._view_fn: Callable[[int, int], BinaryIO | None] | None = None
-        # Internal, set with ``_view_fn``: moves what the stream reads to an offset
-        # (``take_watched``).
+        # ``_pass_view_fn(offset)`` moves the stream to ``offset``, the end of such a
+        # view, in a streaming walk; ``None`` where ``skip`` seeks anyway.
+        self._pass_view_fn: Callable[[int], object] | None = None
+        # Internal, set with ``_view_fn`` on random access: moves what the stream reads
+        # to an offset (``take_watched``).
         self._seek_fn: Callable[[int], object] | None = None
 
     @property
@@ -877,6 +886,10 @@ class ForwardStream:
             # Nothing reads a view once the walk is past its bytes, also when the inner
             # reader stopped before its own close.
             taken.close()
+            if self._pass_view_fn is not None:
+                self._pass_view_fn(taken.end)
+                self._offset = taken.end
+                return
         if left:
             self._skip_fn(self._offset, left)
             self._offset += left
@@ -1060,6 +1073,9 @@ class _TakenBytes(io.RawIOBase):
         while got < want:
             data = forward._read_fn(want - got)
             if not data:
+                if got:
+                    # The bytes before the cut first: the next read raises.
+                    break
                 raise TruncatedError(
                     f"the archive ends at offset {forward._offset}, inside the "
                     f"{self.end - forward._offset} bytes up to offset {self.end}"
@@ -2247,9 +2263,13 @@ class IndexedReader(FormatReader, Generic[LocatorT]):
     :class:`FormatReader` for the thread rules).
     """
 
-    member_list_upfront: ClassVar[bool] = True
-    """``True`` when the member list is read from an index without a scan of the
-    archive; ``False`` when :meth:`iter_members` walks headers through the file."""
+    listing_cost: ClassVar[ListingCost] = ListingCost.INDEXED
+    """What :meth:`iter_members` does to find the members, for the cost receipt:
+    ``INDEXED`` reads an index, ``REQUIRES_SCANNING`` walks headers through the file,
+    and ``REQUIRES_DECOMPRESSION`` decompresses the archive's data (a macOS package,
+    whose files are inside compressed payloads). A reader that decompresses only the
+    index is ``INDEXED``. archivey takes the list as cheap to read only when this is
+    ``INDEXED``."""
 
     @abstractmethod
     def iter_members(
@@ -2290,8 +2310,9 @@ class SequentialReader(FormatReader):
 
     link_target_in_data: ClassVar[bool] = False
     """``True`` when a symlink's target is its data (CPIO). archivey reads it while
-    walking, up to 4096 bytes, and decodes it as UTF-8, with
-    ``surrogateescape`` for other bytes. A longer one is reported and left unset."""
+    walking, up to 4096 bytes, drops NULs at its end, and decodes it as UTF-8, with
+    ``surrogateescape`` for other bytes. A longer one, or one that does not match the
+    span's digests, is reported and left unset."""
 
     data_on_demand: ClassVar[bool] = False
     """``True`` when the walk lists every member from a header at the start of the
@@ -2885,7 +2906,9 @@ class CodecCall:
         ``unused_data``. It runs under this call's :attr:`limits`, refusing a
         dictionary over ``max_decoder_memory`` before it allocates it, and under the
         caller's process isolation, and the dictionary each stream declares is
-        counted in the caller's resource usage, as for a ``.xz`` file. It raises
+        counted in the caller's resource usage, as for a ``.xz`` file. It refuses a
+        block that runs a filter the caller's ``FormatPolicy`` excludes, and reports a
+        check liblzma cannot compute as ``DIGEST_UNVERIFIABLE``. It raises
         archivey's own exceptions (``CorruptionError``, ``ResourceLimitError``,
         ``UnsupportedFeatureError``), so :meth:`CodecHandler.translate_exception`
         need not know the library behind it. It gives back its decoder child when
