@@ -76,10 +76,10 @@ streaming read of a file, and a read from a pipe.
 | --- | --- |
 | When an entry of the central directory is damaged, every read gives the members before it, then the members that the local headers hold past it, and then raises `CorruptionError`. The later ones have only what a local header holds: no mode, host or comment. `members_report()` returns them with the error; iteration and `extract_all()` deliver them and then raise. A file and a pipe write the same files. [Directory rules](#directory-rules) 1 to 4 say what counts as damage and what stops the walk | Damage costs the fields it hit, not the archive (DR-2) |
 | A damaged length in an entry never gives a member under a cut name, or under a name made of other entries' bytes, and never drops the entries that it swallowed without an error | Such a listing looks complete and is wrong (DR-1). `zipfile` gives one |
-| A member whose local header offset points past the file's end, or before its start, lists, and raises `CorruptionError` when it is opened. When the archive lost its first bytes, the message says how many seem to be missing | The directory comes after every local header, so the offset is wrong; the file is not cut. The other members read (DR-2) |
+| A member whose local header offset points past the file's end, before its start, or at a header that the file's end cuts, lists. Opening it raises `CorruptionError`, never `TruncatedError`. When the archive lost its first bytes, the message says how many seem to be missing | The directory comes after every local header, so the offset is wrong; the file is not cut. The other members read (DR-2) |
 | When bytes were lost from the middle of the archive, or added there, a file read and a pipe write the same members: those after the change, and those before it that [Directory rules](#directory-rules) 5 and 6 find at their stored offset. A file or link found that way reports `MEMBER_LOCAL_HEADER_DIFFERS` (`field="offset"`) at its first open, which `STRICT` refuses | The members on both sides of the change are whole. The report says that the archive is not as it was written (DR-3) |
 | An entry count in the end record that differs from the entries in the directory, or an archive comment length that runs past the file's end, is reported as `ARCHIVE_EOF_MARKER_MISSING` after the last member. The archive lists and reads, and `STRICT` refuses it. A count in a classic record is compared modulo 65 536 | unzip and 7-Zip also read every member and then complain (DR-6). Old versions of 7-Zip stored only the low 16 bits of a larger count, and those archives are whole |
-| The end record is the last end-record signature in the searched tail, also when that signature is inside the archive comment: the archive then lists as empty, with `EMPTY_ARCHIVE` | To be changed (decided 2026-12-23): a comment must not hide the members. Until then the row says what archivey does |
+| The end record is the last end-record signature in the searched tail, also when that signature is inside the archive comment: the archive then lists as empty, with `EMPTY_ARCHIVE` | To be changed (maintainer, 2026-12-23; PR #2278 makes the change): a comment must not hide the members. Until then the row says what archivey does |
 | The archive ends where its end record's comment ends. A non-zero byte after that is reported once, as `ARCHIVE_TRAILING_DATA` with the byte's offset past the end, and `STRICT` refuses it. Zeros there, and any bytes inside the declared comment, are silent. The certificate of a signed Windows program is not data after the archive | The shared rule of DR-3 |
 | Bytes after the archive, however many, do not stop it from opening. When they hide the end record from the search in the file's tail, a file read walks the local headers to it, decoding nothing and counting each one against `max_members` | A tail costs a warning, not the archive. The walk is bounded as a listing is (DR-9) |
 | When the ZIP64 end record cannot be used and the classic one is complete, every read uses the classic one and reports `ARCHIVE_EOF_MARKER_MISSING` ([Directory rules](#directory-rules) 7). Otherwise every read gives the members that the local headers hold and then raises | The classic record holds the same facts when none of its fields defers to the ZIP64 one, so nothing is guessed |
@@ -335,7 +335,8 @@ numbered rule is a promise.
    headers could not get past: its read raises that walk's error, as `CorruptionError`
    and never as `TruncatedError`.
 4. A listing limit that the walk over the local headers meets is raised instead of the
-   damage. A pipe raises whatever stops its pass, which it meets before the directory.
+   damage. A pipe raises whatever stops its pass, which it meets before the directory,
+   and raises the damage ahead of a check that a member before it fails.
    `member_count` is `None` when the listing did not complete.
 5. When the end record's numbers place the directory elsewhere than where it is, and the
    local header where the directory puts a member is refused or has another name, the
@@ -1541,7 +1542,8 @@ Gaps in what *we* know, not in what the format says — each would change someth
 answered, and none can be settled by reading more code. Distinct from §5, which is
 behaviour a caller already sees.
 
-None at the moment.
+None open. The heading stays so that the section numbers after it, which briefs cite, do
+not move.
 
 ## 8. Verify
 
