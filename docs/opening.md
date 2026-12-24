@@ -131,6 +131,17 @@ opened and the attempt number. When the password is needed to read an encrypted 
 which 7z and RAR support, `PasswordRequest.member` is `None`. Return a password to try, or `None` to
 give up, which raises `EncryptionError`.
 
+In most encrypted archives, only the data is encrypted: they open and list without a password, and
+reading a member needs one. To find out before you read, check the members:
+
+```python
+with archivey.open_archive("secret.zip") as archive:
+    needs_password = any(member.is_encrypted for member in archive.members())
+```
+
+`archive.info.is_encrypted` answers a different question: whether the members list itself is
+encrypted. It's `False` for an archive like this one.
+
 Archivey hands a RAR password to `unrar` only when the read needs one, and `unrar` would cut a
 password at a line break or a NUL character. So when the password that reaches `unrar` contains
 either, archivey raises `UnsupportedFeatureError` for the archive. It doesn't move on to the next

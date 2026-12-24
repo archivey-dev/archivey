@@ -678,5 +678,5 @@ def test_a_pipe_is_refused() -> None:
 def test_listing_says_it_decodes() -> None:
     with open_archive(io.BytesIO(_PRODUCT)) as archive:
         cost = archive.cost
-    assert cost.listing_cost.name == "REQUIRES_SCANNING"
+    assert cost.listing_cost.name == "REQUIRES_DECOMPRESSION"
     assert cost.access_cost.name == "SOLID"

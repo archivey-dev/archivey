@@ -878,9 +878,10 @@ class SpoolLimits:
     limit. What was written is then removed.
 
     The copy of a member, a solid stream or a batch counts while it is on disk, and one
-    that is refused leaves later copies that fit to go ahead. A copy of the whole archive
-    counts until the reader closes, and a volume set is one such copy. Once a whole copy
-    is refused, later reads that need a copy are refused without copying again.
+    that is refused leaves later copies that fit to go ahead. A copy of the whole
+    archive counts until the reader closes, and a volume set is one such copy. Once a
+    whole copy is refused, later reads that need a copy are refused without copying
+    again.
 
     ``0`` refuses every copy: a stream source then reads only the members archivey can
     read without ``unrar``, such as stored, unencrypted RAR members. The copy goes

@@ -220,9 +220,11 @@ tuple, or an object from the library you wrap. archivey keeps it and hands it ba
 `open_member()` without looking inside. `IndexedReader[Locator]` tells a type checker what
 it is, so `open_member()` gets a `tuple[int, int]` and not an `object`.
 
-Set `member_list_upfront = False` on the reader when `iter_members()` reads headers from
-all through the file, not from one index. archivey then reports the listing as needing a
-scan in `archive.cost`.
+Set `listing_cost` on the reader to the `archivey.cost.ListingCost` that says what
+`iter_members()` does, and archivey reports it in `archive.cost`. The default, `INDEXED`,
+means it reads one index. Use `REQUIRES_SCANNING` when it reads headers from all through
+the file, and `REQUIRES_DECOMPRESSION` when it has to decompress the archive's data to
+find the members, as a macOS package does.
 
 ## Reading member data
 

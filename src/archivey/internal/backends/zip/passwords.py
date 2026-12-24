@@ -56,7 +56,7 @@ from archivey.internal.password_confirm import (
 )
 from archivey.internal.streams.codecs import Codec
 from archivey.internal.streams.streamtools import DelegatingStream
-from archivey.internal.streams.streamtools.binaryio import readinto_via_read
+from archivey.internal.streams.streamtools.binaryio import decode_to, readinto_via_read
 from archivey.internal.streams.verify import ask_digest_intact
 from archivey.types import ArchiveMember, HashAlgorithm
 
@@ -388,6 +388,10 @@ def _try_candidate(
     return verdict
 
 
+# The most a move reads at once, as it drops the bytes.
+_DECODE_STEP = 1 << 20
+
+
 class _UnconfirmedZipCryptoStream(DelegatingStream):
     """A ZipCrypto member opened with one password that only its check byte vouched for.
 
@@ -526,6 +530,24 @@ class _UnconfirmedZipCryptoStream(DelegatingStream):
             # The position stays where it was, so the kept bytes stay before it.
             self._reraise(exc)
         self._unread = b""
+        return self._pos
+
+    def decode_to(self, target: int) -> int:
+        """Read forward to ``target`` (``binaryio.decode_to``) and drop the bytes.
+
+        Not the decoder's own move: its bytes would skip the verifier, and only the
+        CRC-32 can tell a wrong password that passed the one-byte check.
+        """
+        self._checkClosed()
+        self._unread = b""
+        while self._pos < target:
+            if not self.read(min(_DECODE_STEP, target - self._pos)):
+                # At the end, or where a seek went past it: the decoder says which.
+                try:
+                    self._pos = decode_to(self._inner, self._pos)
+                except Exception as exc:  # noqa: BLE001 - classified, then re-raised
+                    self._reraise(exc)
+                break
         return self._pos
 
     def _advance(self, got: int) -> None:

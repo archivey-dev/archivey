@@ -71,6 +71,7 @@ parser limit, separate from this budget.
 | `NumUnpackStreams` (or the sum across folders) greater than the header buffer size | `CorruptionError` at parse; no giant `* count` allocation |
 | Pack-stream, folder, unpack-stream, or file count greater than the header buffer size | `CorruptionError` at parse |
 | Legitimate archive whose header is large enough for its file count | Parse succeeds; listing still subject to `ListingLimits` |
+| A header section that holds more than 4096 properties | `CorruptionError` at parse |
 | Folder, unpack-stream, or file count over `listing_limits.max_members` | `ResourceLimitError` at parse (`open_archive`), including `stream_members()` |
 | `listing_limits.max_members is None` (`UNLIMITED`) | Header-size bound only; a large honest archive opens |
 | Plain, encoded or encrypted header, under `max_members`, whose names weigh more than `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` at `open_archive`, including `stream_members()` |
@@ -245,7 +246,6 @@ The system SHALL read AES-256-encrypted 7z folders and header-encrypted archives
 when a valid password and crypto backend are available. Header encryption SHALL
 decrypt the end header before listing; without a password the system raises
 `EncryptionError`, and with no crypto backend it raises `PackageNotInstalledError`.
-Any archive or folder encryption SHALL set `ArchiveInfo.is_encrypted` to `True`.
 
 Passwords SHALL use the `archive-reading` candidate model: known-good successes
 for this reader, remaining static candidates, then provider requests. Header
@@ -316,7 +316,7 @@ cannot open as a silent empty listing.
 | Case | Expected |
 | --- | --- |
 | Header-encrypted archive, no password/provider result | `EncryptionError` before listing |
-| Header-encrypted archive, valid password + crypto | Header is decrypted natively; members list; `is_encrypted` true |
+| Header-encrypted archive, valid password + crypto | Header is decrypted natively; members list; `ArchiveInfo.is_encrypted` true |
 | Encrypted folders with different passwords | Each folder uses its matching candidate in random access or one streaming pass |
 | Sole wrong password, integrity anchor present (folder digest and/or member CRC) or compressed codec rejects garbage | `EncryptionError`/`CorruptionError`; no incorrect data handed to the caller as success |
 | Header-encrypted archive, wrong password decodes to zero file records | `EncryptionError` (never a silent empty listing) |
@@ -348,16 +348,40 @@ The system SHALL implement `stream_members()` as a pull stream: each folder is
 decoded once, members are yielded in archive order as bytes become available, and
 peak memory is bounded by decoder working set plus in-flight output. The reader
 MUST NOT buffer an entire solid folder in memory or keep a growing decompressed
-cache until close. Random `open()` for a member inside a solid folder MAY
-re-decode from the folder start or use explicitly bounded/disk-backed retention.
+cache until close.
 
 #### Scenario: streaming and random access matrix
 
 | Case | Expected |
 | --- | --- |
 | `stream_members()` over a solid 7z | Each folder decodes once; peak memory is not proportional to folder size |
-| Random `open()` inside a multi-file folder | Backend decodes from folder start or uses bounded/disk-backed retention |
-| Repeated random opens in one folder | Any acceleration obeys `archive-reading` bounded-storage rules |
+
+### Requirement: Keep the last folder's decoder between opens
+
+When a member stream from random `open()` or `read()` closes, the reader SHALL keep the
+folder's decoder at the position it reached, and a later `open()` of a member in that
+folder at or after the position SHALL go on from it. Any other `open()` decodes the
+folder from its start. The bytes, errors and verification levels of each member SHALL be
+those of a decode from the folder's start.
+
+The reader SHALL keep at most one decoder, only while a member starts at or after its
+position, and SHALL close it before it starts another folder decode and when it closes.
+A decoder whose read raised, or met the end of its data, SHALL NOT be kept. Nor SHALL
+one opened under `seekable_members=True`, for listing work, or in a folder whose digest
+spans members or whose password no checksum has confirmed. Under `concurrent_operations`
+an `open()` that finds the decoder taken SHALL decode from the folder's start and not
+wait, and the kept decoder MAY exist beside one decoder for each stream still open.
+
+#### Scenario: kept decoder matrix
+
+| Case | Expected |
+| --- | --- |
+| Members of a solid folder read in order, each by its own `read()`; some skipped or half read | The folder is decoded once |
+| A member read twice, or one before the last read | The folder is decoded again from its start |
+| A pass, or an `open()` in another folder, after a read | The kept decoder is closed first |
+| A read raises on damage, then a member further on is opened | Decoded from the folder's start; the same outcome as with no earlier read |
+| The last member read to its end; a folder of one member | No decoder is kept |
+| `seekable_members=True` | Every `open()` decodes its folder afresh |
 
 ### Requirement: A 7z folder is decoded at most once for its link targets
 
