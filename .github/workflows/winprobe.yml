@@ -1,0 +1,38 @@
+name: Windows probe (throwaway)
+on:
+  push:
+    branches: [claude/project-thread-2q0yuh-winprobe]
+permissions:
+  contents: read
+env: { PYTHONUTF8: "1" }
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { what: junction, py: "3.15" }
+          - { what: soak, py: "3.15", n: auto, id: 1 }
+          - { what: soak, py: "3.15", n: auto, id: 2 }
+          - { what: soak, py: "3.15", n: "8", id: 3 }
+          - { what: soak, py: "3.15", n: "8", id: 4 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/rarlab-unrar
+          key: rarlab-unrar-${{ hashFiles('scripts/ci/install-rarlab-unrar.ps1') }}-${{ runner.os }}-${{ runner.arch }}
+      - shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'rarlab-unrar'
+          ./scripts/ci/install-rarlab-unrar.ps1 -Dest $dest
+          echo $dest | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - run: uv sync --python ${{ matrix.py }} --group dev --extra all
+      - if: matrix.what == 'junction'
+        run: uv run --python ${{ matrix.py }} --no-sync python probe/junction.py
+      - if: matrix.what == 'soak'
+        env: { PYTHONFAULTHANDLER: "1" }
+        run: uv run --python ${{ matrix.py }} --no-sync python probe/soak.py ${{ matrix.n }} 45
