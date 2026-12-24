@@ -497,26 +497,25 @@ a codec: a member's compression, or a compression stream a reader decodes inside
 archive (`ReaderContext.decompress`, `ForwardStream.decompress`), SHALL NOT be refused
 by them. `FormatPolicy.plugins` and `FormatPolicy.exclude_libraries` SHALL hold for
 every decode in the call. Under `plugins=False`, a `ReaderContext.decompress` or
-`ForwardStream.decompress` call for a `PluginStream` SHALL raise
+`ForwardStream.decompress` call for a plugin's stream SHALL raise
 `UnsupportedFeatureError` that names `plugins=False`, before the codec's code runs, and
-so SHALL a `ReaderContext.open_nested` call whose format has a `PluginContainer` or a
-`PluginStream`, before the inner reader runs. A
-package `exclude_libraries` names SHALL read as not installed for a nested decode as
-for the outer file (`packaging-and-extras`, *An excluded optional library reads as not
-installed*).
+so SHALL a `ReaderContext.open_nested` call whose format has a plugin's container or
+stream, before the inner reader runs. A package `exclude_libraries` names SHALL read as
+not installed for a nested decode as for the outer file (`packaging-and-extras`, *An
+excluded optional library reads as not installed*).
 
 #### Scenario: A plugin codec inside an archive is refused under plugins=False
 
 - **WHEN** a caller opens a ZIP with `FormatPolicy(plugins=False, replace={ContainerFormat.ZIP: P})`
   and `P` returns a member through `ReaderContext.decompress` with a registered
-  `PluginStream`
+  plugin codec's `StreamFormat`
 - **THEN** reading the member raises `UnsupportedFeatureError` that names `plugins=False`
 - **AND** that codec's decoder is not created
 
 #### Scenario: A plugin format nested inside an archive is refused under plugins=False
 
 - **WHEN** a reader's walk calls `ReaderContext.open_nested` with an `ArchiveFormat`
-  whose container is a registered `PluginContainer`, under `FormatPolicy(plugins=False)`
+  whose container is a registered plugin's, under `FormatPolicy(plugins=False)`
 - **THEN** the walk raises `UnsupportedFeatureError` that names `plugins=False`
 - **AND** that format's reader is not created
 

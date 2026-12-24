@@ -34,6 +34,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal.base_reader import ReadBackend
+from archivey.internal.open_names import core_names
 from archivey.internal.registry import BackendRegistry, get_registry
 from archivey.internal.streams import codecs as codecs_module
 from archivey.internal.streams.codecs import Codec
@@ -707,7 +708,7 @@ def test_container_optional_codecs_match_method_tables() -> None:
             if isinstance(d, CompressionAlgorithm)
         },
     }
-    for container in ContainerFormat:
+    for container in core_names(ContainerFormat):
         optional = {
             c for c in used.get(container, set()) if codec_requirement(c) is not None
         }

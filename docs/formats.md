@@ -377,8 +377,9 @@ A `.deb` is an ar archive holding two tars: the control files and the files the 
 installs. Archivey lists it as `dpkg-deb -R` unpacks it: the installed files under their own
 names, and the control files (`control`, `md5sums`, the maintainer scripts) under `DEBIAN/`. xz,
 gzip, bzip2 and LZMA packages need nothing extra, and Zstandard[\*](#overview) ones need
-`[recommended]`. Listing decompresses both tars, and members are read one after another, as in a
-compressed TAR.
+`[recommended]`. Listing decompresses both tars. The first member
+opened after a listing decompresses what comes before it once more. After that, opening
+members out of order costs what it does in the same compressed TAR.
 
 - **Package fields:** `ArchiveInfo.extra` has `deb.package`, `deb.version` and
   `deb.architecture`, each when the control file has that field, once the listing or
@@ -497,8 +498,10 @@ A makeself archive is a `.run` installer: a shell script that unpacks the TARs s
 NVIDIA's Linux drivers, VirtualBox extension packs and many vendor SDKs are shipped this way.
 Archivey reads the TARs and never runs the script. It finds them by
 the script's first lines, whatever the file is called. The payload needs what its compressor needs
-(as for the same `.tar.gz`, `.tar.zst`, …). Listing decompresses it, and members are read one after
-another.
+(as for the same `.tar.gz`, `.tar.zst`, …). Listing decompresses it. The first member
+opened after a listing decompresses what comes before it once more. After that, opening members
+out of order costs what it does in the same compressed TAR, except in a `--base64` or
+`--ssl-encrypt` payload, where each such open decodes the files before it again.
 
 - **Supported:** makeself 2.2.0 and later. Several payloads (makeself 2.2.0 to 2.4.0 add a TAR
   at each `--append`), listed in the order makeself extracts them. `--base64` payloads, and

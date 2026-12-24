@@ -273,13 +273,10 @@ def test_bzip2_auto_falls_back_when_the_child_cannot_import_rapidgzip(
             import archivey
             from archivey.core import list_supported_formats
             from archivey.formats import CodecHandler, register_codec
-            from archivey.types import PluginStream
-
-            class Stream(PluginStream):
-                TOYB = "toyb"
+            from archivey.types import StreamFormat
 
             class Handler(CodecHandler):
-                stream_format = Stream.TOYB
+                stream_format = StreamFormat("toyb")
                 requires = ("brokenlib",)
                 def decompressor(self, call):
                     raise NotImplementedError

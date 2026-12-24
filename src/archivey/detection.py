@@ -15,7 +15,8 @@ from typing import Literal
 
 from archivey.detection_cost import DetectionCostReceipt, TierSkip
 from archivey.diagnostics import DiagnosticSummary
-from archivey.types import ArchiveFormat, PluginContainer, PluginStream
+from archivey.internal.open_names import is_plugin_name
+from archivey.types import ArchiveFormat
 
 __all__ = ["DetectionConfidence", "FormatInfo"]
 
@@ -149,6 +150,6 @@ class FormatInfo:
         decoder is not covered by archivey's limits, so a caller that reads untrusted
         input can refuse such a format. Experimental, with ``archivey.formats``: any
         release may change it."""
-        return isinstance(self.format.container, PluginContainer) or isinstance(
-            self.format.stream, PluginStream
+        return is_plugin_name(self.format.container) or is_plugin_name(
+            self.format.stream
         )
