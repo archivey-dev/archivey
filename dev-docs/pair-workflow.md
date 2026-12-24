@@ -36,7 +36,7 @@ answered. [`review-loop.md`](review-loop.md) has the wiring.
 | Phase | Human sees | Agents may also use |
 | --- | --- | --- |
 | Investigate / grill | Conversation + handbook edits | code map, threat model, tests, old ADRs/investigations as sources |
-| Brief | One short markdown brief, inside the PR description's template sections (not committed to the repo) | Optional OpenSpec **minimalist** change if a living main-spec contract must move |
+| Brief | One short markdown brief, inside the PR description's template sections (not committed to the repo) | An OpenSpec change when the work needs a design and a task list |
 | Implement | Diff + handbook/user-doc updates in the same PR when claims change | Existing OpenSpec apply skills only when a change folder exists |
 | Review | **Decision packets only** | Full three-block / inline review on the PR for the implementor agent |
 | Address | Next packet, cold-start readable | `address-review-findings` dispositions on the PR |
@@ -47,9 +47,9 @@ opinion is the separate session the `review` label starts. Do not require multi-
 
 The living handbook — the format and topic pages, the page shapes and when to create a
 page — is described in [`formats/README.md`](formats/README.md). Where a new doc goes is
-`CONTRIBUTING.md` §"Where does a new doc go?". If the handbook and the main specs
-disagree, **pause and ask**: that usually means a decision was never recorded on the
-handbook page.
+`CONTRIBUTING.md` §"Where does a new doc go?". If the handbook, the user docs and the
+tests disagree, **pause and ask**: that usually means a decision was never recorded on
+the handbook page.
 
 ### Format page structure
 
@@ -64,16 +64,14 @@ Enough for a cold agent or a cold you:
 
 1. **Goal** / **non-goals**
 2. Links to handbook sections (or ADRs if still the only record)
-3. Public contract deltas (only if user-visible / main-spec behaviour moves)
+3. Public contract deltas (only if a guarantee or a user doc changes)
 4. **Verify** — commands/tests that prove it
 5. Out of scope
 
 Put it in the PR body inside the sections of `.github/pull_request_template.md`: the
 **For dummies** section stays first, the goal and non-goals go in What changes and Why,
 the verify commands go in Tests, and Risk and the checklist stay as the template writes
-them. Cut from it what the diff already shows (a file list, a line-by-line recap). Use
-`openspec new change … --schema minimalist` when main specs must change; keep scenario
-farms out of what you are asked to read.
+them. Cut from it what the diff already shows (a file list, a line-by-line recap).
 
 ---
 
