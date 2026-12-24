@@ -105,8 +105,8 @@ For an `OpenFile`, the size is `fs.size(path)`, read once at the boundary, and i
 **fact** that clamps reads. That differs from the integer `size` a caller's stream may
 carry, which stays a hint for reporting only: the `OpenFile`'s size comes from the store
 that serves every later byte rather than from an attribute the caller set, and a later
-change to the object is the change check's to catch (`remote-archives.md` §"A changed
-remote object is caught or reported"), not the clamp's.
+change to the object is the change check's to catch (`remote-archives.md` §"What
+archivey compares"), not the clamp's.
 
 The detection prefix holds only what detection peeked: `DETECTION_LIMIT` bytes, 32 774
 when the ISO probe triggers, up to 1 MiB for the inner-TAR probe

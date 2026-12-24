@@ -64,8 +64,11 @@ change. What an `OpenFile` source reports (its size, name and cost) is in the
 - **Over HTTP, the size** an answer names, against the size at open.
 - **Over HTTP, the `ETag` and `Last-Modified`** of an answer, against the first ones
   from the same address. It is a change only when every one that both answers have
-  differs, because mirrors give one file different `ETag` values.
-- **Redirects.** Each address is compared with itself, so an answer from a new address
+  differs, because mirrors give one file different `ETag` values. A weak `ETag` counts
+  as the strong one.
+- **Redirects.** The address is the one after redirects, without its query. The first
+  answers from 32 addresses are kept, and answers from later ones are not compared. Each
+  address is compared with itself, so an answer from a new address
   has nothing to be compared with. Any redirect up to the open records
   `SOURCE_CHANGE_UNDETECTABLE`.
 - **Other stores** offer only the short answer today. A store on which archivey does not
