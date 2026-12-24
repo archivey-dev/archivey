@@ -93,6 +93,10 @@ _MATCHED: list[tuple[DiagnosticCode, DiagnosticContext]] = [
         SalvageScanContext(member_name="a", format="7z", method="content"),
     ),
     (
+        DiagnosticCode.MEMBER_HIDDEN,
+        SalvageScanContext(member_name="a", format="ZIP", method="unlisted_header"),
+    ),
+    (
         DiagnosticCode.MEMBER_NAME_FALLBACK_ENCODING,
         NameEncodingContext(fallback_encoding="cp437"),
     ),
