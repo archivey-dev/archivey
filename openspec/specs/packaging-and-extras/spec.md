@@ -4,19 +4,19 @@
 
 Install-time contract for Archivey: zero-dependency core, named optional extras,
 supported runtimes, version exposure, and package layout. Runtime behavior when an
-optional backend or system tool is absent belongs to `backend-registry` and the
-format specs.
+optional backend or system tool is absent belongs to `dev-docs/topics/format-support.md`
+and the format specs.
 
 ## Related specs
 
 | Spec | Relationship |
 | --- | --- |
-| `backend-registry` | Runtime registration, graceful degradation, install hints |
+| `dev-docs/topics/format-support.md` | Runtime registration, graceful degradation, install hints |
 | `format-7z` | Native 7z reading, optional codecs, AES |
 | `format-rar` | Native RAR metadata, `unrar` data path, crypto/checksum extras |
 | `archive-reading` | Reader API exposed by core installs |
 | `access-mode-and-cost` | Seekable gzip/bzip2 capability and access-cost reporting |
-| `reader-concurrency` | Supported `MemberStreams.CONCURRENT` contract |
+| `dev-docs/topics/concurrency.md` | Supported `MemberStreams.CONCURRENT` contract |
 | `cli` | `[recommended]` extra supplies `tqdm`; command-line dependency |
 
 ## Requirements
@@ -257,8 +257,8 @@ Windows. The public API remains synchronous.
 Readers and writers are not generally thread-safe. The supported
 `MemberStreams.CONCURRENT` contract — what concurrent opens, materialization,
 passes, close/lifecycle, and same-stream rules mean — lives entirely in
-`reader-concurrency` (default single-live-stream rule: `archive-reading`). This
-capability SHALL NOT restate that contract.
+`dev-docs/topics/concurrency.md` (default single-live-stream rule: `archive-reading`).
+This capability SHALL NOT restate that contract.
 
 When that contract is declared, behavior SHALL be data-race-free on regular
 CPython and on the backend/runtime combinations exercised by the required Linux
@@ -371,9 +371,9 @@ remove the command entry points.
 ### Requirement: Formats in packages of archivey's own
 
 A format MAY be read by a distribution of archivey's own, a plugin package under
-`packages/` that core finds through its manifest (`format-manifest`). Today that is
-`archivey-package-formats`, for RPM, XAR, macOS installer packages, pbzx, CAB and
-makeself. Such a package:
+`packages/` that core finds through its manifest (`dev-docs/topics/plugin-packages.md`).
+Today that is `archivey-package-formats`, for RPM, XAR, macOS installer
+packages, pbzx, CAB and makeself. Such a package:
 
 - SHALL use only archivey's public names and depend on archivey and nothing else;
 - SHALL have archivey's version, be published from the same tag, and depend on archivey
@@ -382,11 +382,11 @@ makeself. Such a package:
   `archivey-cli`, with the same `~=` requirement. No extra is named after a package: it
   is installed alone by its own name.
 
-archivey SHALL keep the format's name, extensions and signatures (`format-manifest`, the
-hint table), equal to what the package's manifest says, and SHALL name the format
-nowhere else in its source, except in the constants the format had. Those SHALL work for
-one minor release after the move, with a `DeprecationWarning` that names the package
-(DR-12a).
+archivey SHALL keep the format's name, extensions and signatures
+(`dev-docs/topics/plugin-packages.md`, the hint table), equal to what the package's
+manifest says, and SHALL name the format nowhere else in its source, except in the
+constants the format had. Those SHALL work for one minor release after the move, with a
+`DeprecationWarning` that names the package (DR-12a).
 
 Reason: core stays small, and archivey's own packages use what any plugin has, so the
 plugin interface is tried by real formats.
@@ -553,7 +553,7 @@ another call in the same process, on any thread, SHALL see the package as it is.
 
 `format_availability(fmt, config=...)` SHALL count an excluded package as absent,
 listing it in `missing` with the policy as its `reason`; `list_supported_formats` follows
-it (`backend-registry`, *Format support is tri-state and compositional*).
+it (`dev-docs/topics/format-support.md`, "How the answer is computed").
 
 The `PackageNotInstalledError` for an excluded package SHALL list it in `missing` (see
 `error-handling`, *PackageNotInstalledError carries its missing components*), with the
@@ -608,7 +608,8 @@ combining both fields, and every check archivey makes SHALL agree with it.
 #### Scenario: An excluded pyppmd refuses only the PPMd member
 
 - **WHEN** a caller opens a 7z archive that holds a PPMd member and a LZMA2 member with
-  `FormatPolicy(exclude_libraries={"pyppmd"})`, with `pyppmd` installed
+  `FormatPolicy(exclude_libraries={"pyppmd"})`, with `pyppmd` installed and
+  `archivey-speedups` not
 - **THEN** both members are listed
 - **AND** reading the PPMd member raises `PackageNotInstalledError` whose `missing`
   holds `pyppmd` with the policy as its `reason`
