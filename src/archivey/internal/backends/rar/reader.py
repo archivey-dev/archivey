@@ -62,14 +62,16 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import io
+import itertools
 import os
 import re
 import subprocess
 import unicodedata
 import zlib
-from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Hashable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, NamedTuple
@@ -98,7 +100,6 @@ from archivey.exceptions import (
 )
 from archivey.internal.backends.rar.copy_sources import FileCopySources
 from archivey.internal.backends.rar.crypto import (
-    RarKdfCache,
     convert_blake2sp_to_mac,
     convert_crc_to_mac,
     rar5_data_key,
@@ -140,10 +141,13 @@ from archivey.internal.backends.rar.passwords import (
     _password_as_str,
     _undecodable_with_candidate,
 )
-from archivey.internal.backends.rar.rar3 import decode_rar3_cmt_text
+from archivey.internal.backends.rar.rar3 import (
+    RAR3_AES_EXTRACT_VERSION,
+    decode_rar3_cmt_text,
+)
 from archivey.internal.backends.rar.rar5 import (
     _RAR5_XENC_AES256,
-    _check_rar5_password,
+    RAR5_XENC_TWEAKED,
 )
 from archivey.internal.backends.rar.rolling import (
     RollingVolumes,
@@ -159,11 +163,13 @@ from archivey.internal.backends.rar.synthetic import (
     check_against_listing,
     has_packed_data,
     member_headers,
+    member_size_bound,
     patch_header,
     placeholder_mask,
     placeholder_name,
     read_stored_header,
     solid_chain,
+    solid_run_starts,
 )
 from archivey.internal.backends.rar.synthetic_files import (
     RarSyntheticFiles,
@@ -174,6 +180,7 @@ from archivey.internal.backends.rar.unar import (
     REFUSE_NON_ASCII_PASSWORD,
     UNAR_PURPOSE,
     UnarRarPolicy,
+    restarts_decoder,
     solid_after_unknown_compression,
     solid_after_unknown_compression_reason,
     unar_dictionary_costs,
@@ -213,6 +220,7 @@ from archivey.internal.external.unar import (
 )
 from archivey.internal.file_copy_pass import DEFAULT_FILE_COPY_PASS, FileCopyPass
 from archivey.internal.hashing import crc32_digest
+from archivey.internal.hashing.blake2sp import Blake2sp
 from archivey.internal.listing_limits import check_metadata_budget
 from archivey.internal.logs import integrity as integrity_logger
 from archivey.internal.naming import (
@@ -291,6 +299,7 @@ from archivey.types import (
     MemberStreams,
     MemberType,
     MissingComponent,
+    RarExtra,
     SpecialFileType,
 )
 
@@ -465,14 +474,13 @@ _UNAR_MAX_OLD_STYLE_VOLUMES = 901
 
 def _restarts_decoder(info: RarMemberInfo) -> bool:
     """Whether a solid decode surely starts fresh at this member, for the password:
-    a file with its own solid flag clear, whose header passed its CRC. A directory has
-    no data and restarts nothing. A damaged header (``damaged_header``) counts as no
+    compressed data with a clear solid flag (:func:`restarts_decoder`), in a member
+    whose header passed its CRC. A damaged header (``damaged_header``) counts as no
     restart here, the cautious side for a password (one the read did not need at
-    worst): its flag may be the damaged byte. The parser's walk marks members by the
-    same rule (``rar.headers._restarts_solid``); a RAR 1.3-1.5 member's flag is
+    worst): its flag may be the damaged byte. A RAR 1.3-1.5 member's flag is
     already settled here (``_settle_rar15_solid``). :meth:`RarReader._lost_chain_error`
     asks where the decoder restarts and reads a damaged header's flag as written."""
-    return not info.file_solid and not info.is_directory and info.damaged_header is None
+    return restarts_decoder(info) and info.damaged_header is None
 
 
 def _data_is_in_one_place(info: RarMemberInfo) -> bool:
@@ -594,12 +602,7 @@ _RAR_HOST_OS_UNIX = 3
 # Listed, not derived from the map above: a host added there is not a birth-time host
 # until someone says so, since its slot would otherwise flow into ``created``.
 _RAR_BIRTH_TIME_HOSTS = frozenset({0, 1, _RAR_HOST_OS_WIN32, 4, 5})
-
-# The extract version of a RAR3/4 member whose data is AES-128 encrypted (RAR 2.9 and
-# later). Earlier versions used RAR 2.0's own cipher, which archivey does not decrypt.
-_RAR3_AES_EXTRACT_VERSION = 29
 _RAR_METHOD_MAX = 0x35  # RAR M5
-_RAR_ENCDATA_FLAG_TWEAKED_CHECKSUMS = 0x02
 _RAR5_XREDIR_WINDOWS_JUNCTION = 3
 
 
@@ -803,6 +806,12 @@ def _copy_source(member: ArchiveMember) -> ArchiveMember | None:
     return None if source._raw.is_file_copy() else source
 
 
+def has_stored_digest(raw: RarMemberInfo) -> bool:
+    """Whether the header holds a digest of the member's data. RARLAB writers always
+    store one for a file."""
+    return raw.crc32 is not None or raw.blake2sp_hash is not None
+
+
 def _unchecked_after_damage(raw: RarMemberInfo) -> bool:
     """Whether ``raw`` is a payload with no digest after a damaged header the walk
     followed in a solid archive (``RarMemberInfo.after_damaged_header``)."""
@@ -810,8 +819,7 @@ def _unchecked_after_damage(raw: RarMemberInfo) -> bool:
         raw.after_damaged_header is not None
         and raw.is_payload_file()
         and raw.file_size != 0
-        and raw.crc32 is None
-        and raw.blake2sp_hash is None
+        and not has_stored_digest(raw)
     )
 
 
@@ -939,7 +947,7 @@ def _crc_is_tweaked(info: RarMemberInfo) -> bool:
     enc = info.file_encryption
     if enc is None:
         return False
-    return bool(enc.flags & _RAR_ENCDATA_FLAG_TWEAKED_CHECKSUMS)
+    return bool(enc.flags & RAR5_XENC_TWEAKED)
 
 
 def _member_hashes(info: RarMemberInfo) -> dict[HashAlgorithm, bytes]:
@@ -1009,16 +1017,16 @@ def _rar_member_extra_and_link(
     # predicates independently).
     if info.is_file_version_history():
         assert info.file_version is not None
-        extra["rar.file_version"] = info.file_version
+        extra[RarExtra.FILE_VERSION] = info.file_version
     if info.extract_version is not None:
         extra[EXTRA_RAR_EXTRACT_VERSION] = info.extract_version
     if _crc_is_tweaked(info):
         # Stored digests are key-tweaked; keep them out of ``hashes`` (see
         # ``_member_hashes``) but expose the raw values for callers / forward-verify.
         if info.crc32 is not None:
-            extra["rar.tweaked_crc32"] = info.crc32
+            extra[RarExtra.TWEAKED_CRC32] = info.crc32
         if info.blake2sp_hash is not None:
-            extra["rar.tweaked_blake2sp"] = info.blake2sp_hash
+            extra[RarExtra.TWEAKED_BLAKE2SP] = info.blake2sp_hash
     return extra, link_target
 
 
@@ -1088,28 +1096,21 @@ def _timestamp_field_name(info: RarMemberInfo, slot: str) -> str:
     return {"mtime": "modified", "atime": "accessed"}[slot]
 
 
-def _tweaked_hash_key(
-    enc: RarEncryptionInfo, password: str, kdf_cache: RarKdfCache
-) -> bytes | None:
-    """Return HashKey for ``password``, or ``None`` when the password is provably wrong.
+def _batch_password_key(info: RarMemberInfo) -> Hashable:
+    """What an encrypted member's password is known by, equal for members that one
+    password reads, or ``None`` when nothing in its header says.
 
-    A present PswCheck that rejects ``password`` returns ``None`` so callers skip
-    forward-transform verification (a wrong HashKey would false-``CorruptionError``
-    good plaintext). When the check is absent or unusable, the HashKey is still
-    derived — matching the password ``unrar`` will receive.
+    ``rar`` writes one salt per archiving run, which has one password. In RAR5 the
+    record's PswCheck then tells whether a password is that one. RAR 1.5-4 has only
+    the salt, so its password is confirmed by decoding a member that has it
+    (:meth:`RarReader._batch_password`).
     """
-    if enc.check_value is not None:
-        try:
-            _check_rar5_password(
-                enc.check_value,
-                enc.kdf_count,
-                enc.salt,
-                password,
-                kdf_cache=kdf_cache,
-            )
-        except EncryptionError:
+    enc = info.file_encryption
+    if enc is not None:
+        if not _psw_check_usable(enc):
             return None
-    return rar5_hash_key(password, enc.salt, enc.kdf_count, kdf_cache=kdf_cache)
+        return enc.salt, enc.kdf_count, enc.check_value
+    return info.rar3_salt
 
 
 def _psw_check_usable(enc: RarEncryptionInfo) -> bool:
@@ -1472,13 +1473,27 @@ class _NonsolidBatch:
     position whose output did not match its CRC32 or length, or 0 when the run
     could not be made: from there on the batch's output is not trusted to line up,
     and the members after it are read on their own.
+
+    ``key`` is ``None`` for plaintext members, else the encryption record they share
+    (:func:`_batch_password_key`): one password reads them all. ``crc_transforms``
+    then holds, for each member whose stored CRC32 was tweaked with that password,
+    what turns the CRC32 of its bytes into the stored one; it is filled when the run
+    starts.
     """
 
     indices: list[int]
     sizes: list[int]
     crcs: list[int]
     packed: int
+    key: Hashable = None
     tainted: int | None = None
+    crc_transforms: dict[int, Callable[[bytes], bytes]] = field(default_factory=dict)
+
+    def crc_matches(self, position: int, crc: int) -> bool:
+        transform = self.crc_transforms.get(position)
+        if transform is not None:
+            return transform(crc32_digest(crc)) == crc32_digest(self.crcs[position])
+        return crc == self.crcs[position]
 
 
 class _CheckedRun(ReadOnlyIOStream):
@@ -1513,7 +1528,9 @@ class _CheckedRun(ReadOnlyIOStream):
         """Close the checks of every member whose bytes have all passed."""
         batch = self._batch
         while self._left == 0 and self._position < len(batch.sizes):
-            if self._crc != batch.crcs[self._position] and batch.tainted is None:
+            if batch.tainted is None and not batch.crc_matches(
+                self._position, self._crc
+            ):
                 batch.tainted = self._position
             self._position += 1
             self._crc = 0
@@ -1906,16 +1923,15 @@ class RarReader(BaseArchiveReader):
         self._spool.choose_unrar_paths(is_volume=self._archive.is_volume)
         # unrar only consults the password when something is actually encrypted, so
         # a spawn for a plain archive is not given one: nothing is decrypted with it,
-        # and handing a secret to a subprocess that ignores it buys nothing. This is
-        # also what ``get_archive_info`` reports as ``is_encrypted``: one predicate,
-        # so what the caller is told and what reaches the subprocess cannot drift.
+        # and handing a secret to a subprocess that ignores it buys nothing.
+        # ``ArchiveInfo.is_encrypted`` is narrower: encrypted headers only.
         #
         # ``info.is_encrypted`` here is the definite answer, not the fail-closed one
         # the member is presented with: a member whose header was cut short says
         # nothing about the archive around it. Reading the presented flag instead
-        # would let one damaged member report a wholly plaintext archive as
-        # encrypted, hand the caller's password to every ``unrar`` spawn for it, and
-        # relabel an ordinary empty read as a wrong password.
+        # would let one damaged member of a wholly plaintext archive hand the caller's
+        # password to every ``unrar`` spawn, and relabel an ordinary empty read as a
+        # wrong password.
         self._archive_has_encryption = self._archive.has_header_encryption or any(
             info.is_encrypted for info in self._archive.members
         )
@@ -2533,7 +2549,7 @@ class RarReader(BaseArchiveReader):
         decoder fails for about two wrong keys in three (one in two when solid), and
         when several candidates survive it, a full decode checked against the
         member's CRC. A stored member has no decoder to object, so its check is the
-        CRC over a native decryption (:meth:`_stored_check`).
+        digest over a native decryption (:meth:`_stored_check`).
 
         Only a list is judged this way. One password goes to ``unrar`` unjudged, as
         before: the CRC at the member's end is its check. So does the header
@@ -2581,15 +2597,16 @@ class RarReader(BaseArchiveReader):
         size = member.size
         crc = raw.crc32 if not _crc_is_tweaked(raw) else None
         # Unlike the read path, a tweaked digest does not count here: it can only be
-        # verified once a password is chosen, so for such a member unrar's exit code is
-        # the only CRC signal the probe gets, and suppressing it would leave none.
+        # verified once a password is chosen, so for such a member the program's exit
+        # code is the only CRC signal the probe gets, and suppressing it would leave
+        # none.
         has_hash = bool(member.hashes)
         cleanup = _no_cleanup
         if self._unar_policy is not None:
             unar_spawn = self._unar_spawner(member, raw, self._unar_policy)
 
             def spawn(password: str | None) -> BinaryIO:
-                return unar_spawn(password)
+                return unar_spawn(password, has_hash)
 
         else:
             unrar_spawn, cleanup = self._unrar_spawner(member, raw)
@@ -2706,7 +2723,7 @@ class RarReader(BaseArchiveReader):
         return (
             raw.rar3_salt is not None
             and raw.extract_version is not None
-            and raw.extract_version >= _RAR3_AES_EXTRACT_VERSION
+            and raw.extract_version >= RAR3_AES_EXTRACT_VERSION
         )
 
     def _decrypts_natively(self, raw: RarMemberInfo) -> bool:
@@ -2723,7 +2740,10 @@ class RarReader(BaseArchiveReader):
     def _stored_data_cipher(
         self, raw: RarMemberInfo, password: str | bytes
     ) -> AesParams:
-        """The AES key and IV for a :meth:`_natively_decryptable` member's data."""
+        """The AES key and IV for a :meth:`_natively_decryptable` member's data.
+
+        A RAR 2.9-4 password with a character above U+FFFF has two forms, and the
+        member's CRC32 over a decryption picks one (:meth:`RarKdfCache.rar3_for`)."""
         if self._archive.version == 5:
             enc = raw.file_encryption
             assert enc is not None and enc.iv is not None
@@ -2732,47 +2752,80 @@ class RarReader(BaseArchiveReader):
             )
             return AesParams(key=key, iv=enc.iv)
         assert raw.rar3_salt is not None
-        key, iv = self._passwords.kdf_cache.rar3(password, raw.rar3_salt)
+
+        def reads(key: bytes, iv: bytes) -> bool:
+            try:
+                crc = self._decrypted_digest(raw, AesParams(key=key, iv=iv))
+            except TruncatedError:
+                return False
+            return crc == raw.crc32
+
+        key, iv = self._passwords.kdf_cache.rar3_for(
+            password,
+            raw.rar3_salt,
+            reads,
+            proof=raw.file_size >= PASSWORD_CONFIRM_MIN_VERIFIED_BYTES,
+        )
         return AesParams(key=key, iv=iv)
 
     def _stored_natively_checkable(self, raw: RarMemberInfo) -> bool:
         """Whether a candidate password for ``raw`` can be judged by decrypting it here.
 
-        The judge is the member's CRC32 over the decrypted bytes
-        (:meth:`_stored_check`); a member that records none goes to the decoder probe,
-        as does every member when ``cryptography`` is not installed.
+        The judge is the member's digest over the decrypted bytes
+        (:meth:`_stored_check`). Every member goes to the decoder probe when
+        ``cryptography`` is not installed.
         """
-        return (
-            self._natively_decryptable(raw)
-            and self._crypto_usable()
-            and raw.crc32 is not None
-        )
+        return self._natively_decryptable(raw) and self._crypto_usable()
 
     def _stored_check(
         self, raw: RarMemberInfo, password: bytes
     ) -> tuple[bytes, PasswordConfirmVerdict]:
-        """Judge ``password`` by the CRC of a stored member it decrypts.
+        """Judge ``password`` by the digest of a stored member it decrypts.
 
         Every wrong key decrypts a stored member to bytes of the right length, so only
-        the CRC can tell them apart; this pass is the full check, with no ``unrar``.
-        A RAR5 CRC the writer tweaked (``ConvertHashToMAC``) is compared after the same
-        transform under this password's HashKey. Memory is one chunk.
+        a digest can tell them apart; this pass is the full check, with no ``unrar``.
+        With no digest, nothing can: the password is taken unconfirmed.
         """
-        if not self._stored_crc_matches(raw, password):
+        matches = self._stored_digest_matches(raw, password)
+        if matches is False:
             raise _undecodable_with_candidate()
         verdict = (
             PasswordConfirmVerdict.CONFIRMED
-            if raw.file_size >= PASSWORD_CONFIRM_MIN_VERIFIED_BYTES
+            if matches and raw.file_size >= PASSWORD_CONFIRM_MIN_VERIFIED_BYTES
             else PasswordConfirmVerdict.INCONCLUSIVE
         )
         return password, verdict
 
-    def _stored_crc_matches(self, raw: RarMemberInfo, password: str | bytes) -> bool:
-        """Whether ``password`` decrypts a stored member to bytes its CRC32 matches."""
-        assert raw.crc32 is not None
-        stage = open_aes_decrypt_stage(
-            self._stored_data_cipher(raw, password), excluded=self._excluded
-        )
+    def _stored_digest_matches(
+        self, raw: RarMemberInfo, password: str | bytes
+    ) -> bool | None:
+        """Whether ``password`` decrypts a stored member to bytes its CRC32 matches, or
+        its BLAKE2sp when it records no CRC32; ``None`` when it records neither.
+
+        A RAR5 digest the writer tweaked (``ConvertHashToMAC``) is compared after the
+        same transform under this password's HashKey.
+        """
+        if raw.crc32 is None and raw.blake2sp_hash is None:
+            return None
+        digest = self._decrypted_digest(raw, self._stored_data_cipher(raw, password))
+        if _crc_is_tweaked(raw):
+            enc = raw.file_encryption
+            assert enc is not None
+            hash_key = rar5_hash_key(
+                password, enc.salt, enc.kdf_count, kdf_cache=self._passwords.kdf_cache
+            )
+            digest = (
+                convert_crc_to_mac(digest, hash_key)
+                if isinstance(digest, int)
+                else convert_blake2sp_to_mac(digest, hash_key)
+            )
+        return digest == (raw.blake2sp_hash if raw.crc32 is None else raw.crc32)
+
+    def _decrypted_digest(self, raw: RarMemberInfo, params: AesParams) -> int | bytes:
+        """The CRC32 of a stored member decrypted with ``params``, or its BLAKE2sp when
+        it records no CRC32. Memory is one chunk."""
+        blake2sp = Blake2sp() if raw.crc32 is None else None
+        stage = open_aes_decrypt_stage(params, excluded=self._excluded)
         note_crypto_use(self._usage)
         view = self._direct_view(raw, raw.compress_size)
         crc = 0
@@ -2785,23 +2838,14 @@ class RarReader(BaseArchiveReader):
                         "The stored RAR member's data ended before its declared size"
                     )
                 plain = stage.update(chunk)[:remaining]
-                crc = zlib.crc32(plain, crc)
+                if blake2sp is None:
+                    crc = zlib.crc32(plain, crc)
+                else:
+                    blake2sp.update(plain)
                 remaining -= len(plain)
         finally:
             view.close()
-        if _crc_is_tweaked(raw):
-            enc = raw.file_encryption
-            assert enc is not None
-            crc = convert_crc_to_mac(
-                crc,
-                rar5_hash_key(
-                    password,
-                    enc.salt,
-                    enc.kdf_count,
-                    kdf_cache=self._passwords.kdf_cache,
-                ),
-            )
-        return crc == raw.crc32 & 0xFFFFFFFF
+        return crc if blake2sp is None else blake2sp.digest()
 
     def _unar_path_refusal(self) -> str | None:
         """Why ``unar`` cannot be handed this archive, or ``None`` when it can.
@@ -3119,8 +3163,8 @@ class RarReader(BaseArchiveReader):
             # record could be ruled out is presented as encrypted. Answering
             # "not encrypted" from a header nobody finished reading is a wrong
             # answer rather than a missing one, which is the class this library
-            # ranks worst. ``ArchiveInfo.is_encrypted`` deliberately does *not*
-            # follow: see ``_archive_has_encryption``.
+            # ranks worst. ``_archive_has_encryption`` deliberately does *not*
+            # follow.
             is_encrypted=info.is_encrypted or info.encryption_unknown,
             is_current=not version_history,
             create_system=create_system,
@@ -3212,9 +3256,10 @@ class RarReader(BaseArchiveReader):
             field = _timestamp_field_name(info, issue.field)
             self._emit_timestamp_invalid(member, index, replace(issue, field=field))
         # Pure; same predicate ``_rar_member_extra_and_link`` uses for extra keys.
-        if not _crc_is_tweaked(info) or self._unrar_password is not None:
+        if not _crc_is_tweaked(info) or self._passwords.candidates.has_passwords():
             return
-        # No password → cannot forward-transform; surface as unverifiable digests.
+        # No password and no provider to ask → no read can forward-transform; surface
+        # as unverifiable digests.
         for algo, present in (
             (HashAlgorithm.CRC32, info.crc32 is not None),
             (HashAlgorithm.BLAKE2SP, info.blake2sp_hash is not None),
@@ -3249,8 +3294,8 @@ class RarReader(BaseArchiveReader):
         flags, which the decoder follows whatever the main header says. A stored
         plaintext or stored encrypted member is read by archivey itself before this is
         asked. From the member back, the first member that restarts the decoder ends the
-        stream: one with its own solid flag clear that is not a directory (which has no
-        data, so restarts nothing). A damaged header's flag ends it too: ``unrar``
+        stream (:func:`restarts_decoder`). A stored member with a clear flag, asked for
+        itself, needs none before it. A damaged header's flag ends it too: ``unrar``
         decodes from the header as read, and that member's data is still checked by its
         own CRC and the walk's damage mark. Lost bytes before any member up to that one,
         that one excluded, break the stream. An unconfirmed member claims nothing, so
@@ -3261,9 +3306,11 @@ class RarReader(BaseArchiveReader):
             return None
         members = self._archive.members
         position = self._member_position(member)
+        if info.is_stored and not info.file_solid:
+            return None
         while True:
             current = members[position]
-            if not current.file_solid and not current.is_directory:
+            if restarts_decoder(current):
                 return None
             lost = current.after_lost
             if lost is not None:
@@ -3363,7 +3410,8 @@ class RarReader(BaseArchiveReader):
             return self._open_member(source)
         # Checked as the source's bytes from the pipe are; not counted as decoded
         # output, since the pass already counted them once.
-        hashes, vsize, transforms, verify_member = self._payload_verify_args(source)
+        with _close_on_error(stream):
+            hashes, vsize, transforms, verify_member = self._payload_verify_args(source)
         return self._member_parts(
             self._watch_unverified(stream, source),
             member.name,
@@ -3576,6 +3624,7 @@ class RarReader(BaseArchiveReader):
         def _plan(
             member: ArchiveMember, raw: RarMemberInfo, size: int | None, _: bool
         ) -> int | Callable[[], BinaryIO] | None:
+            # ``None`` serves the member as ``open()`` does, outside the pipe.
             if raw.found is not None:
                 # Salvage found it past damage: the pipe over the original archive
                 # holds no bytes for it, and the found pipe may.
@@ -3615,8 +3664,9 @@ class RarReader(BaseArchiveReader):
             if pipe_offset is None:
                 return None
             member_offset = pipe_offset
-            pipe_offset += size
-            return member_offset
+            room, sliced = self._output_room(member, raw, size)
+            pipe_offset += room
+            return member_offset if sliced else None
 
         try:
             yield from self._drive_solid_pass(
@@ -3628,6 +3678,28 @@ class RarReader(BaseArchiveReader):
         finally:
             if found_block is not None:
                 found_block.close()
+
+    def _output_room(
+        self, member: ArchiveMember, info: RarMemberInfo, size: int
+    ) -> tuple[int, bool]:
+        """How many bytes of a solid pass's output are this payload member's, by its
+        header, and whether the pass may read the member from them; ``open()``'s way
+        serves it otherwise.
+
+        A member with no digest is not read from them: if it decodes to fewer bytes
+        than its header says, its place in the output runs into the next member's
+        bytes, and nothing would show it. Its own run ends where its output does.
+        """
+        if not has_packed_data(info):
+            # ``unrar`` writes nothing for it, whatever size it declares.
+            return 0, False
+        if (
+            self._can_direct_read(info)
+            and self._stored_sizes_error(member, info) is not None
+        ):
+            # ``open()`` refuses it. ``unrar`` writes the smaller of the two sizes.
+            return min(info.compress_size, info.file_size), False
+        return size, has_stored_digest(info)
 
     def _stream_pass_costs(self, runs: list[_PassRun]) -> dict[int, _DictionaryCost]:
         """:meth:`_pass_dictionary_costs` when each run of solid streams gets its
@@ -3657,7 +3729,8 @@ class RarReader(BaseArchiveReader):
         """The batches a pass over a nonsolid archive reads with one ``unrar`` each.
 
         A batch holds consecutive members ``unrar`` would read one at a time
-        (compressed, plaintext, with a CRC32 and their data in reach), up to
+        (compressed, with a CRC32 and their data in reach), all plaintext or all
+        encrypted under one password (:func:`_batch_password_key`), up to
         :data:`_SYNTHETIC_IN_PLACE_THRESHOLD` packed bytes; a member larger than
         that, and a batch of one, keep their own read. So does a member whose
         dictionary is over ``max_decoder_memory``: ``unrar`` decodes a batch's
@@ -3678,14 +3751,19 @@ class RarReader(BaseArchiveReader):
         current = _NonsolidBatch([], [], [], 0)
         for index, member in enumerate(self._members):
             info = member._raw
+            if not isinstance(info, RarMemberInfo):
+                continue
+            key = _batch_password_key(info) if info.is_encrypted else None
             if not (
-                isinstance(info, RarMemberInfo)
-                and member.is_file
+                member.is_file
                 and info.is_payload_file()
                 and has_packed_data(info)
                 and not info.is_file_copy()
                 and not info.file_solid
-                and not info.is_encrypted
+                and (
+                    not info.is_encrypted
+                    or (key is not None and not self._decrypts_natively(info))
+                )
                 and not info.encryption_unknown
                 and info.crc32 is not None
                 # The batch's output is split by size: a member of unknown size
@@ -3700,9 +3778,11 @@ class RarReader(BaseArchiveReader):
                 and self._cut_data_error(member, info) is None
             ):
                 continue
-            if current.indices and current.packed + info.compress_size > cap:
+            if key != current.key or (
+                current.indices and current.packed + info.compress_size > cap
+            ):
                 batches.append(current)
-                current = _NonsolidBatch([], [], [], 0)
+                current = _NonsolidBatch([], [], [], 0, key)
             current.indices.append(index)
             current.sizes.append(_member_stream_size(member))
             current.crcs.append(info.crc32)
@@ -3710,33 +3790,78 @@ class RarReader(BaseArchiveReader):
         batches.append(current)
         return [batch for batch in batches if len(batch.indices) > 1]
 
+    def _batch_password(
+        self, batch: _NonsolidBatch, member: ArchiveMember
+    ) -> str | None:
+        """The password of an encrypted ``batch``, found for ``member``, the one being
+        opened, as its own read finds it: raising what that raises.
+
+        ``None`` when nothing proves it reads the batch. A run given a wrong password
+        prints nothing, or garbage, and only the member's own read tells that from
+        damage. A RAR5 PswCheck, and the headers of an ``-hp`` archive, are proof; for
+        any other RAR 1.5-4 member it is the CRC32 of the batch's smallest member,
+        decoded once.
+        """
+        password = self._member_data_password(member)
+        if password is None or self._archive.has_header_encryption:
+            return password
+        raw = member._raw
+        assert isinstance(raw, RarMemberInfo)
+        if raw.file_encryption is not None:
+            return password
+        position = min(
+            range(len(batch.sizes)),
+            # A CRC32 over fewer bytes confirms nothing.
+            key=lambda i: (
+                batch.sizes[i] < PASSWORD_CONFIRM_MIN_VERIFIED_BYTES,
+                batch.sizes[i],
+            ),
+        )
+        reference = self._members[batch.indices[position]]
+        try:
+            probe, full_check, cleanup = self._unchecked_password_checks(reference)
+            try:
+                _, verdict = (full_check or probe)(password.encode("utf-8"))
+            finally:
+                cleanup()
+        except ArchiveyError:
+            return None
+        return password if verdict is PasswordConfirmVerdict.CONFIRMED else None
+
     def _nonsolid_batch_run(
-        self, batch: _NonsolidBatch
+        self, batch: _NonsolidBatch, password: str | None
     ) -> tuple[BinaryIO, Callable[[], None]]:
         """Start ``unrar`` on ``batch``'s synthetic archive, its output held to the
-        batch's plan by :class:`_CheckedRun`. A batch whose file does not fit the
-        spool limit, or whose headers cannot be written, gets a run that reads
-        nothing, tainted: its members are then read one at a time, each as
-        ``open()`` reads it. So does one whose file or ``unrar`` fails to start:
-        each member read alone then raises what it raises."""
+        batch's plan by :class:`_CheckedRun`. An encrypted batch with no ``password``
+        that is known to read it, a batch whose file does not fit the spool limit, or
+        whose headers cannot be written, gets a run that reads nothing, tainted: its
+        members are then read one at a time, each as ``open()`` reads it. So does one
+        whose file or ``unrar`` fails to start: each member read alone then raises what
+        it raises."""
+        if batch.key is not None and password is None:
+            return _CheckedRun(None, batch), _no_cleanup
+        members = self._archive.members
         try:
-            return self._start_nonsolid_batch_run(batch)
+            for position, index in enumerate(batch.indices):
+                if password is not None and _crc_is_tweaked(members[index]):
+                    # One password reads the whole batch (:func:`_batch_password_key`).
+                    spec = self._tweaked_verify_spec_for(members[index], password)
+                    assert spec is not None
+                    transform = spec[1][HashAlgorithm.CRC32]
+                    batch.crc_transforms[position] = transform
+            return self._start_nonsolid_batch_run(batch, password)
         except Exception:  # noqa: BLE001 - the members read alone report it
             return _CheckedRun(None, batch), _no_cleanup
 
     def _start_nonsolid_batch_run(
-        self, batch: _NonsolidBatch
+        self, batch: _NonsolidBatch, password: str | None
     ) -> tuple[BinaryIO, Callable[[], None]]:
         members = self._archive.members
         version = self._archive.version
-        name = self._members[batch.indices[0]].name
-        entries = []
-        for position, index in enumerate(batch.indices):
-            entry = self._synthetic_entry(name, members[index], position)
-            if entry is None:
-                return _CheckedRun(None, batch), _no_cleanup
-            entries.append(entry)
-        charge = SyntheticArchive.overhead(version) + sum(e.size for e in entries)
+        charge = SyntheticArchive.overhead(version) + sum(
+            member_size_bound(members[index], position)
+            for position, index in enumerate(batch.indices)
+        )
         with self._spool.lock:
             if not self._spool.budget(None).try_reserve(charge):
                 return _CheckedRun(None, batch), _no_cleanup
@@ -3752,10 +3877,10 @@ class RarReader(BaseArchiveReader):
         # made must give the charge back too.
         try:
             synthetic = SyntheticArchive(version)
-            synthetic.append(entries)
+            synthetic.append(self._pass_entries(batch.indices))
             proc, stdout = open_unrar_p(
                 synthetic.path,
-                password=None,
+                password=password,
                 version_control=True,
                 rar5=version == 5,
                 program=self._unrar_program,
@@ -3765,7 +3890,8 @@ class RarReader(BaseArchiveReader):
             cleanup()
             raise
         # Each member is held to its CRC32 by the run and verified on its own,
-        # so the exit code adds nothing; no member here is encrypted.
+        # so the exit code adds nothing: the members are plaintext, or the password was
+        # proved before the run (``_batch_password``).
         owned = _UnrarOwnedStream(
             stdout, proc, has_verifiable_hash=True, encrypted=False
         )
@@ -3817,12 +3943,15 @@ class RarReader(BaseArchiveReader):
             finally:
                 cleanup()
 
-        def block_for(batch: _NonsolidBatch) -> SolidBlockReader:
+        def block_for(batch: _NonsolidBatch, member: ArchiveMember) -> SolidBlockReader:
             nonlocal current
             if current is not None and current[0] is batch:
                 return current[1]
             end_run()
-            run, cleanup = self._nonsolid_batch_run(batch)
+            password = (
+                None if batch.key is None else self._batch_password(batch, member)
+            )
+            run, cleanup = self._nonsolid_batch_run(batch, password)
             try:
                 tracked = self._track_decompressed(run)
                 with _close_on_error(tracked):
@@ -3842,7 +3971,7 @@ class RarReader(BaseArchiveReader):
                 # Every member of the batch fits the limit (the plan leaves out
                 # those that do not), so this run never needs more than that.
                 self._check_dictionary_memory(member, cost)
-                block = block_for(batch)
+                block = block_for(batch, member)
                 view: BinaryIO | None = None
                 if batch.tainted is None:
                     # Positioning passes the members before it through their
@@ -3854,6 +3983,10 @@ class RarReader(BaseArchiveReader):
                 if view is not None:
                     if batch.tainted is None:
                         with _close_on_error(view):
+                            # No unverified-read report: a plaintext member has
+                            # nothing to report, and an encrypted batch runs only
+                            # with a password proved for its salt
+                            # (``_batch_password``).
                             return self._payload_parts(view, member, track_output=False)
                     view.close()
             return self._open_member(member)
@@ -3904,6 +4037,7 @@ class RarReader(BaseArchiveReader):
             id(info) in self._solid_after_unknown for info in walked_members(members)
         ):
             return None
+        starts = solid_run_starts(info for info in members if info.found is None)
         groups: list[_PassRun] = []
         stream_start = -1
         group_start = -2
@@ -3914,7 +4048,7 @@ class RarReader(BaseArchiveReader):
                 continue
             if info.unknown_compression_version() is not None:
                 return None
-            if not info.file_solid or stream_start < 0:
+            if id(info) in starts or stream_start < 0:
                 stream_start = index
             if not has_packed_data(info):
                 continue
@@ -3929,17 +4063,26 @@ class RarReader(BaseArchiveReader):
             groups[-1].packed += info.compress_size
         return groups or None
 
-    def _pass_entries(self, indices: list[int]) -> Iterator[SyntheticMember]:
-        """The synthetic members of a pass over a stream source, made as the rolling
-        volumes need them: each header is read again and checked then."""
+    def _pass_entries(
+        self, indices: Iterable[int], *, first: int = 0, name: str | None = None
+    ) -> Iterator[SyntheticMember]:
+        """The synthetic members for archive ``indices``, the first at position
+        ``first``, each made when the writer takes it: its header is read again and
+        checked then, right before its data is copied. The source is then read
+        forward once. Reading every header first makes a remote source fetch the data
+        between them ahead, and then fetch it again for the copy. ``name`` is the
+        member an error names, by default the one whose header it is. A header that
+        cannot be written raises :class:`SyntheticUnsupported`, which the passes rule
+        out before they start."""
         members = self._archive.members
-        for position, index in enumerate(indices):
+        for position, index in enumerate(indices, first):
             entry = self._synthetic_entry(
-                self._members[index].name, members[index], position
+                self._members[index].name if name is None else name,
+                members[index],
+                position,
             )
             if entry is None:
-                # Ruled out by _solid_pass_groups: only a join past 4 GiB fails.
-                raise AssertionError("a synthetic header the pass cannot write")
+                raise SyntheticUnsupported("a synthetic header that cannot be written")
             yield entry
 
     def _found_pass_plan(self) -> _FoundPass | None:
@@ -3951,22 +4094,23 @@ class RarReader(BaseArchiveReader):
         one ``unrar`` per member decoded each stream once for each member in it.
         Here each found stream is decoded once: runs of whole streams, as for a
         stream source (:meth:`_solid_pass_runs`). A stream qualifies when it starts
-        at a found member that restarts the decoder, and every member in it is one
-        the run can carry and its own read would decode: known size, data in reach,
-        a known compression version, no lost bytes in its chain. A stream that does
-        not qualify is read member by member, as ``open()`` reads it.
+        at a found member a run may start at (:func:`solid_run_starts`), and every
+        member in it is one the run can carry and its own read would decode: known
+        size, data in reach, a known compression version, no lost bytes in its chain.
+        A stream that does not qualify is read member by member, as ``open()`` reads it.
         """
         if self._unar_policy is not None:
             return None
         members = self._archive.members
         listed = self._members
+        starts = solid_run_starts(members)
         streams: list[list[int]] = []
         current: list[int] | None = None
         for index, info in enumerate(members):
             if info.found is None:
                 current = None
                 continue
-            if not info.file_solid:
+            if id(info) in starts:
                 current = []
                 streams.append(current)
             elif current is None:
@@ -3996,9 +4140,11 @@ class RarReader(BaseArchiveReader):
                 peak = _larger_cost(peak, self._dictionary_costs[id(member)])
                 if info.is_payload_file() and member.is_file:
                     assert member.size is not None
-                    offsets[id(info)] = cursor
-                    costs[id(member)] = peak
-                    cursor += member.size
+                    room, sliced = self._output_room(member, info, member.size)
+                    if sliced:
+                        offsets[id(info)] = cursor
+                        costs[id(member)] = peak
+                    cursor += room
         if not runs:
             return None
         return _FoundPass(runs, offsets, costs)
@@ -4066,14 +4212,10 @@ class RarReader(BaseArchiveReader):
                 return None
             indices = run.indices
             name = self._members[indices[0]].name
-            entries = []
-            for position, index in enumerate(indices):
-                entry = self._synthetic_entry(name, members[index], position)
-                if entry is None:
-                    # Ruled out by _solid_pass_run_plan: only a join past 4 GiB fails.
-                    raise AssertionError("a synthetic header the pass cannot write")
-                entries.append(entry)
-            charge = SyntheticArchive.overhead(version) + sum(e.size for e in entries)
+            charge = SyntheticArchive.overhead(version) + sum(
+                member_size_bound(members[index], position)
+                for position, index in enumerate(indices)
+            )
             with self._spool.lock:
                 self._synthetics.reserve(
                     charge,
@@ -4093,7 +4235,7 @@ class RarReader(BaseArchiveReader):
             # made must give the charge back too.
             try:
                 synthetic = SyntheticArchive(version, solid=True)
-                synthetic.append(entries)
+                synthetic.append(self._pass_entries(indices))
                 proc, stdout = open_unrar_p(
                     synthetic.path,
                     password=password,
@@ -4148,21 +4290,21 @@ class RarReader(BaseArchiveReader):
         offset raises, the verifier's included.
 
         ``spawn`` starts the process and returns its output stream. ``plan`` gets each
-        payload member, its stream size and whether it has a digest to check, and
+        payload member, its stream size and whether its read checks a digest, and
         returns the member's offset in that output, an ``open_fn`` that serves it
-        some other way, or ``None`` to serve it exactly as ``open()`` does (a member
-        the output does not hold). A plain ``int | Callable | None`` is enough for
-        that answer; no slot type is needed.
+        some other way, or ``None`` to serve it exactly as ``open()`` does: a member
+        the output does not hold, or one it holds but the pass may not read from
+        there (no digest to check it by). A plain ``int | Callable | None`` is enough
+        for that answer; no slot type is needed.
 
         ``plan`` may keep a running cursor (the ``unrar`` pass does). This driver
         calls it once for every payload member that gets past the earlier branches,
         in listing order. It never calls it for a file copy, a non-payload member,
         or a member that runs into a missing volume (only the last member present
         can, so skipping it shifts no later offset). The rule a cursor-keeping
-        ``plan`` must keep is that it advances the cursor only for a member the
-        output carries, and answers ``None`` (or an ``open_fn``) without advancing
-        it for one the output does not; advancing it for such a member would shift
-        every later offset.
+        ``plan`` must keep is that it advances the cursor past every member the
+        output carries, whatever it answers, and never for one the output does not
+        carry; either mistake would shift every later offset.
         """
         solid: SolidBlockReader | None = None
         sources = self._file_copy_sources(copies)
@@ -4232,8 +4374,9 @@ class RarReader(BaseArchiveReader):
             if not raw.is_payload_file() or not member.is_file:
                 return None
             size = member.size
-            hashes, vsize, transforms, verify_member = self._payload_verify_args(member)
-            slot = self._solid_pass_slot(member, raw, plan, size, bool(hashes))
+            slot = self._solid_pass_slot(
+                member, raw, plan, size, self._read_checks_digest(member, raw)
+            )
             if slot is None:
                 return self._lazy_member_stream(member, register=False)
             open_fn: Callable[[], BinaryIO]
@@ -4259,6 +4402,15 @@ class RarReader(BaseArchiveReader):
 
             else:
                 open_fn = slot
+
+            def open_checked() -> MemberStreamParts:
+                # The digest checks are made after ``open_fn``, which starts the
+                # process and so settles the password: a provider is not asked before
+                # that, and a tweaked digest then has no key.
+                stream = open_fn()
+                with _close_on_error(stream):
+                    return self._payload_parts(stream, member, track_output=False)
+
             on_error = (
                 (lambda exc: on_member_error(member, exc))
                 if on_member_error is not None and isinstance(slot, int)
@@ -4268,15 +4420,10 @@ class RarReader(BaseArchiveReader):
             # the live-stream slot for all of them (``_iter_stream_members``).
             return self._wrap_member_stream(
                 member.name,
-                open_fn,
+                open_checked,
                 size=member.size,
                 track_output=False,
                 seekable=False,
-                expected_hashes=hashes,
-                expected_size=vsize,
-                digest_transforms=transforms,
-                verify_member=verify_member,
-                fill_size=vsize is None,
                 on_error=on_error,
             )
 
@@ -4350,8 +4497,36 @@ class RarReader(BaseArchiveReader):
             return TruncatedError("RAR solid stream ended before the requested member")
         return None
 
+    def _read_checks_digest(self, member: ArchiveMember, raw: RarMemberInfo) -> bool:
+        """Whether a read of ``member`` checks a stored digest.
+
+        Answered without the password, which a provider may not have been asked for
+        yet: a tweaked digest counts when there is a password to ask for, since the
+        read either gets one and checks the digest, or raises.
+        """
+        return bool(member.hashes) or (
+            _crc_is_tweaked(raw)
+            and (raw.crc32 is not None or raw.blake2sp_hash is not None)
+            and self._passwords.candidates.has_passwords()
+        )
+
+    def _digest_password(self, member: ArchiveMember, raw: RarMemberInfo) -> str | None:
+        """The password that keys ``member``'s tweaked digest: the one its data is
+        decoded with, since the HashKey of any other fails good data.
+
+        Ask it once the read has settled that password: the answer is then the one
+        remembered, with no new prompt or probe. ``None`` when the caller gave no
+        password. A member whose PswCheck accepts no candidate raises
+        ``EncryptionError``, as ``open()`` does.
+        """
+        if not self._passwords.candidates.has_passwords():
+            return None
+        if self._decrypts_natively(raw):
+            return self._stored_data_password(member, raw)
+        return self._member_data_password(member)
+
     def _tweaked_verify_spec(
-        self, info: RarMemberInfo
+        self, member: ArchiveMember, info: RarMemberInfo
     ) -> (
         tuple[
             dict[HashAlgorithm, bytes],
@@ -4361,36 +4536,36 @@ class RarReader(BaseArchiveReader):
     ):
         """Build ``(expected, digest_transforms)`` for tweaked RAR5 checksums.
 
-        Returns ``None`` when checksums are not tweaked, no password is available, or
-        the password is provably wrong (PswCheck). Expected values are the *stored*
-        (already tweaked) digests; transforms apply ``ConvertHashToMAC`` to the
-        plaintext digest before compare.
+        Returns ``None`` when checksums are not tweaked or no password is available
+        (:meth:`_digest_password`); see :meth:`_tweaked_verify_spec_for`.
         """
         if not _crc_is_tweaked(info):
             return None
+        password = self._digest_password(member, info)
+        if password is None:
+            return None
+        return self._tweaked_verify_spec_for(info, password)
+
+    def _tweaked_verify_spec_for(
+        self, info: RarMemberInfo, password: str
+    ) -> (
+        tuple[
+            dict[HashAlgorithm, bytes],
+            dict[HashAlgorithm, Callable[[bytes], bytes]],
+        ]
+        | None
+    ):
+        """:meth:`_tweaked_verify_spec` of a member whose data ``password`` decodes.
+
+        Expected values are the *stored* (already tweaked) digests; transforms apply
+        ``ConvertHashToMAC`` to the plaintext digest before compare.
+        """
         enc = info.file_encryption
         if enc is None:
             return None
-        if _psw_check_usable(enc):
-            # The candidate the check accepts, not the first one: the first may be
-            # another member's password, and its HashKey would fail good data.
-            # Never prompts; a provider's answer is here once a read asked for it.
-            checked = self._passwords.checked(enc, None, ask_provider=False)
-            if checked is None:
-                return None
-            hash_key = rar5_hash_key(
-                _password_as_str(checked) or "",
-                enc.salt,
-                enc.kdf_count,
-                kdf_cache=self._passwords.kdf_cache,
-            )
-        else:
-            password = self._unrar_password
-            if password is None:
-                return None
-            hash_key = _tweaked_hash_key(enc, password, self._passwords.kdf_cache)
-            if hash_key is None:
-                return None
+        hash_key = rar5_hash_key(
+            password, enc.salt, enc.kdf_count, kdf_cache=self._passwords.kdf_cache
+        )
         expected: dict[HashAlgorithm, bytes] = {}
         transforms: dict[HashAlgorithm, Callable[[bytes], bytes]] = {}
         if info.crc32 is not None:
@@ -4482,7 +4657,7 @@ class RarReader(BaseArchiveReader):
         transforms: Mapping[HashAlgorithm, Callable[[bytes], bytes]] | None = None
         raw = member._raw
         if isinstance(raw, RarMemberInfo):
-            tweaked = self._tweaked_verify_spec(raw)
+            tweaked = self._tweaked_verify_spec(member, raw)
             if tweaked is not None:
                 expected, transforms = tweaked
         if member.size is None and not expected and not member._size_unread:
@@ -4867,6 +5042,10 @@ class RarReader(BaseArchiveReader):
         ):
             return None
         if self._unar_policy is None:
+            if not has_packed_data(raw):
+                # Read without a program, or refused for its password before a decode
+                # (_open_member_with_program).
+                return None
             return SolidRun(None, self._solid_prefix(member), _known_size_floor(member))
         if uses_no_dictionary(raw):
             return None
@@ -5151,11 +5330,12 @@ class RarReader(BaseArchiveReader):
         """Serve a :meth:`_natively_decryptable` member by decrypting its stored bytes.
 
         The password is picked as for an ``unrar`` read: a RAR5 PswCheck rejects a
-        wrong one here, and a RAR3/4 candidate list is judged by the CRC over a
-        decryption (:meth:`_stored_check`). A single RAR3/4 password goes unjudged,
-        as it does to ``unrar``; the digest check at the end of the read is its test,
-        and :meth:`_watch_unverified` reports a read abandoned before it. The stream
-        seeks: CBC restarts from any block, given the block before it.
+        wrong one here, and a candidate list for a member with no usable check is
+        judged by the digest over a decryption (:meth:`_stored_check`). A single
+        password for such a member goes unjudged, as it does to ``unrar``; the digest
+        check at the end of the read is its test, and :meth:`_watch_unverified`
+        reports a read abandoned before it. The stream seeks: CBC restarts from any
+        block, given the block before it.
         """
         if not self._crypto_usable():
             raise crypto_missing(
@@ -5189,10 +5369,8 @@ class RarReader(BaseArchiveReader):
         password: str | None
         if enc is not None and _psw_check_usable(enc):
             password = self._passwords.checked_data_password(enc, member)
-        elif self._stored_natively_checkable(raw):
-            password = self._unchecked_data_password(member)
         else:
-            password = self._unrar_data_password()
+            password = self._unchecked_data_password(member)
         if password is None:
             raise EncryptionError(
                 "Password required to read this encrypted member",
@@ -5216,7 +5394,7 @@ class RarReader(BaseArchiveReader):
         """
         # A candidate list whose every entry fails the same CRC arrives marked.
         password = self._stored_data_password(member, raw)
-        if raw.crc32 is not None and not self._stored_crc_matches(raw, password):
+        if self._stored_digest_matches(raw, password) is False:
             error = EncryptionError(
                 "The decrypted symlink target does not match its CRC32 checksum",
                 archive_name=self._archive_name,
@@ -5249,14 +5427,18 @@ class RarReader(BaseArchiveReader):
             picked = True
         except UnsupportedFeatureError:
             pass
+        if not has_packed_data(raw) and (
+            early_password is not None or not raw.is_encrypted
+        ):
+            # ``rar -s`` packs nothing for an empty file. ``unrar`` would write
+            # nothing either; the size and digest checks judge that as any output.
+            return self._payload_parts(io.BytesIO(), member)
         synthetic = self._synthetic_file(member, raw)
         if synthetic is not None:
             assert picked, "the probe reads through a synthetic archive too"
             try:
                 data_password = early_password
-                has_hash = (
-                    bool(member.hashes) or self._tweaked_verify_spec(raw) is not None
-                )
+                has_hash = self._read_checks_digest(member, raw)
                 spawn = self._synthetic_spawner(raw, synthetic)
                 return self._open_spawned_member(
                     member,
@@ -5278,9 +5460,8 @@ class RarReader(BaseArchiveReader):
         # list is judged by running ``unrar``, so that one does copy.
         data_password = early_password if picked else self._member_data_password(member)
         # Prefer our fused digest check (including tweaked ConvertHashToMAC) over
-        # unrar's exit code for corruption; wrong-password (11) still maps. After the
-        # password: the tweaked check needs the one the member's PswCheck accepted.
-        has_hash = bool(member.hashes) or self._tweaked_verify_spec(raw) is not None
+        # unrar's exit code for corruption; wrong-password (11) still maps.
+        has_hash = self._read_checks_digest(member, raw)
         return self._open_spawned_member(
             member, lambda: spawner(data_password, has_hash)
         )
@@ -5522,15 +5703,15 @@ class RarReader(BaseArchiveReader):
             )
             if have >= len(chain):
                 return self._synthetics.hold_stream(stream, mask)
-            entries = []
-            for position in range(have, len(chain)):
-                entry = self._synthetic_entry(
-                    member.name, members[chain[position]], position
-                )
-                if entry is None:
-                    return None
-                entries.append(entry)
-            charge = sum(entry.size for entry in entries)
+            # Made before the charge: a header that cannot be written then takes no
+            # room.
+            entry = self._synthetic_entry(member.name, members[chain[have]], have)
+            if entry is None:
+                return None
+            charge = sum(
+                member_size_bound(members[chain[position]], position)
+                for position in range(have, len(chain))
+            )
             if stream.file is None:
                 charge += overhead
             if in_place and stream.size() + charge > _SYNTHETIC_IN_PLACE_THRESHOLD:
@@ -5548,9 +5729,16 @@ class RarReader(BaseArchiveReader):
                 if rolling:
                     return self._rolling_chain(member, chain, mask)
                 return None
-            return self._synthetics.grow_stream(
-                chain[0], current, stream, chain[have:], entries, charge, mask
+            rest = self._pass_entries(
+                chain[have + 1 :], first=have + 1, name=member.name
             )
+            entries = itertools.chain((entry,), rest)
+            try:
+                return self._synthetics.grow_stream(
+                    chain[0], current, stream, chain[have:], entries, charge, mask
+                )
+            except SyntheticUnsupported:
+                return None  # what was written of the chain is taken back
 
     def _rolling_ok(self) -> bool:
         """Whether reads may be fed rolling volumes (``rar.rolling``): ``unrar`` is the
@@ -5907,15 +6095,16 @@ class RarReader(BaseArchiveReader):
         # Picked the way the ``unrar`` path picks it, before anything is copied: a
         # RAR5 PswCheck rejects a wrong candidate here, without spawning ``unar``.
         data_password = self._unar_password(member, self._member_data_password(member))
-        return lambda: spawn(data_password)
+        return lambda: spawn(data_password, self._read_checks_digest(member, raw))
 
     def _unar_spawner(
         self,
         member: ArchiveMember,
         raw: RarMemberInfo,
         policy: UnarRarPolicy,
-    ) -> Callable[[str | None], BinaryIO]:
-        """The refusals and dictionary check for ``unar -i <index>``; a spawner by password."""
+    ) -> Callable[[str | None, bool], BinaryIO]:
+        """The refusals and dictionary check for ``unar -i <index>``; a spawner by
+        password and whether archivey checks a digest of the output."""
         refusal = policy.member_refusal(raw)
         if refusal is not None:
             raise self._unar_refused(member, refusal)
@@ -5930,13 +6119,8 @@ class RarReader(BaseArchiveReader):
         )
         index = policy.entry_index(raw)
 
-        def _spawn(data_password: str | None) -> BinaryIO:
+        def _spawn(data_password: str | None, has_digest: bool) -> BinaryIO:
             data_password = self._unar_password(member, data_password)
-            # The stored CRC32 or BLAKE2sp, when present, is checked; an encrypted
-            # RAR5 member's tweaked digest needs the password picked by the caller.
-            has_digest = (
-                bool(member.hashes) or self._tweaked_verify_spec(raw) is not None
-            )
             path = self._unar_archive_path(member)
             proc, stdout = open_unar_stdout(
                 path,
@@ -6082,7 +6266,7 @@ class RarReader(BaseArchiveReader):
         archive_comment = self._archive.comment
         assert not isinstance(archive_comment, _Rar3Comment)
         info_extra = ArchiveInfoExtra(
-            {"rar.volume_count": max(self._volume_count, self._spool.set_size())}
+            {RarExtra.VOLUME_COUNT: max(self._volume_count, self._spool.set_size())}
         )
         return ArchiveInfo(
             format=ArchiveFormat.RAR,
@@ -6090,7 +6274,7 @@ class RarReader(BaseArchiveReader):
             is_solid=is_solid,
             member_count=len(self._members),
             comment=archive_comment,
-            is_encrypted=self._archive_has_encryption,
+            is_encrypted=self._archive.has_header_encryption,
             is_multivolume=is_multivolume,
             cost=cost,
             extra=info_extra,

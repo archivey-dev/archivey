@@ -329,7 +329,6 @@ class SevenZipArchive:
     comment: str | None
     is_solid: bool
     is_header_encrypted: bool
-    has_encrypted_folders: bool
     #: Signature-relative end of the archive: the later of the next header's end and
     #: the end of the last packed stream, an encoded header's own streams included.
     end_offset: int
@@ -977,7 +976,6 @@ def materialize_archive(
         comment=plain.comment,
         is_solid=any(n > 1 for n in num_unpackstreams_folders),
         is_header_encrypted=is_header_encrypted,
-        has_encrypted_folders=any(folder_is_encrypted(folder) for folder in folders),
         end_offset=max(
             signature.end_offset, packed_streams_end(streams), encoded_streams_end
         ),
@@ -1000,7 +998,6 @@ def empty_archive(signature: SignatureInfo) -> SevenZipArchive:
         comment=None,
         is_solid=False,
         is_header_encrypted=False,
-        has_encrypted_folders=False,
         end_offset=signature.end_offset,
     )
 

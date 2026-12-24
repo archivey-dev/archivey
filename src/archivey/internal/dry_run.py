@@ -22,7 +22,6 @@ import errno
 import os
 import stat
 import tempfile
-import unicodedata
 from collections.abc import Generator, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
@@ -31,6 +30,7 @@ from typing import BinaryIO, NamedTuple
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.filters import (
     collision_key,
+    folded_name,
     resolve_or_raise_on_loop,
     strip_absolute_root,
 )
@@ -65,7 +65,7 @@ def _dir_copy_mode(mode: int) -> int:
 
 def _fold(name: str) -> str:
     """``name`` as a case-insensitive, normalizing filesystem compares it."""
-    return unicodedata.normalize("NFC", name).casefold()
+    return folded_name(name)
 
 
 def _trim(name: str) -> str:

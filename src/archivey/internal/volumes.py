@@ -10,14 +10,15 @@ a stream, an ``fsspec`` ``OpenFile`` or a list of volumes all come out as one so
    as a single source.
 2. A single path may be one part of a set. Discovery
    (:func:`discover_volume_siblings`) finds the other parts beside it from the four
-   naming schemes below, and Info-ZIP's ``zip -s`` names (:func:`_spanned_zip_set`).
-   Numbered parts (``x.7z.001``) and split parts (``x.tar.gz.part01``) are raw byte
-   slices, so they are joined, whatever format the joined file turns out to be; so are a
-   ``zip -s`` set's parts, whose offsets the ZIP parser moves into the join. A RAR set
-   keeps the path of the first volume present, because unrar walks the set on disk
-   itself. The RAR backend also uses the RAR naming helpers here. An ``OpenFile`` is
-   never searched: a remote set is passed as a list (maintainer ruling, 2026-11-11;
-   :data:`REMOTE_VOLUMES_AS_LIST`).
+   naming schemes below, Info-ZIP's ``zip -s`` names (:func:`_spanned_zip_set`) and
+   ARJ's (:func:`_arj_set`). Numbered parts (``x.7z.001``) and split parts
+   (``x.tar.gz.part01``) are raw byte slices, so they are joined, whatever format the
+   joined file turns out to be; so are a ``zip -s`` set's parts, whose offsets the ZIP
+   parser moves into the join, and an ARJ set's, whose reader goes from one volume's end
+   to the next one's start. A RAR set keeps the path of the first volume present,
+   because unrar walks the set on disk itself. The RAR backend also uses the RAR naming
+   helpers here. An ``OpenFile`` is never searched: a remote set is passed as a list
+   (maintainer ruling, 2026-11-11; :data:`REMOTE_VOLUMES_AS_LIST`).
 3. Anything else is one source: a path is read as the one file it names, an
    ``OpenFile`` is read by range (or through fsspec's decompression when it has a
    ``compression``), and a binary stream is wrapped as it is.
@@ -60,6 +61,7 @@ from archivey.internal.arg_checks import (
 )
 from archivey.internal.logs import detection as logger
 from archivey.internal.overrides import override
+from archivey.internal.read_progress import LocalPartsReporter, SourceReadReporter
 from archivey.internal.remote import (
     DEFAULT_MAX_READ_THROUGH,
     FsspecDecompressed,
@@ -70,7 +72,12 @@ from archivey.internal.remote import (
     open_file_compression,
     open_file_name,
 )
-from archivey.internal.source import ArchiveSource, seek_is_expensive
+from archivey.internal.source import (
+    ArchiveSource,
+    absolute_path,
+    report_parts,
+    seek_is_expensive,
+)
 from archivey.internal.streams.streamtools import (
     is_seekable,
     is_stream,
@@ -89,6 +96,7 @@ if TYPE_CHECKING:
     from fsspec.core import OpenFile
 
     from archivey.internal.backends.tar.multivolume import StitchedTar
+    from archivey.types import OnSourceRead
 
 if TYPE_CHECKING:
     # An ``fsspec.core.OpenFile`` is a source too; fsspec is never imported at run
@@ -233,6 +241,16 @@ _SCHEME_NAMES = (
 # number is capped like the others (``_MAX_VOLUME_PART``).
 _SPANNED_ZIP_PART_RE = re.compile(
     r"^(?P<base>.+)\.(?P<letter>z)(?P<part>[0-9]{2,6})\Z", re.IGNORECASE | re.ASCII
+)
+
+
+# ARJ's volumes: ``name.arj``, ``name.a01`` … ``name.a99``, then ``name.100`` to
+# ``name.999`` (measured with arj 3.10). The names have the old RAR scheme's shape, or
+# any numbered file's; :func:`_arj_set` reads one as a volume only when it starts as an
+# ARJ archive does.
+_ARJ_VOLUME_RE = re.compile(
+    r"^(?P<base>.+)\.(?P<ext>arj|a(?!00)[0-9]{2}|[1-9][0-9]{2})\Z",
+    re.IGNORECASE | re.ASCII,
 )
 
 
@@ -645,6 +663,10 @@ def _discover_volume_siblings(path: Path) -> list[Path] | None:
     spanned = _spanned_zip_set(path)
     if spanned is not None:
         return spanned
+    # A ``.arj``, ``.a01`` or ``.100`` pays one ``is_file`` and a read of 9 bytes.
+    arj = _arj_set(path)
+    if arj is not None:
+        return arj
     # Fast reject before any filesystem op: most opens (TAR/gz/plain .7z, and a ZIP past
     # the probe above) are not volume-shaped, so this saves a ``stat`` on every
     # open_archive. ``_volume_scheme_and_base`` also classifies SFX first members
@@ -785,6 +807,92 @@ def _spanned_zip_disk_count(path: Path) -> int:
             return spanned_disk_count(read_at, size)
     except OSError:
         return 1
+
+
+def _arj_set(path: Path) -> list[Path] | None:
+    """The volumes of the ARJ set ``path`` is one of, in order; ``None`` when it is not
+    one.
+
+    Each volume's main header says whether another follows. The set is the volumes
+    beside ``path`` in the order of their numbers, up to the first that says none does,
+    so a stray ``name.a07`` past the last volume is not in it. A number with no file is
+    passed over, the ``.arj`` included, and the reader raises once it has listed the
+    volumes there, as for a RAR set. A name counts only when the file starts as an ARJ
+    archive does, since other files have names like these.
+
+    An ``.arj`` of one volume pays one ``is_file`` and one read of 9 bytes. The
+    directory is listed only for a file that is a volume, or could be the last.
+    """
+    match = _ARJ_VOLUME_RE.match(path.name)
+    if match is None or not path.is_file():
+        return None
+    goes_on = _arj_volume_goes_on(path)
+    if goes_on is None or (not goes_on and _arj_volume_number(match) == 0):
+        return None
+    base, ext = match.group("base", "ext")
+    by_number: dict[int, Path] = {}
+    # Of names that differ only in case: ``path`` itself, then one whose base, and then
+    # whose suffix, has its case.
+    for candidate in sorted(
+        _siblings_with_base(path.parent, _ARJ_VOLUME_RE, base),
+        key=lambda found: (
+            found.name != path.name,
+            not found.name.startswith(f"{base}."),
+            found.suffix.isupper() != ext.isupper(),
+            found.name,
+        ),
+    ):
+        named = _ARJ_VOLUME_RE.match(candidate.name)
+        assert named is not None, "_siblings_with_base matched it"
+        by_number.setdefault(_arj_volume_number(named), candidate)
+    volumes: list[Path] = []
+    for number in sorted(by_number):
+        volume = by_number[number]
+        if volume.name != path.name and volume.is_symlink():
+            # Before it is read.
+            raise _discovered_link_error(volume, path)
+        goes_on = _arj_volume_goes_on(volume)
+        if goes_on is None:
+            continue
+        volumes.append(volume)
+        if not goes_on:
+            break
+    if len(volumes) < 2 or not any(volume.name == path.name for volume in volumes):
+        return None
+    return volumes
+
+
+def _arj_volume_number(match: re.Match[str]) -> int:
+    """The number of the volume whose name ``_ARJ_VOLUME_RE`` matched, the ``.arj``
+    being 0."""
+    ext = match.group("ext").lower()
+    return 0 if ext == "arj" else int(ext.removeprefix("a"))
+
+
+def _arj_volume_goes_on(path: Path) -> bool | None:
+    """Whether the main header of the ARJ file at ``path`` says another volume
+    follows it (flag ``0x04``, the header's byte 8). ``None`` when it is not an ARJ
+    file or cannot be read: an open of it says why."""
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(9)
+    except OSError as exc:
+        _log_discovery_miss("read", path, exc)
+        return None
+    if len(head) < 9 or head[:2] != b"\x60\xea":
+        return None
+    return bool(head[8] & 0x04)
+
+
+def is_arj_set(volumes: Sequence[Path]) -> bool:
+    """Whether discovered ``volumes`` are an ARJ set (:func:`_arj_set`). The first
+    name alone does not say: numbered slices with the first 99 missing start at
+    ``x.7z.100``."""
+    return (
+        len(volumes) > 1
+        and _ARJ_VOLUME_RE.match(volumes[0].name) is not None
+        and _arj_volume_goes_on(volumes[0]) is not None
+    )
 
 
 def is_spanned_zip_set(volumes: Sequence[Path]) -> bool:
@@ -931,6 +1039,13 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
         self._path_handles: OrderedDict[int, _CachedPathHandle] = OrderedDict()
         if not sources:
             raise _UsageValueError("at least one volume is required")
+        # A path volume is opened again for reads, so it is kept absolute. The error for
+        # one that cannot be sized, below, names it as given.
+        given = sources
+        sources = [
+            absolute_path(source) if isinstance(source, Path) else source
+            for source in sources
+        ]
         # Retained so format-specific openers (RAR) can recover real volume paths —
         # unrar needs sibling files on disk, not a concatenated byte stream.
         self._volume_paths: list[Path] = [
@@ -950,7 +1065,7 @@ class ConcatenatedFile(io.RawIOBase, BinaryIO):
         )
         offsets = [0]
         total = 0
-        for source in sources:
+        for source in given:
             if isinstance(source, Path):
                 # No handle: a 100-part set must not hold 100 descriptors from
                 # construction, and sizing does not need one.
@@ -1730,7 +1845,10 @@ def join_volumes(paths: Sequence[Path]) -> ConcatenatedFile:
 
 
 def _stitched_tar_volumes(
-    joined: ConcatenatedFile, *, byte_slices: bool
+    joined: ConcatenatedFile,
+    *,
+    byte_slices: bool,
+    progress: SourceReadReporter | LocalPartsReporter | None = None,
 ) -> ConcatenatedFile | None:
     """``joined`` read as a GNU tar multi-volume set (``tar -M``), with the headers
     between volumes dropped; ``None`` when it is not one.
@@ -1741,14 +1859,17 @@ def _stitched_tar_volumes(
     ``joined`` when it returns a stitched set, and when the set does not hold
     together. ``byte_slices``: the volumes are named as the parts of one cut file,
     which a set with no ``M`` header is read as (the same bytes, since nothing is
-    dropped).
+    dropped). ``progress`` is told of each read (:meth:`ReportReads.of_joining`).
     """
     # Imported here: the layout is the TAR backend's, and most sets are not TAR.
     from archivey.internal.backends.tar.multivolume import stitch_volumes
 
     def read_at(offset: int, n: int) -> bytes:
         joined.seek(offset)
-        return joined.read(n)
+        data = joined.read(n)
+        if progress is not None and data:
+            progress.read(offset + len(data), len(data))
+        return data
 
     names = [
         item.name if isinstance(item, Path) else source_name(item) or f"part {n}"
@@ -1779,6 +1900,31 @@ class ResolvedSource:
     source: ArchiveSource
     archive_name: str | None
     volume_count: int
+    #: What reported the reads that joined the volumes, for the source's own reports to
+    #: go on from (:meth:`ArchiveSource.report_reads`).
+    reported: SourceReadReporter | None = None
+
+
+@dataclass(frozen=True)
+class ReportReads:
+    """Where an opening call reports its source's reads (``on_source_read``)."""
+
+    callback: OnSourceRead
+    step: int
+    nest_level: int
+
+    def of_joining(
+        self,
+        joined: ConcatenatedFile,
+        name: str | None,
+        remote: Sequence[RangeSource] = (),
+    ) -> tuple[SourceReadReporter, SourceReadReporter | LocalPartsReporter | None]:
+        """A reporter for the reads that look at the parts of ``joined``, before there
+        is an :class:`ArchiveSource`, and what those that are not requests report to."""
+        reporter = SourceReadReporter(
+            self.callback, name, joined.size, self.step, self.nest_level
+        )
+        return reporter, report_parts(reporter, joined, remote)
 
 
 def _coerce_path_or_stream(
@@ -1853,6 +1999,7 @@ def resolve_source(
     discover_volumes: bool = True,
     max_read_through: int = DEFAULT_MAX_READ_THROUGH,
     pipe: bool = False,
+    report: ReportReads | None = None,
 ) -> ResolvedSource:
     """Turn ``source`` into the one :class:`ArchiveSource` every later step reads.
 
@@ -1877,6 +2024,9 @@ def resolve_source(
     decompressing file, through a :class:`~archivey.internal.source.PipeView`, so
     resolving it never seeks it or measures it by decoding. ``open_archive`` refuses a
     list of parts under ``pipe`` before calling this.
+
+    ``report`` is told of the reads made here, to join volumes. The caller still sets up
+    the source's own reports, from ``ResolvedSource.reported`` on.
     """
     if is_source_sequence(source):
         raw_items = list(source)
@@ -1888,13 +2038,15 @@ def resolve_source(
                 discover_volumes=discover_volumes,
                 max_read_through=max_read_through,
                 pipe=pipe,
+                report=report,
             )
-        return _resolve_volume_list(raw_items, max_read_through)
+        return _resolve_volume_list(raw_items, max_read_through, report)
     return _resolve_single(
         source,
         discover_volumes=discover_volumes,
         max_read_through=max_read_through,
         pipe=pipe,
+        report=report,
     )
 
 
@@ -1916,7 +2068,7 @@ def _part_name(raw: object, item: Path | BinaryIO) -> PurePath | None:
 
 
 def _resolve_volume_list(
-    raw_items: Sequence[object], max_read_through: int
+    raw_items: Sequence[object], max_read_through: int, report: ReportReads | None
 ) -> ResolvedSource:
     """Join the two or more parts the caller listed.
 
@@ -1947,15 +2099,22 @@ def _resolve_volume_list(
         # Only a list whose every name is a part of one byte-slice set is one cut
         # file; the checks above have then held it to 1..N (or 0..N-1).
         byte_slices = _byte_slice_set(named) if named else None
+        name = source_name(items[0])
+        if byte_slices is not None:
+            name = _joined_name(name, named[0].name, byte_slices.scheme)
+        reported, progress = (
+            (None, None)
+            if report is None
+            else report.of_joining(joined, name, ranges.opened)
+        )
         # A GNU tar multi-volume set is one archive once the headers between its
         # volumes are dropped.
-        stitched = _stitched_tar_volumes(joined, byte_slices=byte_slices is not None)
+        stitched = _stitched_tar_volumes(
+            joined, byte_slices=byte_slices is not None, progress=progress
+        )
     except BaseException:
         ranges.close_all()
         raise
-    name = source_name(items[0])
-    if byte_slices is not None:
-        name = _joined_name(name, named[0].name, byte_slices.scheme)
     archive_source = ArchiveSource.for_volumes(
         joined if stitched is None else stitched,
         name=name,
@@ -1964,11 +2123,16 @@ def _resolve_volume_list(
     if ranges.opened:
         archive_source.on_close(ranges.close_all)
         archive_source.adopt_remote(tuple(ranges.opened))
-    return ResolvedSource(archive_source, name, len(items))
+    return ResolvedSource(archive_source, name, len(items), reported)
 
 
 def _resolve_single(
-    source: object, *, discover_volumes: bool, max_read_through: int, pipe: bool
+    source: object,
+    *,
+    discover_volumes: bool,
+    max_read_through: int,
+    pipe: bool,
+    report: ReportReads | None = None,
 ) -> ResolvedSource:
     """Resolve one source, which may still turn out to be part of a volume set.
 
@@ -2025,16 +2189,29 @@ def _resolve_single(
                     name,
                     len(siblings),
                 )
+            if is_arj_set(siblings):
+                return ResolvedSource(
+                    ArchiveSource.for_volumes(ConcatenatedFile(siblings), name=name),
+                    name,
+                    len(siblings),
+                )
             byte_slices = _byte_slice_set(siblings)
             if byte_slices is not None:
                 name = _joined_name(name, siblings[0].name, byte_slices.scheme)
                 # ``tar -M`` writes volumes under any names, ``x.tar.part1`` too.
                 joined = join_volumes(siblings)
-                joined = _stitched_tar_volumes(joined, byte_slices=True) or joined
+                reported, progress = (
+                    (None, None) if report is None else report.of_joining(joined, name)
+                )
+                joined = (
+                    _stitched_tar_volumes(joined, byte_slices=True, progress=progress)
+                    or joined
+                )
                 return ResolvedSource(
                     ArchiveSource.for_volumes(joined, name=name, byte_slices=True),
                     name,
                     len(siblings),
+                    reported,
                 )
             return ResolvedSource(
                 ArchiveSource.for_path(siblings[0], volume_count=len(siblings)),

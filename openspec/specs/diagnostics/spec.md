@@ -46,7 +46,7 @@ context SHALL be `json.dumps`-safe without a custom encoder.
 | `ENCODING_ARGUMENT_UNUSED` | `UnusedArgumentContext`: `kind="unused_argument"`, `archive_name`, `argument="encoding"`, `format`, `reason` |
 | `PASSWORD_ARGUMENT_UNUSED` | `UnusedArgumentContext`: `kind="unused_argument"`, `archive_name`, `argument="password"`, `format`, `reason` |
 | `SCAN_ENTRY_VANISHED` | `ScanRaceContext`: `kind="scan_race"`, `archive_name`, `relative_path`, `entry_kind` ∈ `{"directory","entry"}` (a subdirectory the walk was about to list, or another entry) |
-| `ARCHIVE_EOF_MARKER_MISSING` | `ArchiveEofContext`: `kind="archive_eof"`, `archive_name`, `format`, `expected_marker` ∈ `{"two_zero_blocks","second_zero_block","end_of_archive_block","end_of_central_directory","zip64_end_of_central_directory","end_of_archive_byte","end_of_archive_header"}`, `expected_bytes`, `observed_bytes`, `observed_kind` |
+| `ARCHIVE_EOF_MARKER_MISSING` | `ArchiveEofContext`: `kind="archive_eof"`, `archive_name`, `format`, `expected_marker` ∈ `{"two_zero_blocks","second_zero_block","end_of_archive_block","end_of_central_directory","zip64_end_of_central_directory","end_of_archive_byte","end_of_archive_header","end_of_volume_space"}`, `expected_bytes`, `observed_bytes`, `observed_kind` |
 | `ARCHIVE_TRAILING_DATA` | `ArchiveEofContext`: `kind="archive_eof"`, `archive_name`, `format`, `expected_marker` ∈ `{"zeros_to_eof","end_of_stream","directory_padding"}`, `expected_bytes=0`, `observed_bytes`, `observed_kind="nonzero"` |
 | `ARCHIVE_UNLISTED_DATA` | `UnlistedDataContext`: `kind="unlisted_data"`, `archive_name`, `format`, `member_name`, `member_id` (the name and id the pass gave the entry before dropping it), `offset` (of its local header), `compressed_size` |
 | `ARCHIVE_UNREAD_SESSION` | `UnreadSessionContext`: `kind="unread_session"`, `archive_name`, `format="iso"`, `sector` (the image sector that holds the other volume's primary volume descriptor; for a `.cue` sheet that hides a session, the address by the sector headers of that session's primary volume descriptor). Emitted at open by a raw CD image read from its first track without its `.cue` sheet, when the data sectors after the listed volume hold another ISO 9660 volume that the sector addresses do not place in a readable later session; and by a `.cue` sheet, when the sector addresses of a data track after the chosen one start a later session that holds a volume the sheet-less reading lists |
@@ -55,7 +55,7 @@ context SHALL be `json.dumps`-safe without a custom encoder.
 | `MEMBER_HEADER_RECORD_SKIPPED` | `MemberHeaderRecordContext`: `kind="member_header_record"`, `archive_name`, `member_name`, `member_id`, `record`, `record_id`, `reason`, `list_truncated` |
 | `SYMLINK_TARGET_UNAVAILABLE` | `SymlinkTargetContext`: `kind="symlink_target"`, `archive_name`, `member_name`, `member_id`, `reason` |
 | `DIGEST_UNVERIFIABLE` | `DigestContext`: `kind="digest"`, `archive_name`, `member_name`, `member_id`, `algorithm`, `reason` |
-| `SOURCE_CHANGE_UNDETECTABLE` | `SourceChangeContext`: `kind="source_change"`, `archive_name`, `protocol` (the `OpenFile` file system's first protocol), `reason` (why neither a pinned version nor `If-Match` applies) |
+| `SOURCE_CHANGE_UNDETECTABLE` | `SourceChangeContext`: `kind="source_change"`, `archive_name`, `protocol` (the `OpenFile` file system's first protocol), `reason` (why nothing would show a replacement of the same length) |
 | `MEMBER_PATH_REFUSED` | `PathRefusedContext`: `kind="path_refused"`, `archive_name`, `member_name`, `member_id`, `policy` (the `ArchiveyFileSystem`'s `ExtractionPolicy` value), `reason` (the refusal message of the extraction check) |
 | `MEMBER_DATA_IGNORED` | For a directory, `DirectoryDataContext`: `kind="directory_data"`, `archive_name`, `member_name`, `member_id`, `size` (declared; 0 when none is declared and the body is larger than an empty one of its method), `compressed_size`. For a TAR symlink or hard link, `LinkDataContext`: `kind="link_data"`, `archive_name`, `member_name`, `member_id`, `size` (declared). The only code with two context kinds |
 | `MEMBER_HEADER_AMBIGUOUS` | `HeaderAmbiguityContext`: `kind="header_ambiguity"`, `archive_name`, `member_name`, `member_id`, `ambiguity` (`"both_families"`, `"repeated"`, `"global_member_field"`, `"nul_in_value"`, `"global_replaced"`, `"mixed_chain"`, `"global_in_chain"`, `"empty_value"`, `"leading_zero"`, `"field_tail"`, `"size_on_no_data"`, `"signed_checksum"`, `"magic_version"` or `"newline_in_value"` for a TAR header; `"copies_differ"` for an RPM symlink; `"zip64_unused"` for a ZIP central directory entry), `field` (the PAX keyword, or the header field for `"field_tail"`, `"chksum"` for `"signed_checksum"`, `"version"` for `"magic_version"`, `"x size"`, `"g size"`, `"L size"` or `"K size"` for an extended header's own size field; `"path"` or `"linkpath"` for a GNU long name or long link header, `"x"` for a repeated `x` header and for `"mixed_chain"`, `"g"` for `"global_in_chain"`; `"FILELINKTOS"` for `"copies_differ"`; `"uncompressed size"`, `"compressed size"` or `"local header offset"` for `"zip64_unused"`), `more_fields` (how many other fields the same shape holds for on the member; one report covers them) |
@@ -868,14 +868,14 @@ outside `_INFO_LOG_CODES`.
 
 When a member walk lists a member from a header that failed its own check and resumes
 past it on a position the format's checks confirm (`format-rar`,
-`format-tar`, and LHA's handbook page), every read, open, stream or extraction of that
+and the TAR and LHA handbook pages), every read, open, stream or extraction of that
 member SHALL emit `MEMBER_HEADER_DAMAGED` before any of its bytes are returned. Listing
 the member SHALL NOT emit it, so that a policy that raises on the code refuses that
 member's read and no other: the listing, the other members and the `CorruptionError`
 that ends the pass are unchanged. Its default delivery SHALL be a warning. The message
 SHALL say which fields nothing checked (the name, type, mode, times and flags) and what
 still checks the member: its own digest where the format has one (RAR, LHA), or only the
-header its size pointed at where it has none (TAR, `format-tar`). The code is
+header its size pointed at where it has none (TAR). The code is
 format-neutral, for every walk that lists a member from a damaged header the same way.
 
 #### Scenario: member header damaged

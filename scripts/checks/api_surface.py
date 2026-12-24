@@ -91,10 +91,7 @@ OPEN_ENUMS = frozenset(
 #: callers.
 EXPERIMENTAL = (
     "archivey.formats",
-    "archivey.types.PluginContainer",
-    "archivey.types.PluginStream",
     "archivey.FormatPolicy.replace",
-    "archivey.detection.FormatInfo.from_plugin",
     "archivey.types.Verification",
     "archivey.ArchiveStream.verified",
     "archivey.ArchiveStream.verifiable",
@@ -345,6 +342,16 @@ def _from_third_party_base(value: object) -> bool:
     )
 
 
+def _open_name_constants(cls: type) -> list[typing.Any]:
+    """The constants of an open name type (``ContainerFormat``), else nothing.
+
+    Read off the class, not from ``archivey.internal``: with ``--src`` the archivey
+    imported can be one from before those types.
+    """
+    names = getattr(cls, "_constant_names", None)
+    return [] if names is None else [getattr(cls, n) for n in names.values()]
+
+
 def _class_lines(qualname: str, cls: type) -> Iterator[str]:
     bases = ", ".join(_fmt_type(b) for b in _bases(cls))
     yield f"class {qualname}({bases})"
@@ -353,6 +360,12 @@ def _class_lines(qualname: str, cls: type) -> Iterator[str]:
         yield f"{tag} {qualname}"
         for member in cls:
             yield f"value {qualname}.{member.name} = {member.value!r}"
+    constants = _open_name_constants(cls)
+    if constants:
+        tag = "open-enum" if qualname in OPEN_ENUMS else "open-name"
+        yield f"{tag} {qualname}"
+        for constant in constants:
+            yield f"value {qualname}.{constant.name} = {constant.value!r}"
     own = _own_classes(cls)
     if (
         not issubclass(cls, enum.Enum)
@@ -399,7 +412,12 @@ def _class_lines(qualname: str, cls: type) -> Iterator[str]:
             yield f"{kind} {target}{_fmt_signature(value.__func__)}"
         elif inspect.isfunction(value):
             yield f"method {target}{_fmt_signature(value)}"
-        elif issubclass(cls, enum.Enum) and isinstance(value, enum.Enum):
+        elif (
+            issubclass(cls, enum.Enum)
+            and isinstance(value, enum.Enum)
+            or constants
+            and isinstance(value, cls)
+        ):
             continue
         elif not callable(value):
             yield f"attribute {target} = {_fmt_value(value)}"

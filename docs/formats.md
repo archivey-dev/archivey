@@ -302,9 +302,11 @@ and says which in `ArchiveInfo.extra["iso.namespace"]`.
   `UnsupportedFeatureError`. When the sector addresses can't place a later session, it reads the
   first and reports `ARCHIVE_UNREAD_SESSION`.
 - **Damage:** ISO 9660 stores no checksums, so damaged data comes back without an error. A
-  truncated image still opens when its folders survive, and only the files the cut reaches raise
-  `TruncatedError`. A cut that reaches the folders, or the UDF anchor at block 256, makes
-  `open_archive` raise `TruncatedError`.
+  truncated image still opens when its folders survive, with the diagnostic
+  `ARCHIVE_EOF_MARKER_MISSING`, and only the files the cut reaches raise `TruncatedError`. The
+  diagnostic stays off for raw sector images, `.cue` sheets and UDF-only images, and when only
+  padding is missing (up to 150 blocks). A cut that reaches the folders, or the UDF anchor at block
+  256, makes `open_archive` raise `TruncatedError`.
 
 Archivey also refuses folder trees that loop back on themselves. The details, and how `.cue`
 sheets and multisession discs are read, are in the
@@ -341,9 +343,9 @@ An uncompressed image of an ISO 9660 disk is read as that ISO.
 - **Not supported:** a `.dmg` that is a raw disk (`hdiutil` UDRW, which has no UDIF trailer) is not
   recognised as a disk image; an encrypted one is, and with its password raises
   `UnsupportedFeatureError`. Segmented images, images encrypted before macOS 10.5 or locked by a
-  certificate, and HFS+ volumes whose journal still holds changes raise `UnsupportedFeatureError`.
+  certificate raise `UnsupportedFeatureError`. HFS+ volumes whose journal still holds changes,
   APFS volumes encrypted by APFS itself or sealed (macOS system volumes), and APFS Fusion
-  containers, raise it too when nothing else in the image can be read; beside a volume archivey
+  containers raise it too when nothing else in the image can be read; beside a volume archivey
   reads, they are left out and reported as `ARCHIVE_UNLISTED_DATA`. APFS snapshots are not listed:
   you get the live files.
 - **Several volumes:** an image with one volume lists its files at the top. With several, each
@@ -377,8 +379,9 @@ A `.deb` is an ar archive holding two tars: the control files and the files the 
 installs. Archivey lists it as `dpkg-deb -R` unpacks it: the installed files under their own
 names, and the control files (`control`, `md5sums`, the maintainer scripts) under `DEBIAN/`. xz,
 gzip, bzip2 and LZMA packages need nothing extra, and Zstandard[\*](#overview) ones need
-`[recommended]`. Listing decompresses both tars, and members are read one after another, as in a
-compressed TAR.
+`[recommended]`. Listing decompresses both tars. The first member
+opened after a listing decompresses what comes before it once more. After that, opening
+members out of order costs what it does in the same compressed TAR.
 
 - **Package fields:** `ArchiveInfo.extra` has `deb.package`, `deb.version` and
   `deb.architecture`, each when the control file has that field, once the listing or
@@ -493,8 +496,10 @@ A makeself archive is a `.run` installer: a shell script that unpacks the TARs s
 NVIDIA's Linux drivers, VirtualBox extension packs and many vendor SDKs are shipped this way.
 Archivey reads the TARs and never runs the script. It finds them by
 the script's first lines, whatever the file is called. The payload needs what its compressor needs
-(as for the same `.tar.gz`, `.tar.zst`, …). Listing decompresses it, and members are read one after
-another.
+(as for the same `.tar.gz`, `.tar.zst`, …). Listing decompresses it. The first member
+opened after a listing decompresses what comes before it once more. After that, opening members
+out of order costs what it does in the same compressed TAR, except in a `--base64` or
+`--ssl-encrypt` payload, where each such open decodes the files before it again.
 
 - **Supported:** makeself 2.2.0 and later. Several payloads (makeself 2.2.0 to 2.4.0 add a TAR
   at each `--append`), listed in the order makeself extracts them. `--base64` payloads, and
@@ -546,8 +551,12 @@ Each member is compressed on its own and read directly.
   password check of its own, so with more than one password, or a password callback, archivey
   decodes each candidate to the member's checksum before the read. One password is decoded once,
   and a wrong one fails the read with `EncryptionError`.
-- **Not supported:** members encrypted with ARJ's later GOST cipher, and members split across the
-  volumes of a multi-volume set, raise `UnsupportedFeatureError` when read.
+- **Volume sets:** `.arj`, `.a01`, `.a02` and so on open from any one volume when all are in one
+  folder, or as a list in order. If volumes are missing, the files in the others are listed, then
+  `members()` raises `TruncatedError`, and so does reading a file with a part in a missing volume.
+  If the first volume is a self-extracting program, pass the volumes as a list.
+- **Not supported:** members encrypted with ARJ's later GOST cipher raise `UnsupportedFeatureError`
+  when read.
 - **Checksums:** each member stores a CRC-32 of its data, checked when you read it to its end.
 - **Names** are UTF-8 when valid, otherwise decoded with `fallback_encoding`. DOS archives are
   usually `fallback_encoding="cp437"`, or `"cp866"` from Russian systems.

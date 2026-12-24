@@ -47,6 +47,7 @@ from archivey.internal.format_args import (
     coerce_archive_format,
     coerce_stream_or_archive_format,
 )
+from archivey.internal.open_names import core_names
 from archivey.types import _FORMAT_NAMES, ContainerFormat, FormatSupport
 
 CONTENT = b"the quick brown fox jumps over the lazy dog\n"
@@ -355,7 +356,7 @@ def test_an_unknown_spelling_names_the_ones_that_work(  # type: ignore[no-untype
 
 @pytest.mark.parametrize(
     "container",
-    list(ContainerFormat),
+    core_names(ContainerFormat),
     ids=lambda c: c.name,
 )
 def test_a_container_format_object_is_refused_rather_than_completed(

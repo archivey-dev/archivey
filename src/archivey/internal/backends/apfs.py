@@ -169,11 +169,6 @@ def fletcher64(block: bytes) -> int:
     return (c2 << 32) | c1
 
 
-def seal(block: bytearray) -> None:
-    """Write ``block``'s Fletcher-64 into its first 8 bytes."""
-    struct.pack_into("<Q", block, 0, fletcher64(bytes(block)))
-
-
 class Damage(NamedTuple):
     """A node the walk skipped: the range of order keys its parent gave it (``None``
     for no bound), and its block, or ``None`` when its virtual id ``node`` did not
@@ -658,6 +653,30 @@ class _MapRuns:
         return None
 
 
+class _ChargeOnce:
+    """A charge for a step that starts over when the source fails in it.
+
+    The step charges what it reads before it keeps it, and a charge is not given back,
+    so a second run would count the same bytes again though the first run's were
+    dropped. This one passes on only what goes past the most any run has charged.
+    Call :meth:`start` at the start of each run."""
+
+    def __init__(self, charge: Callable[[int, str], None]) -> None:
+        self._charge = charge
+        self._run = 0  # what this run has charged
+        self._passed_on = 0  # what the runs together have
+
+    def start(self) -> None:
+        self._run = 0
+
+    def __call__(self, nbytes: int, what: str) -> None:
+        run = self._run + nbytes
+        if run > self._passed_on:
+            self._charge(run - self._passed_on, what)
+            self._passed_on = run
+        self._run = run
+
+
 class ApfsContainer:
     """One APFS container: block 0 checked at open, the checkpoint and volumes read by
     :meth:`load` at the first listing."""
@@ -708,6 +727,7 @@ class ApfsContainer:
             raise CorruptionError("the APFS checkpoint area is outside the container")
         self._first = first
         self._blocks = _Blocks(source, block_size, first.block_count)
+        self._load_charge: _ChargeOnce | None = None
 
     @property
     def block_size(self) -> int:
@@ -777,12 +797,17 @@ class ApfsContainer:
         charge: Callable[[int, str], None],
     ) -> tuple[list[ApfsVolume], list[RefusedVolume], list[str]]:
         """The volumes: those archivey reads, those it refuses (encrypted, sealed),
-        and the problems that lost others (each becomes the listing's error)."""
+        and the problems that lost others (each becomes the listing's error). After a
+        source ``OSError`` it can be called again."""
+        if self._load_charge is None:
+            self._load_charge = _ChargeOnce(charge)
+        maps = self._load_charge
+        maps.start()
         with budget():
             nx = self._checkpoint()
         _refuse_container(nx.incompatible)
         omap = _Omap(
-            self._blocks, nx.omap, nx.xid, "the APFS container's object map", charge
+            self._blocks, nx.omap, nx.xid, "the APFS container's object map", maps
         )
         volumes: list[ApfsVolume] = []
         refused: list[RefusedVolume] = []
@@ -803,7 +828,7 @@ class ApfsContainer:
                 if reason is not None:
                     refused.append(RefusedVolume(volume.name, reason))
                     continue
-                volume.load_omap()
+                volume.load_omap(maps)
                 volumes.append(volume)
             except (CorruptionError, TruncatedError) as exc:
                 lost.append(exc.raw_message)
@@ -879,7 +904,14 @@ def _name(raw: bytes) -> bytes:
 class FsTree:
     """What a volume's filesystem tree holds, as the walk found it."""
 
-    def __init__(self, charge: Callable[[int], None] | None = None) -> None:
+    def __init__(
+        self,
+        charge: Callable[[int], None] | None = None,
+        *,
+        keep: Callable[[int], None] | None = None,
+    ) -> None:
+        """``charge`` counts what the walk adds, and ``keep`` (``charge`` when not
+        given) what is kept after it: a member read may do so on another thread."""
         self.inodes: dict[int, Inode] = {}
         self.children: dict[int, list[Child]] = {}
         self.xattrs: dict[int, dict[str, Xattr]] = {}
@@ -894,11 +926,11 @@ class FsTree:
         # ``extents`` and ``damage`` are complete once ``ApfsVolume.walk`` returns,
         # and nothing adds to them after it.
         self.stream_views: dict[int, _StreamView] = {}
-        self._charge = charge
+        self._keep = keep or charge
 
     def keep_view(self, stream: int, view: _StreamView) -> None:
-        if self._charge is not None:
-            self._charge(_VIEW_COST + _VIEW_RANGE_COST * len(view.lows))
+        if self._keep is not None:
+            self._keep(_VIEW_COST + _VIEW_RANGE_COST * len(view.lows))
         self.stream_views[stream] = view
 
     def damaged(self, oid: int, kind: int) -> Damage | None:
@@ -922,6 +954,7 @@ class ApfsVolume:
         self.oid = oid
         self.xid = xid
         self._charge = charge
+        self._walk_charge = _ChargeOnce(charge)
         (self.incompatible,) = struct.unpack_from("<Q", block, 56)
         (self.fs_flags,) = struct.unpack_from("<Q", block, 264)
         (root_type,) = struct.unpack_from("<I", block, 116)
@@ -941,14 +974,14 @@ class ApfsVolume:
             return "a sealed APFS volume"
         return None
 
-    def load_omap(self) -> None:
+    def load_omap(self, charge: Callable[[int, str], None]) -> None:
         blocks = self.container._blocks
         self._omap = _Omap(
             blocks,
             self._omap_address,
             self.xid,
             f"the object map of APFS volume {quoted(self.name)}",
-            self._charge,
+            charge,
         )
 
     def _resolve(self, oid: int) -> int:
@@ -970,11 +1003,13 @@ class ApfsVolume:
 
     def walk(self) -> FsTree:
         """Every record of the live filesystem tree, in key order. A damaged node is
-        skipped and its range recorded in ``FsTree.damage``."""
+        skipped and its range recorded in ``FsTree.damage``. After a source
+        ``OSError`` it can be called again."""
         blocks = self.container._blocks
-        charge = self._charge
+        charge = self._walk_charge
+        charge.start()
         what = f"the APFS volume {quoted(self.name)}"
-        tree = FsTree(lambda n: charge(n, what))
+        tree = FsTree(lambda n: charge(n, what), keep=lambda n: self._charge(n, what))
         for leaf in _walk(
             blocks,
             self._root,

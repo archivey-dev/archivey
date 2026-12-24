@@ -59,8 +59,6 @@ from archivey.internal.enum_args import (
 from archivey.types import (
     AbortOn,
     AbortOnStr,
-    ContainerFormat,
-    ContainerFormatStr,
     ExtractionPolicyStr,
     ExtractionStatus,
     OnBlocked,
@@ -69,12 +67,8 @@ from archivey.types import (
     OnErrorStr,
     OnProblem,
     OnProblemStr,
-    OptionalLibrary,
-    OptionalLibraryStr,
     OverwritePolicy,
     OverwritePolicyStr,
-    StreamFormat,
-    StreamFormatStr,
 )
 from tests.extract_util import open_and_extract
 
@@ -90,8 +84,6 @@ PUBLIC_ENUMS: tuple[type[Enum], ...] = (
     ProcessIsolation,
     RarDecompressor,
     DetectionBudgetPreset,
-    ContainerFormat,
-    StreamFormat,
 )
 
 
@@ -375,25 +367,21 @@ LITERAL_ALIASES: tuple[tuple[type[Enum], object], ...] = (
     (AbortOn, AbortOnStr),
     (OnBlocked, OnBlockedStr),
     (DiagnosticCode, DiagnosticCodeStr),
-    (OptionalLibrary, OptionalLibraryStr),
     (AcceleratorMode, AcceleratorModeStr),
     (ProcessIsolation, ProcessIsolationStr),
     (RarDecompressor, RarDecompressorStr),
     (PartialDataRecovery, PartialDataRecoveryStr),
     (DetectionBudgetPreset, DetectionBudgetPresetStr),
-    (ContainerFormat, ContainerFormatStr),
-    (StreamFormat, StreamFormatStr),
 )
 
 
 #: Enums coerced at a public boundary that deliberately carry no ``Literal`` alias,
-#: with the reason. Empty: the enum fields of ``ArchiveyConfig`` and ``ArchiveFormat``
-#: were listed here once, on the ground that the field holds a member after
-#: construction. That is still true of the field, but not of the constructor: the docs
-#: show ``ArchiveyConfig(process_isolation="none")`` and ``ArchiveFormat("raw_stream",
-#: "gz")``, and a typed caller copying either must not need a suppression. Those
-#: constructors now take the alias as input while the fields stay the enum
-#: (``tests/test_api_surface.py`` holds the two signatures together).
+#: with the reason. Empty: the enum fields of ``ArchiveyConfig`` were listed here once,
+#: on the ground that the field holds a member after construction. That is still true of
+#: the field, but not of the constructor: the docs show
+#: ``ArchiveyConfig(process_isolation="none")``, and a typed caller copying it must not
+#: need a suppression. The constructor takes the alias as input while the fields stay
+#: the enum (``tests/test_api_surface.py`` holds the two signatures together).
 ALIASES_NOT_WANTED: dict[str, str] = {}
 
 
