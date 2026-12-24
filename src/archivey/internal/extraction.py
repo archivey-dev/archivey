@@ -865,12 +865,12 @@ class _RunState:
     # (``_follow_renamed_dirs``).
     renamed_dirs: dict[Path, Path] = field(default_factory=dict)
     # Directories this run wrote, by where each one physically is, as spelled there
-    # -> the EXTRACTED results that report it, as an ordered set of indices. Not
-    # collision claims (directories merge, so they never go in the collision map). Kept
-    # so a REPLACE that removes an empty directory this run wrote can revise those
-    # results to OVERWRITTEN, and so a streaming pass that takes one of them back leaves
-    # the directory to the others.
-    written_dirs: dict[str, dict[int, None]] = field(default_factory=dict)
+    # -> the EXTRACTED results that report it, by index in the order written, each with
+    # its transformed member. Not collision claims (directories merge, so they never go
+    # in the collision map). Kept so a REPLACE that removes an empty directory this run
+    # wrote can revise those results to OVERWRITTEN, and so a streaming pass that takes
+    # one of them back leaves the directory, with their metadata, to the others.
+    written_dirs: dict[str, dict[int, ArchiveMember]] = field(default_factory=dict)
     # Where each directory member this run wrote physically is, by result index, so
     # taking it back (``_take_back_written``) acts on that directory even after a
     # later member re-pointed a caller's symlink on its spelled path.
@@ -2314,8 +2314,12 @@ class ExtractionCoordinator:
                 # Random access never writes the superseded copy, so its metadata
                 # is not applied, whether or not the directory stays as a parent.
                 # Found from where it was written too: the directory ``path`` leads
-                # to now keeps its own.
-                self._drop_pending_dir(place)
+                # to now keeps its own. The last of the members that still report the
+                # directory gives it theirs.
+                if sharing:
+                    self._hand_pending_dir_to(place, next(reversed(sharing.values())))
+                else:
+                    self._drop_pending_dir(place)
                 on_disk = long_path(place)
                 try:
                     st = os.lstat(on_disk)
@@ -2836,7 +2840,7 @@ class ExtractionCoordinator:
                 self._state.written_dir_places[result_index] = place
                 self._state.written_dirs.setdefault(os.fspath(place), {})[
                     result_index
-                ] = None
+                ] = transformed
                 # Written under a derived name rather than merged into a prior path:
                 # members inside it follow it there.
                 if prior is None and result.path != target:
@@ -6195,6 +6199,15 @@ class ExtractionCoordinator:
                 del pending[other]
         if not pending:
             del self._state.pending_dirs[key]
+
+    def _hand_pending_dir_to(self, path: Path, member: ArchiveMember) -> None:
+        """Make the deferred metadata of the directory at ``path`` that of ``member``.
+        A directory with none waiting is the caller's, and keeps its own."""
+        pending = self._state.pending_dirs.get(self._physical_key(path), {})
+        physical = self._physical_path(path)
+        if physical in pending:
+            identity, depth, _ = pending[physical]
+            pending[physical] = (identity, depth, member)
 
     def _apply_directory_metadata(self) -> None:
         """Apply the deferred directory metadata (``_defer_directory_metadata``),

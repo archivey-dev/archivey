@@ -4733,6 +4733,34 @@ def test_a_folder_two_members_report_is_not_taken_back_for_one(
     assert results[1].path is not None and results[1].path.is_dir()
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+@pytest.mark.parametrize(
+    "names", [["a/", "A/", "a/"], ["A/", "a/", "a/"]], ids=["kept-last", "kept-first"]
+)
+def test_a_folder_taken_back_for_one_member_gets_the_metadata_of_the_other(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool, names: list[str]
+) -> None:
+    """Two members report one folder and the filter refuses the last copy of ``a/``, so
+    the folder has the times that ``A/`` stores, whichever of them wrote it last."""
+    dest = _joining_dest(tmp_path)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name in names:
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.DIRTYPE
+            info.mode = 0o755
+            info.mtime = 1_200_000_000 if name == "A/" else 1_000_000_000
+            tar.addfile(info)
+    with open_archive(io.BytesIO(buf.getvalue()), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest, policy=policy, filter=lambda m: None if m.member_id == 2 else m
+        ).results
+    kept = [r for r in results if r.status is ExtractionStatus.EXTRACTED]
+    assert [r.member.name for r in kept] == ["A/"]
+    assert (dest / "a").stat().st_mtime == 1_200_000_000
+
+
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
 @pytest.mark.parametrize("streaming", [False, True])
 def test_a_folder_reached_by_the_callers_link_is_the_one_the_archive_names(
