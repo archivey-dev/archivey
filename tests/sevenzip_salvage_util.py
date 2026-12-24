@@ -1,5 +1,6 @@
 """Helpers for the 7z salvage tests: a small 7z writer, archives the 7-Zip CLI writes,
-and the damage the measurements applied (``openspec/changes/salvage-7z`` design.md).
+and the damage the measurements applied
+(``openspec/changes/archive/2026-12-22-salvage-7z`` design.md).
 
 :func:`write_7z` writes the layout 7-Zip writes, so the tests run without the 7-Zip
 CLI: LZMA2 packed streams from offset 32 (one per file, or one for a solid folder),

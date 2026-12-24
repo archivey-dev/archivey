@@ -501,7 +501,7 @@ def test_a_nested_reader_archivey_opens_inherits_the_flag() -> None:
 
 
 def test_7z_salvages_and_records_no_unavailable(tmp_path: Path) -> None:
-    """7z has a salvage search (``openspec/changes/salvage-7z``): an intact archive
+    """7z has a salvage search (``dev-docs/formats/7z.md`` §2.6): an intact archive
     reads as without salvage and records none of the salvage codes. Its repairs are
     tested in ``tests/test_sevenzip_salvage.py``."""
     from tests.sevenzip_salvage_util import source_files, write_7z

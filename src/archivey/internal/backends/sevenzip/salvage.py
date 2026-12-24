@@ -13,6 +13,10 @@ takes the first that passes (``dev-docs/formats/7z.md`` §2.6):
 - R4: for a start header that is zero, a header in the last 1 MiB that starts with
   ``17 06`` or ``01 04`` and parses to its ``kEnd``, followed only by zero bytes.
 
+An archive whose signature is gone, opened as 7z by ``format=`` or its name, is read
+from its start header when that still passes its CRC, and otherwise from the end header
+R4 finds: :func:`lost_start_origin` then says where the signature header was.
+
 Everything here is pure on bytes, through a ``read_at(offset, size)`` of the archive
 counted from its signature header. The reader parses and decodes what is found
 (``SevenZipReader``).
@@ -37,6 +41,7 @@ from archivey.internal.backends.sevenzip.parser import (
     MAX_NEXT_HEADER_SIZE,
     SIGNATURE_HEADER_SIZE,
     ParseWork,
+    packed_streams_end,
     parse_header_prefix,
 )
 from archivey.internal.salvage import ARCHIVE_LAYER, SalvageState
@@ -67,7 +72,9 @@ R4_MAX_CANDIDATES = 8
 _R3C_STARTS = re.compile(rb"(?=\x17\x06|\x01[\x02\x04\x05])")
 _R4_STARTS = re.compile(rb"(?=\x17\x06|\x01\x04)")
 
-Rule = Literal["R1", "R2", "R3a", "R3b", "R3c", "R4", "next_header", "copy"]
+Rule = Literal[
+    "R1", "R2", "R3a", "R3b", "R3c", "R4", "next_header", "copy", "signature", "lost"
+]
 
 _RULE_TEXT: dict[str, str] = {
     "R1": "its stored next-header offset and size, whose bytes pass the stored "
@@ -85,6 +92,9 @@ _RULE_TEXT: dict[str, str] = {
     "next_header": "parsing the next header, which fails its CRC, as it stands",
     "copy": "the walk of the packed area, as a copy of the end header whose pack "
     "layout agrees with the streams before it",
+    "signature": "its start header, which passes its CRC behind a damaged 7z signature",
+    "lost": "a search of the file's last 1 MiB for an end header that parses to its "
+    "end, the archive's start being lost",
 }
 
 
@@ -107,13 +117,35 @@ class EndHeaderFind:
     def method(self) -> Literal["header_repair", "header_search"]:
         """``SalvageScanContext.method`` for the members listed from it: stored
         fields corrected under a CRC, or a header found by a search."""
-        if self.rule in ("R1", "R2", "next_header"):
+        if self.rule in ("R1", "R2", "next_header", "signature"):
             return "header_repair"
         return "header_search"
 
     @property
     def description(self) -> str:
         return _RULE_TEXT[self.rule]
+
+
+def lost_start_origin(start: int, data: bytes) -> int | None:
+    """Where the signature header was, for the end header ``data`` found at ``start``
+    in a source whose start is lost: negative when bytes are gone, zero when the first
+    bytes were overwritten, positive when others were put in front.
+
+    7-Zip writes the last packed stream (the packed header, for an encoded end header)
+    right before the end header, so where that stream ends, as the header counts it, is
+    ``start``. ``None`` when ``data`` names no packed stream, which places nothing."""
+    try:
+        header, _ = parse_header_prefix(data, max_members=None)
+    except (
+        CorruptionError,
+        TruncatedError,
+        UnsupportedFeatureError,
+        ResourceLimitError,
+    ):
+        return None
+    if not header.streams.pack_sizes:
+        return None
+    return start - packed_streams_end(header.streams)
 
 
 def _fields(start_header: bytes) -> tuple[int, int, int]:
@@ -533,6 +565,7 @@ __all__ = [
     "EndHeaderFind",
     "TailBudget",
     "header_parses_to_end",
+    "lost_start_origin",
     "one_byte_candidates",
     "repair_one_byte",
     "repair_stored_fields",

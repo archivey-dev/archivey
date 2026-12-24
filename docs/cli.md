@@ -195,7 +195,8 @@ archivey extract damaged.tar --salvage -d recovered
 ```
 
 `list` marks each member found this way with `(found by salvage)`, and `list --details` adds a
-`found:` line that says how it was found. `extract` keeps the bytes of a member whose data fails
+`found:` line that says how it was found. The mark adds `name unknown` when only the data was found
+and archivey made up the name. `extract` keeps the bytes of a member whose data fails
 part-way, rather than removing the file. With `--overwrite replace`, that partial file replaces a
 file already at its name, so extract into an empty folder. The damage still ends the command with
 the exit code it gives without `--salvage`. TAR (compressed or not), ZIP, CPIO, ar, `.deb`, RAR,
@@ -209,6 +210,9 @@ An `.xz` written as one block, as `xz` before 5.6 or with one thread does, has n
 again. Nor does a `.gz` that `gzip` or `pigz` wrote in one go: only several `.gz` files joined
 together, or one written by `bgzip` or mgzip, can go on past damage. An `.lz` goes on when it has
 several members, as `plzip` writes for a large file.
+
+A RAR archive can hold a recovery record, which archivey doesn't use. If you have RARLAB's tools,
+run `rar r damaged.rar` or WinRAR's repair first, and use `--salvage` on what that can't fix.
 
 A found member may not belong to the archive: a header inside a member's data, or one planted
 there, passes the same checks. Use `--salvage` to recover files from an archive you trust, never
