@@ -60,7 +60,6 @@ See `openspec/schemas/library/README.md` and the `rules:` / `context:` blocks in
 | `access-mode-and-cost` | the `streaming: bool` access mode and the `CostReceipt` cost surface |
 | `safe-extraction` | `extract_all()`, extraction policies, the path-safety checks no option turns off, decompression-bomb limits, and the extraction report |
 | `format-detection` | `detect_format()`, magic table, non-seekable peek/replay |
-| `detection-cost` | What detection may spend (`DetectionBudget`) and what it reports having spent |
 | `backend-registry` | How a format finds its reader, what each format can do in this install, and optional dependencies |
 | `format-manifest` | Core's formats described as data, so `import archivey` loads no reader |
 | `format-plugins` | `archivey.formats`: what a format or stream plugin declares and which services it gets |
