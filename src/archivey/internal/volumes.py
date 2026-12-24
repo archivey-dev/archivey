@@ -2099,7 +2099,7 @@ def is_source_sequence(source: object) -> TypeGuard[Sequence[object]]:
 class _RangeSources:
     """The range sources one volume list opens, over one window pool.
 
-    The pool is per reader, not per volume (``fsspec-integration`` design D2 rule 4),
+    The pool is per reader, not per volume (``dev-docs/topics/remote-archives.md``),
     so every ``OpenFile`` of the list draws on it. The joined set never closes a
     stream part, so the source over it closes these (:meth:`close_all`).
     """

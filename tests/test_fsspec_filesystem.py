@@ -1,8 +1,9 @@
-"""``archivey.fsspec.ArchiveyFileSystem``, the ``archivey://`` protocol (``fsspec-integration``).
+"""``archivey.fsspec.ArchiveyFileSystem``, the ``archivey://`` protocol.
 
-The tree is the extraction view of the member names (design D3, DR-23a): these tests
-check it against what ``extract_all`` writes, and the file system's lifetime, pickling,
-links, errors and the consumers that motivate it.
+The tree is the extraction view of the member names
+(``dev-docs/topics/remote-archives.md``, DR-23a): these tests check it against what
+``extract_all`` writes, and the file system's lifetime, pickling, links, errors and the
+consumers that motivate it.
 """
 
 from __future__ import annotations
