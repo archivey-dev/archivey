@@ -22,6 +22,7 @@ bytes and files; which reads use it is the reader's choice.
 
 from __future__ import annotations
 
+import io
 import os
 import struct
 import tempfile
@@ -32,7 +33,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from archivey.exceptions import CorruptionError, TruncatedError
-from archivey.internal.backends.rar.crypto import RarKdfCache
+from archivey.internal.backends.rar.crypto import RarKdfCache, aes_cbc_decrypt
 from archivey.internal.backends.rar.headers import (
     RAR5_ID,
     RAR_ID,
@@ -41,10 +42,8 @@ from archivey.internal.backends.rar.headers import (
 )
 from archivey.internal.backends.rar.rar3 import _parse_rar3_ext_time
 from archivey.internal.backends.rar.rar5 import load_vint
-from archivey.internal.excluded_libraries import (
-    LibrariesOff,
-)
-from archivey.internal.streams.crypto import AesParams, open_aes_decrypt_stage
+from archivey.internal.backends.rar.unar import restarts_decoder, uses_no_dictionary
+from archivey.internal.excluded_libraries import LibrariesOff
 
 # RAR 1.5-4 block types and flags (``arcread.cpp`` / ``headers.hpp``).
 _RAR3_MAIN = 0x73
@@ -163,12 +162,6 @@ class StoredHeader:
     split: bool
 
 
-def _decrypt(ciphertext: bytes, key: bytes, iv: bytes, excluded: LibrariesOff) -> bytes:
-    return open_aes_decrypt_stage(AesParams(key=key, iv=iv), excluded=excluded).update(
-        ciphertext
-    )
-
-
 def _read_exact(read_at: Callable[[int, int], bytes], offset: int, size: int) -> bytes:
     data = read_at(offset, size)
     if len(data) != size:
@@ -234,7 +227,8 @@ def read_stored_header(
         else:
             salt = _read_exact(read_at, offset - 8, 8)
             key, iv = header_keys.rar3(salt)
-        raw = _decrypt(_read_exact(read_at, offset, padded), key, iv, excluded)[:size]
+        ciphertext = _read_exact(read_at, offset, padded)
+        raw = aes_cbc_decrypt(ciphertext, key, iv, excluded)[:size]
     else:
         raw = _read_exact(read_at, offset, size)
     return parse_stored_header(archive.version, raw, offset=offset, damaged=damaged)
@@ -484,6 +478,26 @@ class SyntheticMember:
         return len(self.header) + self.data_size
 
 
+def marker_member(position: int, data: bytes) -> SyntheticMember:
+    """A stored RAR5 member of ``data``, for ``unrar`` to print after the member before
+    it. Its clear solid flag does not restart the decoder: it is stored."""
+    name = placeholder_name(position).encode("ascii")
+    header = _rar5_block(
+        _vint(_RAR5_FILE)
+        + _vint(_RAR5_FLAG_DATA)
+        + _vint(len(data))
+        + _vint(_RAR5_FILE_HAS_CRC32)
+        + _vint(len(data))  # unpacked size
+        + _vint(0o100644)
+        + struct.pack("<L", zlib.crc32(data))
+        + _vint(0)  # stored, no solid flag
+        + _vint(1)  # Unix
+        + _vint(len(name))
+        + name
+    )
+    return SyntheticMember(header, lambda: [(io.BytesIO(data), len(data))], len(data))
+
+
 class SyntheticArchive:
     """A synthetic RAR file on disk that members are appended to, in archive order.
 
@@ -661,11 +675,31 @@ def has_packed_data(info: RarMemberInfo) -> bool:
 def solid_chain(members: list[RarMemberInfo], target: int) -> range:
     """Indices of ``members`` a solid read of ``members[target]`` must decode.
 
-    From the last member at or before the target whose own solid flag is clear (the
-    start of its solid stream), to the target. ``unrar`` starts there when it is
-    given the name as an argument, and so does ``unar``.
+    From the last member at or before the target that restarts the decoder
+    (:func:`~archivey.internal.backends.rar.unar.restarts_decoder`), to the target. A
+    stored target with a clear solid flag needs none before it. ``unar`` starts
+    there too.
     """
     start = target
-    while start > 0 and members[start].file_solid:
+    if uses_no_dictionary(members[target]) and not members[target].file_solid:
+        return range(target, target + 1)
+    while start > 0 and not restarts_decoder(members[start]):
         start -= 1
     return range(start, target + 1)
+
+
+def solid_run_starts(members: Iterable[RarMemberInfo]) -> set[int]:
+    """``id``s of the entries a run of whole solid streams may start at: a clear solid
+    flag, and no later member that continues a stream from before the entry.
+
+    So a stored member between two compressed ones of a stream starts no run, and one
+    after the last of them does, which keeps a run of large stored members apart.
+    """
+    starts: set[int] = set()
+    continued = False
+    for info in reversed(list(members)):
+        if not uses_no_dictionary(info):
+            continued = info.file_solid
+        if not continued and not info.file_solid:
+            starts.add(id(info))
+    return starts
