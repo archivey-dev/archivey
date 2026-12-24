@@ -34,8 +34,9 @@ class ListingCost(Enum):
     Examples: ZIP central directory, 7z header, ISO directory tree at open, and a
     single-file compressed stream (gzip, xz, …), whose one member is known from the
     header without decompressing (in salvage mode the listing of a ``.gz``, ``.lz``,
-    ``.bz2`` or ``.xz`` decodes it, and is ``REQUIRES_DECOMPRESSION``). A filesystem
-    directory is **not** indexed (its walk is ``REQUIRES_SCANNING``).
+    ``.zst``, ``.lz4``, ``.bz2`` or ``.xz`` decodes it, and is
+    ``REQUIRES_DECOMPRESSION``). A filesystem directory is **not** indexed (its walk is
+    ``REQUIRES_SCANNING``).
     """
 
     REQUIRES_SCANNING = "requires_scanning"

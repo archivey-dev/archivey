@@ -72,17 +72,22 @@ class WholeUnitSegments(ABC):
     def decode_unit(self, config: StreamConfig) -> UnitDecode:
         """A decode of one unit, from its header."""
 
-    @abstractmethod
-    def refuses(self, exc: Exception) -> bool:
-        """Whether ``exc``, raised by a :meth:`decode_unit` decode, says the unit is
-        damaged or cannot be decoded."""
+    def refuses(self, exc: Exception, config: StreamConfig) -> bool:
+        """Whether ``exc``, raised by a :meth:`decode_unit` decode under ``config``,
+        says the unit is damaged or cannot be decoded. Never a ``ResourceLimitError``,
+        such as a dictionary over ``max_decoder_memory``: it says nothing of the data,
+        so it ends the search and the caller learns which limit to raise (design §11).
+        """
+        return isinstance(exc, CorruptionError)
 
     @abstractmethod
     def stream_codec(self) -> StreamCodec: ...
 
     @abstractmethod
-    def engine(self, source: BinaryIO, config: StreamConfig) -> DecompressorStream:
-        """The codec's own decoder over ``source``, which starts at a unit and which it
+    def engine(
+        self, source: BinaryIO, segment: StreamSegment, config: StreamConfig
+    ) -> DecompressorStream:
+        """The codec's own decoder over ``source``, which starts at ``segment`` and which it
         owns. It uses no index of the file: the sizes the units after further damage
         store are not to be trusted."""
 
@@ -113,6 +118,8 @@ class WholeUnitSegments(ABC):
         del memo
         start = bit // 8
         work = decoder_work(config)
+        # What a trial's decoder reserves is no part of what the archive's reads used.
+        config = replace(config, seekable=False, usage=None)
         unit = self.decode_unit(config)
         fed = produced = 0
         size = TRIAL_FIRST_CHUNK
@@ -135,7 +142,7 @@ class WholeUnitSegments(ABC):
                     try:
                         out = unit.decompress(data, _TRIAL_OUTPUT)
                     except Exception as exc:
-                        if from_source_callback(exc) or not self._refused(exc):
+                        if from_source_callback(exc) or not self.refuses(exc, config):
                             raise
                         return Trial(None, fed, work=work + fed)
                     if not out:
@@ -153,12 +160,6 @@ class WholeUnitSegments(ABC):
             return Trial(None, fed, work=work + fed)
         return Trial((start, None), fed, work=work + fed, output=produced)
 
-    def _refused(self, exc: Exception) -> bool:
-        # Not a ResourceLimitError, such as a dictionary over max_decoder_memory: it
-        # says nothing of the data, so it ends the search and the caller learns which
-        # limit to raise (design §11).
-        return isinstance(exc, CorruptionError) or self.refuses(exc)
-
     def jump(
         self,
         read_at: Callable[[int, int], bytes],
@@ -168,6 +169,9 @@ class WholeUnitSegments(ABC):
         draw: Callable[[int], None] | None,
         config: StreamConfig,
         memo: dict[str, Any],
+        charge: Callable[[int, int, int], bool],
+        failed_output: int = 0,
+        draw_again: Callable[[int], None] | None = None,
     ) -> tuple[Trial, int | None] | None:
         """No structure says where the next unit starts."""
         return None
@@ -211,7 +215,9 @@ class WholeUnitSegments(ABC):
         def engine() -> BinaryIO:
             raw = SlicingStream(source, segment.compressed_start)
             return self.engine(
-                io.BufferedReader(raw, buffer_size=READ_BUFFER), segment_config
+                io.BufferedReader(raw, buffer_size=READ_BUFFER),
+                segment,
+                segment_config,
             )
 
         return segment_stream(

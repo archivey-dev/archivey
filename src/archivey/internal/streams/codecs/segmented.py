@@ -176,6 +176,7 @@ class SegmentedStream(ReadOnlyIOStream):
         # And where that unit's output starts, in the decoded stream's offsets, when
         # the decoder knows it and the segment's own start is known.
         self._failed_decoded: dict[int, int | None] = {}
+        self._failed_output: dict[int, int] = {}
         # Each failed segment's error, and the offset, in its own offsets, of the
         # read that raised it: a read from there on raises it again without moving
         # the segment's stream (:meth:`read`).
@@ -240,6 +241,7 @@ class SegmentedStream(ReadOnlyIOStream):
         del self._reached[1:]
         self._failed_bits = {n: b for n, b in self._failed_bits.items() if n == 1}
         self._failed_decoded = {n: d for n, d in self._failed_decoded.items() if n == 1}
+        self._failed_output = {n: o for n, o in self._failed_output.items() if n == 1}
         self._failed_at = {n: f for n, f in self._failed_at.items() if n == 1}
         if self._failure is not None and self._failure[0] > 1:
             self._failure = None
@@ -274,6 +276,16 @@ class SegmentedStream(ReadOnlyIOStream):
         what the segment search turns into the next segment's decoded start when the
         failed unit stores its size (``codecs.segments``, design §4)."""
         return self._failed_decoded.get(number)
+
+    def failed_output(self, number: int) -> int:
+        """The bytes the unit that ended segment ``number`` handed out before it
+        failed, or 0 when its decoder does not know where that unit's output starts."""
+        return self._failed_output.get(number, 0)
+
+    def _unit_output(self, number: int) -> int:
+        engine = engine_of(self._streams[number - 1])
+        offset = None if engine is None else engine.damaged_unit_offset()
+        return 0 if offset is None else max(0, self._reached[number - 1] - offset)
 
     def _unit_decoded(self, number: int) -> int | None:
         engine = engine_of(self._streams[number - 1])
@@ -339,7 +351,9 @@ class SegmentedStream(ReadOnlyIOStream):
                 # the next read meets the failure again and looks again.
                 if number not in self._failed_bits:
                     bit, decoded = self._unit_bit(number), self._unit_decoded(number)
+                    output = self._unit_output(number)
                     self._failed_decoded[number] = decoded
+                    self._failed_output[number] = output
                     self._failed_bits[number] = bit
                 self._failure = (number, exc)
                 if number not in self._failed_at or offset < self._failed_at[number][0]:

@@ -200,16 +200,18 @@ and archivey made up the name. `extract` keeps the bytes of a member whose data 
 part-way, rather than removing the file. With `--overwrite replace`, that partial file replaces a
 file already at its name, so extract into an empty folder. The damage still ends the command with
 the exit code it gives without `--salvage`. TAR (compressed or not), ZIP, CPIO, ar, `.deb`, RAR,
-7z, `.gz`, `.lz`, `.bz2` and `.xz` can search; other formats read as usual. In an undamaged ZIP,
-`--salvage` also lists files that are in the archive but missing from its index, such as one a tool
-deleted from the index alone.
+7z, `.gz`, `.lz`, `.zst`, `.lz4`, `.bz2` and `.xz` can search; other formats read as usual. In an
+undamaged ZIP, `--salvage` also lists files that are in the archive but missing from its index, such
+as one a tool deleted from the index alone.
 
-In a damaged `.gz`, `.lz`, `.bz2` or `.xz` file, each stretch that decodes again after damage
-becomes a file of its own: `data.txt.bz2` gives `data.txt`, then `data.txt.segment-0002`, and so on.
-An `.xz` written as one block, as `xz` before 5.6 or with one thread does, has nowhere to start
-again. Nor does a `.gz` that `gzip` or `pigz` wrote in one go: only several `.gz` files joined
-together, or one written by `bgzip` or mgzip, can go on past damage. An `.lz` goes on when it has
-several members, as `plzip` writes for a large file.
+In a damaged `.gz`, `.lz`, `.zst`, `.lz4`, `.bz2` or `.xz` file, each stretch that decodes again
+after damage becomes a file of its own: `data.txt.bz2` gives `data.txt`, then
+`data.txt.segment-0002`, and so on. An `.xz` written as one block, as `xz` before 5.6 or with one
+thread does, has nowhere to start again. Nor does a `.gz` that `gzip` or `pigz` wrote in one go:
+only several `.gz` files joined together, or one written by `bgzip` or mgzip, can go on past damage.
+An `.lz` goes on when it has several members, as `plzip` writes for a large file, and a `.zst` when
+it has several frames, as `pzstd` writes. The `zstd` tool writes one. An `.lz4` from the `lz4` tool
+goes on at the next block, unless it was written with `-BD`.
 
 A RAR archive can hold a recovery record, which archivey doesn't use. If you have RARLAB's tools,
 run `rar r damaged.rar` or WinRAR's repair first, and use `--salvage` on what that can't fix.

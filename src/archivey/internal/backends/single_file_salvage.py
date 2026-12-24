@@ -81,6 +81,8 @@ class _SegmentEnd:
     error: KeptError | None = None
     bit: int | None = None
     size: int | None = None
+    # The bytes the failed unit handed out.
+    output: int = 0
 
 
 def _copy(kept: KeptError) -> ArchiveyError:
@@ -118,10 +120,12 @@ class _DecodeWatch:
         ):
             return
         bit = engine.damaged_unit_bit()
+        offset = engine.damaged_unit_offset()
         self.damage = _SegmentEnd(
             KeptError.of(exc),
             None if bit is None else self._base + bit,
-            engine.damaged_unit_offset(),
+            offset,
+            0 if offset is None else max(0, engine.tell() - offset),
         )
 
     def end(self) -> _SegmentEnd | None:
@@ -207,6 +211,7 @@ class SegmentMembers:
                 number=2,
                 config=self._listing_config,
                 failed_decoded=None,
+                failed_output=0,
             )
         self._lost_searched = state.searched_bytes - before
         if segment is None:
@@ -268,6 +273,7 @@ class SegmentMembers:
                 failed_decoded=(
                     None if start is None or end.size is None else start + end.size
                 ),
+                failed_output=end.output,
             )
             if segment is None:
                 break

@@ -35,3 +35,20 @@ def frame_window_size(header: bytes) -> int | None:
         return None
     content_size = int.from_bytes(field, "little")
     return content_size + 256 if size_bytes == 2 else content_size
+
+
+def frame_content_size(header: bytes) -> int | None:
+    """The Frame_Content_Size a regular zstd frame at offset 0 of ``header`` declares
+    (RFC 8878 §3.1.1.1.4); ``None`` when it declares none, or as for
+    :func:`frame_window_size`."""
+    if frame_window_size(header) is None:
+        return None
+    descriptor = header[4]
+    single_segment = bool(descriptor & 0x20)
+    size_bytes = (1 if single_segment else 0, 2, 4, 8)[descriptor >> 6]
+    offset = 5 + (not single_segment) + (0, 1, 2, 4)[descriptor & 0x03]
+    field = header[offset : offset + size_bytes]
+    if not size_bytes or len(field) < size_bytes:
+        return None
+    size = int.from_bytes(field, "little")
+    return size + 256 if size_bytes == 2 else size

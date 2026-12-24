@@ -56,6 +56,7 @@ from archivey.internal.streams.decompressor_stream import (
 if TYPE_CHECKING:
     from archivey.internal.config import StreamConfig
     from archivey.internal.streams.codecs.base import StreamCodec
+    from archivey.internal.streams.codecs.segments import StreamSegment
 
 __all__ = ["GZIP_SEGMENTS"]
 
@@ -106,8 +107,8 @@ class _GzipSegments(WholeUnitSegments):
         return _GzipMember(config)
 
     @override
-    def refuses(self, exc: Exception) -> bool:
-        return isinstance(exc, zlib.error)
+    def refuses(self, exc: Exception, config: StreamConfig) -> bool:
+        return isinstance(exc, zlib.error) or super().refuses(exc, config)
 
     @override
     def stream_codec(self) -> StreamCodec:
@@ -126,6 +127,9 @@ class _GzipSegments(WholeUnitSegments):
         draw: Callable[[int], None] | None,
         config: StreamConfig,
         memo: dict[str, Any],
+        charge: Callable[[int, int, int], bool],
+        failed_output: int = 0,
+        draw_again: Callable[[int], None] | None = None,
     ) -> tuple[Trial, int | None] | None:
         """The trial of the member after the failed one, where a BGZF or mgzip size in
         the failed one's header says it starts."""
@@ -155,7 +159,9 @@ class _GzipSegments(WholeUnitSegments):
         return True
 
     @override
-    def engine(self, source: BinaryIO, config: StreamConfig) -> DecompressorStream:
+    def engine(
+        self, source: BinaryIO, segment: StreamSegment, config: StreamConfig
+    ) -> DecompressorStream:
         return DecompressorStream(
             source,
             make_decoder=lambda point, _inner: GzipDecoder(
