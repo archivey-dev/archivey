@@ -88,7 +88,7 @@ arm (`dev-docs/review-eval/results.md`):
 |---|---|---|
 | A code PR, first look (round 1, or a reviewer new to the PR) | [`reference/code-pr.md`](reference/code-pr.md) | Two passes — code cold, then context — and the archivey checklists |
 | A code PR again, after fixes (round 2 on) | [`reference/fix-round.md`](reference/fix-round.md) | Scope is the fix-diff, not the PR: almost every finding after round 1 comes from the previous round's fix |
-| An OpenSpec proposal, delta spec or `design.md` | [`reference/reviewing-proposals.md`](reference/reviewing-proposals.md) | No code tree to read cold, so values first |
+| An OpenSpec proposal or `design.md` | [`reference/reviewing-proposals.md`](reference/reviewing-proposals.md) | No code tree to read cold, so values first |
 | Whole files rather than a diff (a sweep batch) | [`reference/whole-file-sweep.md`](reference/whole-file-sweep.md) | One `SWEPT` marker per file, findings or not |
 | A commissioned `review/` brief | [`reference/deep-reviews.md`](reference/deep-reviews.md) | A different deliverable and a baseline you record yourself |
 
@@ -194,7 +194,8 @@ public API change the body does not declare is 🟡, and a wrong tier line is �
 
 **Authoritative sources — open when a finding touches them:**
 [`VISION.md`](../../../VISION.md) (product tie-breaker),
-[`openspec/specs/`](../../../openspec/specs/) (capability contracts, revisable when wrong),
+the Guarantees of the [handbook pages](../../../dev-docs/formats/README.md) (the
+contract, revisable when wrong),
 [`dev-docs/design-rules.md`](../../../dev-docs/design-rules.md) (the maintainer's recurring
 rulings, written as rules — check one before calling something a maintainer decision),
 [`dev-docs/threat-model.md`](../../../dev-docs/threat-model.md) (the security design: trust
@@ -461,8 +462,8 @@ so use these meanings and no others:
 - **✅ Approve** — nothing left to change. Every finding is `DISPROVEN`, already fixed in a
   later commit, or a 💡 / 📚 / 🎉 annotation that carries no action.
 - **✅ Approve, conditional on the listed fixes** — no 🔴 stands, and every remaining 🟡
-  fix is either behaviour-neutral (a docstring, a comment, a spec or doc line, the PR
-  body, a test, a name, a line wrap) or a **local behaviour fix**: you can write the
+  fix is either behaviour-neutral (a docstring, a comment, a handbook or doc line, the
+  PR body, a test, a name, a line wrap) or a **local behaviour fix**: you can write the
   exact change ("raise `X` instead of `Y` at line N", "add `if x is None: raise …`"),
   it stays inside one function, and none of the 🔄 triggers below applies. Any 🟢
   qualifies. Say which IDs the approval is conditioned on, in the heading itself.
@@ -539,7 +540,7 @@ Pair each finding with a confidence tag — `CONFIRMED` / `PLAUSIBLE` / `DISPROV
 | Label | Archivey examples |
 |-------|-------------------|
 | 🔴 `[blocking]` | Path escape on default extract; catch-all exception translation; core grows a hard dep; unjustified type suppressions; silent solid O(n²) on a common API; deliberate new debt with no recorded decision; public contract change left undocumented *and* undiscussed |
-| 🟡 `[important]` | Dishonest cost signal; format parity hole without docs; missing red-green test for a bugfix; threat-model gap touched but unaddressed; CLI forced to import `internal/`; code contorted to match a questionable spec without raising a revision; non-obvious logic that only makes sense after reading OpenSpec/`design.md`/long PR prose (pass-1 doc debt, `code-pr.md`) |
+| 🟡 `[important]` | Dishonest cost signal; format parity hole without docs; missing red-green test for a bugfix; threat-model gap touched but unaddressed; CLI forced to import `internal/`; code contorted to match a questionable guarantee without raising a revision; non-obvious logic that only makes sense after reading OpenSpec/`design.md`/long PR prose (pass-1 doc debt, `code-pr.md`) |
 | 🟢 `[nit]` | Naming, comment polish, non-user-facing refactor suggestions — *small*, not *optional*: still fixed on this PR (§4) |
 | 💡 / 📚 / 🎉 | Alternatives, teaching notes, praise — non-blocking |
 

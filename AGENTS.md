@@ -62,16 +62,19 @@ tooling, type-checked with Pyrefly and ty.
 - [`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) — the everyday loop and the
   decision packet; [`dev-docs/formats/README.md`](dev-docs/formats/README.md) — the
   handbook pages.
-- `openspec/specs/` is the authoritative contract; committed work is the open changes
+- **The contract is the handbook and the tests**: the Guarantees of the format and topic
+  pages, the promises in `docs/`, and the tests that check them. `openspec/specs/` holds
+  only the rules that have not moved to a page yet. Committed work is the open changes
   under `openspec/changes/`. `dev-docs/IDEAS.md` is the public ideas page (not
   commitments). Open issues and deferred findings are tracked internally.
-- When specs disagree with the handbook, prose docs, or each other, **pause and surface
-  the discrepancy to the maintainer** rather than silently picking a winner.
-- A new case under an existing rule gets a test, not a new scenario; if it shows a
-  missing guarantee, settle the decision first. Every guarantee a PR, spec or handbook
-  page states cites its basis: a maintainer ruling, an earlier PR, a design note, or the
-  requirement or DR that implies it. Behaviour seen only in code or tests is an
-  observation, not a decision. See CONTRIBUTING §"Working with the specs".
+- When the handbook, `docs/`, the tests or a remaining spec disagree with each other,
+  **pause and surface the discrepancy to the maintainer** rather than silently picking a
+  winner.
+- A new case under an existing rule gets a test, not a new row; if it shows a missing
+  guarantee, settle the decision first. Every guarantee a PR adds cites its basis: a
+  maintainer ruling, an earlier PR, a design note, or the rule or DR that implies it.
+  Behaviour seen only in code or tests is an observation, not a decision. See
+  CONTRIBUTING §"Working with the contract".
 
 ## Writing English (unslop + ASD-STE100)
 
@@ -149,7 +152,7 @@ files is what produced duplicate findings and a defect fixed twice. The split is
 | Implementer | `CONTRIBUTING.md` | Every coding and testing rule — typing, exceptions, comments, config bounds, red–green, the three-config gate |
 | Implementer | `address-review-findings/SKILL.md` | How a finding gets dispositioned |
 | Reviewer | `CONTRIBUTING.md` + `code-review-skill/SKILL.md` | Review-only: finding discipline, output shape, verdicts, severity, posting. It routes to one doc per kind of review — `code-pr.md` (two passes, what to check, citing CONTRIBUTING rather than repeating it), `fix-round.md`, `whole-file-sweep.md` |
-| Reviewer, sometimes | `code-review-skill/reference/reviewing-proposals.md`, `…/deep-reviews.md` | Opened only for what they name — a proposal or delta spec, a commissioned `review/` brief. A contract-moving code PR opens the first for its values check alone |
+| Reviewer, sometimes | `code-review-skill/reference/reviewing-proposals.md`, `…/deep-reviews.md` | Opened only for what they name — a proposal, a commissioned `review/` brief. A contract-moving code PR opens the first for its values check alone |
 | Autopilot | `steward/SKILL.md` | Only where this repo differs from a generic watcher |
 
 `SKILL.md`, `.cursor/commands/*.md` and this section are **entrypoints**. An entrypoint
@@ -233,7 +236,7 @@ section with a one-line reason; the maintainer may reverse one in review.
   behave the same); internal design, refactors and where code lives (the better end
   state wins, unless it costs speed); PR mechanics (splits, tier, tests, follow-ups,
   closing a superseded PR); docs wording; the details inside a design already ruled.
-  When unsure whether to keep a promise a spec or handbook row makes, keep it.
+  When unsure whether to keep a promise a handbook row makes, keep it.
 - **Lean the way the maintainer does:** remove a mechanism rather than keep two; one
   behaviour across formats over matching each format's own tool; no up-front or
   common-path cost (pick the lazy or bounded variant); the stricter option for crafted
