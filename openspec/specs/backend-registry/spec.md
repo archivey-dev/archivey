@@ -407,7 +407,8 @@ and its **attribute name** (`"TAR_GZ"`), both derived from the existing tables s
 format added later is spellable without a second edit. `DIRECTORY` and `UNKNOWN` have
 no extension, so the name alone spells those. The name of a constant whose format moved
 to a package of its own (`"BROTLI"`) is a spelling for as long as the constant works,
-with the constant's `DeprecationWarning`; `TAR_LZ4` keeps both spellings, without one.
+with the constant's `DeprecationWarning`, and a format that registers under it is
+refused; `TAR_LZ4` keeps both spellings, without one.
 Case is ignored and `-` and `_` are interchangeable, matching the boundary rule in
 `error-handling`. No two formats may share a spelling, and the test suite SHALL fail if
 a new format introduces a collision.

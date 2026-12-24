@@ -452,7 +452,7 @@ its version, its formats or its status, and its problems
 | A `container.compression` pair whose support differs from the weaker of its parts | Printed on its own under "combinations that differ from their parts"; matching pairs are not listed |
 | Two plugin packages installed, one of them for another plugin API | "plugin packages" lists the first with its formats, and the second as `incompatible` with the reason |
 | An optional package that is installed but fails to import | Reported as absent: its formats show the lower support level or as slower, and its entry gives the import error and says to reinstall it |
-| Run through `uvx archivey-cli`, `uv tool install`, or `pipx` | A `pip install …` hint is printed as `uvx --with …`, `uv tool install --with …`, or `pipx inject archivey-cli …`; other advice unchanged |
+| Run through `uvx archivey-cli`, `uv tool install`, or `pipx` | A `pip install …` hint is printed as `uvx --with …`, `uv tool install --with …` (one `--with` for each package), or `pipx inject archivey-cli …`; other advice unchanged |
 | Run through `uvx archivey`, `uv tool install archivey`, or `pipx install archivey` (the library alone) | Hints name that tool's `archivey` environment, and one line says the matching `archivey-cli` command installs the same command with the recommended optional packages |
 
 ### Requirement: reserved verbs do not collide with future write/hash UX

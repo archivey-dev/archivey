@@ -72,6 +72,7 @@ from archivey.types import (
     FormatSupport,
     HashAlgorithm,
 )
+from tests import moved_formats
 from tests.conftest import requires, requires_zstd
 from tests.streams_util import NonSeekableBytesIO
 
@@ -550,7 +551,13 @@ def _plugin_with(
 
 @pytest.mark.parametrize(
     ("container_name", "owner"),
-    [("tar.gz", "TAR_GZ"), ("TAR_GZ", "TAR_GZ")],
+    [
+        ("tar.gz", "TAR_GZ"),
+        ("TAR_GZ", "TAR_GZ"),
+        # The names of deprecated constants, whose formats left core.
+        ("brotli", "BR"),
+        ("unix-compress", "Z"),
+    ],
 )
 def test_registration_refuses_a_taken_spelling(
     clean_registry: None, container_name: str, owner: str
@@ -567,6 +574,15 @@ def test_registration_refuses_a_taken_spelling(
     )
     with pytest.raises(ArchiveyUsageError, match=f"already names {owner};"):
         register_format(plugin)
+
+
+def test_a_refused_format_leaves_a_deprecated_spelling(clean_registry: None) -> None:
+    fmt = ArchiveFormat(ContainerFormat("brotli"))
+    body = {"format": fmt, "extensions": ()}
+    with pytest.raises(ArchiveyUsageError):
+        register_format(type("Taken", (ToyHandler,), body))
+    with pytest.warns(DeprecationWarning, match=r"ArchiveFormat\.BROTLI"):
+        assert format_availability("brotli").format == moved_formats.BROTLI
 
 
 def test_unknown_format_message_lists_plugins(

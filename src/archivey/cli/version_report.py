@@ -133,20 +133,24 @@ def install_command(advice: str, install: Install) -> str:
     which is not the one ``uvx`` or ``pipx`` made for the CLI. Other advice (an
     external program, a reason the package is not used) is returned unchanged. A
     requirement with an extra is quoted in every form, as zsh would expand the brackets.
+    uv takes one requirement for each ``--with``.
     """
     if not advice.startswith(_PIP_INSTALL):
         return advice
-    requirement = advice.removeprefix(_PIP_INSTALL).strip()
-    if "[" in requirement:
-        requirement = f'"{requirement}"'
+    requirements = [
+        f'"{requirement}"' if "[" in requirement else requirement
+        for requirement in advice.removeprefix(_PIP_INSTALL).split()
+    ]
+    together = " ".join(requirements)
     if install.installer == "pip":
-        return _PIP_INSTALL + requirement
+        return _PIP_INSTALL + together
     tool = install.distribution
+    with_each = " ".join(f"--with {requirement}" for requirement in requirements)
     if install.installer == "uvx":
-        return f"uvx --with {requirement} {tool}"
+        return f"uvx {with_each} {tool}"
     if install.installer == "uv-tool":
-        return f"uv tool install --with {requirement} {tool}"
-    return f"pipx inject {tool} {requirement}"
+        return f"uv tool install {with_each} {tool}"
+    return f"pipx inject {tool} {together}"
 
 
 def cli_package_hint(install: Install) -> str | None:

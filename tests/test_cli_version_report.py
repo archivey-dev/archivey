@@ -220,6 +220,37 @@ def test_install_command_fits_the_installer(installer: str, expected: str) -> No
     assert install_command("pip install archivey[bzip3]", install) == expected
 
 
+@pytest.mark.parametrize(
+    ("installer", "expected"),
+    [
+        ("pip", 'pip install archivey-compressors lz4 "archivey[bzip3]"'),
+        (
+            "uvx",
+            (
+                "uvx --with archivey-compressors --with lz4 "
+                '--with "archivey[bzip3]" archivey-cli'
+            ),
+        ),
+        (
+            "uv-tool",
+            (
+                "uv tool install --with archivey-compressors --with lz4 "
+                '--with "archivey[bzip3]" archivey-cli'
+            ),
+        ),
+        (
+            "pipx",
+            'pipx inject archivey-cli archivey-compressors lz4 "archivey[bzip3]"',
+        ),
+    ],
+)
+def test_install_command_of_several_packages(installer: str, expected: str) -> None:
+    """uv reads a second word after ``--with`` as the command to run."""
+    advice = "pip install archivey-compressors lz4 archivey[bzip3]"
+    install = Install(installer)  # type: ignore[arg-type]
+    assert install_command(advice, install) == expected
+
+
 def test_install_command_targets_the_library_tool() -> None:
     install = Install("uvx", "archivey")
     assert install_command("pip install archivey[bzip3]", install) == (
