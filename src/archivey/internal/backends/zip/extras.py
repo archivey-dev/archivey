@@ -561,6 +561,14 @@ def _local_field_renames(stored: bytes, local: bytes, central: bytes) -> bool:
     return central != stored or (local.isascii() and stored.isascii())
 
 
+def _is_utf8(data: bytes) -> bool:
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def _rival_unicode_path(
     fields: Sequence[ExtraField], stored_name: bytes, used: bytes
 ) -> bytes | None:
@@ -578,7 +586,8 @@ def _rival_unicode_path(
       does not see.
 
     A field whose CRC does not match is stale, not a rival: readers that know the
-    field check it.
+    field check it. One that is not UTF-8 names nothing, and is reported as malformed
+    where it is consulted.
     """
     for field in fields:
         if (
@@ -587,6 +596,7 @@ def _rival_unicode_path(
             and len(field.data) > 5
             and field.data[5:] != used
             and struct.unpack_from("<I", field.data, 1)[0] == zlib.crc32(stored_name)
+            and _is_utf8(field.data[5:])
         ):
             return field.data[5:]
     if used != stored_name and used.isascii() and stored_name.isascii():
