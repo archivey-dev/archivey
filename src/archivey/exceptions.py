@@ -38,6 +38,7 @@ from archivey.internal.overrides import override
 from archivey.terminal import escape_control_chars
 
 if TYPE_CHECKING:
+    from archivey.detection_cost import TierSkip
     from archivey.diagnostics import Diagnostic, ExtractionReport
     from archivey.types import ArchiveFormat, MemberType, MissingComponent
 
@@ -199,6 +200,21 @@ class FormatDetectionError(OpenError):
     The second case is ``open_stream()`` on a container such as a ZIP: detection
     succeeded, but the source is not a single-file compressed stream.
     """
+
+    unavailable_tiers: tuple[TierSkip, ...] = ()
+    """The detection steps that were skipped or cut short, each a
+    :class:`~archivey.detection_cost.TierSkip` with its reason, as
+    :attr:`FormatInfo.unavailable_tiers <archivey.detection.FormatInfo.unavailable_tiers>`
+    lists them for a format that was found.
+
+    With a ``BUDGET_EXHAUSTED`` one, a larger ``ArchiveyConfig.detection_budget`` may
+    find the format. With a ``CAPABILITY_UNAVAILABLE`` one, a step could not
+    run on this source or under these limits: a source that can seek, or a larger
+    ``DecoderLimits.max_decoder_memory``, may.
+    With neither, the search the settings ask for was complete, for the packages that
+    are installed and allowed: a probe that lacks its package answers no and is not
+    listed. :func:`~archivey.format_availability` names the missing packages.
+    Empty when a format was detected and this call cannot use it."""
 
 
 class StreamNotSeekableError(OpenError):

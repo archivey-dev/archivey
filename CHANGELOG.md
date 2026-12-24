@@ -21,10 +21,13 @@ line. How to write the entry: see
   to. The members an undamaged index leaves out carry the new
   `DiagnosticCode.MEMBER_HIDDEN`, and nothing is raised for them; members past damage
   carry `MEMBER_FOUND_BY_SCAN`, as for the other formats.
-- Salvage mode reads a damaged `.bz2` or multi-block `.xz` file past the damage: each
-  part that decodes again is listed as its own member (`data.txt.segment-0002`), flagged
-  `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too,
-  as the format its name gives (`.tar.bz2`).
+- Salvage mode reads a damaged `.bz2`, multi-block `.xz` or multi-member `.gz` or `.lz`
+  file (joined `.gz` files, BGZF, mgzip, `plzip`) past the damage: each part that
+  decodes again is listed as its own member (`data.txt.segment-0002`), flagged
+  `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too, as the
+  format its name gives (`.tar.bz2`). A damaged `.tar.gz` or `.tar.lz` of several
+  members lists the files after the damage, and one of a single member is searched at
+  every byte, so damage that shifts the data no longer hides what follows.
 - `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
   (the totals of `parent=`), with no `seekable_members` at any level and no copy up
   front. When the inner archive seeks back in a member that has to be decoded (a
@@ -106,6 +109,10 @@ line. How to write the entry: see
   `ArchiveInfo.extra`: `ZipExtra.COMPRESS_TYPE`, `DebExtra.PACKAGE` and so on in
   `archivey.types`. A type checker knows the value's type from a subscript and, new,
   from `.get()`. A plugin makes its own and lists them in its handler's `extra_keys`.
+- `FormatDetectionError.unavailable_tiers` lists the detection steps that were skipped
+  or cut short, with the reason, as `FormatInfo.unavailable_tiers` does for a format
+  that was found. With a `BUDGET_EXHAUSTED` one, a larger `detection_budget` may find
+  the format.
 
 ### Changed
 
@@ -151,6 +158,10 @@ line. How to write the entry: see
 - **Breaking:** `only=` and `exclude=` no longer take a plugin's format out of
   detection, so a file it recognises is refused at open instead of being read as another
   plugin's format. Use `providers=` to keep a plugin's code from running at all.
+- On Windows, extraction treats a junction already in the destination as a symlink to a
+  folder, in a real run and in a dry run. `overwrite="replace"` replaces the junction
+  itself, where it failed unless the folder it points to was empty. A directory member
+  of the same name is a clash too, where it went into that folder.
 - `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
@@ -159,6 +170,9 @@ line. How to write the entry: see
   member went from 28 s to 0.5 s. A member of a compressed TAR keeps too: a seek back
   in it decodes the TAR's stream again. A stream read forward only writes nothing.
   `SpoolLimits(max_seek_bytes=0)` restores the old behaviour.
+- A ZIP's archive comment can hold another end record, or a whole ZIP, without hiding
+  the archive's own members. The second reading is reported as
+  `ARCHIVE_STRUCTURE_INCONSISTENT`, so `DiagnosticPolicy.STRICT` refuses the archive.
 - The `[seekable]` extra needs rapidgzip 0.17.0 or later. PyPI withdrew 0.16.0 and
   0.16.1. With 0.17.0, a gzip member before the last with a wrong size field raises,
   as it does without rapidgzip, and several zlib streams under a forged trailer read
@@ -219,6 +233,11 @@ line. How to write the entry: see
   whose members' data alone is encrypted it was `True` and is now `False`: use
   `any(member.is_encrypted for member in archive.members())`. The line of
   `archivey info` that shows it is now `enc_headers`.
+- **Breaking:** On a disk that ignores letter case or accents' two Unicode forms, as
+  Windows and macOS disks do, an extraction writes and reports each file and folder
+  under the first spelling the archive used: `docs/b` after `Docs/a` is reported at
+  `Docs/b`. With `policy="trusted"` and `overwrite="replace"`, the first of two files
+  such a disk holds as one is now reported as `overwritten`, not `extracted`.
 
 ### Deprecated
 
@@ -269,6 +288,9 @@ line. How to write the entry: see
   it would replace and then fail. Its checks run before anything is removed, so a link
   refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will
   not create without Developer Mode leaves the old file there, still `EXTRACTED`.
+- When the destination itself is a symlink to a folder, a `./` member merges into that
+  folder and no longer clashes with the symlink. With `OverwritePolicy.REPLACE` the
+  symlink was deleted, and the files went into a new folder in its place.
 - `extract_all()` with a `members=` predicate on a solid RAR no longer keeps the data of
   files whose copies the predicate did not select (since 0.6.2).
 

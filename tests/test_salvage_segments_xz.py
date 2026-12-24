@@ -15,12 +15,14 @@ import random
 import shutil
 import struct
 import subprocess
+import tarfile
 import zlib
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
 
-from archivey import DiagnosticCode
+from archivey import ArchiveFormat, DiagnosticCode, FormatPolicy, open_archive
 from archivey.config import ProcessIsolation, SalvageLimits
 from archivey.diagnostics import RegionSkippedContext
 from archivey.exceptions import (
@@ -47,6 +49,7 @@ from archivey.internal.streams.codecs.segments import (
 from archivey.internal.streams.codecs.xz_decoder import _read_xz_index_backwards
 from archivey.internal.streams.decompressor_stream import DecompressorStream
 from archivey.types import CompressionAlgorithm
+from tests.salvage_util import SALVAGE
 from tests.test_format_policy_methods import _one_stream
 
 _MAGIC = b"\xfd7zXZ\x00"
@@ -1315,3 +1318,39 @@ def test_a_trial_does_not_run_a_filter_the_policy_excludes(
     )
     assert segment is not None
     assert header in b"".join(fed)
+
+
+def test_a_filter_the_policy_excludes_is_no_damage_in_a_later_segment() -> None:
+    """The refusal is about the caller's policy, so the walk raises it instead of
+    going on after the block, as it does where no block before is damaged."""
+    noise = random.Random(4)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for index in range(10):
+            info = tarfile.TarInfo(f"f{index}")
+            info.size = 10_000
+            tar.addfile(info, io.BytesIO(noise.randbytes(info.size)))
+    raw = buf.getvalue()
+    lzma2: list[dict[str, Any]] = [{"id": lzma.FILTER_LZMA2}]
+    x86: list[dict[str, Any]] = [{"id": lzma.FILTER_X86}, *lzma2]
+    streams = [
+        # The check is named: PyPy's lzma raises "Internal error" for a filter chain with
+        # the default -1.
+        bytearray(
+            lzma.compress(raw[at : at + 20_000], check=lzma.CHECK_CRC64, filters=chain)
+        )
+        for at, chain in zip(
+            range(0, len(raw), 20_000), [lzma2, lzma2, lzma2, x86, *[lzma2] * 9]
+        )
+    ]
+    streams[1][500] ^= 0xFF
+    policy = FormatPolicy(exclude={CompressionAlgorithm.BCJ})
+    with (
+        open_archive(
+            io.BytesIO(b"".join(streams)),
+            format=ArchiveFormat.TAR_XZ,
+            config=replace(SALVAGE, formats=policy),
+        ) as archive,
+        pytest.raises(UnsupportedFeatureError, match="BCJ"),
+    ):
+        archive.members_report()

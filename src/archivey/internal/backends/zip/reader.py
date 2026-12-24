@@ -92,6 +92,7 @@ from archivey.cost import (
 )
 from archivey.diagnostics import (
     ArchiveEofContext,
+    ArchiveStructureContext,
     DiagnosticCode,
     DigestContext,
     HeaderAmbiguityContext,
@@ -186,6 +187,7 @@ from archivey.internal.backends.zip.methods import (
 )
 from archivey.internal.backends.zip.parser import (
     CENTRAL_HEADER_SIZE,
+    EOCD_SEARCH_WINDOW,
     EOCD_SIZE,
     MAX_DATA_OFFSET,
     NO_END_RECORD_MSG,
@@ -348,9 +350,8 @@ if TYPE_CHECKING:
 # step (`_decode_unflagged_legacy`) with the unflagged-name sniff.
 _ZIP_ENCODINGS = ("utf-8", "cp437")
 
-# The end record (22 bytes) and the longest comment it can carry: where the end-record
-# search looks, so the open hints that span to a remote source.
-_TAIL_HINT = 22 + 0xFFFF
+# Where the end-record search looks, so the open hints that span to a remote source.
+_TAIL_HINT = EOCD_SEARCH_WINDOW
 
 
 def _zip_directory_stores_data(entry: CentralEntry) -> bool:
@@ -1112,6 +1113,7 @@ class ZipReader(BaseArchiveReader):
             raise
         self._refuse_declared_count_over_limit()
         self._report_zip64_damage()
+        self._report_other_end_record()
         self._report_trailing_data()
 
     @staticmethod
@@ -1354,6 +1356,30 @@ class ZipReader(BaseArchiveReader):
                 expected_bytes=0,
                 observed_bytes=self._at(locator_offset),
                 observed_kind="absent",
+            ),
+            logger=logger,
+        )
+
+    def _report_other_end_record(self) -> None:
+        """Report a second usable end record (``EndRecord.other_offset``): a tool that
+        takes that one lists other members, or none, so ``DiagnosticPolicy.STRICT``
+        refuses the archive."""
+        end = self._end
+        if end.other_offset is None:
+            return
+        used, other = self._at(end.eocd_offset), self._at(end.other_offset)
+        self._diagnostics_collector.emit(
+            code=DiagnosticCode.ARCHIVE_STRUCTURE_INCONSISTENT,
+            message=(
+                "ZIP archive holds two end of central directory records, one inside "
+                f"the other's comment. The one at offset {used} is used; another tool "
+                f"may use the one at offset {other} and list other members."
+            ),
+            context=ArchiveStructureContext(
+                archive_name=self._archive_name,
+                format="zip",
+                structure="end_record",
+                offset=other,
             ),
             logger=logger,
         )

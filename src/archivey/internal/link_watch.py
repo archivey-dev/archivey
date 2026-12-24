@@ -52,6 +52,7 @@ from typing import Any, TypeVar
 from archivey.internal.dependency_index import DependencyIndex, IndexNode
 from archivey.internal.filters import collision_key, resolve_or_raise_on_loop
 from archivey.internal.long_paths import long_path, plain
+from archivey.internal.windows_reparse import is_link
 from archivey.types import ExtractionPolicy
 
 # More symlink follows than any supported kernel allows in one resolution (Linux 40,
@@ -408,7 +409,7 @@ class LinkWatch:
             path = os.path.join(*cur)
             try:
                 st = os.lstat(long_path(path))
-                if not stat.S_ISLNK(st.st_mode):
+                if not is_link(path, st):
                     continue
                 # Only inside the destination: every symlink ``hit`` looks for is
                 # one this run created there.

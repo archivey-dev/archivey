@@ -2504,6 +2504,7 @@ class ZipForwardReader(ZipReader):
         self._account_archive_comment()
         self._refuse_declared_count_over_limit()
         self._report_zip64_damage()
+        self._report_other_end_record()
         walk, offsets, entries, damage = self._walk_directory(tail, end)
         yield from self._walk_held_members(tail, offsets)
         # A walk that met damage read no count.
