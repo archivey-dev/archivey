@@ -500,8 +500,8 @@ class PrefixWorkspace:
         ``None`` past that cap (recorded as ``BUDGET_EXHAUSTED``). Short/empty on EOF.
         A seek read that starts inside the prefix takes that part from the prefix, so
         the bytes are not fetched twice. A range that starts past the end of the source
-        gives ``b""`` without a seek: a header's 64-bit field can name a position that no
-        file has, and the seek there raises an untyped error.
+        gives ``b""`` without a seek: a header's 64-bit field can name a position that
+        no file has, and the seek there raises an untyped error.
         """
         if offset < 0 or length < 0:
             return None

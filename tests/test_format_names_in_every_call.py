@@ -1,8 +1,9 @@
 """One table: the same format names through every public call that takes one.
 
 A name gets its meaning from the registry, and each call has to ask it. A call that
-decides by itself goes wrong at the edges: a format whose package is missing, or one only
-its package can read. So each kind of name is set up once here and put through all the
+decides by itself goes wrong at the edges: a format whose package is missing, or one
+only its package can read. So each kind of name is set up once here and put through all
+the
 calls, which must agree."""
 
 from __future__ import annotations

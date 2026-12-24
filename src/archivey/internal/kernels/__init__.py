@@ -50,6 +50,7 @@ from archivey.speedups import (
 from archivey.types import CompressionAlgorithm, OptionalLibrary
 
 if TYPE_CHECKING:
+    from archivey.formats import Decompressor
     from archivey.internal.diagnostics_collector import DiagnosticCollector
     from archivey.internal.native_codec import NativeTarget
     from archivey.internal.resource_usage import ResourceUsageRecorder
@@ -68,6 +69,7 @@ __all__ = [
     "LzhFactory",
     "LzwDecompressor",
     "LzwFactory",
+    "PpmdFactory",
     "Readable",
     "ZipCrypto",
     "ZipCryptoDecryptor",
@@ -80,6 +82,7 @@ __all__ = [
     "is_panic",
     "lzw",
     "panic_of",
+    "ppmd",
     "zipcrypto",
 ]
 
@@ -156,6 +159,20 @@ class ZipCryptoFactory(Protocol):
 
 class BranchFactory(Protocol):
     def __call__(self, start_offset: int = 0) -> BranchDecoder: ...
+
+
+class PpmdFactory(Protocol):
+    """``variant`` 7 is 7z's PPMd7, which needs ``size``; 8 is ZIP's PPMd8."""
+
+    def __call__(
+        self,
+        variant: int,
+        order: int,
+        mem_size: int,
+        *,
+        restore_method: int = 0,
+        size: int | None = None,
+    ) -> Decompressor: ...
 
 
 class Bcj2Factory(Protocol):
@@ -261,6 +278,18 @@ def lzw(excluded: LibrariesOff, *, isolated: bool) -> LzwFactory | None:
     from archivey.internal.kernels import rust
 
     return _bind(rust.LzwDecompressor, module)
+
+
+def ppmd(excluded: LibrariesOff, *, isolated: bool) -> PpmdFactory | None:
+    """``ppmd.Decompressor`` (7z's PPMd7 and ZIP's PPMd8), or ``None`` when the
+    package's cannot run. It has no Python twin: the codec decodes with pyppmd then
+    (``codecs/ppmd_codec.py``)."""
+    module = decoding_kernels("ppmd", excluded, isolated=isolated)
+    if module is None:
+        return None
+    from archivey.internal.kernels import rust
+
+    return _bind(rust.PpmdDecompressor, module)
 
 
 def bcj2(excluded: LibrariesOff, *, isolated: bool) -> Bcj2:

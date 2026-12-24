@@ -488,10 +488,13 @@ Microsoft cabinets: Windows updates and drivers, the payloads inside many instal
 `makecab` and `gcab` write. They need nothing more than the package: MSZIP is read with Python's
 `zlib`, and LZX is decoded in Python, at a few megabytes a second.
 
-- **Supported:** stored, MSZIP and LZX folders.
+- **Supported:** stored, MSZIP and LZX folders, and cabinets split across several files.
 - **Not supported:** Quantum-compressed members are listed, and reading one raises
-  `UnsupportedFeatureError`. A cabinet split across several files (`file.cab`, `file2.cab`) raises
-  `UnsupportedFeatureError` at open.
+  `UnsupportedFeatureError`.
+- **Split cabinets:** open any one file of the set (`disk1.cab`, `disk2.cab`), and archivey finds
+  the others beside it by the names their headers give. If the files were renamed, pass them as a
+  list, in order. With one missing, `members()` raises `TruncatedError` naming it, and the files
+  that don't need it still read.
 - **Solid folders:** a cabinet groups its files into folders, each one compressed stream.
   Reaching a file decodes its folder from the start. Reading the files in listed order, as
   `stream_members()` does, decodes each folder once.

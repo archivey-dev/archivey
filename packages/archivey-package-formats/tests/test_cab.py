@@ -502,13 +502,6 @@ def test_the_reader_checksum_matches_the_word_by_word_one() -> None:
         assert cab._checksum(data, seed) == oracle_checksum(data, seed)
 
 
-@pytest.mark.parametrize("flag", [1, 2])
-def test_a_cabinet_set_is_refused(flag: int) -> None:
-    raw = write_cab(FILES, [CabFolder("none")], flags=flag, set_names=b"x\0y\0")
-    with pytest.raises(UnsupportedFeatureError, match="set"):
-        open_archive(io.BytesIO(raw))
-
-
 def test_quantum_lists_but_does_not_read() -> None:
     raw = _cab(CabFolder("quantum", 10), [CabFile("q", b"data")])
     with open_archive(io.BytesIO(raw)) as reader:
@@ -2070,3 +2063,19 @@ def test_the_python_decoder_has_close() -> None:
     twin = lzx_decoder.Decompressor(16, output_size=1)
     twin.close()
     twin.close()
+
+
+def test_an_lzx_folder_with_no_block_left_is_truncated() -> None:
+    raw = write_cab([CabFile("a", b"x" * 50)], [CabFolder("lzx")])
+    with (
+        open_archive(io.BytesIO(raw[:-20])) as reader,
+        pytest.raises(TruncatedError),
+    ):
+        reader.read("a")
+    # Cut before the folder's only block header.
+    cut = raw[: raw.index(b"a\0", 36) + 4]
+    with (
+        open_archive(io.BytesIO(cut)) as reader,
+        pytest.raises(TruncatedError, match="ends inside folder 0"),
+    ):
+        reader.read("a")

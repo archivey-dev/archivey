@@ -1088,7 +1088,8 @@ def test_xz_seek_across_blocks_through_open_archive(tmp_path: Path) -> None:
 
 # ---------------------------------------------------------------------------
 # Open-time validation: a source that is not decodable as the claimed codec raises
-# from open_archive, not from a later read (format-single-file-compressors).
+# from open_archive, not from a later read (dev-docs/formats/single-file.md,
+# Guarantees).
 # ---------------------------------------------------------------------------
 
 

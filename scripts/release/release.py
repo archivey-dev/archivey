@@ -597,7 +597,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     runner.write(CHANGELOG, changelog)
     runner.run("git", "add", *_names(_pyprojects()))
     runner.run("git", "add", "uv.lock", "CHANGELOG.md")
-    runner.run("git", "commit", "-m", f"Release {version}")
+    runner.run("git", "commit", "-m", f"[release] {version}")
     runner.run("git", "push", "-u", "origin", branch)
     body = (
         f"Sets the version to {version} in every package and dates the CHANGELOG entry.\n\n"
@@ -608,7 +608,7 @@ def cmd_start(args: argparse.Namespace) -> None:
     )
     runner.run(
         "gh", "pr", "create", "--base", "main", "--head", branch,
-        "--title", f"Release {version}", "--body", body,
+        "--title", f"[release] {version}", "--body", body,
     )  # fmt: skip
     if not args.no_testpypi:
         runner.run(
@@ -669,11 +669,11 @@ def cmd_finish(args: argparse.Namespace) -> None:
     runner.run("git", "switch", "-c", branch)
     _write_versions(runner, pyprojects)
     runner.run("git", "add", *_names(_pyprojects()), "uv.lock")
-    runner.run("git", "commit", "-m", f"Start {dev} after the {current} release")
+    runner.run("git", "commit", "-m", f"[release] Start {dev} after {current}")
     runner.run("git", "push", "-u", "origin", branch)
     runner.run(
         "gh", "pr", "create", "--base", "main", "--head", branch,
-        "--title", f"Start {dev}",
+        "--title", f"[release] Start {dev} after {current}",
         "--body", f"Moves main past the {current} release, so installs from main show a"
         " .dev version.\n",
     )  # fmt: skip
