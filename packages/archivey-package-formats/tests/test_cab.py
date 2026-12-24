@@ -54,6 +54,7 @@ from tests.cab_util import (
     code_lengths,
     write_cab,
 )
+from tests.isolation_util import ISOLATED, refuse_decoders_in_this_process
 from tests.kernels_util import use_python_twin
 from tests.streams_util import ShortReadBytesIO
 
@@ -2146,3 +2147,20 @@ def test_a_read_after_an_interrupted_lzx_decode_refuses(
         # A seek back opens the folder again, with a new decoder.
         stream.seek(0)
         assert stream.read() == data
+
+
+def test_mszip_decodes_in_a_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under ``NATIVE_DECODERS`` no zlib decoder runs in the caller's process, and each
+    block still gets the output before it as its dictionary."""
+    raw = _case("mszip")
+    damaged = bytearray(_cab(CabFolder("mszip", checksums=False), FILES[-1:]))
+    damaged[-20:] = b"\xff" * 20
+    with open_archive(io.BytesIO(raw)) as archive:
+        expected = {m.name: archive.read(m) for m in archive.members()}
+    refuse_decoders_in_this_process(monkeypatch)
+    with open_archive(io.BytesIO(raw), config=ISOLATED) as archive:
+        assert {m.name: archive.read(m) for m in archive.members()} == expected
+    with open_archive(io.BytesIO(bytes(damaged)), config=ISOLATED) as archive:
+        (member,) = archive.members()
+        with pytest.raises(CorruptionError, match="MSZIP data block"):
+            archive.read(member)

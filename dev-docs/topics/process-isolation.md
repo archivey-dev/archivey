@@ -96,6 +96,19 @@ Other pages own parts of this, and this page links them rather than repeating th
 rapidgzip do not go through that choice. They decide for themselves: in a child unless the
 setting is `NONE`.
 
+A few decodes happen outside the codec layer, and follow the same setting:
+
+- A deflate block that a reader or a detection check decodes whole goes through
+  `inflate_block` (`internal/block_inflate.py`): the XAR table of contents, the look into
+  it that tells a macOS package from a plain XAR, and a cabinet's MSZIP blocks.
+- The ZIP shortcut that inflates a small member in one call is not used under
+  `NATIVE_DECODERS`. The member takes the normal path.
+- The trial decodes of the 7z salvage search take their decoders from the same `Natives`.
+
+A direct call to `zlib`, `bz2` or `lzma` on archive data breaks the promise of
+`NATIVE_DECODERS`. `refuse_decoders_in_this_process` (`tests/isolation_util.py`) makes a
+test fail on one.
+
 Whether rapidgzip is used at all is a separate decision, made by `AcceleratorMode` in
 `codecs/rapidgzip_select.py`. `AUTO` uses it only when all of these are true:
 

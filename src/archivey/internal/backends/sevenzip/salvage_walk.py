@@ -46,6 +46,7 @@ from archivey.exceptions import (
     TruncatedError,
     UnsupportedFeatureError,
 )
+from archivey.formats import Decompressor
 from archivey.internal.backends.sevenzip.parser import (
     MAX_NEXT_HEADER_SIZE,
     SIGNATURE_HEADER_SIZE,
@@ -61,7 +62,8 @@ from archivey.internal.backends.sevenzip.salvage import RefusedHeaders
 from archivey.internal.config import check_decoder_memory
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.salvage import HeaderSearch
-from archivey.internal.streams.native_memory import end_lzma_decoder
+from archivey.internal.streams.codecs.isolated import IN_PROCESS, Natives
+from archivey.internal.streams.decompressor_stream import release_decoder
 
 ReadAt = Callable[[int, int], bytes]
 #: ``search(start, end, finder, read)``: the shared search driver over the area from
@@ -146,6 +148,8 @@ class DecoderCap:
 
     limits: DecoderLimits = field(default_factory=DecoderLimits)
     usage: ResourceUsageRecorder | None = None
+    natives: Natives = IN_PROCESS
+    """Where the trial decodes run (``ArchiveyConfig.process_isolation``)."""
 
     def dictionary(self, output: int) -> int:
         """The dictionary for a trial decode of at most ``output`` bytes."""
@@ -518,13 +522,13 @@ def _lead_decodes(
     if lzma_end - start > _STREAM_HEADER_SPAN:
         return False
     data = reader.read(start, lzma_end - start)
-    decoder = _lzma2_decoder(cap.dictionary(size))
+    decoder = _lzma2_decoder(size, cap)
     try:
         out = decoder.decompress(data, max_length=size + 1)
     except lzma.LZMAError:
         return False
     finally:
-        end_lzma_decoder(decoder)
+        release_decoder(decoder)
     return len(out) == size
 
 
@@ -554,13 +558,13 @@ def lzma1_starts_at(
     data = read_at(offset, min(_LZMA1_PROBE_INPUT, end - offset))
     if not _range_coder_start(data):
         return False
-    decoder = _lzma1_decoder((cap or DecoderCap()).dictionary(_LZMA1_PROBE_OUTPUT))
+    decoder = _lzma1_decoder(_LZMA1_PROBE_OUTPUT, cap or DecoderCap())
     try:
         out = decoder.decompress(data, max_length=_LZMA1_PROBE_OUTPUT)
     except lzma.LZMAError:
         return False
     finally:
-        end_lzma_decoder(decoder)
+        release_decoder(decoder)
     return bool(out)
 
 
@@ -700,22 +704,30 @@ def _check_copy(
     return HeaderCopy(start, bytes(data[:consumed]))
 
 
-def _lzma2_decoder(dict_size: int) -> lzma.LZMADecompressor:
-    """A raw LZMA2 decoder for a trial decode. The caller ends it with
-    :func:`end_lzma_decoder` when done: on PyPy a dropped decoder keeps its native
-    buffers until a major collection, and a search builds one per candidate."""
-    return lzma.LZMADecompressor(
-        lzma.FORMAT_RAW, filters=[{"id": lzma.FILTER_LZMA2, "dict_size": dict_size}]
+def _lzma2_decoder(size: int, cap: DecoderCap) -> Decompressor:
+    """A raw LZMA2 decoder for a trial decode of at most ``size`` bytes. The caller ends
+    it with :func:`release_decoder` when done: on PyPy a dropped decoder keeps its
+    native buffers, or its child process, until a major collection, and a search builds
+    one per candidate."""
+    return cap.natives.lzma_decompressor(
+        lzma.FORMAT_RAW,
+        filters=[{"id": lzma.FILTER_LZMA2, "dict_size": cap.dictionary(size)}],
     )
 
 
-def _lzma1_decoder(dict_size: int) -> lzma.LZMADecompressor:
+def _lzma1_decoder(size: int, cap: DecoderCap) -> Decompressor:
     """A raw LZMA1 decoder with 7-Zip's properties; the caller ends it, as for
     :func:`_lzma2_decoder`."""
-    return lzma.LZMADecompressor(
+    return cap.natives.lzma_decompressor(
         lzma.FORMAT_RAW,
         filters=[
-            {"id": lzma.FILTER_LZMA1, "dict_size": dict_size, "lc": 3, "lp": 0, "pb": 2}
+            {
+                "id": lzma.FILTER_LZMA1,
+                "dict_size": cap.dictionary(size),
+                "lc": 3,
+                "lp": 0,
+                "pb": 2,
+            }
         ],
     )
 
@@ -725,13 +737,13 @@ def _lzma1_header_start(data: bytes, cap: DecoderCap) -> bool:
     first two bytes (``kHeader``, then a section)."""
     if not _range_coder_start(data):
         return False
-    decoder = _lzma1_decoder(cap.dictionary(2))
+    decoder = _lzma1_decoder(2, cap)
     try:
         out = decoder.decompress(data, max_length=2)
     except lzma.LZMAError:
         return False
     finally:
-        end_lzma_decoder(decoder)
+        release_decoder(decoder)
     return len(out) == 2 and out[0] == 0x01 and out[1] in _HEADER_SECOND
 
 
@@ -742,9 +754,9 @@ def decode_lzma1_prefix(
     before an error: LZMA1 has no end marker, so a decode runs on past its stream
     into whatever follows. The output is at most ``max_out`` bytes, and the
     dictionary is sized from it, at most ``max_decoder_memory`` (``cap``)."""
-    dict_size = (cap or DecoderCap()).dictionary(max_out)
+    cap = cap or DecoderCap()
 
-    def feed(decoder: lzma.LZMADecompressor, piece: bytes, out: bytearray) -> bool:
+    def feed(decoder: Decompressor, piece: bytes, out: bytearray) -> bool:
         """Feed ``piece``; ``False`` when the output reached a bound."""
         room = max_out - len(out)
         if room <= 0:
@@ -754,7 +766,7 @@ def decode_lzma1_prefix(
         # bound cut it.
         return decoder.eof or decoder.needs_input
 
-    decoder = _lzma1_decoder(dict_size)
+    decoder = _lzma1_decoder(max_out, cap)
     out = bytearray()
     try:
         for at in range(0, len(data), _LZMA1_PIECE):
@@ -764,8 +776,8 @@ def decode_lzma1_prefix(
             except lzma.LZMAError:
                 # Decode the input before the failing piece again, then the piece one
                 # byte at a time, so its bytes before the failure are kept.
-                end_lzma_decoder(decoder)
-                decoder = _lzma1_decoder(dict_size)
+                release_decoder(decoder)
+                decoder = _lzma1_decoder(max_out, cap)
                 out = bytearray()
                 if at:
                     feed(decoder, data[:at], out)
@@ -781,7 +793,7 @@ def decode_lzma1_prefix(
             if not more or decoder.eof:
                 break
     finally:
-        end_lzma_decoder(decoder)
+        release_decoder(decoder)
     return bytes(out)
 
 

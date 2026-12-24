@@ -763,7 +763,8 @@ class _PassData:
         # ``_speculative_small_member`` does. Not for a bit-3 member: its data has no
         # stated end to read whole. Not for an encrypted one (ZipCrypto or AES). Not
         # under rapidgzip ``ON``: a caller who names it gets it, or the error that says
-        # it is missing (DR-11), and only the codec layer makes that choice. A doubt
+        # it is missing (DR-11), and only the codec layer makes that choice. Not under
+        # ``NATIVE_DECODERS``: the codec layer decodes in a child process. A doubt
         # changes nothing the caller sees: nothing has reached them yet, and ``_Replay``
         # hands the codec layer the same bytes.
         if (
@@ -773,6 +774,7 @@ class _PassData:
             and 0 <= header.compressed_size <= SMALL_MEMBER_MAX
             and 0 <= header.file_size <= SMALL_MEMBER_MAX
             and reader._member_decoder_config.use_rapidgzip is not AcceleratorMode.ON
+            and not reader._member_decoder_config.natives.isolated
         ):
             raw = source.read(header.compressed_size)
             data = inflate_whole(raw, method, header.file_size)

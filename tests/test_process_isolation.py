@@ -13,6 +13,7 @@ import gzip
 import io
 import random
 import warnings
+import zipfile
 import zlib
 from dataclasses import replace
 from pathlib import Path
@@ -26,7 +27,7 @@ from archivey.config import (
     DecoderLimits,
     ProcessIsolation,
 )
-from archivey.exceptions import ArchiveyUsageError
+from archivey.exceptions import ArchiveyError, ArchiveyUsageError
 from archivey.internal.config import StreamConfig
 from archivey.internal.streams.codecs import decoder_child, deps
 from archivey.internal.streams.codecs.bzip2_codec import _bzip2_wanted
@@ -38,8 +39,18 @@ from archivey.internal.streams.codecs.gzip_codec import (
 from archivey.internal.streams.codecs.isolated import ISOLATED
 from archivey.internal.streams.codecs.rapidgzip_select import _rapidgzip_wanted
 from tests.conftest import importorskip, requires, requires_binary, run_7z
+from tests.isolation_util import (
+    ISOLATED as ISOLATED_CONFIG,
+    refuse_decoders_in_this_process,
+)
+from tests.salvage_util import with_salvage
 from tests.sample_archives import CORPUS, corpus_archive_path, skip_unless_runnable
-from tests.streams_util import make_multi_member_lzip, make_multi_stream_xz
+from tests.sevenzip_salvage_util import next_header_span, write_7z
+from tests.streams_util import (
+    NonSeekableBytesIO,
+    make_multi_member_lzip,
+    make_multi_stream_xz,
+)
 
 _ENTRIES = {"basic", "zip-compression-methods", "large", "compressed", "single-file"}
 _PARAMS = [
@@ -328,3 +339,58 @@ def test_a_zisofs_block_decoder_gives_its_child_back(
         assert ar.read("zzz") == _ZISOFS_PLAIN
         assert made
         assert not _leased(made)
+
+
+# --- decodes made outside the codec layer -------------------------------------------
+
+
+@pytest.mark.parametrize("size", [100, 300_000], ids=["small", "large"])
+@pytest.mark.parametrize("piped", [False, True], ids=["file", "pipe"])
+def test_a_zip_member_of_any_size_decodes_in_a_child(
+    monkeypatch: pytest.MonkeyPatch, size: int, piped: bool
+) -> None:
+    """A small member has a shortcut past the codec layer, which must not decode in
+    the caller's process."""
+    content = random.Random(1).randbytes(size // 2) * 2
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w", zipfile.ZIP_DEFLATED) as writer:
+        writer.writestr("a.bin", content)
+        writer.writestr("b.bin", content)
+    data = raw.getvalue()
+    source = NonSeekableBytesIO(data) if piped else io.BytesIO(data)
+    refuse_decoders_in_this_process(monkeypatch)
+    with open_archive(source, pipe=piped, config=ISOLATED_CONFIG) as archive:
+        read = {m.name: s.read() for m, s in archive.stream_members() if s is not None}
+    assert read == {"a.bin": content, "b.bin": content}
+
+
+def test_the_7z_salvage_search_decodes_in_a_child(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The search for streams and header copies tries LZMA and LZMA2 on many offsets
+    of a damaged archive: the data least to be trusted."""
+    files = {name: name.encode() * 5000 for name in ("one", "two", "three")}
+    # The end header is gone, with its LZMA1 copy left in the packed area, and the
+    # first stream's start is damaged: the streams after it are searched for.
+    data = write_7z(files)
+    start, _ = next_header_span(data)
+    cut = bytearray(data[:start])
+    cut[32:40] = bytes(8)
+    config = with_salvage(ISOLATED_CONFIG)
+
+    def outcome(config: ArchiveyConfig) -> tuple[list[tuple[str, int | None]], str]:
+        found: list[tuple[str, int | None]] = []
+        try:
+            with open_archive(io.BytesIO(bytes(cut)), config=config) as archive:
+                found.extend((member.name, member.size) for member in archive)
+        except ArchiveyError as exc:
+            return found, str(exc)
+        return found, ""
+
+    expected = outcome(with_salvage(ArchiveyConfig()))
+    made = _keep_every_child(monkeypatch)
+    refuse_decoders_in_this_process(monkeypatch)
+    assert outcome(config) == expected
+    assert expected[0]
+    assert made
+    assert not _leased(made)

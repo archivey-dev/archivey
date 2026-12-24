@@ -104,6 +104,7 @@ from archivey.internal.config import (
 )
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.detection import INNER_CONTAINER_PROBE_BYTES
+from archivey.internal.detection_workspace import RefinementPeek, peek_isolation
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.discovery import PluginRefusedError
 from archivey.internal.format_args import (
@@ -5407,8 +5408,9 @@ def _refinement_check(
         failure of the check: it ends the detection. So an ``OSError`` that arrives here
         is the check's own (a data file its package lacks)."""
         with source_errors_out():
+            guarded = RefinementPeek(source_read(peek), peek_isolation(peek))
             try:
-                return bool(check(source_read(peek), name))
+                return bool(check(guarded, name))
             except MemoryError:
                 raise
             except Exception as exc:  # noqa: BLE001 - as for a probe

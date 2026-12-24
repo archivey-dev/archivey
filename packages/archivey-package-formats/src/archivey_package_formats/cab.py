@@ -70,6 +70,7 @@ from archivey.formats import (
     ReaderContext,
     ReaderSource,
 )
+from archivey.internal.block_inflate import inflate_block
 from archivey.internal.sfx import data_after_program, file_offset
 from archivey.speedups import LzxDecompressor, LzxFactory
 from archivey.terminal import quoted
@@ -1400,21 +1401,23 @@ class _FolderStream:
                 f"MSZIP data block {number} of folder {self.index} does not start "
                 "with CK"
             )
-        decoder = (
-            zlib.decompressobj(-15, zdict=self._history)
-            if self._history
-            else zlib.decompressobj(-15)
-        )
         try:
-            out = decoder.decompress(data[2:], block.decoded + 1)
+            out, ended = inflate_block(
+                self._reader._context.config.process_isolation,
+                data[2:],
+                block.decoded + 1,
+                wbits=-15,
+                zdict=self._history or None,
+                stream=self,
+            )
         except zlib.error as exc:
             raise CorruptionError(
                 f"MSZIP data block {number} of folder {self.index}: {exc}"
             ) from None
-        if len(out) != block.decoded or not decoder.eof:
+        if len(out) != block.decoded or not ended:
             raise CorruptionError(
                 f"MSZIP data block {number} of folder {self.index} decodes to "
-                f"{len(out)} bytes{'' if decoder.eof else ' and does not end'}; "
+                f"{len(out)} bytes{'' if ended else ' and does not end'}; "
                 f"it says {block.decoded}"
             )
         self._history = (self._history + out)[-32768:]
