@@ -1934,10 +1934,10 @@ class RarReader(BaseArchiveReader):
                     "for encrypted RAR headers, so the archive is read as it is "
                     "without salvage",
                 )
-        # A lone archive stored as a resource of the PE program it sits in: bytes
-        # after that resource are the rest of the program, not data after the
-        # archive (``emit_trailing_data``). Decided here, while nothing else reads
-        # the source, and only when the walk found such bytes.
+        # A lone archive stored as a resource of the PE program it sits in: the rest
+        # of the program after that resource is not data after the archive, but bytes
+        # after the program are (``_skip_program_tail``). Decided here, while nothing
+        # else reads the source, and only when the walk found such bytes.
         self._skip_program_tail(program_resources)
         self._spool.choose_unrar_paths(is_volume=self._archive.is_volume)
         # unrar only consults the password when something is actually encrypted, so

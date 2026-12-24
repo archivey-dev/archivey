@@ -1372,9 +1372,11 @@ def rebased_source(source: ReaderSource, origin: int) -> ReaderSource:
 def data_after_program(
     source: ReaderSource, archive_end: int, nonzero_at: int
 ) -> int | None:
-    """The first non-zero byte after the cabinet in ``source`` that is not the
-    program's it is stored in, from ``nonzero_at``, the first one of all
-    (``ProgramResources.data_after``). The offsets are ``source``'s."""
+    """Where the first non-zero byte is that comes after the cabinet in ``source``
+    and does not belong to the program the cabinet is stored in, or ``None`` when
+    there is none (``ProgramResources.data_after``). The search starts at
+    ``nonzero_at``, the first non-zero byte after the cabinet. Without such a program
+    that byte is the answer. The offsets are ``source``'s."""
     if source._program is None:
         return nonzero_at
     origin = source._origin
