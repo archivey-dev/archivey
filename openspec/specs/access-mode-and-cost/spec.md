@@ -432,7 +432,7 @@ reason is recorded here rather than rediscovered a fourth time:
 
 - The signal already exists, *earlier*, and is impossible to miss: `cost.access_cost`
   is `SOLID` on the receipt every reader publishes at open, before the caller does
-  anything. Compare the rewind case (`seekable-decompressor-streams`), which has **no**
+  anything. Compare the rewind case (`seeking.md`), which has **no**
   open-time signal at all and is the reason that one does emit — if the case with no
   prior warning does not justify an ambient one, the case that already told you at open
   certainly does not.

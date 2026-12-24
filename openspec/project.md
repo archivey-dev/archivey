@@ -70,7 +70,6 @@ See `openspec/schemas/library/README.md` and the `rules:` / `context:` blocks in
 | `format-zip` / `format-tar` / `format-single-file-compressors` / `format-7z` / `format-rar` / `format-iso` / `format-directory` | Per-format behavioral contracts |
 | (ar, deb, lha, rpm, cab, xar, cpio, squashfs, arj) | No spec: the Guarantees section of the handbook page (`dev-docs/formats/ar.md`, `dev-docs/formats/deb.md`, `dev-docs/formats/lha.md`, `dev-docs/formats/rpm.md`, `dev-docs/formats/cab.md`, `dev-docs/formats/xar.md`, `dev-docs/formats/cpio.md`, `dev-docs/formats/squashfs.md`, `dev-docs/formats/arj.md`) is the contract, and the format's tests check it |
 | `compressed-streams` | Uniform pull-based codec decompressor layer (single-file + 7z/ZIP container codecs + AES stage); format parsers compose it instead of calling codec libs |
-| `seekable-decompressor-streams` | Random access inside single compressed streams (builds on `compressed-streams`) |
 | `format-dmg` | macOS disk images: UDIF, partitions, HFS+ and APFS |
 | `testing-contract` | Equivalence matrix, adversarial corpus, round-trip and non-seekable coverage |
 | `fsspec-integration` | Remote archives through fsspec, and an archive as an fsspec file system |

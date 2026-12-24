@@ -2128,7 +2128,7 @@ class ReaderContext:
         any other stream format raises ``UnsupportedFeatureError``. For a method it
         changes nothing. One exception, as for a ZIP member: under rapidgzip, several
         zlib streams whose last trailer matches the Adler-32 of them all read as one
-        (``openspec/specs/seekable-decompressor-streams``).
+        (``dev-docs/formats/gzip.md`` §5).
 
         ``size`` is the decoded length when the format stores it. Raw LZMA1 may have
         no end marker and needs it then.

@@ -277,7 +277,7 @@ format cannot pass one case and be left out of another. `extract_all()`, includi
 hardlink recovery and symlink-target reads,
 MUST succeed on readers with no declared capabilities. `ArchiveyUsageError` and
 `ArchiveyUsageError` MUST NOT be `ArchiveyError` subclasses. Accelerator/index
-activation MUST be demand-driven and match `seekable-decompressor-streams`.
+activation MUST be demand-driven and match `seeking.md`.
 
 #### Scenario: capability-gate matrix
 
