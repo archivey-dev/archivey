@@ -37,11 +37,10 @@ import bisect
 import dataclasses
 import stat
 import struct
-import typing
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Protocol
+from typing import Protocol
 
 from archivey.exceptions import (
     CorruptionError,
@@ -49,14 +48,6 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.types import ArchiveFormat
-
-# ``typing.override`` (Python 3.12) where there is one. A format written outside
-# archivey carries the same lines, so the module imports no internal name for it.
-if TYPE_CHECKING:
-    from typing_extensions import override
-else:
-    override = getattr(typing, "override", lambda method: method)
-
 
 # ECMA-167 2/9.1: the Volume Recognition Sequence starts at byte 32 768.
 VRS_START = 32768
