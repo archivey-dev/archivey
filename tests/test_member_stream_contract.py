@@ -1557,7 +1557,7 @@ def test_size_after_the_caller_closed_the_source_raises_the_usage_error() -> Non
 
 def test_a_lazy_open_overtaken_by_close_closes_the_new_inner_outside_the_lock() -> None:
     """The stream-state lock is released before an inner's close, which may take a
-    backend lock or emit a diagnostic (``reader-concurrency``)."""
+    backend lock or emit a diagnostic (``topics/concurrency.md``)."""
     from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 
     lock_held_during_close: list[bool] = []

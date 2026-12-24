@@ -263,6 +263,7 @@ def test_cve_2026_6100_no_decoder_reuse_after_memory_error(
 
 
 @requires("pyppmd")
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_ppmd_decodes_in_a_child_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

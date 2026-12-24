@@ -434,7 +434,7 @@ timeout_method = "thread"
 
 markers = [
     "sample_archives: declarative parametrization over sample archives and config variants",
-    "concurrent_reader: post-materialization MemberStreams.CONCURRENT seam (also run under free-threaded CI)",
+    "concurrent_reader: several member streams of one reader read from threads (also run under free-threaded CI)",
     "ppmd_native_stress: PPMd native stress (non-blocking PPMd native stress workflow only)",
     "requires_for: skip the parameters that need a package which is missing (tests.conftest.requires_for)",
     "allow_resource_leaks: skip the leak-oracle fail for this test (still reaps)",
