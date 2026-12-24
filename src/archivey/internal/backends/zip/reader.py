@@ -3521,11 +3521,13 @@ class ZipReader(BaseArchiveReader):
             raise CorruptionError(self._front_cut_message(loc.header_offset))
         bounds = self._data_bounds()
         if loc.header_offset >= bounds.last_end(loc.index):
-            # Every local header comes before the directory, as ``_holds_local_header``
-            # says; not sought, since a source on disk cannot seek to every offset a
-            # directory entry can state. For a ZIP with no end record the directory
-            # starts where the walk stopped, at the cut member, whose read
-            # ``_open_member`` has already refused with the walk's error.
+            # A directory entry's local header comes before the directory, as
+            # ``_holds_local_header`` says; one the walk added past damage comes before
+            # where the walk saw the members end (``_DataBounds.last_end``). Not sought,
+            # since a source on disk cannot seek to every offset a directory entry can
+            # state. For a ZIP with no end record the directory starts where the walk
+            # stopped, at the cut member, whose read ``_open_member`` has already
+            # refused with the walk's error.
             raise CorruptionError(
                 f"Absurd local-header offset: {self._at(loc.header_offset)}"
             )
