@@ -19,6 +19,9 @@ from typing import TYPE_CHECKING, Any, BinaryIO
 from archivey.exceptions import ArchiveyUsageError, TruncatedError
 from archivey.internal.diagnostics_collector import DiagnosticCollector
 from archivey.internal.overrides import override
+from archivey.internal.streams.codecs.framed_blocks import (
+    BlockwiseFrameDecompressor,
+)
 from archivey.internal.streams.decompressor_stream import (
     BaseDecoder,
     BlockState,
@@ -31,6 +34,7 @@ from archivey.internal.streams.decompressor_stream import (
     near_stream_magic,
     release_decoder,
 )
+from archivey.internal.streams.streamtools.binaryio import resolve_seek
 from archivey.types import BlockStart
 
 if TYPE_CHECKING:
@@ -368,6 +372,7 @@ class FramedDecoder(BaseDecoder):
         # zeros as the start of a damaged magic.
         self._magic_start = magic if isinstance(magic, MagicStart) else None
         self._zero_padding = zero_padding
+        self._blockwise = False
         restart = None
         if start is not None and isinstance(start.state, BlockState):
             restart = BlockStart(
@@ -404,9 +409,23 @@ class FramedDecoder(BaseDecoder):
         # damaged further stream's header starts in (``damaged_unit_bit``).
         self._after_stream: int | None = None
 
+    @override
+    def stop_at_units(self) -> None:
+        """Give each zstd or LZ4 frame to its library a block at a time
+        (:class:`BlockwiseFrameDecompressor`, which passes any other stream's input on
+        uncut). Called before the first ``feed``."""
+        self._blockwise = True
+        self._decomp = BlockwiseFrameDecompressor(self._decomp)
+
     def _build(self, restart: BlockStart | None, start: int) -> Decompressor:
         """A decompressor whose first input byte is at ``start`` in the source, built
-        at ``restart`` when that is set. A handler's is given ``reopen_input``, which
+        at ``restart`` when that is set (:meth:`_build_plain`), and given its input a
+        block at a time after :meth:`stop_at_units`."""
+        built = self._build_plain(restart, start)
+        return BlockwiseFrameDecompressor(built) if self._blockwise else built
+
+    def _build_plain(self, restart: BlockStart | None, start: int) -> Decompressor:
+        """The codec's own decompressor. A handler's is given ``reopen_input``, which
         reads the source again from ``start`` when it can seek."""
         if not self._plugin_states:
             return self._new(restart)
@@ -942,21 +961,18 @@ class _ReopenedInput(io.RawIOBase):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._check_open()
-        if whence == io.SEEK_CUR:
-            offset += self._position
-        elif whence == io.SEEK_END:
-            source = self._source
-            back = source.tell()
-            try:
-                offset += source.seek(0, io.SEEK_END) - self._start
-            finally:
-                source.seek(back)
-        elif whence != io.SEEK_SET:
-            raise ValueError(f"invalid whence {whence}")
-        if offset < 0:
-            raise ValueError("negative seek position")
-        self._position = offset
-        return offset
+        self._position = resolve_seek(
+            offset, whence, pos=self._position, end=self._length
+        )
+        return self._position
+
+    def _length(self) -> int:
+        source = self._source
+        back = source.tell()
+        try:
+            return source.seek(0, io.SEEK_END) - self._start
+        finally:
+            source.seek(back)
 
     @override
     def readinto(self, buffer: Any) -> int:

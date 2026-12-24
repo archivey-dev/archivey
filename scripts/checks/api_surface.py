@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Write, check or compare the public API surface, one line per item.
 
-The surface is what the stability policy (``docs/how-it-is-built.md`` §Versioning and
-stability) promises: the list of public submodules, every name ``archivey`` and those
-submodules export, with its signature, fields, properties and enum values, and the
-``archivey`` command's verbs, options and exit codes. ``dev-docs/api-surface.txt``
-holds it, and ``tests/test_api_surface.py`` fails when that file is stale, so a pull
+The surface is what the stability policy (``docs/versioning.md``) promises: the list of
+public submodules, every name ``archivey`` and those submodules export, with its
+signature, fields, properties and enum values, and the ``archivey`` command's verbs,
+options and exit codes. ``dev-docs/api-surface.txt`` holds it, and
+``tests/test_api_surface.py`` fails when that file is stale, so a pull
 request that changes the API shows the change in its diff.
 
 ``release.py notes`` compares the surface at the last tag with this checkout's and
@@ -72,7 +72,7 @@ PUBLIC_MODULES = (
 
 #: The enums a patch release may add values to: the diagnostic codes, and the enums
 #: whose docstring tells callers to treat the set as open-ended. The rule is in the
-#: stability policy (``docs/how-it-is-built.md`` §Versioning and stability and DR-12a in
+#: stability policy (``docs/versioning.md`` and DR-12a in
 #: ``dev-docs/design-rules.md``, which PR #993 adds). Adding an enum here is a promise
 #: to callers, so ``tests/test_api_surface.py`` pins the set.
 OPEN_ENUMS = frozenset(
@@ -83,7 +83,7 @@ OPEN_ENUMS = frozenset(
 )
 #: The experimental names: the format and codec plugin interface and the names that
 #: exist only for it, and the verification level (DR-12a). The stability policy leaves
-#: them out (``docs/how-it-is-built.md`` §Versioning and stability): any release may
+#: them out (``docs/versioning.md``): any release may
 #: change or remove them, with no deprecation release. A line whose own name is one of
 #: them (or under one) never makes a release a minor; a stable line that only mentions
 #: one in a signature still does, and the maintainer judges it (see :func:`classify`).
@@ -91,10 +91,7 @@ OPEN_ENUMS = frozenset(
 #: callers.
 EXPERIMENTAL = (
     "archivey.formats",
-    "archivey.types.PluginContainer",
-    "archivey.types.PluginStream",
     "archivey.FormatPolicy.replace",
-    "archivey.detection.FormatInfo.from_plugin",
     "archivey.types.Verification",
     "archivey.ArchiveStream.verified",
     "archivey.ArchiveStream.verifiable",
@@ -345,6 +342,16 @@ def _from_third_party_base(value: object) -> bool:
     )
 
 
+def _open_name_constants(cls: type) -> list[typing.Any]:
+    """The constants of an open name type (``ContainerFormat``), else nothing.
+
+    Read off the class, not from ``archivey.internal``: with ``--src`` the archivey
+    imported can be one from before those types.
+    """
+    names = getattr(cls, "_constant_names", None)
+    return [] if names is None else [getattr(cls, n) for n in names.values()]
+
+
 def _class_lines(qualname: str, cls: type) -> Iterator[str]:
     bases = ", ".join(_fmt_type(b) for b in _bases(cls))
     yield f"class {qualname}({bases})"
@@ -353,6 +360,12 @@ def _class_lines(qualname: str, cls: type) -> Iterator[str]:
         yield f"{tag} {qualname}"
         for member in cls:
             yield f"value {qualname}.{member.name} = {member.value!r}"
+    constants = _open_name_constants(cls)
+    if constants:
+        tag = "open-enum" if qualname in OPEN_ENUMS else "open-name"
+        yield f"{tag} {qualname}"
+        for constant in constants:
+            yield f"value {qualname}.{constant.name} = {constant.value!r}"
     own = _own_classes(cls)
     if (
         not issubclass(cls, enum.Enum)
@@ -399,7 +412,12 @@ def _class_lines(qualname: str, cls: type) -> Iterator[str]:
             yield f"{kind} {target}{_fmt_signature(value.__func__)}"
         elif inspect.isfunction(value):
             yield f"method {target}{_fmt_signature(value)}"
-        elif issubclass(cls, enum.Enum) and isinstance(value, enum.Enum):
+        elif (
+            issubclass(cls, enum.Enum)
+            and isinstance(value, enum.Enum)
+            or constants
+            and isinstance(value, cls)
+        ):
             continue
         elif not callable(value):
             yield f"attribute {target} = {_fmt_value(value)}"

@@ -633,8 +633,9 @@ that allowance, a seek back decodes the member again. The upload itself is opene
 ### Pin the code that reads uploads
 
 Which packages and programs read a file depends on what's installed: a PPMd 7z member is decoded
-by `pyppmd` if it's there, and a RAR member by whichever `unrar` comes first on `PATH`. On a server,
-you can fix that set in the config, and check after each upload that nothing outside it ran:
+by `archivey-speedups` when it is installed, else by `pyppmd`, and a RAR member by whichever `unrar`
+comes first on `PATH`. On a server, you can fix that set in the config, and check after each upload
+that nothing outside it ran:
 
 ```python
 import zipfile
@@ -648,7 +649,8 @@ PINNED = archivey.ArchiveyConfig(
         # that a later archivey release starts using. zstd counts as one, even on
         # Python 3.14 where it's in the standard library.
         only_libraries={L.CRYPTOGRAPHY, L.BACKPORTS_ZSTD, L.COMPRESSION_ZSTD},
-        plugins=False,
+        # No plugin's code: archivey's own formats only.
+        providers={"archivey"},
     ),
     # The one RAR program to run. PATH isn't searched.
     format_options=[archivey.config.RarOptions(unrar_path="/usr/bin/unrar")],

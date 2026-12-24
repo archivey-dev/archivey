@@ -36,6 +36,7 @@ from typing import BinaryIO, Protocol
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 from archivey.internal.streams.streamtools.binaryio import (
+    _BLOCKING_READ_MESSAGE,
     ask_resume_offset,
     is_seekable,
     read_exact,
@@ -302,6 +303,9 @@ class SlicingStream(ReadOnlyIOStream):
                     data = read_exact(self._stream, n)
                 else:
                     data = self._stream.read(n)
+                    if data is None:
+                        # As ``read_blocking``, inline: this is every member's read.
+                        raise BlockingIOError(_BLOCKING_READ_MESSAGE)
             except BaseException:
                 # A read that raised may have moved the handle all the same: the next
                 # read seeks back to this view's position rather than trust it. A
@@ -367,6 +371,9 @@ class SlicingStream(ReadOnlyIOStream):
         # Seeking past a defined end is allowed (reads clamp to empty), matching BytesIO.
         if not self._seek_before_read:
             # Single-consumer: keep the underlying handle in sync with the view.
+            # Until the seek returns, the handle may be anywhere: one that raised may
+            # have moved it part of the way, as a read that raised may.
+            self._unpositioned = True
             self._stream.seek(start_abs + new_relative)
             self._unpositioned = False
         # Re-seek mode: only update _pos — the next read seeks under the guard
@@ -384,6 +391,7 @@ class SlicingStream(ReadOnlyIOStream):
         assert self._start is not None
         with self._io_guard:
             self._raise_if_closed()
+            self._unpositioned = not self._seek_before_read
             return self._stream.seek(0, io.SEEK_END) - self._start
 
     @override
@@ -527,9 +535,15 @@ class RegionReport:
     def read(self, end: int, n: int) -> None:
         self.reporter.read(self.base + end, n)
 
+    def read_later(self, end: int, n: int) -> None:
+        """As :meth:`read`, but the report waits for the source's next read."""
+        self.reporter.read_later(self.base + end, n)
+
 
 class _RegionReporter(Protocol):
     def read(self, position: int, n: int, *, at_end: bool = False) -> None: ...
+
+    def read_later(self, position: int, n: int) -> None: ...
 
     def raise_if_stopped(self) -> None: ...
 

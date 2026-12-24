@@ -18,22 +18,24 @@ from collections.abc import Sequence
 from typing import BinaryIO
 
 from archivey.internal import kernels
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+)
 from archivey.internal.kernels import ZipCryptoDecryptor
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools import (
     ReadOnlyIOStream,
-    read_exact,
     resolve_seek,
 )
-from archivey.types import OptionalLibrary
+from archivey.internal.streams.streamtools.kept import KeptBytes, read_exact_keeping
 
 #: Length of the encryption header in front of every ZipCrypto member's data.
 ZIPCRYPTO_HEADER_LEN = 12
 
 
 def new_keys(
-    password: bytes, excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS
+    password: bytes, excluded: LibrariesOff = NO_EXCLUSIONS
 ) -> ZipCryptoDecryptor:
     """The key state for ``password``, as ``excluded`` allows
     (:func:`archivey.internal.kernels.zipcrypto`)."""
@@ -43,7 +45,7 @@ def new_keys(
 def keys_after_header(
     password: bytes,
     header_ciphertext: bytes,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
 ) -> tuple[ZipCryptoDecryptor, int]:
     """Decrypt the 12-byte header; return the state after it and its last plaintext byte.
 
@@ -58,7 +60,7 @@ def password_matches_check_byte(
     password: bytes,
     header_ciphertext: bytes,
     check_byte: int,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
 ) -> bool:
     """Whether ``password`` satisfies ZipCrypto's 1-byte header check.
 
@@ -76,7 +78,7 @@ def parallel_plaintext_crc32(
     body: BinaryIO,
     *,
     chunk_size: int = 64 * 1024,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
 ) -> list[tuple[bytes, int]]:
     """Decrypt ``body`` with each password in parallel; return ``(password, crc32)``.
 
@@ -134,15 +136,15 @@ class ZipCryptoDecryptStream(ReadOnlyIOStream):
         self._pos = 0  # bytes decrypted so far
         self._logical = 0  # the caller's position; past ``_pos`` only after a seek
         self._origin = source.tell() if source.seekable() else 0
+        # Ciphertext a failed read took: not decrypted, and not in ``_pos``.
+        self._kept = KeptBytes()
 
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
         if n == 0 or self._logical != self._pos:
             return b""
-        data = (
-            self._source.read() if n is None or n < 0 else read_exact(self._source, n)
-        )
+        data = read_exact_keeping(self._kept, self._source, -1 if n is None else n)
         if not data:
             return b""
         self._pos += len(data)
@@ -168,6 +170,7 @@ class ZipCryptoDecryptStream(ReadOnlyIOStream):
         if reach < self._pos:
             self._source.seek(self._origin)
             self._keys = self._start_keys.copy()
+            self._kept.data = b""
             self._pos = 0
         self._logical = self._pos
         while self._pos < reach:

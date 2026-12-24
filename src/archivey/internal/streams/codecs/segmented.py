@@ -40,6 +40,7 @@ from archivey.exceptions import CorruptionError, UnsupportedFeatureError
 from archivey.internal.overrides import override
 from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.checked_spans import CheckedSpans, find_checked_spans
+from archivey.internal.streams.child_process import is_no_verdict
 from archivey.internal.streams.codecs.segments import (
     StreamSegment,
     later_unit_damage,
@@ -50,6 +51,7 @@ from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_resume_offset,
+    resolve_seek,
     source_byte_size,
 )
 from archivey.internal.streams.verification import MAX_WRAPPER_DEPTH
@@ -377,21 +379,27 @@ class SegmentedStream(ReadOnlyIOStream):
             try:
                 data = stream.read(n)
             except UnsupportedFeatureError as exc:
-                if number == 1 or from_source_callback(exc):
+                if number == 1 or from_source_callback(exc) or is_no_verdict(exc):
+                    # The first segment, the caller's own error, or a refusal by the
+                    # format policy: none of them says that this unit is damaged.
                     raise
                 raise later_unit_damage(exc) from exc
         except CorruptionError as exc:
             # TruncatedError included: a segment's decode that ends on damage.
             if not from_source_callback(exc):
+                # A later read can raise the kept error again, from a decoder
+                # already given back: the bit is the first raise's. Finding it may
+                # read the source, and a read that raises there keeps nothing here:
+                # the next read meets the failure again and looks again.
+                if number not in self._failed_bits:
+                    bit, decoded = self._unit_bit(number), self._unit_decoded(number)
+                    output = self._unit_output(number)
+                    self._failed_decoded[number] = decoded
+                    self._failed_output[number] = output
+                    self._failed_bits[number] = bit
                 self._failure = (number, exc)
                 if number not in self._failed_at or offset < self._failed_at[number][0]:
                     self._failed_at[number] = (offset, KeptError.of(exc))
-                # A later read can raise the kept error again, from a decoder
-                # already given back: the bit is the first raise's.
-                if number not in self._failed_bits:
-                    self._failed_bits[number] = self._unit_bit(number)
-                    self._failed_decoded[number] = self._unit_decoded(number)
-                    self._failed_output[number] = self._unit_output(number)
                 if number > 1:
                     # Its decoder is spent: nothing feeds it again, and a read that
                     # comes back restarts from a seek point (module docstring).
@@ -407,18 +415,12 @@ class SegmentedStream(ReadOnlyIOStream):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
-        if whence == io.SEEK_CUR:
-            offset += self._pos
-        elif whence == io.SEEK_END:
-            number = len(self._streams)
-            end = self._streams[number - 1].seek(offset, io.SEEK_END)
-            offset = self.origin(number) + end
-        elif whence != io.SEEK_SET:
-            raise ValueError(f"invalid whence: {whence}")
-        if offset < 0:
-            raise ValueError(f"negative seek position {offset}")
-        self._pos = offset
-        return offset
+        self._pos = resolve_seek(offset, whence, pos=self._pos, end=self._end)
+        return self._pos
+
+    def _end(self) -> int:
+        number = len(self._streams)
+        return self.origin(number) + self._streams[number - 1].seek(0, io.SEEK_END)
 
     @override
     def tell(self) -> int:

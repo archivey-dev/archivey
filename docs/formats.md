@@ -137,8 +137,11 @@ describes each case.
 
 Archivey reads the index at the end of the file. Members are solid, so reaching one decodes the ones
 before it in its block, unless the archive was written without solid blocks (`7z -ms=off`). A
-`stream_members()` pass decodes each solid block once, and opening a member in the middle of a block
-may decode the block again from its start.
+`stream_members()` pass always decodes each solid block once. By default, opening its members one
+after another in archive order does too, and opening a member before the last one you read decodes
+the block again from its start. Every open decodes from the start with `seekable_members=True`, in a
+block whose files have only one checksum between them, and in an encrypted block with no checksum
+that confirmed the password.
 
 - **Supported:** LZMA, LZMA2, Deflate, BZip2, Delta and the executable filters, including BCJ2,
   ARM64 and RISC-V, in the core install (the filters are decoded in Python, so they're slower).
@@ -302,9 +305,11 @@ and says which in `ArchiveInfo.extra["iso.namespace"]`.
   `UnsupportedFeatureError`. When the sector addresses can't place a later session, it reads the
   first and reports `ARCHIVE_UNREAD_SESSION`.
 - **Damage:** ISO 9660 stores no checksums, so damaged data comes back without an error. A
-  truncated image still opens when its folders survive, and only the files the cut reaches raise
-  `TruncatedError`. A cut that reaches the folders, or the UDF anchor at block 256, makes
-  `open_archive` raise `TruncatedError`.
+  truncated image still opens when its folders survive, with the diagnostic
+  `ARCHIVE_EOF_MARKER_MISSING`, and only the files the cut reaches raise `TruncatedError`. The
+  diagnostic stays off for raw sector images, `.cue` sheets and UDF-only images, and when only
+  padding is missing (up to 150 blocks). A cut that reaches the folders, or the UDF anchor at block
+  256, makes `open_archive` raise `TruncatedError`.
 
 Archivey also refuses folder trees that loop back on themselves. The details, and how `.cue`
 sheets and multisession discs are read, are in the
@@ -377,8 +382,9 @@ A `.deb` is an ar archive holding two tars: the control files and the files the 
 installs. Archivey lists it as `dpkg-deb -R` unpacks it: the installed files under their own
 names, and the control files (`control`, `md5sums`, the maintainer scripts) under `DEBIAN/`. xz,
 gzip, bzip2 and LZMA packages need nothing extra, and Zstandard[\*](#overview) ones need
-`[recommended]`. Listing decompresses both tars, and members are read one after another, as in a
-compressed TAR.
+`[recommended]`. Listing decompresses both tars. The first member
+opened after a listing decompresses what comes before it once more. After that, opening
+members out of order costs what it does in the same compressed TAR.
 
 - **Package fields:** `ArchiveInfo.extra` has `deb.package`, `deb.version` and
   `deb.architecture`, each when the control file has that field, once the listing or
@@ -402,8 +408,8 @@ bzip2, xz and LZMA payloads need nothing extra, and Zstandard[\*](#overview) one
 need `[recommended]`.
 
 - **Supported:** binary and source packages, RPM 3, 4 and 6.
-- **Not supported:** delta RPMs, and payloads in a compression archivey can't decode, raise
-  `UnsupportedFeatureError`.
+- **Not supported:** delta RPMs raise `UnsupportedFeatureError`. A package whose payload is in a
+  compression archivey can't decode opens and lists, and reading a file raises it.
 - **Listing** comes from the header alone, so nothing is decompressed until you read a member.
   Members are named as `rpm2cpio | cpio -i` extracts them: `usr/bin/tool` for `/usr/bin/tool`.
 - **Reading:** one compression stream holds every file. Members are listed in the order the
@@ -470,10 +476,14 @@ Microsoft cabinets: Windows updates and drivers, the payloads inside many instal
 `makecab` and `gcab` write. Cabinets need nothing extra: MSZIP is read with Python's `zlib`, and
 LZX is decoded by archivey itself, in Python, at a few megabytes a second.
 
-- **Supported:** stored, MSZIP and LZX folders.
+- **Supported:** stored, MSZIP and LZX folders, cabinets split across several files, and the
+  cabinet inside a Windows installer ([Self-extracting archives](#self-extracting-archives)).
 - **Not supported:** Quantum-compressed members are listed, and reading one raises
-  `UnsupportedFeatureError`. A cabinet split across several files (`file.cab`, `file2.cab`) raises
-  `UnsupportedFeatureError` at open.
+  `UnsupportedFeatureError`.
+- **Split cabinets:** open any one file of the set (`disk1.cab`, `disk2.cab`), and archivey finds
+  the others beside it by the names their headers give. If the files were renamed, pass them as a
+  list, in order. With one missing, `members()` raises `TruncatedError` naming it, and the files
+  that don't need it still read.
 - **Solid folders:** a cabinet groups its files into folders, each one compressed stream.
   Reaching a file decodes its folder from the start. Reading the files in listed order, as
   `stream_members()` does, decodes each folder once.
@@ -493,8 +503,10 @@ A makeself archive is a `.run` installer: a shell script that unpacks the TARs s
 NVIDIA's Linux drivers, VirtualBox extension packs and many vendor SDKs are shipped this way.
 Archivey reads the TARs and never runs the script. It finds them by
 the script's first lines, whatever the file is called. The payload needs what its compressor needs
-(as for the same `.tar.gz`, `.tar.zst`, …). Listing decompresses it, and members are read one after
-another.
+(as for the same `.tar.gz`, `.tar.zst`, …). Listing decompresses it. The first member
+opened after a listing decompresses what comes before it once more. After that, opening members
+out of order costs what it does in the same compressed TAR, except in a `--base64` or
+`--ssl-encrypt` payload, where each such open decodes the files before it again.
 
 - **Supported:** makeself 2.2.0 and later. Several payloads (makeself 2.2.0 to 2.4.0 add a TAR
   at each `--append`), listed in the order makeself extracts them. `--base64` payloads, and
@@ -574,7 +586,9 @@ compressor (`.cpio.gz`, …) one after another, as in a compressed TAR.
   `always_probe_content=True`.
 - **Hard links:** names that share a device and inode are one file. newc and crc store the data
   with the last name, so archivey lists that name first and the others right after it as
-  `HARDLINK` members.
+  `HARDLINK` members. binary and odc store the data with every name, but cut the inode number
+  short, so two files can share one: when their size, mode, owner or time differs, archivey lists
+  both as files.
 - **Endings:** an archive cut before its trailer raises `TruncatedError`.
 
 The [CPIO development
@@ -720,11 +734,13 @@ Some formats behave differently from a pipe:
 A self-extracting archive is a program with an archive stored after it, or for some Windows
 installers inside it. Archivey reads the archive and never runs the program. It finds:
 
-- a ZIP, 7z, RAR, LHA or ARJ behind a Windows, Linux or macOS program;
+- a ZIP, 7z, RAR, LHA, ARJ or CAB behind a Windows, Linux or macOS program;
+- the cabinet inside a Windows installer, such as one made with IExpress, and the first cabinet of
+  a WiX bundle, which holds its setup screens;
 - the DOS, Windows, Amiga, Atari and X68000 self-extractors of LHA, and ARJ's own;
-- a ZIP, 7z, RAR, LHA or ARJ behind a `#!` launcher, such as a Python zipapp (`.pyz`), and a
+- a ZIP, 7z, RAR, LHA, ARJ or CAB behind a `#!` launcher, such as a Python zipapp (`.pyz`), and a
   compressed TAR behind a shell-script installer, such as CMake's CPack `.sh`;
-- a ZIP, 7z, RAR, LHA or ARJ behind any other bytes, such as an image, within the first 2 MiB.
+- a ZIP, 7z, RAR, LHA, ARJ or CAB behind any other bytes, such as an image, within the first 2 MiB.
 
 `FormatInfo.prefixed` is `True`, and `payload_offset` says where the archive starts. A signed
 Windows program's signature isn't reported as data after the archive. makeself `.run` installers

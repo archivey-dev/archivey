@@ -56,14 +56,13 @@ from archivey.formats import (
 )
 from archivey.internal.excluded_libraries import EXCLUDED_REASON
 from archivey.internal.format_adapter import registration_scope
-from archivey.types import FormatSupport, PluginStream, Verification
+from archivey.types import FormatSupport, Verification
 from tests.streams_util import NonSeekableBytesIO
 from tests.test_format_api import _compressed_archive, _compressed_plugin
 from tests.test_format_api_sequential import (
     _DATA,
     _ENTRIES,
     _RPM_NAMES,
-    ToysContainer,
     ToysHandler,
     _RpmishReader,
     _variant,
@@ -74,12 +73,8 @@ from tests.test_format_api_sequential import (
 _MAGIC = b"TOY1"
 
 
-class ToyStream(PluginStream):
-    TOY = "toy"
-
-
-TOY = ArchiveFormat(ContainerFormat.RAW_STREAM, ToyStream.TOY)
-TAR_TOY = ArchiveFormat(ContainerFormat.TAR, ToyStream.TOY)
+TOY = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("toy"))
+TAR_TOY = ArchiveFormat(ContainerFormat.TAR, StreamFormat("toy"))
 _FIXTURES = Path(__file__).parent / "fixtures"
 
 
@@ -165,7 +160,7 @@ class ToyDecompressor:
 
 
 class ToyHandler(CodecHandler):
-    stream_format = ToyStream.TOY
+    stream_format = StreamFormat("toy")
     extension_aliases = (".toyz",)
     magic = (Magic(0, _MAGIC),)
     checks_content = True
@@ -210,7 +205,7 @@ def test_a_single_file_is_detected_and_read(toy: ArchiveFormat, tmp_path: Path) 
     path.write_bytes(toy_compress(_TEXT))
     info = detect_format(path)
     assert info.format == toy
-    assert info.from_plugin
+    assert info.provider is None
     with open_archive(path) as reader:
         assert reader.format == toy
         assert reader.format.display_name == "TOY"
@@ -227,24 +222,25 @@ def test_a_stream_without_its_name_is_found_by_magic(toy: ArchiveFormat) -> None
         assert reader.read(reader.members()[0]) == _TEXT
 
 
-@pytest.mark.parametrize("fmt", ["toy", "TOY", ToyStream.TOY, TOY])
+@pytest.mark.parametrize("fmt", ["toy", "TOY", StreamFormat("toy"), TOY])
 def test_open_stream_takes_the_codec(toy: ArchiveFormat, fmt: object) -> None:
     with open_stream(io.BytesIO(toy_compress(_TEXT)), format=fmt) as stream:  # type: ignore[arg-type]
         assert stream.read() == _TEXT
 
 
 @pytest.mark.parametrize(
-    "fmt", [ToyStream.TOY, TOY, TAR_TOY], ids=["stream", "raw", "tar"]
+    "fmt", [StreamFormat("toy"), TOY, TAR_TOY], ids=["stream", "raw", "tar"]
 )
 def test_open_stream_refuses_a_codec_that_is_not_registered(fmt: object) -> None:
-    """The caller passed the codec before ``register_codec`` ran: refused as
-    ``open_archive`` refuses it, not with a bare ``KeyError``."""
+    """The caller passed the codec before ``register_codec`` ran: a caller
+    bug, refused before the source is read."""
     data = io.BytesIO(toy_compress(_TEXT))
-    with pytest.raises(UnsupportedFeatureError, match="register_codec"):
+    with pytest.raises(ArchiveyUsageError, match="register the plugin first"):
         open_stream(data, format=fmt)  # type: ignore[arg-type]
     if isinstance(fmt, ArchiveFormat):
-        with pytest.raises(UnsupportedFeatureError, match="No read backend registered"):
+        with pytest.raises(ArchiveyUsageError, match="register the plugin first"):
             open_archive(data, format=fmt)
+    assert data.tell() == 0
 
 
 def test_a_misspelled_format_lists_the_codec(toy: ArchiveFormat) -> None:
@@ -308,13 +304,9 @@ def test_checks_content_sets_the_verification_level(checks: bool, level: str) ->
             assert stream.verified == Verification[level]
 
 
-class OnceStream(PluginStream):
-    ONCE = "toyonce"
-
-
 def test_a_codec_that_is_not_concatenated_reads_one_stream() -> None:
     class OnceHandler(ToyHandler):
-        stream_format = OnceStream.ONCE
+        stream_format = StreamFormat("toyonce")
         extension_aliases = ()
         concatenated = False
 
@@ -325,10 +317,6 @@ def test_a_codec_that_is_not_concatenated_reads_one_stream() -> None:
             assert reader.read(reader.members()[0]) == b"first "
             codes = {d.code for d in reader.diagnostics.retained}
     assert DiagnosticCode.ARCHIVE_TRAILING_DATA in codes
-
-
-class ProbedStream(PluginStream):
-    PROBED = "toyprobed"
 
 
 _PROBED_MAGIC = b"PRB!"
@@ -348,7 +336,7 @@ class ProbedDecompressor(ToyDecompressor):
 
 
 class ProbedHandler(CodecHandler):
-    stream_format = ProbedStream.PROBED
+    stream_format = StreamFormat("toyprobed")
     probe = staticmethod(
         lambda prefix: (
             DetectionConfidence.PROBABLE
@@ -366,7 +354,7 @@ def _probed(data: bytes) -> bytes:
 
 
 def test_a_probe_finds_a_codec_with_no_magic(tmp_path: Path) -> None:
-    probed = ArchiveFormat(ContainerFormat.RAW_STREAM, ProbedStream.PROBED)
+    probed = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("toyprobed"))
     data = _probed(_TEXT)
     with registration_scope():
         register_codec(ProbedHandler)
@@ -489,14 +477,10 @@ def test_a_cut_stream_is_truncated(toy: ArchiveFormat) -> None:
 
 def test_an_empty_stream_after_the_magic_is_truncated(toy: ArchiveFormat) -> None:
     with (
-        open_stream(io.BytesIO(_MAGIC), format=ToyStream.TOY) as stream,
+        open_stream(io.BytesIO(_MAGIC), format=StreamFormat("toy")) as stream,
         pytest.raises(TruncatedError),
     ):
         stream.read()
-
-
-class EndlessStream(PluginStream):
-    ENDLESS = "toyendless"
 
 
 class EndlessDecompressor(ToyDecompressor):
@@ -510,7 +494,7 @@ class EndlessDecompressor(ToyDecompressor):
 
 
 class EndlessHandler(ToyHandler):
-    stream_format = EndlessStream.ENDLESS
+    stream_format = StreamFormat("toyendless")
     extension_aliases = ()
     concatenated = False
     # The stream has no CRC-32 to check.
@@ -530,7 +514,7 @@ def test_end_input_ends_a_stream_with_no_end_mark(data: bytes) -> None:
     with registration_scope():
         register_codec(EndlessHandler)
         with open_stream(
-            NonSeekableBytesIO(_endless(data)), format=EndlessStream.ENDLESS
+            NonSeekableBytesIO(_endless(data)), format=StreamFormat("toyendless")
         ) as stream:
             assert stream.read() == data
 
@@ -539,7 +523,7 @@ def test_an_error_from_end_input_is_raised_after_the_output() -> None:
     with registration_scope():
         register_codec(EndlessHandler)
         with open_stream(
-            io.BytesIO(_endless(_TEXT)[:-3]), format=EndlessStream.ENDLESS
+            io.BytesIO(_endless(_TEXT)[:-3]), format=StreamFormat("toyendless")
         ) as stream:
             got = stream.read(len(_TEXT) - 200)
             with pytest.raises(CorruptionError, match="inside a record"):
@@ -560,7 +544,9 @@ def test_an_end_input_that_returns_output_is_refused() -> None:
     with registration_scope():
         register_codec(Handler)
         with (
-            open_stream(io.BytesIO(_endless(b"x")), format=EndlessStream.ENDLESS) as s,
+            open_stream(
+                io.BytesIO(_endless(b"x")), format=StreamFormat("toyendless")
+            ) as s,
             pytest.raises(TypeError, match="returns no output"),
         ):
             s.read()
@@ -570,14 +556,10 @@ def test_a_stream_end_input_leaves_unended_is_truncated() -> None:
     with registration_scope():
         register_codec(EndlessHandler)
         with (
-            open_stream(io.BytesIO(b""), format=EndlessStream.ENDLESS) as s,
+            open_stream(io.BytesIO(b""), format=StreamFormat("toyendless")) as s,
             pytest.raises(TruncatedError, match="empty"),
         ):
             s.read()
-
-
-class HeldStream(PluginStream):
-    HELD = "toyheld"
 
 
 class HeldDecompressor:
@@ -616,7 +598,7 @@ class HeldDecompressor:
 
 
 class HeldHandler(CodecHandler):
-    stream_format = HeldStream.HELD
+    stream_format = StreamFormat("toyheld")
     magic = (Magic(0, b"HELD"),)
     concatenated = False
     checks_content = False
@@ -635,7 +617,7 @@ def test_output_held_back_until_the_input_ends_is_read_after_end_input() -> None
     with registration_scope():
         register_codec(HeldHandler)
         with open_stream(
-            NonSeekableBytesIO(_held(count)), format=HeldStream.HELD
+            NonSeekableBytesIO(_held(count)), format=StreamFormat("toyheld")
         ) as stream:
             assert stream.read(10) == b"x" * 10
             assert stream.read() == b"x" * (count - 10)
@@ -704,7 +686,7 @@ def test_a_built_in_sequential_format_is_spelled_with_a_later_codec(
     path = tmp_path / "lib.bin"
     path.write_bytes(toy_compress((_FIXTURES / "ar" / "gnu.a").read_bytes()))
     with open_archive(path, format="ar.toy") as reader:
-        assert reader.format == ArchiveFormat(ContainerFormat.AR, ToyStream.TOY)
+        assert reader.format == ArchiveFormat(ContainerFormat.AR, StreamFormat("toy"))
         assert reader.members()
     with pytest.raises(ArchiveyUsageError):
         open_archive(path, format="tar.toy")
@@ -724,7 +706,7 @@ def test_a_sequential_plugin_reads_inside_the_codec(
         else:
             register_format(ToysHandler)
             register_codec(ToyHandler)
-        pair = ArchiveFormat(ToysHandler.format.container, ToyStream.TOY)
+        pair = ArchiveFormat(ToysHandler.format.container, StreamFormat("toy"))
         path = tmp_path / "a.toys.toy"
         path.write_bytes(toy_compress(build_toys(_ENTRIES)))
         assert detect_format(path).format == pair
@@ -749,12 +731,12 @@ def test_forward_stream_decompress_takes_the_codec(
     """A sequential plugin hands the rest of its archive to a registered codec."""
 
     class ToyRpmishReader(_RpmishReader):
-        stream_formats = ToyStream
+        stream_formats = StreamFormat
 
     with registration_scope():
-        rpmish = _variant(ToyRpmishReader, ToysContainer.RPMISH)
+        rpmish = _variant(ToyRpmishReader, ContainerFormat("toys-rpmish"))
         path = tmp_path / "a.toys"
-        path.write_bytes(build_rpmish(ToyStream.TOY, toy_compress))
+        path.write_bytes(build_rpmish(StreamFormat("toy"), toy_compress))
         with open_archive(path, format=rpmish) as reader:
             assert [m.name for m in reader.members()] == _RPM_NAMES
             assert reader.read("b.bin") == _DATA["b.bin"]
@@ -766,7 +748,7 @@ def test_reader_context_decompress_takes_the_codec(
 ) -> None:
     plain = b"plugin member data " * 200
     with registration_scope():
-        register_format(_compressed_plugin(ToyStream.TOY))
+        register_format(_compressed_plugin(StreamFormat("toy")))
         path = _compressed_archive(tmp_path, toy_compress(plain), plain)
         with open_archive(path) as reader:
             assert reader.read(reader.members()[0]) == plain
@@ -777,7 +759,7 @@ def test_the_decoder_is_given_the_call(toy: ArchiveFormat, tmp_path: Path) -> No
     plain = b"plugin member data " * 200
     limits = DecoderLimits(max_decoder_memory=1 << 20)
     with registration_scope():
-        register_format(_compressed_plugin(ToyStream.TOY, properties=b"\x01\x02"))
+        register_format(_compressed_plugin(StreamFormat("toy"), properties=b"\x01\x02"))
         path = _compressed_archive(tmp_path, toy_compress(plain), plain)
         ToyHandler.calls.clear()
         with open_archive(path, config=ArchiveyConfig(decoder_limits=limits)) as reader:
@@ -829,22 +811,22 @@ def test_a_missing_module_makes_the_formats_unavailable() -> None:
             open_archive(io.BytesIO(toy_compress(b"x")), format=TOY)
 
 
-def test_plugins_false_turns_the_codec_off(toy: ArchiveFormat) -> None:
-    config = ArchiveyConfig(formats=FormatPolicy(plugins=False))
+def test_a_barred_provider_turns_the_codec_off(toy: ArchiveFormat) -> None:
+    config = ArchiveyConfig(formats=FormatPolicy(providers={"archivey"}))
     with pytest.raises(ArchiveyError):
         open_archive(io.BytesIO(toy_compress(b"x")), format=TOY, config=config)
-    excluded = ArchiveyConfig(formats=FormatPolicy(exclude={ToyStream.TOY}))
+    excluded = ArchiveyConfig(formats=FormatPolicy(exclude={StreamFormat("toy")}))
     with pytest.raises(ArchiveyError):
         open_archive(io.BytesIO(toy_compress(b"x")), format=TOY, config=excluded)
 
 
 # --- nested decodes under FormatPolicy ---------------------------------------------------
 #
-# ``plugins`` and ``exclude_libraries`` hold for every decode in the call, a member's
+# ``providers`` and ``exclude_libraries`` hold for every decode in the call, a member's
 # data included; ``only`` and ``exclude`` choose the file opened, so they do not.
 
 
-def _decoding_zip(stored: bytes, method: StreamFormat | PluginStream) -> type:
+def _decoding_zip(stored: bytes, method: StreamFormat) -> type:
     """A ZIP replacement whose one member, ``m``, is ``stored`` decoded through
     ``ReaderContext.decompress`` with ``method``."""
 
@@ -867,9 +849,7 @@ def _decoding_zip(stored: bytes, method: StreamFormat | PluginStream) -> type:
     return Zip
 
 
-def _read_nested(
-    stored: bytes, method: StreamFormat | PluginStream, **policy: object
-) -> bytes:
+def _read_nested(stored: bytes, method: StreamFormat, **policy: object) -> bytes:
     raw = io.BytesIO()
     with zipfile.ZipFile(raw, "w") as zf:
         zf.writestr("m", b"unused")
@@ -879,14 +859,16 @@ def _read_nested(
         return reader.read("m")
 
 
-def test_plugins_false_turns_the_codec_off_inside_an_archive(
+def test_a_barred_provider_turns_the_codec_off_inside_an_archive(
     toy: ArchiveFormat,
 ) -> None:
-    assert _read_nested(toy_compress(b"hello"), ToyStream.TOY) == b"hello"
+    assert _read_nested(toy_compress(b"hello"), StreamFormat("toy")) == b"hello"
     ToyHandler.calls.clear()
-    with pytest.raises(UnsupportedFeatureError, match="plugins=False") as exc_info:
-        _read_nested(toy_compress(b"hello"), ToyStream.TOY, plugins=False)
-    assert "ToyStream.TOY" in str(exc_info.value)
+    with pytest.raises(UnsupportedFeatureError, match="providers=") as exc_info:
+        _read_nested(
+            toy_compress(b"hello"), StreamFormat("toy"), providers={"archivey"}
+        )
+    assert "StreamFormat('toy')" in str(exc_info.value)
     # Refused before the plugin's code runs.
     assert ToyHandler.calls == []
 
@@ -898,7 +880,10 @@ def test_only_and_exclude_do_not_reach_inside_an_archive(toy: ArchiveFormat) -> 
     assert _read_nested(xz, StreamFormat.XZ, exclude={StreamFormat.XZ}) == b"hello"
     assert _read_nested(xz, StreamFormat.XZ, only={ContainerFormat.ZIP}) == b"hello"
     toy_data = toy_compress(b"hello")
-    assert _read_nested(toy_data, ToyStream.TOY, exclude={ToyStream.TOY}) == b"hello"
+    assert (
+        _read_nested(toy_data, StreamFormat("toy"), exclude={StreamFormat("toy")})
+        == b"hello"
+    )
 
 
 class _ToyNeedsBrotli(ToyHandler):
@@ -910,7 +895,9 @@ def test_an_excluded_package_turns_the_codec_off_inside_an_archive() -> None:
         register_codec(_ToyNeedsBrotli)
         with pytest.raises(PackageNotInstalledError) as exc_info:
             _read_nested(
-                toy_compress(b"hello"), ToyStream.TOY, exclude_libraries={"brotli"}
+                toy_compress(b"hello"),
+                StreamFormat("toy"),
+                exclude_libraries={"brotli"},
             )
     (missing,) = exc_info.value.missing
     assert missing.reason == EXCLUDED_REASON
@@ -922,13 +909,13 @@ def test_an_excluded_package_turns_off_the_codec_a_walk_hands_on(
     """``ForwardStream.decompress`` decodes under the call's ``exclude_libraries``."""
 
     class ToyRpmishReader(_RpmishReader):
-        stream_formats = ToyStream
+        stream_formats = StreamFormat
 
     with registration_scope():
         register_codec(_ToyNeedsBrotli)
-        rpmish = _variant(ToyRpmishReader, ToysContainer.RPMISH)
+        rpmish = _variant(ToyRpmishReader, ContainerFormat("toys-rpmish"))
         path = tmp_path / "a.toys"
-        path.write_bytes(build_rpmish(ToyStream.TOY, toy_compress))
+        path.write_bytes(build_rpmish(StreamFormat("toy"), toy_compress))
         config = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={"brotli"}))
         with (
             open_archive(path, format=rpmish, config=config) as reader,
@@ -943,19 +930,20 @@ def test_a_walk_asks_the_policy_before_it_hands_on_to_a_codec(
     toy: ArchiveFormat, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``ForwardStream.decompress`` refuses a codec the policy turns off. Only a plugin
-    format walks, so ``plugins=False`` cannot reach it through the public API today; the
+    format walks, so ``providers={"archivey"}`` cannot reach it through the public API
+    today; the
     policy's answer is patched in to keep the guard honest if that changes."""
 
     class ToyRpmishReader(_RpmishReader):
-        stream_formats = ToyStream
+        stream_formats = StreamFormat
 
     def refuse(self: FormatPolicy, codec: object) -> str | None:
-        return "off by policy" if codec is ToyStream.TOY else None
+        return "off by policy" if codec == StreamFormat("toy") else None
 
     with registration_scope():
-        rpmish = _variant(ToyRpmishReader, ToysContainer.RPMISH)
+        rpmish = _variant(ToyRpmishReader, ContainerFormat("toys-rpmish"))
         path = tmp_path / "a.toys"
-        path.write_bytes(build_rpmish(ToyStream.TOY, toy_compress))
+        path.write_bytes(build_rpmish(StreamFormat("toy"), toy_compress))
         monkeypatch.setattr(FormatPolicy, "_codec_refusal", refuse)
         ToyHandler.calls.clear()
         with (
@@ -968,7 +956,7 @@ def test_a_walk_asks_the_policy_before_it_hands_on_to_a_codec(
 
 def test_exclude_does_not_reach_the_codec_a_walk_hands_on(tmp_path: Path) -> None:
     with registration_scope():
-        rpmish = _variant(_RpmishReader, ToysContainer.RPMISH)
+        rpmish = _variant(_RpmishReader, ContainerFormat("toys-rpmish"))
         path = tmp_path / "a.toys"
         path.write_bytes(build_rpmish(StreamFormat.XZ, lzma.compress))
         config = ArchiveyConfig(formats=FormatPolicy(exclude={StreamFormat.XZ}))
@@ -980,43 +968,25 @@ class _Builtin(ToyHandler):
     stream_format = StreamFormat.GZIP
 
 
-class _GzValue(PluginStream):
-    GZ = "gz"
-
-
-class _BuiltinValue(ToyHandler):
-    stream_format = _GzValue.GZ
-
-
-class _OtherToy(PluginStream):
-    TOY = "toy"
+class _NotAName(ToyHandler):
+    stream_format = "toy2"  # type: ignore[assignment]
 
 
 class _SameValue(ToyHandler):
-    stream_format = _OtherToy.TOY
-
-
-class _TarExtension(PluginStream):
-    TGZ2 = "tgz2"
+    stream_format = StreamFormat("toy")
 
 
 class _ClaimedAlias(ToyHandler):
-    stream_format = _TarExtension.TGZ2
+    stream_format = StreamFormat("tgz2")
     extension_aliases = (".gz",)
 
 
-class _BadValues(PluginStream):
-    EMPTY = ""
-    DOTTED = "a.b"
-    SLASHED = "a/b"
-
-
-def _with_value(value: PluginStream) -> type[CodecHandler]:
+def _with_value(value: StreamFormat) -> type[CodecHandler]:
     return type("BadValue", (ToyHandler,), {"stream_format": value})
 
 
 class _DottedAlias(ToyHandler):
-    stream_format = _TarExtension.TGZ2
+    stream_format = StreamFormat("tgz2")
     extension_aliases = (".x.y",)
 
 
@@ -1052,11 +1022,6 @@ class _MetadataHeadNotInt(ToyHandler):
     metadata_head = 16.0  # type: ignore[assignment]
 
 
-class _NameClash(PluginStream):
-    # The member name is a format= spelling already: ``Z``, unix compress.
-    Z = "toyclash"
-
-
 @pytest.mark.parametrize(
     ("handler", "match"),
     [
@@ -1068,13 +1033,12 @@ class _NameClash(PluginStream):
         (_NativeErrorsString, "native_errors must be a tuple"),
         (_NativeIsolationTypo, "native_isolation must be"),
         (_MetadataHeadNotInt, "metadata_head must be a non-negative int"),
-        (_with_value(_NameClash.Z), "spelling 'Z' already names"),
-        (_with_value(_BadValues.EMPTY), "extension '.' must be"),
-        (_with_value(_BadValues.DOTTED), "extension '.a.b' must be"),
-        (_with_value(_BadValues.SLASHED), "extension '.a/b' must be"),
+        (_with_value(StreamFormat("z")), "is a built-in format's"),
+        (_with_value(StreamFormat("zip")), "is a built-in format's"),
+        (_with_value(StreamFormat("a.b")), "extension '.a.b' must be"),
         (_DottedAlias, "extension '.x.y' must be"),
-        (_Builtin, "must be a PluginStream member"),
-        (_BuiltinValue, "is a built-in format's"),
+        (_Builtin, "is a built-in format's"),
+        (_NotAName, "must be a StreamFormat"),
         (_ClaimedAlias, "already claimed"),
         (object, "takes a CodecHandler subclass"),
     ],
@@ -1087,15 +1051,12 @@ def test_registration_refuses(handler: type, match: str) -> None:
 def test_an_extension_a_pair_would_take_is_refused() -> None:
     """``.toys.qq`` is another plugin's, so a codec ``qq`` cannot make that pair."""
 
-    class Qq(PluginStream):
-        QQ = "qq"
-
     class QqHandler(ToyHandler):
-        stream_format = Qq.QQ
+        stream_format = StreamFormat("qq")
         extension_aliases = ()
 
     class ToysQqHandler(ToysHandler):
-        format = ArchiveFormat(ToysContainer.SUM16, StreamFormat.UNCOMPRESSED)
+        format = ArchiveFormat(ContainerFormat("toys-sum16"), StreamFormat.UNCOMPRESSED)
         extensions = (".toys.qq",)
         magic = ()
 
@@ -1109,7 +1070,7 @@ def test_an_extension_a_pair_would_take_is_refused() -> None:
 def test_a_value_is_registered_once() -> None:
     with registration_scope():
         register_codec(ToyHandler)
-        with pytest.raises(ArchiveyUsageError, match="already used"):
+        with pytest.raises(ArchiveyUsageError, match="already registered"):
             register_codec(_SameValue)
 
 

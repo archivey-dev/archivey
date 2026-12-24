@@ -135,17 +135,19 @@ class ProcessIsolation(Enum):
     KNOWN_CRASHES = "known_crashes"
     """The default: only the decoders seen to crash on some input run in a child
     process: rapidgzip (``use_rapidgzip``), pyppmd (every PPMd
-    member) and libbzip3 (every ``.bz3`` file, a young library with memory-safety fixes
+    member, unless archivey-speedups is installed and decodes it, in the caller's
+    process) and libbzip3 (every ``.bz3`` file, a young library with memory-safety fixes
     in its 2023 releases). Every other decoder runs in the caller's process. Processes
     are reused for later decoders. Measured on one Linux machine
-    (``scripts/investigations/bench_process_isolation.py``), each PPMd decoder costs
+    (``scripts/investigations/bench_process_isolation.py``), each pyppmd decoder costs
     about 1.4 to 2 ms more than in-process: a non-solid 7z of 1024 PPMd members of 4 KiB
     took about twice as long. A ZIP member or a non-solid 7z member has a decoder of its
     own. A solid PPMd folder is one decoder for all its members: it pays that once, and
     about 0.1 to 0.35 ms for each 4 KiB member read from it; the decoded bytes cross
     between processes on top of that, at the copying cost ``NATIVE_DECODERS`` gives for
-    single streams. Where no child process can be started, a PPMd member or a ``.bz3``
-    file raises :class:`~archivey.exceptions.ResourceUnavailableError` and rapidgzip
+    single streams. Where no child process can be started, a PPMd member pyppmd would
+    decode or a ``.bz3`` file raises
+    :class:`~archivey.exceptions.ResourceUnavailableError` and rapidgzip
     under ``AUTO`` falls back to the standard library."""
     NATIVE_DECODERS = "native_decoders"
     """Every native decoder runs in a child process: zlib, bz2, lzma, zstd, lz4, brotli,
@@ -540,7 +542,10 @@ class DecoderLimits:
     block, ``.lzma`` and each lzip member — the window each zstd frame declares,
     on ``.zst``, ZIP method 93 and 7z, and twice the decoded size a mozlz4 header
     declares (the decode buffer and its copy), and the block size a ``.bz3`` header
-    declares, at what libbzip3 allocates for it (about 10 times the block size). RAR's
+    declares, at what libbzip3 allocates for it (about 10 times the block size). A ZIP
+    Implode member that PKZIP 1.01 may have written is held whole to tell, only up to
+    a quarter of the cap (and 8 MiB): a larger one is read as later versions wrote it.
+    RAR's
     dictionary is checked too, before ``unrar`` or ``unar`` is started, at what that
     program allocates for it. ``unar`` writes to the whole declared dictionary, so the
     declared size counts. ``unrar`` writes to it only as output is produced, so the
@@ -717,9 +722,10 @@ class DecoderLimits:
     """Largest PPMd member, in compressed bytes, held and handed to the decoder whole.
     16 MiB.
 
-    The decoder is pyppmd, in a child process unless ``process_isolation`` is
-    ``ProcessIsolation.NONE``. Fed whole, it is asked little after a corrupt member
-    ends early, the state in which it can crash. Fed in pieces, it cannot tell a
+    It applies where pyppmd is the decoder, in a child process unless
+    ``process_isolation`` is ``ProcessIsolation.NONE``. archivey-speedups' decoder is
+    fed in pieces and holds nothing. Fed whole, it is asked little after a corrupt
+    member ends early, the state in which it can crash. Fed in pieces, it cannot tell a
     corrupt stream that ended from a valid one waiting for input. Holding costs memory
     in this process: the held input, and about as much again while it is copied. A
     larger member, and a ZIP member read from a stream that cannot seek with its sizes
@@ -803,12 +809,15 @@ class DecoderLimits:
     header stored compressed). A byte decoded again counts again. The read that crosses
     it raises :exc:`~archivey.exceptions.ResourceLimitError`, which stops an
     extraction. In an archive opened alone, that read decodes one byte past the cap.
-    In a nested archive it can go further: to fill an inner reader's read, the outer
-    reader decodes bytes that count too, after the inner read has sized itself
-    against what is left. Each read is sized against what is left when it starts, so
-    on one thread a nest decodes at most about twice the cap, at any depth. A child
-    whose cap is stricter than its outer readers' stops its own reads at its cap,
-    but the bytes the outer readers decode for it are held only by their cap.
+    In a nested archive it can go further, because to fill an inner reader's read the
+    outer reader decodes bytes that count too: by at most 64 KiB on one thread, at any
+    depth. A step that cannot stop part way (a forward seek, the start of a solid RAR, a
+    7z header stored compressed) is refused when it does not fit, but the outer reader's
+    bytes for it can bring the total to at most about twice the cap. (In a member whose
+    size is not known yet, a seek reads the gap in 64 KiB steps instead, so one that
+    does not fit uses up the cap, as a read does.) A child whose cap
+    is stricter than its outer readers' stops its own reads at its cap, but the bytes
+    the outer readers decode for it are held only by their cap.
 
     The count never refills while the nest lives, so on a reader kept open for long
     (an :class:`~archivey.fsspec.ArchiveyFileSystem`, a reader a server shares) this
@@ -872,9 +881,10 @@ class SpoolLimits:
     limit. What was written is then removed.
 
     The copy of a member, a solid stream or a batch counts while it is on disk, and one
-    that is refused leaves later copies that fit to go ahead. A copy of the whole archive
-    counts until the reader closes, and a volume set is one such copy. Once a whole copy
-    is refused, later reads that need a copy are refused without copying again.
+    that is refused leaves later copies that fit to go ahead. A copy of the whole
+    archive counts until the reader closes, and a volume set is one such copy. Once a
+    whole copy is refused, later reads that need a copy are refused without copying
+    again.
 
     ``0`` refuses every copy: a stream source then reads only the members archivey can
     read without ``unrar``, such as stored, unencrypted RAR members. The copy goes
@@ -1278,13 +1288,14 @@ class ArchiveyConfig:
     """Salvage mode: ``None``, the default, leaves it off. A :class:`SalvageLimits`
     turns it on, under those caps: where damage ends the default listing, the reader
     searches forward for the next header that passes the format's checks and adds the
-    members found there, flagged ``MEMBER_FOUND_BY_SCAN``, after every member the
-    default lists. Content found with no usable header, such as a 7z packed stream, is
-    listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``; so is each part
-    of a damaged ``.gz``, ``.lz``, ``.zst``, ``.lz4``, ``.bz2`` or ``.xz`` file that
-    decodes after the damage, as ``data.txt.segment-0002``. The listing still ends in
-    the default's error. Nothing proves a found member belongs to the archive, so never
-    use salvage to decide what an archive holds or whether it is safe.
+    members found there, flagged ``MEMBER_FOUND_BY_SCAN``. In an undamaged ZIP it adds
+    the members the archive's index leaves out, flagged ``MEMBER_HIDDEN``. Every member
+    the default lists stays. Content found with no usable header, such as a 7z packed
+    stream, is listed under ``__salvaged__/`` and flagged ``MEMBER_NAME_UNKNOWN``; so is
+    each part of a damaged ``.gz``, ``.lz``, ``.zst``, ``.lz4``, ``.bz2`` or ``.xz``
+    file that decodes after the damage, as ``data.txt.segment-0002``. The listing still
+    ends in the default's error. Nothing proves a found member belongs to the archive,
+    so never use salvage to decide what an archive holds or whether it is safe.
 
     Salvage needs a seekable source: :func:`~archivey.open_archive` refuses it with
     ``streaming=True`` or ``pipe=True``, also when it comes from the config a

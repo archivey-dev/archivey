@@ -1,7 +1,7 @@
 """Compressed + seekable stream layer used by format backends.
 
 Backends never import codec libraries directly; they compose the pieces below
-(see ``compressed-streams`` / ``seekable-decompressor-streams``).
+(see the ``compressed-streams`` spec and ``dev-docs/topics/seeking.md``).
 
 How a member stream is stacked, from the archive's bytes up to the object the caller
 reads (a typical ZIP member; other formats leave out or reorder layers):
@@ -40,6 +40,8 @@ Package map:
 - :mod:`.child_process` — spawning and reaping the codec child processes.
 - :mod:`.kept_errors` — keeping an error a stream raises again without its frames
   (shared by ``codecs`` and the streams above them).
+- :mod:`.lazy_optional` — ``LazyOptional``: an optional package imported on first use
+  (shared by ``codecs`` and ``crypto``, so it sits below both).
 - :mod:`.native_memory` — what PyPy's GC is told about in-process decoders' native
   buffers, and the liblzma end a decoder's close calls (shared by ``codecs`` and the
   engine, so it sits below both).

@@ -14,6 +14,7 @@ import io
 import logging
 import os
 import re
+import stat
 import tarfile
 import tempfile
 import unicodedata
@@ -1253,7 +1254,7 @@ def test_cli_dry_run_names_where_a_root_lands_past_a_file(
     overwrite: str, tmp_path: Path
 ) -> None:
     # A root "foo/" stored as a directory member, with the operator's file "foo".
-    # The dry run does not list the hoist's own rename (the cli spec), so only the
+    # The dry run does not list the hoist's own rename (``topics/cli.md``), so only the
     # exit code and where the summary says the content lands are compared.
     blob = _tar([("foo", "dir", None), ("foo/x.txt", "file", b"x")])
     real, dry = _cli_both(blob, {"foo": b"mine"}, ["--overwrite", overwrite], tmp_path)
@@ -1866,3 +1867,64 @@ def test_a_dest_the_dry_run_cannot_read_is_logged_without_the_extended_prefix(
     messages = [r.getMessage() for r in caplog.records]
     assert any("Permission denied" in m for m in messages), messages
     assert not any("\\\\?\\" in m for m in messages), messages
+
+
+class _Reused:
+    """A stat result with the inode number of an entry that is gone."""
+
+    st_ino = 1
+
+    def __init__(self, st: os.stat_result) -> None:
+        self._st = st
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._st, name)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks")
+@pytest.mark.parametrize("gone", ["file", "dir", "case-variant"])
+def test_the_callers_symlink_is_not_taken_for_a_removed_link_of_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gone: str
+) -> None:
+    """The run made ``l`` and replaced it. The scratch copy of the caller's ``q -> d``
+    then gets its inode number (ext4 gives it at once), and ``q/x`` was refused as if
+    ``q`` were the run's. The number is made the same here, so the test does not
+    depend on the filesystem."""
+    real_lstat = os.lstat
+
+    def lstat(path: str, **kwargs: int) -> object:
+        st = real_lstat(path, **kwargs)
+        reused = os.path.basename(os.fspath(path)) in ("l", "q")
+        return _Reused(st) if reused and stat.S_ISLNK(st.st_mode) else st
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    replacement = {
+        "file": ("l", b"1"),
+        "dir": ("l/", None),
+        "case-variant": ("L", b"1"),
+    }[gone]
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as archive:
+        for name, content in [("l", "y"), replacement, ("q/x", b"2")]:
+            info = tarfile.TarInfo(name)
+            if content is None:
+                info.type = tarfile.DIRTYPE
+            elif isinstance(content, str):
+                info.type, info.linkname = tarfile.SYMTYPE, content
+            else:
+                info.size = len(content)
+            archive.addfile(
+                info, io.BytesIO(content) if isinstance(content, bytes) else None
+            )
+    dest = tmp_path / "out"
+    (dest / "d").mkdir(parents=True)
+    (dest / "q").symlink_to("d")
+    for dry_run in (True, False):
+        report = open_and_extract(
+            io.BytesIO(buf.getvalue()),
+            dest,
+            overwrite=OverwritePolicy.REPLACE,
+            dry_run=dry_run,
+        )
+        assert report.results[-1].status is ExtractionStatus.EXTRACTED, dry_run
+    assert (dest / "d" / "x").read_bytes() == b"2"

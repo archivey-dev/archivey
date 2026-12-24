@@ -102,8 +102,7 @@ __all__ = [
 
 #: The names that left the root in 0.6.0, and the submodule each is imported from now.
 #: ``__getattr__`` below still serves them, with a ``DeprecationWarning``, for the 0.6
-#: series (DR-12a); 0.7.0 deletes this table. ``PluginContainer`` and ``PluginStream``
-#: are experimental, so they left with no deprecation release and are not here.
+#: series (DR-12a); 0.7.0 deletes this table.
 _MOVED_IN_0_6: dict[str, str] = {
     "AcceleratorMode": "archivey.config",
     "DecoderLimits": "archivey.config",
@@ -325,6 +324,7 @@ def _bind_annotation_names() -> None:
     """
     import archivey.exceptions as exceptions_module
     import archivey.types as types_module
+    from archivey.detection_cost import TierSkip
     from archivey.diagnostics import Diagnostic, ExtractionReport
     from archivey.types import ArchiveFormat, MemberType, MissingComponent
 
@@ -335,6 +335,7 @@ def _bind_annotation_names() -> None:
             ArchiveFormat,
             MemberType,
             MissingComponent,
+            TierSkip,
         ),
         types_module: (Diagnostic,),
     }

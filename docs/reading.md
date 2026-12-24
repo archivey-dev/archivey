@@ -22,13 +22,16 @@ An archive whose members are compressed together like this is called *solid*. Ev
 compressed TAR is solid, and so are most 7z archives, since 7-Zip creates solid archives by
 default. RAR archives are solid only when created with that option. On a solid archive,
 reading members by name can decompress the same data again and again. `stream_members`
-decompresses it once. archivey tells you when this happens: on a solid 7z or RAR archive, the
-first open that decompresses data an earlier open already decompressed records the diagnostic
-`SOLID_OPEN_REDECOMPRESSES`, once per reader. Reading the same member twice counts only the data
-before it in the archive. The diagnostic is in `reader.diagnostics` and logged at INFO on the
-`archivey.backends` logger, so the message shows only if your application turns logging on. To
-make it an error instead, pass `DiagnosticPolicy(raise_on={"solid_open_redecompresses"})`: every
-open that would decompress data again then raises `DiagnosticRaisedError`.
+decompresses it once. In most 7z archives, reading members in archive order is nearly as fast:
+archivey keeps the decompressor where the last read stopped, and starts again only for a member
+before that point ([exceptions](formats.md#7z)). archivey tells you when it decompresses data again:
+on a solid 7z or RAR archive, the first open that decompresses data an earlier open already
+decompressed records the diagnostic `SOLID_OPEN_REDECOMPRESSES`, once per reader. Reading the same
+member twice counts only the data before it in the archive. The diagnostic is in
+`reader.diagnostics` and logged at INFO on the `archivey.backends` logger, so the message shows only
+if your application turns logging on. To make it an error instead, pass
+`DiagnosticPolicy(raise_on={"solid_open_redecompresses"})`: every open that would decompress data
+again then raises `DiagnosticRaisedError`.
 
 If your code needs to know whether an archive is solid, `archive.cost` tells you before you read
 anything. Its `access_cost` is `AccessCost.SOLID` when reaching a member means decompressing others
@@ -127,6 +130,14 @@ archive in one pass, as `streaming=True` does, and reads it the way a pipe is re
 the source is to its end, without going back, even if the source can seek. So the same call gives
 the same result on a pipe and on a file carrying the same bytes under the same name, and you can
 test code meant for a pipe on a file.
+
+If a read of the pipe itself fails, open the source again and start over. The failed read may have
+taken some bytes with it, and archivey can't go back for them, so reading on raises
+`ArchiveyUsageError`. The exception is a non-blocking pipe with nothing to read yet, one whose
+`read` returns `None`. Archivey raises `BlockingIOError` for that. Nothing was taken, so you can
+read again. That holds for a member's own `read`. If the loop over the members raises, for any
+reason, the loop is over: calling `next()` on it again ends it without an error, and the members
+after that point are missing.
 
 What a pipe gives isn't always what a file gives, and that is why archivey doesn't switch to it on
 its own. TAR, ZIP, cpio, ar, deb, RPM and makeself archives and single compressed files can come

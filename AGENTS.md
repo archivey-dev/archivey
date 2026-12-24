@@ -18,10 +18,12 @@ session needs and points at the rest.
    [`dev-docs/design-rules.md`](dev-docs/design-rules.md) first — its index lists every
    rule in one line each. Most calls are yours to make and record (§Decide or ask); ask
    the maintainer only for the few that section keeps for them.
-4. **Get the PR reviewed.** Open it, push, then add the `review` label as the last action;
-   a separate Claude session reviews it ([`dev-docs/review-loop.md`](dev-docs/review-loop.md)).
-   Work through the findings with `address-review-findings`, push, and add the label again
-   when the review asked to see the fixes. Do not review your own diff or spawn a reviewer.
+4. **Get the PR reviewed.** Open it with a title in the form `[type] Area: what changes`
+   (`CONTRIBUTING.md` §Pull request titles; a check fails any other), push, then add the
+   `review` label as the last action; a separate Claude session reviews it
+   ([`dev-docs/review-loop.md`](dev-docs/review-loop.md)). Work through the findings
+   with `address-review-findings`, push, and add the label again when the review asked
+   to see the fixes. Do not review your own diff or spawn a reviewer.
    An agent merges the PR once its reviews approve and CI is green, unless it is one of
    the few the maintainer keeps (§Working with the maintainer).
 5. **Public-repo rules.** No internal-tracker URLs or keys anywhere in the repo, PR text or
@@ -38,7 +40,7 @@ directory / single-file-compressed archives behind one uniform interface. The pr
 v1 tree is [`davitf/archivey-old`](https://github.com/davitf/archivey-old).
 
 It is a **pure Python library** — no server and no web UI. It does ship a CLI
-(`archivey list|test|extract|info`, `openspec/specs/cli/spec.md`), but "running the
+(`archivey list|test|extract|info`, `docs/cli.md`), but "running the
 application" normally means exercising the library API:
 `archivey.open_archive(path)` / `reader.extract_all(dest)` plus the detection
 helpers (`detect_format`, `format_availability`, `list_supported_formats`).
@@ -60,16 +62,19 @@ tooling, type-checked with Pyrefly and ty.
 - [`dev-docs/pair-workflow.md`](dev-docs/pair-workflow.md) — the everyday loop and the
   decision packet; [`dev-docs/formats/README.md`](dev-docs/formats/README.md) — the
   handbook pages.
-- `openspec/specs/` is the authoritative contract; committed work is the open changes
+- **The contract is the handbook and the tests**: the Guarantees of the format and topic
+  pages, the promises in `docs/`, and the tests that check them. `openspec/specs/` holds
+  only the rules that have not moved to a page yet. Committed work is the open changes
   under `openspec/changes/`. `dev-docs/IDEAS.md` is the public ideas page (not
   commitments). Open issues and deferred findings are tracked internally.
-- When specs disagree with the handbook, prose docs, or each other, **pause and surface
-  the discrepancy to the maintainer** rather than silently picking a winner.
-- A new case under an existing rule gets a test, not a new scenario; if it shows a
-  missing guarantee, settle the decision first. Every guarantee a PR, spec or handbook
-  page states cites its basis: a maintainer ruling, an earlier PR, a design note, or the
-  requirement or DR that implies it. Behaviour seen only in code or tests is an
-  observation, not a decision. See CONTRIBUTING §"Working with the specs".
+- When the handbook, `docs/`, the tests or a remaining spec disagree with each other,
+  **pause and surface the discrepancy to the maintainer** rather than silently picking a
+  winner.
+- A new case under an existing rule gets a test, not a new row; if it shows a missing
+  guarantee, settle the decision first. Every guarantee a PR adds cites its basis: a
+  maintainer ruling, an earlier PR, a design note, or the rule or DR that implies it.
+  Behaviour seen only in code or tests is an observation, not a decision. See
+  CONTRIBUTING §"Working with the contract".
 
 ## Writing English (unslop + ASD-STE100)
 
@@ -147,7 +152,7 @@ files is what produced duplicate findings and a defect fixed twice. The split is
 | Implementer | `CONTRIBUTING.md` | Every coding and testing rule — typing, exceptions, comments, config bounds, red–green, the three-config gate |
 | Implementer | `address-review-findings/SKILL.md` | How a finding gets dispositioned |
 | Reviewer | `CONTRIBUTING.md` + `code-review-skill/SKILL.md` | Review-only: finding discipline, output shape, verdicts, severity, posting. It routes to one doc per kind of review — `code-pr.md` (two passes, what to check, citing CONTRIBUTING rather than repeating it), `fix-round.md`, `whole-file-sweep.md` |
-| Reviewer, sometimes | `code-review-skill/reference/reviewing-proposals.md`, `…/deep-reviews.md` | Opened only for what they name — a proposal or delta spec, a commissioned `review/` brief. A contract-moving code PR opens the first for its values check alone |
+| Reviewer, sometimes | `code-review-skill/reference/reviewing-proposals.md`, `…/deep-reviews.md` | Opened only for what they name — a proposal, a commissioned `review/` brief. A contract-moving code PR opens the first for its values check alone |
 | Autopilot | `steward/SKILL.md` | Only where this repo differs from a generic watcher |
 
 `SKILL.md`, `.cursor/commands/*.md` and this section are **entrypoints**. An entrypoint
@@ -231,7 +236,8 @@ section with a one-line reason; the maintainer may reverse one in review.
   behave the same); internal design, refactors and where code lives (the better end
   state wins, unless it costs speed); PR mechanics (splits, tier, tests, follow-ups,
   closing a superseded PR); docs wording; the details inside a design already ruled.
-  When unsure whether to keep a promise a spec or handbook row makes, keep it.
+  When unsure whether to keep a promise a handbook row or a remaining spec makes, keep
+  it.
 - **Lean the way the maintainer does:** remove a mechanism rather than keep two; one
   behaviour across formats over matching each format's own tool; no up-front or
   common-path cost (pick the lazy or bounded variant); the stricter option for crafted
@@ -275,31 +281,45 @@ on the handbook page, and general ones in `dev-docs/design-rules.md`.
   review-rule and merge-rule edits included (maintainer, 2026-12-16: "let's change it so
   you can merge everything unless it's something I actually care about"). On standard
   and deep that approval includes the Opus pass, and on deep a second model's review too
-  (maintainer, 2026-11-22). The maintainer merges only what they care about: a change
-  users would notice (a public name removed or a top-level one added, `design-rules.md`
-  DR-12a; a config default; a defended property dropped or cut down, or a non-guarantee
-  accepted; a new runtime dependency), a release, and what a workflow may do (its
-  permissions, secrets, triggers or actions, a new workflow, a required check or a job
-  dropped from a `needs:` list). The tier command's `merge:` line says which, run from
-  the base branch's copy as `address-review-findings` §7 shows ("merge: the maintainer
-  merges this one"). So does a decision a script cannot see that §Decide or ask keeps
-  for the maintainer (a user-visible behaviour change, a reversed ruling of theirs),
-  which the review lists in its maintainer decisions block. New public names that a plan
-  the maintainer already merged settles (the plugin platform plan, for one) are an
-  agent's merge. Size alone is not a reason: a large diff merges like any other.
+  (maintainer, 2026-11-22). The exceptions are of two kinds:
+  - **Approved first, then an agent merges:** a public name removed or a top-level one
+    added (`design-rules.md` DR-12a), a config default, a behaviour change users would
+    notice, and a ruling of theirs reversed. The maintainer approves the change itself,
+    in a message, on a decision card or in a plan they accepted. After that an agent
+    merges the PR like any other (maintainer, 2026-12-22). The PR body's Decisions
+    section says which approval it is, with its date and place, and an agent reads the
+    approval itself, not only that line, before the PR can merge: the review when it can
+    open it, otherwise the agent that addresses the review, which says so in a reply. An
+    approval covers what it named: ask again about anything the PR changes beyond it.
+    With no approval yet, the PR waits for one.
+  - **The maintainer merges:** a release, what a workflow may do (its permissions,
+    secrets, triggers or actions, a new workflow, a required check or a job dropped from
+    a `needs:` list), which PRs skip the external review, a defended property dropped or
+    cut down, a non-guarantee accepted, and a new runtime dependency.
+
+  The tier command's `merge:` line names those of both kinds that a script can see, run
+  from the base branch's copy as `address-review-findings` §7 shows ("merge: the
+  maintainer merges this one"). It cannot see an approval, so for the first kind the
+  approval outranks the line and the `merge: maintainer` label. The review lists what a
+  script cannot see (a behaviour change, a reversed ruling) in its maintainer decisions
+  block, unless it is approved and the approval was read. Size alone is not a reason: a
+  large diff merges like any other.
 - `main` refuses a merge while any review thread is open, so every thread needs its
   reply and its resolution first (`address-review-findings` §7). Standing rule from the
   maintainer (2026-11-03): an agent resolves each thread whose finding it fixed, right
-  after its "Fixed in" reply, and turns on squash auto-merge for a PR the tier lets an
-  agent merge once its review approves and CI is green (the PR dashboard also does this
+  after its "Fixed in" reply, and turns on squash auto-merge for a PR an agent may merge
+  (above) once its review approves and CI is green (the PR dashboard also does this
   at `next: merge`), never on a PR labelled `hold`, which waits for a later release
   until the maintainer takes the label off. Use the GitHub connector tools
-  (`resolve_review_thread`, `enable_pr_auto_merge`), not raw `gh api` calls. The agent
-  resolves what it fixed, the 💡/📚/🎉 annotations, a split-off once its PR or issue is
-  linked, and anything the maintainer settled on the thread. Everything else, a finding
-  answered as disproven, not reproduced or won't-fix included, stays open: list it for
-  the maintainer, who reads those and resolves them (a false finding can hint at another
-  problem). A fix that makes an operation significantly more expensive to cover a corner
+  (`resolve_review_thread`, `enable_pr_auto_merge`); a session without them does these
+  two steps with `gh api` (maintainer, 2026-12-24). `address-review-findings` §7 has the
+  calls, one set for a Claude Code cloud session and one for any other; what may be
+  resolved or merged is the same. The agent resolves what it fixed, the 💡/📚/🎉
+  annotations, a split-off once its PR or issue is linked, and anything the maintainer
+  settled on the thread. Everything else, a finding answered as disproven, not
+  reproduced or won't-fix included, stays open: list it for the maintainer, who reads
+  those and resolves them (a false finding can hint at another problem). A fix that
+  makes an operation significantly more expensive to cover a corner
   case (re-decoding a whole member, an extra pass, much more memory) pauses for the
   maintainer first (`address-review-findings` §6).
 - The PR body is the record of a piece of work. Do not commit working plans to the repo.

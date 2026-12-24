@@ -127,7 +127,10 @@ children are reused across archives.
 - The pool keeps at most `MAX_IDLE` idle children. More are ended.
 - A child is ended after `MAX_DECODERS_PER_CHILD` decoders. A fault that corrupts memory
   without crashing at once could surface on a later decoder; the bound limits how long
-  such a state can live.
+  such a state can live. The decoders of one stream count as one
+  (`StreamConfig.child_stream`): they decode the same input, and a file of many tiny
+  gzip members would otherwise start a process for every 64. The re-run below still
+  covers each of them.
 - Idle children end at interpreter exit. A process made by `fork` forgets its parent's
   pool. A decoder used across a `fork` raises `ArchiveyUsageError`.
 
@@ -165,7 +168,15 @@ test right after a child-death test on the same worker.
 
 **Interrupts.** A `KeyboardInterrupt` part-way through a request or reply leaves the pipe
 out of step. Every later call on that decoder raises `ArchiveyUsageError`, and the child is
-ended at close, not inside the interrupt.
+ended at close, not inside the interrupt. One that lands after the reply, before the
+position is updated, does the same to a rapidgzip stream.
+
+The rule is the same for a decoder in this process, whose state an interrupt can leave
+half written: it is never called again. `DecompressorStream` owns the seek points, so it
+replaces such a decoder at the next read and decodes back to the position, when its
+source can seek. On a pipe the bytes are gone, and every later read raises
+`ArchiveyUsageError`. A decoder used without that stream (LZX, LZH) refuses, and so does
+the rapidgzip stream itself.
 
 ### 2.3 The rapidgzip child
 
@@ -211,6 +222,11 @@ accelerator off. gzip.md §2.3 has the cases.
 
 ### 2.4 PPMd
 
+`ppmd_codec.py` decodes with archivey-speedups' Rust kernel when it can run
+([`codec-kernels.md`](codec-kernels.md)): in this process, or in the generic decoder
+child under `NATIVE_DECODERS`. The rest of this section is about pyppmd, which decodes
+otherwise.
+
 pyppmd has a known issue that can crash it on damaged or crafted data (ADR 0022,
 `ppmd_child.py`). Two measures work together:
 
@@ -254,7 +270,7 @@ cap, no temporary directory, too many open files).
 
 | Decoder | Then |
 | --- | --- |
-| PPMd under `KNOWN_CRASHES` or `NATIVE_DECODERS` | `ResourceUnavailableError`, which names `NONE` as the way to decode in-process (PPMd runs in a child under every other setting) |
+| pyppmd under `KNOWN_CRASHES` or `NATIVE_DECODERS` | `ResourceUnavailableError`, which names `NONE` as the way to decode in-process (PPMd runs in a child under every other setting) |
 | Any other decoder under `NATIVE_DECODERS` | `ResourceUnavailableError`, which names `KNOWN_CRASHES` |
 | rapidgzip under `AUTO` | The standard library, with one warning per process on `archivey.streams` |
 | rapidgzip under `ON` | `ResourceUnavailableError` |

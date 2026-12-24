@@ -720,16 +720,44 @@ def test_stub_prefix(
     assert data[local.data_start : local.data_start + 5] == b"hello"
 
 
-def test_comment_with_a_decoy_end_record_signature() -> None:
-    """The last signature wins, as in stdlib: a cut decoy record finds nothing."""
-    data = _zip({"a.txt": b"x"}, comment=b"before PK\x05\x06 after")
-    assert _stdlib_infos(data) is None
-    with pytest.raises(CorruptionError):
-        find_end_record(_read_at(data), len(data))
-    # A decoy at the start of the comment, followed by enough bytes for a record,
-    # is read as the record by both: an empty directory.
-    data = _zip({"a.txt": b"x"}, comment=b"PK\x05\x06" + b"\x00" * 18)
-    assert _assert_matches_zipfile(data)
+@pytest.mark.parametrize(
+    "comment",
+    [
+        b"before PK\x05\x06 after",
+        b"PK\x05\x06",
+        b"text PK\x05\x06 that goes on for longer than an end record",
+        b"PK\x05\x06" + bytes(18),
+    ],
+    ids=["cut", "at-the-end", "text", "empty-record"],
+)
+def test_an_end_record_signature_in_the_comment_is_the_comments(comment: bytes) -> None:
+    """The record whose comment holds the last signature is the archive's."""
+    data = _zip({"a.txt": b"x"}, comment=comment)
+    end, entries, _walk = _parse(data)
+    assert end.comment == comment
+    assert [e.name for e in entries] == [b"a.txt"]
+
+
+def test_a_tail_of_crafted_end_records_is_checked_a_bounded_number_of_times() -> None:
+    """Each record claims a directory before the window, so each check is a read."""
+    window = zip_parser.EOCD_SEARCH_WINDOW
+    records = bytearray()
+    count = 2000
+    size = window + count * 22
+    for i in range(count):
+        at = window + i * 22
+        records += struct.pack(
+            "<4s4H2LH", b"PK\x05\x06", 0, 0, 1, 1, at - i, 0, size - at - 22
+        )
+    data = bytes(window) + bytes(records[:-4]) + b"PK\x05\x06"
+    reads: list[int] = []
+
+    def read_at(offset: int, n: int) -> bytes:
+        reads.append(offset)
+        return data[offset : offset + n]
+
+    assert zip_parser.locate_classic_record(read_at, len(data)) is None
+    assert len(reads) < 100
 
 
 @pytest.mark.parametrize("comment", [b"", b"note"], ids=["no-comment", "comment"])
@@ -848,16 +876,16 @@ def test_a_zip64_record_size_past_the_file_is_truncation() -> None:
     assert from_file == from_pipe
 
 
-def test_a_digital_signature_record_is_not_stepped_over() -> None:
+def test_a_digital_signature_record_is_stepped_over() -> None:
     data, directory_at = _with_records_before_the_end(_zip({"a.txt": b"hello"}))
     record = data.index(b"PK\x06\x06")
-    signed = (
-        data[:record] + b"PK\x05\x05" + struct.pack("<H", 3) + b"sig" + data[record:]
+    signature = b"PK\x05\x05" + struct.pack("<H", 3) + b"sig"
+    signed = data[:record] + signature + data[record:]
+    found, stopped = zip_parser.step_over_directory(
+        _read_at(signed), len(signed), directory_at
     )
-    assert (
-        zip_parser.step_over_directory(_read_at(signed), len(signed), directory_at)[0]
-        is None
-    )
+    assert found is not None
+    assert found.offset == stopped == data.index(b"PK\x05\x06") + len(signature)
 
 
 @pytest.mark.parametrize(

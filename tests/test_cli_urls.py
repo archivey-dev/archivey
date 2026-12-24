@@ -1,4 +1,4 @@
-"""The CLI's archive argument as a URL, read through fsspec (``cli`` spec, URL inputs).
+"""The CLI's archive argument as a URL, read through fsspec (``topics/cli.md`` §4).
 
 Most cases use fsspec's ``memory://`` file system. The HTTP cases run against a local
 server that answers range requests, and skip where aiohttp is not installed (the
@@ -24,8 +24,8 @@ import pytest
 
 from archivey.cli import sources
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK
-from archivey.cli.extract_cmd import UrlName, _archive_stem
 from archivey.cli.main import main
+from archivey.cli.smart_dest import UrlName, _archive_stem
 from archivey.types import ArchiveFormat, SourceProgress
 
 # --- fixtures -------------------------------------------------------------------------

@@ -97,18 +97,18 @@ def test_the_allowlist_admits_one_statement_not_its_file(tmp_path: Path) -> None
 # Private attributes the CLI may read on an object that is not its own, keyed like
 # ``ALLOWED_INTERNAL_IMPORTS`` by ``file: expression``, so an entry admits that
 # expression in that file and not the same attribute name on another object or in
-# another module. The four dry-run fields are the ``cli`` spec's recorded exception; the
-# rest are argparse's (``_actions``, ``_SubParsersAction``) and the CLI's own namespace
-# default (``_reserved_message``), none of which belong to the library.
+# another module. The four dry-run fields are the recorded exception (``topics/cli.md``
+# §5); the rest are argparse's (``_actions``, ``_SubParsersAction``) and the CLI's own
+# namespace default (``_reserved_message``), none of which belong to the library.
 #
 # The guard reads attribute syntax only: ``getattr(member, "_name")`` and other
 # dynamic lookups are invisible to it, so a read spelled that way is a review matter.
 ALLOWED_PRIVATE_ATTRIBUTES = frozenset(
     {
-        "extract_cmd.py: report._dry_run_entries",
-        "extract_cmd.py: report._dry_run_links",
-        "extract_cmd.py: report._dry_run_top_level",
-        "extract_cmd.py: report._resource_usage",
+        "hoist.py: report._dry_run_entries",
+        "hoist.py: report._dry_run_links",
+        "hoist.py: report._dry_run_top_level",
+        "extract_report.py: report._resource_usage",
         "main.py: parser._actions",
         "main.py: verb_parser._actions",
         "main.py: argparse._SubParsersAction",
@@ -164,7 +164,7 @@ def test_the_private_attribute_allowlist_admits_one_site_not_its_name(
 ) -> None:
     """An allowlisted attribute read on another object, or in another file, is still
     reported."""
-    probe = tmp_path / "extract_cmd.py"
+    probe = tmp_path / "hoist.py"
     probe.write_text(
         "x = report._dry_run_links\ny = member._dry_run_links\n", encoding="utf-8"
     )
@@ -172,6 +172,6 @@ def test_the_private_attribute_allowlist_admits_one_site_not_its_name(
     other.write_text("z = report._dry_run_links\n", encoding="utf-8")
     hits = _private_attribute_reads(probe) + _private_attribute_reads(other)
     assert _offending_attributes(hits) == [
-        "extract_cmd.py:2 member._dry_run_links",
+        "hoist.py:2 member._dry_run_links",
         "test_cmd.py:1 report._dry_run_links",
     ]

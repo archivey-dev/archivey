@@ -1,8 +1,8 @@
 """Random access in gzip without ``rapidgzip``: member starts, and BGZF block walks.
 
-``seekable-decompressor-streams`` §"gzip member starts and BGZF blocks are seek points".
-Every test turns the accelerator off, since the standard-library engine is what builds
-these points. The BGZF sizes are trusted like the xz and lzip indexes (threat-model O17).
+``dev-docs/formats/gzip.md`` §2.3. Every test turns the accelerator off, since the
+standard-library engine is what builds these points. The BGZF sizes are trusted like the
+xz and lzip indexes (threat-model O17).
 """
 
 from __future__ import annotations

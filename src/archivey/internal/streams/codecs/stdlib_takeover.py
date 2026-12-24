@@ -217,9 +217,8 @@ class _StdlibOnAcceleratorError(DelegatingStream):
     (``_probe_past_declared``), which reads any error that is not an ``ArchiveyError``
     as the accelerator's opaque end of input, "no more data". Only the DEFLATE family
     passes ``translate``: bzip2's accelerated path adds no ``_wrap_accelerated_length``
-    verifier, so no over-run probe sits inside it, and its translator maps every
-    ``ValueError`` to ``TruncatedError``, which inside the stream would claim a usage
-    error (a closed source) that ``ArchiveStream`` reports as one.
+    verifier, so no over-run probe sits inside it, and ``ArchiveStream`` translates a
+    raw error outside it.
 
     ``empty_to_stdlib`` hands a stream that ends before its first byte to the standard
     library, on the read or the seek that meets that end, and the standard library

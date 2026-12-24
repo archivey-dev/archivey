@@ -50,6 +50,7 @@ from archivey.types import (
     MemberType,
     OverwritePolicy,
 )
+from tests.conftest import case_sensitive
 from tests.extract_util import (
     lock_directories_at_once,
     open_and_extract,
@@ -540,16 +541,18 @@ def _refuse_read_only(monkeypatch: pytest.MonkeyPatch) -> None:
         check(dst)
         real_replace(src, dst)
 
-    def unlink(path: str | Path) -> None:
-        check(path)
-        real_unlink(path)
+    def unlink(path: str | Path, *, dir_fd: int | None = None) -> None:
+        if dir_fd is None:
+            check(path)
+        real_unlink(path, dir_fd=dir_fd)
 
     monkeypatch.setattr(extraction, "_WINDOWS", True)
     monkeypatch.setattr(os, "replace", replace)
 
-    def rmdir(path: str | Path) -> None:
-        check(path)
-        real_rmdir(path)
+    def rmdir(path: str | Path, *, dir_fd: int | None = None) -> None:
+        if dir_fd is None:
+            check(path)
+        real_rmdir(path, dir_fd=dir_fd)
 
     monkeypatch.setattr(os, "unlink", unlink)
     monkeypatch.setattr(os, "rmdir", rmdir)
@@ -1322,7 +1325,7 @@ def test_filesystem_calls_take_the_long_path_form(
     statuses = [r.status for r in report.results]
     # The recheck blocks ``d/e`` under every policy.
     assert statuses[-2:] == [ExtractionStatus.BLOCKED, ExtractionStatus.EXTRACTED]
-    if policy is ExtractionPolicy.TRUSTED:
+    if policy is ExtractionPolicy.TRUSTED and case_sensitive(tmp_path):
         # No case-only collision: D/F is its own file.
         assert statuses[:-2] == [ExtractionStatus.EXTRACTED] * 7, report.results
     else:
@@ -1799,8 +1802,7 @@ def test_short_name_of_a_hard_linked_file_revises_the_result_of_the_entry_it_nam
     """Windows expands ``LONGFI~1.TXT`` to ``longfilename.txt``, so the short name
     reaches that entry and not ``other.txt``, a hard link of the same file. Under
     ``REPLACE`` the write revises the first member's result, as it does when the file
-    has one entry. ``TRUSTED`` defers to the local OS, as for a file with one entry:
-    no collision, no revision."""
+    has one entry. ``TRUSTED`` reports no collision, and writes at the name given."""
     dest = tmp_path / "out"
     first = dest / "longfilename.txt"
     monkeypatch.setattr(
@@ -1827,14 +1829,13 @@ def test_short_name_of_a_hard_linked_file_revises_the_result_of_the_entry_it_nam
         on_problem="continue",
     )
     one, link, three = report.results
+    assert one.status is ExtractionStatus.OVERWRITTEN
     assert three.status is ExtractionStatus.EXTRACTED
     if policy is ExtractionPolicy.TRUSTED:
         assert three.collided_with is None
-        assert one.status is ExtractionStatus.EXTRACTED
-        assert first.read_bytes() == b"1"
+        assert three.path == dest / "LONGFI~1.TXT"
     else:
         assert three.collided_with == first
-        assert one.status is ExtractionStatus.OVERWRITTEN
         assert three.path == first
         assert first.read_bytes() == b"2"
     assert link.status is ExtractionStatus.EXTRACTED
@@ -1899,7 +1900,8 @@ def test_short_name_alias_is_a_file_already_there_under_trusted(
     tmp_path: Path, overwrite: OverwritePolicy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``TRUSTED`` defers to the local OS: the alias meets an entry already there, so
-    there is no collision event and the earlier member's result is not revised."""
+    there is no collision event. Where it replaces that entry, the earlier member's
+    result says so."""
     dest = tmp_path / "out"
     report = open_and_extract(
         io.BytesIO(
@@ -1914,15 +1916,16 @@ def test_short_name_alias_is_a_file_already_there_under_trusted(
         on_problem="continue",
     )
     one, two = report.results
-    assert one.status is ExtractionStatus.EXTRACTED
     assert two.collided_with is None
     if overwrite is OverwritePolicy.REPLACE:
+        assert one.status is ExtractionStatus.OVERWRITTEN
         assert two.status is ExtractionStatus.EXTRACTED
         assert two.path == dest / "LONGFI~1.TXT"
     else:
         assert two.status is ExtractionStatus.FAILED
         assert isinstance(two.error, ExtractionError)
         assert "already exists" in two.error.message
+        assert one.status is ExtractionStatus.EXTRACTED
         assert (dest / "longfilename.txt").read_bytes() == b"1"
 
 
@@ -2351,17 +2354,18 @@ def test_a_refused_landing_on_a_parked_copy_is_not_a_clash(
 # --- A hard link onto its source's name under another spelling ----------------------
 
 
-@pytest.mark.skipif(os.name != "nt", reason="NTFS takes the spelling a replace gives")
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize("policy", list(ExtractionPolicy))
-def test_a_hard_link_onto_its_source_in_another_case_takes_its_spelling(
+def test_a_hard_link_onto_its_source_in_another_case_keeps_the_first_spelling(
     tmp_path: Path, policy: ExtractionPolicy, streaming: bool
 ) -> None:
-    """``hard A -> a`` lands on ``a``'s own entry. A Windows path finds ``a`` as
-    ``A``, so the link was taken as already there: the disk kept ``a`` while the
-    result named ``A``, and a run that wrote ``A`` fresh left ``A`` (Windows report,
-    finding 7)."""
+    """``hard A -> a`` lands on ``a``'s own entry where the disk makes the two one, so
+    the result names ``a``, as the disk does, under every policy. On Windows the disk
+    kept ``a`` while the result named ``A`` (Windows report, finding 7)."""
     dest = tmp_path / "out"
+    dest.mkdir()
+    if case_sensitive(dest):
+        pytest.skip("needs a case-insensitive filesystem, where a and A are one entry")
     report = open_and_extract(
         io.BytesIO(_tar([("file", "a", b"x"), ("hard", "A", "a")])),
         dest,
@@ -2372,12 +2376,9 @@ def test_a_hard_link_onto_its_source_in_another_case_takes_its_spelling(
     link = report.results[1]
     assert link.status is ExtractionStatus.EXTRACTED
     assert link.path is not None
-    # TRUSTED takes each name as spelled; the others land a case variant on the
-    # spelling claimed first (the collision key folds case).
-    name = "A" if policy is ExtractionPolicy.TRUSTED else "a"
-    assert link.path.name == name
-    assert os.listdir(dest) == [name]
-    assert (dest / name).read_bytes() == b"x"
+    assert link.path.name == "a"
+    assert os.listdir(dest) == ["a"]
+    assert (dest / "a").read_bytes() == b"x"
 
 
 def test_a_directory_link_replacing_a_file_lands_by_rename(

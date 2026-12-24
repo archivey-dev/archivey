@@ -25,15 +25,11 @@ from archivey.formats import (
     register_codec,
 )
 from archivey.internal.format_adapter import registration_scope
-from archivey.types import PluginStream
+from archivey.types import StreamFormat
 from tests.memory_util import traced_peak
 
 _MAGIC = b"BLK1"
 _END = 0xFF
-
-
-class BlockStream(PluginStream):
-    BLK = "blk"
 
 
 def blk_compress(*blocks: bytes) -> bytes:
@@ -97,7 +93,7 @@ class BlockDecompressor:
 
 
 class BlockHandler(CodecHandler):
-    stream_format = BlockStream.BLK
+    stream_format = StreamFormat("blk")
     magic = (Magic(0, _MAGIC),)
     concatenated = False
     restart_points = True

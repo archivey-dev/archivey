@@ -53,6 +53,7 @@ the files §8 names explore each row's cases.
 | --- | --- |
 | A big-endian image (SquashFS 3 and older, magic `sqsh`) and a version other than 4.0 raise `UnsupportedFeatureError` at the open, from a stream with no name too | The caller learns that the file is SquashFS and too old, not that it is damaged or unknown (DR-4). Old firmware images still have this layout |
 | A size, offset or name that no valid image holds raises `CorruptionError` before it decides how much is read, and an image cut short raises `TruncatedError`. [Image checks](#image-checks) has the exact conditions of the main checks | Every size in an image is the archive's own claim. Checking it first keeps a small image from asking for gigabytes or for an endless walk, and tells damage from a cut (DR-9) |
+| An entry whose inode does not read, or is of another type than the entry says, is left out of the listing, with everything under it when it is a directory. A directory listing that is damaged ends at the damage. The rest of the tree is listed and read as usual, and the listing then raises `CorruptionError` (`TruncatedError` for a cut) naming the first entry lost. A damaged root inode leaves nothing to list | One bad inode should not cost the members after it (DR-2; maintainer, 2026-12-23). The other inodes are found by their own references, so nothing about them is a guess. `unsquashfs` stops there, a deliberate difference (DR-6), and the error at the end keeps the loss from being silent |
 | A compressed block raises `CorruptionError` when it does not decode, when its codec's own check fails (zlib's Adler-32, the xz CRC), or when its stored size stops before its stream ends, even where only the check value is missing. A data block must also decode to the length its file needs | SquashFS stores no checksum of its own, so these are all the checks there are, and none may be skipped (DR-1). Damage inside a block stored uncompressed cannot be seen |
 
 **Limits**
@@ -124,11 +125,11 @@ its fragment and offset). A symlink's target is kept beside the record, since it
 member holds the target anyway. Of an inode that did not read, or a block list that
 did not scan, only the reference is kept. An error holds its traceback, which no limit
 charges: keeping one for each took a 2.6 MB image of 260 000 entries that name bad
-inodes to a peak RSS of 505 MiB, against 115 MiB for the references. That member reads
-the inode and its list again and raises, which ends the listing, so this costs one
-more read a listing. The second pass makes each member from its record, in the order
-the first chose, and drops the record and the entry's name as it goes; a directory's
-entry stays, for the path in a later member's message. A hard
+inodes to a peak RSS of 505 MiB, against 115 MiB for the references. The first entry
+left out reads its inode and its list again for the error the listing raises at its end,
+so this costs one more read a listing. The second pass makes each member from its
+record, in the order the first chose, and drops the record and the entry's name as it
+goes; a directory's entry stays, for the path in a later member's message. A hard
 link takes what it needs from the member it names, which keeps its type, mode, owner
 and time next to its name. On a 120 000-file mksquashfs image this lists in the time
 of a walk that reads each inode as it goes (2.06 s, against 2.77 s for reading the
@@ -179,11 +180,13 @@ unless it says otherwise.
 7. A symlink's target is at most 65535 bytes, the longest the kernel reads
    (`squashfs_read_inode`).
 8. An entry's type is its inode's type.
-9. A directory is reached once, so one listed inside itself is refused.
+9. A directory is reached once, so one listed inside itself is left out there.
 10. The files' block lists together take no more bytes than the inode table can decode
     to (8 KiB for each of its metadata blocks), which is checked before a list longer
-    than that is read. In a valid image each list lies in its own bytes of that table.
-    The table's size on disk is no bound: a list of holes compresses to almost nothing.
+    than that is read. Only a list that fits is counted, so a damaged size that asks for
+    more refuses its own file and not the files after it. In a valid image each list
+    lies in its own bytes of that table. The table's size on disk is no bound: a list of
+    holes compresses to almost nothing.
 
 Compressor options after the superblock are not read: the zlib, xz, LZMA Alone and
 Zstandard streams carry their own parameters, and the LZ4 and LZO options only name a
@@ -325,6 +328,10 @@ offsets the image declares:
   (`investigations/lzo-compress-utils-vs-python-lzo.md`); it stays a test oracle, which
   the CI benchmark job (its `LZO against liblzo2` step) and the session setup script
   install.
+- **Bytes after the image are not reported.** DR-3 asks for a report, but data after a
+  SquashFS image is how the format is used: `mksquashfs` pads the image to 4 KiB,
+  dm-verity setups append the hash tree, and firmware puts the next partition straight
+  after it. A report would mark ordinary images, and `STRICT` would refuse them.
 - **Extended attributes are not read.** archivey's members have no field for them.
 - **`is_sparse` comes from the block list.** Reading it costs a scan of each file's
   list during the listing; the list sits in the inode table next to the inode, which the

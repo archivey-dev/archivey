@@ -531,6 +531,8 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         unar.UnarOutputStream,
         cli.ProcessOutputStream,  # the base of the two subprocess stdout streams
         solid._MemberSlice,
+        # A 7z folder's decode read forward only: it never seeks.
+        sevenzip_reader._LentFolder,
         # A table below it (gzip under a .tar.gz) is in stored offsets, and the map
         # from logical to stored offsets is not a contiguous shift, so a slice's
         # translation does not carry over. Declining costs this: ArchiveStream takes
@@ -604,7 +606,7 @@ def test_readonly_stream_resume_offset_inventory() -> None:
         zip_forward_reader._PassStream,
         # The member's data under a pipe pass's decrypt stage: compressed offsets,
         # read forward once.
-        zip_forward_reader._CutShortWatch,
+        zip_forward_reader._WatchedData,
         # Kept ciphertext, read once from the start for a link target.
         zip_forward_reader._KeptData,
         # A password candidate's view of the spooled member data, and the winner's
@@ -788,6 +790,8 @@ def test_delegating_stream_close_inventory() -> None:
         rar_reader._RollingUnrarStream,
         rar_forward_reader._ForwardUnrarStream,
         unar.UnarOutputStream,
+        # Hands its decoder back to the reader, or closes a spent one.
+        sevenzip_reader._LentFolder,
     }
     found = _delegating_stream_subclasses()
     leftover = found - owns_via_base - subclass_closes_inner

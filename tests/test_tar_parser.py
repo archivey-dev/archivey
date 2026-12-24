@@ -667,6 +667,23 @@ def test_pax_records_that_do_not_parse_reject_the_header(typeflag: bytes) -> Non
     assert (end.kind, end.offset) == (TarEndKind.REJECTED, BLOCKSIZE)
 
 
+@pytest.mark.parametrize("seekable", [True, False])
+@pytest.mark.parametrize("member_first", [True, False])
+def test_walk_truncated_inside_a_global_headers_padding(
+    seekable: bool, member_first: bool
+) -> None:
+    """The records are whole and the padding after them is cut: a truncated archive
+    in both modes, as a cut in a member's padding is. The whole area with nothing
+    after it is an archive with no end marker."""
+    raw = _block(b"a") if member_first else b""
+    raw += _pax({"comment": "c"}, typeflag=b"g")
+    for cut in (1, 100, BLOCKSIZE - 13):
+        with pytest.raises(TruncatedError):
+            _walk(raw[:-cut], seekable=seekable)
+    _, end = _walk(raw, seekable=seekable)
+    assert (end.kind, end.offset) == (TarEndKind.ABSENT, len(raw))
+
+
 def test_walk_truncated_inside_an_extended_header() -> None:
     data = _block(b"PaxHeader", size=1000, typeflag=b"x") + b"20 path=x\n"
     with pytest.raises(TruncatedError):
@@ -1257,13 +1274,57 @@ def test_old_gnu_sparse_with_extension_blocks() -> None:
         _walk(data, budget=(10 * 24, 10 * 24))
 
 
+@pytest.mark.parametrize("in_extension", [False, True])
+@pytest.mark.parametrize("seekable", [True, False])
+def test_old_gnu_sparse_map_that_ended_reads_no_extension_block(
+    in_extension: bool, seekable: bool
+) -> None:
+    """An empty slot ends the map, in the header or in an extension block. GNU tar
+    1.35 then reads no extension block, whatever the ``isextended`` byte says, so
+    the member's data starts there and the next member's header follows it."""
+
+    def slots(target: bytearray, start: int, chunks: list[tuple[int, int]]) -> None:
+        for i, (offset, length) in enumerate(chunks):
+            at = start + 24 * i
+            target[at : at + 12] = _octal(offset, 12)
+            target[at + 12 : at + 24] = _octal(length, 12)
+
+    chunks = [(i * 1024, 512) for i in range(6 if in_extension else 2)]
+
+    def header(h: bytearray) -> None:
+        slots(h, 386, chunks[:4])
+        h[482] = 1
+        h[483:495] = _octal(6 * 1024, 12)
+
+    extension = bytearray(BLOCKSIZE)
+    slots(extension, 0, chunks[4:])
+    extension[504] = 1
+    stored = len(chunks) * 512
+    data = (
+        _block(b"s", size=stored, typeflag=b"S", magic=b"ustar  \x00", patch=header)
+        + (bytes(extension) if in_extension else b"")
+        + b"d" * stored
+        + _block(b"next", magic=b"ustar  \x00")
+        + _END
+    )
+    entries, end = _walk(data, seekable=seekable)
+    assert [entry.name for entry in entries] == [b"s", b"next"]
+    sparse = entries[0].sparse
+    assert sparse is not None
+    assert list(zip(sparse.offsets, sparse.lengths, strict=True)) == chunks
+    assert entries[0].data_offset == BLOCKSIZE * (2 if in_extension else 1)
+    assert end.kind is TarEndKind.ZERO_BLOCK
+
+
 def test_old_gnu_extension_block_with_a_bad_number_rejects_the_header() -> None:
     """tarfile rejects the whole header on a bad extension-block number; so does the
     walk, so the reader classifies it like any rejected block."""
 
     def header(h: bytearray) -> None:
-        h[386:398] = _octal(0, 12)
-        h[398:410] = _octal(5, 12)
+        # All four slots: only a full map goes on in an extension block.
+        for at in range(386, 482, 24):
+            h[at : at + 12] = _octal(0, 12)
+            h[at + 12 : at + 24] = _octal(5, 12)
         h[482] = 1
         h[483:495] = _octal(10, 12)
 
@@ -1349,8 +1410,10 @@ def test_old_gnu_negative_slot_that_fits_reaches_validation() -> None:
 
 def test_old_gnu_extension_slot_past_any_file_rejects_the_header() -> None:
     def header(h: bytearray) -> None:
-        h[386:398] = _octal(0, 12)
-        h[398:410] = _octal(5, 12)
+        # All four slots: only a full map goes on in an extension block.
+        for at in range(386, 482, 24):
+            h[at : at + 12] = _octal(0, 12)
+            h[at + 12 : at + 24] = _octal(5, 12)
         h[482] = 1
         h[483:495] = _octal(10, 12)
 
@@ -2643,3 +2706,36 @@ def test_a_forward_only_member_read_after_kept_bytes_were_returned_raises_the_he
     with pytest.raises(OSError, match="transient"):
         stream.read(len(content))
     assert first + stream.read() == content
+
+
+class _ShortThenRaises(io.BytesIO):
+    """A stream that holds an error behind the bytes before it, as a decoder's buffer
+    does: the read that meets ``at`` returns short and the one after it raises, once."""
+
+    def __init__(self, data: bytes, at: int) -> None:
+        super().__init__(data)
+        self._at = at
+        self.failed = False
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        if self.failed or size is None:
+            return super().read(size)
+        if self.tell() == self._at:
+            self.failed = True
+            raise OSError("transient")
+        return super().read(min(size, self._at - self.tell()))
+
+
+def test_a_whole_member_read_keeps_the_bytes_before_a_held_error() -> None:
+    """A read with no size asks again after a short read and gets the error there; the
+    retry still starts with the bytes of the short one."""
+    data = _tarfile_bytes(lambda t: _add(t, "a", bytes(range(250)) * 20))
+    source = _ShortThenRaises(data, at=512 + 3000)
+    walker = TarWalker(source, seekable=False)
+    entry = walker.next_entry()
+    assert isinstance(entry, TarEntry)
+    stream = walker.open_data(entry.span())
+    with pytest.raises(OSError, match="transient"):
+        stream.read()
+    assert stream.tell() == 0
+    assert stream.read() == bytes(range(250)) * 20

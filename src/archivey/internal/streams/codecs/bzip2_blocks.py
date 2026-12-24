@@ -57,7 +57,7 @@ from __future__ import annotations
 import bz2
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 from archivey.exceptions import CorruptionError, ResourceLimitError
@@ -109,7 +109,10 @@ class Bzip2BlockStart:
     lists, not from blocks this decoder checked. Should a block be missing from that
     index, the end-of-stream CRC fails for a reason the resumed decode cannot see, so a
     mismatch hands back to a decode from the start (``ResumeReachedStreamEnd``), which
-    gives the verdict.
+    gives the verdict. It says where ``combined`` came from, not which block this is, so
+    two points for one block are equal whatever it is: a seek back to the start after
+    the standard library took over from rapidgzip decodes again the blocks the index
+    gave.
 
     ``unchecked_end``: the point starts a salvage segment (``codecs.segments``), after
     blocks that were lost. Its stream's combined CRC folds those blocks in, so it cannot
@@ -119,7 +122,7 @@ class Bzip2BlockStart:
     bit: int
     level: int
     combined: int | None
-    from_index: bool = False
+    from_index: bool = field(default=False, compare=False)
     unchecked_end: bool = False
 
 

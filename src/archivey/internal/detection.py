@@ -7,7 +7,7 @@ Detection is **magic-first** (an exact magic-byte match at the expected offset �
 ``CERTAIN``) with an extension fallback (``GUESS``). The magic and extension tables are
 not hand-maintained here: each registered backend declares its ``MAGIC`` / ``EXTENSIONS``
 as data and the detector aggregates them, so a new format becomes detectable by
-registering its backend (see ``format-detection`` and ``backend-registry``).
+registering its backend (see ``format-detection``).
 
 Detection never consumes bytes from the source: paths keep one detection handle; a
 seekable stream is restored to its **starting position** (the archive is taken to begin
@@ -136,8 +136,12 @@ from archivey.internal.diagnostics_collector import (
     DiagnosticCollector,
     collector_from_config,
 )
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+)
 from archivey.internal.logs import detection as logger
+from archivey.internal.open_names import is_plugin_name
 from archivey.internal.overrides import override
 from archivey.internal.probe_verdict import (
     PROBE_REJECTED,
@@ -172,6 +176,7 @@ from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
     ReadOnlyIOStream,
+    resolve_seek,
     source_name,
 )
 from archivey.internal.volumes import SourceItem, first_volume_for_stub, resolve_source
@@ -179,15 +184,12 @@ from archivey.types import (
     ArchiveFormat,
     ContainerFormat,
     MagicSignature,
-    PluginContainer,
-    PluginStream,
     StreamFormat,
     TrailerSignature,
 )
 
 if TYPE_CHECKING:
     from archivey.internal.streams.codecs.base import CodecId
-    from archivey.types import OptionalLibrary
 
 # Decompressed bytes the inner-container probe decodes: enough to see a TAR ``ustar``
 # signature at offset 257 (one 512-byte header block covers it). Registration keeps a
@@ -282,6 +284,9 @@ class _BoundedPeekReader(ReadOnlyIOStream):
         # Set when a read asked for bytes past ``limit`` and the window was full, so the
         # bound (not the end of the source) cut the read short.
         self.hit_limit = False
+        # The error the source raised for a peek. A decoder may let it out, translate it
+        # or drop it; it says nothing of the bytes, so the probe raises it.
+        self.source_error: OSError | None = None
 
     @override
     def readable(self) -> bool:
@@ -305,16 +310,10 @@ class _BoundedPeekReader(ReadOnlyIOStream):
     @override
     def seek(self, offset: int, whence: int = 0, /) -> int:
         self._checkClosed()
-        if whence == 0:  # SEEK_SET
-            new_pos = offset
-        elif whence == 1:  # SEEK_CUR
-            new_pos = self._offset + offset
-        elif whence == 2:  # SEEK_END — end of the bounded window, not the real source
-            new_pos = self._limit + offset
-        else:
-            raise ValueError(f"invalid whence: {whence!r}")
-        if new_pos < 0:
-            raise ValueError(f"negative seek position {new_pos}")
+        # The end is the bounded window's, not the real source's.
+        new_pos = resolve_seek(
+            offset, whence, pos=self._offset, end=lambda: self._limit
+        )
         # Cap at the bound; reads past the peeked prefix already return b"".
         self._offset = min(new_pos, self._limit)
         return self._offset
@@ -325,7 +324,7 @@ class _BoundedPeekReader(ReadOnlyIOStream):
         past_limit = n < 0 or self._offset + n > self._limit
         end = self._limit if n < 0 else min(self._offset + n, self._limit)
         if end > len(self._buf):
-            self._buf += self._peek_more(end, len(self._buf))
+            self._buf += self._peek(end)
             # Peek again while the view is short of what this read must return: a
             # drain wants all of it, and a sized read after a seek past the buffer
             # wants a byte at the offset. A peek that adds nothing is the end of the
@@ -335,7 +334,7 @@ class _BoundedPeekReader(ReadOnlyIOStream):
                 and len(self._buf) < end
                 and (n < 0 or len(self._buf) <= self._offset)
             ):
-                grown = self._peek_more(end, len(self._buf))
+                grown = self._peek(end)
                 if not grown:
                     break
                 self._buf += grown
@@ -344,6 +343,13 @@ class _BoundedPeekReader(ReadOnlyIOStream):
         chunk = bytes(self._buf[self._offset : end])
         self._offset += len(chunk)
         return chunk
+
+    def _peek(self, end: int) -> bytes:
+        try:
+            return self._peek_more(end, len(self._buf))
+        except OSError as exc:
+            self.source_error = exc
+            raise
 
 
 def _match_trailer(
@@ -377,30 +383,40 @@ def _match_trailer(
 
 
 def _is_plugin_format(fmt: ArchiveFormat) -> bool:
-    """Whether a plugin reads or decodes ``fmt``: its container or its stream is one."""
-    return isinstance(fmt.container, PluginContainer) or isinstance(
-        fmt.stream, PluginStream
+    """Whether ``fmt`` is a plugin's: its container or its stream is one.
+
+    Not for a container that a package reads and archivey's own table knows
+    (``format_table.HINTED_FORMATS``). Its signatures and extensions are archivey's
+    data, so they count whatever the policy says of the package: the file is recognised
+    and then refused."""
+    return is_plugin_name(fmt.stream) or (
+        is_plugin_name(fmt.container)
+        and get_registry().hinted_package(fmt.container) is None
     )
 
 
-def _plugin_name(fmt: ArchiveFormat) -> str:
-    """The plugin half of ``fmt``: its container, else its stream (``TOYS`` for
-    ``TOYS_GZIP``, ``TOY`` for ``TAR_TOY``)."""
-    if isinstance(fmt.container, PluginContainer):
-        return fmt.container.name
-    return fmt.stream.name
+def _provider_off(formats: FormatPolicy | None, fmt: ArchiveFormat) -> bool:
+    """Whether ``fmt`` needs the code of a provider ``formats`` bars. Every other
+    format is detected whatever the policy says, and refused after detection, so that
+    one file never reads as two things under two policies (never true for a built-in
+    format)."""
+    return formats is not None and not formats._allows_provider(fmt)
 
 
-def _plugin_off(formats: FormatPolicy | None, fmt: ArchiveFormat) -> bool:
-    """Whether ``fmt`` is a plugin format ``formats`` turns off. Built-in formats are
-    detected under every policy and refused after detection, so this is never true
-    for one."""
-    return (
-        formats is not None
-        and formats._turns_off_plugins
-        and _is_plugin_format(fmt)
-        and not formats.allows(fmt)
-    )
+def _signals_off(formats: FormatPolicy | None, fmt: ArchiveFormat) -> bool:
+    """Whether ``formats`` turns off the signals of ``fmt`` that are data and run no code:
+    a signature or an extension. A half whose signals are archivey's own data
+    (``format_table.HINTED_FORMATS``) turns none off, whoever reads it."""
+    return _is_plugin_format(fmt) and bool(_barred_owners(formats, fmt))
+
+
+def _barred_owners(
+    formats: FormatPolicy | None, fmt: ArchiveFormat
+) -> list[ContainerFormat | StreamFormat]:
+    """The halves of ``fmt`` whose signals are the data of a provider ``formats`` bars."""
+    registry = get_registry()
+    barred = formats._barred_names(fmt) if formats is not None else ()
+    return [name for name in barred if registry.hinted_package(name) is None]
 
 
 def _match_magic(
@@ -471,7 +487,7 @@ def _match_extension(
 
 
 def _probe_inner_container(
-    stream_format: StreamFormat | PluginStream,
+    stream_format: StreamFormat,
     peek_more: CandidateView,
     workspace: PrefixWorkspace | None = None,
     *,
@@ -519,6 +535,9 @@ def _probe_inner_container(
     records ``inner_tar`` as ``BUDGET_EXHAUSTED``: the answer is "not found within
     budget".
 
+    An ``OSError`` that the source raises for the probe's reads is raised, as the other
+    detection reads raise it.
+
     Returns ``None`` (deferring the determination to open time) when the codec backend is
     absent, the source is not decodable as this codec, or the decoded output carries no
     inner-container magic. An absent backend, or a decoder the probe cannot build within
@@ -531,8 +550,8 @@ def _probe_inner_container(
     (``CAPABILITY_UNAVAILABLE``), a budget that cannot cover the probe
     (``BUDGET_EXHAUSTED``).
 
-    ``formats`` leaves out what it leaves out of an uncompressed source: a plugin
-    format it turns off, judged as the pair ``(container, stream_format)``, and a probe
+    ``formats`` leaves out what it leaves out of an uncompressed source: a format of a
+    provider it bars, judged as the pair ``(container, stream_format)``, and a probe
     whose backend needs a package ``FormatPolicy._libraries_off`` lists. The off
     plugin's code does not run and its magic cannot claim the decoded bytes. When the
     probe runs with an off plugin left out, ``inner_tar`` is also recorded as
@@ -575,9 +594,15 @@ def _probe_inner_container(
         workspace=workspace,
         excluded=excluded,
     )
+    if source.source_error is not None:
+        # The source failed (or a non-blocking one had nothing ready): "no archive
+        # inside" would open an intact ``.tar.gz`` as a bare ``.gz``.
+        raise source.source_error
     found = candidates.match(head, named=named, always_probe=always_probe)
     if workspace is not None:
-        # Charged on every path: a decode that ran and then failed did the work too.
+        # Charged whenever this returns: a decode that ran and then failed did the work
+        # too. The source error raised above ends the detection, so nothing reads the
+        # receipt.
         workspace.charge_decode(
             input_bytes=source.consumed,
             output_bytes=len(head),
@@ -592,7 +617,7 @@ def _probe_inner_container(
 def _inner_probe_input_limit(
     codec: CodecId,
     workspace: PrefixWorkspace | None,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> int | None:
     """How much compressed input the inner-container probe may read, or ``None`` when
     the probe must not run.
@@ -680,10 +705,10 @@ class _InnerCandidates:
 
 
 def _inner_candidates(
-    stream_format: StreamFormat | PluginStream,
+    stream_format: StreamFormat,
     formats: FormatPolicy | None,
     workspace: PrefixWorkspace | None,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> _InnerCandidates:
     """The registry's inner-container signals for a payload of ``stream_format``.
 
@@ -692,8 +717,8 @@ def _inner_candidates(
     """
     registry = get_registry()
 
-    def kept(container: ContainerFormat | PluginContainer) -> bool:
-        return not _plugin_off(formats, ArchiveFormat(container, stream_format))
+    def kept(container: ContainerFormat) -> bool:
+        return not _provider_off(formats, ArchiveFormat(container, stream_format))
 
     inner_magic = registry.inner_magic_entries()
     # A container's checks and probes only: a codec's names no container to find here.
@@ -711,7 +736,11 @@ def _inner_candidates(
         for f, p in registry.content_probes()
         if f.container is not ContainerFormat.RAW_STREAM and f in pair_bases
     ]
-    kept_magic = [sig for sig in inner_magic if kept(sig.format.container)]
+    kept_magic = [
+        sig
+        for sig in inner_magic
+        if not _signals_off(formats, ArchiveFormat(sig.format.container, stream_format))
+    ]
     kept_checks = [(f, c) for f, c in header_checks if kept(f.container)]
     kept_probes = [(f, p) for f, p in probes if kept(f.container)]
     if workspace is not None and (
@@ -732,11 +761,11 @@ def _inner_candidates(
 def _decode_inner_head(
     codec: CodecId,
     codec_input: BinaryIO,
-    stream_format: StreamFormat | PluginStream,
+    stream_format: StreamFormat,
     *,
     view_arrived: bool,
     workspace: PrefixWorkspace | None,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> tuple[bytes, bool]:
     """Decode the first :data:`INNER_CONTAINER_PROBE_BYTES` of the payload.
 
@@ -813,7 +842,9 @@ def _decode_inner_head(
         raise_recarried(exc)  # the caller's ``on_source_read`` stopped the read
         # Not decodable as this codec, or truncated before a full block: no inner
         # container. A salvage open asks whether it was damage. A truncation is not:
-        # the probe's own bound on its input can cause one.
+        # the probe's own bound on its input can cause one. An ``OSError`` here is the
+        # codec's own (a seek it cannot make); the source's is raised by the caller
+        # (``_BoundedPeekReader.source_error``).
         if workspace is not None and workspace.salvage:
             workspace.inner_head_damaged = isinstance(
                 exc, CorruptionError
@@ -1050,7 +1081,7 @@ _ALSO_NAMES_STREAM: dict[str, StreamFormat] = {".tlz": StreamFormat.LZMA_ALONE}
 
 def _streams_named_by(
     ext_match: tuple[ArchiveFormat, str] | None,
-) -> frozenset[StreamFormat | PluginStream]:
+) -> frozenset[StreamFormat]:
     """The stream formats whose content probe the source's extension allows."""
     if ext_match is None:
         return frozenset()
@@ -1104,7 +1135,7 @@ def _resolve_single_file_or_tar(
     view that returns what has arrived (:class:`_BoundedPeekReader`).
     """
     named = None
-    if ext_match is not None and ext_match[0].stream is fmt.stream:
+    if ext_match is not None and ext_match[0].stream == fmt.stream:
         named = ArchiveFormat(ext_match[0].container, StreamFormat.UNCOMPRESSED)
     inner = (
         _probe_inner_container(
@@ -1479,7 +1510,7 @@ def _account_sfx_scan(
         workspace.record_skip("sfx_scan", TierSkipReason.BUDGET_EXHAUSTED)
 
 
-#: The PE tail probe's reads (``detection-cost``, the *tail allowance*): the end-record
+#: The PE tail probe's reads (``dev-docs/topics/detection.md`` §4.1): the end-record
 #: search span, as long as the ZIP reader's, and the fixed parts of the two records
 #: that confirm it. Literals that mirror ``zip.parser.EOCD_SEARCH_WINDOW`` and
 #: ``zip.parser.TAIL_CONFIRM_READS``, since detection imports that module only when
@@ -1548,12 +1579,12 @@ def _probe_pe_tail(
     def read_at(offset: int, length: int) -> bytes:
         if span_start <= offset and offset + length <= end:
             return span[offset - span_start : offset - span_start + length]
-        return workspace.read_at(offset, length) or b""
+        return workspace.read_near_tail(offset, length, tier="sfx_tail") or b""
 
     found = locate_classic_record(read_at, end)
     if found is None:
         return None
-    eocd_offset, record, _comment = found
+    eocd_offset, record = found.offset, found.record
     base = confirm_tail_record(read_at, eocd_offset, record, layout.overlay_start)
     if base is None:
         return None
@@ -2071,22 +2102,23 @@ def _detect_format_body(
                 workspace,
             )
 
-        raise _undetected_error(
+        error = _undetected_error(
             detection,
             probes_stopped_by=probes_stopped_by,
             leading_scan_window=leading_scan_window,
-            off_formats=candidates.off_formats,
+            off_names=candidates.off_names,
         )
+        error.unavailable_tiers = workspace.skips
+        raise error
 
 
 @dataclass(frozen=True)
 class _CandidateTables:
     """The registry's detection tables for one call, minus what ``formats`` leaves out.
 
-    A plugin format the policy turns off is not a candidate: its probe is its own
-    code, and its magic, matched in registration order, could claim a file that an
-    allowed plugin also matches. Built-in formats are candidates under every policy,
-    so their answer never depends on it.
+    A format whose provider the policy bars is not a candidate, since its probe is that
+    provider's code. ``only`` and ``exclude`` leave nothing out: the open refuses what
+    they do not allow, once detection has named it.
     """
 
     magic_entries: list[MagicSignature]
@@ -2097,8 +2129,8 @@ class _CandidateTables:
     """The tiers that lost an entry to the policy, to record as
     ``NOT_ENABLED_BY_POLICY`` once the workspace exists."""
 
-    off_formats: frozenset[ArchiveFormat]
-    """The plugin formats the policy left out, named in the final error."""
+    off_names: frozenset[str]
+    """The containers and streams of barred providers, named in the final error."""
 
 
 def _candidate_tables(
@@ -2108,27 +2140,23 @@ def _candidate_tables(
     extension_map = registry.extension_map()
     probes = registry.content_probes()
     off_near = off_far = off_extension = off_probe = False
-    off_formats: set[ArchiveFormat] = set()
-    if formats._turns_off_plugins:
-        pair_bases = [base.container for base in registry.stream_pair_bases()]
+    off_names: set[str] = set()
+    if formats.providers is not None:
 
-        def is_off(fmt: ArchiveFormat, *, signal: bool = False) -> bool:
-            # A plugin codec's magic or probe (a ``signal``) also finds each container
-            # read inside it, as gzip's finds a tarball: it stays while the policy
-            # allows the bare stream or one of those pairs, and the open refuses a bare
-            # stream the policy does not allow, as for a built-in codec. An extension
-            # names one pair, so it is judged as that pair.
-            candidates = [fmt]
-            if signal and fmt.container is ContainerFormat.RAW_STREAM:
-                candidates += [ArchiveFormat(c, fmt.stream) for c in pair_bases]
-            if all(_plugin_off(formats, c) for c in candidates):
-                off_formats.add(fmt)
-                return True
-            return False
+        def signals_off(fmt: ArchiveFormat) -> bool:
+            off = _signals_off(formats, fmt)
+            if off:
+                off_names.update(name.name for name in _barred_owners(formats, fmt))
+            return off
+
+        def is_off(fmt: ArchiveFormat) -> bool:
+            barred = formats._barred_names(fmt)
+            off_names.update(name.name for name in barred)
+            return bool(barred)
 
         kept_magic: list[MagicSignature] = []
         for e in magic_entries:
-            if not is_off(e.format, signal=True):
+            if not signals_off(e.format):
                 kept_magic.append(e)
             elif e.offset + len(e.magic) <= DETECTION_LIMIT:
                 off_near = True
@@ -2136,11 +2164,11 @@ def _candidate_tables(
                 off_far = True
         magic_entries = kept_magic
         kept_extensions = {
-            ext: fmt for ext, fmt in extension_map.items() if not is_off(fmt)
+            ext: fmt for ext, fmt in extension_map.items() if not signals_off(fmt)
         }
         off_extension = len(kept_extensions) < len(extension_map)
         extension_map = kept_extensions
-        kept_probes = [(f, p) for f, p in probes if not is_off(f, signal=True)]
+        kept_probes = [(f, p) for f, p in probes if not is_off(f)]
         off_probe = len(kept_probes) < len(probes)
         probes = kept_probes
     excluded = formats._libraries_off
@@ -2173,7 +2201,7 @@ def _candidate_tables(
         if left_out
     )
     return _CandidateTables(
-        magic_entries, extension_map, probes, off_tiers, frozenset(off_formats)
+        magic_entries, extension_map, probes, off_tiers, frozenset(off_names)
     )
 
 
@@ -2422,11 +2450,12 @@ def _self_checking_header(detection: _DetectionPass) -> FormatInfo | None:
     field had to hold, so a later read failure is not stamped as probe-only. A window
     too short for the block is recorded, as the magic tiers record theirs.
     """
+    workspace = detection.workspace
     budget = detection.budget
     header_checks = detection.registry.header_checks()
     if header_checks:
         _record_tier_limit(
-            detection.workspace,
+            workspace,
             "header_check",
             enabled=budget.max_prefix_bytes > 0,
             covered=budget.max_prefix_bytes >= HEADER_CHECK_BYTES,
@@ -2444,9 +2473,10 @@ def _self_checking_header(detection: _DetectionPass) -> FormatInfo | None:
                     check_fmt,
                     DetectionConfidence.PROBABLE,
                     "content_probe",
-                    detection.peek_more,
+                    workspace.candidate_view(0, arrived=workspace.forward_only),
                     ext_match=detection.ext_match,
-                    workspace=detection.workspace,
+                    workspace=workspace,
+                    view_arrived=workspace.forward_only,
                     always_probe=detection.always_probe,
                     formats=detection.formats,
                 ),
@@ -2650,7 +2680,7 @@ def _undetected_error(
     *,
     probes_stopped_by: str | None,
     leading_scan_window: int,
-    off_formats: frozenset[ArchiveFormat],
+    off_names: frozenset[str],
 ) -> FormatDetectionError:
     """The :class:`FormatDetectionError` that ends a pass no step answered.
 
@@ -2693,13 +2723,22 @@ def _undetected_error(
             f"first {leading_scan_window} bytes behind other data either; for one "
             "further in, pass format=."
         )
-    if off_formats:
+    if off_names:
         # Added to the advice above, not in its place: the file may be one of the
         # formats that advice reaches, and only the policy reaches an off plugin.
-        # Each plugin once, not each compressed pair it reads.
-        names = ", ".join(sorted({_plugin_name(f) for f in off_formats}))
+        # Each barred half, not each pair: the other half of a pair may be allowed.
+        names = ", ".join(sorted(off_names))
         message += (
-            f" ArchiveyConfig.formats turns off the plugin formats {names}, so "
-            "they were not tried."
+            f" ArchiveyConfig.formats bars the providers of the plugin formats {names} "
+            "(providers=), so they were not tried."
+        )
+    # Imported here: only this error asks.
+    from archivey.internal.autoload import with_problems
+
+    if unread := with_problems():
+        have = "package {} has" if len(unread) == 1 else "packages {} have"
+        message += (
+            f" The installed {have.format(', '.join(unread))} formats archivey could "
+            "not add, and archivey.formats.list_providers() says why."
         )
     return FormatDetectionError(message, archive_name=name)

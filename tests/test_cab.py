@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 from pathlib import Path
+from typing import BinaryIO
 
 import pytest
 
@@ -17,6 +18,7 @@ from archivey import (
     ArchiveFormat,
     ArchiveyConfig,
     ArchiveyError,
+    ArchiveyUsageError,
     CorruptionError,
     DiagnosticCode,
     DiagnosticPolicy,
@@ -26,9 +28,9 @@ from archivey import (
     detect_format,
     open_archive,
 )
-from archivey.config import DecoderLimits
+from archivey.config import DecoderLimits, ListingLimits
 from archivey.cost import AccessCost
-from archivey.diagnostics import UnexpectedNameDuplicateContext
+from archivey.diagnostics import ArchiveEofContext, UnexpectedNameDuplicateContext
 from archivey.exceptions import DiagnosticRaisedError
 from archivey.internal import kernels
 from archivey.internal.backends import cab_reader
@@ -54,6 +56,7 @@ from tests.cab_util import (
     write_cab,
 )
 from tests.kernels_util import use_python_twin
+from tests.streams_util import ShortReadBytesIO
 
 LIBARCHIVE = Path(__file__).parent / "fixtures" / "external" / "cab_libarchive"
 _RNG = random.Random(7)
@@ -273,10 +276,100 @@ def test_stored_blocks_before_a_member_are_not_read(
         assert min(payloads) == first
 
 
-def test_reserve_areas_are_skipped() -> None:
-    raw = write_cab(FILES, [CabFolder("mszip")], reserve=(20, 3, 5))
+@pytest.mark.parametrize("method", ["none", "mszip", "lzx"])
+@pytest.mark.parametrize("data_reserve", [1, 5, 8])
+def test_reserve_areas_are_skipped(method: str, data_reserve: int) -> None:
+    # A block's checksum covers its reserve area, which is not part of its data.
+    raw = write_cab(FILES, [CabFolder(method)], reserve=(20, 3, data_reserve))
     with open_archive(io.BytesIO(raw)) as reader:
         assert reader.read("blob.bin") == BLOB
+        assert reader.get("blob.bin").verified is Verification.CHECKSUM
+
+
+def _signed(signature: bytes, *, gap: bytes = b"", marker: int = 0x00100000) -> bytes:
+    """A cabinet signed as signtool and osslsigncode sign one: the header's 20-byte
+    reserve area gives the place and length of the signature after the cabinet."""
+    raw = bytearray(write_cab(FILES, reserve=(20, 0, 0)))
+    struct.pack_into("<IIIQ", raw, 40, marker, len(raw) + len(gap), len(signature), 0)
+    return bytes(raw) + gap + signature
+
+
+def _trailing(raw: bytes | BinaryIO) -> list[int]:
+    source = io.BytesIO(raw) if isinstance(raw, bytes) else raw
+    with open_archive(source) as reader:
+        assert reader.read("docs/text.txt") == TEXT
+        records = reader.diagnostics.retained
+    offsets = []
+    for record in records:
+        assert record.code is DiagnosticCode.ARCHIVE_TRAILING_DATA
+        assert isinstance(record.context, ArchiveEofContext)
+        assert record.context.format == "cab"
+        offsets.append(record.context.observed_bytes)
+    return offsets
+
+
+def test_bytes_after_the_cabinet_are_reported() -> None:
+    raw = write_cab(FILES)
+    assert _trailing(raw + bytes(600)) == []
+    assert _trailing(raw + bytes(600) + b"JUNK") == [600]
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with pytest.raises(DiagnosticRaisedError):
+        open_archive(io.BytesIO(raw + b"JUNK"), config=strict)
+
+
+@pytest.mark.parametrize("method", ["none", "mszip"])
+@pytest.mark.parametrize("sized", [True, False], ids=["size-known", "size-unknown"])
+def test_a_wrong_cabinet_size_neither_hides_nor_invents_trailing_data(
+    method: str, sized: bool
+) -> None:
+    raw = bytearray(write_cab(FILES, [CabFolder(method)]))
+    for size in (0, 0x40, len(raw) - 1, len(raw) + 100, 0xFFFFFFFF):
+        struct.pack_into("<I", raw, 8, size)
+        for tail, expected in ((b"", []), (bytes(9), []), (b"\0\0JUNK", [2])):
+            data = bytes(raw) + tail
+            source = io.BytesIO(data) if sized else ShortReadBytesIO(data)
+            assert _trailing(source) == expected, (size, tail)
+
+
+def test_the_check_for_trailing_data_raises_no_limit() -> None:
+    raw = write_cab([CabFile("a", bytes(200_000))], [CabFolder("none")])
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=1000))
+    with open_archive(io.BytesIO(raw + b"JUNK"), config=config) as reader:
+        (record,) = reader.diagnostics.retained
+        assert record.code is DiagnosticCode.ARCHIVE_TRAILING_DATA
+        with pytest.raises(ResourceLimitError):
+            reader.read("a")
+
+
+def test_a_cut_cabinet_has_no_trailing_data() -> None:
+    raw = write_cab(
+        [CabFile("a", random.Random(1).randbytes(100_000))], [CabFolder("none")]
+    )
+    for cut in (*range(1, 40), 32_769, 32_776, 32_780, 40_000):
+        with open_archive(io.BytesIO(raw[:-cut])) as reader:
+            assert [m.name for m in reader.members()] == ["a"]
+            assert reader.diagnostics.total_count == 0
+            with pytest.raises(TruncatedError):
+                reader.read("a")
+
+
+def test_the_signature_of_a_signed_cabinet_is_not_trailing_data() -> None:
+    assert _trailing(_signed(b"PKCS7")) == []
+    # Only the span the header gives is the signature's.
+    assert _trailing(_signed(b"PKCS7") + b"JUNK") == [5]
+    assert _trailing(_signed(b"PKCS7", gap=b"\0\0gap")) == [2]
+    assert _trailing(_signed(b"PKCS7", marker=1)) == [0]
+
+
+def test_damage_in_a_block_reserve_fails_its_checksum() -> None:
+    raw = bytearray(write_cab(FILES, [CabFolder("mszip")], reserve=(0, 0, 8)))
+    (start,) = struct.unpack_from("<I", raw, 40)
+    raw[start + 8] ^= 1
+    with (
+        open_archive(io.BytesIO(bytes(raw))) as reader,
+        pytest.raises(CorruptionError, match="checksum"),
+    ):
+        reader.read("docs/text.txt")
 
 
 def test_several_folders() -> None:
@@ -407,13 +500,6 @@ def test_the_reader_checksum_matches_the_word_by_word_one() -> None:
         seed = rng.getrandbits(32)
         assert cab_reader._checksum(data) == oracle_checksum(data)
         assert cab_reader._checksum(data, seed) == oracle_checksum(data, seed)
-
-
-@pytest.mark.parametrize("flag", [1, 2])
-def test_a_cabinet_set_is_refused(flag: int) -> None:
-    raw = write_cab(FILES, [CabFolder("none")], flags=flag, set_names=b"x\0y\0")
-    with pytest.raises(UnsupportedFeatureError, match="set"):
-        open_archive(io.BytesIO(raw))
 
 
 def test_quantum_lists_but_does_not_read() -> None:
@@ -592,6 +678,80 @@ def test_a_cut_cabinet(case: str) -> None:
         open_archive(io.BytesIO(raw[: _file_record(raw) + 20])) as reader,
     ):
         reader.members()
+
+
+class _FailsOnce(io.BytesIO):
+    """A source whose read number ``fail_at`` raises, once."""
+
+    fail_at = 0
+    reads = 0
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self.reads += 1
+        if self.reads == self.fail_at:
+            raise OSError("the source failed once")
+        return super().read(size)
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["whole", "cut-after-the-member"])
+@pytest.mark.parametrize("case", ["stored", "mszip", "lzx-16"])
+def test_a_read_repeated_after_the_source_failed_goes_on_where_it_was(
+    case: str, cut: bool
+) -> None:
+    """No block is passed over and no byte dropped, whichever source read fails: a
+    cabinet's members have no digest, so nothing else would tell. In the cut cabinet the
+    LZX decoder does not know the folder's size and is told each frame's."""
+    raw = _case(case)
+    if cut:
+        raw = raw[: len(raw) - 5000]
+    failed = 0
+    for fail_at in range(1, 100):
+        source = _FailsOnce(raw)
+        with open_archive(source, format="cab") as reader:
+            member = reader.members()[0]
+            source.reads, source.fail_at = 0, fail_at
+            data = b""
+            raised = False
+            try:
+                stream = reader.open(member)
+            except OSError:
+                continue
+            with stream:
+                while True:
+                    try:
+                        piece = stream.read(50_000)
+                    except OSError:
+                        raised = True
+                        continue
+                    if not piece:
+                        break
+                    data += piece
+        assert data == TEXT, fail_at
+        failed += raised
+        if source.reads < fail_at:
+            break
+    assert failed > 1
+
+
+@pytest.mark.parametrize("damaged", [False, True], ids=["cut", "cut-and-damaged"])
+def test_after_a_failed_lzx_read_a_seek_reads_on_and_the_error_comes_again(
+    damaged: bool,
+) -> None:
+    """In a cut cabinet the LZX decoder is told each frame's size, and it refuses to be
+    told with a plain ``ValueError`` after an error or while a frame waits for input."""
+    raw = bytearray(_lzx_unchecked()[:-20_000])
+    if damaged:
+        raw[_data_start(bytes(raw)) + 8 + 20_093] ^= 0x55
+    with (
+        open_archive(io.BytesIO(bytes(raw)), seekable_members=True) as reader,
+        reader.open("docs/text.txt") as stream,
+    ):
+        for position in (0, 18_690, 0, 5):
+            stream.seek(position)
+            with pytest.raises(CorruptionError):
+                stream.read()
+            stream.seek(position)
+            assert stream.read(10) == TEXT[position : position + 10]
 
 
 @pytest.mark.parametrize("seed", range(40))
@@ -1278,15 +1438,38 @@ def test_a_name_listed_three_times_keeps_the_last_current() -> None:
     ]
 
 
-def test_a_name_listed_twice_after_normalization_is_reported() -> None:
-    # Names are compared as the listing presents them: "a\\b" and "a/b" are one.
+def test_two_spellings_of_one_name_are_an_ordinary_duplicate() -> None:
+    # Microsoft's Visual C++ 2010 installer lists one file so. Only the same stored
+    # bytes are what no writer makes, so STRICT reads this cabinet.
     raw = write_cab(
-        [CabFile("a\\b", b"one"), CabFile("a/b", b"two")], [CabFolder("none")]
+        [
+            CabFile(".\\.\\.\\UiInfo.xml", b"one"),
+            CabFile(".\\.\\.\\.\\UiInfo.xml", b"two"),
+        ],
+        [CabFolder("none")],
+    )
+    strict = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with open_archive(io.BytesIO(raw), config=strict) as reader:
+        earlier, later = reader.members()
+        assert reader.read("UiInfo.xml") == b"two"
+    assert [m.name for m in (earlier, later)] == ["UiInfo.xml"] * 2
+    assert (earlier.is_current, later.is_current) == (False, True)
+    assert [d.code for d in later.diagnostics] == [DiagnosticCode.MEMBER_NAME_DUPLICATE]
+
+
+def test_a_stored_name_repeated_past_another_spelling_is_reported() -> None:
+    # The entry between the two has the same name in the listing, not in the table.
+    raw = write_cab(
+        [CabFile("a\\b", b"1"), CabFile("a/b", b"2"), CabFile("a\\b", b"3")],
+        [CabFolder("none")],
     )
     with open_archive(io.BytesIO(raw)) as reader:
-        (_, later) = reader.members()
-    assert DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED in [
-        d.code for d in later.diagnostics
+        members = reader.members()
+    unexpected = DiagnosticCode.MEMBER_NAME_DUPLICATE_UNEXPECTED
+    assert [unexpected in [d.code for d in m.diagnostics] for m in members] == [
+        False,
+        False,
+        True,
     ]
 
 
@@ -1895,3 +2078,62 @@ def test_lzx_a_block_header_fed_byte_by_byte_is_read_once() -> None:
     whole, by_byte = counts
     # Each stall reads at most the one symbol it stopped in again.
     assert by_byte < 2 * whole, counts
+
+
+def test_an_lzx_folder_with_no_block_left_is_truncated() -> None:
+    raw = write_cab([CabFile("a", b"x" * 50)], [CabFolder("lzx")])
+    with (
+        open_archive(io.BytesIO(raw[:-20])) as reader,
+        pytest.raises(TruncatedError),
+    ):
+        reader.read("a")
+    # Cut before the folder's only block header.
+    cut = raw[: raw.index(b"a\0", 36) + 4]
+    with (
+        open_archive(io.BytesIO(cut)) as reader,
+        pytest.raises(TruncatedError, match="ends inside folder 0"),
+    ):
+        reader.read("a")
+
+
+def test_a_read_after_an_interrupted_lzx_decode_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The interrupt stops the Python decoder with its state half written back, and a
+    cabinet has no checksum over the decoded data to catch what comes after."""
+    rng = random.Random(1)
+    words = [rng.randbytes(rng.randint(3, 9)) for _ in range(300)]
+    data = b"".join(rng.choice(words) for _ in range(20_000))[:90_000]
+    raw = write_cab([CabFile("a.bin", data)], [CabFolder("lzx", window_bits=16)])
+    use_python_twin(monkeypatch, "lzx")
+
+    real = lzx_decoder.LzxDecoder._slow_fill
+    calls = 0
+
+    def interrupted(
+        self: lzx_decoder.LzxDecoder, bits: int, nbits: int, buf: bytearray, pos: int
+    ) -> tuple[int, int, bytearray, int]:
+        # The signal arrives while the hot loop refills its bits.
+        nonlocal calls
+        calls += 1
+        filled = real(self, bits, nbits, buf, pos)
+        if calls == 1:
+            raise KeyboardInterrupt
+        return filled
+
+    with (
+        open_archive(io.BytesIO(raw), seekable_members=True) as archive,
+        archive.open("a.bin") as stream,
+    ):
+        assert stream.read(1000) == data[:1000]
+        monkeypatch.setattr(lzx_decoder.LzxDecoder, "_slow_fill", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            stream.read()
+        # What was decoded before the interrupt is still there, and nothing after it.
+        assert stream.read(20_000) == data[1000:21_000]
+        for n in (20_000, -1):
+            with pytest.raises(ArchiveyUsageError, match="interrupted"):
+                stream.read(n)
+        # A seek back opens the folder again, with a new decoder.
+        stream.seek(0)
+        assert stream.read() == data

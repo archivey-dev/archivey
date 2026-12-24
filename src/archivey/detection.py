@@ -15,7 +15,8 @@ from typing import Literal
 
 from archivey.detection_cost import DetectionCostReceipt, TierSkip
 from archivey.diagnostics import DiagnosticSummary
-from archivey.types import ArchiveFormat, PluginContainer, PluginStream
+from archivey.internal.open_names import is_plugin_name
+from archivey.types import ArchiveFormat
 
 __all__ = ["DetectionConfidence", "FormatInfo"]
 
@@ -131,8 +132,8 @@ class FormatInfo:
     nothing else matched and the name has no known extension. So an answer from the
     name (``detected_by="extension"``) did no search on a file whose first bytes give
     no such cue, and on an executable it comes only after a search that was turned
-    off or found nothing. The ZIP, 7z, RAR, LHA and ARJ readers then find an archive
-    behind a prefix themselves."""
+    off or found nothing. The ZIP, 7z, RAR, LHA, ARJ and CAB readers then find an
+    archive behind a prefix themselves."""
 
     payload_end: int | None = None
     """Where the archive's region of the source ends, when detection identified what
@@ -143,12 +144,19 @@ class FormatInfo:
     total size of the source is not known."""
 
     @property
-    def from_plugin(self) -> bool:
-        """Whether ``format`` is one a plugin added (``archivey.formats``), not a
-        built-in one: its container or its compression stream. A plugin's parser or
-        decoder is not covered by archivey's limits, so a caller that reads untrusted
-        input can refuse such a format. Experimental, with ``archivey.formats``: any
-        release may change it."""
-        return isinstance(self.format.container, PluginContainer) or isinstance(
-            self.format.stream, PluginStream
-        )
+    def provider(self) -> str | None:
+        """The distribution that ships the code for ``format``: ``"archivey"`` for a
+        built-in one, else the ``provider=`` its plugin was registered with, or
+        ``None`` when it named none. For a plugin's container inside a compression
+        stream it is the container's, and for a built-in container inside a plugin's
+        stream it is the stream's. When the two come from two plugins it names the
+        container's only; ``FormatPolicy(providers=)`` checks both.
+
+        A plugin's parser or decoder is not covered by archivey's limits, so a caller
+        that reads untrusted input can refuse a format from elsewhere, or keep its
+        code from running at all with ``FormatPolicy(providers=)``."""
+        from archivey.internal.registry import get_registry
+
+        fmt = self.format
+        name = fmt.container if is_plugin_name(fmt.container) else fmt.stream
+        return get_registry().provider_of(name)

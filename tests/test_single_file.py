@@ -964,7 +964,7 @@ def test_truncated_gzip_raises_truncated() -> None:
 
 
 def test_truncation_is_caught_as_corruption() -> None:
-    # The error-handling spec's row: data that ends early raises TruncatedError, and
+    # topics/errors.md's row: data that ends early raises TruncatedError, and
     # ``except CorruptionError`` catches it.
     assert issubclass(TruncatedError, CorruptionError)
     full = gzip.compress(b"streamed payload" * 1000)
@@ -1085,7 +1085,8 @@ def test_xz_seek_across_blocks_through_open_archive(tmp_path: Path) -> None:
 
 # ---------------------------------------------------------------------------
 # Open-time validation: a source that is not decodable as the claimed codec raises
-# from open_archive, not from a later read (format-single-file-compressors).
+# from open_archive, not from a later read (dev-docs/formats/single-file.md,
+# Guarantees).
 # ---------------------------------------------------------------------------
 
 

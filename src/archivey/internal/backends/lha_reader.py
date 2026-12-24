@@ -45,6 +45,7 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Protocol
 
+from archivey.cost import ListingCost
 from archivey.diagnostics import (
     ArchiveEofContext,
     DiagnosticCode,
@@ -658,7 +659,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
     """One open LHA archive."""
 
     # LHA has no index: listing reads each header and seeks past its member's data.
-    member_list_upfront = False
+    listing_cost = ListingCost.REQUIRES_SCANNING
 
     def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
         source = _payload(source)
@@ -822,7 +823,6 @@ class LhaReader(_Headers, IndexedReader[_Location]):
         elif method == _DIRECTORY:
             member_type = MemberType.DIRECTORY
         else:
-            special = None
             if mode is not None and file_type not in _NOT_SPECIAL:
                 _, special = unix_member_type(mode, has_data=True)
             if special is not None and not header.size:
@@ -1286,7 +1286,7 @@ def _payload(source: ReaderSource) -> ReaderSource:
     if scan.hit is None:
         if head[:1] == b"\0":
             return source  # an empty archive, which lists no members
-        raise scan_miss_error("LHA", scan)
+        raise scan_miss_error("an LHA", scan)
     return rebased_source(source, scan.hit.candidate_origin)
 
 

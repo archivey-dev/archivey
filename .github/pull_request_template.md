@@ -1,3 +1,7 @@
+<!-- Title: `[type] Area: what changes`, such as "[fix] ISO: read a damaged UDF directory".
+Types: fix, feature, speed, cleanup, move, docs, test, ci, deps, release; `!` after the
+type when it breaks callers. CONTRIBUTING.md §Pull request titles has the rule. -->
+
 ## For dummies
 
 <!-- Goes first, and is written for someone who uses archives but has not read this code,
@@ -66,6 +70,6 @@ ruling of theirs. -->
 
 - [ ] The change follows [CONTRIBUTING.md](https://github.com/archivey-dev/archivey/blob/main/CONTRIBUTING.md): its coding and testing rules and its gates.
 - [ ] A bug fix comes with a test that fails without the fix.
-- [ ] The user docs (`docs/`) and the specs (`openspec/`) match the new behaviour, or the change does not touch them.
+- [ ] The user docs (`docs/`) and the handbook (`dev-docs/`) match the new behaviour, or the change does not touch them.
 - [ ] A `CHANGELOG.md` edit is under `## [Unreleased]`, fits its sections, and merges into the line on the same topic when one exists, or the change has none. A plain bug fix needs no line: the release counts it in the shared Fixed line.
-- [ ] A change in behaviour that needs a minor release (see "Versioning and stability" in [How it is built](https://archivey-dev.github.io/archivey/how-it-is-built/)) has the `needs-minor` label, or the change has none.
+- [ ] A change in behaviour that needs a minor release (see [Versioning and stability](https://archivey-dev.github.io/archivey/versioning/)) has the `needs-minor` label, or the change has none.

@@ -38,6 +38,7 @@ from archivey.internal.overrides import override
 from archivey.terminal import escape_control_chars
 
 if TYPE_CHECKING:
+    from archivey.detection_cost import TierSkip
     from archivey.diagnostics import Diagnostic, ExtractionReport
     from archivey.types import ArchiveFormat, MemberType, MissingComponent
 
@@ -199,6 +200,21 @@ class FormatDetectionError(OpenError):
     The second case is ``open_stream()`` on a container such as a ZIP: detection
     succeeded, but the source is not a single-file compressed stream.
     """
+
+    unavailable_tiers: tuple[TierSkip, ...] = ()
+    """The detection steps that were skipped or cut short, each a
+    :class:`~archivey.detection_cost.TierSkip` with its reason, as
+    :attr:`FormatInfo.unavailable_tiers <archivey.detection.FormatInfo.unavailable_tiers>`
+    lists them for a format that was found.
+
+    With a ``BUDGET_EXHAUSTED`` one, a larger ``ArchiveyConfig.detection_budget`` may
+    find the format. With a ``CAPABILITY_UNAVAILABLE`` one, a step could not
+    run on this source or under these limits: a source that can seek, or a larger
+    ``DecoderLimits.max_decoder_memory``, may.
+    With neither, the search the settings ask for was complete, for the packages that
+    are installed and allowed: a probe that lacks its package answers no and is not
+    listed. :func:`~archivey.format_availability` names the missing packages.
+    Empty when a format was detected and this call cannot use it."""
 
 
 class StreamNotSeekableError(OpenError):
@@ -413,11 +429,11 @@ class ResourceUnavailableError(ResourceLimitError):
     :class:`~archivey.config.ProcessIsolation` runs only in a child process cannot
     have one (a frozen application, a refused spawn), when a helper program such as
     ``unrar`` or ``unar`` cannot start because the system has no file descriptor,
-    memory or process slot for it, when a PPMd decoder process
-    cannot allocate the member's model (a container memory limit), and when a volume
-    file cannot be opened because the process is out of file descriptors. The data may
-    be valid: read it again with more memory, more descriptors, or where child
-    processes can start. Raising a limit in the config does not help.
+    memory or process slot for it, when no thread can start to run one, when a PPMd
+    decoder process cannot allocate the member's model (a container memory limit), and
+    when a volume file cannot be opened because the process is out of file descriptors.
+    The data may be valid: read it again with more memory, more descriptors, or where
+    child processes can start. Raising a limit in the config does not help.
 
     A subclass of :class:`ResourceLimitError`, so code that catches that type catches
     this one too.

@@ -937,21 +937,22 @@ the rulings above.
   for an old spelling: a command-line user has no Python call site to attribute a
   `DeprecationWarning` to. The text it prints for people may change in a
   minor release. A minor release may add a verb, which then wins over a file of that
-  name; `archivey list <path>` and `./<path>` always reach the file (`cli` spec).
+  name; `archivey list <path>` and `./<path>` always reach the file
+  (`dev-docs/topics/cli.md`).
 - `archivey.internal` is not public and changes freely.
 - The plugin interface is experimental and outside this rule: `archivey.formats` and the
-  names that exist only for it (`PluginContainer`, `PluginStream`,
-  `FormatPolicy.replace`, `FormatInfo.from_plugin`) may change or go in any release,
-  with no deprecation release (maintainer, 2026-10-31: it should not freeze before
-  the maintainer has reviewed it closely). `scripts/checks/api_surface.py` `EXPERIMENTAL`
-  lists them, and `release.py notes` does not ask for a minor for a line whose own
-  name is one of them.
-  A stable signature that only mentions one (`FormatPolicy`'s constructor with
-  `replace=`, `ArchiveFormat`'s `container` field typed `ContainerFormat |
-  PluginContainer`) still shows as a minor; the maintainer judges that change.
-  `FormatPolicy.plugins` stays stable (maintainer, 2026-10-31): a switch that refuses
-  plugin formats keeps working whatever happens to the interface it refuses. Declaring
-  the interface stable is the maintainer's call.
+  name that exists only for it (`FormatPolicy.replace`) may change or go in any release,
+  with no deprecation release (maintainer, 2026-10-31: it should not freeze before the
+  maintainer has reviewed it closely). `scripts/checks/api_surface.py` `EXPERIMENTAL`
+  lists them, and `release.py notes` does not ask for a minor for a line whose own name
+  is one of them. A stable signature that only mentions one (`FormatPolicy`'s
+  constructor with `replace=`) still shows as a minor; the maintainer judges that
+  change. `FormatPolicy.providers` is stable: `providers={"archivey"}`, which refuses
+  every plugin, keeps working whatever happens to the interface it refuses. It replaces
+  `plugins=`, which stays as a deprecated spelling until the next minor release (ruling
+  R2, maintainer, 2026-11-26, which supersedes the 2026-10-31 rule that
+  `FormatPolicy.plugins` stays stable). Declaring the interface stable is the
+  maintainer's call.
 - The verification level is experimental too, on the same terms: `Verification`,
   `ArchiveStream.verified` and `ArchiveStream.verifiable` may change or be removed in any
   release (maintainer, 2026-11-01: the levels are still confusing and need a redesign,
@@ -959,7 +960,7 @@ the rulings above.
   checksum). `EXPERIMENTAL` lists them. The checks themselves are not experimental: a
   failed check raises as it always did.
 
-Public docs: `docs/how-it-is-built.md` §Versioning and stability.
+Public docs: `docs/versioning.md`.
 
 **Why.** 1.0 waits until early users have run archivey for a while (maintainer,
 2026-10-21), so those users are who the 0.x line serves. A warning release keeps their
