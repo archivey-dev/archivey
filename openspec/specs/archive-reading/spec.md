@@ -1287,7 +1287,10 @@ Backends SHALL apply the strongest signal reachable, in this order:
 
 1. **Cheap key check** — an O(1) test that confirms the *key* without decoding payload
    data. Confirms only at ≥ 2⁻³²; SHALL NOT reject on its own where a format permits
-   writers to vary the bytes it inspects.
+   writers to vary the bytes it inspects. Where the bytes are padding, which the format
+   gives no value, and another candidate may be tried, it SHALL run after rungs 2 and 3,
+   and only for a candidate they left `INCONCLUSIVE`: a crafted archive can make a wrong
+   candidate pass it.
 2. **Integrity anchor** — a stored checksum over a decodable prefix of the unit. The
    **earliest sufficient** anchor SHALL be used, and a plan SHALL stop once
    checksum-verified bytes reach 4; a shorter verified prefix carries less than 32 bits
@@ -2465,15 +2468,16 @@ archivey started (the RAR volume feeder) SHALL NOT call it: the latest such repo
 be kept and delivered on the caller's next read of the archive or of the member being
 read. Reports in between are merged, so `requests` may skip numbers and a request may
 lack its pair of calls; the once-before, once-after rule and the calls as an HTTP answer
-comes in apply to requests sent from a caller's thread. Bytes that an external program
-(`unrar`) or the RAR backend reads from volume paths directly are outside this
-requirement. An exception it raises SHALL propagate out of the read that called it,
-unchanged; every later read of the file SHALL raise it again, bytes served from a cache
-or a replay included, and an extraction or verification that goes on past a member's
-error SHALL stop on it instead. A reader opened with `parent=` SHALL report to the
-callback its call passes, or else to its parent's, with or without a `config=` of its
-own, with `nest_level` one more than its parent's; a member stream opened without
-`parent=` is a source of its own and
+comes in apply to requests sent from a caller's thread. What a decoder process had read
+ahead when its member stream closed SHALL be reported with the next read of the archive,
+if there is one. Bytes that an external program (`unrar`) or the RAR backend reads from
+volume paths directly are outside this requirement. An exception it raises SHALL
+propagate out of the read that called it, unchanged; every later read of the file SHALL
+raise it again, bytes served from a cache or a replay included, and an extraction or
+verification that goes on past a member's error SHALL stop on it instead. A reader
+opened with `parent=` SHALL report to the callback its call passes, or else to its
+parent's, with or without a `config=` of its own, with `nest_level` one more than its
+parent's; a member stream opened without `parent=` is a source of its own and
 SHALL report at `nest_level` 0. A split set found beside a stub, and the track files of
 a `.cue` sheet, SHALL report as the file they stand in for. `position` and `read_start`
 SHALL count from the start of the file, also when a stream is opened where the caller

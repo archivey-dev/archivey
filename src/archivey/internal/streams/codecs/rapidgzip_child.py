@@ -181,9 +181,9 @@ _REPORTED_TYPES: dict[str, type[Exception]] = {
 class RapidgzipChildStartError(RuntimeError):
     """No working rapidgzip child process could be started.
 
-    The spawn failed (a sandbox that refuses ``fork``/``exec``, a process cap), or the
-    child could not import rapidgzip. The codec layer reports it as
-    ``ResourceLimitError``.
+    The spawn failed (a sandbox that refuses ``fork``/``exec``, a process cap), the
+    child ended before its first reply (``sys.executable`` is not Python), or it could
+    not import rapidgzip. The codec layer reports it as ``ResourceUnavailableError``.
     """
 
 
@@ -475,6 +475,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
     # Read by close(), which also runs on an instance whose __init__ never started.
     _pool: RapidgzipChildPool | None = None
     _pid: int | None = None
+    _region_reports: tuple[RegionReport, ...] = ()
 
     def __init__(
         self,
@@ -528,6 +529,9 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         self._served = 0
         # Whether the child's death was a crash on the data (``crashed_on_data``).
         self._crashed = False
+        # Whether the child has sent anything. One that ends before it does never
+        # started (``_child_died``).
+        self._answered = False
         # Whether something outside the decoder ended the child (``outside_death``):
         # every error built from ``_death`` is then marked as no verdict on the data.
         self._outside_death = False
@@ -552,7 +556,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
         self._region_checks: tuple[Callable[[], None], ...] = ()
         # Where the child's reads of a file region are reported (``on_source_read``),
         # and the reads it noted that are not reported yet, as (end, count).
-        self._region_reports: tuple[RegionReport, ...] = ()
+        self._region_reports = ()
         self._noted: list[tuple[int, int]] = []
         pass_fds: tuple[int, ...] = ()
         if isinstance(source, (str, os.PathLike)) or os.name != "posix":
@@ -597,6 +601,7 @@ class RapidgzipChildStream(ReadOnlyIOStream):
                 reused = self._pool.take(bzip2, region.fd)
         if reused is not None:
             proc, stderr, self._served = reused
+            self._answered = True
         else:
             proc, stderr = self._spawn(argv, pass_fds)
         self._proc, self._stderr = proc, stderr
@@ -732,10 +737,13 @@ class RapidgzipChildStream(ReadOnlyIOStream):
             return None
         while True:
             frame = self._read_frame()
+            if frame is not None:
+                self._answered = True
             if frame is None or frame[0] in (OK, ERR):
                 return frame
             if frame[0] == RANGE_READ:
-                # Reported by the next read() that returns, never in mid-exchange.
+                # Reported when the current read() or seek() returns, never in
+                # mid-exchange.
                 self._noted.extend(RANGE_READ_RECORD.iter_unpack(frame[2]))
                 continue
             self._answer_source(*frame)
@@ -877,7 +885,10 @@ class RapidgzipChildStream(ReadOnlyIOStream):
 
         timer = threading.Timer(REAP_TIMEOUT, kill)
         timer.daemon = True
-        timer.start()
+        try:
+            timer.start()
+        except RuntimeError:
+            return False  # no thread can start, so nothing would bound the wait
         try:
             frame = self._exchange(RESET, 0, b"")
         finally:
@@ -937,6 +948,11 @@ class RapidgzipChildStream(ReadOnlyIOStream):
                 f"Error reading {label} stream: the rapidgzip decoder process crashed "
                 f"on it ({how}{reason})"
             )
+        elif not self._answered:
+            # As ``DecoderChild._death_from``: the program run as the interpreter may
+            # not be Python. The child asked for none of the source.
+            cls = RapidgzipChildStartError
+            message = f"the rapidgzip decoder process exited before replying ({how})"
         else:
             # Not a crash on the data: something outside the decoder ended the child.
             cls, message = outside_death(
@@ -1151,7 +1167,8 @@ class RapidgzipChildStream(ReadOnlyIOStream):
     def _report_noted(self) -> None:
         """Report the child's reads of the file region (``on_source_read``), on the
         caller's thread, between two exchanges. What the callback raises propagates,
-        and stops every later call (``region.checks``)."""
+        and stops every later call (``region.checks``). So a caller of this has put
+        the stream's state in order first."""
         noted, self._noted = self._noted, []
         for end, count in noted:
             for report in self._region_reports:
@@ -1282,6 +1299,8 @@ class RapidgzipChildStream(ReadOnlyIOStream):
             if self._death is not None:
                 self._pos = None
             raise
+        if self._noted:
+            self._report_noted()
         return position
 
     def decode_to(self, target: int) -> int:
@@ -1386,6 +1405,12 @@ class RapidgzipChildStream(ReadOnlyIOStream):
                 raise
             if not released:
                 self._stop()
+            # What the child read ahead since its last reply goes with the next read of
+            # the archive: a close, which a collected stream runs too, calls no caller
+            # code.
+            for report in self._region_reports:
+                for end, count in self._noted:
+                    report.read_later(end, count)
         finally:
             self._source = None
             try:
