@@ -320,8 +320,8 @@ the full stub matrix is task 4.3 of `prefixed-archive-detection`.
 
 ## 9. References
 
-- Specs: [`format-detection`](../../openspec/specs/format-detection/spec.md) ·
-  [`detection-cost`](../../openspec/specs/detection-cost/spec.md)
+- Specs: [`format-detection`](../../openspec/specs/format-detection/spec.md) · the
+  budget: [`detection.md`](detection.md) Guarantees and §4.1
 - Archived undone: `openspec/changes/archive/2026-11-05-prefixed-archive-detection/` (the four implementation blocks;
   Block 1 ships today; Block 2 and `prefix_kind` were struck on 2026-09-25) · shipped:
   `openspec/changes/archive/2026-11-11-pe-aware-sfx-location/` (a PE's layout: `prefixed`,
