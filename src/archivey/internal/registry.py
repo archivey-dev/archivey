@@ -15,10 +15,14 @@ Who writes it:
 * ``format_table.register_core_backends`` walks core's table: for a module written
   against ``BaseArchiveReader`` it registers the backend class its entry names with
   :meth:`BackendRegistry.register_reader`, and for a format written against
-  ``archivey.formats`` it calls ``format_adapter.register_builtin_format``, which
-  builds the backend class and registers it the same way;
-* ``format_adapter.register_plugin`` (``archivey.formats.register_format``) registers
-  a plugin's backend with :meth:`BackendRegistry.register_plugin_backend`, after them.
+  ``archivey.formats`` it calls ``format_adapter.register_entry``, which builds
+  the backend class and registers it the same way;
+* ``format_adapter.register_plugin`` (``archivey.formats.register_format``) makes
+  an entry of the handler and passes it to the same function, which registers a
+  plugin's backend with :meth:`BackendRegistry.register_plugin_backend`, after them;
+* ``format_adapter.register_hint`` puts a stand-in for each format that a package of
+  its own reads, and that package's backend later takes its place
+  (:meth:`BackendRegistry.register_hinted`).
 
 Who reads it: ``detection`` builds its tables from the detection methods (magic,
 extensions, content probes), and ``open_archive`` asks
@@ -55,21 +59,28 @@ from archivey.internal.base_reader import ReadBackend
 from archivey.internal.enum_args import normalize_spelling
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
+    LibrariesOff,
     as_excluded,
     is_excluded_module,
+    is_stdlib,
 )
 from archivey.internal.format_args import coerce_archive_format
-from archivey.internal.format_table import container_speedup_codecs
+from archivey.internal.format_table import (
+    container_optional_codecs,
+    container_speedup_codecs,
+)
+from archivey.internal.native_codec import module_installed
 from archivey.internal.open_names import (
     OpenName,
+    core_names,
     core_spellings,
     is_core_name,
     is_plugin_name,
 )
 from archivey.internal.probe_verdict import ProbeVerdict
+from archivey.internal.providers import CORE_PROVIDER
 from archivey.internal.sfx import HitValidator
 from archivey.internal.streams.codecs import (
-    Codec,
     CodecId,
     StreamCodec,
     codec_for_stream_format,
@@ -80,6 +91,7 @@ from archivey.internal.streams.codecs import (
     single_file_codecs,
     stream_codecs,
 )
+from archivey.internal.streams.lazy_optional import warn_import_failed
 from archivey.types import (
     ArchiveFormat,
     ContainerFormat,
@@ -135,30 +147,15 @@ __all__ = [
     "format_availability",
     "get_registry",
     "list_known_formats",
+    "list_known_libraries",
     "list_supported_formats",
 ]
 
 
-# Optional member-codecs each container can use, beyond the always-present stdlib codecs.
-# A format is FULL when all of these are available, PARTIAL when some are missing (a
-# multi-codec container still opens and lists). Single-codec formats (bare RAW_STREAM
-# compressors and compressed tars) are handled separately: their sole stream codec
-# missing makes them NONE, not PARTIAL.
-_CONTAINER_OPTIONAL_CODECS: dict[ContainerFormat, tuple[Codec, ...]] = {
-    ContainerFormat.SEVEN_Z: (
-        Codec.PPMD,
-        Codec.DEFLATE64,
-        Codec.ZSTD,
-        Codec.BROTLI,
-        Codec.LZ4,
-    ),
-    ContainerFormat.ZIP: (Codec.DEFLATE64, Codec.ZSTD, Codec.PPMD),
-}
-
-
 @functools.cache
 def _optional(name: str) -> ModuleType | None:
-    """Return the named module, or ``None`` when it (the optional extra) is not installed.
+    """Return the named module, or ``None`` when it (the optional extra) is not installed
+    or does not import.
 
     Memoized, because Python has no negative import cache: a *present* module is a
     ``sys.modules`` hit, but a **missing** one re-runs the finders over every
@@ -179,6 +176,9 @@ def _optional(name: str) -> ModuleType | None:
     try:
         return importlib.import_module(name)
     except ImportError:
+        return None
+    except Exception as exc:  # noqa: BLE001 - any import failure means absent
+        warn_import_failed(name, exc)
         return None
 
 
@@ -232,6 +232,14 @@ class BackendRegistry:
         # ``magic_entries``). Detection also tries a plugin format's signatures in a
         # later tier of its own, so a built-in signal wins either way.
         self._plugin_classes: list[type[ReadBackend]] = []
+        # The backend of each container in ``format_table.HINTED_FORMATS``: a stand-in
+        # that reads nothing, until the package the table names registers its own.
+        # Either one is in ``_reader_classes``, so its signatures and extensions, which
+        # are the table's, count as archivey's. A content probe is the package's code.
+        self._hinted: dict[ContainerFormat, type[ReadBackend]] = {}
+        # A plugin container or stream name to its ``provider=``; one namespace.
+        self._providers: dict[str, str | None] = {}
+        self._plugin_magic_cache: list[MagicSignature] | None = None
         # The backend with ``RAW_STREAMS``, which reads a bare single-file compressed
         # stream (``.gz``, ``.xz``): those formats have no ``_readers`` entry of their
         # own, so a codec registered later is readable too (``_backend_for``).
@@ -250,6 +258,37 @@ class BackendRegistry:
         if backend_cls.RAW_STREAMS:
             self._raw_stream_backend = backend_cls
         self._extension_map_cache = None
+
+    def register_hinted(self, backend_cls: type[ReadBackend]) -> None:
+        """Register the backend of a hinted format: the stand-in first, and the
+        package's own in its place."""
+        (fmt,) = backend_cls.FORMATS
+        held = self._hinted.get(fmt.container)
+        if held is not None:
+            self._reader_classes[self._reader_classes.index(held)] = backend_cls
+        self._hinted[fmt.container] = backend_cls
+        self.register_reader(backend_cls)
+
+    def hinted_package(self, name: ContainerFormat | StreamFormat) -> str | None:
+        """The distribution archivey keeps the container ``name`` for
+        (``format_table.HINTED_FORMATS``), or ``None``. Its signatures and extensions
+        are archivey's own data, whatever is installed."""
+        if not isinstance(name, ContainerFormat) or name not in self._hinted:
+            return None
+        return self._providers[name]
+
+    def _missing_package(
+        self, backend_cls: type[ReadBackend]
+    ) -> MissingComponent | None:
+        """What to install, or what is wrong with it, when ``backend_cls`` is the
+        stand-in of a hinted format."""
+        if backend_cls.READS_FOR is None:
+            return None
+        from archivey.internal import autoload
+
+        return autoload.missing_package(
+            backend_cls.READS_FOR, backend_cls.FORMATS[0].container
+        )
 
     def codecs_changed(self) -> None:
         """Drop what is cached from the codec list: a codec was registered."""
@@ -325,6 +364,22 @@ class BackendRegistry:
         :class:`~archivey.StreamFormat`) of this name."""
         return is_core_name(name) or name in self.plugin_names(type(name))
 
+    def knows_unusable_name(self, name: ContainerFormat | StreamFormat) -> bool:
+        """Whether an installed package that cannot be used has a format of this name:
+        then a call with it says what is wrong with the package."""
+        return self._unusable(name) is not None
+
+    def _unusable(
+        self, name: ContainerFormat | StreamFormat
+    ) -> MissingComponent | None:
+        from archivey.internal import autoload
+
+        # A manifest lists containers only, so far.
+        if not isinstance(name, ContainerFormat) or self.knows_name(name):
+            return None
+        why = autoload.why_unusable(name)
+        return why[1] if why is not None and why[0] == name else None
+
     def plugin_names(self, role: type[OpenName]) -> set[OpenName]:
         """The container or stream names registered beside archivey's constants."""
         names: Iterable[OpenName | None] = (
@@ -333,6 +388,26 @@ class BackendRegistry:
             else (codec.stream_format for codec in stream_codecs())
         )
         return {n for n in names if n is not None and not is_core_name(n)}
+
+    def provider_of(self, name: OpenName) -> str | None:
+        """Who ships the container or stream ``name``: ``"archivey"``, the
+        ``provider=`` a plugin was registered with, or ``None`` without one."""
+        return CORE_PROVIDER if is_core_name(name) else self._providers.get(name)
+
+    def set_provider(self, name: OpenName, provider: str | None) -> None:
+        self._providers[name] = provider
+
+    def plugin_libraries(self) -> tuple[str, ...]:
+        """The modules the registered plugins declare, in their ``requires`` and
+        ``speedups``."""
+        from archivey.internal.codec_adapter import PluginCodec
+
+        names = [n for cls in self.plugin_backends() for n in cls.REQUIRED_MODULES]
+        for codec in stream_codecs():
+            # archivey's own codecs of this shape too: their packages have constants.
+            if isinstance(codec, PluginCodec):
+                names += (*codec.handler.requires, *codec.handler.speedups)
+        return tuple(dict.fromkeys(names))
 
     def check_new_name(self, handler: str, new: ContainerFormat | StreamFormat) -> None:
         """Refuse a name a handler registers when another format goes by it.
@@ -343,6 +418,12 @@ class BackendRegistry:
         ``ArchiveFormat()`` (``open_names.coerce_name``).
         """
         key = normalize_spelling(new)
+        for kept in self._hinted:
+            if normalize_spelling(kept) == key:
+                raise ArchiveyUsageError(
+                    f"{handler}: archivey keeps the name {kept.value!r} for the package "
+                    f"{self._providers[kept]}"
+                )
         for role in (ContainerFormat, StreamFormat):
             other = core_spellings(role).get(key)
             if other is not None:
@@ -352,8 +433,19 @@ class BackendRegistry:
         for role in (ContainerFormat, StreamFormat):
             for taken in self.plugin_names(role):
                 if taken == new and role is type(new):
+                    from archivey.internal import autoload
+
+                    provider = self.provider_of(taken)
+                    by_manifest = provider in autoload.registered_packages()
                     raise ArchiveyUsageError(
                         f"{handler}: {new!r} is already registered"
+                        + (
+                            f" by the manifest of the installed package {provider}. "
+                            "A package with a manifest does not register its format in "
+                            "code too."
+                            if by_manifest
+                            else ""
+                        )
                     )
                 if normalize_spelling(taken) == key:
                     raise ArchiveyUsageError(
@@ -386,20 +478,30 @@ class BackendRegistry:
         for fmt in backend_cls.FORMATS:
             self._readers[fmt] = backend_cls
         self._extension_map_cache = None
+        self._plugin_magic_cache = None
 
     def plugin_backends(self) -> tuple[type[ReadBackend], ...]:
-        """The backends :meth:`register_plugin_backend` registered, in that order."""
-        return tuple(self._plugin_classes)
+        """The backends of the formats archivey does not read itself: the hinted ones,
+        a stand-in included, then those :meth:`register_plugin_backend` registered."""
+        return (*self._hinted.values(), *self._plugin_classes)
 
     def save_plugin_state(self) -> Callable[[], None]:
-        """Save what :meth:`register_plugin_backend` writes; the result restores it."""
+        """Save what :meth:`register_plugin_backend` and :meth:`register_hinted` write;
+        the result restores it, as many times as it is called."""
         readers = dict(self._readers)
+        reader_classes = list(self._reader_classes)
+        hinted = dict(self._hinted)
         plugin_classes = list(self._plugin_classes)
+        providers = dict(self._providers)
 
         def restore() -> None:
-            self._readers = readers
-            self._plugin_classes = plugin_classes
+            self._readers = dict(readers)
+            self._reader_classes = list(reader_classes)
+            self._hinted = dict(hinted)
+            self._plugin_classes = list(plugin_classes)
+            self._providers = dict(providers)
             self._extension_map_cache = None
+            self._plugin_magic_cache = None
 
         return restore
 
@@ -418,7 +520,9 @@ class BackendRegistry:
         A plugin's signatures, a plugin codec's included, come after all of them and
         take no part in that reordering: a plugin cannot refine a built-in format on
         its own word. Detection holds that rule a second way too, by trying plugin
-        formats' signatures in a later tier of their own (``detection.py``).
+        formats' signatures in a later tier of their own (``detection.py``). Among the
+        plugins the one registered first is asked first, whatever the lengths, and
+        among one provider's formats a longer signature goes ahead as above.
         """
         builtin: list[MagicSignature] = []
         plugin_codecs: list[MagicSignature] = []
@@ -429,18 +533,38 @@ class BackendRegistry:
             into.extend(codec.magic)
         entries = _longer_signatures_first(builtin)
         entries.extend(plugin_codecs)
-        for cls in self._plugin_classes:
-            entries.extend(cls.MAGIC)
+        entries.extend(self._plugin_magic())
         return entries
+
+    def _plugin_magic(self) -> list[MagicSignature]:
+        if self._plugin_magic_cache is None:
+            self._plugin_magic_cache = self._plugins_in_order(lambda cls: cls.MAGIC)
+        return self._plugin_magic_cache
+
+    def _plugins_in_order(
+        self, signatures: Callable[[type[ReadBackend]], Iterable[MagicSignature]]
+    ) -> list[MagicSignature]:
+        """The plugins' ``signatures``: the provider registered first goes first, and
+        among one provider's a longer signature goes ahead of what it starts with."""
+        by_owner: dict[object, list[MagicSignature]] = {}
+        for cls in self._plugin_classes:
+            provider = self._providers.get(cls.FORMATS[0].container)
+            # Without a provider nothing says two formats have one owner.
+            owner = cls if provider is None else provider
+            by_owner.setdefault(owner, []).extend(signatures(cls))
+        return [sig for own in by_owner.values() for sig in _order_longer_first(own)]
 
     def inner_magic_entries(self) -> list[MagicSignature]:
         """Magic the inner-container probe matches in decoded bytes (``INNER_MAGIC``).
 
         Built-in backends first, so TAR's ``ustar`` is tried before any plugin's magic.
+        The plugins' are in the order of :meth:`magic_entries`, so that a file and its
+        compressed copy are detected as the same format.
         """
         entries: list[MagicSignature] = []
-        for cls in (*self._reader_classes, *self._plugin_classes):
+        for cls in self._reader_classes:
             entries.extend(cls.INNER_MAGIC)
+        entries.extend(self._plugins_in_order(lambda cls: cls.INNER_MAGIC))
         return entries
 
     def magic_prefix_walks(self) -> list[tuple[ArchiveFormat, Callable[[bytes], bool]]]:
@@ -585,15 +709,18 @@ class BackendRegistry:
         content probe (Brotli, which has no magic; zlib, whose 2-byte header is too
         unspecific to trust on its own; LZMA Alone, whose properties byte is similarly
         too weak for exact magic). Probes accept ``prefix`` and optional
-        ``source_length=``.
+        ``source_length=``. A package's come last, also when it fills a hinted
+        format's place, so installing one changes no format archivey recognises.
         """
         probes: list[tuple[ArchiveFormat, ContentProbe]] = []
+        packaged = tuple(self._hinted.values())
         for cls in self._reader_classes:
-            probes.extend(cls.CONTENT_PROBES)
+            if cls not in packaged:
+                probes.extend(cls.CONTENT_PROBES)
         for codec in single_file_codecs():
             if codec.probes_content and codec.single_file_format is not None:
                 probes.append((codec.single_file_format, codec.content_probe))
-        for cls in self._plugin_classes:
+        for cls in (*packaged, *self._plugin_classes):
             probes.extend(cls.CONTENT_PROBES)
         return probes
 
@@ -659,12 +786,21 @@ class BackendRegistry:
         return (*((dep,) if dep is not None else ()), *backend_cls.REQUIRED_MODULES)
 
     def _missing_dependency(
-        self, backend_cls: type[ReadBackend], excluded: frozenset[OptionalLibrary]
+        self, backend_cls: type[ReadBackend], excluded: LibrariesOff
     ) -> str | None:
         """The first module the backend needs that does not import, or that
-        ``excluded`` turns off, else ``None``. An excluded one is not imported."""
+        ``excluded`` turns off, else ``None``. An excluded one is not imported.
+
+        Nor is any that an installed package's backend needs: it may be the package's
+        own, and the call may bar the package. One that is there and does not import is
+        reported by the open (``_PluginBackend.handler_for_open``)."""
         for name in self._needed_modules(backend_cls):
-            if is_excluded_module(name, excluded) or _optional(name) is None:
+            if is_excluded_module(name, excluded):
+                return name
+            if backend_cls.PROVIDER is not None:
+                if not module_installed(name):
+                    return name
+            elif _optional(name) is None:
                 return name
         return None
 
@@ -673,7 +809,7 @@ class BackendRegistry:
         fmt: ArchiveFormat,
         *,
         check_programs: bool = False,
-        excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+        excluded: LibrariesOff = NO_EXCLUSIONS,
         replacement: type[FormatHandler] | None = None,
         config: ArchiveyConfig = DEFAULT_ARCHIVEY_CONFIG,
     ) -> FormatAvailability:
@@ -705,8 +841,14 @@ class BackendRegistry:
         backend_cls = self._backend_for(fmt)
         if backend_cls is None:
             # No backend, so no source shape to report: the SEEKABLE default stands as
-            # the conservative answer.
-            return FormatAvailability(fmt, FormatSupport.NONE, ())
+            # the conservative answer. An installed package that cannot be used may
+            # have the name, and then says why.
+            missing = tuple(
+                component
+                for name in (fmt.container, fmt.stream)
+                if (component := self._unusable(name)) is not None
+            )
+            return FormatAvailability(fmt, FormatSupport.NONE, missing)
         return self._backend_availability(
             fmt,
             backend_cls,
@@ -723,7 +865,7 @@ class BackendRegistry:
         *,
         check_programs: bool,
         member_codecs: bool,
-        excluded: frozenset[OptionalLibrary],
+        excluded: LibrariesOff,
         config: ArchiveyConfig,
     ) -> FormatAvailability:
         """The support of ``fmt`` when ``backend_cls`` reads it.
@@ -750,6 +892,12 @@ class BackendRegistry:
             # before the seekability check. ``required_source`` is still the
             # flag, which is what the spool recipe branches on.
             return FormatAvailability(fmt, FormatSupport.NONE, (), required_source)
+
+        package = self._missing_package(backend_cls)
+        if package is not None:
+            return FormatAvailability(
+                fmt, FormatSupport.NONE, (package,), required_source
+            )
 
         dep = self._missing_dependency(backend_cls, excluded)
         if dep is not None:
@@ -781,9 +929,7 @@ class BackendRegistry:
         # Backend + stream codec usable; fold in the optional *member* codecs the
         # container can use. A multi-codec container missing some still opens -> PARTIAL.
         missing: list[MissingComponent] = []
-        for codec in (
-            _CONTAINER_OPTIONAL_CODECS.get(fmt.container, ()) if member_codecs else ()
-        ):
+        for codec in container_optional_codecs(fmt.container) if member_codecs else ():
             if not is_codec_available(codec, excluded):
                 requirement = codec_requirement(codec, excluded)
                 assert requirement is not None  # an optional codec always declares one
@@ -804,7 +950,7 @@ class BackendRegistry:
     def _missing_speedups(
         fmt: ArchiveFormat,
         member_codecs: bool,
-        excluded: frozenset[OptionalLibrary],
+        excluded: LibrariesOff,
         config: ArchiveyConfig,
     ) -> tuple[MissingComponent, ...]:
         """``FormatAvailability.faster_with`` for a readable ``fmt``: the absent
@@ -857,7 +1003,7 @@ class BackendRegistry:
         )
 
     def needs_excluded_package(
-        self, fmt: ArchiveFormat, excluded: frozenset[OptionalLibrary]
+        self, fmt: ArchiveFormat, excluded: LibrariesOff
     ) -> bool:
         """Whether the backend registered for ``fmt`` needs a module ``excluded`` turns
         off: its ``OPTIONAL_DEPENDENCY`` or one of its ``REQUIRED_MODULES``."""
@@ -882,7 +1028,7 @@ class BackendRegistry:
         fmt: ArchiveFormat,
         *,
         replacement: type[FormatHandler] | None = None,
-        excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> type[ReadBackend]:
         """The backend class that opens ``fmt``: ``replacement``'s, else the registered
         one.
@@ -917,7 +1063,7 @@ class BackendRegistry:
         availability = self.format_availability(fmt, excluded=excluded)
         if availability.support is FormatSupport.NONE:
             backend_cls = self._backend_for(fmt)
-            if backend_cls is None:
+            if backend_cls is None and not availability.missing:
                 raise UnsupportedFeatureError(
                     f"No read backend registered for format {fmt.display_name}",
                     source_format=fmt,
@@ -982,7 +1128,9 @@ _core_lock = threading.RLock()
 # What the registry and the spellings held before the first attempt to register core,
 # taken once. Every attempt starts from it, so a retry starts clean even when the undo
 # of an earlier attempt was itself cut short (a second Ctrl-C).
-_before_core: tuple[Callable[[], None], dict[str, ArchiveFormat]] | None = None
+_before_core: tuple[tuple[Callable[[], None], ...], dict[str, ArchiveFormat]] | None = (
+    None
+)
 
 
 def _core_lock_holds() -> int:
@@ -992,7 +1140,7 @@ def _core_lock_holds() -> int:
 
 
 def _hold_core_lock_for_fork() -> None:
-    """``os.fork``'s ``before`` hook: take ``_core_lock``, whatever interrupts it.
+    """``os.fork``'s ``before`` hook: take ``_core_lock``, also when interrupted.
 
     ``os.fork()`` ignores an exception from this hook and forks anyway, so an interrupt
     that left the lock untaken would give the child a copy held by a thread it does
@@ -1000,13 +1148,19 @@ def _hold_core_lock_for_fork() -> None:
     way, since ``os.fork()`` discards it. An interrupt can also arrive just after
     ``acquire()`` has taken the lock; the hold count tells that case apart, so the
     lock is taken exactly once (``after_in_parent`` releases it once).
+
+    Two instants stay open, because Python code cannot hold signals off its own
+    bytecode: an interrupt before the ``try`` is entered, and a second one while the
+    ``except`` clause handles the first. Either can leave the lock untaken.
     """
-    count = _core_lock_holds()
+    count: int | None = None
     while True:
         try:
+            if count is None:
+                count = _core_lock_holds()
             _core_lock.acquire()
         except BaseException:  # noqa: BLE001 - see the docstring
-            if _core_lock_holds() > count:
+            if count is not None and _core_lock_holds() > count:
                 return
             continue
         return
@@ -1024,19 +1178,21 @@ if hasattr(os, "register_at_fork"):
 
 
 def _restore_before_core() -> None:
-    """Put the registry's built-in backends and the spellings back to
-    :data:`_before_core`."""
+    """Put the registry, what is known of the installed plugin packages, and the
+    spellings back to :data:`_before_core`."""
     from archivey.internal import format_args
 
     assert _before_core is not None
-    restore_builtins, spellings = _before_core
-    restore_builtins()
+    restores, spellings = _before_core
+    for restore in restores:
+        restore()
     format_args._plugin_spellings.clear()
     format_args._plugin_spellings.update(spellings)
 
 
 def _register_core_formats() -> None:
-    """Register core's own formats, once (``format_table.register_core_backends``).
+    """Register core's own formats, once (``format_table.register_core_backends``),
+    then those of the installed plugin packages (``autoload.register_installed``).
 
     Another thread that asks meanwhile waits for the lock, so it never sees a registry
     with part of core in it. An attempt that fails part way (an import error, or
@@ -1050,7 +1206,7 @@ def _register_core_formats() -> None:
     with _core_lock:
         if _core_state != _CORE_NOT_LOADED:
             return
-        from archivey.internal import format_args
+        from archivey.internal import autoload, format_args
         from archivey.internal.format_table import register_core_backends
 
         loaded = False
@@ -1058,13 +1214,19 @@ def _register_core_formats() -> None:
             _core_state = _CORE_LOADING
             if _before_core is None:
                 _before_core = (
-                    _registry.save_builtin_state(),
+                    (
+                        # In this order: the first writes ``_readers`` whole too.
+                        _registry.save_plugin_state(),
+                        _registry.save_builtin_state(),
+                        autoload.save(switch=False),
+                    ),
                     dict(format_args._plugin_spellings),
                 )
             else:
                 _restore_before_core()
             try:
                 register_core_backends(_registry)
+                autoload.register_installed(_registry)
                 loaded = True
             finally:
                 if not loaded:
@@ -1074,11 +1236,13 @@ def _register_core_formats() -> None:
 
 
 def get_registry() -> BackendRegistry:
-    """The process-wide :class:`BackendRegistry`, with core's own formats registered.
+    """The process-wide :class:`BackendRegistry`, with core's own formats and those of
+    the installed plugin packages registered.
 
     The first call registers core's table and imports only the reader modules written
     against ``BaseArchiveReader``; a handler module loads on the first open, probe or
-    check of its format. ``import archivey`` imports no reader module
+    check of its format. Of an installed package it reads the manifest and imports
+    nothing. ``import archivey`` imports no reader module
     (``tests/test_import_cost.py``).
     """
     if _core_state != _CORE_LOADED:
@@ -1157,6 +1321,21 @@ def list_supported_formats(
     return get_registry().list_supported_formats(
         None if config is None else config.formats
     )
+
+
+def list_known_libraries() -> list[OptionalLibrary]:
+    """Public query: every package that archivey or a registered plugin may decode
+    with, installed or not.
+
+    The :class:`~archivey.types.OptionalLibrary` constants, then the packages the
+    plugins name in ``requires`` and ``speedups``. ``FormatPolicy(exclude_libraries=)``
+    and ``only_libraries=`` take any of them.
+    """
+    libraries = list(core_names(OptionalLibrary))
+    for module in get_registry().plugin_libraries():
+        if not is_stdlib(module) and not is_excluded_module(module, libraries):
+            libraries.append(OptionalLibrary(module))
+    return libraries
 
 
 def list_known_formats() -> list[ArchiveFormat]:

@@ -647,8 +647,7 @@ class DiagnosticCollector:
         member: ArchiveMember | None = None,
         attach_to_member: bool = False,
         logger: logging.Logger | None = None,
-        escalate_as: type[BaseException] | None = None,
-        escalate_message: str | None = None,
+        escalate_as: Callable[..., BaseException] | None = None,
         escalate_kwargs: dict[str, object] | None = None,
         checkpoint: Callable[[], None] | None = None,
     ) -> Diagnostic:
@@ -693,7 +692,6 @@ class DiagnosticCollector:
                 context,
                 raising,
                 escalate_as,
-                escalate_message,
                 escalate_kwargs,
                 checkpoint,
             )
@@ -735,9 +733,7 @@ class DiagnosticCollector:
         # Only the raise this emit makes is part of what a replay repeats; one out of
         # the logger or the callback, a KeyboardInterrupt included, is not. It is
         # recorded however delivery ends, so a retried walk still stops here.
-        raised = _escalation(
-            diagnostic, message, raising, escalate_as, escalate_message, escalate_kwargs
-        )
+        raised = _escalation(diagnostic, message, raising, escalate_as, escalate_kwargs)
 
         if not ignored:
             state.emitting = True
@@ -780,8 +776,7 @@ class DiagnosticCollector:
         message: str,
         context: DiagnosticContext,
         raising: bool,
-        escalate_as: type[BaseException] | None,
-        escalate_message: str | None,
+        escalate_as: Callable[..., BaseException] | None,
         escalate_kwargs: dict[str, object] | None,
         checkpoint: Callable[[], None] | None,
     ) -> Diagnostic:
@@ -797,7 +792,6 @@ class DiagnosticCollector:
                 message,
                 raising,
                 escalate_as,
-                escalate_message,
                 escalate_kwargs,
             )
         )
@@ -999,19 +993,17 @@ def _escalation(
     diagnostic: Diagnostic,
     message: str,
     raising: bool,
-    escalate_as: type[BaseException] | None = None,
-    escalate_message: str | None = None,
+    escalate_as: Callable[..., BaseException] | None = None,
     escalate_kwargs: dict[str, object] | None = None,
 ) -> BaseException | None:
     """The exception a policy's ``RAISE`` makes for ``diagnostic``, or ``None``.
 
-    An emitter's typed error (``escalate_as``, built from ``escalate_message`` or
-    ``message``, the diagnostic's, and ``escalate_kwargs``) wins over the policy's standard
-    :class:`DiagnosticRaisedError`. Made here only: the callers decide when it is
-    raised, held or recorded for a replay."""
+    An emitter's typed error (``escalate_as``, an exception class or what returns the
+    exception, called with ``message``, the diagnostic's, and ``escalate_kwargs``) wins
+    over the policy's standard :class:`DiagnosticRaisedError`. Made here only: the
+    callers decide when it is raised, held or recorded for a replay."""
     if escalate_as is not None:
-        text = escalate_message if escalate_message is not None else message
-        return escalate_as(text, **(escalate_kwargs or {}))
+        return escalate_as(message, **(escalate_kwargs or {}))
     if raising:
         return DiagnosticRaisedError(message, diagnostic=diagnostic)
     return None

@@ -219,7 +219,7 @@ def test_detection() -> None:
         info = detect_format(io.BytesIO((DATA / f"{name}.cpio").read_bytes()))
         assert info.format == CPIO, name
         assert info.detected_by == "magic"
-        assert not info.from_plugin
+        assert info.provider == "archivey"
     # The binary variant has no ASCII magic: the probe finds it where probes run.
     probing = archivey.ArchiveyConfig(always_probe_content=True)
     data = (DATA / "gnu-bin.cpio").read_bytes()
@@ -396,6 +396,35 @@ def _offset_of(data: bytes, content: bytes) -> int:
     return at
 
 
+def test_a_symlink_target_ends_before_its_nul(tmp_path: Path) -> None:
+    # The kernel's gen_init_cpio counts the target's ending NUL in its size.
+    data = _newc(
+        (b"busybox", _FILE, 1, 1, b"ELF"),
+        (b"sh", _LINK, 2, 1, b"busybox\0"),
+        (b"odd", _LINK, 3, 1, b"a\0b\0"),
+    )
+    with open_archive(io.BytesIO(data)) as reader:
+        assert reader.get("sh").link_target == "busybox"
+        # A NUL inside a target is no terminator: it stays, for extraction to refuse.
+        assert reader.get("odd").link_target == "a\0b"
+        reader.extract_all(tmp_path / "out", members=["busybox", "sh"])
+    assert (tmp_path / "out" / "sh").read_bytes() == b"ELF"
+
+
+@pytest.mark.parametrize("nuls", [1, 2, 11])
+def test_a_name_padded_with_nuls(tmp_path: Path, nuls: int) -> None:
+    # gen_init_cpio -a and dracut-cpio pad a name, inside its size, to align the data.
+    pad = b"\0" * (nuls - 1)
+    data = _newc(
+        (b"vmlinux" + pad, _FILE, 1, 1, b"kernel"), (TRAILER + pad, 0, 0, 1, b"")
+    )
+    with open_archive(io.BytesIO(data)) as reader:
+        reader.extract_all(tmp_path / "out")
+        assert [m.name for m in reader.members()] == ["vmlinux"]
+        assert reader.get("vmlinux").raw_name == b"vmlinux"
+    assert (tmp_path / "out" / "vmlinux").read_bytes() == b"kernel"
+
+
 def test_a_crc_mismatch_raises(tmp_path: Path) -> None:
     data = bytearray((DATA / "gnu-crc.cpio").read_bytes())
     at = _offset_of(bytes(data), CONTENT["dir/blocks.bin"][:64])
@@ -476,6 +505,7 @@ def test_not_a_cpio_archive(tmp_path: Path) -> None:
 
 TRAILER = b"TRAILER!!!"
 _FILE = 0o100644
+_LINK = 0o120777
 
 
 def _newc(*members: tuple[bytes, int, int, int, bytes], nul: bool = True) -> bytes:

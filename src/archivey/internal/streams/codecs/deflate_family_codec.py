@@ -12,6 +12,7 @@ from archivey.exceptions import (
     PackageNotInstalledError,
 )
 from archivey.internal.config import AcceleratorMode, StreamConfig
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.overrides import override
 from archivey.internal.streams.archive_stream import (
     ExceptionTranslator,
@@ -24,6 +25,7 @@ from archivey.internal.streams.codecs.base import (
     CodecSource,
     StreamCodec,
 )
+from archivey.internal.streams.codecs.rapidgzip_child import crashed_on_data
 from archivey.internal.streams.codecs.rapidgzip_select import (
     _bound_rapidgzip_source,
     _deflate_family_uses_accelerator,
@@ -44,7 +46,7 @@ from archivey.internal.streams.codecs.stdlib_takeover import (
     _SourceViews,
     _StdlibOnAcceleratorError,
 )
-from archivey.types import MissingComponent, OptionalLibrary
+from archivey.types import MissingComponent
 
 if TYPE_CHECKING:
     from archivey.config import ArchiveyConfig
@@ -69,7 +71,7 @@ class _DeflateFamilyCodec(StreamCodec):
 
     @override
     def missing_speedups(
-        self, excluded: frozenset[OptionalLibrary], config: ArchiveyConfig
+        self, excluded: LibrariesOff, config: ArchiveyConfig
     ) -> tuple[MissingComponent, ...]:
         return speedups.missing_rapidgzip(excluded, config.use_rapidgzip, config)
 
@@ -124,7 +126,9 @@ class _DeflateFamilyCodec(StreamCodec):
     ) -> BinaryIO | None:
         """Open ``source`` through rapidgzip, or ``None`` where the standard library
         decodes it instead: a source :meth:`_leaves_to_stdlib` hands over, or an
-        ``AUTO`` open whose child could not start.
+        ``AUTO`` open whose child could not start. A child that crashed or was stopped
+        over its memory limit while it opened ``source`` may have moved it, so the
+        standard library's stream over a fresh view is returned for that.
 
         The layers, outermost first: :class:`_StdlibSeekContract`, the
         ``VerifyingStream`` of a declared size (:func:`_wrap_accelerated_length`), the
@@ -142,7 +146,14 @@ class _DeflateFamilyCodec(StreamCodec):
         # _refuse_forward_only_accelerator has refused a source that cannot seek.
         assert views is not None
         end_check = self._end_check(source, config, accel_source, views)
-        child = _open_rapidgzip(accel_source, label, config)
+        try:
+            child = _open_rapidgzip(accel_source, label, config)
+        except Exception as exc:
+            if not crashed_on_data(exc):
+                raise
+            # As after a crash in a read (``_StdlibOnAcceleratorError``), from the
+            # start.
+            return self._open_stdlib(views.for_stdlib(), config)
         if child is None:
             return None
         takeover = _StdlibOnAcceleratorError(

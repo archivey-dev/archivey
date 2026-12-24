@@ -25,7 +25,6 @@ beside RAR's in ``rar.crypto`` and WinZip AES's in ``zip.aes``.
 
 from __future__ import annotations
 
-import importlib.util
 import io
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
@@ -35,9 +34,14 @@ from archivey.exceptions import (
     PackageNotInstalledError,
     TruncatedError,
 )
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS, as_reported
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+    as_reported,
+)
 from archivey.internal.overrides import override
 from archivey.internal.resource_usage import ResourceUsageRecorder
+from archivey.internal.streams.lazy_optional import LazyOptional
 from archivey.internal.streams.resume import ask_resume_offset
 from archivey.internal.streams.streamtools import (
     ReadOnlyIOStream,
@@ -51,6 +55,10 @@ from archivey.types import ArchiveFormat, MissingComponent, OptionalLibrary
 # The package name surfaced to users, and the single install hint every AES raise site
 # (here and in zip.aes) formats its message from.
 CRYPTO_PACKAGE = OptionalLibrary.CRYPTOGRAPHY
+# Imported when an archive first needs AES, with the module the stages below use.
+_ciphers = LazyOptional(
+    OptionalLibrary.CRYPTOGRAPHY, module="cryptography.hazmat.primitives.ciphers"
+)
 
 
 def note_crypto_use(usage: ResourceUsageRecorder | None) -> None:
@@ -260,17 +268,17 @@ class _CryptographyBackend(CryptoBackend):
 
 
 def _crypto_available() -> bool:
-    """Whether the crypto backend's package is importable.
+    """Whether the crypto backend's package is installed and imports.
 
     Wrapped in a function (rather than an import-time flag) so tests can simulate the
     package being absent by patching this symbol.
     """
-    return importlib.util.find_spec(CRYPTO_PACKAGE) is not None
+    return _ciphers.load() is not None
 
 
 def crypto_missing(
     purpose: str,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     *,
     archive_name: str | None = None,
     member_name: str | None = None,
@@ -289,7 +297,7 @@ def crypto_missing(
 
 
 def get_crypto_backend(
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
 ) -> CryptoBackend:
     """Return the crypto backend, or raise ``PackageNotInstalledError`` naming ``cryptography``.
 
@@ -304,14 +312,14 @@ def get_crypto_backend(
 
 
 def open_aes_decrypt_stage(
-    params: AesParams, *, excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS
+    params: AesParams, *, excluded: LibrariesOff = NO_EXCLUSIONS
 ) -> DecryptStage:
     """Convenience: resolve the crypto backend and build an AES-CBC decrypt stage."""
     return get_crypto_backend(excluded).aes_cbc_decrypt_stage(params)
 
 
 def open_aes_ctr_stage(
-    params: AesCtrParams, *, excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS
+    params: AesCtrParams, *, excluded: LibrariesOff = NO_EXCLUSIONS
 ) -> KeystreamStage:
     """Convenience: resolve the crypto backend and build an AES-CTR keystream stage."""
     return get_crypto_backend(excluded).aes_ctr_keystream_stage(params)
@@ -365,7 +373,7 @@ class AesDecryptStream(ReadOnlyIOStream):
         params: AesParams,
         *,
         owns_inner: bool = False,
-        excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> None:
         super().__init__()
         self._source = source
@@ -607,7 +615,7 @@ def open_aes_decrypt_stream(
     params: AesParams,
     *,
     owns_inner: bool = False,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
 ) -> BinaryIO:
     """Wrap ``source`` in an AES-CBC decrypt stream using the shared crypto backend.
 

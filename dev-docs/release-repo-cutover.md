@@ -4,15 +4,18 @@ Maintainer runbook for promoting this repository (formerly `archivey-2`, the v2
 clean-slate reimplementation) to the canonical **`archivey`** name for public
 release, while retiring the v1 repos.
 
-**Status (2026-10-10):** steps 2, 4 and 6 are done: this repo is `davitf/archivey`,
-Pages is enabled with `https://archivey-dev.github.io/archivey/` as the repo homepage, and
-`CLAUDE.md` and `AGENTS.md` no longer name `archivey-2`. Steps 1 and 5 are half done:
-the prior v1 release repo was renamed `davitf/archivey-old` (the runbook originally
-said `archivey-v1`) but is not archived yet, and `publish.yml` no longer routes on the
-old name, while the PyPI Trusted Publisher and the `pypi` environment are unconfirmed.
-Still to do or confirm before the first release: archiving `archivey-old` (step 1), the
-description and topics (step 3), the Trusted Publisher and the `pypi` environment (step
-5), and steps 7 and 8. Delete this page once the full cutover is complete.
+**Status (2026-12-24):** the move is done, and releases ship from here. The repository
+was renamed (step 2) and later moved to the `archivey-dev` organisation, so it is now
+`archivey-dev/archivey`; Pages is on (step 4); `publish.yml` publishes `archivey` and
+`archivey-cli` to PyPI through Trusted Publishing (step 5; 0.6.2's provenance on PyPI
+names this repository and workflow); and the prose no longer names `archivey-2` (step 6).
+
+What is left is clean-up in the GitHub settings:
+
+- the description and topics (step 3), both still empty;
+- archiving the two v1 repositories (steps 1 and 8), if that is not done yet.
+
+Delete this page once those are done.
 
 ## Why rename rather than push-into or delete
 
@@ -51,25 +54,21 @@ Do these in order — the `archivey` name must be free before this repo can take
 2. **Promote v2.** Rename `davitf/archivey-2` → `davitf/archivey`.
    ⚠️ The redirect from the *old* v1 `archivey` is disabled the moment the name is reused,
    so old v1 deep-links now resolve to v2. *(Done 2026-07-25.)*
-3. **Re-apply discovery metadata** on the new `archivey`:
+3. **Re-apply discovery metadata** on the new `archivey` *(not done yet)*:
     - Description: `Python library for reading zip, tar, rar, 7z and other archives`
     - Topics: `python` `compression` `zip` `tar` `rar` `decompression` `archive` `7zip`
 4. **GitHub Pages.** *(Enabled.)* Settings → Pages → Source = **GitHub Actions**. `mkdocs.yml`'s
    `site_url` is already `https://archivey-dev.github.io/archivey/`, so no code change; re-set a
    custom domain if one was used.
-5. **PyPI publishing** (see `.github/workflows/publish.yml`):
-    - Configure Trusted Publishing on **PyPI** for owner `davitf`, repo `archivey`,
-      workflow `publish.yml`, environment `pypi`, and on **TestPyPI** with environment
-      `testpypi`. Do it twice on each index: once for project `archivey` and once for
-      project `archivey-cli` (the CLI companion in `packages/archivey-cli`, published by
-      the same run). A new project is a "pending publisher" until its first upload.
-    - Run the TestPyPI dry run before the first tag: it is the first upload of both new
-      projects through one workflow. The two projects upload in separate steps, each with
-      its own token, and with `skip-existing`, so if the `archivey-cli` step fails a
-      re-run publishes only what is missing.
-    - Create the GitHub `pypi` environment with a protection rule (required reviewer).
-    - Done: the workflow no longer routes on the `archivey-2` name; a `v*` tag goes to
-      PyPI and a manual run picks `testpypi` or `pypi` (see the header of `publish.yml`).
+5. **PyPI publishing** *(done; the owner is `archivey-dev` since the move)* (see
+   `.github/workflows/publish.yml`):
+    - Trusted Publishing is set up on **PyPI** and **TestPyPI** for `archivey` and
+      `archivey-cli`, and both projects have releases on both indexes. The header of
+      `publish.yml` lists the settings.
+    - The two projects upload in separate steps, each with its own token, and with
+      `skip-existing`, so if the `archivey-cli` step fails a re-run publishes only what is
+      missing.
+    - A `v*` tag goes to PyPI, and a manual run picks `testpypi` or `pypi`.
 6. **Local prose references** — done: `CLAUDE.md` and `AGENTS.md` no longer name
    `archivey-2`.
     - `dev-docs/history/COMPARISON.md` — leave unchanged; it is a historical record of the

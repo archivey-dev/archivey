@@ -513,7 +513,9 @@ class CpioReader(SequentialReader):
     def _read_entry(
         self, stream: ForwardStream, variant: Variant | None
     ) -> tuple[Header, bytes]:
-        """The next header and its name, the NUL taken off, and the name's padding.
+        """The next header and its name, and the name's padding. The NULs that end the
+        name are taken off: a writer may count several to align the data
+        (``dracut-cpio``, ``gen_init_cpio -a``).
         A header of another variant than ``variant``, the walk's, is damage."""
         header = self._read_header(stream, variant)
         raw = stream.read_exact(header.name_size)
@@ -522,7 +524,7 @@ class CpioReader(SequentialReader):
                 f"CPIO header at offset {header.offset}: the name is not NUL-terminated"
             )
         stream.skip(self._name_pad(header))
-        return header, raw[:-1]
+        return header, raw.rstrip(b"\0")
 
     # Salvage ------------------------------------------------------------------------
 
@@ -826,9 +828,8 @@ class CpioReader(SequentialReader):
     def _digests(
         self, header: Header, member: ArchiveMember
     ) -> tuple[MemberDigest, ...]:
-        # Only a FILE's data goes through the member stream that checks digests; a
-        # symlink's target is read while walking, so a digest declared for it would be
-        # a check that never runs.
+        # Only a FILE's sum is declared: GNU cpio stores none for a symlink (0 in the
+        # field), so checking one would refuse good archives.
         if header.variant is not Variant.CRC or member.type is not MemberType.FILE:
             return ()
         return (MemberDigest("cpio-crc", header.check.to_bytes(4, "big"), Sum32),)

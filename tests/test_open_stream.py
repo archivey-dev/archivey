@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import bz2
 import gzip
 import io
 import lzma
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -197,6 +199,21 @@ def test_open_stream_xz_default_builds_no_index() -> None:
     with open_stream(io.BytesIO(compressed)) as stream:
         assert stream.seekable() is False
         assert stream.size is None
+        assert stream.read() == CONTENT
+
+
+@pytest.mark.parametrize("compress", [gzip.compress, bz2.compress, lzma.compress])
+@pytest.mark.parametrize(
+    ("offset", "whence"), [(-100, io.SEEK_CUR), (-1_000_000, io.SEEK_END)]
+)
+def test_a_relative_seek_before_the_start_lands_on_it(
+    compress: Callable[[bytes], bytes], offset: int, whence: int
+) -> None:
+    """As on ``io.BytesIO``. The decoder must not see the negative target: its error
+    for one reads as damage in an undamaged file."""
+    with open_stream(io.BytesIO(compress(CONTENT)), seekable=True) as stream:
+        assert stream.read(3) == CONTENT[:3]
+        assert stream.seek(offset, whence) == 0
         assert stream.read() == CONTENT
 
 

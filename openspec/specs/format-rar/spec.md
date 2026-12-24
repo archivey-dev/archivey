@@ -14,6 +14,13 @@ This native-metadata/system-decompressor split follows the `archivey-dev`
 of scope because RAR compression is proprietary and `unrar` is the reference
 implementation.
 
+An archive behind a program, encrypted headers, file versions, archives of old RAR
+versions, unknown compression methods and versions, what an archive that is cut short or
+damaged gives, and what is reported about its end are not in this spec: the Guarantees
+section of [`dev-docs/formats/rar.md`](../../../dev-docs/formats/rar.md) is the contract
+for them. A volume that is missing is here, and so is a header record of a service block
+(a comment or the quick-open index).
+
 ## Related specs
 
 | Spec | Relationship |
@@ -178,43 +185,6 @@ SHALL NOT emit `MEMBER_NAME_FALLBACK_ENCODING`.
   `fallback_encoding="cp1252"`
 - **THEN** the comment is `"caf\udce9 \udcff ok"`, never U+FFFD
 
-### Requirement: Accept a non-zero archive start offset (SFX)
-
-The RAR reader SHALL accept an archive whose marker (`Rar!\x1a\x07\x00` for RAR4
-or `Rar!\x1a\x07\x01\x00` for RAR5) begins at a non-zero byte offset — whether
-supplied as an explicit start offset from detection (`payload_offset`) or
-discovered by a bounded forward scan when the marker is absent at the open
-position (forced `format=RAR` on an SFX stub).
-
-The forced-format scan bound SHALL be the shared `SFX_MAX` constant (same
-binding as the 7z parser and `detect_format`; today 2 MiB). The scan SHALL use
-the same hit validator the detector uses. It SHALL return the earliest VALID
-match, or if none validate the earliest identified candidate, so a damaged
-payload still reaches the parser. After `MAX_VALIDATED_CANDIDATES` (256)
-rejected candidates the scan SHALL stop and raise `CorruptionError` naming the
-cap. That bound is structural (a real SFX stub does not carry hundreds of
-format magics, and the parser has no `DetectionBudget`) and is not a
-`ListingLimits` knob. A miss with no candidate SHALL raise `CorruptionError`
-naming that there was no match.
-
-Scanning both markers rather than their shared `Rar!\x1a\x07` prefix SHALL
-resolve the version by which marker matched first.
-
-Member and header offsets SHALL be relative to the resolved origin. The system
-SHALL read in place and SHALL NOT copy the archive to a temporary file solely
-to strip a stub.
-
-#### Scenario: RAR SFX / start-offset matrix
-
-| Case | Expected |
-| --- | --- |
-| Marker at open origin (offset 0) | Unchanged success path; version from the marker read |
-| Forced `format=RAR`, marker at N within `SFX_MAX`, header validates | Scan finds N; members listed |
-| Forced `format=RAR`, marker at N, header does not validate, no later VALID hit | Scan falls back to N; the parser reports the damage |
-| Forced `format=RAR`, decoy magic then a VALID payload within `SFX_MAX` | Earliest VALID wins |
-| Forced `format=RAR`, no marker within `SFX_MAX` | `CorruptionError` naming that there was no match |
-| Forced `format=RAR`, `MAX_VALIDATED_CANDIDATES` (256) candidates rejected, none VALID | `CorruptionError` naming that the candidate cap was reached |
-
 ### Requirement: Bound RAR parser member tables at open
 
 The native RAR header walk SHALL refuse to retain more members than
@@ -255,71 +225,8 @@ it. It recomputes the total rather than reusing the walk's, which is kept per li
 | RAR4 or RAR5 archive under `max_members` whose stored names weigh more than `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` at parse (`open_archive`), including `stream_members()` / `streaming=True` |
 | Volume set whose members are split across volumes, `max_metadata_bytes` at exactly what registration weighs | Opens and lists: a split member's name is weighed once |
 | RAR 1.5-4 member whose stored `CMT` comment, attached after the member was weighed, takes the total past `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` from the header walk at parse (`open_archive`); at exactly the total, opens and lists the comment |
-| RAR 1.5-4 or RAR5 `CMT` comment the walk reads (its bytes in the file, within the 256 KiB compressed cap, not encrypted or split) whose packed bytes alone are over `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` at parse, before its bytes are read |
+| RAR 1.5-4 or RAR5 `CMT` comment the walk reads (its bytes in the file, within the 256 KiB compressed cap, not split, and plain or under encrypted headers) whose packed bytes alone are over `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` at parse, before its bytes are read |
 | Solid compressed `CMT` comments that each declare 1 byte over up to 256 KiB of packed data | Weighed by their packed bytes: `ResourceLimitError` naming `max_metadata_bytes` at parse once their sum passes it |
-
-### Requirement: Expose RAR file-version history members
-
-The system SHALL include RAR file-version history FILE blocks in the member list
-instead of omitting them. RAR5 extra type `0x04` (and RAR3 `FILE_VERSION` when
-present) identifies a prior revision. History members SHALL use the WinRAR /
-`unrar` presented name `path;n` (version `n != 0`), set
-`extra["rar.file_version"] = n`, and set `is_current=False`. The live revision of
-the same archive path (no version extra, or version 0) SHALL keep the plain path
-name and `is_current=True`.
-
-`open` / `read` of a history `FILE` SHALL return that revision’s bytes. For
-`unrar`-backed reads the backend SHALL request the exact presented member name
-(`path;n`). Solid ALL-pipe demux SHALL pass `unrar`’s `-ver` switch when the
-member list contains any versioned payload FILE so the pipe includes history
-bytes in archive order; otherwise solid demux MAY omit `-ver`.
-
-Default `extract` / `extract_all` SHALL skip history rows through the existing
-`is_current=False` coordinator behavior (`safe-extraction`), recording each as
-`ExtractionStatus.SUPERSEDED`. History rows have unique `path;n` presentation
-names, so the shared last-entry-wins pass leaves their backend `is_current=False`
-untouched. History rows SHALL count toward listing / parser member ceilings like
-any other FILE.
-
-#### Scenario: file-version matrix
-
-| Case | Expected |
-| --- | --- |
-| RAR5 `-ver` archive with revisions 1..k then live path | Members include `path;1`…`path;k` (`is_current=False`) and `path` (`is_current=True`) |
-| `read("path;1")` / `open` that member | Bytes of revision 1 |
-| `read("path")` | Bytes of the live revision |
-| `extract_all` default | Writes live `path` only; history rows `SUPERSEDED` |
-| Solid archive that includes versioned payload FILEs | ALL-pipe demux uses `-ver`; stream order stays aligned |
-| Nonsolid named `unrar p` of `path;n` | Exact member name; `-ver` not required |
-| Hostile archive with many version rows | Rows count toward member caps |
-
-### Requirement: Map RAR method bytes and unpack version
-
-The RAR backend SHALL map the FILE-header method byte as follows:
-
-| Method | `member.compression` |
-| --- | --- |
-| M0 (`0x30`) | `(CompressionMethod(algo=CompressionAlgorithm.STORED),)` |
-| M1–M5 (`0x31`–`0x35`) | `(CompressionMethod(algo=CompressionAlgorithm.RAR, level=<1-5>),)` with `level` = method − `0x30` |
-| Any other byte | `(CompressionMethod(algo=CompressionAlgorithm.UNKNOWN),)` — `level` omitted |
-
-Ordinary RAR M1–M5 SHALL map to `CompressionAlgorithm.RAR`, not to any other
-algorithm name. An unrecognized method byte SHALL not abort listing.
-
-When the FILE header recorded an unpack version, every member — stored
-included — SHALL set `extra["rar.extract_version"]` to that value. RAR3
-copies the `UNP_VER` byte as stored, unvalidated. RAR5 members report `50`
-(RAR5 records no per-file unpack version).
-
-#### Scenario: RAR compression matrix
-
-| Case | Expected |
-| --- | --- |
-| Stored member (M0) | `STORED`; `extra["rar.extract_version"]` present |
-| Compressed member (M1–M5) | `RAR` with `level` 1–5; `extra["rar.extract_version"]` present |
-| Method byte outside M0–M5 | `UNKNOWN`; `level` is `None`; listing succeeds |
-| RAR3 FILE `UNP_VER` byte 200 | listing succeeds; `extra["rar.extract_version"]` is 200 |
-| RAR5 member | `extra["rar.extract_version"]` is 50 |
 
 ### Requirement: Use RARLAB unrar only for member data that needs it
 
@@ -423,7 +330,11 @@ shared verification stage. This path MUST process the archive once, not spawn
 one subprocess per member. The one exception is a RAR5 member whose size no header
 part gives (below): the pipe has no length to skip its bytes by, so the pass reads
 that member with its own subprocess, once, and places the later members with the
-size that read fills in.
+size that read fills in. A member with packed data and no digest SHALL get a read of its
+own too, when the caller reads it: nothing would show that its slice of the pipe holds
+bytes of the member after it. A stored member whose two sizes differ SHALL be refused as
+`open()` refuses it, and SHALL take the smaller size in the pipe. A member with no
+packed data takes none.
 
 #### Scenario: solid streaming matrix
 
@@ -601,7 +512,8 @@ it as an independent file, as `unrar` does. A copy with no such source SHALL rai
 `link_target` from the redirect and resolved by the format-independent link-following
 layer. The target of a Windows symlink or junction SHALL be normalized as a ZIP or 7z
 reparse buffer's is: `\` becomes `/`, a leading `\??\` or `/??/` is dropped, and
-`UNC\` after it becomes `//`. A Unix symlink's target SHALL be kept as stored.
+`UNC\` after it becomes `//`; before a name that is neither a drive path nor `UNC\` it
+is kept as `//?/`. A Unix symlink's target SHALL be kept as stored.
 Redirect members MUST NOT appear in the solid `unrar p` demux size map. A redirect of a
 type other than 0 to 5, which no RAR version writes, SHALL be `MemberType.OTHER` with no
 `size` and no `link_target`, carry no data, and be reported once at listing with
@@ -662,67 +574,6 @@ targets stored as member data are read only when configured").
 | Encrypted stored RAR4 symlink, no `cryptography` | `link_target=None`; `reason="target_data_encrypted"` |
 | RAR4 stored symlink, `read_link_targets=False` | `link_target=None`; no member bytes read; RAR5 targets still set |
 
-### Requirement: Decrypt RAR5 header-encrypted archives natively
-
-The system SHALL decrypt RAR5 header-encrypted archives through the optional
-crypto backend when a valid password is supplied. The native parser derives the
-AES key and decrypts headers itself; `unrar` is not required for listing and
-remains required only for member data. Header-encrypted listing without a
-password SHALL raise `EncryptionError`; with a password but no `cryptography`
-backend (`[recommended]`), it SHALL raise `PackageNotInstalledError`. Any encrypted RAR
-SHALL set `ArchiveInfo.is_encrypted` to `True`.
-
-#### Scenario: header encryption matrix
-
-| Case | Expected |
-| --- | --- |
-| Header-encrypted RAR5, no password | `EncryptionError` |
-| Header-encrypted RAR5, password but no crypto backend | `PackageNotInstalledError` |
-| Header-encrypted RAR5, valid password + crypto | Headers decrypt natively; members list; `is_encrypted` true |
-| Read member data from that archive | `unrar` is still required |
-
-### Requirement: Reject unsupported RAR variants clearly
-
-Multi-volume RAR sets SHALL be supported by the volume contract, not rejected as
-an unsupported variant. A later volume opened as a stream, with nothing to number
-it, SHALL raise `UnsupportedFeatureError` (or a truncated/out-of-order error) rather
-than silently mis-joining members; one opened by path is numbered by its name and
-read as a set with volumes missing (below). Legacy RAR 1.5 / 2.x archives MUST NOT be
-rejected solely for extract version ≤ 20. Truly unreadable layouts (corrupt
-headers, unknown required crypto without the extra) continue to raise typed
-errors from their existing requirements.
-
-A member compressed with a version `unrar` 7.00 does not decode SHALL list normally and
-SHALL raise `UnsupportedFeatureError` when its data is read, before any decompressor
-runs, with either decompressor and in a solid pass. The versions it decodes are RAR5
-compression-info versions 0 and 1 and RAR 1.5-4 `UNP_VER` 13 to 29; outside them
-`unrar` reports "Unknown method" and writes nothing, which is not a truncation. A stored
-member reads whatever version it declares, as in `unrar`. A later compressed member of
-the same solid stream (by the members' solid flags) SHALL raise `UnsupportedFeatureError`
-naming the unknown member, in the same way and with either decompressor, since decoding it
-means decoding that member first. A member of a later solid stream read through a
-synthetic archive, which starts at that member's own stream, SHALL be read. When `unrar`
-reads the original archive through an include mask instead (a large plainly named member
-of a path source, or a member no synthetic archive can hold), in an archive whose main
-header has the solid bit, every later member SHALL raise it too, a later solid stream
-included: with a mask, `unrar` decodes the archive from its start. That message SHALL say
-so, and SHALL NOT say the archive needs the unknown member decoded. With `unar`, which
-reads a later stream on its own, a member of a later stream SHALL be read.
-
-#### Scenario: unsupported variant matrix
-
-| Case | Expected |
-| --- | --- |
-| Multi-volume RAR4/RAR5 set is opened from volume 1 | Handled by the multi-volume requirement |
-| Multi-volume set opened from a later volume, by path | Same listing as from volume 1 |
-| Lone later volume opened as a stream | `UnsupportedFeatureError` or truncated/out-of-order error |
-| RAR 1.5 / 2.x archive is opened | Listing succeeds; not rejected for extract version |
-| Compressed RAR5 member with compression-info version 2 or more | Listing succeeds; read raises `UnsupportedFeatureError` |
-| Compressed RAR 1.5-4 member with `UNP_VER` below 13 or above 29 | Listing succeeds; read raises `UnsupportedFeatureError` |
-| Stored member declaring an unknown version | Reads normally |
-| Solid archive, compressed member after one with an unknown version, same solid stream | Read raises `UnsupportedFeatureError` naming that member, with either decompressor |
-| Solid archive, member of a later solid stream after one with an unknown version | `unrar` through a synthetic archive and `unar`: reads normally; `unrar` on the original archive through a mask: `UnsupportedFeatureError` naming that member and the include mask |
-
 ### Requirement: Support multi-volume RAR sets
 
 The system SHALL support multi-volume RAR archives named `name.partN.rar`
@@ -747,9 +598,10 @@ middle or at its end, SHALL list the members of the volumes present and then rai
 `TruncatedError` (the requirement below). A later volume is one whose RAR5 MAIN or RAR
 3.0+ end block records a volume number above 0, or whose first member continues an
 earlier volume; a RAR 1.5 / 2.x volume records neither, so one whose first member starts
-on its boundary reads as volume 1, as in `unrar`. A RAR5 part whose file flags say its
-unpacked size is unknown (`0x0008`; `rar a -v -si` sets it on every part of a member read
-from stdin but the last) SHALL NOT give the member's `size` when another source does:
+on its boundary reads as volume 1, as in `unrar`. A part whose unpacked size is unknown
+(`rar a -v -si` writes it on every part of a member read from stdin but the last: the
+RAR5 file flag `0x0008`, or a RAR 1.5-4 size of all ones, 32 bits or with
+`FILE_LARGE` 64) SHALL NOT give the member's `size` when another source does:
 the size comes from a later part that knows it, and a plaintext stored member that no
 part sizes SHALL take its whole packed size in place of the declared value, as `unrar`
 reads such a member to the end of its packed data. A member no part sizes that is
@@ -772,7 +624,7 @@ ends, and `unrar` 7.00 then prints the padding and fails the CRC, as the read do
 | Open explicit ordered stream volumes | Metadata parses in order; data reads materialize volumes for `unrar` if needed |
 | Out-of-order volume | Error instead of partial or garbled output |
 | Missing volume (first, middle or last) | Members of the volumes present listed, then `TruncatedError` |
-| `rar a -v -si` set, stored or compressed | One member whose `size` is the last part's; reads, streams and extracts whole |
+| `rar a -v -si` set, RAR5 or RAR 2.9-4, stored or compressed | One member whose `size` is the last part's; reads, streams and extracts whole |
 | Compressed member with the size-unknown flag on every part | Lists `size=None`, `member_state_final` false; a full read returns the data and fills `size` |
 | Same, in a solid archive read by `stream_members()` | Every member reads whole; one extra `unrar` run for that member, none for the members after it |
 
@@ -793,8 +645,11 @@ can and raise at the first that cannot. This matches `unrar` 7.00: from before a
 `t` passes every complete member and stops at the gap with "Cannot find volume"; from
 after it, it skips the member continued from the gap ("You need to start extraction
 from a previous volume") and tests the rest. A lone volume 1, as a stream or a path, is
-such a set, and so is a lone later volume opened by path. Archive-level data only
-volume 1 carries (the archive comment, an SFX stub) is absent when volume 1 is.
+such a set, and so is a lone later volume opened by path. A later volume opened as a
+stream has no name to number it: alone, when its headers mark it as a later volume, it
+SHALL raise `UnsupportedFeatureError`. Its members SHALL never be joined to anything.
+Archive-level data only volume 1 carries (the archive comment, an SFX stub) is absent
+when volume 1 is.
 
 #### Scenario: Missing middle or first volume
 
@@ -816,236 +671,12 @@ volume 1 carries (the archive comment, an SFX stub) is absent when volume 1 is.
 - **AND** every member but the last listed SHALL read back its original bytes, and the
   last listed SHALL raise `TruncatedError` when read
 
-### Requirement: A malformed optional RAR5 extra record SHALL NOT refuse the archive
-
-The RAR5 extra area of a FILE header is a list of optional records, placed by its
-declared size: it is the header's last `extra_size` bytes, as `unrar` reads it, whatever
-lies between the end of the name and that point. Bytes in between SHALL be skipped, as
-`unrar` skips them, and SHALL be reported as `MEMBER_HEADER_RECORD_SKIPPED`: no writer
-leaves them, so they mean a damaged or crafted header. An extra size not smaller than the
-whole header, its CRC and size field included, SHALL raise `CorruptionError` (`unrar`:
-"Corrupt header"). An area that would
-overlap the fields already read SHALL be left unread, as `unrar` ignores it, and the
-member SHALL be reported as having had its header cut short (below). The reader already
-ignores a record whose type it does not recognise. A record whose type it *does*
-recognise but whose body it cannot parse SHALL be treated the same way: the record is
-dropped, the member is listed, and the walk continues with the next record.
-
-CRC-32 on the enclosing header is an integrity check, not an authenticity one. A
-well-formed extra still drops only the one malformed record; a crafted extra that
-CRC-matches can produce one skip per byte, which is why the walk is capped below.
-
-A dropped record SHALL leave the field it would have populated **absent, never wrong**.
-Each record's parse SHALL commit its value only once every byte it needs has been read,
-so a failure part-way through cannot leave a half-written timestamp, redirect or digest
-behind.
-
-Dropping a record SHALL NOT be silent: the reader SHALL emit
-`MEMBER_HEADER_RECORD_SKIPPED` (see `diagnostics`) naming the member, the record and the
-parse failure, attached to the member. Because that code is in `ARCHIVE_INTEGRITY_CODES`,
-a caller who wants the archive refused instead SHALL get that from
-`DiagnosticPolicy.STRICT`.
-
-A crafted extra area SHALL NOT retain one skipped record per attacker byte, nor cost one
-parse per attacker byte. The number of dropped records retained per member is a structural
-cap (a handful of extras is every well-formed FILE; more cannot be useful diagnostics).
-After the cap the extra-area walk for that member stops, and stopping SHALL be reported: a
-caller SHALL be able to tell a member whose records were all read from one whose header
-was abandoned part-way, because how far to trust that member's metadata turns on it.
-
-The line SHALL fall between a record's *framing* and its *body*, because that is where the
-information is. A body the reader cannot parse costs one record and leaves the next
-record's offset known, so the walk continues. A size vint the reader cannot use costs every
-later record, so the walk stops and reports that it stopped. A size is unusable when it
-cannot be read at all, when it runs past the header, or when it is below the minimum a
-record can have: a record's body opens with its type vint, so **one byte is the smallest
-legal record** — a type with no payload, which is what an unimplemented record looks like —
-and a declared size of zero names nothing while still advancing the cursor, which is what
-made one attacker byte cost one retained record.
-
-`unrar` 7.00 does continue past a zero-size record, and is wrong for it: one such record in
-front of an encrypted member's records makes `unrar l` lose both the encryption record and
-the timestamp and list the member as plaintext. The oracle that justifies the leniency
-above SHALL NOT be read as justifying this.
-
-#### Scenario: The extra area is placed by its declared size
-
-- **GIVEN** a RAR5 FILE header with a redirect record between its name and its declared
-  extra area
-- **WHEN** the archive is listed
-- **THEN** the member SHALL list as a plain file, not as a link, as in `unrar`
-- **AND** the member SHALL carry `MEMBER_HEADER_RECORD_SKIPPED` for the skipped bytes
-- **AND** a header whose declared extra size is at least the whole header's size SHALL
-  raise `CorruptionError`, and one byte less SHALL list the member
-
-#### Scenario: A record whose size cannot be used stops the walk
-
-- **GIVEN** a RAR5 FILE extra area whose first record declares a size of zero, or a size
-  larger than what remains of the header, or whose size vint has no terminating byte, with
-  a valid enclosing header CRC
-- **WHEN** the archive is listed under the default diagnostic policy
-- **THEN** the walk SHALL stop at that record rather than trying to resynchronise
-- **AND** the member SHALL be reported as having had its header cut short, not listed as
-  though its extra area had been read to the end
-
-#### Scenario: A record whose body cannot name its type is dropped, not fatal
-
-- **GIVEN** a RAR5 FILE extra record declaring a one-byte body that holds only a vint
-  continuation byte, sitting in front of the member's `FHEXTRA_CRYPT` record
-- **WHEN** the archive is listed under the default diagnostic policy
-- **THEN** the member SHALL be listed with one `MEMBER_HEADER_RECORD_SKIPPED`
-- **AND** the member SHALL still be reported as encrypted, because the record's size is
-  usable and the walk goes on to reach the encryption record
-- **AND** nothing SHALL report the header as cut short
-
-#### Scenario: A one-byte-short checksum record lists the member without a digest
-
-- **GIVEN** a RAR5 archive whose BLAKE2sp extra record declares a size too small for the
-  32-byte digest it contains, with a valid enclosing header CRC
-- **WHEN** the archive is listed under the default diagnostic policy
-- **THEN** the member SHALL be listed
-- **AND** its BLAKE2sp hash SHALL be absent rather than a truncated or guessed value
-- **AND** exactly one `MEMBER_HEADER_RECORD_SKIPPED` SHALL be attached to that member,
-  with `record="hash"` and the record's numeric type
-- **AND** `unrar` lists the same archive, which is why refusing it was wrong
-
-#### Scenario: An unrecognised record type stays silent
-
-- **WHEN** the extra area carries a record whose type the reader does not implement
-- **THEN** the member SHALL be listed and **no** diagnostic SHALL be emitted
-- **AND** this leniency SHALL NOT turn the pre-existing tolerance for unknown records
-  into a diagnostic, or every archive written by a newer RAR would report one
-
-#### Scenario: A zero-filled extra area does not retain one skip per byte
-
-- **GIVEN** a RAR5 FILE extra area filled with zero bytes and a valid enclosing header CRC
-- **WHEN** the archive is listed under the default diagnostic policy
-- **THEN** the member SHALL be listed
-- **AND** the number of `MEMBER_HEADER_RECORD_SKIPPED` diagnostics attached to it SHALL
-  be at most the structural skip cap
-- **AND** this cap exists because `xsize == 0` is one attacker byte per skip, which
-  `max_members` cannot see
-- **AND** exactly one of those diagnostics SHALL report that the walk stopped with the
-  extra area unread, distinguishing it from a member whose records were all read
-
-### Requirement: A malformed RAR5 encryption record SHALL remain fatal
-
-The `FHEXTRA_CRYPT` record is the sole exception to the rule above. Dropping it would
-leave the member's encryption parameters unset, and a member with no encryption
-parameters is presented as plaintext. That is a *wrong* answer rather than a missing one,
-and this library treats silently wrong metadata as its worst failure class.
-
-A member whose encryption record cannot be parsed SHALL therefore raise, as it does
-today. It SHALL NOT be listed as unencrypted, and it SHALL NOT be listed as encrypted
-with absent parameters.
-
-A member whose extra-area walk stopped before the end of the area SHALL be reported as
-**encrypted**, whether or not an encryption record was read. The walk may have stopped in
-front of one, so reporting such a member as unencrypted is the same wrong answer reached
-by omission rather than by dropping anything, and the diagnostic saying the header was cut
-short does not change what the field says. This is the one place the sentence above gives
-way and the member carries no parameters.
-
-"Encrypted" and "we could not tell" SHALL nonetheless remain distinguishable inside the
-backend, because they are acted on differently. The cut-short answer SHALL apply to the
-member's own reported flag and SHALL NOT reach the archive-level one: `ArchiveInfo`
-reports header-level encryption and the aggregate of members *known* to be encrypted, so
-one damaged member SHALL NOT make a wholly plaintext archive report as encrypted, hand the
-caller's password to `unrar`, or relabel an empty read as a wrong password.
-
-The cost of failing closed falls on the member's direct read. A stored member is otherwise
-sliced straight from the source; one whose header was cut short SHALL NOT be handed back
-unchecked, because those bytes are ciphertext if the record the walk never reached was the
-encryption record.
-
-A checksum that survived the damage SHALL settle it. RAR5 keeps CRC32 in the fixed FILE
-header and BLAKE2sp in the extra area, so which digest a cut leaves behind is the writer's
-choice, not archivey's. Where one survives, the member's stored bytes SHALL be verified
-against it **before** any byte is returned, and the member SHALL be readable when they
-match — on any installation, with or without `unrar`. Where none survives, the member SHALL
-NOT be readable. The refusal SHALL name the cut-short header rather than the missing
-package: installing `unrar` is a way out, not the cause, and it is not a better-informed
-one — measured on unrar 7.00 it reads the same damaged header and reaches the same wrong
-conclusion, applying that same digest test and returning the bytes unverified when no
-digest survived.
-
-The check SHALL run before the first byte is returned rather than at end of stream, for the
-reason the ZIP ZipCrypto stored path gives: nothing in a stored member's framing can reject
-wrong bytes incrementally, so a caller that stops reading early would never reach an
-end-of-stream verdict. Its cost is one extra pass over an already-damaged member and none
-at all on an undamaged one.
-
-**Both paragraphs above are scoped to the member archivey reads by slicing the source** —
-stored, including one split across volumes or carrying its own solid flag. Every
-other cut-short member is decoded by
-`unrar`, which is handed the whole member and cannot be asked to check a digest first;
-there any surviving digest is verified as it is for an undamaged member, at end of stream,
-and a member with none is read with nothing checking it. That is unchanged behaviour and
-not a guarantee this requirement makes. Such a member SHALL still be reported as encrypted
-and SHALL still carry the cut-short diagnostic, so a strict policy refuses it.
-
-The diagnostic reporting a cut-short header SHALL name the fault that ended the walk. Four
-different faults end it — the skip cap, a size that cannot be read, a size that overruns
-the area, and a size below the one-byte minimum — and they are not interchangeable: this
-message is the only thing that explains why a member may be reported encrypted when
-nothing else in its listing says so.
-
-#### Scenario: A cut-short header never reports an encrypted member as plaintext
-
-- **GIVEN** a RAR5 member whose `FHEXTRA_CRYPT` record is preceded by enough records to
-  stop the walk — past the skip cap, or one whose size cannot be used
-- **WHEN** the archive is listed under the default diagnostic policy
-- **THEN** the member SHALL be reported as encrypted
-- **AND** a member whose extra area *was* read to the end SHALL NOT be reported as
-  encrypted merely for having dropped a record, because that question was asked and
-  answered
-
-#### Scenario: One cut-short member does not report the archive as encrypted
-
-- **GIVEN** a RAR5 archive with nothing encrypted in it, one of whose members has a
-  cut-short extra area
-- **WHEN** the archive is listed
-- **THEN** that member SHALL be reported as encrypted
-- **AND** the archive SHALL NOT be reported as encrypted
-
-#### Scenario: A surviving checksum settles a cut-short stored member
-
-- **GIVEN** a stored, unencrypted RAR5 member whose extra-area walk stopped early, whose
-  CRC32 is in the fixed FILE header and so survived the damage
-- **WHEN** it is read on an installation with no RARLAB `unrar` or `rar` available
-- **THEN** the member SHALL be read and its content returned
-- **AND** the member SHALL still be reported as encrypted, its header having never settled
-  the question
-
-#### Scenario: A cut-short stored member whose bytes fail the surviving checksum
-
-- **GIVEN** a stored, *encrypted* RAR5 member whose extra-area walk stopped before its
-  `FHEXTRA_CRYPT` record, whose CRC32 survived the damage
-- **WHEN** it is read
-- **THEN** the read SHALL raise `CorruptionError` reporting that the stored bytes do not
-  match the surviving checksum
-- **AND** no ciphertext SHALL be returned as member content
-
-#### Scenario: A cut-short stored member names the header, not the missing package
-
-- **GIVEN** a stored RAR5 member whose extra-area walk stopped early and whose only digest
-  was BLAKE2sp, which the same cut destroyed
-- **WHEN** it is read on an installation with no RARLAB `unrar` or `rar` available
-- **THEN** the read SHALL raise `CorruptionError` naming the cut-short header and the
-  absence of a surviving checksum
-
-#### Scenario: An unparseable encryption record refuses the archive
-
-- **GIVEN** a RAR5 member whose `FHEXTRA_CRYPT` record is truncated
-- **WHEN** the archive is listed
-- **THEN** listing SHALL raise `CorruptionError`
-- **AND** the member SHALL NOT appear in any listing as an unencrypted member
-
 ### Requirement: A cut-short SERVICE header SHALL be reported, and its payload SHALL NOT be sliced
 
 `CMT` and `QO` are SERVICE headers with the same extra area as a FILE header, so the same
-leniency applies to them. They are not members, so nothing lists them and no per-member
-diagnostic describes them.
+leniency applies to them (the Extra record rules in
+[`dev-docs/formats/rar.md`](../../../dev-docs/formats/rar.md#extra-record-rules)). They
+are not members, so nothing lists them and no per-member diagnostic describes them.
 
 A SERVICE header whose extra-area walk dropped a record or gave up SHALL emit the same
 diagnostics a member's header does, in every volume of a multi-volume set. The argument for
@@ -1065,13 +696,13 @@ itself silent. Counting them against the listing bound instead is rejected: that
 archive `unrar` lists, over headers that are optional metadata.
 
 The gates that slice a SERVICE payload out of the archive — the stored-comment gate and the
-quick-open gate — SHALL refuse a header that stopped before it could rule encryption out,
-as they already refuse one known to be encrypted. The comment is decoded as text and the
-quick-open payload is parsed as a member table, so slicing unsettled bytes would put
-ciphertext in `ArchiveInfo.comment` or parse a member list out of it. Losing the comment, or
-falling back to the header walk, is a missing answer; the alternative is a wrong one.
-A stored comment SHALL be read only from the span the walk skips after its header, so no
-byte is read both as comment data and as a header.
+quick-open gate — SHALL refuse a header that stopped before it could rule encryption
+out. The quick-open gate SHALL refuse one known to be encrypted too. The comment is
+decoded as text and the quick-open payload is parsed as a member table, so slicing
+unsettled bytes would put ciphertext in `ArchiveInfo.comment` or parse a member list out
+of it. Losing the comment, or falling back to the header walk, is a missing answer; the
+alternative is a wrong one. A stored comment SHALL be read only from the span the walk
+skips after its header, so no byte is read both as comment data and as a header.
 
 #### Scenario: A cut-short comment header is refused and reported
 
@@ -1182,6 +813,12 @@ only when its stored CRC matches (the CRC16 of a COMMENT subblock, the full CRC3
 `None`, as it is with `unrar`. A compressed `CMT` that declares more than 256 KiB, the
 most `rar` writes, SHALL be `None` and SHALL NOT be weighed or decoded.
 
+A stored comment SHALL be checked against the digest its header holds, and SHALL be
+`None` when it does not match, as `unrar` shows none. An encrypted `CMT`, RAR5 or
+RAR 2.9-4 (`rar a -hp -z` writes one), SHALL be decrypted with the header password, then
+read and checked as a plain one. In an archive whose headers are plain it SHALL be
+`None`: a comment SHALL NOT make the reader ask for a password.
+
 #### Scenario: unar selection matrix
 
 | Case | Expected |
@@ -1211,6 +848,8 @@ most `rar` writes, SHALL be `None` and SHALL NOT be weighed or decoded.
 | `unar` selected, solid pass with a refused member and more than 4000 readable members | Members past the 4000th refused in the pass; each still opens on its own |
 | `unar` selected, compressed RAR 1.5 archive comment | Decoded by `unar` and checked against its CRC16 |
 | `unrar` present, RAR 2.9-4 archive comment in a compressed `CMT` SERVICE header | Decoded, checked against its CRC32, and UTF-16LE when `SUBHEAD_FLAGS_CMT_UNICODE` is set |
+| Stored RAR 2.9-4 or RAR5 comment with a changed byte | `None`; the archive opens |
+| `rar a -hp -z` archive, right password | The comment, as `unrar l` prints it |
 
 ### Requirement: Count the RAR dictionary against the decoder memory cap
 
@@ -1250,289 +889,6 @@ SHALL give the declared size when the count is smaller.
 | `unrar`, a solid member behind a member declaring 4 GiB and 3 GiB unpacked | `ResourceLimitError`, for a named read and in a `stream_members()` pass |
 | `unrar`, a stored solid member behind a member declaring 4 GiB and 3 GiB unpacked | `ResourceLimitError` naming the earlier member; `unar` counts it 0 |
 | `RarOptions(decompressor="auto")` | The count of the program `auto` picked |
-
-### Requirement: A RAR file cut inside a header SHALL list the members before the cut
-
-When a RAR file ends after the first byte of a header and before its last, the archive
-SHALL open and list the members whose headers precede that header. The cut SHALL then be
-reported as `TruncatedError`: as `members_report().error`, and raised by `members()` and
-`stream_members()` after the listed members. This SHALL hold for RAR 1.5-4 and RAR5, in
-both access modes, and for a RAR5 header cut inside its CRC or its size field. It is the
-same rule as a walk whose skip over packed data lands past the end of the file, and a
-`CMT` comment whose data runs past the end, stored or compressed, is such packed data:
-the comment SHALL be `None` and the members before it SHALL still list. In a multi-volume
-set the message SHALL name the volume, because its byte offset is within that volume.
-
-Only a file that ends before the bytes a header declares is a cut. A declared size that
-is invalid while its bytes are present is a damaged header ("A damaged header after the
-main header SHALL list the members before it").
-
-With encrypted headers (`-hp`), a cut inside a salt or IV, or before a header's first
-whole cipher block, is a cut as above. A cut after that block is a cut only once the
-password is proven: in RAR5 by the archive's password check value, in RAR 1.5-4 by an
-earlier encrypted header whose CRC16 matched. Before that proof, a wrong key also
-decrypts a size that reads to the end of the file, so the open SHALL raise
-`EncryptionError`. When that header's read ran out of ciphertext, the message SHALL
-also name a cut in that header, or damage to it, as the cause if the password is right,
-and in a volume set SHALL name the volume its byte offset is in; a header whose read did
-not run out of ciphertext SHALL NOT be named as a cut. That happens inside the first
-encrypted header of a RAR 1.5-4 archive, and inside any header of a RAR5 archive whose
-encryption record has no check value.
-
-A file that ends exactly at a header boundary is not a cut: RAR 1.5-4 lists as complete,
-and RAR5 lists and then emits `ARCHIVE_EOF_MARKER_MISSING`.
-
-#### Scenario: header cut matrix
-
-| Case | Expected |
-| --- | --- |
-| Plain RAR 1.5-4 or RAR5, cut inside any header | Members before it listed; `TruncatedError` after them |
-| Plain, cut exactly at a header boundary | RAR 1.5-4: complete listing; RAR5: listing, then `ARCHIVE_EOF_MARKER_MISSING` |
-| RAR3 size below 7, RAR5 size over 2 MiB, RAR5 size field over 10 bytes | `CorruptionError` at open |
-| `-hp` RAR5 with a check value, cut inside any header | Members before it listed; `TruncatedError` after them |
-| `-hp` RAR 1.5-4, cut inside a header after one whose CRC16 matched | Members before it listed; `TruncatedError` after them |
-| `-hp` RAR 1.5-4, cut after the first encrypted header's first cipher block | `EncryptionError` at open, its message naming a cut in that header or damage to it as the cause if the password is right |
-| `-hp` RAR5 without a check value, cut after a header's first cipher block | `EncryptionError` at open, its message naming a cut in that header or damage to it as the cause if the password is right |
-| Later volume of a set cut inside a header | `TruncatedError` naming that volume |
-
-### Requirement: A damaged end-of-archive block SHALL keep the listing
-
-When a RAR end-of-archive block (`ENDARC`) fails its header CRC, the archive SHALL open
-and list every member before it, and those members SHALL open and read as they would
-with an intact block. The damage is after the last member, so it SHALL be reported as
-`ARCHIVE_EOF_MARKER_MISSING` after the members, once per damaged volume (`format="rar"`,
-`expected_marker="end_of_archive_block"`, `observed_kind="nonzero"`, `observed_bytes`
-the offset where the block starts in its volume, `expected_bytes` 0).
-`members_report().error` SHALL be `None`, and `DiagnosticPolicy.STRICT` SHALL refuse
-the archive after the listing is delivered. This SHALL hold for RAR 1.5-4 and RAR5, in
-both access modes. It matches `unrar` 7.00, which lists such an archive, tests each
-member OK, and then reports one error.
-
-The type of a header whose CRC failed is not proof either, since one flipped byte can
-make a MAIN or FILE header's type read as `ENDARC`. A CRC-failed header SHALL be taken
-as the end block only when its type reads as `ENDARC`, it has an end block's shape (no
-data area, and a header no larger than an end block's), and nothing but zero bytes
-follows it in the volume (the padding `rar` writes, as for an intact end block). That
-check looks at most 1 MiB past the block, the bound of the trailing-data check: a
-non-zero byte at 1 MiB or more past it goes unseen, and the block is then taken for the
-end block with no `ARCHIVE_TRAILING_DATA`. Any other CRC-failed header SHALL be handled
-as "A damaged header after the main header SHALL list the members before it" says: the
-members before it list, the walk resumes past it when its type reads as FILE or SERVICE
-and the headers after it confirm its sizes, and the listing ends in `CorruptionError`.
-A CRC-failed header typed as `ENDARC` that is not taken as the end block ends the walk
-there.
-
-The walk SHALL NOT read the flags of a damaged block, so its next-volume flag SHALL NOT
-chain the walk to another volume. In a multi-volume set the walk SHALL continue past
-that volume only when a member header in it, whose CRC matched, marks its data as
-continuing in the next volume, which is the rule for a volume with no end block. When no
-member does, the set SHALL end at that volume: any later volumes the caller supplied are
-not read, and the diagnostic names the damaged volume. When a member does continue and
-no next volume is supplied, the listing SHALL end with `TruncatedError`, as for any
-incomplete set.
-
-With encrypted headers, the damage is reported this way only once the header password is
-proven, as for a cut (see "A RAR file cut inside a header SHALL list the members before
-the cut"). Before that proof, a CRC mismatch in the end block reads the same as a wrong
-key, so the open SHALL raise the wrong-password `EncryptionError`. That happens when the
-end block is the first encrypted header of a RAR 1.5-4 archive, and in any RAR5 archive
-whose encryption record has no check value.
-
-#### Scenario: damaged end-of-archive block matrix
-
-| Case | Expected |
-| --- | --- |
-| Plain RAR 1.5-4 or RAR5, end block CRC mismatch | Full listing; members read; `ARCHIVE_EOF_MARKER_MISSING` after them; strict refuses |
-| MAIN header whose type byte is flipped to the end block's, blocks after it | `CorruptionError` at open |
-| MAIN header whose type byte is flipped to the end block's, nothing but zeros after it | Empty listing; `ARCHIVE_EOF_MARKER_MISSING` and `EMPTY_ARCHIVE` |
-| FILE header whose type byte is flipped to the end block's | Members before it listed; `CorruptionError` after them (unrar 7.00 and lsar 1.10.1 list the same) |
-| Damaged end block followed by a non-zero byte within 1 MiB | Members before it listed; `CorruptionError` after them |
-| Damaged end block followed by 1 MiB of zeros, then a non-zero byte | Full listing; `ARCHIVE_EOF_MARKER_MISSING` only (past the scan bound) |
-| Damaged end block followed by zero bytes only (a padded volume) | Full listing; `ARCHIVE_EOF_MARKER_MISSING` after them, as with nothing after it |
-| Damaged last header typed as the end block but with a data area or an oversized header | Members before it listed; `CorruptionError` after them |
-| Damaged end block with its next-volume flag set, no member continues | Set ends at that volume; later volumes not read |
-| Volume 1 of a set damaged, its last member continues into volume 2 | Full set listing; one diagnostic naming volume 1 |
-| `-hp` RAR5 with a check value, or `-hp` RAR 1.5-4 after a header whose CRC16 matched | Full listing; `ARCHIVE_EOF_MARKER_MISSING` |
-| `-hp` RAR 1.5-4 whose end block is the first encrypted header | `EncryptionError` ("wrong password?") at open |
-| `-hp` RAR5 without a check value | `EncryptionError` ("wrong password?") at open |
-
-### Requirement: Report bytes after a RAR end-of-archive block
-
-After an intact end-of-archive block and any data area it declares, the walk SHALL
-look at most 1 MiB further in that volume, and no further than the payload end
-(`archive-reading`, *Honour detection payload_offset at open*): a code-signed
-self-extractor's certificate table is identified, not data after the archive, and SHALL
-raise no diagnostic. A non-zero byte in the part it looks at SHALL emit one
-`ARCHIVE_TRAILING_DATA` per volume after the members (`format="rar"`,
-`expected_marker="zeros_to_eof"`, `observed_kind="nonzero"`, `observed_bytes` the
-offset of that byte past the end block). It is a warning by default and raises under
-`DiagnosticPolicy.STRICT` (DR-3). Zero bytes after the block SHALL be silent, and a
-byte at 1 MiB or more past it goes unseen. With encrypted headers the block ends after
-its AES padding. In a set the message names the volume. A damaged end block is taken
-for one only when nothing but zeros follows it (previous requirement), so this check
-does not apply to it, and a RAR 1.5-4 archive with no end block has nothing after its
-last header to check. `unrar` 7.00 says nothing about these bytes. 7-Zip 23.01 warns
-"There are data after the end of archive" for any tail, zeros included; archivey keeps
-an all-zero tail silent, because `rar` pads volumes with zeros.
-
-#### Scenario: RAR trailing bytes
-
-| Case | Default policy | `STRICT` |
-| --- | --- | --- |
-| RAR 1.5-4 or RAR5, headers plain or encrypted, ending at the end block | Nothing | Opens |
-| 4 KiB of zeros after the end block | Nothing | Opens |
-| `b"JUNK"` after the end block, or after zeros within 1 MiB | `ARCHIVE_TRAILING_DATA`, `observed_bytes` = zeros skipped | `DiagnosticRaisedError` |
-| `b"JUNK"` after volume 1 of a set | Full listing; one `ARCHIVE_TRAILING_DATA` naming volume 1 | `DiagnosticRaisedError` |
-| Non-zero byte at 1 MiB or more past the end block | Nothing | Opens |
-| Signed PE SFX (WinRAR's installer): end block, certificate (`payload_end` known) | Nothing | Opens |
-| Signed PE SFX: end block, `b"JUNK"`, certificate | `ARCHIVE_TRAILING_DATA` for `JUNK`; nothing for the certificate | `DiagnosticRaisedError` |
-
-### Requirement: A damaged header after the main header SHALL list the members before it
-
-When a header after the main header fails its CRC, or declares a header size that cannot
-be one (RAR 1.5-4: below 7 bytes, or too small for the packed size its flags declare;
-RAR5: a variable-length integer longer than 3 bytes), and it is not taken as a damaged
-end block ("A damaged end-of-archive block SHALL keep the listing"), the archive SHALL
-open and list the members whose headers precede it. The walk SHALL then resume past the
-damaged header when the headers after it confirm it, as below, and list the members
-after it too. The damage SHALL be reported as `CorruptionError` after the last member
-the walk reaches: as `members_report().error`, and raised by `members()` and
-`stream_members()` after the listed members. It SHALL NOT be `TruncatedError` unless the
-set is also incomplete (below). This SHALL hold for RAR 1.5-4 and RAR5, in both access
-modes (DR-2). The message SHALL name the first damaged header, and in a multi-volume set
-the first damaged volume.
-
-**Resuming.** The walk SHALL compute the next header's position from the damaged
-header's own fields, as `unrar` does: its start, plus its header size, plus its data
-size (RAR5: the header-size vint and, when its flags declare one, the data-size vint;
-RAR 1.5-4: `HEAD_SIZE` plus `ADD_SIZE`, or the FILE header's packed size including the
-high part its flags declare). The damaged header SHALL parse as the walk parses any
-header (every field, not only its sizes), its type SHALL read as FILE or SERVICE (RAR
-1.5-4: FILE, NEWSUB or an old sub-block type the walk accepts), and the position SHALL
-be after it and inside the volume. A damaged header whose type reads as anything else
-(`ENDARC` not taken as the end block, MAIN, RAR5 `CRYPT`, an unknown value) SHALL end
-the walk there: `unrar` 7.00 stops at an `ENDARC`- or `CRYPT`-typed one too.
-
-The position SHALL then be *confirmed*:
-
-- **RAR5:** the header at that position passes its own CRC (32 bits), its fields parse,
-  and its type may follow the main header (FILE, SERVICE, ENDARC).
-- **RAR 1.5-4:** the header at that position passes those checks (its CRC is 16 bits),
-  and so does the header after it, or that header is the clean end of the volume (the
-  volume's end, or nothing but zero bytes after an intact end block). A second header
-  that is itself damaged, parses and reads as FILE or SERVICE confirms when its own
-  sizes are confirmed by this rule, so two damaged headers with one intact header
-  between them are both followed, as in RAR5. The damaged headers one confirmation
-  reads, on every path it takes, count against the same cap of 8.
-- When the resumed header is the end block, its CRC and what follows it are the checks.
-
-When the header at the computed position is itself a damaged header that parses and
-whose type reads as FILE or SERVICE, the walk SHALL follow its sizes the same way, and
-so on, up to 8 damaged headers in a row. The whole chain SHALL be accepted only when the
-header after its last damaged header is confirmed as above; that header vouches for
-every position in the chain. When the chain is not confirmed, or is longer than 8, the
-walk SHALL stop at its first damaged header, and nothing past it SHALL be listed. The
-walk SHALL NOT search the bytes for a header. Each later damaged header SHALL get the
-same rule.
-
-**The damaged member is listed.** A damaged header whose type reads as FILE, in an
-accepted resume, SHALL be listed as a member with the fields it holds, as `unrar` lists
-it. Its name, type, mode, times and flags are not checked by anything. Its sizes are
-confirmed by the resume, and its data is checked by the data CRC it holds: when that
-CRC, or a size the decode depends on, is the damaged field, the member's read SHALL
-raise `CorruptionError` as any digest mismatch does. Every read, open, stream or
-extraction of such a member SHALL emit `MEMBER_HEADER_DAMAGED` (`diagnostics`) before
-any of its bytes are returned: `open()` before the member opens, and a
-`stream_members()` or extraction pass on the first read of the member's stream. Listing
-it SHALL NOT emit it: under `STRICT` the member is listed and its read refused, and the
-other members read (an `extract_all()` stops there, as `DiagnosticRaisedError` always
-does). Path safety, link and type rules apply to its fields as to any member's.
-
-A damaged header whose type reads as SERVICE (or NEWSUB, or an old sub-block type) SHALL
-NOT be listed, as neither `unrar` nor `lsar` lists it; it SHALL be reported as a damaged
-service header is (`MEMBER_HEADER_RECORD_SKIPPED`, under the existing cap). In a solid
-stream, a SERVICE-typed damaged header with a data area leaves the decoder state after
-it wrong (`unrar p` does not decode that data): each later member of that stream SHALL
-fail its digest, and one with no stored digest SHALL raise `CorruptionError` naming the
-damaged header rather than return bytes. A member with no stored digest after a listed
-damaged member in the same solid stream SHALL return its bytes with
-`DIGEST_UNVERIFIABLE` (`reason="after_damaged_header"`): only the split rests on the
-damaged member's unpacked size, which the damaged member's own CRC checks when it
-passes.
-
-**From a pipe** (maintainer, 2026-11-21). A non-seekable source read forward
-("Read a RAR archive forward from a non-seekable source") SHALL follow a damaged header
-by the same rule, with the same result as a file, while the source still holds the
-bytes from the damaged header's data to the confirming header: the last 4 MiB it read
-(`rar.forward.KEEP_BYTES`), which it keeps for its other seeks back. When the check has
-to read further than that, the walk SHALL stop at the damaged header as it did before,
-and the `CorruptionError` message SHALL say that the archive read from a file would go
-on past the damage. Nothing unconfirmed is listed from a pipe.
-
-**Volumes.** The walk SHALL go on to the next volume only when the last member header it
-read with an intact CRC, or a listed damaged member, says that its data continues there.
-The next volume's first header is at its own offset 0, so no damaged size is needed to
-find it. That volume's members SHALL be listed, and the `CorruptionError` SHALL follow
-the whole listing (DR-2, as for a missing middle volume). With no continuing member the
-set ends at that volume. When the next volume is missing, the open SHALL end with the
-incomplete-set `TruncatedError`, whose message also names the damaged header.
-
-A damaged main header SHALL still raise `CorruptionError` at open: nothing precedes it,
-and its flags (solid, volume, header encryption) are needed to read anything after it.
-In RAR 1.5-4 the fields of a FILE header are parsed before its CRC is checked, since
-they give the bytes the CRC covers; a field that does not parse in a header whose CRC
-also fails SHALL count as the same damage, and the walk SHALL NOT resume past it. A
-header that declares a size that cannot be one gives no position to resume from, so the
-walk SHALL stop there. A header whose CRC matches but whose fields are invalid SHALL
-stay `CorruptionError` at open.
-
-With encrypted headers the damage is reported this way only once the header password is
-proven, as for a cut, and the walk SHALL NOT resume past it, as `unrar` does not: the
-next header's IV would come from a size no CRC has checked. Before that proof a CRC
-mismatch reads the same as a wrong key, so the open SHALL raise the wrong-password
-`EncryptionError`. When that header's read ran out of ciphertext, its message also names
-a cut in that header or damage to it, under the condition that
-"A RAR file cut inside a header SHALL list the members before the cut" sets.
-
-#### Scenario: damaged header matrix
-
-Fixtures: `basic_nonsolid__.rar` (RAR5, six members) and its RAR 1.5-4 twin, the third
-FILE header damaged unless stated.
-
-| Case | Expected |
-| --- | --- |
-| RAR5 or RAR 1.5-4, the last byte of the third FILE header flipped | Six listed; the third reads its own bytes with `MEMBER_HEADER_DAMAGED`; `CorruptionError` after them (`unrar lb`: six, exit 3) |
-| A byte of the third header's name flipped | Six listed, the third under the damaged name (`suXdir/file2.txt`), its bytes checked by its CRC, with `MEMBER_HEADER_DAMAGED` (`unrar x` writes the same path) |
-| The same under `DiagnosticPolicy.STRICT` | Six listed; the third's read raises `DiagnosticRaisedError`; the other five read; `CorruptionError` at the end |
-| The third header's data CRC field damaged | Six listed; the third's read raises `CorruptionError` from its digest |
-| The third header's size vint damaged so that the next position fails its CRC | Two listed; `CorruptionError` after them (`unrar`: the same two, "Unexpected end of archive") |
-| RAR 1.5-4, the third header's HEAD_SIZE set to 0, 6 or 10, or RAR5, its size vint made longer than 3 bytes; from a file or a pipe | Two listed and read; `CorruptionError` after them (`unrar lb`: the same two) |
-| The same in the main header | `CorruptionError` at open |
-| RAR 1.5-4, the damaged size lands on a header that passes CRC16 while the one after it does not | Two listed; no resume; `CorruptionError` after them |
-| RAR 1.5-4, the third header's HEAD_SIZE damaged to point at the fifth member's real header | Five listed, the fourth (intact) skipped, as `unrar lb` 7.00 and `lsar` list it; `CorruptionError` after them. The check proves the landing is a header, not the next one |
-| Hundreds of damaged headers followed | The `CorruptionError` message names the first four and counts the rest |
-| RAR5, the same, the header after the landing header damaged and unresumable | The landing header's member listed too (one confirming header) |
-| The last bytes of the third and fourth FILE headers flipped (a chain of two) | Six listed, the third and fourth with `MEMBER_HEADER_DAMAGED` (`unrar lb` and `lsar`: six) |
-| The last bytes of the third and fifth FILE headers flipped | Six listed, two flagged |
-| Nine damaged FILE headers in a row | The members before them listed; `CorruptionError` (chain longer than 8) |
-| The third FILE header's type byte set to `ENDARC` | Two listed; `CorruptionError` after them (`unrar lb` and `lsar`: the same two) |
-| The third FILE header's type byte set to SERVICE | The other five listed and read; `MEMBER_HEADER_RECORD_SKIPPED` for the damaged service header (`unrar lb` and `lsar`: the same five) |
-| The type byte set to MAIN or to RAR5 `CRYPT` | Two listed; `CorruptionError` after them (MAIN: `unrar lb` and `lsar` five; `CRYPT`: `unrar lb` two, `lsar` five) |
-| Solid RAR5, the type byte set to SERVICE, `stream_members()` | The members before it read; those after it raise `CorruptionError` from their digests (`unrar t`: "checksum error" on the next) |
-| Solid, a member with no stored digest after a SERVICE-typed damaged header with data | `CorruptionError` naming the damaged header; no bytes returned |
-| Solid, a member with no stored digest after a listed damaged member | Its own bytes; `DIGEST_UNVERIFIABLE` (`reason="after_damaged_header"`) |
-| Solid RAR5, a name byte damaged, `stream_members()` | One pass; every member reads its own bytes; the damaged one flagged |
-| A RAR5 file copy or hard link whose source is the damaged member | Resolves to it as to any listed member |
-| From a pipe (`pipe=True`), a damaged member whose data and the next header fit in 4 MiB | As from a file: every member, the damaged one flagged |
-| From a pipe, a damaged member larger than 4 MiB | The members before it; `CorruptionError` saying a file would go on past the damage (from a file: every member) |
-| RAR 1.5-4, the last bytes of the third and fifth headers flipped (the fourth is intact) | Six listed, two flagged: the fifth confirms the fourth once its own sizes are confirmed |
-| `RarOptions(decompressor="unar")`, read each member after the damage | Each returns its own bytes (the damaged member takes its `lsar` index, as `lsar` lists it) |
-| Plain, one byte of the MAIN header flipped | `CorruptionError` at open |
-| Plain two-volume set, volume 1's end block damaged and not taken as one, its last member continues into volume 2 | Full set listing; members read; `CorruptionError` naming volume 1 after them |
-| The same set with volume 2 missing | Volume 1's members listed; `TruncatedError` naming volume 2 and the damaged header |
-| `-hp` RAR 1.5-4, a FILE header damaged after one whose CRC16 matched | Members before it listed; no resume; `CorruptionError` after them |
-| `-hp` RAR 1.5-4 set, volume 2's first header damaged after volume 1 proved the key | `CorruptionError` naming volume 2 |
-| The same damage with a wrong password | `EncryptionError` ("wrong password?") at open; when the read ran out of ciphertext, its message also names a cut or damage, and the volume |
 
 ### Requirement: Serve a solid pass's file copies from the source it decoded
 
@@ -1653,12 +1009,12 @@ member's own read starts:
   ends short SHALL reject the candidate. A member that fits the prefix is checked against
   its CRC, which confirms;
 - the **full check** reads the whole member and compares its CRC;
-- a **stored** RAR 2.9+ or RAR5 member in one part that records a CRC32 SHALL be judged
+- a **stored** RAR 2.9+ or RAR5 member in one part that records a digest SHALL be judged
   by decrypting it natively (`Use RARLAB unrar only for member data that needs it`) and
-  comparing its CRC, a RAR5 tweaked CRC after the same transform under the candidate's
-  HashKey, with no external program: every wrong key decrypts a stored member to bytes
-  of the right length, so only the CRC can tell. The member's own read is then also
-  native.
+  comparing its CRC32 (its BLAKE2sp when it records no CRC32), a RAR5 tweaked digest
+  after the same transform under the candidate's HashKey, with no external program:
+  every wrong key decrypts a stored member to bytes of the right length, so only the
+  digest can tell. The member's own read is then also native.
 
 In a non-solid archive each such member is judged on its own data. In a solid archive,
 and for the pass over a whole archive, the candidates are judged once, on the first
@@ -1700,7 +1056,8 @@ first read.
 | RAR5 data encryption, several candidates | The candidate the first listed member's PswCheck accepts when `unrar` starts; an encrypted member it does not fit raises `UnsupportedFeatureError` on its first read |
 | RAR 1.5-4 data encryption, several candidates | Each encrypted member raises `UnsupportedFeatureError` on its first read |
 | A member whose output does not line up (cut short, wrong password, no size, RAR 1.5-4 past 4 GiB, unknown version in a solid archive) | That member raises; every later member with data raises too |
-| A member that fails its digest | That member raises; the later members read as from a seekable source. After a compressed or encrypted one, whose output may have another length, each later member with output is first checked against its CRC32 (an empty member is read unchecked); the first that does not match, or that has none, raises `UnsupportedFeatureError`, and so does every later member with data. A member the caller does not read is not checked, so its failure is not seen, and a later member may then raise the error of a member read from the wrong place |
+| A member that fails its digest | That member raises; the later members read as from a seekable source. After a compressed or encrypted one, whose output may have another length, each later member with output is first checked against its CRC32 (an empty member is read unchecked); the first that does not match, or that has a digest but no CRC32, raises `UnsupportedFeatureError`, and so does every later member with data. A member the caller does not read is not checked, so its failure is not seen, and a later member may then raise the error of a member read from the wrong place |
+| A RAR5 member with no digest | Its bytes, as from a seekable source. `TruncatedError` when its output, or that of an earlier member nobody read, is shorter than the header says; every later member with data then raises `UnsupportedFeatureError` |
 | A stored member whose two sizes differ | `CorruptionError`, as from a seekable source; the later members read as from a seekable source |
 | A member cut short past the 4 MiB the source reads ahead | `TruncatedError` once the source cut is known; earlier reads may return the member's real leading bytes |
 | A member that fits in one rolling volume | Not split: it starts the next volume, and is listed after the walk reads the header after it |
@@ -1709,7 +1066,7 @@ first read.
 | `unar`, no `unrar` 7.00 or later | `StreamNotSeekableError` at open |
 | Listing only (`members_report()`) | No volume written |
 | RAR5 file copy | Its stream raises `UnsupportedFeatureError` on its first read |
-| Hard link, symlink, directory | As in the seekable pass |
+| Hard link, symlink, directory | As in the seekable pass. The RAR 1.5-4 symlink targets kept from the stream count toward `max_metadata_bytes` |
 | Quick-open record | Not read |
 | `members()`, `open()`, a second pass | Raise as for any streaming reader |
 
@@ -1727,7 +1084,9 @@ made by archivey.
 | Read | Members in the synthetic file |
 | --- | --- |
 | A member of a nonsolid archive | The member |
-| A member of a solid archive | Every header with packed data from the last member at or before it whose own solid flag is clear, up to the member |
+| A compressed member of a solid archive | Every header with packed data from the last compressed member at or before it whose own solid flag is clear, up to the member. A stored member or an entry with no data does not start the stream, whatever its flag is |
+| A stored member of a solid archive with a clear solid flag | The member |
+| A member with no packed data, plain or with its password | No synthetic file and no program: the output is empty |
 | A member split across volumes | One member: the parts' data joined in order |
 | Solid archive written with `rar -s<N>`, a member in a later group | Only that group's members up to it |
 | Solid archive, its first member | The first member only; `unrar` exits after it |

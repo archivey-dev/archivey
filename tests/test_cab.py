@@ -273,10 +273,25 @@ def test_stored_blocks_before_a_member_are_not_read(
         assert min(payloads) == first
 
 
-def test_reserve_areas_are_skipped() -> None:
-    raw = write_cab(FILES, [CabFolder("mszip")], reserve=(20, 3, 5))
+@pytest.mark.parametrize("method", ["none", "mszip", "lzx"])
+@pytest.mark.parametrize("data_reserve", [1, 5, 8])
+def test_reserve_areas_are_skipped(method: str, data_reserve: int) -> None:
+    # A block's checksum covers its reserve area, which is not part of its data.
+    raw = write_cab(FILES, [CabFolder(method)], reserve=(20, 3, data_reserve))
     with open_archive(io.BytesIO(raw)) as reader:
         assert reader.read("blob.bin") == BLOB
+        assert reader.get("blob.bin").verified is Verification.CHECKSUM
+
+
+def test_damage_in_a_block_reserve_fails_its_checksum() -> None:
+    raw = bytearray(write_cab(FILES, [CabFolder("mszip")], reserve=(0, 0, 8)))
+    (start,) = struct.unpack_from("<I", raw, 40)
+    raw[start + 8] ^= 1
+    with (
+        open_archive(io.BytesIO(bytes(raw))) as reader,
+        pytest.raises(CorruptionError, match="checksum"),
+    ):
+        reader.read("docs/text.txt")
 
 
 def test_several_folders() -> None:
@@ -592,6 +607,80 @@ def test_a_cut_cabinet(case: str) -> None:
         open_archive(io.BytesIO(raw[: _file_record(raw) + 20])) as reader,
     ):
         reader.members()
+
+
+class _FailsOnce(io.BytesIO):
+    """A source whose read number ``fail_at`` raises, once."""
+
+    fail_at = 0
+    reads = 0
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self.reads += 1
+        if self.reads == self.fail_at:
+            raise OSError("the source failed once")
+        return super().read(size)
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["whole", "cut-after-the-member"])
+@pytest.mark.parametrize("case", ["stored", "mszip", "lzx-16"])
+def test_a_read_repeated_after_the_source_failed_goes_on_where_it_was(
+    case: str, cut: bool
+) -> None:
+    """No block is passed over and no byte dropped, whichever source read fails: a
+    cabinet's members have no digest, so nothing else would tell. In the cut cabinet the
+    LZX decoder does not know the folder's size and is told each frame's."""
+    raw = _case(case)
+    if cut:
+        raw = raw[: len(raw) - 5000]
+    failed = 0
+    for fail_at in range(1, 100):
+        source = _FailsOnce(raw)
+        with open_archive(source, format="cab") as reader:
+            member = reader.members()[0]
+            source.reads, source.fail_at = 0, fail_at
+            data = b""
+            raised = False
+            try:
+                stream = reader.open(member)
+            except OSError:
+                continue
+            with stream:
+                while True:
+                    try:
+                        piece = stream.read(50_000)
+                    except OSError:
+                        raised = True
+                        continue
+                    if not piece:
+                        break
+                    data += piece
+        assert data == TEXT, fail_at
+        failed += raised
+        if source.reads < fail_at:
+            break
+    assert failed > 1
+
+
+@pytest.mark.parametrize("damaged", [False, True], ids=["cut", "cut-and-damaged"])
+def test_after_a_failed_lzx_read_a_seek_reads_on_and_the_error_comes_again(
+    damaged: bool,
+) -> None:
+    """In a cut cabinet the LZX decoder is told each frame's size, and it refuses to be
+    told with a plain ``ValueError`` after an error or while a frame waits for input."""
+    raw = bytearray(_lzx_unchecked()[:-20_000])
+    if damaged:
+        raw[_data_start(bytes(raw)) + 8 + 20_093] ^= 0x55
+    with (
+        open_archive(io.BytesIO(bytes(raw)), seekable_members=True) as reader,
+        reader.open("docs/text.txt") as stream,
+    ):
+        for position in (0, 18_690, 0, 5):
+            stream.seek(position)
+            with pytest.raises(CorruptionError):
+                stream.read()
+            stream.seek(position)
+            assert stream.read(10) == TEXT[position : position + 10]
 
 
 @pytest.mark.parametrize("seed", range(40))

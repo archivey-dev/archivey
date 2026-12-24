@@ -109,6 +109,12 @@ _MAX_FOLDER_CODER_STREAMS = 64
 # headers are kilobytes; tens of MiB is already far past any legitimate archive.
 MAX_NEXT_HEADER_SIZE = 64 << 20
 _MAX_SEEK_OFFSET = (1 << 63) - 1 - SIGNATURE_HEADER_SIZE
+# The most properties one section of a header may hold. A property is two bytes when
+# its payload is empty, and a header compresses millions of them into a few kilobytes,
+# which cost 20 s to read. FILES_INFO defines 11 that hold something, each useful once;
+# 7-Zip adds a kDummy before some of them for alignment; the other sections define
+# fewer.
+_MAX_SECTION_PROPERTIES = 4096
 # Same default as ListingLimits.max_members (the RAR parser's rule). None is the
 # explicit UNLIMITED opt-out; the internal helpers take the value with no default,
 # so a call chain that forgets it fails with TypeError instead of losing the bound.
@@ -329,7 +335,6 @@ class SevenZipArchive:
     comment: str | None
     is_solid: bool
     is_header_encrypted: bool
-    has_encrypted_folders: bool
     #: Signature-relative end of the archive: the later of the next header's end and
     #: the end of the last packed stream, an encoded header's own streams included.
     end_offset: int
@@ -574,6 +579,12 @@ def _load_boolean(
         if all_defined != 0:
             return [True] * count, pos
 
+    # Checked before the loop: a count of the header's size could otherwise build a long
+    # list and only then run out.
+    if (count + 7) // 8 > len(buf) - pos:
+        raise CorruptionError(
+            f"Truncated 7z bit vector: {count} bits, only {len(buf) - pos} bytes remain"
+        )
     result: list[bool] = []
     current = 0
     mask = 0
@@ -586,21 +597,41 @@ def _load_boolean(
     return result, pos
 
 
+class ParseWork:
+    """What a search may still spend on parsing its candidates, in bytes and files
+    (``_Cursor.work``). A parse is not stopped inside: it takes its cost off ``left``,
+    and the search asks ``left`` before the next one."""
+
+    __slots__ = ("left",)
+
+    def __init__(self, left: int) -> None:
+        self.left = left
+
+
 class _Cursor:
     """Mutable byte cursor over an in-memory 7z header ``memoryview``.
 
     Structural / cold paths use the methods; hot per-member field loops prefer
     the free ``_load_*`` functions with ``pos`` as a local, which saves an attribute
     read and write per field on a header with many members.
+
+    ``skipped`` counts the bytes passed over in one step and ``built`` what the file
+    records cost, so that ``work`` is close to the time the parse took so far.
     """
 
-    __slots__ = ("buf", "pos")
+    __slots__ = ("buf", "built", "pos", "skipped")
 
     def __init__(self, data: bytes | memoryview) -> None:
         self.buf: memoryview = (
             data if isinstance(data, memoryview) else memoryview(data)
         )
         self.pos = 0
+        self.skipped = 0
+        self.built = 0
+
+    @property
+    def work(self) -> int:
+        return self.pos - self.skipped + self.built
 
     def remaining(self) -> int:
         return len(self.buf) - self.pos
@@ -631,6 +662,7 @@ class _Cursor:
             )
         sub = _Cursor(self.buf[self.pos : end])
         self.pos = end
+        self.skipped += n
         return sub
 
 
@@ -888,7 +920,7 @@ def parse_decoded_header(decoded: bytes, *, max_members: int | None) -> PlainHea
 
 
 def parse_header_prefix(
-    data: bytes | memoryview, *, max_members: int | None
+    data: bytes | memoryview, *, max_members: int | None, work: ParseWork | None = None
 ) -> tuple[HeaderBlock, int]:
     """Parse the header block that starts ``data``, up to its final ``kEnd``, and
     return it with the count of bytes it takes. Bytes after that ``kEnd`` are left
@@ -898,17 +930,31 @@ def parse_header_prefix(
     first bytes, and an LZMA1 stream decoded past the header it holds (LZMA1 as 7-Zip
     writes it has no end marker). ``data`` must start with ``kHeader`` or
     ``kEncodedHeader``.
+
+    A file count over ``max_members`` is ``ResourceLimitError`` only for a header that
+    runs to its ``kEnd`` and is long enough for that many files, so bytes that only
+    start like a header do not raise it. A folder or unpack-stream count over it raises
+    as soon as it is read, since the records it counts are built before the ``kEnd``:
+    there, bytes that only start like a header do raise it, so salvage raises that error
+    only when no other candidate loads. ``work`` is charged what the parse cost,
+    whether it passes or not.
     """
     cur = _Cursor(data)
-    prop = _read_property(cur, "7z header")
-    if prop == _Property.HEADER:
-        block: HeaderBlock = _parse_plain_header(
-            cur, max_members=max_members, exact=False
-        )
-    elif prop == _Property.ENCODED_HEADER:
-        block = EncodedHeader(_read_streams_info(cur, max_members=max_members))
-    else:
-        raise CorruptionError(f"Expected 7z HEADER or ENCODED_HEADER, got 0x{prop:02x}")
+    try:
+        prop = _read_property(cur, "7z header")
+        if prop == _Property.HEADER:
+            block: HeaderBlock = _parse_plain_header(
+                cur, max_members=max_members, exact=False
+            )
+        elif prop == _Property.ENCODED_HEADER:
+            block = EncodedHeader(_read_streams_info(cur, max_members=max_members))
+        else:
+            raise CorruptionError(
+                f"Expected 7z HEADER or ENCODED_HEADER, got 0x{prop:02x}"
+            )
+    finally:
+        if work is not None:
+            work.left -= cur.work
     return block, cur.pos
 
 
@@ -977,7 +1023,6 @@ def materialize_archive(
         comment=plain.comment,
         is_solid=any(n > 1 for n in num_unpackstreams_folders),
         is_header_encrypted=is_header_encrypted,
-        has_encrypted_folders=any(folder_is_encrypted(folder) for folder in folders),
         end_offset=max(
             signature.end_offset, packed_streams_end(streams), encoded_streams_end
         ),
@@ -1000,7 +1045,6 @@ def empty_archive(signature: SignatureInfo) -> SevenZipArchive:
         comment=None,
         is_solid=False,
         is_header_encrypted=False,
-        has_encrypted_folders=False,
         end_offset=signature.end_offset,
     )
 
@@ -1107,14 +1151,26 @@ def _parse_plain_header(
     after it (:func:`parse_header_prefix`).
     """
     streams = _StreamsInfo()
-    files: list[SevenZipFileRecord] = []
-    comment: str | None = None
+    files_info: _FilesInfo | None = None
+    seen: set[_Property] = set()
 
     while True:
         prop = _read_property(cur, "7z plain header")
+        if prop in seen:
+            # 7-Zip refuses it too. A section of a few bytes can declare as many files
+            # or streams as the header has bytes, so each may come only once.
+            raise CorruptionError(f"7z header repeats its {prop.name} section")
+        seen.add(prop)
         if prop == _Property.END:
             if exact:
                 _require_header_consumed(cur)
+            elif files_info is not None:
+                _require_member_scaled_count(
+                    files_info.num_files, cur.pos, max_members, "file"
+                )
+            if files_info is None:
+                return PlainHeader(streams, [], None)
+            files, comment = _build_file_records(cur, files_info)
             return PlainHeader(streams, files, comment)
         if prop == _Property.ARCHIVE_PROPERTIES:
             _skip_archive_properties(cur)
@@ -1123,9 +1179,11 @@ def _parse_plain_header(
         elif prop == _Property.MAIN_STREAMS_INFO:
             streams = _read_streams_info(cur, max_members=max_members)
         elif prop == _Property.FILES_INFO:
-            files, file_comment = _read_files_info(cur, max_members=max_members)
-            if file_comment is not None:
-                comment = file_comment
+            # Without ``exact``, the bytes after the header are in the buffer too, and
+            # the count is judged once the header's end is known.
+            files_info = _read_files_info(
+                cur, max_members=max_members if exact else None
+            )
         else:
             raise UnsupportedFeatureError(
                 f"Unsupported 7z header property 0x{prop:02x}"
@@ -1140,7 +1198,7 @@ def _read_streams_info(cur: _Cursor, *, max_members: int | None) -> _StreamsInfo
     """
     streams = _StreamsInfo()
     # Strict at this level, as 7-Zip's ReadStreamsInfo is: it skips no unknown ID
-    # here, only inside the three sections (see _read_section_property).
+    # here, only inside the three sections (see _SectionProperties).
     prop = _read_property(cur, "7z streams info")
 
     if prop == _Property.PACK_INFO:
@@ -1149,13 +1207,14 @@ def _read_streams_info(cur: _Cursor, *, max_members: int | None) -> _StreamsInfo
         # Coder-graph quantity, not a member count (BCJ2 has four per folder).
         _require_header_count(num_streams, len(cur.buf), "pack stream")
         pack_sizes: list[int] | None = None
-        prop = _read_section_property(cur, "7z PACK_INFO")
+        properties = _SectionProperties(cur, "PACK_INFO")
+        prop = properties.next()
         if prop == _Property.SIZE:
             pack_sizes = [cur.uint64() for _ in range(num_streams)]
-            prop = _read_section_property(cur, "7z PACK_INFO")
+            prop = properties.next()
         if prop == _Property.CRC:
             _read_digests(cur, num_streams)
-            prop = _read_section_property(cur, "7z PACK_INFO")
+            prop = properties.next()
         if prop != _Property.END:
             raise CorruptionError(f"Expected END in 7z PACK_INFO, got 0x{prop:02x}")
         pack_sizes = pack_sizes or []
@@ -1197,20 +1256,24 @@ def _read_unpack_info(cur: _Cursor, *, max_members: int | None) -> list[SevenZip
     The sizes and CRCs come in separate lists after all the graphs, so the folders
     are built first and filled in afterwards.
     """
-    prop = _read_section_property(cur, "7z UNPACK_INFO")
+    properties = _SectionProperties(cur, "UNPACK_INFO")
+    prop = properties.next()
     if prop != _Property.FOLDER:
         raise CorruptionError(f"Expected FOLDER in 7z UNPACK_INFO, got 0x{prop:02x}")
 
     num_folders = cur.uint64()
-    _require_member_scaled_count(num_folders, len(cur.buf), max_members, "folder")
+    _require_header_count(num_folders, len(cur.buf), "folder")
     external = cur.byte()
     if external != 0:
         raise UnsupportedFeatureError(
             "External 7z folder definitions are not supported"
         )
+    # Judged now also where the file count waits for the header's end
+    # (:func:`parse_header_prefix`): the folders are built right here.
+    _require_member_scaled_count(num_folders, len(cur.buf), max_members, "folder")
 
     folders = [_read_folder(cur) for _ in range(num_folders)]
-    prop = _read_section_property(cur, "7z UNPACK_INFO")
+    prop = properties.next()
     if prop != _Property.CODERS_UNPACK_SIZE:
         raise CorruptionError(
             f"Expected CODERS_UNPACK_SIZE in 7z UNPACK_INFO, got 0x{prop:02x}"
@@ -1223,13 +1286,13 @@ def _read_unpack_info(cur: _Cursor, *, max_members: int | None) -> list[SevenZip
             for _ in range(coder.num_out_streams)
         ]
 
-    prop = _read_section_property(cur, "7z UNPACK_INFO")
+    prop = properties.next()
     if prop == _Property.CRC:
         defined, crcs = _read_digests(cur, len(folders))
         for index, folder in enumerate(folders):
             folder.digest_defined = defined[index]
             folder.crc = crcs[index]
-        prop = _read_section_property(cur, "7z UNPACK_INFO")
+        prop = properties.next()
 
     if prop != _Property.END:
         raise CorruptionError(f"Expected END in 7z UNPACK_INFO, got 0x{prop:02x}")
@@ -1339,7 +1402,8 @@ def _read_substreams_info(
     others. A folder with exactly one substream and a CRC in UnpackInfo has no CRC
     slot here, because that CRC already covers the substream.
     """
-    prop = _read_section_property(cur, "7z SUBSTREAMS_INFO")
+    properties = _SectionProperties(cur, "SUBSTREAMS_INFO")
+    prop = properties.next()
     if prop == _Property.NUM_UNPACK_STREAM:
         # Remaining bytes do not bound this field: kSize/kCRC may be absent,
         # and the else branch does ``digests.extend([None] * count)`` with no
@@ -1361,7 +1425,7 @@ def _read_substreams_info(
                 total_unpack_streams, header_size, max_members, "unpack stream"
             )
             num_unpackstreams_folders.append(count)
-        prop = _read_section_property(cur, "7z SUBSTREAMS_INFO")
+        prop = properties.next()
     else:
         num_unpackstreams_folders = [1] * len(folders)
 
@@ -1381,7 +1445,7 @@ def _read_substreams_info(
                         "7z substream sizes exceed folder unpack size"
                     )
                 unpack_sizes.append(last_size)
-        prop = _read_section_property(cur, "7z SUBSTREAMS_INFO")
+        prop = properties.next()
     else:
         for folder_index, folder in enumerate(folders):
             count = num_unpackstreams_folders[folder_index]
@@ -1413,7 +1477,7 @@ def _read_substreams_info(
                         crcs[digest_index] if defined[digest_index] else None
                     )
                     digest_index += 1
-        prop = _read_section_property(cur, "7z SUBSTREAMS_INFO")
+        prop = properties.next()
     else:
         for folder_index, folder in enumerate(folders):
             count = num_unpackstreams_folders[folder_index]
@@ -1427,57 +1491,78 @@ def _read_substreams_info(
     return num_unpackstreams_folders, unpack_sizes, digests
 
 
-def _read_files_info(
-    cur: _Cursor, *, max_members: int | None
-) -> tuple[list[SevenZipFileRecord], str | None]:
-    """Read FilesInfo into file records (not yet mapped to folders) and the comment.
+@dataclass(slots=True)
+class _FilesInfo:
+    """A FilesInfo section as read, before its records are built: the file count, and
+    the last payload of each property archivey reads."""
 
-    Each per-file property is a vector over all files, or over the stream-less files
-    for ``kEmptyFile`` and ``kAnti``; ``kComment`` is the archive comment.
-    ``_FILES_INFO_HANDLERS`` applies most of them.
-    """
+    num_files: int
+    payloads: dict[int, _Cursor]
+
+
+def _read_files_info(cur: _Cursor, *, max_members: int | None) -> _FilesInfo:
+    """Read FilesInfo up to its ``kEnd``. :func:`_build_file_records` applies it."""
     num_files = cur.uint64()
     # Bound the file count against the header size and the listing budget before
     # pre-allocating one object per claimed file. See threat model O1.
     # CRC does NOT make the header trustworthy: an attacker crafting the archive
     # computes a matching CRC.
     _require_member_scaled_count(num_files, len(cur.buf), max_members, "file")
-    files = [_FileProps() for _ in range(num_files)]
-    num_empty_streams = 0
-    comment: str | None = None
-    handlers = _FILES_INFO_HANDLERS
+    # The last payload of each property we read. A vector replaces the whole one before
+    # it, as in 7-Zip, so only the last is applied, once, after the header's end: a
+    # property of a few bytes costs a pass over every file, and a header compresses
+    # millions of repeats into a few kilobytes.
+    payloads: dict[int, _Cursor] = {}
 
-    while True:
+    for _ in range(_MAX_SECTION_PROPERTIES + 1):
         # 7-Zip reads a FILES_INFO property ID as a number and skips any property
         # it does not handle by its size prefix (7zIn.cpp, ReadHeader). A property
         # from a newer writer therefore does not refuse the archive. ``cur.slice``
         # bounds the skipped payload by the header buffer.
         prop = cur.uint64()
         if prop == _Property.END:
-            return [_file_record_from_props(props) for props in files], comment
+            return _FilesInfo(num_files, payloads)
 
         size = cur.uint64()
         payload = cur.slice(size, "7z file property payload")
         if prop == _Property.EMPTY_STREAM:
-            empty_streams = _read_boolean(payload, num_files)
             # kEmptyFile and kAnti are indexed over the stream-less entries of the
-            # current vector, so a new vector drops the bits assigned under the old
-            # one, as 7zIn.cpp clears emptyFileVector and antiFileVector here. A bit
-            # is kept only while the vector it was supplied under is in force: a
-            # crafted header that repeats kEmptyStream drops it, whether the entry
-            # now has a stream or is still stream-less.
-            for file_props, empty in zip(files, empty_streams, strict=True):
-                file_props.emptystream = empty
-                file_props.is_anti = False
-                file_props.is_empty_file = False
-            num_empty_streams = empty_streams.count(True)
-            continue
-        if prop == _Property.COMMENT:
-            comment = _read_comment(payload)
-            continue
-        handler = handlers.get(prop)
-        if handler is not None:  # DUMMY and unknown properties are skipped
-            handler(payload, files, num_empty_streams, num_files)
+            # current vector, so a new vector drops the ones read under the old one,
+            # as 7zIn.cpp clears emptyFileVector and antiFileVector here.
+            payloads.pop(_Property.EMPTY_FILE, None)
+            payloads.pop(_Property.ANTI, None)
+        elif prop != _Property.COMMENT and prop not in _FILES_INFO_HANDLERS:
+            continue  # DUMMY and unknown properties are skipped
+        payloads[prop] = payload
+    raise _too_many_properties("FILES_INFO")
+
+
+def _build_file_records(
+    cur: _Cursor, files_info: _FilesInfo
+) -> tuple[list[SevenZipFileRecord], str | None]:
+    """The file records of a FilesInfo section (not yet mapped to folders) and the
+    archive comment.
+
+    Each per-file property is a vector over all files, or over the stream-less files
+    for ``kEmptyFile`` and ``kAnti``; ``kComment`` is the archive comment.
+    ``_FILES_INFO_HANDLERS`` applies most of them.
+    """
+    num_files = files_info.num_files
+    payloads = files_info.payloads
+    cur.built += num_files + sum(payload.remaining() for payload in payloads.values())
+    files = [_FileProps() for _ in range(num_files)]
+    num_empty_streams = 0
+    empty_stream = payloads.pop(_Property.EMPTY_STREAM, None)
+    if empty_stream is not None:
+        empty_streams = _read_boolean(empty_stream, num_files)
+        for file_props, empty in zip(files, empty_streams, strict=True):
+            file_props.emptystream = empty
+        num_empty_streams = empty_streams.count(True)
+    comment_payload = payloads.pop(_Property.COMMENT, None)
+    comment = None if comment_payload is None else _read_comment(comment_payload)
+    for prop, payload in payloads.items():
+        _FILES_INFO_HANDLERS[prop](payload, files, num_empty_streams, num_files)
+    return [_file_record_from_props(props) for props in files], comment
 
 
 def _apply_empty_stream_bool(
@@ -1627,9 +1712,8 @@ _FILES_INFO_HANDLERS: dict[
 
 
 def _file_record_from_props(props: _FileProps) -> SevenZipFileRecord:
-    # The kEmptyStream handler in _read_files_info leaves kAnti and kEmptyFile bits
-    # only on stream-less entries, so a record with a stream is never a directory or
-    # an anti item.
+    # _apply_empty_stream_bool sets kAnti and kEmptyFile bits only on stream-less
+    # entries, so a record with a stream is never a directory or an anti item.
     return SevenZipFileRecord(
         filename=props.filename,
         emptystream=props.emptystream,
@@ -1748,8 +1832,14 @@ def _pack_positions(pack_sizes: list[int]) -> list[int]:
     return positions
 
 
+def _too_many_properties(section: str) -> CorruptionError:
+    return CorruptionError(
+        f"7z {section} holds more than {_MAX_SECTION_PROPERTIES} properties"
+    )
+
+
 def _skip_archive_properties(cur: _Cursor) -> None:
-    while True:
+    for _ in range(_MAX_SECTION_PROPERTIES + 1):
         # A number, as in FILES_INFO: 7-Zip skips every archive property by its size
         # (7zIn.cpp, ReadArchiveProperties), so an ID it does not know is no reason to
         # refuse the archive.
@@ -1757,7 +1847,8 @@ def _skip_archive_properties(cur: _Cursor) -> None:
         if prop == _Property.END:
             return
         size = cur.uint64()
-        cur.read(size, "7z archive property payload")
+        cur.slice(size, "7z archive property payload")
+    raise _too_many_properties("ARCHIVE_PROPERTIES")
 
 
 def _read_comment(cur: _Cursor) -> str | None:
@@ -1796,7 +1887,14 @@ def _read_digests(cur: _Cursor, count: int) -> tuple[list[bool], list[int | None
     # Digests can be dense (one CRC per folder); free-fn loop for the CRC table.
     buf = cur.buf
     pos = cur.pos
+    if pos < len(buf) and buf[pos] != 0 and 4 * count > len(buf) - pos - 1:
+        # All defined: refused before a list of ``count`` items is built.
+        raise CorruptionError(
+            f"Truncated 7z digests: {count} CRC-32 values, only "
+            f"{len(buf) - pos - 1} bytes remain"
+        )
     defined, pos = _load_boolean(buf, pos, count, check_all=True)
+    cur.pos = pos
     crcs: list[int | None] = []
     for is_defined in defined:
         if is_defined:
@@ -1813,8 +1911,9 @@ def _read_boolean(cur: _Cursor, count: int, *, check_all: bool = False) -> list[
     return result
 
 
-def _read_section_property(cur: _Cursor, context: str) -> _Property:
-    """Read a property ID inside PACK_INFO, UNPACK_INFO or SUBSTREAMS_INFO.
+class _SectionProperties:
+    """The property IDs of one PACK_INFO, UNPACK_INFO or SUBSTREAMS_INFO section, in
+    order, at most :data:`_MAX_SECTION_PROPERTIES` in the whole section.
 
     7-Zip reads the ID as a number and skips an ID it does not know by its size
     (7zIn.cpp: ``WaitId`` and the ``SkipData()`` that ends each of ReadPackInfo,
@@ -1822,11 +1921,24 @@ def _read_section_property(cur: _Cursor, context: str) -> _Property:
     place is still refused by the caller. ``cur.slice`` bounds the skipped payload by
     the header buffer.
     """
-    while True:
-        value = cur.uint64()
-        if value in _PROPERTY_IDS:
-            return _Property(value)
-        cur.slice(cur.uint64(), f"{context} property payload")
+
+    __slots__ = ("_cur", "_left", "_section")
+
+    def __init__(self, cur: _Cursor, section: str) -> None:
+        self._cur = cur
+        self._section = section
+        self._left = _MAX_SECTION_PROPERTIES + 1  # and the END
+
+    def next(self) -> _Property:
+        """The next ID archivey knows, past the ones it does not."""
+        cur = self._cur
+        while self._left:
+            self._left -= 1
+            value = cur.uint64()
+            if value in _PROPERTY_IDS:
+                return _Property(value)
+            cur.slice(cur.uint64(), f"7z {self._section} property payload")
+        raise _too_many_properties(self._section)
 
 
 def _read_property(cur: _Cursor, context: str) -> _Property:
