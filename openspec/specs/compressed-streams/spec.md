@@ -13,7 +13,7 @@ byte accounting are implemented once.
 | Spec | Relationship |
 | --- | --- |
 | `archive-data-model` | `CompressionMethod`, member hashes, and standalone raw-stream formats |
-| `seeking.md` | Seekable/indexed behavior when seekability is requested |
+| `dev-docs/topics/seeking.md` | Seekable/indexed behavior when seekability is requested |
 | `error-handling` | Typed exception hierarchy and cause preservation |
 | `diagnostics` | Digest, rewind, and seek-index diagnostic policy/retention |
 | `backend-registry` | Codec availability and install hints for format support |
@@ -41,7 +41,7 @@ The single-stream API SHALL default to a forward-only stream and accept
 `seekable: bool = False`. Without `seekable=True`, the stream reports
 `seekable() is False`, `seek()` raises `io.UnsupportedOperation`, `tell()` works,
 and no seek index or accelerator is instantiated. With `seekable=True`, the
-`seeking.md` contract SHALL apply. Concurrency is not a
+Guarantees of `dev-docs/topics/seeking.md` SHALL apply. Concurrency is not a
 parameter because the API returns one stream.
 
 #### Scenario: seekability matrix
@@ -49,7 +49,7 @@ parameter because the API returns one stream.
 | Case | Expected |
 | --- | --- |
 | Open compressed source without `seekable=True` | Reads forward; `seekable()` false; `seek()` unsupported; no index |
-| Open same source with `seekable=True` | Seekable behavior follows `seeking.md` |
+| Open same source with `seekable=True` | Seekable behavior follows `dev-docs/topics/seeking.md` |
 
 ### Requirement: open_stream peels the compression layer of a compressed tar
 
@@ -566,7 +566,7 @@ codec SHALL add a `Decoder` and MUST NOT require a new stream subclass or a
 | Forward-only codec (zlib, brotli, ppmd, bcj, deflate64) | Implements `recreate`/`feed`/`flush`/`finished`; emits empty `points`; inherits no-op `build_index`; `pending_error` set only when the input ends incompletely |
 | Segmented boundary codec (lzip, xz stream start) | `feed` emits a `SeekPoint` at the boundary with the codec's own before/after placement; stream stores it |
 | Progressive enrichment (xz block index) | `feed` scans the completed stream's footer via retained `inner` and emits block `SeekPoint`s (carrying resume `state`); restores `inner` position |
-| One-shot / forward walk (xz, lzip backward scan; BGZF forward walk) | `build_index` returns points + size; stream drives it demand-driven per `seeking.md`; a size query does not run a scan that reads the payload (the BGZF walk, `index_reads_whole_source`) |
+| One-shot / forward walk (xz, lzip backward scan; BGZF forward walk) | `build_index` returns points + size; stream drives it demand-driven per `dev-docs/topics/seeking.md`; a size query does not run a scan that reads the payload (the BGZF walk, `index_reads_whole_source`) |
 | Deferred truncation (unix-compress leftover bits; a DEFLATE-family or xz stream cut short) | `pending_error` set after `flush`; `read(n)` raises it on the next empty read, `read()` at once |
 | Stream that already raised its deferred error | Later reads with no buffered bytes, and `seek(0, SEEK_END)` without an index size, raise the same error; the decode publishes no size; a seek re-decodes from the nearest seek point |
 | A new codec is added | One `Decoder` added; no new stream subclass; no `SegmentedDecompressorStream` layer |
