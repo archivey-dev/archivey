@@ -55,13 +55,12 @@ ZIP and TAR. The system MUST NOT decode an 8-bit name as UTF-16LE. `raw_name` SH
 stored bytes in every case, and RAR SHALL NOT emit `ENCODING_ARGUMENT_UNUSED`. How a
 name is decoded SHALL NOT change which member a read returns: a read gives `unrar` the
 member through a synthetic archive under a placeholder name, or the stored name itself
-only when it is plain (`Keep the original archive for a large plainly named member of a
-path source`), never a mask built from the decoded text. A RAR 1.5-4
-UTF-16 field SHALL decode with `surrogatepass`: a surrogate without its partner stays in
-`name` as that code unit, and a valid pair decodes as one character. Extraction writes
-such a name by `safe-extraction` "Lone surrogates in a member name". A name with a lone
-surrogate is not plain, so the member reads through a synthetic archive like any other
-name that is not plain.
+only when it is plain (`dev-docs/formats/rar.md` §2.3), never a mask built from the
+decoded text. A RAR 1.5-4 UTF-16 field SHALL decode with `surrogatepass`: a surrogate
+without its partner stays in `name` as that code unit, and a valid pair decodes as one
+character. Extraction writes such a name by `safe-extraction` "Lone surrogates in a
+member name". A name with a lone surrogate is not plain, so the member reads through a
+synthetic archive like any other name that is not plain.
 
 #### Scenario: RAR name decoding matrix
 

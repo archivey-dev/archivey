@@ -59,7 +59,6 @@ and RAR5, in random access and in a streaming pass.
 | That search passes over a marker whose main header does not check out while a later one may. When none does, the first one found is opened, so that the error names its damage. The work is bounded, and a search that reaches the bound raises `CorruptionError` | The marker's bytes can occur in the program. A file full of them must not cost more than an honest one (DR-9) |
 | An archive with encrypted headers lists with its password and `cryptography`, and needs no `unrar` for it. `ArchiveInfo.is_encrypted` is true only for such an archive. With no password, the open raises `EncryptionError`; with a password and no `cryptography`, `PackageNotInstalledError` | The member names are inside the headers. Archivey decrypts them itself |
 | A wrong password for the headers raises `EncryptionError` at open, also in an archive that stores no password check, where the garbage looks like damage | The next password in a list must still be tried |
-
 | The listing comes from the archive's headers alone: no member data is decoded, and `cost.listing_cost` is `REQUIRES_SCANNING`. The one thing a program may decode for it is a compressed RAR 1.5-4 comment | Listing should work where no program is installed. RAR has no index: each header says where the next one is |
 | The quick-open record of a RAR5 archive, a second copy of the headers, adds no member. A member lists only when the headers before it lead to it, as in `unrar`. Copies that match no header are reported once, with `MEMBER_HEADER_RECORD_SKIPPED` and their number, when the archive is whole up to its end block. The record is read at most once for each volume | The copies save seeks. One that disagrees with the archive is damage or was put there. Many headers could point at one record, and make a small archive cost a lot (DR-9) |
 | What lies inside the data of a RAR 1.5-4 member is never listed, also when the flag that announces data is off and only the packed size says there is some | A crafted archive would show other members here than in `unrar` (DR-6) |
@@ -95,7 +94,7 @@ and RAR5, in random access and in a streaming pass.
 | --- | --- |
 | `comment` is set only when the text matches the checksum that the archive stores for it. Otherwise it is `None`, as in `unrar`, and the archive opens | A wrong comment is worse than none (DR-1), and nothing else depends on it (DR-2) |
 | A compressed RAR 1.5-4 comment is decoded by the program that reads the members. It is `None` when there is no program, and when it declares more than 256 KiB, the most that `rar` writes | It is compressed with RAR's own method. A comment is no reason to refuse the archive |
-| A comment over `ListingLimits.max_metadata_bytes` raises `ResourceLimitError` before it is read or decoded. A compressed one counts as the larger of its declared size and its packed size | A small archive can declare a large comment, and each one is decoded by its own process (DR-9) |
+| A comment that archivey would use (whole in the file, in one part, and within the 256 KiB above when compressed) raises `ResourceLimitError` when it is over `ListingLimits.max_metadata_bytes`, before it is read or decoded. A compressed one counts as the larger of its declared size and its packed size | A small archive can declare a large comment, and each one is decoded by its own process (DR-9) |
 | In an archive with encrypted headers, the comment is decrypted with their password. In any other, an encrypted comment is `None`, and no password is asked for it | `rar` encrypts the comment only together with the headers. Opening an archive that lists without a password should not ask for one |
 | A damaged header of a comment or of the quick-open record is reported with `MEMBER_HEADER_RECORD_SKIPPED`, in every volume. The message says what archivey does without, and names no member. When the header does not show whether the data is encrypted, the data is not used. For many such headers, a fixed number are reported one by one and the rest as a count. `STRICT` refuses the archive | They are not in the listing, so nothing else would tell of the damage. Encrypted bytes would come out as a comment or as members (DR-1). A small file can hold any number of them (DR-9) |
 
@@ -124,7 +123,7 @@ RARLAB unrar only").
 | What `unar` is known to read wrong is refused with `UnsupportedFeatureError` before it runs ([`unar` rules](#unar-rules)). What it does read is checked against the member's size and checksum | `unar` can write nothing and report success (DR-1) |
 | Each password in a list is tried on data that has no password check, and the read gives bytes only with one that the member's checksum allows ([Program password rules](#program-password-rules) 4 to 7) | RAR 1.5-4 stores no check, and a wrong password can decode to bytes for a while |
 | `open()` in an archive that is not solid decodes that member alone. In a solid one it decodes from the start of the member's solid stream, each time | The second is how RAR compresses. Nothing is kept on disk to avoid it, since that would hide the cost: `cost.access_cost` is `SOLID`, and a pass avoids it |
-| A pass (`stream_members()`, `extract_all()`) decodes each solid stream once. Only a member with no checksum or no known size is decoded once more, by itself. In an archive that is not solid, the small compressed members are decoded many to a run | Opening the members one by one decodes the start again for each. With no checksum or size nothing shows where the member ends in the output. Starting a program costs more than a small member does |
+| A pass (`stream_members()`, `extract_all()`) decodes each solid stream once. Only a member with no checksum or no known size is decoded once more, by itself. `extract_all()` makes a second pass when a selected hard link's source was not selected. In an archive that is not solid, the small compressed members are decoded many to a run | Opening the members one by one decodes the start again for each. With no checksum or size nothing shows where the member ends in the output. Starting a program costs more than a small member does |
 | The solidity of an archive is a property of the whole: `cost.solid_block_count` is always `None` | The archive has one flag for it, and no list of its solid streams |
 | Data goes to temporary files only when a program reads it, within `SpoolLimits.max_bytes`, and `ar.cost.notes` warns of it at open for an archive that was not opened from a path ([Temporary file rules](#temporary-file-rules)) | `unrar` and `unar` read only files. The caller should know before the first read what it costs |
 | A member raises `ResourceLimitError` when the program would need more than `DecoderLimits.max_decoder_memory` for the dictionary. The error comes before a program is started for the member, and before a stream source is copied for it ([Dictionary rules](#dictionary-rules)) | The limit is for the memory that a header can ask for, in whichever process (DR-9) |
@@ -1362,10 +1361,13 @@ numbered rule is a promise.
    `EncryptionError` is raised.
 5. Outside a solid archive, each encrypted member is judged by its own data. In a solid
    one, one member decides for all: the first encrypted one.
-6. A stored member with a checksum is judged by archivey, with no program.
+6. A stored member in one part (RAR 2.9 and later) with a checksum is judged by
+   archivey, with no program.
 7. In a pass, members are decoded together only with a password that is proven to be
    theirs. Each member still reads with its own password, and a wrong one fails only the
    members that need it.
+8. A member whose password its own checksum has confirmed does not report
+   `ENCRYPTED_MEMBER_UNVERIFIED` when its read is closed early.
 
 #### Temporary file rules
 
@@ -1396,6 +1398,9 @@ rules](#unar-rules) 5 the one case of an archive on disk that is copied for `una
 7. Only the current user can read the files, and closing the reader removes them. A
    copy of a member's data leaves encrypted data encrypted, and does not hold the
    member's name.
+8. Each header that is copied for `unrar` is checked against the one the listing read.
+   When they differ, as in a file that changed after `open()`, the read raises
+   `CorruptionError` before `unrar` starts.
 
 #### `unar` rules
 
@@ -1690,18 +1695,18 @@ promise. What holds for every format read so is in `archive-reading`.
    counts toward `SpoolLimits.max_bytes`. A listing with no pass (`members_report()`)
    writes none.
 3. The whole pass has one password. From a list or a provider it is the one that opens
-   the headers, or the one that the check of the first encrypted RAR5 member accepts. A
-   member that it does not fit raises `UnsupportedFeatureError` when it is read. So does
-   every encrypted RAR 1.5-4 member when there is more than one candidate.
+   the headers, or the one that the first listed RAR5 member with a password check
+   accepts. A member that it does not fit raises `UnsupportedFeatureError` when it is
+   read. So does every encrypted RAR 1.5-4 member when there is more than one candidate.
 4. When archivey can no longer tell where in the output a member starts, that member and
    every later one with data raise an error when read. This happens after a member that
    is cut short, that has a wrong password or no size, that is RAR 1.5-4 and larger than
    4 GiB, or that in a solid archive has an unknown compression version.
-5. After a compressed or encrypted member that fails its checksum, a later member gives
-   its bytes only when its own CRC-32 matches. The first one that does not match, or has
-   none, raises `UnsupportedFeatureError`, and so does every later one with data. A
-   member that the caller skips is not checked: when it was damaged, a later member can
-   raise an error for it.
+5. After a compressed or encrypted member that fails its checksum, a later member with
+   data gives its bytes only when its own CRC-32 matches. The first one that does not
+   match, or has none, raises `UnsupportedFeatureError`, and so does every later one
+   with data. An empty member still reads. A member that the caller skips is not
+   checked: when it was damaged, a later member can raise an error for it.
 6. A member that has no checksum gives its last bytes only when the output is known to
    end there. Otherwise it raises `TruncatedError`.
 7. A member that the end of the source cuts raises `TruncatedError`. What was read
@@ -1752,35 +1757,35 @@ the seekable reader's member building, verification and solid-pass demultiplexin
   no volume.
 - **What a pipe cannot do.** No file-copy source is kept (the later copies are not
   known), so a copy is refused. `unrar` gets one password: an `-hp` archive's, the one
-  candidate, or the one the first listed RAR5 PswCheck accepts; an encrypted member it
-  does not fit, or a RAR 1.5-4 encrypted member with several candidates, is refused. A
-  member with no size, a member past 4 GiB in RAR 1.5-4, or in a solid archive a member
-  of an unknown compression version stops the volumes; every later member with data is
-  refused, as is every member after one whose output did not line up. A compressed or
-  encrypted member whose read fails a check (`CorruptionError`) may have decoded to
-  another length than its header says, and the next member would then be read from the
-  wrong place and reported as cut short. So each member with output placed after it is
-  checked against its CRC32 before the verifier sees its last bytes (`_LineCheck`): a
-  match ends the doubt, and a mismatch, a slice that ends early, or a member with no
-  CRC32 is refused (`UnsupportedFeatureError`), and every member after it too. An empty
-  member is read with no check and leaves the doubt, since an empty slice matches its
-  CRC32 wherever it starts. A member the caller does not read is not checked, so its
-  failure is not seen, and a later member may then raise the error of a member read from
-  the wrong place. A stored member whose two sizes differ is refused as the seekable
-  reader refuses it, and its output is placed by the smaller size, which is what `unrar`
-  copies. A stored member's failed digest leaves no doubt: its output is a copy of its
-  packed bytes. A RAR5 member with no digest gets a marker behind it: a stored member of
-  16 random bytes in the volumes. Its last bytes are given out only when the marker
-  follows them in the output, so it never ends in the next member's bytes unnoticed. A
-  member cut short is refused as `TruncatedError` when the source ends
-  inside the 4 MiB the forward source reads ahead. A longer one is padded with zeros to
-  the end of the volume being written, so the members before it in that volume still
-  decode. The next volume is not written: the feeder stops `unrar`, and the listing
-  raises `TruncatedError` after the members before the cut. Padding the whole declared
-  size cost time in proportion to a size the archive chooses (a 63-byte stream that
-  declares 16 GiB ran for minutes), fixed 2026-11. The feeder sets the cut flag before
-  writing any padding. The member's stream checks that flag after each read and raises
-  `TruncatedError` before those zeros can pass a size or digest check.
+  candidate, or the one that the first listed RAR5 member with a PswCheck accepts; an
+  encrypted member it does not fit, or a RAR 1.5-4 encrypted member with several
+  candidates, is refused. A member with no size, a member past 4 GiB in RAR 1.5-4, or in
+  a solid archive a member of an unknown compression version stops the volumes; every
+  later member with data is refused, as is every member after one whose output did not
+  line up. A compressed or encrypted member whose read fails a check (`CorruptionError`)
+  may have decoded to another length than its header says, and the next member would
+  then be read from the wrong place and reported as cut short. So each member with
+  output placed after it is checked against its CRC32 before the verifier sees its last
+  bytes (`_LineCheck`): a match ends the doubt, and a mismatch, a slice that ends early,
+  or a member with no CRC32 is refused (`UnsupportedFeatureError`), and every member
+  after it too. An empty member is read with no check and leaves the doubt, since an
+  empty slice matches its CRC32 wherever it starts. A member the caller does not read is
+  not checked, so its failure is not seen, and a later member may then raise the error
+  of a member read from the wrong place. A stored member whose two sizes differ is
+  refused as the seekable reader refuses it, and its output is placed by the smaller
+  size, which is what `unrar` copies. A stored member's failed digest leaves no doubt:
+  its output is a copy of its packed bytes. A RAR5 member with no digest gets a marker
+  behind it: a stored member of 16 random bytes in the volumes. Its last bytes are given
+  out only when the marker follows them in the output, so it never ends in the next
+  member's bytes unnoticed. A member cut short is refused as `TruncatedError` when the
+  source ends inside the 4 MiB the forward source reads ahead. A longer one is padded
+  with zeros to the end of the volume being written, so the members before it in that
+  volume still decode. The next volume is not written: the feeder stops `unrar`, and the
+  listing raises `TruncatedError` after the members before the cut. Padding the whole
+  declared size cost time in proportion to a size the archive chooses (a 63-byte stream
+  that declares 16 GiB ran for minutes), fixed 2026-11. The feeder sets the cut flag
+  before writing any padding. The member's stream checks that flag after each read and
+  raises `TruncatedError` before those zeros can pass a size or digest check.
 - **Closing** sets a flag the walk checks before each read of the source, closes
   `unrar`'s stdin (it ignores a terminate signal while it waits for a volume prompt's
   answer, but exits at the end of its input), and waits up to a second for the feeder
