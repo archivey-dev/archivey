@@ -5,15 +5,15 @@ Some installers keep their archive as a *resource* of the setup program, inside 
 Electron apps use on Windows, does this with a ZIP. Other resources (icons, version
 strings) and other sections follow the archive. Those bytes belong to the program, not
 to the archive, so when an archive ends inside one resource's data, its reader's
-trailing-data check stops at that resource's end.
+trailing-data check skips the rest of the program.
 
-:class:`ProgramResources` answers :meth:`ProgramResources.explains` for the ZIP, 7z and
-RAR readers' trailing-data checks, and :meth:`ProgramResources.gaps_after_program` for
-the CAB reader's. ``open_archive`` builds it for every open of a format that can carry a
-self-extractor stub, the same way whether the format was detected or named, so
-auto-detect and a forced ``format=`` report the same diagnostics. It reads nothing
-until a reader asks, which only happens when a reader already found a non-zero byte
-after its archive: an archive with no trailing bytes pays nothing.
+:class:`ProgramResources` answers one question, :meth:`ProgramResources.data_after`, for
+the ZIP, 7z, RAR and CAB readers' trailing-data checks. ``open_archive`` builds it for
+every open of a format that can carry a self-extractor stub, the same way whether the
+format was detected or named, so auto-detect and a forced ``format=`` report the same
+diagnostics. It reads nothing until a reader asks, which only happens when a reader
+already found a non-zero byte after its archive: an archive with no trailing bytes
+pays nothing.
 
 What is read is bounded: the first :data:`~archivey.internal.sfx.LAYOUT_PREFIX` bytes
 for the headers, then at most :data:`RESOURCE_TABLES_READ` bytes from the start of the
@@ -32,6 +32,7 @@ from archivey.internal.sfx import (
     PeHeaders,
     pe_headers,
 )
+from archivey.internal.trailing_scan import MAX_TRAILING_SCAN, first_nonzero_offset
 
 # Data directory 2 of the optional header: the resource directory.
 _RESOURCE_DIRECTORY = 2
@@ -58,45 +59,43 @@ class ProgramResources:
         self._size = size
         self._extents: tuple[tuple[int, int], ...] | None = None
         # Read with the extents: where the section with the resource tables ends in
-        # the file, and the spans after the program that are not its own.
+        # the file, and the spans of the source outside the program.
         self._section_end = 0
-        self._gaps: tuple[tuple[int, int], ...] = ()
+        self._outside: tuple[tuple[int, int], ...] = ()
 
-    def explains(self, archive_end: int, nonzero_at: int) -> bool:
-        """Whether the non-zero byte at ``nonzero_at`` belongs to the program, not to
-        data after the archive that ends at ``archive_end``.
+    def data_after(
+        self, archive_end: int, nonzero_at: int, *, in_section: bool = False
+    ) -> int | None:
+        """Where the first non-zero byte is that is data after the archive and not the
+        program's, or ``None``. ``archive_end`` is where the archive ends and
+        ``nonzero_at`` the first non-zero byte after it; all three count from the start
+        of the source.
 
-        True when the archive ends inside one resource's data (or exactly at its
-        end) and ``nonzero_at`` lies at or past that resource's end: the archive is
-        stored in that resource, and what follows the resource is the rest of the
-        program. A non-zero byte between the archive's end and the resource's end is
-        not explained. Both offsets count from the start of the source.
-        """
-        return any(
-            start < archive_end <= end <= nonzero_at for start, end in self.extents()
-        )
+        It is ``nonzero_at``, unless the program holds the archive: the archive ends
+        inside one resource's data (or exactly at its end) and ``nonzero_at`` lies at or
+        past that resource's end. What follows the resource is then the rest of the
+        program, and the search goes on after the program: from its last section to its
+        certificate table, and past that. Each of the two spans is searched as far as
+        the readers' own scans go (``MAX_TRAILING_SCAN``).
 
-    def gaps_after_program(
-        self, archive_end: int, nonzero_at: int
-    ) -> tuple[tuple[int, int], ...] | None:
-        """For an archive stored in the program, the spans of the source after it that
-        are not the program's: between its last section and its certificate table, and
-        after that. ``None`` when the non-zero byte at ``nonzero_at`` is not explained,
-        or no such layout holds the archive that ends at ``archive_end``.
-
-        Only the CAB reader asks. Besides an archive in a resource (:meth:`explains`),
-        this takes one that ends past every resource's data and inside the section
-        that holds them: Microsoft's own installers put their cabinet there, with a
-        checksum and zero padding after it up to the section's end. No resource says
-        where the archive's room ends, so the section does.
+        ``in_section``, for a cabinet, also takes an archive that ends past every
+        resource's data and inside the section that holds them: Microsoft's own
+        installers put their cabinet there, with a checksum and zero padding after it up
+        to the section's end. No resource says where the archive's room ends, so the
+        section does.
         """
         extents = self.extents()
-        if not extents or not (
-            self.explains(archive_end, nonzero_at)
-            or max(end for _, end in extents) < archive_end <= self._section_end
-        ):
-            return None
-        return self._gaps
+        held = any(start < archive_end <= end <= nonzero_at for start, end in extents)
+        if not held and in_section and extents:
+            held = max(end for _, end in extents) < archive_end <= self._section_end
+        if not held:
+            return nonzero_at
+        for start, end in self._outside:
+            start = max(start, nonzero_at)
+            found = self._first_nonzero(start, end - start)
+            if found is not None:
+                return start + found
+        return None
 
     def extents(self) -> tuple[tuple[int, int], ...]:
         """Each resource's data as ``(start, end)`` file offsets; empty when the
@@ -122,7 +121,7 @@ class ProgramResources:
             for section in headers.sections
             if section.file_offset(rva, 16) is not None
         )
-        self._gaps = self._read_gaps(headers)
+        self._outside = self._outside_the_program(headers)
         tables = self._read(base, min(window, self._size - base))
         extents: list[tuple[int, int]] = []
         for data_rva, data_size in _data_entries(tables):
@@ -131,15 +130,29 @@ class ProgramResources:
                 extents.append((start, start + data_size))
         return tuple(extents)
 
-    def _read_gaps(self, headers: PeHeaders) -> tuple[tuple[int, int], ...]:
+    def _outside_the_program(self, headers: PeHeaders) -> tuple[tuple[int, int], ...]:
         image_end = max(
             section.raw_pointer + section.raw_size for section in headers.sections
         )
         if len(headers.data_directories) > SECURITY_DIRECTORY:
             start, size = headers.data_directories[SECURITY_DIRECTORY]
-            if size and image_end <= start:
+            # One that says it runs past the file's end is no table: it would hide
+            # whatever follows the program.
+            if size and image_end <= start and start + size <= self._size:
                 return (image_end, start), (start + size, self._size)
         return ((image_end, self._size),)
+
+    def _first_nonzero(self, offset: int, length: int) -> int | None:
+        """How far past ``offset`` the first non-zero byte of ``length`` lies."""
+        if length <= 0:
+            return None
+        source = self._source
+        position = source.tell()
+        try:
+            source.seek(offset)
+            return first_nonzero_offset(source, limit=min(length, MAX_TRAILING_SCAN))
+        finally:
+            source.seek(position)
 
     def _read(self, offset: int, length: int) -> bytes:
         source = self._source

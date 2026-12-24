@@ -181,6 +181,9 @@ line. How to write the entry: see
 
 ### Fixed
 
+- Bytes appended after a Windows installer that holds its ZIP, 7z or RAR as a resource,
+  as Squirrel's do, are reported as `ARCHIVE_TRAILING_DATA`. They were passed over with
+  the rest of the program.
 - Listing a damaged `.tar.bz2` in salvage mode with rapidgzip in use (by default for a
   file of 1 MiB or more on Linux and macOS) no longer runs forever.
 - A `.cue` sheet opened through fsspec or from a stream raises `UnsupportedFeatureError`

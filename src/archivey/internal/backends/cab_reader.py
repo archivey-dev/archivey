@@ -75,8 +75,8 @@ from archivey.internal.sfx import (
     PeekSource,
     ScanNeedle,
     ShortPeek,
+    data_after_program,
     file_offset,
-    gaps_after_program,
     rebased_source,
     scan_miss_error,
     scan_reader_source,
@@ -631,25 +631,13 @@ class CabReader(IndexedReader[_Location]):
     def _first_between(self, end: int, start: int, stop: int | None) -> int | None:
         """The first non-zero byte from ``start`` to ``stop``, for a cabinet that ends
         at ``end``, not counting the program the cabinet is stored in."""
-        found = self._first_nonzero(start, stop)
-        if found is None:
-            return None
-        gaps = gaps_after_program(self._source, end, found)
-        if gaps is None:
-            return found
-        for gap_start, gap_end in gaps:
-            found = self._first_nonzero(
-                max(start, gap_start), gap_end if stop is None else min(stop, gap_end)
-            )
-            if found is not None:
-                return found
-        return None
-
-    def _first_nonzero(self, start: int, stop: int | None) -> int | None:
         length = DEFAULT_TRAILING_SCAN
         if stop is not None:
             length = min(length, stop - start)
-        return self._source.first_nonzero(start, length) if length > 0 else None
+        found = self._source.first_nonzero(start, length) if length else None
+        if found is not None:
+            found = data_after_program(self._source, end, found)
+        return None if found is None or (stop is not None and found >= stop) else found
 
     def _read_folders(
         self, cabinet: int, pos: int, count: int, reserve: int, data_reserve: int
@@ -1581,8 +1569,9 @@ def validate_stub_hit(
 def _payload(source: ReaderSource) -> ReaderSource:
     """``source`` from its cabinet: byte 0, or inside a program, found as detection
     finds it (the same needle, validator and window), so a forced ``format=`` reads the
-    cabinet detection would. When there is none and the file starts with ``MSCF``, byte
-    0 it is: a cabinet whose reserved field is not zero, which detection does not take."""
+    cabinet detection would. When the scan finds none and the file starts with
+    ``MSCF``, the cabinet is read from byte 0: one whose reserved field is not zero,
+    which detection does not take."""
     head = source.read_at(0, len(MAGIC))
     if MAGIC.startswith(head):  # or a file cut inside the signature
         return source

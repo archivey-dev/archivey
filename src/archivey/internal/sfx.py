@@ -1369,18 +1369,19 @@ def rebased_source(source: ReaderSource, origin: int) -> ReaderSource:
     return rebased
 
 
-def gaps_after_program(
+def data_after_program(
     source: ReaderSource, archive_end: int, nonzero_at: int
-) -> tuple[tuple[int, int], ...] | None:
-    """The spans after the program that the archive in ``source`` is stored in, or
-    ``None`` when the non-zero byte at ``nonzero_at`` is data after the archive and not
-    the program's (``ProgramResources.gaps_after_program``). All offsets are
-    ``source``'s."""
+) -> int | None:
+    """The first non-zero byte after the cabinet in ``source`` that is not the
+    program's it is stored in, from ``nonzero_at``, the first one of all
+    (``ProgramResources.data_after``). The offsets are ``source``'s."""
     if source._program is None:
-        return None
+        return nonzero_at
     origin = source._origin
-    gaps = source._program.gaps_after_program(origin + archive_end, origin + nonzero_at)
-    return None if gaps is None else tuple((a - origin, b - origin) for a, b in gaps)
+    found = source._program.data_after(
+        origin + archive_end, origin + nonzero_at, in_section=True
+    )
+    return None if found is None else found - origin
 
 
 def file_offset(source: object, offset: int) -> int:
