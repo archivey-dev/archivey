@@ -17,7 +17,7 @@ import pytest
 from archivey import ArchiveyConfig, DiagnosticCode, DiagnosticPolicy, open_archive
 from archivey.config import DecoderLimits
 from archivey.diagnostics import SolidReopenContext, StreamRewindContext
-from archivey.exceptions import ArchiveyError
+from archivey.exceptions import ArchiveyError, CorruptionError
 from archivey.internal.backends.sevenzip.reader import SevenZipReader
 from archivey.internal.config import StreamConfig
 from archivey.internal.measurement import enable_measurement
@@ -198,6 +198,21 @@ def test_damage_before_the_restart_does_not_fail_a_later_member(
             reader.read(_NAMES[0])
 
 
+@pytest.mark.parametrize("seekable", [False, True])
+def test_members_without_a_crc_are_decoded_from_the_start(seekable: bool) -> None:
+    """A wrong chunk size before a restart moves its offset, and only a CRC can tell."""
+    data = bytearray(write_7z(_FILES, solid=True, block_size=_BLOCK, crcs=False))
+    with open_archive(io.BytesIO(bytes(data)), seekable_members=seekable) as reader:
+        assert reader.read(_NAMES[11]) == _FILES[_NAMES[11]]
+    packed = _packed(_FILES)
+    header = next(at for at in _headers(packed) if at and packed[at] >= 0x80)
+    data[bytes(data).index(packed) + header + 2] ^= 1
+    with open_archive(io.BytesIO(bytes(data)), seekable_members=seekable) as reader:
+        for name in _NAMES[5:]:
+            with pytest.raises(CorruptionError):
+                reader.read(name)
+
+
 def _packed(files: dict[str, bytes]) -> bytes:
     return lzma2_blocks(b"".join(files.values()), _BLOCK)
 
@@ -283,6 +298,7 @@ def test_a_chain_of_tiny_chunks_is_given_up_on() -> None:
     [
         pytest.param(b"\xff\xff\xff\x00\x00\x5d\x00", id="claims 2 MiB"),
         pytest.param(b"\xe0\x10\x00\x01\x2b\x5d" + bytes(300), id="306 bytes"),
+        pytest.param(b"\x02\x00\xfc" + bytes(253), id="256 bytes, stored"),
     ],
 )
 def test_the_walk_costs_what_the_packed_bytes_allow(chunk: bytes) -> None:
@@ -299,12 +315,12 @@ def test_the_walk_costs_what_the_packed_bytes_allow(chunk: bytes) -> None:
     source = Source(packed)
     restarts = Lzma2Restarts()
     restarts.nearest(source, 1 << 62)
-    assert source.seeks <= 300 + len(packed) // 256
-    assert len(restarts._points) <= len(packed) // 1024
+    assert source.seeks <= 1100 + len(packed) // 4096
+    assert len(restarts._points) <= source.seeks
 
 
-# 1,030 packed bytes that claim 2 MiB: as many restarts as the packed bytes allow.
-_CLAIMS = b"\xff\xff\xff\x03\xff\x5d" + bytes(1024)
+# 4,102 packed bytes that claim 2 MiB: as many restarts as the packed bytes allow.
+_CLAIMS = b"\xff\xff\xff\x0f\xff\x5d" + bytes(4096)
 _CLAIMED = 2 << 20
 
 

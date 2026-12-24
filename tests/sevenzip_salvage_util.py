@@ -133,6 +133,8 @@ def _streams_info(
     unpack_sizes: list[int],
     folder_crcs: list[int] | None,
     substreams: list[list[bytes]] | None,
+    *,
+    crcs: bool = True,
 ) -> bytes:
     out = b"\x06" + _num(pack_pos) + _num(len(pack_sizes)) + b"\x09"
     out += b"".join(_num(size) for size in pack_sizes) + b"\x00"
@@ -147,8 +149,10 @@ def _streams_info(
         sizes = [_num(len(d)) for s in substreams for d in s[:-1]]
         if sizes:
             out += b"\x09" + b"".join(sizes)
-        out += b"\x0a\x01"
-        out += b"".join(struct.pack("<I", zlib.crc32(d)) for s in substreams for d in s)
+        if crcs:
+            members = [d for s in substreams for d in s]
+            out += b"\x0a\x01"
+            out += b"".join(struct.pack("<I", zlib.crc32(d)) for d in members)
         out += b"\x00"
     return out + b"\x00"
 
@@ -174,11 +178,12 @@ def write_7z(
     empty: list[str] | None = None,
     mtime: int | None = None,
     block_size: int | None = None,
+    crcs: bool = True,
 ) -> bytes:
     """A 7z of ``files``, LZMA2, laid out as 7-Zip lays it out. ``empty`` names
     empty files listed after them, and ``mtime`` gives every member that time.
     ``block_size`` resets the dictionary every so many bytes, as 7-Zip's
-    multi-threaded encoder does."""
+    multi-threaded encoder does. Without ``crcs`` no member has a checksum."""
     empty = empty or []
     names = list(files)
     groups = [names] if solid else [[name] for name in names]
@@ -207,6 +212,7 @@ def write_7z(
             [sum(len(files[n]) for n in group) for group in groups],
             None,
             [[files[n] for n in group] for group in groups],
+            crcs=crcs,
         )
         + b"\x05"
         + _num(len(listed))

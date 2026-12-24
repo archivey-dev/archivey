@@ -29,17 +29,17 @@ MIN_RESTART_DISTANCE = 1 << 20
 # the work and the memory below are bounded by packed bytes, which the archive has to
 # hold.
 #
-# The walk gives up on chunks far smaller than an encoder writes (up to 64 KiB packed or
-# 2 MiB unpacked; 2 MiB of zeros packs to 383 bytes): each is a Python step, which must
-# not cost more than decoding. Chunks allowed: this many, and one more for each
-# ``_PACKED_PER_CHUNK`` packed bytes.
-_CHUNK_SLACK = 256
-_PACKED_PER_CHUNK = 256
-# The least packed distance between two points kept. A point takes about 140 bytes.
-# Blocks that pack smaller share a point: they hold runs, which decode fast. The walk
-# ends at ``MAX_SEEK_POINTS`` points: the first ones, whatever the reads before it were,
-# where thinning would make them depend on how far each read went.
-_PACKED_PER_POINT = 1024
+# Each chunk is a Python step, about 2 us. The walk gives up once the chunks average
+# under 4 KiB packed, past the first ``_CHUNK_SLACK``. At that size it takes about twice
+# as long as the cheapest decode, of stored chunks, which liblzma only copies. Encoders
+# write chunks of up to 64 KiB packed or 2 MiB unpacked, so only data that packs more
+# than 512 times smaller loses restarts, 2 GiB or more in.
+#
+# A point is a chunk and takes about 140 bytes. The walk ends at ``MAX_SEEK_POINTS``
+# points: the first ones, whatever the reads before it were, where thinning would make
+# them depend on how far each read went.
+_CHUNK_SLACK = 1024
+_PACKED_PER_CHUNK = 4096
 
 _START = SeekPoint(0, 0)
 _LONGEST_HEADER = 5  # The bytes with sizes in them; a properties byte may follow.
@@ -131,10 +131,8 @@ def _walk_on(
             done = True
             break
         if (
-            (control == 1 or control >= 0xE0)
-            and decompressed - last.decompressed_offset >= MIN_RESTART_DISTANCE
-            and compressed - last.compressed_offset >= _PACKED_PER_POINT
-        ):
+            control == 1 or control >= 0xE0
+        ) and decompressed - last.decompressed_offset >= MIN_RESTART_DISTANCE:
             if walk.count + len(points) >= MAX_SEEK_POINTS:
                 done = True
                 break
