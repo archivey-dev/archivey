@@ -12,6 +12,7 @@ describes how archivey behaves today and may change.
 
 | Guarantee | Why |
 | --- | --- |
+| A TAR inside a uuencoded or base64 file lists as the TAR | A `.tar.uu` in a mail is an archive, and a caller should not have to unwrap it first |
 | A uuencoded file is read from its first `begin MODE NAME` line to its `end` line, or from `begin-base64` to `====`. Without the end line it raises `TruncatedError`. Bytes after it other than white space are reported as `ARCHIVE_TRAILING_DATA` | The end line is all that tells a cut file from a whole one, and a post's signature after it is normal (DR-3) |
 | With a `.uu` or `.uue` name, up to 64 KiB of text before the `begin` line is skipped, and more raises `CorruptionError`. Without such a name the `begin` line must be the first | Mail and news posts keep their headers there. A README that shows a `begin` line must not turn into a uuencoded file |
 | A uuencode line over 4,096 bytes, before the `begin` line or after it, raises `CorruptionError` | A line is held in memory, so its length needs a bound (DR-9), and no mail or news line comes near this one |

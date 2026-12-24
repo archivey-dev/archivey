@@ -58,17 +58,18 @@ What callers may rely on, as the smallest statement of each rule, with why it is
 keeping. The section covers every format opened as one compressed or encoded file: gzip,
 zlib, bzip2, xz, lzip, LZMA Alone, zstd, LZ4, Brotli, `.Z`, lzop, mozlz4, bzip3, Snappy,
 pbzx, uuencode and base64. The contract is these rows and the exact rules a row links to
-by name: [Member name rules](#member-name-rules), [Size rules](#size-rules), [Rules for
-bytes after the data](#rules-for-bytes-after-the-data), [Snappy rules](#snappy-rules)
-and [pbzx rules](#pbzx-rules). bzip3 has rows of its own on [its
-page](bzip3.md#guarantees), and so have [uuencode and base64](uu-base64.md#guarantees).
-A link to a section for its reasoning does not make that section binding, so the rest of
-this page describes how the reader behaves today and may change. Rows also promised in
-the public docs (`docs/formats.md`, Single-file compressors) change only together with
-that page. Behaviour shared with other readers and streams (the reader API, detection,
-seeking and its costs, when a cut or damaged stream raises, digests checked while
-reading, decoder memory, where native decoders run, what `member_state_final` says while
-a size is missing, a missing package) is not repeated here.
+by name: [Member name rules](#member-name-rules), [Compression
+rules](#compression-rules), [Size rules](#size-rules), [Rules for bytes after the
+data](#rules-for-bytes-after-the-data), [Snappy rules](#snappy-rules) and [pbzx
+rules](#pbzx-rules). bzip3 has rows of its own on [its page](bzip3.md#guarantees), and
+so have [uuencode and base64](uu-base64.md#guarantees). A link to a section for its
+reasoning does not make that section binding, so the rest of this page describes how the
+reader behaves today and may change. Rows also promised in the public docs
+(`docs/formats.md`, Single-file compressors) change only together with that page.
+Behaviour shared with other readers and streams (the reader API, detection, seeking and
+its costs, when a cut or damaged stream raises, digests checked while reading, decoder
+memory, where native decoders run, what `member_state_final` says while a size is
+missing, a missing package) is not repeated here.
 
 **The one member**
 
@@ -76,7 +77,7 @@ a size is missing, a missing package) is not repeated here.
 | --- | --- |
 | The source lists as exactly one member, a `FILE`, with `INDEXED` listing and `DIRECT` access. Salvage mode is the exception: it can list more parts of a damaged stream (§2.2) | Callers handle a `.gz` and a `.zip` with the same code, and learn from the receipt that listing costs nothing here (DR-10) |
 | The member's name comes from the source's filename, never from a name stored in the stream. [Member name rules](#member-name-rules) has every case | It is the name the caller chose, it exists for every codec, and it is not bytes an attacker picked (§6) |
-| `compression` is the one method the stream decodes with, the same value a ZIP or 7z member compressed that way lists. It is `()` for uuencode, base64 and a plugin codec with no method of its own. A file inside the file names only its own layer, and the members of a `.tar.gz` do not name the gzip around them | A caller can sort members by method without a special case for single files. `UNKNOWN` would be wrong for `()`: it means a method archivey cannot decode |
+| `compression` is the one method the stream decodes with, by [Compression rules](#compression-rules). It is `()` for uuencode, base64 and a plugin codec with no method of its own. A file inside the file names only its own layer, and the members of a `.tar.gz` do not name the gzip around them | A caller can sort members by method without a special case for single files. `UNKNOWN` would be wrong for `()`: it means a method archivey cannot decode |
 | Each of these formats can be read forward from a pipe | Compressed files often arrive as a stream, and none of the formats needs its end first |
 
 **Sizes, digests and stored metadata**
@@ -84,7 +85,7 @@ a size is missing, a missing package) is not repeated here.
 | Guarantee | Why |
 | --- | --- |
 | `size` is listed at open where the format records it in a place that is cheap to reach: xz, lzip, mozlz4, and LZMA Alone when its header declares it. Otherwise it is `None`, and the first full read fills it in. [Size rules](#size-rules) has the conditions | Callers use the size for progress, limits and planning, and no open may pay a decode of the whole file for it |
-| `compressed_size` is the length of the source where that is known without decoding, by [Size rules](#size-rules) 5 and 6 | The ratio limits of extraction divide by it, and callers show progress against it, so it must be the same however the source was opened |
+| `compressed_size` is the length of the source where that is known without decoding, by [Size rules](#size-rules) 5 and 6 | The ratio limits of extraction divide by it, and callers show progress against it, so it must not depend on `seekable_members` |
 | `hashes` has the CRC-32 of the whole content for an lzip file, wherever its size is listed at open, joined from the members' own checks when there are several. No other of these formats lists a digest, before or after a read, and archivey never scans or decodes a file to make one | A caller can compare lzip files without reading them. gzip's stored CRC covers only its last member, and proving that there is one member takes a pass over the file (§6) |
 | The filename a gzip or lzop header stores is in `extra["gzip.original_filename"]` or `extra["lzop.original_filename"]`, its undecoded bytes in `raw_name`, and the stored time in `modified`, each when the header has one. lzop's stored mode is in `mode` | They are the file's own record, useful to a caller who wants the original name, and too little to be trusted as the member's name |
 | gzip's last four bytes are in `extra["gzip.isize"]` where the end is cheap to reach, and never in `size` | They are the size modulo 2³² for a file of one gzip member with nothing after it, and something else for any other file. Nothing short of a full read tells which, so the caller has to choose to trust them |
@@ -93,7 +94,7 @@ a size is missing, a missing package) is not repeated here.
 
 | Guarantee | Why |
 | --- | --- |
-| `open_archive` decodes one byte of a source that can seek, so a source whose first byte does not decode raises there, without a member's name in the error. A pipe is checked the same way when detection has already read all of it; otherwise the first read raises. Damage after the first byte is found by a read. A valid empty stream opens and reads as `b""` | A file that is not what its name claims fails where the caller opened it, and an open costs no more than one decoded block (DR-15b, §2.2) |
+| `open_archive` decodes one byte of a source that can seek, so a source whose first byte does not decode raises there, without a member's name in the error. A pipe is checked the same way when detection has already read all of it; otherwise the first read raises. Damage after the first byte is found by a read. A valid empty stream opens and reads as `b""`. A source too short to hold the format's header raises at open; base64 has no header, so a file of no bytes reads as empty | A file that is not what its name claims fails where the caller opened it, and an open costs no more than one decoded block (DR-15b, §2.2) |
 | No accelerator process starts at open, but one that `ON` asks for and that cannot run raises there | A problem that is cheap to find must not wait for the first read, and an open that reads one byte must not pay for a process (DR-15b) |
 | A header the format's own tool refuses as unsupported raises `UnsupportedFeatureError` and is not decoded, also when it is a later member's: a gzip method other than 8 or a reserved gzip flag, an LZ4 frame of another version, a zstd frame that needs a dictionary, a `.Z` code width over 16 bits, and an lzip member of any version but 1. The message says that a damaged header reads the same. A header the tool calls damaged raises `CorruptionError` | A caller sorting files must tell "needs another tool" from "broken" (DR-4) |
 | A seek to or past an lzip member of another version raises as the read does, and such a file has no listed size or CRC-32 | A seek must not step over a member that a read refuses, or the caller would get later data as if the file were whole |
@@ -102,7 +103,8 @@ a size is missing, a missing package) is not repeated here.
 
 | Guarantee | Why |
 | --- | --- |
-| Streams of one codec written one after another read as one payload, where the format allows it. Other bytes after the last stream do not stop the read: the whole payload is returned, then `ARCHIVE_TRAILING_DATA` is reported once per opened stream, with the offset of the first byte that is not zero. Zero bytes that run to the end are not reported. [Rules for bytes after the data](#rules-for-bytes-after-the-data) says how the cases are told apart and which formats cannot do it | The payload is intact, so refusing it helps no one, and hidden bytes must not go unnoticed (DR-3). Files padded by `dd` or a tape are normal |
+| For gzip, zlib, bzip2, xz, lzip, LZMA Alone, zstd, LZ4, Brotli and lzop, streams of one codec written one after another read as one payload, where the format allows it. Other bytes after the last stream do not stop the read: the whole payload is returned, then `ARCHIVE_TRAILING_DATA` is reported once per opened stream, with the offset of the first byte that is not zero. Zero bytes that run to the end are not reported. [Rules for bytes after the data](#rules-for-bytes-after-the-data) says how the cases are told apart and which formats cannot do it. `.Z`, Snappy, pbzx, [bzip3](bzip3.md) and [uuencode and base64](uu-base64.md) have their own rules |
+| Any byte after the block of a mozlz4 file, a zero byte too, raises `CorruptionError` | The format is one block up to the end of the file, so the decoder cannot tell a tail from damaged data | The payload is intact, so refusing it helps no one, and hidden bytes must not go unnoticed (DR-3). Files padded by `dd` or a tape are normal |
 | Up to 1 MiB of bytes after an xz or lzip file do not cost its size, its lzip CRC-32 or its seeks | A signature or padding appended to a download is common, and the index is still there behind it. The search is bounded so that a crafted tail cannot make an open slow (DR-9) |
 
 ### Member name rules
@@ -118,6 +120,17 @@ promise. Extensions are compared without regard to case.
 3. Any other name gets `.uncompressed` at its end, and so does a name of which only dots
    and spaces would be left (`..gz`). The name does not depend on the extraction policy.
 4. A source with no name holds `data`.
+
+### Compression rules
+
+These rules are part of the guarantee about `compression`: each numbered rule is a
+promise.
+
+1. gzip and zlib list `DEFLATE`, bzip2 `BZIP2`, xz and pbzx `XZ`, LZMA Alone and lzip
+   `LZMA`, zstd `ZSTD`, LZ4 and mozlz4 `LZ4`, Brotli `BROTLI`, lzop `LZO`, `.Z` `LZW`,
+   bzip3 `BZIP3`, and Snappy `SNAPPY`. A ZIP or 7z member compressed with one of these
+   methods lists the same value.
+2. The value is the same from a file, a seekable stream and a forward pass.
 
 ### Size rules
 
@@ -137,8 +150,11 @@ rule is a promise.
 4. On a remote source, an xz file of several streams or an lzip file of several members
    lists no size and no CRC-32: finding them takes one more request for each.
 5. `compressed_size` is the length a member stream of another archive declares, or
-   `None` when it declares none. For any other source that can seek, it is the source's
-   own length.
+   `None` when it declares none. For any other source that can seek, it is its cheap
+   length: a path's `stat`, a `BytesIO`'s buffer, or a caller stream's `size` attribute,
+   which is not checked. Without one it is one `seek(0, SEEK_END)` when that seek is
+   cheap, and `None` when it is not, as for a standard-library `GzipFile`, `BZ2File`,
+   `LZMAFile` or `ZipExtFile`.
 6. A caller's stream that cannot seek has `compressed_size` `None`, even when it has a
    `size` attribute.
 7. A missing size is filled in on the reader's own member by the first read that
@@ -213,8 +229,9 @@ What pbzx files, Apple's chunked xz, promise beyond the rows above. Each numbere
 is a promise.
 
 1. A chunk whose stored length equals its decoded size is stored data. Any other chunk
-   is one xz stream that must decode to exactly its decoded size, with nothing after it,
-   and each one is held to `DecoderLimits.max_decoder_memory`.
+   is one xz stream that must decode to exactly its decoded size, with nothing after it;
+   otherwise `CorruptionError` is raised. Each one is held to
+   `DecoderLimits.max_decoder_memory`.
 2. A chunk shorter than the file's chunk size ends the data, and bytes after it are
    reported as `ARCHIVE_TRAILING_DATA`. When no chunk is shorter, the data ends with the
    file.
