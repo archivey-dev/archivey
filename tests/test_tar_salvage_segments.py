@@ -36,12 +36,18 @@ from archivey import (
 )
 from archivey.config import AcceleratorMode, ListingLimits, SalvageLimits
 from archivey.diagnostics import Diagnostic, RegionSkippedContext, SalvageScanContext
-from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
+from archivey.exceptions import (
+    ArchiveyError,
+    CorruptionError,
+    ResourceLimitError,
+    TruncatedError,
+)
+from archivey.internal.backends.tar import parser as tar_parser
 from archivey.internal.backends.tar.parser import BLOCKSIZE
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
 from archivey.types import ContainerFormat
 from tests.salvage_util import SALVAGE, salvage_kwargs
-from tests.tar_build import END, block as tar_block, data as tar_data
+from tests.tar_build import END, block as _block, data as tar_data, pax as _pax
 
 
 def _text(size: int, seed: int) -> bytes:
@@ -1235,6 +1241,121 @@ def test_the_walk_crosses_every_damaged_xz_block() -> None:
     assert len(names) == 577
 
 
+# -- members stored in a found member at another phase ---------------------------------
+
+
+def _small_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tar_parser, "_FORWARD_HOLD", 4096)
+    monkeypatch.setattr(tar_parser, "WINDOW_SIZE", 2048)
+    monkeypatch.setattr(tar_parser, "_SCAN_STEP", 2048)
+
+
+def _last_stream(last: bytes) -> bytes:
+    """A ``.tar.bz2`` whose second stream is damaged, and ``last`` in its third, where
+    no header's phase is known."""
+    noise = random.Random(1)
+    first = bz2.compress(_block(b"a", size=100_000) + noise.randbytes(3000))
+    damaged = bytearray(bz2.compress(noise.randbytes(200)))
+    for at in range(30, 40):
+        damaged[at] ^= 0x55
+    return first + bytes(damaged) + bz2.compress(last)
+
+
+def _salvaged(raw: bytes) -> list[str]:
+    names, _error = _listing(raw, salvage=True, format=ArchiveFormat.TAR_BZ2)
+    return names
+
+
+@pytest.mark.parametrize("shift", [0, 1, 7, 511])
+def test_the_look_over_a_claim_checks_every_byte_offset(
+    shift: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``liar`` claims more than there is, so the second pass searches its data and
+    finds ``vbig``. The look over ``vbig``'s claim passes the headers of a tar stored
+    in it, at any offset from ``vbig``'s own header: they are listed."""
+    _small_window(monkeypatch)
+    noise = random.Random(1)
+    body = bytearray(noise.randbytes(200_192))
+    body[3072 + shift : 4096 + shift] = _block(b"inner") + _block(b"inner2")
+    last = noise.randbytes(77) + _block(b"liar", size=2_000_000)
+    last += _block(b"vbig", size=200_000) + bytes(body) + noise.randbytes(400_000)
+    assert sorted(_salvaged(_last_stream(last))) == [
+        "a",
+        "inner",
+        "inner2",
+        "liar",
+        "vbig",
+    ]
+
+
+def test_a_header_across_the_edge_of_a_gap_is_found_at_every_byte_offset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Around the edge between what the two passes search in ``liar``'s data, a stored
+    header is found at any byte offset."""
+    _small_window(monkeypatch)
+    noise = random.Random(1)
+    prefix = noise.randbytes(77) + _block(b"liar", size=2_000_000)
+    body = noise.randbytes(20_000)
+    # The first pass keeps the last 4096 bytes.
+    edge = len(body) - 4096
+    for at in range(edge - 600, edge + 100, 23):
+        stored = bytearray(body)
+        stored[at : at + BLOCKSIZE] = _block(b"inner")
+        names = _salvaged(_last_stream(prefix + bytes(stored)))
+        assert names == ["a", "liar", "inner"], at - edge
+
+
+# -- codec damage inside a sparse map --------------------------------------------------
+
+
+def _damaged_sparse_map() -> bytes:
+    """A TAR with a PAX 1.0 sparse map over several bzip2 blocks, and members after
+    it, with one block that lies wholly inside the map damaged."""
+    rng = random.Random(82)
+    count = 30_000
+    offsets = sorted(rng.sample(range(10**9), count))
+    sparse_map = _padded(b"%d\n" % count + b"".join(b"%d\n1\n" % at for at in offsets))
+    assert len(sparse_map) > 250_000
+    records = {
+        "GNU.sparse.major": "1",
+        "GNU.sparse.minor": "0",
+        "GNU.sparse.name": "sparse",
+        "GNU.sparse.realsize": str(10**9),
+    }
+    raw = (
+        _block(b"first")
+        + _pax(records)
+        + _block(b"m", size=len(sparse_map) + count)
+        + sparse_map
+        + _padded(b"x" * count)
+        + _block(b"after", size=150_000)
+        + _padded(rng.randbytes(150_000))
+        + _block(b"last")
+        + END
+    )
+    packed = bytearray(bz2.compress(raw, 1))  # 100 kB blocks
+    packed[len(bz2.compress(raw[:150_000], 1))] ^= 0xFF
+    return bytes(packed)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_codec_damage_in_a_sparse_map_is_the_codecs_error(streaming: bool) -> None:
+    """The bytes before the damage are a short block, which read as a cut archive."""
+    with (
+        open_archive(io.BytesIO(_damaged_sparse_map()), streaming=streaming) as archive,
+        pytest.raises(CorruptionError) as caught,
+    ):
+        for _member in archive.stream_members():
+            pass
+    assert not isinstance(caught.value, TruncatedError)
+
+
+def test_the_walk_goes_on_past_codec_damage_in_a_sparse_map() -> None:
+    names = _salvaged(_damaged_sparse_map())
+    assert (names[0], names[-1]) == ("first", "last")
+
+
 class _FailsAt(io.BytesIO):
     """A source whose read number ``fail_at`` raises ``error``; later reads work."""
 
@@ -1269,7 +1390,7 @@ def test_a_retried_tar_xz_listing_gives_the_members_past_the_damage(
     parts = [
         bytearray(
             lzma.compress(
-                tar_block(b"q%d" % i, size=1000)
+                _block(b"q%d" % i, size=1000)
                 + tar_data(noise.randbytes(1000))
                 + (END if i == 3 else b"")
             )

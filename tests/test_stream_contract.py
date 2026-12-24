@@ -42,6 +42,7 @@ from archivey.internal.backends.sevenzip.pipeline import _DecodedPastSizeCheck
 from archivey.internal.backends.sevenzip.reader import (
     _FolderChecks,
     _FolderEndCheck,
+    _LentFolder,
     _ReadAheadStream,
 )
 from archivey.internal.backends.tar.reader import _DecodeThroughSkips
@@ -162,6 +163,9 @@ _FACTORIES: dict[type, Factory] = {
     _ForwardMemberStream: lambda inner: _ForwardMemberStream(inner, lambda: None),
     _HeldBytes: lambda _inner: _HeldBytes(memoryview(DATA)),
     _ReadAheadStream: lambda inner: _ReadAheadStream(b"ab", inner),
+    _LentFolder: lambda inner: _LentFolder(
+        inner, 0, lambda kept, _at: kept.close(), lambda _at: None
+    ),
     _Replay: lambda inner: _Replay(b"ab", inner),
     _SpoolView: lambda _inner: _SpoolView(DATA),
     _StdlibSeekContract: _StdlibSeekContract,
@@ -340,6 +344,38 @@ def test_a_stream_that_says_it_cannot_seek_refuses_seek(
         stream.read(3)
         with pytest.raises(io.UnsupportedOperation):
             stream.seek(0)
+    finally:
+        stream.close()
+
+
+@pytest.mark.parametrize(("cls", "factory"), _params())
+def test_a_seekable_stream_moves_where_bytesio_moves(
+    cls: type, factory: Factory
+) -> None:
+    """A relative seek to before the start lands on 0, and a negative ``SEEK_SET`` or
+    an unknown ``whence`` is a ``ValueError`` that moves nothing, in every stream
+    class: a caller sees one rule whichever layer resolves the seek."""
+    stream = factory(io.BytesIO(DATA))
+    try:
+        if not stream.seekable():
+            pytest.skip("not seekable")
+        # Some layers answer from the size of their own window, so take it from them.
+        reference = io.BytesIO(bytes(stream.seek(0, io.SEEK_END)))
+        stream.seek(3)
+        reference.seek(3)
+        for offset, whence in (
+            (-10_000, io.SEEK_CUR),
+            (5, io.SEEK_SET),
+            (-2, io.SEEK_CUR),
+            (-10_000, io.SEEK_END),
+            (-4, io.SEEK_END),
+        ):
+            assert stream.seek(offset, whence) == reference.seek(offset, whence)
+            assert stream.tell() == reference.tell()
+        for offset, whence in ((-1, io.SEEK_SET), (0, 9)):
+            with pytest.raises(ValueError):
+                stream.seek(offset, whence)
+            assert stream.tell() == reference.tell()
     finally:
         stream.close()
 

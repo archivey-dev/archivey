@@ -565,10 +565,12 @@ class ArchiveSource(ReadOnlyIOStream):
         open on the archive, which matters on Windows, where an open handle blocks deleting
         or renaming it. ``volume_count`` is the size of the set ``path`` is the first volume
         of, when discovery found siblings the path does not join (RAR's naming schemes).
+
+        :attr:`path` is absolute (:func:`absolute_path`); the name stays as given.
         """
         if path.is_dir():
             return cls(
-                path=path,
+                path=absolute_path(path),
                 reader=None,
                 seekable=False,
                 size=None,
@@ -584,7 +586,9 @@ class ArchiveSource(ReadOnlyIOStream):
             # Let the first read raise the real error with its own errno; detection and
             # the backends expect ``open()``'s ``FileNotFoundError`` and friends.
             size = None
+            absolute = path  # as given, for the name in that error
         else:
+            absolute = absolute_path(path)
             size = st.st_size if stat.S_ISREG(st.st_mode) else None
             # The rule ``is_seekable`` applies to an open handle: a pipe, a character
             # device or a socket cannot reposition (a Windows pipe claims it can and
@@ -597,8 +601,8 @@ class ArchiveSource(ReadOnlyIOStream):
             # A pipe's path is no file a backend could reopen and re-read: reading it
             # again consumes different bytes. It goes on as a stream archivey opened,
             # through the one handle this source owns.
-            path=path if seekable else None,
-            open_path=path,
+            path=absolute if seekable else None,
+            open_path=absolute,
             reader=None,
             seekable=seekable,
             size=size,
@@ -808,9 +812,17 @@ class ArchiveSource(ReadOnlyIOStream):
         self._remote = ranges
 
     def report_reads(
-        self, callback: OnSourceRead, step: int = 1 << 20, nest_level: int = 0
+        self,
+        callback: OnSourceRead,
+        step: int = 1 << 20,
+        nest_level: int = 0,
+        *,
+        after: SourceReadReporter | None = None,
     ) -> None:
         """Call ``callback`` (``on_source_read``) as this source is read.
+
+        ``after`` reported the reads made to put a volume list together, before this
+        source existed: its totals go on.
 
         A range source reports each request; any other source reports the bytes taken
         from it, about once per MiB (:mod:`archivey.internal.read_progress`).
@@ -831,38 +843,28 @@ class ArchiveSource(ReadOnlyIOStream):
         reporter = SourceReadReporter(
             callback, name, size, step, nest_level, size_is_fact=fact is not None
         )
+        if after is not None:
+            reporter.take_over(after)
         self._reporter = reporter
-        if self._remote:
-            # In a volume set a range source reads at its own offsets; its reports
-            # add where it starts in the set, so ``position`` means the same as for a
-            # local set.
-            bases: dict[int, int] = {}
-            local: list[tuple[int, int]] = []
-            remote = {id(ranged) for ranged in self._remote}
-            joined = self._joined
-            if joined is not None:
-                pairs = zip(joined.volume_items, joined.volume_ranges, strict=True)
-                for item, (start, length) in pairs:
-                    bases[id(item)] = start
-                    if id(item) not in remote:
-                        local.append((start, start + length))
-            for ranged in self._remote:
-                ranged.progress = reporter
-                ranged.progress_base = bases.get(id(ranged), 0)
-            if local:
-                # A list mixing local parts and URLs: this source reports the local
-                # parts' bytes, the range sources their requests.
-                self._progress = LocalPartsReporter(reporter, local)
-        else:
-            self._progress = reporter
+        self._progress = report_parts(reporter, self._joined, self._remote)
 
-    def report_reads_like(self, other: ArchiveSource) -> None:
+    @property
+    def reporter(self) -> SourceReadReporter | None:
+        """What this source's reads report to (:meth:`report_reads`), if anything."""
+        return self._reporter
+
+    def report_reads_like(
+        self, other: ArchiveSource, *, after: SourceReadReporter | None = None
+    ) -> None:
         """Report this source's reads to the callback ``other`` reports to, if any:
-        for a source that takes over from ``other`` (a split set beside a stub)."""
+        for a source that takes over from ``other`` (a split set beside a stub).
+        ``after`` is :meth:`report_reads`'s."""
         reporter = other._reporter
         if reporter is not None:
             reporter.raise_if_stopped()
-            self.report_reads(reporter.callback, reporter.step, reporter.nest_level)
+            self.report_reads(
+                reporter.callback, reporter.step, reporter.nest_level, after=after
+            )
 
     def progress_reporter(
         self, name: str | None, size: int | None
@@ -1801,6 +1803,50 @@ _DECODING_STREAMS: tuple[type, ...] = (
 )
 
 
+def absolute_path(path: Path) -> Path:
+    """``path`` as it leads from the current directory now.
+
+    A reader opens its file, folder or volumes again for a read (or gives ``unrar`` the
+    path), and a program that has changed directory since would otherwise read another
+    file of the same relative path. ``..`` stays, since the part before it may be a
+    symlink, except on Windows, which drops it before it looks at the disk."""
+    if path.is_absolute():
+        return path
+    try:
+        return Path(os.path.abspath(path)) if os.name == "nt" else path.absolute()
+    except OSError:
+        return path  # the current directory is gone, or may not be named
+
+
+def report_parts(
+    reporter: SourceReadReporter,
+    joined: JoinedVolumes | None,
+    remote: Sequence[RangeSource],
+) -> SourceReadReporter | LocalPartsReporter | None:
+    """Make the range sources ``remote`` report their requests to ``reporter``; return
+    what the reads of the source over them (a volume list ``joined``, or one of them)
+    report to, or ``None`` when the requests are all of its reads."""
+    if not remote:
+        return reporter
+    # In a volume set a range source reads at its own offsets; its reports add where it
+    # starts in the set, so ``position`` means the same as for a local set.
+    bases: dict[int, int] = {}
+    local: list[tuple[int, int]] = []
+    if joined is not None:
+        ids = {id(ranged) for ranged in remote}
+        pairs = zip(joined.volume_items, joined.volume_ranges, strict=True)
+        for item, (start, length) in pairs:
+            bases[id(item)] = start
+            if id(item) not in ids:
+                local.append((start, start + length))
+    for ranged in remote:
+        ranged.progress = reporter
+        ranged.progress_base = bases.get(id(ranged), 0)
+    # A list mixing local parts and URLs: the source reports the local parts' bytes, the
+    # range sources their requests.
+    return LocalPartsReporter(reporter, local) if local else None
+
+
 def seek_is_expensive(stream: BinaryIO) -> bool:
     """Whether repositioning ``stream`` may cost a re-decode rather than a pointer move.
 
@@ -1861,22 +1907,38 @@ def seeks_to_end_are_cheap(stream: BinaryIO) -> bool:
         end = source_byte_size(stream)
     if end is None:
         return False
-    for target in (max(end - _TAIL_WINDOW, 0), end // 2, stream.tell()):
-        resume = ask_resume_offset(stream, target)
-        if resume is None or resume < target - _RESUME_TOLERANCE:
-            return False
-        # A member view clamps a resume point behind its own start to 0
-        # (``SlicingStream.nearest_resume_offset``): a small member of a ``.tar.xz``
-        # answers 0, and reaching it decodes the outer stream from its origin. So 0
-        # for a later target is no answer.
-        if resume == 0 and target > 0:
-            return False
-    return True
+    return all(
+        _resumes_near(stream, target)
+        for target in (max(end - _TAIL_WINDOW, 0), end // 2, stream.tell())
+    )
+
+
+def seek_to_is_cheap(stream: BinaryIO, target: int) -> bool:
+    """Whether a probe may seek the seekable ``stream`` to ``target`` without decoding.
+
+    For a place :func:`seeks_to_end_are_cheap` does not ask about: a decoder with few
+    resume points can be cheap at the end and the middle and not in between."""
+    return not seek_is_expensive(stream) or _resumes_near(stream, target)
+
+
+def _resumes_near(stream: BinaryIO, target: int) -> bool:
+    """Whether ``stream`` says a seek to ``target`` resumes there or just before."""
+    resume = ask_resume_offset(stream, target)
+    if resume is None or resume < target - _RESUME_TOLERANCE:
+        return False
+    # A member view clamps a resume point behind its own start to 0
+    # (``SlicingStream.nearest_resume_offset``): a small member of a ``.tar.xz``
+    # answers 0, and reaching it decodes the outer stream from its origin. So 0
+    # for a later target is no answer.
+    return resume > 0 or target == 0
 
 
 __all__ = [
     "ArchiveSource",
     "JoinedVolumes",
+    "absolute_path",
+    "report_parts",
     "seek_is_expensive",
+    "seek_to_is_cheap",
     "seeks_to_end_are_cheap",
 ]

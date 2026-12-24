@@ -291,8 +291,8 @@ def read_blocking(stream: ReadableStream, n: int = -1) -> bytes:
     return ``b""``. archivey's readers pull synchronously and cannot make progress on a
     non-blocking source, so this raises ``BlockingIOError`` instead of fabricating
     ``b""``, which would look like EOF and silently truncate the data. The ``readinto``
-    counterpart is :func:`try_readinto`. :func:`read_exact` writes the same refusal
-    inline, for speed; a change to it belongs in both.
+    counterpart is :func:`try_readinto`. :func:`read_exact` and ``SlicingStream.read``
+    write the same refusal inline, for speed; a change to it belongs in all three.
     """
     data: bytes | None = stream.read(n)
     if data is None:

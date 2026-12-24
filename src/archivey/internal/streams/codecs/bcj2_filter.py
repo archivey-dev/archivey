@@ -22,8 +22,8 @@ from archivey.internal.streams.streamtools import (
 )
 
 if TYPE_CHECKING:
+    from archivey.internal.excluded_libraries import LibrariesOff
     from archivey.internal.kernels import Bcj2Decompressor
-    from archivey.types import OptionalLibrary
 
 # Output is decoded a ``main`` block at a time, and a forward seek skips at most this
 # much at a time, so a long skip does not hold the whole gap in memory.
@@ -55,7 +55,7 @@ class Bcj2DecoderStream(ReadOnlyIOStream):
         rc: BinaryIO,
         *,
         unpack_size: int,
-        excluded: frozenset[OptionalLibrary],
+        excluded: LibrariesOff,
         isolated: bool,
         owns_inputs: Sequence[bool] = (True, True, True, True),
     ) -> None:

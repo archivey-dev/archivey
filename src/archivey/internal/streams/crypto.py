@@ -35,7 +35,11 @@ from archivey.exceptions import (
     PackageNotInstalledError,
     TruncatedError,
 )
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS, as_reported
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+    as_reported,
+)
 from archivey.internal.overrides import override
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.streams.resume import ask_resume_offset
@@ -270,7 +274,7 @@ def _crypto_available() -> bool:
 
 def crypto_missing(
     purpose: str,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     *,
     archive_name: str | None = None,
     member_name: str | None = None,
@@ -289,7 +293,7 @@ def crypto_missing(
 
 
 def get_crypto_backend(
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
 ) -> CryptoBackend:
     """Return the crypto backend, or raise ``PackageNotInstalledError`` naming ``cryptography``.
 
@@ -304,14 +308,14 @@ def get_crypto_backend(
 
 
 def open_aes_decrypt_stage(
-    params: AesParams, *, excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS
+    params: AesParams, *, excluded: LibrariesOff = NO_EXCLUSIONS
 ) -> DecryptStage:
     """Convenience: resolve the crypto backend and build an AES-CBC decrypt stage."""
     return get_crypto_backend(excluded).aes_cbc_decrypt_stage(params)
 
 
 def open_aes_ctr_stage(
-    params: AesCtrParams, *, excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS
+    params: AesCtrParams, *, excluded: LibrariesOff = NO_EXCLUSIONS
 ) -> KeystreamStage:
     """Convenience: resolve the crypto backend and build an AES-CTR keystream stage."""
     return get_crypto_backend(excluded).aes_ctr_keystream_stage(params)
@@ -365,7 +369,7 @@ class AesDecryptStream(ReadOnlyIOStream):
         params: AesParams,
         *,
         owns_inner: bool = False,
-        excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> None:
         super().__init__()
         self._source = source
@@ -662,7 +666,7 @@ def open_aes_decrypt_stream(
     params: AesParams,
     *,
     owns_inner: bool = False,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
 ) -> BinaryIO:
     """Wrap ``source`` in an AES-CBC decrypt stream using the shared crypto backend.
 

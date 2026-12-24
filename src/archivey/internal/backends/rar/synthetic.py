@@ -43,7 +43,7 @@ from archivey.internal.backends.rar.headers import (
 from archivey.internal.backends.rar.rar3 import _parse_rar3_ext_time
 from archivey.internal.backends.rar.rar5 import load_vint
 from archivey.internal.backends.rar.unar import restarts_decoder, uses_no_dictionary
-from archivey.internal.excluded_libraries import OptionalLibrary
+from archivey.internal.excluded_libraries import LibrariesOff
 
 # RAR 1.5-4 block types and flags (``arcread.cpp`` / ``headers.hpp``).
 _RAR3_MAIN = 0x73
@@ -196,7 +196,7 @@ def read_stored_header(
     offset: int,
     size: int,
     header_keys: HeaderKeys | None = None,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     damaged: bool = False,
 ) -> StoredHeader:
     """Read the header at ``offset`` (``size`` bytes, the walk's ``header_size``) again

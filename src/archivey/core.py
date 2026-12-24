@@ -115,6 +115,7 @@ from archivey.internal.registry import (
     format_availability,
     get_registry,
     list_known_formats,
+    list_known_libraries,
     list_supported_formats,
 )
 from archivey.internal.remote import (
@@ -139,6 +140,7 @@ from archivey.internal.streams.streamtools import (
 )
 from archivey.internal.volumes import (
     OpenSourceInput,
+    ReportReads,
     ResolvedSource,
     SourceItem,
     first_volume_for_stub,
@@ -213,6 +215,7 @@ __all__ = [
     "detect_format",
     "format_availability",
     "list_known_formats",
+    "list_known_libraries",
     "list_supported_formats",
     "open_archive",
     "open_stream",
@@ -338,7 +341,8 @@ def _refuse_unjoined_volume_names(
     misleading answer; the name gives a clear one. A joined set (more than one volume)
     passes.
     """
-    if resolved.volume_count != 1:
+    # A folder is never a part, whatever its name (``backup.part2``, ``a.z01``).
+    if resolved.volume_count != 1 or resolved.source.is_directory:
         return
     # Numbered parts are joined for ZIP and 7z. An explicit other format=
     # must be honoured or refused as a format conflict, not rewritten as a
@@ -389,10 +393,16 @@ def _follow_stub_volume(
     alt = first_volume_for_stub(stub)
     if alt is None:
         return None
-    resolved = resolve_source(alt)
+    reporter = slot.current.reporter
+    resolved = resolve_source(
+        alt,
+        report=None
+        if reporter is None
+        else ReportReads(reporter.callback, reporter.step, reporter.nest_level),
+    )
     try:
         # The split set is the archive's file now: it reports as the stub did.
-        resolved.source.report_reads_like(slot.current)
+        resolved.source.report_reads_like(slot.current, after=resolved.reported)
         if format is not None:
             try:
                 info = detect_format(
@@ -706,14 +716,6 @@ def open_archive(
     collector = collector_from_config(effective_config)
     if pipe:
         _refuse_volume_list_as_pipe(source)
-    resolved = resolve_source(
-        source,
-        discover_volumes=effective_config.discover_volumes,
-        max_read_through=effective_config.max_read_through,
-        pipe=pipe,
-    )
-    if pipe:
-        resolved = _read_as_pipe(resolved)
     # A reader reports its source's reads to this call's ``on_source_read``, or else to
     # its parent's (``_source_reads``); a ``parent=`` reader's reports say how deep it
     # is; each reader counts reads of its own source.
@@ -722,10 +724,26 @@ def open_archive(
         source_read_step,
         None if parent is None else cast("BaseArchiveReader", parent)._source_reads,
     )
-    if source_reads is not None:
-        resolved.source.report_reads(
+    report = (
+        None
+        if source_reads is None
+        else ReportReads(
             *source_reads,
             0 if parent is None else cast("BaseArchiveReader", parent)._nest_level + 1,
+        )
+    )
+    resolved = resolve_source(
+        source,
+        discover_volumes=effective_config.discover_volumes,
+        max_read_through=effective_config.max_read_through,
+        pipe=pipe,
+        report=report,
+    )
+    if pipe:
+        resolved = _read_as_pipe(resolved)
+    if report is not None:
+        resolved.source.report_reads(
+            report.callback, report.step, report.nest_level, after=resolved.reported
         )
     slot = _SourceSlot(resolved.source)
     try:
@@ -1771,11 +1789,13 @@ def open_stream(
         # seek-index accelerator reading the source itself — must not mistake a legal
         # short ``read(n)`` for a truncated stream.
         codec_input = ArchiveSource.for_stream(source)
-        # The mid-stream origin contract: the payload starts where the caller left it.
-        codec_input.rebase_to_current_position()
     source_reads = _source_reads(on_source_read, source_read_step, None)
     if source_reads is not None:
         codec_input.report_reads(*source_reads)
+    # The mid-stream origin contract: the payload starts where the caller left a stream
+    # (a path or an ``OpenFile`` is at 0). After the reports are set up, which count
+    # from the start of the file.
+    codec_input.rebase_to_current_position()
     # The returned stream owns the source from here, as a reader does: closing it closes
     # the source (which never closes the caller's object), and so does any refusal
     # before there is a stream to close.

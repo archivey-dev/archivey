@@ -520,7 +520,9 @@ new tests and new message-formatting code for each of these:
   message, and compare against `as_posix()` rather than `str(path)`.
 - **Filesystem case-insensitivity.** macOS and Windows collapse `A.txt` / `a.txt`, which
   changes name-collision behaviour. If a test depends on two members differing only by
-  case, it is testing something different on each platform.
+  case, it is testing something different on each platform. On a pull request to main,
+  the Linux 3.11 [all] leg runs the extraction, link and CLI tests a second time on a
+  case-ignoring disk.
 - **Path comparison folds case on Windows.** `WindowsPath("FILE") == WindowsPath("file")`
   is `True` whatever the filesystem, and `in` and `sorted()` on paths fold case too. When
   a comparison is about the *spelling*, compare `str(path)` or `path.name`. Only Windows

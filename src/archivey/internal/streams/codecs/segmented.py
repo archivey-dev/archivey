@@ -45,6 +45,7 @@ from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 from archivey.internal.streams.streamtools.binaryio import (
     ask_resume_offset,
+    resolve_seek,
     source_byte_size,
 )
 from archivey.internal.streams.verification import MAX_WRAPPER_DEPTH
@@ -342,18 +343,12 @@ class SegmentedStream(ReadOnlyIOStream):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
-        if whence == io.SEEK_CUR:
-            offset += self._pos
-        elif whence == io.SEEK_END:
-            number = len(self._streams)
-            end = self._streams[number - 1].seek(offset, io.SEEK_END)
-            offset = self.origin(number) + end
-        elif whence != io.SEEK_SET:
-            raise ValueError(f"invalid whence: {whence}")
-        if offset < 0:
-            raise ValueError(f"negative seek position {offset}")
-        self._pos = offset
-        return offset
+        self._pos = resolve_seek(offset, whence, pos=self._pos, end=self._end)
+        return self._pos
+
+    def _end(self) -> int:
+        number = len(self._streams)
+        return self.origin(number) + self._streams[number - 1].seek(0, io.SEEK_END)
 
     @override
     def tell(self) -> int:

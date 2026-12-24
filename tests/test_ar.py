@@ -179,7 +179,7 @@ def test_detection() -> None:
         info = detect_format(io.BytesIO((DATA / f"{name}.a").read_bytes()))
         assert info.format == AR, name
         assert info.detected_by == "magic"
-        assert not info.from_plugin
+        assert info.provider == "archivey"
 
 
 @pytest.mark.parametrize(

@@ -559,7 +559,7 @@ def _old_gnu_sparse_fields(
             f"old GNU sparse real size {sparse_realsize} is negative or past "
             "any file's size"
         )
-    return sparse_slots, sparse_realsize, block[482] != 0
+    return sparse_slots, sparse_realsize, _sparse_extended(sparse_slots, 4, block[482])
 
 
 def starts_with_header(prefix: bytes) -> bool:
@@ -600,6 +600,13 @@ def _sparse_slots(block: bytes, start: int, count: int) -> tuple[tuple[int, int]
             raise _BadNumber(block[pos : pos + 24])
         slots.append((offset, length))
     return tuple(slots)
+
+
+def _sparse_extended(slots: tuple[tuple[int, int], ...], room: int, flag: int) -> bool:
+    """Whether an extension block follows a header or an extension block that has
+    room for ``room`` map slots: its ``isextended`` byte says so, and an empty slot has
+    not ended the map before (GNU tar 1.35 then reads none, whatever the byte says)."""
+    return flag != 0 and len(slots) == room
 
 
 # ------------------------------------------------------------------------ PAX records
@@ -1695,8 +1702,8 @@ class TarWalker:
             # on the bytes after those it handed back) comes out as itself.
             if not got:
                 raise TruncatedError(
-                    f"TAR archive is truncated: a member's data runs to offset "
-                    f"{self._stream_pos + count}, but the archive ends at "
+                    f"TAR archive is truncated: a member's or header's data "
+                    f"runs to offset {self._stream_pos + count}, but the archive ends at "
                     f"{self._stream_pos}"
                 )
 
@@ -1735,7 +1742,8 @@ class TarWalker:
         return self._read_header_bytes(BLOCKSIZE)
 
     def _read_header_bytes(self, size: int) -> bytes:
-        """Read ``size`` bytes of a header: a header block or an extended header.
+        """Read ``size`` bytes of a header: a header block, an extended header or a
+        block of a sparse map.
 
         A short read is the end (ADR 0014), but a codec stream hands back the bytes
         before damage and raises on the next read. So after a short read this reads
@@ -1767,16 +1775,17 @@ class TarWalker:
     def _check_data_present(self, end: int) -> None:
         """On a seekable stream, raise unless the byte before ``end`` exists.
 
-        A seek past the end succeeds, so a member whose data area the archive cuts
-        short would otherwise read as a clean end. ``tarfile`` makes the same check.
+        A seek past the end succeeds, so a data area (a member's, or a global
+        header's) that the archive cuts short would otherwise read as a clean end.
+        ``tarfile`` makes the same check.
         """
         if not self._seekable:
             return
         self._seek(end - 1)
         if not self._read(1):
             raise TruncatedError(
-                f"TAR archive is truncated: a member's data runs to offset {end}, "
-                "past the end of the archive"
+                f"TAR archive is truncated: a member's or header's data runs to "
+                f"offset {end}, past the end of the archive"
             )
 
     @property
@@ -1857,8 +1866,8 @@ class TarWalker:
         header within them. Bytes a forward-only walk has read past and no longer
         keeps are not searched: they read as zeros, which never pass. With a header
         found, the walk's next :meth:`next_entry` parses it as it parses any header.
-        ``end`` bounds the search: the second salvage pass searches one range the
-        first pass stepped over (``TarReader._second_pass``).
+        ``end`` bounds where a header may start: the second salvage pass searches one
+        range the first pass stepped over (``TarReader._second_pass``).
 
         A ``start`` at or past the end (``end``, or the archive's known end) searches
         nothing: the walk can end there, past a member whose size the archive cuts
@@ -1884,6 +1893,12 @@ class TarWalker:
             # A later segment whose phase nothing proves yet: every byte offset.
             search = tar_unaligned_header_search()
             base = 0
+            if end is not None:
+                # The search that took up from ``end`` examined no header that
+                # starts before it: read the whole block of one that runs past it.
+                end += BLOCKSIZE - 1
+                if self._end is not None:
+                    end = min(end, self._end)
         else:
             search = tar_header_search()
             # The last block start at or before ``start``, at the segment's phase.
@@ -2162,6 +2177,14 @@ class TarWalker:
         finally:
             self._hold_from = None
 
+    def _every_offset(self, start: int) -> bool:
+        """Whether a search from ``start`` examines every byte offset: it starts in a
+        later segment of a compressed stream whose decoded start is not known. The
+        phase of such a space is that of the chain the walk is on, which a search
+        does not take over (``TarReader._forget_phase``)."""
+        space = self.space(start)
+        return space.segment is not None and not space.known
+
     def _scan_toward(
         self,
         window: _Window,
@@ -2171,21 +2194,28 @@ class TarWalker:
         budget: SalvageState | None = None,
         layer: str = "",
     ) -> bool:
-        """Decode forward from ``start`` toward ``pos``, checking each block with
-        salvage's header search; ``True`` at the first that passes, with the
-        window still holding it. With ``stops`` (sorted), ``True`` at the first of
-        these offsets instead, and no block is checked. The window keeps
-        :data:`_FORWARD_HOLD` bytes behind each step, and is left with its read
-        position at its start.
+        """Decode forward from ``start`` toward ``pos``, checking each block, or each
+        byte offset where a search does (:meth:`_every_offset`), with salvage's header
+        search; ``True`` at the first that passes, with the window still holding it.
+        With ``stops`` (sorted), ``True`` at the first of these offsets instead, and no
+        block is checked. The window keeps :data:`_FORWARD_HOLD` bytes behind each step,
+        and is left with its read position at its start.
 
         The blocks checked count against ``budget`` (:meth:`salvage_confirms`);
         ``True`` too where it runs out first, with the search-limit record made and
         ``budget.limit_reached`` set."""
-        find = tar_header_search().find_header
         window.keep_behind(_FORWARD_HOLD)
-        # The first block start at or after what the window keeps, at the phase of
-        # ``start``, a header's own block start.
-        at = start + max(0, -(-(window.start - start) // BLOCKSIZE)) * BLOCKSIZE
+        if self._every_offset(start):
+            # As salvage_search runs here: every byte offset. The space's phase is
+            # that of the member's own chain, and a tar inside its data may be at
+            # another one.
+            find = tar_unaligned_header_search().find_header
+            at = max(start, window.start)
+        else:
+            find = tar_header_search().find_header
+            # The first block start at or after what the window keeps, at the phase of
+            # ``start``, a header's own block start.
+            at = start + max(0, -(-(window.start - start) // BLOCKSIZE)) * BLOCKSIZE
         target = pos
         if stops is not None:
             i = bisect.bisect_left(stops, at)
@@ -2280,10 +2310,16 @@ class TarWalker:
         """Where a search back into a member's data starts after the walk read past
         it (see :meth:`salvage_confirms`): ``start``, or the first byte the walk's
         window still keeps, if that is later. The window keeps the last
-        :data:`_FORWARD_HOLD` bytes before where the walk's read ended."""
+        :data:`_FORWARD_HOLD` bytes before where the walk's read ended. The later
+        byte is a block start at ``start``'s phase, so that no block lies across it: the
+        second pass searches only up to it. Where a search examines every byte offset
+        there is no such place (:meth:`salvage_search` reads past its ``end`` there)."""
         if self._win is None:
             return start
-        return max(start, self._win.start)
+        floor = max(start, self._win.start)
+        if self._every_offset(start):
+            return floor
+        return start + _round_up(floor - start)
 
     # The walk -----------------------------------------------------------------
 
@@ -2385,10 +2421,11 @@ class TarWalker:
                     "salvage's header checks",
                 )
             if len(block) < BLOCKSIZE:
-                if not block and offset == unchecked:
-                    # Only an empty read leaves it open whether the last member's data
-                    # area is whole. Checked only here, so a walk over a stream that a
-                    # member read has moved on never seeks back.
+                if not block and offset == unchecked and chain.extended_at is None:
+                    # Only an empty read leaves it open whether the data area before it,
+                    # the last member's or a global header's, is whole. Checked only
+                    # here, so a walk over a stream that a member read has moved on
+                    # never seeks back.
                     self._check_data_present(offset)
                 return self._end_at_short_block(block, offset, chain, zero_span)
             parsed = parse_header_block(block, offset)
@@ -2428,6 +2465,9 @@ class TarWalker:
                 if rejected is not None:
                     return rejected
                 offset += BLOCKSIZE + _round_up(parsed.size)
+                if parsed.size % BLOCKSIZE:
+                    # The records were read whole, the padding after them was not.
+                    unchecked = offset
                 continue
             try:
                 entry = self._resolve(parsed, offset, chain, charge)
@@ -3232,7 +3272,7 @@ class TarWalker:
                 )
 
             sparse, used = read_sparse_map_1_0(
-                self._read, stored_size, charge.name, charge_map
+                self._read_header_bytes, stored_size, charge.name, charge_map
             )
             whole_size = stored_size
             data_offset += used
@@ -3295,7 +3335,8 @@ class TarWalker:
         self, header: HeaderBlock, data_offset: int, name: str, charge: _Charger
     ) -> tuple[SparseMap, int]:
         """Read an old GNU map: the header's slots, then 21-slot extension blocks
-        while each says another follows. Each block is charged before it is kept."""
+        while each says another follows and the map has not ended
+        (_sparse_extended). Each block is charged before it is kept."""
         pairs: list[int] = []
         charge(len(header.sparse_slots) * SPARSE_ENTRY_BYTES, "sparse map")
         for slot in header.sparse_slots:
@@ -3317,7 +3358,7 @@ class TarWalker:
             charge(len(slots) * SPARSE_ENTRY_BYTES, "sparse map")
             for slot in slots:
                 pairs.extend(slot)
-            extended = block[504] != 0
+            extended = _sparse_extended(slots, 21, block[504])
             data_offset += BLOCKSIZE
         return SparseMap.from_pairs(pairs), data_offset
 
