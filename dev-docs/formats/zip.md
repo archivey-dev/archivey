@@ -44,7 +44,7 @@ streaming read of a file, and a read from a pipe.
 | Every read weighs the central directory text it holds (names, extra fields, comments) against `max_metadata_bytes` as it arrives: a file read before it lists the first member, a pipe at the end of its pass | To list in data order, a file read holds the whole directory before the first member, and a pipe holds it to match each entry to a member it met. Without the weight, an archive could make archivey hold text that no limit counts (DR-9) |
 | A local header that stores another name: the member reads and keeps the central directory's name. A file or link reports `MEMBER_LOCAL_HEADER_DIFFERS`, which `STRICT` refuses, once archivey reads that header; a directory entry reports nothing, since extraction never reads its data. From a pipe, a member whose local name ends in `/` and holds no data comes from `stream_members()` as a directory with no stream; when the directory gives it a file's name and type, it is an empty file by the end of the pass, with this report | Real archives have this shape (another code page, or `\` where the directory has `/`), and unzip reads them. Every listed field comes from the directory (the CRC-32 below aside), so the local name changes nothing that archivey gives. `STRICT` refuses because a tool that trusts the local header shows another name (§6) |
 | A local header that names another compression method: the member is decoded by the local method in every read. A file or link reports `MEMBER_LOCAL_HEADER_DIFFERS`, which `STRICT` refuses, once its local header passes archivey's checks; a member another check refuses first may report from a pipe and not from a file (§2.2.2). The listing (`compression`, `extra["zip.compress_type"]`) keeps the directory's method | The local header is next to the data, and it is all that a pipe has, so decoding by it gives one result from every read. The CRC-32 still checks the bytes. `STRICT` refuses because a tool that trusts the directory decodes other bytes or fails. Every listed field comes from the directory (the CRC-32 below aside), and the report carries both methods (§6) |
-| A local header that gives other sizes than the directory, with no data descriptor (bit 3 clear): a file read uses the directory's sizes and reports `MEMBER_LOCAL_HEADER_DIFFERS` (`field="size"`), which `STRICT` refuses. A pipe refuses the member, also when a data descriptor and the directory agree on a stored size that the data does not have | A file read has the directory's sizes before it reads the data, and 7-Zip reads the same bytes. A pipe has only the local ones, so the data it walked is not the data the directory describes. The report and the refusal show that another tool can extract another file (§6) |
+| A local header that gives other sizes than the directory, with no data descriptor (bit 3 clear): a file read uses the directory's sizes and reports `MEMBER_LOCAL_HEADER_DIFFERS` (`field="size"`), which `STRICT` refuses. A pipe refuses the member. It also refuses a member whose data descriptor and directory agree on a compressed size that its data does not have, except a compressed member whose descriptor is found where that size ends (§2.2.2, junk before the descriptor) | A file read has the directory's sizes before it reads the data, and 7-Zip reads the same bytes. A pipe has only the local ones, so the data it walked is not the data the directory describes. The report and the refusal show that another tool can extract another file (§6) |
 | Two directories, ZIP64 records that contradict the end record, or a Unicode Path field that gives an entry two names: archivey reads one, the same in every read, and reports the other (`ARCHIVE_STRUCTURE_INCONSISTENT`, `MEMBER_HEADER_AMBIGUOUS`). `STRICT` refuses | Tools split on which one they take, so one file shows two archives. No known writer makes these shapes, so the report names a crafted archive (§2.2, §6) |
 | Two headers that disagree on the encryption refuse the member, in every read: WinZip AES (method 99) in one header only, two AES records that differ in any field or one that is missing or unparseable, or the encryption bit in one header only | The AES record and the encryption bit decide how the bytes are decrypted. If the headers disagree, a file read and a pipe would decrypt different data. The error type can differ between a file and a pipe (§2.2.2) |
 | A file or link whose central CRC-32 is 0 over data, with a non-zero local CRC-32 and no data descriptor: the member reads, its digest and every check of its data use the local value, and it reports `MEMBER_LOCAL_CRC_USED`, which `STRICT` reads. A WinZip AE-2 member keeps its own check | Every Adobe AIR package stores `META-INF/AIR/hash` this way, and unzip reads it. The data is still checked, against the local value, so `STRICT` has nothing to refuse (§6) |
@@ -456,10 +456,10 @@ Writers add the field for a name that is not ASCII. Two other shapes let readers
 one entry differently, and report `MEMBER_HEADER_AMBIGUOUS`
 (`ambiguity="unicode_path"`), which `STRICT` refuses, without changing the name used: a
 field whose CRC matches and that gives another name than the one used (a second field,
-an unknown version, a field beside the UTF-8 flag), and a field that renames one ASCII
-name to another. An ASCII stand-in for a non-ASCII name (`#U00e9`, `?`) is what the
-field is for and is silent. A local header's field that gives another name than the
-directory's is reported as a local name is, `MEMBER_LOCAL_HEADER_DIFFERS`
+an unknown version, a field beside the UTF-8 flag), and a field that gives an ASCII name
+other than the stored one. An ASCII stand-in for a non-ASCII name (`#U00e9`, `?`) is
+what the field is for and is silent. A local header's field that gives another name than
+the directory's is reported as a local name is, `MEMBER_LOCAL_HEADER_DIFFERS`
 (`field="name"`).
 
 Stdlib from 3.12 acts on the field while reading the central directory: it raises
@@ -657,8 +657,11 @@ comment are then checked, and a comment that holds more is reported.
 records, as in unzip. When the offset the end record stores points elsewhere (a stub, or
 lost bytes) and a central header is there too, the file has a second directory, which
 7-Zip or another tool can take. It is reported as `ARCHIVE_STRUCTURE_INCONSISTENT`
-(`structure="directory"`), so `STRICT` refuses. The check reads 4 bytes, and only when
-the stored offset does not match.
+(`structure="directory"`), so `STRICT` refuses. The check reads 4 bytes at the stored
+offset, counted from the start of the file as such a tool counts it, also when detection
+found a stub and the rest of the reader sees the archive alone. An archive whose offset
+matches costs no read. A pipe has passed the stub when it reads the end record, so it
+does not report a directory inside a stub (§2.2.2).
 
 **ZIP64 records win, and a contradiction is reported.** The ZIP64 end record's values
 are used whenever it is there. The classic record defers to it with all ones in a field,
@@ -822,12 +825,11 @@ file read refuses it too, by the same error except where the pass fails it mid-p
 `compression` and `extra["zip.compress_type"]`, as every listed field comes from the
 directory (a CRC-32 of 0 aside, §5).
 
-**Where the pass and a file read differ.** The first seven are shapes only crafted archives
-have (DR-5a). The next five come from staging the
-members before the directory is read, and DR-5a names each of them. The rest come from
-damage, from the directory's refusals the file read is to drop, or, for the last one
-only, from the bound the pass puts on the data it keeps for link targets, which an
-ordinary archive can reach:
+**Where the pass and a file read differ.** The first eight are shapes only crafted
+archives have (DR-5a). The next five come from staging the members before the directory
+is read, and DR-5a names each of them. The rest come from damage, from the directory's
+refusals the file read is to drop, or, for the last one only, from the bound the pass
+puts on the data it keeps for link targets, which an ordinary archive can reach:
 
 - A data descriptor that understates a STORED member, or a bit-3 codec member the pass
   reads past, and the reversed same-name pair, fail a member the file read writes.
@@ -835,6 +837,9 @@ ordinary archive can reach:
   where the file read refuses it (DR-3). The walk searches at least 64 KiB
   (`_DESCRIPTOR_SEARCH_PAST`) past the bytes the codec was handed for the descriptor,
   whatever the member's size; with more junk than that the pass can end there.
+- A second directory inside the stub before the archive is reported by a file read only:
+  the pass learns the offset that names it at the end, and keeps no stub. Both read the
+  same members.
 - The first of several inconclusive password candidates wins (§6).
 - A local header without bit 3 whose size field holds all ones that no ZIP64 field
   holds is refused (`CorruptionError`); the file read takes the sizes from the directory
@@ -1503,8 +1508,8 @@ ours.
 | Read method 20 as Zstandard, as 93 | APPNOTE 6.3.7 gave Zstandard id 20 and 6.3.8 deprecated it for 93; the member data is the same Zstandard stream, so an archive written with the old id reads instead of being refused. Both ids share the codec, its window limits and the password-confirmation rung | Refusing 20 as an unknown method |
 | archivey's own parser for the end record, central directory and local headers ([ADR 0020](../decisions/0020-native-zip-reader.md), superseding [0006](../decisions/0006-stdlib-zipfile.md)) | Zero-dependency still. Stdlib parsed the whole directory at open before `ListingLimits` saw a member, lost the archive over one damaged entry, varied by Python version and was reached through private names and exception text; the parser charges the limits as it reads the directory, lists up to damage, and behaves the same everywhere | Stdlib `zipfile` (ADR 0006); `python-libarchive-c`, faster and broader at the cost of a native dependency |
 | Under rapidgzip, check a DEFLATE member's end from the last point of rapidgzip's complete index (2026-10-24) | The check finds a cut stream and bytes after the last stream for the cost of the tail, where the index has a point before the end; where it has none (seen on the windows-latest CI runner) the check decodes from the start and costs what it did before. The complete index makes the result the same on every run on one machine, where the points a stream keeps as it reads depend on timing | A zlib decode from the start, which doubled a full read under rapidgzip (about 500 ms against 320 ms without it, 40 MiB member); a parallel zlib check of the stretches between resume points, prototyped at about 300 ms, which still costs as much as the read rapidgzip replaces |
-| Report, and under `STRICT` refuse, the shapes that make two tools read two archives from one file: other sizes in the local header, two directories, ZIP64 records that contradict the end record, a Unicode Path field that renames an ASCII name or that readers disagree on (2026-12-24, from the ZipDiff corpus of "My ZIP isn't your ZIP", USENIX Security 2025) | The default policy reads what a mainstream tool reads and says so. None of the shapes was in 460 ZIP, JAR and wheel files from real tools, except in one test file of Go's `archive/zip`, made to have two directories | Refusing by default: the content that archivey reads is sound and passes its CRC-32. Silence, as before: a scanner and an extractor that differ on these files are what the paper attacks |
-| A pipe refuses a member whose data descriptor and directory agree on a stored size that its data does not have (2026-12-24) | The file read takes the stated number of bytes and fails, so both reads now give no file (DR-5). The pass measured the real length | Keeping the member with a report: a file and a pipe would write different things |
+| Report, and under `STRICT` refuse, the shapes that make two tools read two archives from one file: other sizes in the local header, two directories, ZIP64 records that contradict the end record, a Unicode Path field that gives another, ASCII name or that readers disagree on (2026-12-24, from the ZipDiff corpus of "My ZIP isn't your ZIP", USENIX Security 2025) | The default policy reads what a mainstream tool reads and says so. None of the shapes was in 460 ZIP, JAR and wheel files from real tools, except in one test file of Go's `archive/zip`, made to have two directories | Refusing by default: the content that archivey reads is sound and passes its CRC-32. Silence, as before: a scanner and an extractor that differ on these files are what the paper attacks |
+| A pipe refuses a member whose data descriptor and directory agree on a compressed size other than the one the pass measured (2026-12-24) | The file read takes the stated number of bytes and fails, so both reads now give no file (DR-5). The pass measured the real length | Keeping the member with a report: a file and a pipe would write different things |
 | Report bytes after the end record as `ARCHIVE_TRAILING_DATA` | DR-3: the TAR, 7z, RAR and ISO rule. 7-Zip warns on any tail; zero padding stays silent here as there | Ignoring the tail, as Info-ZIP `unzip` and stdlib do |
 | Refuse at open an end record declaring more entries than `max_members` | Every walk keeps an offset per entry for the overlap guard, so the count bounds memory in every mode (DR-15b); the directory must be 46 bytes per declared entry, so a wrong count field alone does not refuse a small archive | Charging only on `members()`, which left a streaming pass unbounded |
 | A central entry whose fields run past the directory's end, hold the headers after it (they chain from a signature inside exactly to the end), or whose name is shorter than its local header's with no header after it, is damage (§2.2) | Cutting the field, as stdlib does, listed a member named after the swallowed entries' bytes and dropped those entries with only a count warning, where a pipe listed every member (DR-1, DR-5); `unzip` and 7-Zip both stop with an error. As damage, both reads list every member from the local headers and raise | Cutting at the directory's end (the native reader's first choice; superseded by davi's 2026-10-17 ruling, PR 860); treating a signature with a wrong count as damage, which refuses an intact directory over a name and a count field |

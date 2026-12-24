@@ -1184,8 +1184,8 @@ class HeaderAmbiguityContext(_JsonSafeContext):
     - ``"unicode_path"`` (ZIP): a central directory entry has an Info-ZIP Unicode Path
       extra field that readers resolve to different names: it has an unknown version,
       comes twice with two names, sits beside the UTF-8 flag with another name, or
-      renames one ASCII name to another. A writer adds one, for a name that is not
-      ASCII. ``field`` is ``"name"``.
+      gives an ASCII name other than the stored one. A writer adds one, for a name
+      that is not ASCII. ``field`` is ``"name"``.
 
     ``field`` is the PAX keyword (the header field's name for ``"field_tail"``,
     ``"size"`` for ``"size_on_no_data"``, ``"chksum"`` for ``"signed_checksum"`` and

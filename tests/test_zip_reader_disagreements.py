@@ -192,6 +192,7 @@ def _path(stored: bytes, name: bytes, *, version: int = 1, crc: int | None = Non
     ("stored", "flags", "extra", "listed"),
     [
         (b"old", 0, _path(b"old", b"new"), "new"),
+        (b"\x82old", 0, _path(b"\x82old", b"new"), "new"),
         (b"old", 0, _path(b"old", b"new", version=0), "old"),
         (b"old", 0, _path(b"old", b"new", version=2), "old"),
         (b"old", _UTF8, _path(b"old", b"new"), "old"),
@@ -203,7 +204,15 @@ def _path(stored: bytes, name: bytes, *, version: int = 1, crc: int | None = Non
         ),
         (b"old", 0, _path(b"old", b"x", crc=1) + _path(b"old", b"new"), "old"),
     ],
-    ids=["ascii", "version-0", "version-2", "flagged", "two", "second-only"],
+    ids=[
+        "ascii",
+        "ascii-over-other",
+        "version-0",
+        "version-2",
+        "flagged",
+        "two",
+        "second-only",
+    ],
 )
 def test_a_unicode_path_field_readers_disagree_on_is_reported(
     stored: bytes, flags: int, extra: bytes, listed: str, pipe: bool
@@ -243,16 +252,21 @@ def test_a_unicode_path_field_with_a_reason_is_silent(
 
 
 @pytest.mark.parametrize("pipe", [False, True])
-@pytest.mark.parametrize("central", ["é".encode(), None], ids=["other", "absent"])
+@pytest.mark.parametrize(
+    ("stored", "central"),
+    [(b"old", "é".encode()), (b"old", None), (b"\x82old", None)],
+    ids=["other", "absent", "absent-non-ascii"],
+)
 def test_a_local_unicode_path_with_another_name_is_reported(
-    central: bytes | None, pipe: bool
+    stored: bytes, central: bytes | None, pipe: bool
 ) -> None:
-    extra = b"" if central is None else _path(b"old", central)
-    data = _zip(_Entry(b"old", b"1", extra=extra, local_extra=_path(b"old", b"local")))
+    extra = b"" if central is None else _path(stored, central)
+    data = _zip(_Entry(stored, b"1", extra=extra, local_extra=_path(stored, b"local")))
     found, reports = _read(data, pipe=pipe)
     assert found.values() and len(found) == 1
-    (report,) = reports
-    assert report.code is DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS
+    # A name the fallback encoding decoded has that report too.
+    code = DiagnosticCode.MEMBER_LOCAL_HEADER_DIFFERS
+    (report,) = (r for r in reports if r.code is code)
     assert isinstance(report.context, LocalHeaderContext)
     assert report.context.field == "name"
     _refused_when_strict(data, report.code, pipe=pipe)
@@ -291,11 +305,57 @@ def test_a_directory_at_the_stored_offset_and_one_at_the_end_are_reported() -> N
     )
 
 
-def test_a_stub_reports_no_second_directory() -> None:
-    data = _zip(_Entry(b"a", b"1"), _Entry(b"b", b"2"))
-    with open_archive(io.BytesIO(b"#!stub\n" * 9 + data), format="zip") as reader:
-        assert [m.name for m in reader] == ["a", "b"]
-        assert not reader.diagnostics.retained
+_STUB = b"#!/bin/sh\n".ljust(300, b"#")
+
+
+def _behind_stub(stub: bytes, stored_offset: int | None) -> bytes:
+    """Two members behind ``stub``, the directory's offset set to ``stored_offset``.
+    The local header offsets follow it, as every offset is read as moved alike."""
+    entries = _Entry(b"a", b"1"), _Entry(b"b", b"2")
+    body = b"".join(entry.local_bytes() for entry in entries)
+    shift = 0 if stored_offset is None else stored_offset - len(body)
+    directory = b"".join(
+        entry.directory_bytes((at + shift) & _ALL32)
+        for entry, at in zip(entries, (0, len(entries[0].local_bytes())), strict=True)
+    )
+    return stub + body + directory + _end(2, len(directory), len(body) + shift)
+
+
+def _open_reports(
+    data: bytes, *, format: str | None = None, pipe: bool = False
+) -> list[Diagnostic]:
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with open_archive(source, format=format, pipe=pipe) as reader:
+        read = {m.name: s.read() for m, s in reader.stream_members() if s is not None}
+        assert read == {"a": b"1", "b": b"2"}
+        return list(reader.diagnostics.retained)
+
+
+@pytest.mark.parametrize("format", [None, "zip"])
+@pytest.mark.parametrize("counts_stub", [False, True])
+def test_a_stub_reports_no_second_directory(
+    format: str | None, counts_stub: bool
+) -> None:
+    # Offsets counted from the archive's start, or from the file's, as `zip -A` does.
+    at = len(_STUB) + 64 if counts_stub else None
+    data = _behind_stub(_STUB, at)
+    assert (data[len(_STUB) + 64 :][:4]) == b"PK\x01\x02"
+    assert _open_reports(data, format=format) == []
+    assert _open_reports(data, format=format, pipe=True) == []
+
+
+@pytest.mark.parametrize("format", [None, "zip"])
+def test_a_directory_inside_a_stub_is_reported(format: str | None) -> None:
+    hidden = _Entry(b"hidden", b"3").directory_bytes(0)
+    stub = _STUB[:200] + hidden + _STUB[200 + len(hidden) :]
+    data = _behind_stub(stub, 200)
+    reports = _open_reports(data, format=format)
+    assert [_structure(r) for r in reports] == [("directory", 200)]
+    config = ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT)
+    with pytest.raises(DiagnosticRaisedError):
+        open_archive(io.BytesIO(data), format=format, config=config)
+    # A pipe has passed the stub when the end record names it.
+    assert _open_reports(data, format=format, pipe=True) == []
 
 
 # -- ZIP64 records --------------------------------------------------------------------

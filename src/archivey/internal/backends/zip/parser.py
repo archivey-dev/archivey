@@ -174,9 +174,6 @@ class EndRecord:
     #: Position of a second usable end record, which this one was preferred to
     #: (``ClassicRecord.other_offset``); the reader reports it.
     other_offset: int | None = None
-    #: Position of a second directory, at the stored offset (``cd_offset``) when
-    #: ``base`` puts the one used elsewhere; the reader reports it.
-    other_directory: int | None = None
     #: Where the ZIP64 end record's values differ from those the classic record
     #: stores without deferring to it: ``(field, classic value, ZIP64 value)``. The
     #: ZIP64 values are used; the reader reports them.
@@ -381,13 +378,6 @@ def read_end_record(
     if cd_size:
         records_start = _before_signature_record(read_at, records_start, cd_size)
     base = records_start - cd_size - cd_offset
-    # A stub or lost bytes move the directory, so the stored offset is wrong and
-    # points at no header but by design: a tool that trusts it lists that directory.
-    other_directory = (
-        cd_offset
-        if base and read_at(cd_offset, 4) == CENTRAL_HEADER_SIGNATURE
-        else None
-    )
     end = EndRecord(
         eocd_offset=eocd_offset,
         zip64=zip64 is not None,
@@ -401,7 +391,6 @@ def read_end_record(
         zip64_damage=zip64_damage,
         disk_starts=spanned,
         other_offset=other_offset,
-        other_directory=other_directory,
         zip64_differs=zip64_differs,
     )
     if end.cd_start < 0:

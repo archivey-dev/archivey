@@ -190,6 +190,7 @@ from archivey.internal.backends.zip.methods import (
     inflate_whole,
 )
 from archivey.internal.backends.zip.parser import (
+    CENTRAL_HEADER_SIGNATURE,
     CENTRAL_HEADER_SIZE,
     EOCD_SEARCH_WINDOW,
     EOCD_SIZE,
@@ -203,6 +204,7 @@ from archivey.internal.backends.zip.parser import (
     EndRecord,
     EntryCountMismatch,
     LocalHeader,
+    ReadAt,
     SpannedPartsError,
     WalkFinding,
     local_header_at,
@@ -1029,7 +1031,7 @@ class ZipReader(BaseArchiveReader):
             )
         # The counter and the slice over the source close nothing of the caller's;
         # the base closes the source itself after ``_close_archive``.
-        handle = self._track_source_seeks(source)
+        handle = whole = self._track_source_seeks(source)
         # A self-extractor's stub starts the region and a signed executable's
         # certificate table ends it (``_region``).
         if start_offset or end_offset is not None:
@@ -1115,7 +1117,16 @@ class ZipReader(BaseArchiveReader):
         self._refuse_declared_count_over_limit()
         self._report_zip64_damage()
         self._report_other_end_record()
-        self._report_end_record_conflicts()
+
+        def read_file_at(offset: int, n: int) -> bytes:
+            with self._lock:
+                whole.seek(offset)
+                data = read_exact(whole, n)
+                # The region shares this handle, and a view over it trusts ``tell()``.
+                handle.seek(handle.tell())
+                return data
+
+        self._report_end_record_conflicts(read_file_at)
         self._report_trailing_data()
 
     @staticmethod
@@ -1378,14 +1389,19 @@ class ZipReader(BaseArchiveReader):
             f"may use the one at offset {other} and list other members.",
         )
 
-    def _report_end_record_conflicts(self) -> None:
+    def _report_end_record_conflicts(self, read_file_at: ReadAt) -> None:
         """Report end records that lead to two directories: the stored offset points at
-        one and another ends at the records (``EndRecord.other_directory``), or the
-        ZIP64 record differs from values the classic one stores
-        (``EndRecord.zip64_differs``). ``DiagnosticPolicy.STRICT`` refuses both."""
+        one and another ends at the records, or the ZIP64 record differs from values
+        the classic one stores (``EndRecord.zip64_differs``).
+        ``DiagnosticPolicy.STRICT`` refuses both.
+
+        ``read_file_at`` reads at an offset in the file, a stub included: that is where
+        a tool that trusts the stored offset looks. A stub or lost bytes move the
+        directory, so the stored offset no longer points at it. A central header there
+        anyway was put there on purpose, or belongs to another archive in the stub."""
         end = self._end
-        if end.other_directory is not None:
-            used, other = self._at(end.cd_start), self._at(end.other_directory)
+        used, other = self._at(end.cd_start), end.cd_offset
+        if used != other and read_file_at(other, 4) == CENTRAL_HEADER_SIGNATURE:
             self._emit_structure(
                 "directory",
                 other,

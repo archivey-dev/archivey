@@ -822,23 +822,25 @@ reader SHALL use one, the same from a file and from a pipe, and SHALL report the
   (modulo 2³²): a file read uses the directory's sizes and reports
   `MEMBER_LOCAL_HEADER_DIFFERS` with `field="size"` on the first open of a file or link;
   a pipe fails the member with `CorruptionError`;
-- a central header at the offset the end record stores, when the directory used is
-  elsewhere: `ARCHIVE_STRUCTURE_INCONSISTENT` with `format="zip"`,
-  `structure="directory"` and `offset` that position;
+- a central header at the offset the end record stores, counted from the start of the
+  file, when the directory used is elsewhere (from a pipe, not one inside a stub):
+  `ARCHIVE_STRUCTURE_INCONSISTENT` with `format="zip"`, `structure="directory"` and
+  `offset` that position;
 - a disk number, entry count, directory size or directory offset in the end record that
   is not all ones and differs from the ZIP64 end record's: the ZIP64 values are used,
   and `ARCHIVE_STRUCTURE_INCONSISTENT` has `structure="zip64_end_record"` and `offset`
   the end record's position;
 - a Unicode Path field (`0x7075`) in the directory whose CRC-32 matches and which gives
-  another name than the one used, or which renames one ASCII name to another:
-  `MEMBER_HEADER_AMBIGUOUS` with `ambiguity="unicode_path"`, `field="name"`;
+  another name than the one used, or which gives an ASCII name other than the stored
+  one: `MEMBER_HEADER_AMBIGUOUS` with `ambiguity="unicode_path"`, `field="name"`;
 - a Unicode Path field in the local header which gives another name than the
   directory's, unless it only names a non-ASCII name the directory leaves without a
   field: `MEMBER_LOCAL_HEADER_DIFFERS` with `field="name"`.
 
 From a pipe, a member whose data descriptor and directory entry agree on a compressed
 size other than the length of the data the pass measured SHALL fail with
-`CorruptionError`, as it does from a file.
+`CorruptionError`. The pass finds a compressed member's descriptor by a search, so one
+found where the stated size ends passes (`dev-docs/formats/zip.md` §2.2.2).
 
 #### Scenario: records that tools read differently
 
@@ -847,10 +849,12 @@ size other than the length of the data the pass measured SHALL fail with
 | Local sizes 3 and 3, directory sizes 8 and 8, bit 3 clear | File: 8 bytes and one `field="size"` report. Pipe: `CorruptionError` |
 | A deflated member, descriptor and directory both giving 0 bytes stored | `CorruptionError` from a file and a pipe |
 | Two directories, the end record's offset naming the first | The second's members; `structure="directory"` |
-| The same archive behind a stub, with one directory | No diagnostic |
+| A stub that holds a directory at the stored offset, before an archive | File, with or without `format=ZIP`: the archive's members; `structure="directory"`. Pipe: no diagnostic |
+| An ordinary archive behind a stub, its offsets counted from its own start or from the file's | No diagnostic |
 | End record gives 1 entry, ZIP64 record gives 2 | Two members; `structure="zip64_end_record"` |
 | End record and ZIP64 record with equal values, or all ones in the end record | No diagnostic |
 | Stored name `a.txt`, Unicode Path field `b.txt` | `b.txt`; `ambiguity="unicode_path"` |
+| Stored name `ev\x82l.txt`, Unicode Path field `evil.exe` | `evil.exe`; `ambiguity="unicode_path"` |
 | Stored name `#U00e9.txt`, Unicode Path field `é.txt` | `é.txt`; no diagnostic |
 
 ### Requirement: Read ZIPs written past 4 GiB without ZIP64

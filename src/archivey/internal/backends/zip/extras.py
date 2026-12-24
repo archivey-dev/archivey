@@ -553,12 +553,12 @@ def _local_field_renames(stored: bytes, local: bytes, central: bytes) -> bool:
     directory: both headers hold the ``stored`` bytes, the field makes the local one
     ``local``, and the directory's name is ``central``.
 
-    A field in the local header alone that names a non-ASCII name says nothing
-    against the directory: it is what the field is for.
+    A field in the local header alone that gives a non-ASCII name says nothing against
+    the directory: it is what the field is for.
     """
     if local in (stored, central):
         return False
-    return central != stored or (local.isascii() and stored.isascii())
+    return central != stored or local.isascii()
 
 
 def _is_utf8(data: bytes) -> bool:
@@ -582,8 +582,8 @@ def _rival_unicode_path(
 
     - a field about these bytes gives another name than ``used``: an unknown version,
       a second field, or a field beside a UTF-8 flag, each of which some reader takes;
-    - the field renames one ASCII name to another, which a reader without the field
-      does not see.
+    - the field gives an ASCII name, other than the stored one, which needs no field;
+      a reader without the field does not see it.
 
     A field whose CRC does not match is stale, not a rival: readers that know the
     field check it. One that is not UTF-8 names nothing, and is reported as malformed
@@ -599,7 +599,7 @@ def _rival_unicode_path(
             and _is_utf8(field.data[5:])
         ):
             return field.data[5:]
-    if used != stored_name and used.isascii() and stored_name.isascii():
+    if used != stored_name and used.isascii():
         return stored_name
     return None
 
