@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -160,6 +161,48 @@ def test_a_solid_set_refuses_every_member_past_the_gap(tmp_path: Path) -> None:
     assert read == [name for name in listed if name in before and name not in touched]
     assert truncated == set(listed) - set(read)
     assert "volume 3 is missing" in end
+
+
+@pytest.mark.parametrize("on_problem", [None, "stop", "continue"])
+def test_extraction_across_a_gap_writes_what_reads_and_raises(
+    tmp_path: Path, on_problem: Literal["stop", "continue"] | None
+) -> None:
+    config = _config("unrar")
+    volumes = _write_set(tmp_path, "-m0", "-v51200b")
+    per_volume = _volume_listing(volumes)
+    listed, touched = _expected(per_volume, 2)
+    volumes[2].unlink()
+    whole = [name for name in listed if name not in touched]
+    if on_problem == "stop":
+        first_cut = min(listed.index(name) for name in touched)
+        assert whole != listed[:first_cut]  # members after the gap are left out
+        whole = listed[:first_cut]
+    dest = tmp_path / "out"
+    with (
+        open_archive(volumes[0], config=config) as archive,
+        pytest.raises(TruncatedError),
+    ):
+        archive.extract_all(dest, on_problem=on_problem)
+    written = {path.name: path.read_bytes() for path in dest.iterdir()}
+    assert written == {name: _payload(_NAMES.index(name)) for name in whole}
+
+
+def test_a_list_of_volumes_is_read_from_those_files(tmp_path: Path) -> None:
+    """Beside the listed volume 1 lies another volume 2, which is the one ``unrar``
+    would open by name. Its bytes are never read."""
+    config = _config("unrar")
+    volumes = _write_set(tmp_path, "-s", "-m3", "-v20k")
+    listed = [volumes[0]]
+    for index, volume in enumerate(volumes[1:], start=2):
+        folder = tmp_path / f"disk{index}"
+        folder.mkdir()
+        listed.append(Path(shutil.move(volume, folder / volume.name)))
+    volumes[1].write_bytes(b"not the volume in the list")
+    with open_archive(listed, config=config) as archive:
+        for member, stream in archive.stream_members():
+            assert stream is not None
+            assert stream.read() == _payload(_NAMES.index(member.name)), member.name
+        assert archive.read(_NAMES[-1]) == _payload(_NAMES.index(_NAMES[-1]))
 
 
 def test_a_lone_later_volume_lists_what_it_holds(tmp_path: Path) -> None:
