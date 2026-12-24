@@ -91,12 +91,16 @@ Unarchiver](https://theunarchiver.com/)'s `unar`. [Install](install.md) says whi
 
 Tests compare what archivey reads with py7zr, rarfile, `zipfile` and `tarfile`, field by field, and
 can also read [libarchive](https://github.com/libarchive/libarchive)'s own test archives through
-[libarchive-c](https://github.com/Changaco/python-libarchive-c). Two outside collections check
-archivey against other readers. The tests read them when they are given a copy:
+[libarchive-c](https://github.com/Changaco/python-libarchive-c). Three outside projects
+supply more archives. The tests read them when they are given a copy, or for ZipDiff the ZIPs it
+builds:
 
 - **[tar-minefield](https://github.com/haampie/tar-minefield)** (Harmen Stoppels): crafted TAR
   archives, each with the tree an extractor should write, and what GNU tar and Astral's tar-codec
   write from them.
+- **[ZipDiff](https://github.com/ouuan/ZipDiff)** (Yufan You and others): a tool that writes ZIP
+  archives which readers take differently, from a USENIX Security 2025 paper. The test checks that
+  archivey's results stay the same.
 - **[Apache Commons Compress](https://github.com/apache/commons-compress)'s test archives:** about
   410 files in many formats, read by archivey and by Commons Compress.
 
