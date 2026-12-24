@@ -820,8 +820,10 @@ index and report `SEEK_INDEX_DEGRADED`; any other error SHALL propagate.
 `CodecCall.core_decompressor(StreamFormat.XZ)` SHALL return a decompressor for one xz
 stream: bytes after its end in `unused_data`, a dictionary over the call's
 `max_decoder_memory` refused with `ResourceLimitError` before liblzma allocates it, the
-dictionary the first block declares noted to the caller's resource usage, the decoder
-run in a decoder child under `ProcessIsolation.NATIVE_DECODERS`, and liblzma's errors
+dictionary the first block declares noted to the caller's resource usage, a block that
+runs a filter the format policy excludes refused, a check liblzma cannot compute
+reported with `DIGEST_UNVERIFIABLE` as for a `.xz` file, the decoder run in a decoder
+child under `ProcessIsolation.NATIVE_DECODERS`, and liblzma's errors
 raised as `ArchiveyError` subclasses. It SHALL give back its decoder child when its xz
 stream ends, and archivey SHALL give back one it still holds when the member stream
 closes, as for `CodecCall.speedup`. Any other stream format SHALL raise
