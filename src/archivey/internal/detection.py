@@ -176,6 +176,7 @@ from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
     ReadOnlyIOStream,
+    resolve_seek,
     source_name,
 )
 from archivey.internal.volumes import SourceItem, first_volume_for_stub, resolve_source
@@ -309,16 +310,10 @@ class _BoundedPeekReader(ReadOnlyIOStream):
     @override
     def seek(self, offset: int, whence: int = 0, /) -> int:
         self._checkClosed()
-        if whence == 0:  # SEEK_SET
-            new_pos = offset
-        elif whence == 1:  # SEEK_CUR
-            new_pos = self._offset + offset
-        elif whence == 2:  # SEEK_END — end of the bounded window, not the real source
-            new_pos = self._limit + offset
-        else:
-            raise ValueError(f"invalid whence: {whence!r}")
-        if new_pos < 0:
-            raise ValueError(f"negative seek position {new_pos}")
+        # The end is the bounded window's, not the real source's.
+        new_pos = resolve_seek(
+            offset, whence, pos=self._offset, end=lambda: self._limit
+        )
         # Cap at the bound; reads past the peeked prefix already return b"".
         self._offset = min(new_pos, self._limit)
         return self._offset

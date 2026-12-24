@@ -33,6 +33,7 @@ __all__ = [
     "normalize_windows_link_target",
     "parse_reparse_data",
     "reparse_payload_length",
+    "shorten_reparse_data",
 ]
 
 # winnt.h: the attribute bit shared by every reparse point, symlink and junction alike.
@@ -188,6 +189,40 @@ def parse_reparse_data(data: bytes) -> ReparsePoint | None:
     parses the bytes that are there: a name that falls outside them decodes as ``""``,
     so the result is a link with no target rather than ``None``.
     """
+    names = _parse_names(data)
+    if names is None:
+        return None
+    tag, target = names
+    return ReparsePoint(
+        tag=tag,
+        target=normalize_windows_link_target(target),
+        is_junction=tag == IO_REPARSE_TAG_MOUNT_POINT,
+    )
+
+
+def shorten_reparse_data(data: bytes, max_target_chars: int) -> bytes:
+    """``data`` cut to what :func:`parse_reparse_data` uses of it, for a caller that
+    keeps many: the parse of the result is the parse of ``data``.
+
+    A buffer can hold 64 KiB around a name of a few bytes, or be no link buffer at all;
+    one that is not a link buffer comes back as its first byte. A name of more than
+    ``max_target_chars`` characters is cut, and stays longer than that when it is
+    normalized: what is past the caller's cap says no more than that it is past it.
+    """
+    names = _parse_names(data)
+    if names is None:
+        return data[:1]
+    tag, target = names
+    # Normalizing takes at most 6 characters off a name.
+    path = target[: max_target_chars + 8].encode("utf-16-le", errors="surrogatepass")
+    flags = bytes(_SYMLINK_FLAGS_SIZE if tag == IO_REPARSE_TAG_SYMLINK else 0)
+    payload = _NAMES.pack(0, 0, 0, len(path)) + flags + path
+    return _HEADER.pack(tag, len(payload), 0) + payload
+
+
+def _parse_names(data: bytes) -> tuple[int, str] | None:
+    """The tag of a link buffer and the name it gives, as stored, or ``None``: the
+    parse behind :func:`parse_reparse_data`."""
     if len(data) < _HEADER.size:
         return None
     tag, data_length, _reserved = _HEADER.unpack_from(data, 0)
@@ -220,9 +255,4 @@ def parse_reparse_data(data: bytes) -> ReparsePoint | None:
     target = _decode_path(paths, print_offset, print_length)
     if not target:
         target = _decode_path(paths, subst_offset, subst_length)
-
-    return ReparsePoint(
-        tag=tag,
-        target=normalize_windows_link_target(target),
-        is_junction=tag == IO_REPARSE_TAG_MOUNT_POINT,
-    )
+    return tag, target
