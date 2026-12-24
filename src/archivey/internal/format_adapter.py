@@ -181,7 +181,6 @@ from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
 from archivey.internal.streams.verification import (
     SpanningCheckError,
     ask_verification_proofs,
-    drop_spanning_ceiling,
     mark_spanning_checksum,
     raise_member_level,
 )
@@ -3487,47 +3486,16 @@ class SequentialReaderAdapter(_PluginAdapter):
         if size is not None and codec.tell() == size:
             codec.read(1)
 
-    def _raise_members_the_codec_checked(self) -> None:
-        """Raise every listed file to ``CHECKSUM`` once the walk ends at the end of an
-        outer codec whose whole-stream checksum matched (a ``.cpio.gz`` trailer).
+    @override
+    def _outer_codec(self) -> BinaryIO | None:
+        return self._codec_stream
 
-        That checksum covers every decoded byte, so a member whose data is a slice of
-        those bytes is checked, read or not. Data a reader decodes itself
-        (``MemberSpan.data``) or a layer it starts with ``ForwardStream.decompress``
-        is decoded again from those bytes, so it is left to its own reads. A walk
-        cut short raises nothing. When the walk ended without that proof because a
-        frame has no check, the members marked as covered fall to what their own
-        reads reach (``drop_spanning_ceiling``). When the codec has a check and the
-        walk did not reach it, most likely because the archive ends early, that is
-        treated as damage: they keep the ceiling and are failures of every later
-        ``verify_all()`` (``_note_spanning_unreachable``).
-        """
-        codec = self._codec_stream
-        if codec is None:
-            return
-        proofs = ask_verification_proofs(codec)
-        if not (proofs.ended and proofs.content):
-            if proofs.frame_unchecked or not proofs.content_possible:
-                # A frame with no check: no read of this archive can check every
-                # byte, so the members marked as covered fall to what their own
-                # reads reach. That is the format, not damage.
-                for member in self._listed:
-                    drop_spanning_ceiling(member, Verification.LENGTH)
-            else:
-                # The check exists but this walk did not reach it, most likely
-                # because the archive ends early. Treated as damage: the ceiling
-                # stays and the covered members are failures of verify_all().
-                self._note_spanning_unreachable("codec", self._listed, None)
-            return
-        self._spanning_check_ran("codec")
-        for member in self._listed:
-            if self._codec_covers(member):
-                raise_member_level(member, Verification.CHECKSUM, Verification.CHECKSUM)
-
+    @override
     def _codec_covers(self, member: ArchiveMember) -> bool:
-        """Whether ``member``'s data is a slice of the outer codec's decoded bytes,
-        which that codec's whole-stream checksum covers: not in a later segment of a
-        damaged stream."""
+        """As the base says, and not in a later segment of a damaged stream. Data a
+        reader decodes itself (``MemberSpan.data``) or a layer it starts with
+        ``ForwardStream.decompress`` is decoded again from the codec's bytes, so it is
+        left to its own reads."""
         record = member._raw
         outer = self._owned_stream if self._streaming else self._shared
         segments = self._salvage_segments

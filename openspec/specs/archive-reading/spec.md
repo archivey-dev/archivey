@@ -296,28 +296,36 @@ the header chain of a member with no data. When the members are listed, each `M`
 header strictly inside a member SHALL be checked against it: inside a member with
 data, it names the member (cut to 100 bytes); in the member's data, its offset and
 size add up to the member's size and its size is the bytes left from there; among
-the member's headers, its offset is 0. A volume with no `M` header SHALL join on a
-member boundary, inside the header chain of a member with no data, or in the end of
-the archive; an unlabelled volume whose `M` header falls on a member boundary SHALL
-give offset 0; a volume join among headers that do not parse SHALL raise
-`TruncatedError`. A list with no `M` header and no label anywhere whose joins fail is
-no GNU set (a plain TAR cut by `split`), and SHALL raise `UnsupportedFeatureError`.
-A first volume that starts with an `M` header, a check that fails, a `V` label whose
-volume number ("LABEL Volume N") is not the volume's place in the set, and a last
-volume after which the archive has no end-of-archive marker SHALL raise
-`TruncatedError` naming the volume. A missing volume that both started and ended on a
-member boundary leaves the bytes around the gap whole, so it is not seen unless the
-volumes are labelled; GNU tar does not see it either. Nor is one that started inside
-the header chain of a member with no data, whose `M` header names a later member,
-nor one after which only members with no data follow. A member with data at or after
-a volume with no `M` header SHALL raise `TruncatedError` (or, in a list with no `M`
-header and no label anywhere, `UnsupportedFeatureError`); a set in GNU tar's POSIX
-format
-(`g` headers with `GNU.volume.*` records) SHALL raise `UnsupportedFeatureError`. Any
-other list of two or more sources that are not named parts of one byte-slice set
-SHALL be read only as a multi-volume format (7z, RAR, ZIP, ARJ), and any other detected
-format SHALL raise `UnsupportedFeatureError`, since nothing says the sources are one
-file. RAR parses self-describing volumes in order and stitches
+the member's headers, its offset is 0. For a sparse member the offset counts logical
+bytes and the size stored ones, so before its data the offset is its logical size less
+its stored size instead of 0. A volume with no `M` header SHALL join on a member
+boundary, inside the header chain of a member with no data, or in the end of the
+archive; an unlabelled volume whose `M` header falls on a member boundary SHALL give
+offset 0, or that sparse offset; an `M` header with the sparse offset at, or inside the
+header chain of, a member with no data SHALL be the one of the next member with data (or
+of a sparse member that is all hole before it), by its name, its size and its offset. GNU
+tar names a member with data in one `M` header only: a later volume that opens at that
+member's own header or among its headers SHALL also join with no `M` header, or with one
+that names the member after it. A volume join among headers that do not parse SHALL
+raise `TruncatedError`. A list with no
+`M` header and no label anywhere whose joins fail is no GNU set (a plain TAR cut by
+`split`), and SHALL raise `UnsupportedFeatureError`. A first volume that starts with an
+`M` header, a check that fails, a `V` label whose volume number ("LABEL Volume N") is
+not the volume's place in the set, and a last volume after which the archive has no
+end-of-archive marker SHALL raise `TruncatedError` naming the volume. A missing volume
+that both started and ended on a member boundary leaves the bytes around the gap whole,
+so it is not seen unless the volumes are labelled; GNU tar does not see it either. Nor
+is one that started inside the header chain of a member with no data, whose `M` header
+names a later member, nor one after which only members with no data follow. A member
+with data SHALL raise `TruncatedError` when a volume with no `M` header opens in its
+data, or, unless an earlier `M` header named the member, at its header or among its
+headers (in a list with no `M` header and no label anywhere it SHALL raise
+`UnsupportedFeatureError`); a set in GNU
+tar's POSIX format (`g` headers with `GNU.volume.*` records) SHALL raise
+`UnsupportedFeatureError`. Any other list of two or more sources that are not named
+parts of one byte-slice set SHALL be read only as a multi-volume format (7z, RAR, ZIP,
+ARJ), and any other detected format SHALL raise `UnsupportedFeatureError`, since nothing says
+the sources are one file. RAR parses self-describing volumes in order and stitches
 boundary-spanning members. Incomplete/out-of-order sets SHALL raise
 `UnsupportedFeatureError` or a truncated/corrupt error — never a partial result
 presented as complete. A RAR set with volumes missing (first, middle or last) lists
