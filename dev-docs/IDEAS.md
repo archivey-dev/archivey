@@ -195,9 +195,12 @@ Each idea carries a status:
   `benchmarks/archive_workloads.py`; the 2026-12 numbers are in
   [`investigations/zip-listing-sharing-2026-12.md`](investigations/zip-listing-sharing-2026-12.md).
 - **Parallel extraction.** *Open idea.* Extract independent members, or independent
-  solid blocks of a 7z, in parallel. The concurrent member stream seam exists; any speed
-  claim needs measurement. Pairs with independent file handles per view (below) and with
-  a position on free-threaded Python.
+  solid blocks of a 7z, in parallel. Measured on 2026-12-24 with a prototype: 2.4 to 3
+  times faster on 4 cores for large members and 7z archives, nothing for many small
+  files. Shapes and open questions:
+  [`investigations/parallel-extraction-2026-12.md`](investigations/parallel-extraction-2026-12.md).
+  Pairs with independent file handles per view (below) and with a position on
+  free-threaded Python.
 - **Independent handles for a file source.** *Open idea.* A path source reaches the codecs
   by being turned back into a path in three places, because a path is what gives a fresh
   descriptor. `ArchiveSource.open_independent()` would remove those branches and let

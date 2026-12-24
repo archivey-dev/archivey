@@ -131,6 +131,14 @@ the source is to its end, without going back, even if the source can seek. So th
 the same result on a pipe and on a file carrying the same bytes under the same name, and you can
 test code meant for a pipe on a file.
 
+If a read of the pipe itself fails, open the source again and start over. The failed read may have
+taken some bytes with it, and archivey can't go back for them, so reading on raises
+`ArchiveyUsageError`. The exception is a non-blocking pipe with nothing to read yet, one whose
+`read` returns `None`. Archivey raises `BlockingIOError` for that. Nothing was taken, so you can
+read again. That holds for a member's own `read`. If the loop over the members raises, for any
+reason, the loop is over: calling `next()` on it again ends it without an error, and the members
+after that point are missing.
+
 What a pipe gives isn't always what a file gives, and that is why archivey doesn't switch to it on
 its own. TAR, ZIP, cpio, ar, deb, RPM and makeself archives and single compressed files can come
 from a pipe, and so can a RAR archive when RARLAB `unrar` 7.00 or later is installed

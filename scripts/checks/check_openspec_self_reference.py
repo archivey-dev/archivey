@@ -10,8 +10,7 @@ Most of them turned out not to be worth naming, either — they were pre-merge a
 ("this change is a strict increase in what is stamped", "it SHALL ship anyway because…")
 whose other referents, the prior behaviour and the pre-change tree, are gone too. So the
 rule is not "name the change": it is that the spec states the contract as it stands, and
-the reasoning behind it lives in the change's `design.md`, which `openspec/config.yaml`
-rules.specs already says.
+the reasoning behind it lives in the change's `design.md`.
 
 Two places are checked, for the same reason:
 

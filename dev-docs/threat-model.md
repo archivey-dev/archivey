@@ -369,6 +369,13 @@ bytes. The outcome is the same on every platform. ADR
 `TRUSTED` keys collisions on the exact path and writes faithful bytes; the local OS
 decides.
 
+Under every policy, `internal/spellings.py` maps each name on a member's path to the
+spelling this run first used for that entry, where the disk makes the two one entry,
+before anything looks at the path. The run's records (what it wrote, which directory it
+renamed, what a hard link can link to) are by path, so without it a case variant would
+be missed by each of them. Each name costs a fixed number of lookups, so an archive of
+many variants of one name stays linear (`tests/test_spellings.py`).
+
 **Residual.** Directories are not in the collision map, because they merge structurally,
 so a file `Foo` against a directory `foo/` is OS-dependent (ADR 0013). The public
 [policy list](../docs/extracting.md#what-each-policy-does-with-unusual-members) covers
@@ -1074,10 +1081,11 @@ that are not errors are `Diagnostic` values with stable codes and a per-code pol
 the zero-configuration projection. Native
 decoders known to crash on crafted input run in a child process: the rapidgzip
 accelerator for gzip, zlib, raw DEFLATE and bzip2 (`internal/streams/codecs/rapidgzip_child.py`), and
-every PPMd member (`internal/streams/codecs/ppmd_child.py`), unless `process_isolation` is
-`NONE`. libbzip3 runs there too, as a precaution rather than for a known crash: it had
-seven memory-safety CVEs in 2023, and archivey checks each block's framing before the
-native call (`internal/streams/codecs/bzip3_codec.py`); `NATIVE_DECODERS` moves every other native decoder there too
+every PPMd member pyppmd decodes (`internal/streams/codecs/ppmd_child.py`), unless
+`process_isolation` is `NONE`. libbzip3 runs there too, as a precaution rather than for
+a known crash: it had seven memory-safety CVEs in 2023, and archivey checks each block's
+framing before the native call (`internal/streams/codecs/bzip3_codec.py`);
+`NATIVE_DECODERS` moves every other native decoder there too
 (`internal/streams/codecs/decoder_child.py`). A fault signal there becomes
 `CorruptionError` and costs only the member; a crash in a reused child is re-run in a
 fresh one before it is charged. A rapidgzip child stopped at its memory cap
@@ -1410,11 +1418,10 @@ raise. A table whose entries each name a one-byte frame, or a file of empty memb
 costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
 (36 MB) parses in 3.36 s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s.
 Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`
-([seekable-decompressor-streams](../openspec/specs/seekable-decompressor-streams/spec.md)
-§"zstd reads the Seekable Zstandard seek table", §"BGZF members are walked without
-decoding"). A zlib snapshot point holds about 40 KiB, so those entries alone could reach
+([single files §2.3](formats/single-file.md#23-member-data)). A zlib
+snapshot point holds about 40 KiB, so those entries alone could reach
 about 10 GiB under that cap; they are thinned at `MAX_SNAPSHOT_BYTES`, 32 MiB a stream,
-instead (§"Snapshot points have a memory cap"). A ZIP read from a pipe
+instead ([gzip §2.3](formats/gzip.md#23-member-data)). A ZIP read from a pipe
 consumes the stream once, and the entries its directory places in the bytes kept after
 its members consume those at most twice more, however many it names there
 ([Resource use is bounded](#resource-use-is-bounded)). A "work per output byte" limit
@@ -1452,7 +1459,9 @@ Public: [where the guarantees stop](../docs/security.md#where-the-guarantees-sto
 
 Under the default `process_isolation` the stdlib `zlib`, `bz2` and `lzma`, zstd, lz4,
 brotli, inflate64 and compress-utils run in-process (`NATIVE_DECODERS` isolates them
-too; under `NONE` pyppmd decodes in-process as well and rapidgzip is not used). A crash
+too; under `NONE` pyppmd decodes in-process as well and rapidgzip is not used). So do
+archivey-speedups' kernels, its PPMd decoder included: Rust, with `unsafe` only in one
+allocation and in the generated Python bindings. A crash
 nobody has found yet would abort the process. pyppmd runs in a child by default because
 of a known pyppmd issue ([`known-issues.md`](known-issues.md) §`pyppmd` crashes on
 damaged or crafted PPMd data). libbzip3 runs in a child by default too, as a precaution:

@@ -61,6 +61,29 @@ Three other pages own parts of this, and this page links them rather than repeat
   - Any check that a magic hit is more than its bytes: two bytes `1f 8b` are `GZ` /
     `CERTAIN`, and the open fails.
 
+## Guarantees
+
+What callers may rely on about **what detection costs and what it left out**, with why
+each rule is worth keeping. The other rules of detection (which evidence wins, the tie
+rule, provenance) are in the
+[`format-detection`](../../openspec/specs/format-detection/spec.md) spec until they move
+here. Everything else on this page describes how detection works today and may change.
+
+| Guarantee | Why |
+| --- | --- |
+| **One budget covers every way in.** `ArchiveyConfig.detection_budget` bounds what `detect_format`, `open_archive` and `open_stream` read and decode before they answer. It takes a `DetectionBudget`, a preset or the preset's name | The same file cannot get two answers from two entry points under one config, and a service that opens untrusted files has one place to cap the work |
+| **Each field is an upper limit on the work it names**, plus the small fixed reads §4.1 names. `max_decode_output` bounds only the search for a TAR inside a compressed file; what another trial decode produces is bounded by fixed sizes (§4.1). When a call follows a self-extractor to its split volume, both files are detected, each under the full budget | A caller sizes the budget for its slowest store or its most hostile input. A limit that some step ignored would be no limit |
+| `BALANCED` is the default. `FAST` scans and decodes less, and `THOROUGH` checks a decoder's answer against more of the source. No preset searches a whole source, and detection never copies a pipe to disk | The three names cover the choice callers have without setting seven numbers. The cost of asking "what is this?" must not grow with the size of the file |
+| **A smaller budget can give a weaker answer, and the answer says so.** `FormatInfo.unavailable_tiers` lists each step that was skipped or cut short, with a reason. `BUDGET_EXHAUSTED`: a larger budget may change the answer. `CAPABILITY_UNAVAILABLE`: the step could not run here. A source that can seek, or a missing optional package, may change that; some inputs no decoder here can try, and then nothing does. `NOT_ENABLED_BY_POLICY`: a setting turns the step off, and the search is complete for what the settings ask. An empty list means nothing was skipped | This is what a caller branches on: whether to try again with more budget or a local copy, or to take the answer as final. Example: a `.tar.bz2` whose first block is larger than `FAST` decodes is reported as plain bzip2, with the budget named as the reason |
+| Branch on the `reason`, not on the `tier` name: the set of steps is open | A new detection step must not break a caller |
+| Two `FormatInfo` that differ only in `cost_receipt` and `unavailable_tiers` compare equal, and neither field shows in `repr` | Equality is about what the file is, not what it took to find out |
+| A budget field that is not a non-negative `int` raises `ArchiveyUsageError` naming the field | A wrong limit found at construction is cheaper than one that silently bounds nothing |
+
+`FormatInfo.cost_receipt` is always filled by detection and covers the whole call. Its
+counters are measurements for logging and tests, and follow the steps detection has
+today, so nothing in archivey or its docs asks a caller to branch on one. It is separate
+from the reader's `ArchiveInfo.cost`.
+
 ## 1. Shape
 
 Four facts about the problem produce most of the design.
@@ -330,9 +353,11 @@ refuses a file, so the bytes did not confirm the choice. Two things follow from 
   would say that the bytes never confirmed it. The open is not refused, because an empty tar
   is byte-for-byte the same file.
 
-When no step matches, `FormatDetectionError` says so. A source with no bytes left at its
-current position gets a different message, saying it is empty or already at its end. The
-general message would tell the caller that some magic byte was wrong.
+When no step matches, `FormatDetectionError` says so, and its `unavailable_tiers` lists
+the steps that were skipped or cut short (§4), so a caller can tell whether a larger
+budget may help. A source with no bytes left at its current position gets a different
+message, saying it is empty or already at its end. The general message would tell the
+caller that some magic byte was wrong.
 
 ### 2.8 Special sources
 
@@ -494,6 +519,11 @@ three reasons:
   (`header_check` with a `max_prefix_bytes` from 1 to 511, under its one block). The
   search is incomplete.
 
+A content probe whose package is absent, or turned off by `ArchiveyConfig.formats`,
+records nothing: it answers no. Otherwise almost every unrecognized file would carry a
+skip on an install without the optional packages. `format_availability()` names what is
+missing.
+
 The distinction matters to a caller deciding whether a miss means "not an archive" or "not
 found within what I allowed". The invariant a test holds: a receipt over its budget always
 names a step as cut short. The check lives in the tests; the library never asks it.
@@ -501,6 +531,20 @@ names a step as cut short. The check lives in the tests; the library never asks 
 When `detect_format` follows a stub to its volume, one receipt sums both passes and
 `passes` is 2. The stub's pass is usually the expensive one, a full SFX scan. A receipt
 from the second pass alone would hide most of the cost.
+
+**What a receipt may add up to.** Each counter stays within the field of its name, times
+`passes`. `unique_bytes_read` stays within the largest of the prefix, far and scan
+fields, plus the fixed reads that have no field: the eight chain headers and the end
+check, the 4 KiB executable header, the 512-byte trailer, and, after a scan, the
+validator allowance and the 65 634 bytes of the PE tail probe
+([`prefixed-archives.md`](prefixed-archives.md) §3). `prefix_bytes` is not compared,
+because it counts overlapping requests in full. Two charges are ceilings and not
+measurements: a content probe is charged the sample it was handed even when a header
+check turned it away, and a Brotli chain decode is charged its whole target.
+
+**A length is measured, never estimated.** A step is skipped as pointless only when the
+source is provably too short for it, counted from the caller's position and not from
+offset 0. The length of a pipe that has not ended is unknown.
 
 The receipt is separate from `ArchiveInfo.cost`, and the two are never summed. Detection
 runs before the reader, and a caller comparing sources wants each number on its own.
@@ -660,9 +704,7 @@ To see what a detection spent, print `info.cost_receipt` and `info.unavailable_t
 ## 9. References
 
 - Specs: [`format-detection`](../../openspec/specs/format-detection/spec.md) (the step
-  order, the tie rule, the probe guards, provenance) ·
-  [`detection-cost`](../../openspec/specs/detection-cost/spec.md) (budget, receipt,
-  skips)
+  order, the tie rule, the probe guards, provenance)
 - User docs: `docs/formats.md` §Detection
 - Decided against: `openspec/changes/archive/2026-09-25-detection-evidence-ledger/`
 - Related pages: [`prefixed-archives.md`](prefixed-archives.md) ·

@@ -424,7 +424,7 @@ class Bzip3Handler(CodecHandler):
     @override
     def translate_exception(self, exc: Exception) -> ArchiveyError | None:
         # The decompressor turns the binding's errors into CorruptionError itself.
-        # MemoryError propagates unchanged, as the error-handling spec asks.
+        # MemoryError propagates unchanged, as topics/errors.md asks.
         del exc
         return None
 
