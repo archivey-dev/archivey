@@ -93,7 +93,7 @@ and RAR5, in random access and in a streaming pass.
 
 | Guarantee | Why |
 | --- | --- |
-| A comment is decoded as [Comment text rules](#comment-text-rules) say. A byte that does not decode stays as a lone surrogate, and nothing is reported for it | No byte is lost (DR-1). A comment is not a name, so no file depends on it |
+| A comment is decoded as [Comment text rules](#comment-text-rules) say. A byte that does not decode stays as a lone surrogate. Decoding a comment reports nothing, through a fallback or not | No byte is lost (DR-1). A comment is not a name, so no file depends on it |
 | `comment` is set only when the text matches the checksum that the archive stores for it. Otherwise it is `None`, as in `unrar`, and the archive opens | A wrong comment is worse than none (DR-1), and nothing else depends on it (DR-2) |
 | A compressed RAR 1.5-4 comment is decoded by the program that reads the members. It is `None` when there is no program, and when it declares more than 256 KiB, the most that `rar` writes | It is compressed with RAR's own method. A comment is no reason to refuse the archive |
 | A comment that archivey would use (whole in the file, in one part, and within the 256 KiB above when compressed) raises `ResourceLimitError` when it is over `ListingLimits.max_metadata_bytes`, before it is read or decoded. A compressed one counts as the larger of its declared size and its packed size | A small archive can declare a large comment, and each one is decoded by its own process (DR-9) |
@@ -1078,7 +1078,7 @@ These rules are part of the guarantee about names: each numbered rule is a promi
 lone surrogate is in `safe-extraction`.
 
 1. A RAR5 name is UTF-8. Bytes that are not stay as lone surrogates (`surrogateescape`),
-   in a link's target too, so two names that differ only there stay two members.
+   in a link's target too. Two names that differ only in such bytes stay two members.
    `name_encoding` is then `"surrogateescape"`, and `fallback_encoding` does not apply.
 2. Such a RAR5 name reports `MEMBER_NAME_ENCODING_MISMATCH`, which `STRICT` refuses. Two
    forms that RAR itself writes are not reported: a lone surrogate in three bytes
@@ -1088,9 +1088,9 @@ lone surrogate is in `safe-extraction`.
    stays in the name, and the member still reads.
 4. A RAR 1.5-4 name with only 8-bit bytes reads as UTF-8 when the bytes are valid UTF-8,
    whatever the Unicode flag says. If not, it is decoded with `fallback_encoding`, or
-   with the guessed codec under `"auto"`. Without either it is cp437 when the member
-   comes from DOS, OS/2 or Windows, and windows-1252 from any other system. A byte that
-   the codec leaves undefined stays as a lone surrogate.
+   under `"auto"` with the guessed codec when it decodes the name. Otherwise it is cp437
+   when the member comes from DOS, OS/2 or Windows, and windows-1252 from any other
+   system. A byte that the codec leaves undefined stays as a lone surrogate.
 5. A name that went through that fallback reports `MEMBER_NAME_FALLBACK_ENCODING` with
    the codec.
 6. 8-bit bytes are never read as UTF-16.
