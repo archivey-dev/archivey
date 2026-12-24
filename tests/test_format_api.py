@@ -188,7 +188,7 @@ def test_open_list_and_read(toya: ArchiveFormat, tmp_path: Path) -> None:
     with open_archive(path) as reader:
         assert reader.format == toya
         assert reader.format_info is not None
-        assert reader.format_info.from_plugin
+        assert reader.format_info.provider is None
         names = [m.name for m in reader.members()]
         assert names == ["docs/", "docs/a.txt", "b.bin"]
         assert reader.read("docs/a.txt") == b"alpha\n"
@@ -221,11 +221,11 @@ def test_detection(toya: ArchiveFormat, tmp_path: Path) -> None:
     info = detect_format(io.BytesIO(data))
     assert info.format == toya
     assert info.detected_by == "magic"
-    assert info.from_plugin
+    assert info.provider is None
     by_name = detect_format(_write(tmp_path, b"not toya at all", "x.toya"))
     assert by_name.format == toya
     assert by_name.detected_by == "extension"
-    assert not detect_format(io.BytesIO(b"PK\x05\x06" + bytes(18))).from_plugin
+    assert detect_format(io.BytesIO(b"PK\x05\x06" + bytes(18))).provider == "archivey"
 
 
 def test_format_spelling_and_queries(toya: ArchiveFormat, tmp_path: Path) -> None:
@@ -527,6 +527,7 @@ def _plugin_with(
     name: str,
     *,
     reader: type[ToyReader] = ToyReader,
+    provider: str | None = None,
     **attrs: object,
 ) -> type[ToyHandler]:
     """A TOYA variant registered under its own container, reading with ``reader``."""
@@ -545,7 +546,7 @@ def _plugin_with(
     }
     body.update(attrs)
     plugin = type(f"{name.title()}Plugin", (ToyHandler,), body)
-    register_format(plugin)
+    register_format(plugin, provider=provider)
     return plugin
 
 
@@ -839,7 +840,7 @@ def test_probe_detects_a_format_with_no_magic(clean_registry: None) -> None:
     info = detect_format(io.BytesIO(build_toya(_ENTRIES)), config=config)
     assert info.format == plugin.format
     assert info.detected_by == "content_probe"
-    assert info.from_plugin
+    assert info.provider is None
     assert seen
     with pytest.raises(archivey.FormatDetectionError):
         detect_format(io.BytesIO(b"nothing here" * 10), config=config)
