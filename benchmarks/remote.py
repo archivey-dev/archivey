@@ -6,7 +6,7 @@ Run::
     uv run --extra all python -m benchmarks.remote --update-baselines
     uv run --extra all python -m benchmarks.remote --json-out remote.json
 
-This is stage 1 of the fsspec change (``openspec/changes/fsspec-integration``, design
+This is stage 1 of the fsspec change (the archived ``fsspec-integration``, design
 §"Benchmark: requests and bytes fetched"). It measures what reading an archive costs
 when every read is a network request, before archivey knows anything about fsspec, so
 that the fetch planner of stage 2 lands as a reviewed diff of

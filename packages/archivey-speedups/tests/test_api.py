@@ -46,6 +46,7 @@ def test_kernels_table() -> None:
         "adc": 1,
         "arm64": 1,
         "bcj2": 1,
+        "brotli": 1,
         "crc16_arc": 1,
         "lzfse": 1,
         "lzh": 2,
@@ -55,7 +56,7 @@ def test_kernels_table() -> None:
         "lzx": 2,
         "ppmd": 1,
         "riscv": 1,
-        "zip_legacy": 1,
+        "zip_legacy": 2,
         "zipcrypto": 1,
     }
 

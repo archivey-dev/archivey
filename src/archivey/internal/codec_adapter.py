@@ -148,7 +148,10 @@ class PluginCodec(StreamCodec):
         return self.handler.install_hint
 
     @override
-    def backend_uses(self) -> tuple[tuple[BackendKindStr, str], ...]:
+    def backend_uses(
+        self, config: StreamConfig
+    ) -> tuple[tuple[BackendKindStr, str], ...]:
+        del config
         # The plugin, then the packages its ``requires`` names, as a format plugin's
         # are listed. A codec archivey ships through the plugin interface is
         # archivey's own code, so only its packages are listed. The speed-ups a

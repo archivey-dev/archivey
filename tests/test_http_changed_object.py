@@ -1,5 +1,5 @@
 """A file replaced on an HTTP server while archivey reads it, told by the answers' ``ETag``
-and ``Last-Modified`` (``fsspec-integration`` spec, "A changed remote object")."""
+and ``Last-Modified`` (``dev-docs/topics/remote-archives.md``)."""
 
 from __future__ import annotations
 

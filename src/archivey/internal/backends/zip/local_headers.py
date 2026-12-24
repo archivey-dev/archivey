@@ -146,7 +146,7 @@ class _DataBounds:
     give the same bounds.
     """
 
-    __slots__ = ("_cd_start", "_first_at", "_sorted", "moved")
+    __slots__ = ("_cd_start", "_first_at", "_sorted", "_walked", "moved")
 
     def __init__(
         self,
@@ -154,6 +154,7 @@ class _DataBounds:
         *,
         cd_start: int,
         moved: frozenset[int] | None = None,
+        walked: tuple[int, int] | None = None,
     ) -> None:
         #: Set past a damaged directory that does not sit at its stored offset: the
         #: positions of the entries whose local header is at their stored offset. The
@@ -165,6 +166,9 @@ class _DataBounds:
         self.moved = moved
         self._sorted = array("q", sorted(offsets))
         self._cd_start = cd_start
+        # Past a damaged directory: the position of the first member the walk over the
+        # local headers added, and where that walk saw the members end (``last_end``).
+        self._walked = walked
         ordered = self._sorted
         shared = {
             ordered[i] for i in range(1, len(ordered)) if ordered[i] == ordered[i - 1]
@@ -191,7 +195,21 @@ class _DataBounds:
             return offset
         ordered = self._sorted
         above = bisect_right(ordered, offset)
-        return ordered[above] if above < len(ordered) else self._cd_start
+        return ordered[above] if above < len(ordered) else self.last_end(index)
+
+    def last_end(self, index: int) -> int:
+        """The offset the local header of the member at position ``index`` is before,
+        and that its data must not run past: the directory's start.
+
+        A directory that lost its first bytes, or whose stated size is wrong, is
+        computed to start over the last members. So one the walk added past the damage
+        ends where the walk saw the members end, when that is later: the walk passes
+        each byte once, so no two of those share one. A directory entry can point
+        anywhere, inside another member's data too, and keeps the directory's start."""
+        walked = self._walked
+        if walked is not None and index >= walked[0]:
+            return max(self._cd_start, walked[1])
+        return self._cd_start
 
 
 class _WalkedMembers:

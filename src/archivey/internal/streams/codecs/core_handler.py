@@ -20,17 +20,19 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar
 
+from archivey.config import ProcessIsolation
 from archivey.detection import DetectionConfidence
 from archivey.exceptions import ArchiveyError
 from archivey.internal.config import StreamConfig
-from archivey.internal.excluded_libraries import LibrariesOff
+from archivey.internal.excluded_libraries import NO_EXCLUSIONS, LibrariesOff
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.base import (
     Codec,
     CodecParams,
+    CodecSource,
     MetadataContext,
     StreamCodec,
 )
@@ -40,6 +42,7 @@ from archivey.internal.streams.codecs.skippable_frames import (
 from archivey.types import (
     ArchiveFormat,
     ArchiveMember,
+    BackendKindStr,
     BlockStart,
     ContainerFormat,
     MagicSignature,
@@ -86,6 +89,9 @@ class CoreHandlerCodec(StreamCodec):
 
     handler_path: ClassVar[str]
     plugin_block_states = True
+    # The ``kernels`` function that says whether archivey-speedups decodes this format,
+    # for a handler that takes that decoder in place of ``requirement``'s package.
+    speedup_runs: ClassVar[Callable[..., bool] | None] = None
     # The handler's probe as ``content_probe`` runs it, made on the first probe of an
     # entry that has one (``_handler_probe``).
     _probe: ClassVar[Callable[..., DetectionConfidence] | None] = None
@@ -99,6 +105,45 @@ class CoreHandlerCodec(StreamCodec):
             module, _, name = self.handler_path.partition(":")
             handler = self._handler = getattr(importlib.import_module(module), name)()
         return handler
+
+    @override
+    def available(self, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:
+        # Whether the installed archivey-speedups has the decoder, wherever it would
+        # run; ``open`` checks that it can run there.
+        return super().available(excluded) or self._speedup(excluded, isolated=False)
+
+    def _speedup(self, excluded: LibrariesOff, *, isolated: bool) -> bool:
+        runs = type(self).speedup_runs
+        return runs is not None and runs(excluded, isolated=isolated)
+
+    def _uses_speedup(self, config: StreamConfig) -> bool:
+        return self._speedup(
+            config.excluded_libraries,
+            isolated=config.process_isolation is ProcessIsolation.NATIVE_DECODERS,
+        )
+
+    @override
+    def open(
+        self, source: CodecSource, params: CodecParams, config: StreamConfig
+    ) -> BinaryIO:
+        excluded = config.excluded_libraries
+        if not super().available(excluded) and not self._uses_speedup(config):
+            if self._speedup(excluded, isolated=False):
+                # Only a decoder child is missing, and the package would need one too.
+                from archivey.internal.kernels.child import no_child_error
+
+                raise no_child_error(self.stream_name)
+            raise self._missing(
+                f"{self.stream_name} streams", note=self.missing_note, excluded=excluded
+            )
+        return super().open(source, params, config)
+
+    @override
+    def backend_uses(
+        self, config: StreamConfig
+    ) -> tuple[tuple[BackendKindStr, str], ...]:
+        # ``CodecCall.speedup`` records archivey-speedups itself.
+        return () if self._uses_speedup(config) else super().backend_uses(config)
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
@@ -183,6 +228,7 @@ def core_handler_codec(
     | None = None,
     script_payload_check: Callable[..., Any] | None = None,
     probe: bool = False,
+    speedup_runs: Callable[..., bool] | None = None,
     skippable_frames: bool = False,
 ) -> CoreHandlerCodec:
     """The registry's entry for ``handler``, with what detection and the stream rules
@@ -194,10 +240,11 @@ def core_handler_codec(
     core's own install hints; ``script_payload_check`` is the
     codec's test for a payload inside a shell script (LZ4). ``probe`` says the handler
     has a content probe, for a stream with no magic (Brotli): detection then runs it,
-    loading the handler. ``skippable_frames`` says skippable frames may come before the
-    first ``magic``, so detection looks behind a run of them (LZ4). A member method that
-    is no file format (raw LZO1X) has no
-    ``stream_format`` and no ``magic``."""
+    loading the handler. ``speedup_runs`` is the ``kernels`` function that says whether
+    archivey-speedups decodes the format too, without the ``requirement``.
+    ``skippable_frames`` says skippable frames may come before the first ``magic``, so
+    detection looks behind a run of them (LZ4). A member method that is no file format
+    (raw LZO1X) has no ``stream_format`` and no ``magic``."""
     signatures: tuple[MagicSignature, ...] = ()
     if stream_format is not None:
         fmt = ArchiveFormat(ContainerFormat.RAW_STREAM, stream_format)
@@ -226,6 +273,8 @@ def core_handler_codec(
         attrs["script_payload_check"] = staticmethod(script_payload_check)
     if backend_present is not None:
         attrs["_backend_present"] = lambda self: backend_present()
+    if speedup_runs is not None:
+        attrs["speedup_runs"] = staticmethod(speedup_runs)
     if probe:
         attrs["content_probe"] = _handler_probe
     if skippable_frames:
@@ -285,7 +334,15 @@ def lz4() -> CoreHandlerCodec:
 
 
 def brotli() -> CoreHandlerCodec:
-    """Raw Brotli streams, which need brotli and have no magic: a probe finds them."""
+    """Raw Brotli streams, which need brotli or archivey-speedups and have no magic: a
+    probe finds them."""
+
+    def speedup_runs(excluded: LibrariesOff, *, isolated: bool) -> bool:
+        # Imported here: the kernels import the codecs package.
+        from archivey.internal import kernels
+
+        return kernels.brotli(excluded, isolated=isolated)
+
     return core_handler_codec(
         "archivey.internal.streams.codecs.brotli_codec:BrotliHandler",
         codec=Codec.BROTLI,
@@ -298,6 +355,7 @@ def brotli() -> CoreHandlerCodec:
         requirement=BROTLI_REQUIREMENT,
         backend_present=lambda: deps.brotli.available(),
         probe=True,
+        speedup_runs=speedup_runs,
     )
 
 

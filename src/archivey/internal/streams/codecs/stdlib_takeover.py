@@ -256,6 +256,7 @@ class _StdlibOnAcceleratorError(DelegatingStream):
         self._translate = translate
         self._empty_to_stdlib = empty_to_stdlib
         self._position = 0
+        self._keeps_failed_units = False
         self.switched = False
 
     @property
@@ -370,6 +371,11 @@ class _StdlibOnAcceleratorError(DelegatingStream):
     def nearest_resume_offset(self, target: int) -> int | None:
         return ask_resume_offset(self._inner, target)
 
+    def keep_failed_units(self) -> None:
+        """Have the standard library's stream keep the unit that failed, once it takes
+        over (``DecompressorStream.keep_failed_units``)."""
+        self._keeps_failed_units = True
+
     def switch_to_stdlib(self, position: int | None = None) -> None:
         """Hand the rest of the read to the standard-library decoder now, at
         ``position`` of the output, or by default the position delivered so far."""
@@ -401,8 +407,11 @@ class _StdlibOnAcceleratorError(DelegatingStream):
         # A view of a seekable source gives a seekable decoder. The wrappers above this
         # stream cached seekable() from the accelerator, and the seek below needs it.
         assert is_seekable(stdlib), "a standard-library fallback must be seekable"
-        if points and isinstance(stdlib, DecompressorStream):
-            stdlib.add_seek_points(points)
+        if isinstance(stdlib, DecompressorStream):
+            if self._keeps_failed_units:
+                stdlib.keep_failed_units()
+            if points:
+                stdlib.add_seek_points(points)
         # A ``SEEK_SET`` seek of a ``DecompressorStream`` decodes nothing, so a resumed
         # decode reaches the end of its stream only at a later read, where
         # ``_restarting`` catches it.

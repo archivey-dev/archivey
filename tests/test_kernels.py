@@ -31,6 +31,7 @@ from archivey import (
     ArchiveyConfig,
     ArchiveyError,
     CorruptionError,
+    DiagnosticCode,
     EncryptionError,
     FormatPolicy,
     PackageNotInstalledError,
@@ -38,6 +39,7 @@ from archivey import (
     StreamFormat,
     TruncatedError,
     UnsupportedFeatureError,
+    format_availability,
     open_archive,
     open_stream,
 )
@@ -100,12 +102,12 @@ from archivey.internal.streams.codecs.zip_legacy_decoder import (
     decompressor as zip_legacy_decompressor,
 )
 from archivey.speedups import LzwFactory
-from archivey.types import OptionalLibrary
+from archivey.types import FormatSupport, OptionalLibrary
 from tests.bcj2_util import bcj2_encode
 from tests.cab_util import CabFile, CabFolder, LzxEncoder, write_cab
 from tests.conftest import CPYTHON, requires
 from tests.lha_util import Member, archive
-from tests.streams_util import make_unix_compress
+from tests.streams_util import NonSeekableBytesIO, make_unix_compress
 from tests.test_zip_native_codecs import _build_minimal_zip as build_minimal_zip
 from tests.zipcrypto import build_stored_zipcrypto_zip, build_zipcrypto_zip
 
@@ -1200,7 +1202,8 @@ def test_a_panic_in_the_lzh_kernel_is_corruption_caused_by_it(
 
 def _legacy_zip_bytes() -> bytes:
     """A ZIP with a member of each legacy method: Shrink, Reduce 1 and 4, Implode
-    with both settings, and DCL Implode."""
+    with both settings, by PKZIP 1.01 and with a zero coded after the data, and DCL
+    Implode."""
     from tests.zip_legacy_build import (
         build_zip,
         dcl_implode_entry,
@@ -1217,6 +1220,12 @@ def _legacy_zip_bytes() -> bytes:
             reduce_entry("reduced4.txt", data, factor=4),
             implode_entry("imploded.txt", data, large_window=False, literal_tree=False),
             implode_entry("imploded8k.txt", data, large_window=True, literal_tree=True),
+            implode_entry(
+                "pkzip101.txt", data, large_window=True, literal_tree=False, early=True
+            ),
+            implode_entry(
+                "extra-zero.txt", data, large_window=True, literal_tree=True, after=[0]
+            ),
             dcl_implode_entry("dcl.txt", data, coded=True, window_bits=5),
         ]
     )
@@ -1282,7 +1291,7 @@ def test_legacy_zip_methods_read_through_the_kernel_unless_switched_off(
     the same bytes."""
     raw = _legacy_zip_bytes()
     expected = _read_bytes(raw, OFF)
-    built = _fake_zip_legacy(monkeypatch, zip_legacy=1)
+    built = _fake_zip_legacy(monkeypatch, zip_legacy=2)
     assert _read_bytes(raw) == expected
     assert sorted(set(built)) == [1, 2, 5, 6, 10]
     built.clear()
@@ -1298,7 +1307,7 @@ def test_legacy_zip_methods_read_through_the_kernel_unless_switched_off(
 def test_a_panic_in_the_zip_legacy_kernel_is_corruption_caused_by_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _fake_zip_legacy(monkeypatch, panic=True, zip_legacy=1)
+    _fake_zip_legacy(monkeypatch, panic=True, zip_legacy=2)
     with pytest.raises(CorruptionError) as info:
         _read_bytes(_legacy_zip_bytes())
     assert kernels.caused_by_panic(info.value)
@@ -1461,6 +1470,125 @@ def test_a_model_the_ppmd_kernel_cannot_allocate_is_a_shortage(
     with pytest.raises(ResourceUnavailableError, match="mem_size=1048576") as info:
         _read_bytes(_ppmd_zip(_PPMD8, _PPMD_DATA))
     assert not isinstance(info.value, CorruptionError)
+
+
+_BROTLI_DATA = b"archivey reads Brotli: " * 6
+# ``_BROTLI_DATA`` as brotli 1.2 writes it.
+_BROTLI = base64.b85decode("8;Jn$#cga|&vv$6P$LKe>r{m#SSFCz_E35(OmkfX")
+
+
+def _fake_brotli(
+    monkeypatch: pytest.MonkeyPatch,
+    raises: BaseException | None = None,
+    revision: int = 1,
+) -> list[object]:
+    """A fake package whose ``brotli.Decompressor`` takes ``_BROTLI`` and gives its data
+    and the bytes after it, or raises ``raises``; returns each one built."""
+    module = _fake(monkeypatch, brotli=revision)
+    _child_kernels(monkeypatch, None)
+    built: list[object] = []
+
+    class Decompressor:
+        eof = False
+        unused_data = b""
+        _given = b""
+
+        def __init__(self) -> None:
+            built.append(self)
+
+        @property
+        def needs_input(self) -> bool:
+            return not self.eof
+
+        def decompress(self, data: bytes, max_length: int = -1) -> bytes:
+            if raises is not None:
+                raise raises
+            self._given += data
+            if self.eof or len(self._given) < len(_BROTLI):
+                return b""
+            self.eof = True
+            self.unused_data = self._given[len(_BROTLI) :]
+            return _BROTLI_DATA
+
+    module.brotli = types.SimpleNamespace(Decompressor=Decompressor)
+    return built
+
+
+def _absent_brotli(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(deps, "brotli", deps.LazyOptional("brotli", present=False))
+
+
+def _read_brotli(
+    data: bytes, config: ArchiveyConfig | None = None, *, pipe: bool = False
+) -> tuple[bytes, list[str], int]:
+    """The data of a ``.br``, the libraries that decoded it, and the count of the bytes
+    after its end (0: none reported)."""
+    source = NonSeekableBytesIO(data) if pipe else io.BytesIO(data)
+    with open_archive(
+        source, format=ArchiveFormat.BROTLI, config=config, pipe=pipe
+    ) as reader:
+        parts = [s.read() for _, s in reader.stream_members() if s is not None]
+        libraries = [u.name for u in reader.backends_used if u.kind == "library"]
+        after = reader.diagnostics.counts.get(DiagnosticCode.ARCHIVE_TRAILING_DATA, 0)
+    return b"".join(parts), libraries, after
+
+
+@pytest.mark.parametrize("pipe", [False, True])
+def test_brotli_reads_through_the_kernel_without_its_package(
+    pipe: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kernel says where the stream ends, so the bytes after it are reported from a
+    pipe too, and ``backends_used`` names the package that decoded the file."""
+    built = _fake_brotli(monkeypatch)
+    _absent_brotli(monkeypatch)
+    speedups = ["archivey_speedups"]
+    assert _read_brotli(_BROTLI, pipe=pipe) == (_BROTLI_DATA, speedups, 0)
+    assert _read_brotli(_BROTLI + b"after", pipe=pipe) == (_BROTLI_DATA, speedups, 1)
+    assert built
+    availability = format_availability(ArchiveFormat.BROTLI)
+    assert availability.support is FormatSupport.FULL
+
+
+@pytest.mark.parametrize("case", ["switched off", "an old kernel"])
+def test_brotli_needs_its_package_where_the_kernel_cannot_run(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built = _fake_brotli(monkeypatch, revision=0 if case == "an old kernel" else 1)
+    _absent_brotli(monkeypatch)
+    with pytest.raises(PackageNotInstalledError, match="brotli"):
+        _read_brotli(_BROTLI, OFF if case == "switched off" else None)
+    assert built == []
+
+
+def test_brotli_with_no_child_for_the_kernel_is_a_shortage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not a missing package: brotli would need a child too."""
+    built = _fake_brotli(monkeypatch)
+    _absent_brotli(monkeypatch)
+    config = ArchiveyConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    with pytest.raises(ResourceUnavailableError, match="process_isolation"):
+        _read_brotli(_BROTLI, config)
+    assert built == []
+
+
+@requires("brotli")
+def test_the_brotli_package_is_listed_when_it_decodes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built = _fake_brotli(monkeypatch)
+    assert _read_brotli(_BROTLI, OFF) == (_BROTLI_DATA, ["brotli"], 0)
+    assert built == []
+
+
+def test_brotli_kernel_faults(monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_brotli(monkeypatch, PanicException("index out of bounds"))
+    with pytest.raises(CorruptionError) as info:
+        _read_brotli(_BROTLI)
+    assert kernels.caused_by_panic(info.value)
+    _fake_brotli(monkeypatch, MemoryError("cannot allocate the window"))
+    with pytest.raises(ResourceUnavailableError, match="could not allocate its window"):
+        _read_brotli(_BROTLI)
 
 
 @requires("pyppmd")
@@ -2779,6 +2907,86 @@ except ResourceUnavailableError as exc:
         check=False,
     )
     assert done.stdout.strip() == "ok", done.stderr
+
+
+def _brotli_outcome(
+    data: bytes, config: StreamConfig, size: int
+) -> tuple[bytes, type | None]:
+    """The bytes a Brotli stream gives in reads of ``size``, and the error that ends
+    them, if any."""
+    out = bytearray()
+    try:
+        with open_codec_stream(Codec.BROTLI, io.BytesIO(data), config=config) as stream:
+            while piece := stream.read(size):
+                out += piece
+    except ArchiveyError as exc:
+        return bytes(out), type(exc)
+    return bytes(out), None
+
+
+@needs_speedups
+@requires("brotli")
+def test_brotli_kernel_agrees_with_the_brotli_package(child_builds: list[str]) -> None:
+    """Good, damaged and cut streams, and ones with bytes after their end: the same
+    error, or none, and the same bytes from the kernel, here and in a child, as from
+    the ``brotli`` package. Before an error the two may give more or fewer of the same
+    bytes, the kernel mostly more."""
+    import brotli
+
+    rng = random.Random(498)
+    kernel = StreamConfig()
+    library = StreamConfig(
+        excluded_libraries=frozenset({OptionalLibrary.ARCHIVEY_SPEEDUPS})
+    )
+    child = StreamConfig(process_isolation=ProcessIsolation.NATIVE_DECODERS)
+    errors = set()
+    shorter = 0
+    for case in range(120):
+        data = b"".join(
+            rng.choice((b"the quick ", b"brown fox\n", rng.randbytes(9)))
+            for _ in range(rng.choice((0, 1, 5, 300, 9000)))
+        )
+        stored = brotli.compress(
+            data, quality=rng.choice((0, 2, 5, 9)), lgwin=rng.choice((10, 16, 22, 24))
+        )
+        flipped = bytearray(stored)
+        flipped[rng.randrange(len(stored))] ^= 1 << rng.randrange(8)
+        for name, given in (
+            ("whole", stored),
+            ("flipped", bytes(flipped)),
+            ("cut", stored[: rng.randrange(1, len(stored) + 1)]),
+            ("tail", stored + rng.randbytes(rng.randint(1, 9))),
+        ):
+            size = rng.choice((-1, 100, 65536))
+            expected, error = _brotli_outcome(given, library, size)
+            got, kernel_error = _brotli_outcome(given, kernel, size)
+            assert kernel_error is error, (case, name)
+            assert got.startswith(expected) or expected.startswith(got), (case, name)
+            assert error is not None or got == expected, (case, name)
+            if len(got) < len(expected):
+                shorter += 1
+            if case % 10 == 0:
+                assert _brotli_outcome(given, child, size) == (got, error)
+            errors.add(error)
+    assert errors == {None, CorruptionError, TruncatedError}
+    assert shorter <= 3
+    assert set(child_builds) == {"brotli.Decompressor"}
+
+
+@needs_speedups
+@requires("brotli")
+@pytest.mark.parametrize("isolated", [False, True])
+def test_bytes_after_a_brotli_stream_on_a_pipe_are_reported(isolated: bool) -> None:
+    import brotli
+
+    data = b"".join(b"line %d\n" % i for i in range(50_000))
+    config = ISOLATED_CONFIG if isolated else None
+    speedups = ["archivey_speedups"]
+    stored = brotli.compress(data, quality=5)
+    assert _read_brotli(stored, config, pipe=True) == (data, speedups, 0)
+    assert _read_brotli(stored + b"after", config, pipe=True) == (data, speedups, 1)
+    with pytest.raises(CorruptionError):
+        _read_brotli(stored + b"after", OFF, pipe=True)
 
 
 @needs_speedups
