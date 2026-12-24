@@ -174,6 +174,7 @@ from archivey.internal.streams.archive_stream import (
 )
 from archivey.internal.streams.crypto import _AesCbcTruncatedError, note_crypto_use
 from archivey.internal.streams.decompressor_stream import retire_decoder_children
+from archivey.internal.streams.kept_errors import without_frames
 from archivey.internal.streams.resume import ask_resume_offset, ask_seek_resume_offset
 from archivey.internal.streams.streamtools import (
     DelegatingStream,
@@ -1151,7 +1152,7 @@ class SevenZipReader(BaseArchiveReader):
         self._folders_unconfirmed: set[int] = set()
         # A symlink's target is its member data, usually mid-way through a solid
         # folder, so link bytes are read ahead of resolution, a folder at a time
-        # (``format-7z``, "A 7z folder is decoded at most once for its link targets"):
+        # (``dev-docs/formats/7z.md``, "Link target rules"):
         # by listing's folder sweep, or by a pass in either mode as its cursor reaches
         # the link; an abandoned pass leaves its entries for a later listing or pass.
         # Keyed by member id. A value that is an exception is the failed read,
@@ -1961,7 +1962,7 @@ class SevenZipReader(BaseArchiveReader):
         ):
             # The listing's work, done early: what it emits is the listing's
             # (``_listing_scope``), as the base pass's link read is.
-            with self._diagnostics_collector.inside(self._listing_scope):
+            def capture() -> ArchiveStreamImpl | None:
                 content = self._capture_link_data(member, opener, in_pass=True)
                 member_id = member._member_id
                 kept = None if member_id is None else self._link_data.get(member_id)
@@ -1970,7 +1971,13 @@ class SevenZipReader(BaseArchiveReader):
                     # finalizes, and a strict policy must refuse before the link is
                     # handed out. Finalization skips the flagged member.
                     self._report_unreadable_link_target(member, kept)
-            return content
+                return content
+
+            with (
+                self._diagnostics_collector.inside(self._listing_scope),
+                self._walk_lock,
+            ):
+                return self._record_once(member._member_id, capture)
         self._pass_link = (member, opener)
         return None
 
@@ -2006,7 +2013,7 @@ class SevenZipReader(BaseArchiveReader):
         try:
             self._check_member_method(member)
         except UnsupportedFeatureError as exc:
-            self._link_data[member_id] = exc.with_traceback(None)
+            self._link_data[member_id] = without_frames(exc)
             return None
         with ExitStack() as owned:
             stream = owned.enter_context(opener())
@@ -2015,7 +2022,7 @@ class SevenZipReader(BaseArchiveReader):
                     stream, is_reparse_point=is_reparse_point
                 )
             except ArchiveyError as exc:
-                self._link_data[member_id] = exc.with_traceback(None)
+                self._link_data[member_id] = without_frames(exc)
                 return None
             # Every link of a folder, or of the archive, is read before the first one
             # resolves, so what is kept is charged to the listing's metadata.

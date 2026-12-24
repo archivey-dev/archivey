@@ -2013,7 +2013,8 @@ def test_a_descriptor_the_directory_contradicts_fails_at_the_end_of_the_pass() -
         report = reader.members_report()
     assert names == ["outer.bin", "inner", "after.txt"]
     assert raised.value.member_name == "outer.bin"
-    assert report.error is raised.value
+    assert type(report.error) is type(raised.value)
+    assert str(report.error) == str(raised.value)
     # As the directory describes it, and as the seekable read lists it.
     assert [(m.name, m.size) for m in report.members] == [
         ("outer.bin", len(whole)),

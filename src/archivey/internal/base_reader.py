@@ -92,13 +92,16 @@ from typing import (
     NamedTuple,
     NoReturn,
     Self,
+    TypeVar,
     assert_never,
     cast,
+    overload,
 )
 from weakref import WeakMethod, ref
 
 from archivey.internal.caller_stop import (
     CallerStop,
+    ProviderStop,
     as_raised_to_caller,
     combined,
     raise_collected,
@@ -258,7 +261,12 @@ from archivey.internal.streams.counting import (
     SeekCountingStream,
 )
 from archivey.internal.streams.decompressor_stream import StreamChecksumError
-from archivey.internal.streams.kept_errors import KeptError
+from archivey.internal.streams.kept_errors import (
+    KeptError,
+    copy_to_raise,
+    drop_frames,
+    without_frames,
+)
 from archivey.internal.streams.readahead import ReadAheadStream
 from archivey.internal.streams.streamtools import (
     OneReadEachStream,
@@ -651,6 +659,14 @@ class _Materialized:
     """
 
     report: MemberListReport
+
+
+_T = TypeVar("_T")
+
+# The key of the mark on a reader's listing error and its copies, in the exception's
+# ``__dict__``, which a copy keeps: the archive id of the reader whose listing it ended
+# (``BaseArchiveReader._is_listing_error``).
+_LISTING_ERROR_OF = "_archivey_listing_error_of"
 
 
 def _data_owner(member: ArchiveMember) -> ArchiveMember:
@@ -1354,11 +1370,19 @@ class BaseArchiveReader(ArchiveReader):
         # its links read, and what a pass pins at admission, by reference, so the
         # admission copies nothing under the state lock.
         self._index_report: MemberListReport | None = None
-        # The terminal damage the walk ended on. Its object identity is a contract:
-        # extraction tells listing damage (write the prefix, then raise) from a member
-        # fault by ``exc is _walk_error``, so a pass that ends on the damage re-raises
-        # this object and never wraps it.
+        # The terminal damage the walk ended on, without the frames it was raised
+        # through: the reader keeps it for life, and those frames hold the caller's,
+        # with any member stream the caller dropped. What a call raises or returns is
+        # a copy (``_listing_error``), and extraction tells listing damage (write the
+        # prefix, then raise) from a member fault by the copy's mark
+        # (``_is_listing_error``), so a pass that ends on the damage never wraps it.
         self._walk_error: CorruptionError | None = None
+        # The report the caller was last given (with the report the reader keeps), for
+        # as long as the caller holds it.
+        self._given_report: tuple[MemberListReport, ref[MemberListReport]] | None = None
+        # Makes the check and the store of ``_given_report`` one step. Held for nothing
+        # else, so a call never waits for a walk in another thread here.
+        self._given_report_lock = threading.RLock()
         # Poisons a streaming walk that failed any other way, since its prefix was
         # already handed out and cannot be walked again.
         self._walk_failure: BaseException | None = None
@@ -1410,6 +1434,11 @@ class BaseArchiveReader(ArchiveReader):
         # the index's order, with why: the walk's error is the first of them, and
         # extraction gives each its result.
         self._failed_at_end: list[tuple[ArchiveMember, CorruptionError]] = []
+        # What the listing work after the walk had emitted when a call raised out of it:
+        # by member id for a data-stored link target, under ``None`` for an empty
+        # listing; or the exception of the caller's callback that ended it
+        # (``_record_once``).
+        self._refused_emits: dict[int | None, EmitLog | KeptError] = {}
         # The published listing (``_publish_materialized``); ``None`` until then.
         self._materialized: _Materialized | None = None
         self._listing_tracker = ListingLimitTracker(
@@ -1977,7 +2006,7 @@ class BaseArchiveReader(ArchiveReader):
 
         def _raise_report_error() -> None:
             if report is not None and report.error is not None:
-                raise report.error
+                self._raise_listing_error()
 
         yield from self._drive_pass_streams(
             members,
@@ -2016,13 +2045,17 @@ class BaseArchiveReader(ArchiveReader):
             or member._link_target_unreadable
         ):
             return
-        with self._diagnostics_collector.inside(self._listing_scope):
+
+        def _read() -> None:
             try:
-                self._read_link_target_on_request(member)
+                self._fill_link_target_locked(member)
             except UNREADABLE_LINK_TARGET_ERRORS as exc:
                 if from_source_callback(exc):
                     raise
                 self._report_unreadable_link_target(member, exc)
+
+        with self._diagnostics_collector.inside(self._listing_scope), self._walk_lock:
+            self._record_once(member._member_id, _read)
 
     def _check_member_method(self, member: ArchiveMember) -> None:
         """Raise :class:`UnsupportedFeatureError` if ``config.formats`` excludes a
@@ -2704,6 +2737,36 @@ class BaseArchiveReader(ArchiveReader):
 
     # --- Publishing the listing: empty-archive checks, link finalization --------------
 
+    def _record_once(self, key: int | None, work: Callable[[], _T]) -> _T:
+        """Run ``work``, which a later call repeats when it raises, so that what it
+        emits is counted, attached and called back once.
+
+        For the listing work that follows the walk: one member's data-stored link
+        target (``key`` is its id) and the empty-listing report (``None``). A policy
+        that raises there refuses every later call too, from the log (the rule of
+        ``DiagnosticCollector.replaying``, as in ``_pull_replayable`` for the walk).
+        An exception out of the caller's own callback is kept and raised by every later
+        call, without the work, as ``_abandon_walk`` keeps one: a replay would not raise
+        it. It is the caller's own instance, so its traceback holds that call's frames
+        until the reader is freed (``streams/kept_errors.py``). A password
+        provider's exception is not kept, so the next call asks again.
+
+        Called under the walk lock. ``work`` must not come back here with the same key.
+        """
+        kept = self._refused_emits.pop(key, None) or EmitLog()
+        if isinstance(kept, KeptError):
+            self._refused_emits[key] = kept
+            kept.raise_again()
+        log = kept
+        try:
+            return self._diagnostics_collector.call_replaying(log, work)
+        except BaseException as exc:
+            if isinstance(exc, CallerStop) and not isinstance(exc, ProviderStop):
+                self._refused_emits[key] = KeptError.of(exc)
+            elif log.cases:
+                self._refused_emits[key] = log
+            raise
+
     def _emit_empty_listing_diagnostics(self) -> None:
         """Report a clean, zero-member listing, and an unconfirmed format behind it.
 
@@ -2838,7 +2901,7 @@ class BaseArchiveReader(ArchiveReader):
             self._stamp_error_context(error)
         elif not members:
             # Emitted before the snapshot below so it appears on the published report.
-            self._emit_empty_listing_diagnostics()
+            self._record_once(None, self._emit_empty_listing_diagnostics)
         holder = _Materialized(
             report=MemberListReport(
                 members=tuple(members),
@@ -2888,6 +2951,17 @@ class BaseArchiveReader(ArchiveReader):
             return
         read_targets = self._config.read_link_targets
 
+        def _read_target(member: ArchiveMember) -> bool:
+            """Read one link's target; ``False`` when it was reported unreadable."""
+            try:
+                self._resolve_link_target(member)
+            except UNREADABLE_LINK_TARGET_ERRORS as exc:
+                if from_source_callback(exc):
+                    raise
+                self._report_unreadable_link_target(member, exc)
+                return False
+            return True
+
         def _resolve() -> None:
             if read_targets:
                 unread = [
@@ -2904,14 +2978,10 @@ class BaseArchiveReader(ArchiveReader):
                 for member in unread:
                     was_unread = member._link_target_unread
                     try:
-                        try:
-                            self._resolve_link_target(member)
-                        except UNREADABLE_LINK_TARGET_ERRORS as exc:
-                            if from_source_callback(exc):
-                                raise
-                            self._report_unreadable_link_target(member, exc)
-                            continue
-                        if member.link_target is not None:
+                        readable = self._record_once(
+                            member._member_id, partial(_read_target, member)
+                        )
+                        if readable and member.link_target is not None:
                             self._listing_tracker.account_link_target(
                                 member.link_target
                             )
@@ -2998,7 +3068,7 @@ class BaseArchiveReader(ArchiveReader):
             target_in_archive=True,
             member_id=member_id,
         )
-        # After the emit: if a strict policy raises there, the next look reports again.
+        # After the emit: if a strict policy raises there, so does the next look.
         member._link_target_unreadable = True
 
     def _prepare_link_target_reads(self, members: list[ArchiveMember]) -> None:
@@ -3041,10 +3111,11 @@ class BaseArchiveReader(ArchiveReader):
         members pulls each one through this loop, not through a call each. Called under
         ``_walk_lock``."""
         assert count >= 1, count
+        if self._walk_stop is not None:
+            # Before the next check: the stop can come as the walk ends.
+            self._walk_stop.raise_again()
         if self._walk_done:
             return None
-        if self._walk_stop is not None:
-            self._walk_stop.raise_again()
         if self._walk_failure is not None:
             if self._walk_failure_unraised:
                 self._walk_failure_unraised = False
@@ -3187,15 +3258,22 @@ class BaseArchiveReader(ArchiveReader):
         incomplete report holds: ``is_current`` defaults to ``True``, so an unstamped
         prefix would read every shadowed duplicate as current.
         """
+        # First: an interrupt here leaves the walk unfinished, to be started over.
+        _apply_last_entry_wins_is_current(self._listed_in_index_order())
         self._walk = None
-        self._walk_error = error
-        self._walk_built = []
-        self._walk_emits = {}
         try:
             if error is not None:
+                # Its diagnostic can raise, for the policy or the caller's callback.
                 self._stamp_error_context(error)
-            _apply_last_entry_wins_is_current(self._listed_in_index_order())
         finally:
+            if error is not None:
+                # Marked before the copy: ``_failed_at_end`` can hold this instance.
+                error.__dict__[_LISTING_ERROR_OF] = self._archive_id
+                raised, error = error, without_frames(error)
+                drop_frames(raised)
+                self._walk_error = error
+            self._walk_built = []
+            self._walk_emits = {}
             if self._MEMBER_LIST_UPFRONT:
                 self._index_report = MemberListReport(
                     members=tuple(self._listed),
@@ -3206,6 +3284,63 @@ class BaseArchiveReader(ArchiveReader):
             # (``_built_report``) sees ``_walk_done`` only with the error, the
             # last-entry-wins stamps and the index report that go with it.
             self._walk_done = True
+
+    def _listing_error(self) -> CorruptionError | None:
+        """The damage the listing ended on, as a new copy for one raise or one report.
+        ``None`` when the listing ended cleanly or has not ended.
+
+        Never one copy for two uses: a raise adds its frames to the error, so an error
+        the caller holds, raised again by a later call, would keep that call's frames
+        alive, with any member stream they dropped."""
+        if self._walk_error is None:
+            return None
+        return copy_to_raise(self._walk_error)
+
+    def _is_listing_error(self, exc: BaseException) -> bool:
+        """Whether ``exc`` is a :meth:`_listing_error` of this reader, not the fault of
+        one member, nor another reader's."""
+        return exc.__dict__.get(_LISTING_ERROR_OF) == self._archive_id
+
+    def _raise_listing_error(self) -> None:
+        """Raise a :meth:`_listing_error`, if the listing ended on damage."""
+        error = self._listing_error()
+        if error is not None:
+            try:
+                raise error
+            finally:
+                # This frame joins the error's traceback, so it must not hold it.
+                del error
+
+    @overload
+    def _report_to_return(self, report: MemberListReport) -> MemberListReport: ...
+    @overload
+    def _report_to_return(
+        self, report: MemberListReport | None
+    ) -> MemberListReport | None: ...
+    def _report_to_return(
+        self, report: MemberListReport | None
+    ) -> MemberListReport | None:
+        """``report``, as a public call returns it: with a :meth:`_listing_error`
+        of its own. The same report object for as long as the caller holds
+        it."""
+        if report is None or report.error is None:
+            return report
+        given = self._report_given(report)
+        if given is not None:
+            return given
+        made = replace(report, error=self._listing_error())
+        with self._given_report_lock:
+            # Another call can have given one out since: both callers get that one.
+            given = self._report_given(report)
+            if given is None:
+                given = made
+                self._given_report = (report, ref(given))
+        return given
+
+    def _report_given(self, report: MemberListReport) -> MemberListReport | None:
+        """The copy of ``report`` that a caller got and still holds, if there is one."""
+        entry = self._given_report
+        return entry[1]() if entry is not None and entry[0] is report else None
 
     def _listed_in_index_order(self) -> list[ArchiveMember]:
         """``_listed`` in the order the archive's index lists them, which decides which
@@ -3252,11 +3387,15 @@ class BaseArchiveReader(ArchiveReader):
     def _abandon_walk(self, exc: BaseException) -> None:
         """A pull failed without terminal damage: discard the walk, or poison it."""
         self._close_walk()
-        if isinstance(exc, CallerStop):
+        if isinstance(exc, CallerStop) and not isinstance(exc, ProviderStop):
             # The caller's answer to a finding the walk delivered: it holds for every
             # later pull, in random access too. A walk started over would replay the
             # logged diagnostic without delivering it, and so list past the stop.
             self._walk_stop = KeptError.of(exc)
+        if self._walk_done and not self._streaming and self._walk_stop is None:
+            # The policy refused the walk's end (``_end_walk``), and nothing is left to
+            # walk: the listing stands, with the damage it ended on.
+            return
         if self._streaming or self._walk_stop is not None:
             # The pass has already yielded the prefix, so it cannot be walked again
             # without handing the caller a second object for the same member.
@@ -3323,8 +3462,11 @@ class BaseArchiveReader(ArchiveReader):
         overlap raises, as materialization does. The election is handed back unpublished
         afterwards, so ``members()`` can still resolve links and publish.
         """
-        # A walk published while we waited on the election has ended too.
-        if not self._walk_done and self._state.begin_materialization():
+        # A walk published while we waited on the election has ended too. One a caller's
+        # stop ended is pulled again, which raises the stop again.
+        if (
+            not self._walk_done or self._walk_stop is not None
+        ) and self._state.begin_materialization():
             try:
                 self._drain_walk()
             finally:
@@ -3385,10 +3527,8 @@ class BaseArchiveReader(ArchiveReader):
             return
         self._ensure_walked()
         yield from list(self._listed)
-        error = self._walk_error
-        self._finalize_pass_links(error=error)
-        if error is not None:
-            raise error
+        self._finalize_pass_links(error=self._walk_error)
+        self._raise_listing_error()
 
     def _materialize_members(self) -> _Materialized:
         """Materialize members into one report plus name index.
@@ -4071,7 +4211,7 @@ class BaseArchiveReader(ArchiveReader):
             # A target stored as member data (ZIP, 7z) of zero bytes. Cleared
             # before the emit, the reverse of `_register_member`: if a strict policy
             # raises here, the memo below stays unset and a later lookup reads the
-            # member again and reports it again.
+            # member again and raises again (`_record_once`).
             member.link_target = None
             self._emit_empty_link_target(member)
         try:
@@ -4083,9 +4223,11 @@ class BaseArchiveReader(ArchiveReader):
         except BaseException:
             # A strict policy raised on a control character. Neither caller has
             # weighed the target yet, so it is not kept: a member left holding it
-            # would be published uncounted. A later lookup reads it and reports it
-            # again, as for the empty target above.
+            # would be published uncounted. A later lookup reads it and raises
+            # again, as for the empty target above. The memo goes too: a reparse
+            # buffer sets it with the target.
             member.link_target = None
+            member._link_target_resolved = False
             raise
         # After, not before: a hook that raised did not look and come back empty, it
         # never finished. `_finalize_links` reports an unreadable target (damage, an
@@ -4122,13 +4264,19 @@ class BaseArchiveReader(ArchiveReader):
         # Under the walk lock, as _resolve_link_target is: the check, the read and the
         # weighing happen once for two threads following the same link.
         with self._walk_lock:
-            if member.link_target is not None or member._link_target_resolved:
-                return
-            self._resolve_link_target_locked(member)
-            if member.link_target is not None:
-                self._listing_tracker.account_link_target(
-                    member.link_target, enforce=False
+            if member.link_target is None and not member._link_target_resolved:
+                self._record_once(
+                    member._member_id, partial(self._fill_link_target_locked, member)
                 )
+
+    def _fill_link_target_locked(self, member: ArchiveMember) -> None:
+        """:meth:`_read_link_target_on_request` under its lock, for a caller that runs
+        it in its own :meth:`_record_once`."""
+        if member.link_target is not None or member._link_target_resolved:
+            return
+        self._resolve_link_target_locked(member)
+        if member.link_target is not None:
+            self._listing_tracker.account_link_target(member.link_target, enforce=False)
 
     def _emit_link_target_unavailable(
         self,
@@ -4382,7 +4530,9 @@ class BaseArchiveReader(ArchiveReader):
         the hook again later. That matters wherever the hook runs late: at EOF in a
         RAR pass, or under ``read_link_targets=False`` only when the link is read, after
         extraction has decided what to do with the member. A ZIP or 7z pass under the
-        default runs it when it reaches the member.
+        default runs it when it reaches the member. When a report raises, the lookup is
+        not done and the member keeps the type it was listed with, so a later lookup
+        answers the same and raises again.
 
         The reparse tag that separates a junction from a symlink is the first field of
         that buffer, and the buffer is the member's *data*, so this is the same
@@ -4412,7 +4562,26 @@ class BaseArchiveReader(ArchiveReader):
         the target and the tag are both simply gone, and a member whose target we
         invented would be worse than one that says it has none.
         """
+        listed_as = member.type
+        try:
+            self._apply_parsed_reparse_data(
+                member, data, fallback_type=fallback_type, member_id=member_id
+            )
+        except BaseException:
+            member.type = listed_as
+            raise
         member._link_target_resolved = True
+
+    def _apply_parsed_reparse_data(
+        self,
+        member: ArchiveMember,
+        data: bytes,
+        *,
+        fallback_type: MemberType,
+        member_id: int | None,
+    ) -> None:
+        """What :meth:`_apply_reparse_data` sets and reports, before the lookup is
+        marked done."""
         parsed = parse_reparse_data(data)
         if parsed is not None and parsed.is_junction:
             # The tag is the buffer's first field, so a junction is established as soon
@@ -4632,9 +4801,11 @@ class BaseArchiveReader(ArchiveReader):
         terminal. Recording it for all of them makes finalizing N chained links O(N)
         instead of O(N²).
 
-        A cycle or dead end does not set ``link_target_member``; it does not clear it
-        either, so a value a streaming pass already stamped (resolved against the members
-        before this one only) survives. That is bookkeeping, not an error:
+        A cycle or dead end leaves ``link_target_member`` unset. A pass may have stamped
+        a member before this one (:meth:`_link_progressive_member`). In random access
+        that value is cleared here, since a later member of the same name replaced what
+        it was resolved through. A streaming reader keeps it: its links resolve to the
+        latest member seen so far. None of this is an error:
         :meth:`_open_with_link_follow` is where a read of an unresolved link raises.
         """
         path: list[int] = []
@@ -4668,6 +4839,8 @@ class BaseArchiveReader(ArchiveReader):
             terminals[member_id] = terminal
         if terminal is not None and terminal is not member:
             member.link_target_member = terminal
+        elif terminal is None and not self._streaming:
+            member.link_target_member = None
 
     def _finalize_pass_links(self, *, error: ArchiveyError | None = None) -> None:
         """Resolve all links after a forward pass reaches EOF or terminal damage."""
@@ -5247,8 +5420,7 @@ class BaseArchiveReader(ArchiveReader):
             finally:
                 self._state.release_pass(token)
         yield from report.members
-        if report.error is not None:
-            raise report.error
+        self._raise_listing_error()
 
     @override
     def members(self) -> list[ArchiveMember]:
@@ -5260,8 +5432,7 @@ class BaseArchiveReader(ArchiveReader):
             token = self._state.acquire_worker("members")
             try:
                 report = self._materialize_members().report
-                if report.error is not None:
-                    raise report.error
+                self._raise_listing_error()
                 return list(report.members)
             finally:
                 self._state.release_worker(token)
@@ -5269,15 +5440,14 @@ class BaseArchiveReader(ArchiveReader):
         try:
             # Return a shallow copy so callers cannot mutate the published cache container.
             report = self._materialize_members().report
-            if report.error is not None:
-                raise report.error
+            self._raise_listing_error()
             return list(report.members)
         finally:
             self._state.release_pass(token)
 
     @override
     def members_report(self) -> MemberListReport:
-        return self._members_report()
+        return self._report_to_return(self._members_report())
 
     def _members_report(
         self, *, parent: OperationToken | None = None
@@ -5363,12 +5533,12 @@ class BaseArchiveReader(ArchiveReader):
         """
         token, pinned = self._state.acquire_peek("members_report_if_available()")
         if token is None:
-            return pinned
+            return self._report_to_return(pinned)
         # A worker token, as members() takes: it holds teardown back, so a close()
         # during the drain (from another thread, or from a callback of this call)
         # stops the drain at its next batch and never tears the walk down under it.
         try:
-            return self._members_report_if_available()
+            return self._report_to_return(self._members_report_if_available())
         finally:
             self._state.release_worker(token)
 
@@ -5425,12 +5595,11 @@ class BaseArchiveReader(ArchiveReader):
             )
         token = self._state.acquire_worker("get")
         try:
-            materialized = self._materialize_members()
+            self._materialize_members()
             found = self._last_by_exact_name(name)
             if found is not None:
                 return found
-            if materialized.report.error is not None:
-                raise materialized.report.error
+            self._raise_listing_error()
             return default
         finally:
             self._state.release_worker(token)
@@ -5461,12 +5630,11 @@ class BaseArchiveReader(ArchiveReader):
         self._require_random_access(op)
         token = self._state.acquire_worker("open")
         try:
-            materialized = self._materialize_members()
+            self._materialize_members()
             if isinstance(member, str):
                 found = self._last_by_exact_name(member)
                 if found is None:
-                    if materialized.report.error is not None:
-                        raise materialized.report.error
+                    self._raise_listing_error()
                     raise KeyError(f"Member {member!r} not found")
                 member = found
             else:
@@ -6057,12 +6225,12 @@ class BaseArchiveReader(ArchiveReader):
             listed_before = self._listing_scope.summary()
             with self._diagnostics_collector.scoped() as scope:
                 failures = self._verify_all_failures(token)
-                structure_error = self._members_report(parent=token).error
+                self._members_report(parent=token)
         finally:
             self._state.release_pass(token)
         return VerifyReport(
             failures=failures,
-            structure_error=structure_error,
+            structure_error=self._listing_error(),
             diagnostics=joined_summaries(listed_before, scope.summary()),
         )
 
@@ -6349,7 +6517,8 @@ class BaseArchiveReader(ArchiveReader):
             f"of {names}: {why}",
             covers=covers,
         )
-        error.__cause__ = cause
+        # Kept for later calls, so without the frames of this one.
+        error.__cause__ = None if cause is None else without_frames(cause)
         error.archive_name = self._archive_name
         self._spanning_unreachable[key] = error
 
@@ -6963,9 +7132,8 @@ class _ProgressivePassIterator(Iterator[ArchiveMember]):
         if member is None:
             # The cursor stepped past the last member of an ended walk.
             self._finished = True
-            error = reader._walk_error
             try:
-                reader._finalize_pass_links(error=error)
+                reader._finalize_pass_links(error=reader._walk_error)
             except BaseException as exc:
                 # Listing-limit refusal (or link finalize failure) must not leave a
                 # half-published cache retryable as success via a second StopIteration.
@@ -6974,8 +7142,7 @@ class _ProgressivePassIterator(Iterator[ArchiveMember]):
                 # prefix stays published.
                 self._error = exc
                 raise
-            if error is not None:
-                raise error
+            reader._raise_listing_error()
             raise StopIteration
         return member
 
