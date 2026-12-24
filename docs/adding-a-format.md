@@ -191,11 +191,14 @@ but not cleaned up. archivey normalizes it (`./a//b` becomes `a/b`) and reports
 alone, or a directory's added `/`, is not reported. A hard link's `link_target` names
 another member, so archivey normalizes it the same way, as in every format: give it as
 the archive stores it too.
-`ReaderContext.decode_name()` decodes stored bytes the way the built-in formats do: valid
-UTF-8 wins, then the caller's `fallback_encoding`, then UTF-8 with no byte lost. For a
-member's name, `decode_name_and_encoding()` also returns the codec that decoded it
+`ReaderContext.decode_name_and_encoding()` decodes a stored member name or link target the
+way the built-in formats do: valid UTF-8 wins, then the caller's `fallback_encoding`, then
+UTF-8 with no byte lost. It also returns the codec that decoded it
 (`None` for valid UTF-8): set it as the member's `name_encoding`, and archivey reports
-the member as `MEMBER_NAME_FALLBACK_ENCODING`, naming that codec. A reader that decodes a
+the member as `MEMBER_NAME_FALLBACK_ENCODING`, naming that codec. Under
+`fallback_encoding="auto"` it guesses the codec from the names it was given so far, so call
+it in the order you yield the members. For other text, such as a comment or a user name,
+`decode_name()` returns the text alone and never guesses. A reader that decodes a
 path one component at a time sets the codec of the deepest component that went through
 the fallback. Set `uses_encoding = True` on the handler when it decodes names this way.
 

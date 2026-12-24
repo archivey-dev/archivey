@@ -96,8 +96,11 @@ whatever `fallback_encoding` says, and a caller-passed `fallback_encoding` SHALL
 surrogate-escaped UTF-8 decode, with the same error handler, only for a field whose bytes
 are not valid UTF-8. A member whose name is not valid UTF-8, and so went through that
 fallback, SHALL carry `MEMBER_NAME_FALLBACK_ENCODING` naming the codec used: the caller's
-encoding, or `"surrogateescape"`. A PAX record SHALL be decoded strictly as UTF-8 first; when that
-fails it SHALL be decoded with the same archive codec and error handler, so `fallback_encoding`
+encoding, or `"surrogateescape"`. Under `fallback_encoding="auto"` a name or `linkname`
+SHALL decode with the guessed codec (`archive-reading` "Guess an undeclared name
+encoding on request"), and `uname` and `gname` as with no `fallback_encoding`. A PAX
+record SHALL be decoded strictly as UTF-8 first; when that fails it SHALL be decoded
+with the same archive codec and error handler, so `fallback_encoding`
 (or the UTF-8 default) applies to a PAX record only when its bytes are not UTF-8. A PAX
 record under `hdrcharset=BINARY`, in its own header or in a global header before it that
 no later global header reset, declares no encoding and is decoded as a ustar field is.

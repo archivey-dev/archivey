@@ -1131,7 +1131,7 @@ class SquashfsReader(IndexedReader[FileLocation | None]):
             elif kind == _SYMLINK:
                 member.type = MemberType.SYMLINK
                 target = files.symlinks.pop(entry.ref)
-                member.link_target = self._context.decode_name(target)
+                member.link_target, _ = self._context.decode_name_and_encoding(target)
             else:
                 member.type = MemberType.OTHER
                 member.extra[EXTRA_SPECIAL_FILE_TYPE] = _SPECIAL[entry.kind]
