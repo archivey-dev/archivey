@@ -913,7 +913,7 @@ class DryRun:
         """Create at ``path`` a link with the target of ``source`` (``st`` its
         ``lstat``); whether it was made. A junction is copied as a junction, which
         needs no privilege, and as a symlink where the scratch filesystem refuses
-        one."""
+        one, or its target is not a path on a drive (``junction_reparse_data``)."""
         try:
             target = self.target_on_disk(plain(os.readlink(long_path(source))))
             if is_junction(st):

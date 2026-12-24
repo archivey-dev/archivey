@@ -2124,8 +2124,9 @@ write and search bits in the scratch directory, so a refusal that comes from its
 permissions MAY appear only in a real extraction; a link that `dest`'s filesystem will
 not create (exFAT, a network share that refuses symlinks) MAY fail only in a real
 extraction, as nothing is created there to find out; a symlink of `dest` that the OS
-will not create in the scratch directory is copied as an empty file (a junction is
-copied as a junction, which needs no privilege); an entry that cannot be copied (the
+will not create in the scratch directory is copied as an empty file (a junction whose
+target is a path on a drive is copied as a junction, which needs no privilege; any
+other junction is copied as a symlink, with the same exemption); an entry that cannot be copied (the
 scratch filesystem is full, or the name is too long there) is left out; and a path
 whose links expand past `PATH_MAX` cannot be resolved and is refused, so where the
 scratch directory's path and `dest`'s differ in length, a member whose resolution
