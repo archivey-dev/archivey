@@ -12,7 +12,7 @@ members](../guide/04-readers-and-members.md) pages walk through the code, and us
 Neighbouring pages, each with its own Guarantees: [passwords](passwords.md),
 [volumes](volumes.md), [limits](limits.md), [archives inside
 archives](nested-archives.md), [salvage mode](salvage.md) and
-[verification](verification.md), and `dev-docs/topics/access-modes.md` (one pass or any
+[verification](verification.md), and [`access-modes.md`](access-modes.md) (one pass or any
 order), `concurrency.md` (threads, passes, closing), `member-model.md` (what a member's
 fields mean) and `member-streams.md` (what a stream's `read()` promises).
 
@@ -165,7 +165,7 @@ reader and all archives opened inside it, and are given back when the stream clo
 When there is no room, or the disk is full, it stops keeping and decodes again. Nothing
 raises. A member stored without compression is not kept, except in a compressed TAR,
 where a step back would decode the whole stream again. Which streams have cheaper ways
-to seek is in `dev-docs/topics/seeking.md`.
+to seek is in [`seeking.md`](seeking.md).
 
 ## 4. Decisions
 
