@@ -1846,9 +1846,10 @@ def test_the_leading_scan_error_names_every_format_it_searched_for() -> None:
     with pytest.raises(FormatDetectionError) as caught:
         detect_format(io.BytesIO(b"hello world " * 400))
     message = str(caught.value)
-    assert " No 7z, ARJ, LHA, RAR or ZIP archive starts in the first " in message
+    assert " No 7z, ARJ, CAB, LHA, RAR or ZIP archive starts in the first " in message
     validators = get_registry().sfx_hit_validators()
-    assert {ArchiveFormat("lha"), ArchiveFormat("arj")} <= set(validators)
+    stub_formats = {ArchiveFormat("lha"), ArchiveFormat("arj"), ArchiveFormat("cab")}
+    assert stub_formats <= set(validators)
 
 
 def test_mutable_receipt_freezes_every_public_counter() -> None:

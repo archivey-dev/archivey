@@ -1679,11 +1679,13 @@ class IndexedReaderAdapter(_PluginAdapter):
         self,
         *args: Any,
         region: tuple[int, int | None] = (0, None),
+        program: ProgramResources | None = None,
         stub_scan: tuple[Sequence[ScanNeedle], HitValidator] | None = None,
         **kwargs: Any,
     ) -> None:
         self._origin, self._region_end = region
         self._stub_scan = stub_scan
+        self._program = program
         super().__init__(*args, **kwargs)
 
     @override
@@ -1710,6 +1712,7 @@ class IndexedReaderAdapter(_PluginAdapter):
             self._marked_view, shared.size, source.path, shared.read_at
         )
         plugin_source._origin = self._origin
+        plugin_source._program = self._program
         # Only a remote source acts on a hint; elsewhere a reader would gather hints
         # (the ISO reader reads a path table for them) that change nothing.
         if source.is_lone_remote:
@@ -4778,6 +4781,7 @@ class _PluginBackend(ReadBackend):
             reader = IndexedReaderAdapter(
                 *common,
                 region=(start_offset, end_offset),
+                program=program_resources,
                 stub_scan=self._stub_scan(),
                 **options,
             )

@@ -239,6 +239,9 @@ HINTED_FORMATS: tuple[HandlerEntry, ...] = (
         non_seekable_reason="its file table points at folders anywhere in the file",
         extensions=(".cab",),
         magic=((0, b"MSCF\0\0\0\0"),),
+        behind_stub=True,
+        stub_validator="archivey.internal.hint_checks:cabinet_header",
+        stub_parser_scans=True,
         replaceable=True,
     ),
     HandlerEntry(

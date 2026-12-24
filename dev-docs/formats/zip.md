@@ -109,7 +109,7 @@ silent and `STRICT` refuses (DR-3). Bytes inside the declared comment are the co
 whatever they look like. A signed PE self-extractor's certificate table is not reported
 ([`7z.md`](7z.md) §6): with a payload end, from detection or, under a forced `format=ZIP`,
 read by `open_archive` from the same headers, the search and the scan stop before the
-table. Nor is anything after the end of a PE program resource that holds the archive
+table. Nor is the rest of a PE program that holds the archive as a resource
 ([`topics/prefixed-archives.md`](../topics/prefixed-archives.md) §7). A tail longer
 than the search window hides the end record from the search; the reader then walks the local headers from the start (the pipe's walk,
 seeking over sized members and scanning bit-3 ones for their descriptor, decoding
@@ -284,10 +284,13 @@ same files (davi, 2026-10-14). `members_report()` carries both, iteration and
 overlap guard keeps one bound per listed member: a directory entry before the damage
 that points at no local header bounds nothing, and one over a real header the walk
 stepped over (inside another member's stated data) still bounds its neighbours, so two
-entries over it stay an overlap. A walk over the local headers that meets a listing
-limit raises the limit instead. One that cannot get past a member's data lists that
-member, whose read fails, never as `TruncatedError` (the end record follows it), and the
-listing still raises the damage; the pass meets that error first and raises it.
+entries over it stay an overlap. When the archive also lost or gained bytes, an entry
+whose local header is at its stored offset counts there, for the bound and for what the
+walk has already listed, so no member is listed twice. A walk over the local headers
+that meets a listing limit raises the limit instead. One that cannot get past a member's
+data lists that member, whose read fails, never as `TruncatedError` (the end record
+follows it), and the listing still raises the damage; the pass meets that error first
+and raises it.
 
 A damaged name, extra or comment length can swallow the entries after it: the entry
 then ends at a later entry, or past the directory's end. Stdlib cuts the field at the
@@ -1074,7 +1077,9 @@ and damage (§5). Once reads from the start of a member over 64 KiB, whose codec
 a wrong key, have decoded its first 64 KiB, the password counts as confirmed, as a
 list's confirm would have: damage found after that raises as it would unencrypted
 (`CorruptionError`, `TruncatedError`). A read that spans that point is split there, so
-its failure is placed on the right side.
+its failure is placed on the right side. A read from a pipe follows the same rule, with
+one password or a list. It learns a bit-3 member's length only at the end: one that ends
+right at 64 KiB has only its CRC, and stays ambiguous.
 
 **A read that stops before the check is reported.** When nothing stronger than the cheap
 check accepted the password (one password), or a confirm used up its budget without
@@ -1189,6 +1194,11 @@ The difference is self-correcting: the EOCD's own position is known once it is f
 `(eocd_pos - size_cd) - offset_cd` recovers the base under either convention and every
 entry offset is read through it. Every member sits at the base plus a stored offset that
 is not negative, so **the base is never after any member**.
+
+A ZIP64 archive written in place and cut from its stub, as detection cuts it, stores a
+ZIP64 record offset past the record by the stub's length. The record right before the
+locator is taken when its directory ends at that stored offset; otherwise the locator is
+damaged.
 
 `payload_offset` is where to start reading: **never after the archive's first member, and
 exactly that member when the detection step saw it.** It is not only a label:
