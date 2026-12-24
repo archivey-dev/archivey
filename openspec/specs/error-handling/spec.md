@@ -14,7 +14,7 @@ the original failure.
 | `archive-reading` | Reader lifecycle, member streams, passwords, and close observables |
 | `diagnostics` | Diagnostic value, delivery, callback, and retention rules |
 | `access-mode-and-cost` | Access-mode legality and stream capability table |
-| `concurrency.md` | Ownership, overlap, worker, and teardown details |
+| `dev-docs/topics/concurrency.md` | Ownership, overlap, worker, and teardown details |
 | `compressed-streams` | Codec exception translation and digest verification |
 
 ## Requirements

@@ -2,9 +2,10 @@
 
 **In one minute.** A reader belongs to one thread at a time, unless it was opened with
 `concurrent_operations=True`. Then many threads can look members up and read them at
-once, each on a stream of its own. A *pass* (`stream_members()`, `extract_all()`,
-`verify_all()`) has the reader to itself in both modes. `close()` never waits: running
-calls stop at their next check, and the last one out releases the file. `ReaderState`
+once, each on a stream of its own. A *pass* has the reader to itself in both modes:
+`stream_members()`, `extract_all()`, `verify_all()`, and on a `streaming=True` reader
+also iteration and `members_report()`. `close()` never waits: running calls stop at
+their next check, and the last one out releases the file. `ReaderState`
 (`internal/reader_state.py`) decides all of this and does no I/O. The guide's [readers
 and members](../guide/04-readers-and-members.md#who-may-call-what-and-who-closes) page
 draws the states, and users read
@@ -31,7 +32,7 @@ Everything else on this page describes how it works today and may change.
 | Guarantee | Why |
 | --- | --- |
 | A pass has the reader to itself, with or without the flag. Beside it, `open()`, `read()`, `get()`, `members()`, `members_report()`, iteration and a second pass raise `ArchiveyUsageError`, from the loop body, a callback or another thread, and the pass goes on | The same code gives the same result on every format. On some formats the call would work and on others it would move the pass's decoder |
-| A pass that reads data does not start beside a running call or an open stream from `open()`. `extract_all()` checks before it creates anything | The same rule from the other side |
+| No pass starts beside a running call, and `stream_members()`, `extract_all()` and `verify_all()` do not start beside an open stream from `open()`. `extract_all()` checks before it creates anything | The same rule from the other side |
 | `format`, `info`, `cost`, `diagnostics`, `member in reader` and `members_report_if_available()` work beside a pass, and `close()` too | They read nothing the pass is using, and a program needs them to show progress and to stop |
 | Moving a pass on closes the stream it gave before, and a later call on that stream raises `ArchiveyUsageError`. If another thread is in a call on that stream, the pass raises `ArchiveyUsageError` and ends | A pass reads forward once, so an old stream has nothing left to read from |
 | **What nothing refers to never blocks a call.** A pass left with `break`, or a stream never closed, is collected before archivey refuses a call because of it, on every Python | Otherwise the refusal would depend on when the garbage collector ran |
@@ -51,12 +52,14 @@ Everything else on this page describes how it works today and may change.
 
 | Guarantee | Why |
 | --- | --- |
-| A function the caller passed (`on_diagnostic`, `on_progress`, `on_source_read`, a password provider, `members=`, `filter=`, a logging handler) runs on the thread whose call needs it, before that call returns. Archivey never calls it from a thread it started. The one exception is a stream or pass the caller dropped without closing: Python closes it on whatever thread frees it | Code that uses thread-local state, a GUI or a database connection breaks on a foreign thread |
-| Inside one, the reader's metadata is readable and `close()` works. A call that reads the archive raises `ArchiveyUsageError` | The call around it holds the reader, so reading would deadlock or move its position |
+| A function the caller passed (`on_diagnostic`, `on_progress`, `on_source_read`, a password provider, `members=`, `filter=`) runs on the thread whose call needs it, before that call returns. Archivey never calls it from a thread it started. The one exception is a stream or pass the caller dropped without closing: Python closes it on whatever thread frees it | Code that uses thread-local state, a GUI or a database connection breaks on a foreign thread |
+| Inside one, the reader's metadata is readable and the reader's `close()` works. A call that reads the archive raises `ArchiveyUsageError`, and so does the `close()` of a member stream: to stop the call, close the reader | The call around it holds the reader, so reading would deadlock or move its position |
 | One password request runs at a time per reader. A thread that needs another waits. A provider that reads the same reader raises instead of deadlocking, also through `asyncio.to_thread` or a copied context | A provider usually asks a person, and two prompts at once help nobody |
 
 ## 1. Limits worth knowing
 
+- **A logging handler can run on a thread of archivey's.** The thread that feeds the
+  volumes of a RAR set to `unrar` logs at DEBUG when it cannot remove a temporary file.
 - **A plain helper thread cannot be recognised.** A password provider that starts a bare
   `threading.Thread`, lets it read the same reader and waits for it, deadlocks. Archivey
   sees an independent worker, which rightly waits for its turn.
@@ -85,22 +88,27 @@ build that fails publishes nothing, and the next caller, or a waiting one, build
 last lease to go runs the teardown, once and with no retry. The module docstring of
 `reader_state.py` has the state diagram.
 
-**`close()` beside a running call.** Each stream has a *call claim* that no call waits
-for. A close that finds a stream in a call leaves the inner close to that call's way
-out. A pass suspended at a `yield` is wound down by the `close()`: the last stream it
-gave, then the pass's own resources, then other open streams, then the archive. Every
-step runs even when an earlier one fails. Two failures come out as an `ExceptionGroup`.
-An interrupted `close()` leaves its step to the next one, or to the collection of the
-pass.
+**`close()` beside a running call.** Each stream has a *call claim*. No call waits for
+it, except a pass moving on, which waits for a close of its current stream that is
+already under way. A close that finds a stream in a call leaves the inner close to that
+call's way out. A pass suspended at a `yield` is wound down by the `close()`: the last
+stream it gave, then the pass's own resources, then other open streams, then the
+archive. Every step runs even when an earlier one fails. Two failures come out as an
+`ExceptionGroup`. An interrupted `close()` leaves its step to the next one, or to the
+collection of the pass.
 
 **Closing one stream** on an idle reader is synchronous. From a callback inside a call
 of the same reader it raises, because that call may hold the shared handle. A stream the
 garbage collector frees inside such a call has its close queued until the call ends.
 
 **Locks.** Reader-state locks are taken in the order lifecycle and operation, member
-list, password, and none is held while a caller's function runs, a key is derived or a
-decoder works. The lock on a shared handle is a leaf: nothing else is taken under it.
-The walk lock that orders a listing is the exception. It stays held while a password
+list, password, and none is held while a key is derived or a decoder works. No archivey
+lock at all is held while a caller's function runs, a stream's state lock and a shared
+handle's lock included, except the stream's call claim, which no callback can wait for.
+A stream lets go of its state lock before it closes its inner stream, cleans up in the
+format's reader or gives its lease back, because each of these may take a handle lock or
+record a diagnostic. The lock on a shared handle is a leaf: nothing else is taken under
+it. The walk lock that orders a listing is the exception. It stays held while a password
 provider answers for that listing.
 
 **What a format must do.** Archivey's own readers give each stream a view with a

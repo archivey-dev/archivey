@@ -335,9 +335,9 @@ caller comparing readers asks for (`logging` spec).
 
 No collector/reader/stream/backend/registry lock while calling handlers/callbacks.
 Callbacks MAY read snapshots; same-emitting-reader/stream operational reentry is
-rejected: the reader's operation gate raises `ArchiveyUsageError` (`concurrency.md`),
-and a re-entrant call that gets as far as emitting a diagnostic of its own raises
-`ArchiveyUsageError` from the collector; other readers OK.
+rejected: the reader's operation gate raises `ArchiveyUsageError`
+(`dev-docs/topics/concurrency.md`), and a re-entrant call that gets as far as emitting a
+diagnostic of its own raises `ArchiveyUsageError` from the collector; other readers OK.
 
 **Deduplication is a presentation concern; escalation is not.** Where a code is
 documented as recorded *at most once* per stream or per reader, that bound SHALL apply to

@@ -47,7 +47,7 @@ See `openspec/schemas/library/README.md` and the `rules:` / `context:` blocks in
 | Core dependencies | None (stdlib only) |
 | Optional extras | `[recommended]`, `[seekable]`, `[free-threaded]` and `[all]`, named for what they add, not for a format (member codecs are shared across containers), plus `[bzip3]`, whose library is in none of them. Compressed RAR data needs an outside program, `unrar` or `unar`, which no extra can supply (see `packaging-and-extras`) |
 | OS support | Linux, macOS, Windows |
-| Thread safety | One thread at a time by default. A reader opened with `concurrent_operations=True` takes member opens and reads from many threads; a pass over the archive still has the reader to itself, and `close()` never waits for another thread (see `reader-concurrency`). CI runs the concurrency tests on free-threaded CPython |
+| Thread safety | One thread at a time by default. A reader opened with `concurrent_operations=True` takes member opens and reads from many threads; a pass over the archive still has the reader to itself, and `close()` never waits for another thread (see `dev-docs/topics/concurrency.md`). CI runs the concurrency tests on free-threaded CPython |
 | Concurrency model | Synchronous API only (async is deferred, ADR 0005) |
 
 ## Capability map
