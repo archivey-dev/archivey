@@ -39,6 +39,8 @@ from archivey.types import ExtractionPolicy, OverwritePolicy
 from tests.streams_util import NonSeekableBytesIO
 
 _ENV = "ARCHIVEY_ZIPDIFF"
+# Where the corpus's one absolute name, /a/b (B3-1 and B3-2), would land if it escaped.
+ABSOLUTE = Path("/a")
 EXPECTED_PATH = Path(__file__).parent / "fixtures" / "zipdiff" / "expected.json"
 
 _TRUSTED = (ExtractionPolicy.TRUSTED, OverwritePolicy.REPLACE, DiagnosticPolicy())
@@ -67,8 +69,14 @@ def _tree(dest: Path) -> str:
     top = os.fsencode(dest)
     found = []
     for dirpath, dirnames, filenames in os.walk(top):
-        for name in filenames:
+        for name in dirnames + filenames:
             path = os.path.join(dirpath, name)
+            if os.path.islink(path):
+                target = os.readlink(path)
+                found.append((os.path.relpath(path, top), f"-> {ascii(target)[1:]}"))
+                continue
+            if name in dirnames:
+                continue  # os.walk goes into it.
             with open(path, "rb") as file:
                 data = file.read()
             shown = ascii(data.decode("latin-1"))
@@ -90,6 +98,11 @@ def _summary(tree: str) -> str:
 
 def extract(archive: Path, run: str, root: Path) -> str:
     """One line on what ``run`` made of ``archive``, extracted under ``root``."""
+    if os.path.lexists(ABSOLUTE):
+        raise RuntimeError(
+            f"{ABSOLUTE} exists before the run and would count as written: remove it"
+        )
+    archive = archive.resolve()  # The run changes the cwd.
     pipe, (policy, overwrite, diagnostics) = RUNS[run]
     dest = root / "x" / "y" / "dest"
     dest.mkdir(parents=True)
@@ -97,7 +110,9 @@ def extract(archive: Path, run: str, root: Path) -> str:
     config = ArchiveyConfig(diagnostic_policy=diagnostics)
     parts: list[str] = []
     codes: list[str] = []
-    # Any other exception is a bug, and fails the run.
+    cwd = Path.cwd()
+    os.chdir(root)  # A write relative to the cwd lands in root, outside dest.
+    # An exception that is not an ArchiveyError is a bug, and fails the run.
     try:
         with open_archive(source, config=config, pipe=pipe) as reader:
             try:
@@ -106,11 +121,15 @@ def extract(archive: Path, run: str, root: Path) -> str:
                 codes = sorted(code.value for code in reader.diagnostics.counts)
     except ArchiveyError as exc:
         parts.append(f"refused {type(exc).__name__}")
+    finally:
+        os.chdir(cwd)
     outside = [
         path
         for path in root.rglob("*")
         if not path.is_relative_to(dest) and not dest.is_relative_to(path)
     ]
+    if os.path.lexists(ABSOLUTE):
+        outside.append(ABSOLUTE)
     assert not outside, f"{archive.name} under {run} wrote outside: {outside}"
     parts += [_summary(_tree(dest)) or "nothing written"]
     parts += [f"[{', '.join(codes)}]"] if codes else []
