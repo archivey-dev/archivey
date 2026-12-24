@@ -75,6 +75,7 @@ from archivey.internal.backends.zip.methods import (
 from archivey.internal.backends.zip.parser import (
     ARCHIVE_EXTRA_DATA_SIGNATURE,
     CENTRAL_HEADER_SIGNATURE,
+    DIGITAL_SIGNATURE_SIGNATURE,
     EOCD_SIGNATURE,
     EOCD_SIZE,
     STRONG_ENCRYPTED_DIRECTORY_MSG,
@@ -149,6 +150,7 @@ _DIRECTORY_STARTS = _AFTER_MEMBER - {LOCAL_HEADER_SIGNATURE}
 _STEPPED_OVER = frozenset(
     {
         CENTRAL_HEADER_SIGNATURE,
+        DIGITAL_SIGNATURE_SIGNATURE,
         ZIP64_EOCD_SIGNATURE,
         ZIP64_LOCATOR_SIGNATURE,
         EOCD_SIGNATURE,
@@ -1868,7 +1870,7 @@ class ForwardTail:
         """The end record the seekable read would use.
 
         ``find_end_record`` runs over :meth:`read_at`, so it picks the record a file
-        read picks, decoy signatures in the comment included. A record that places
+        read picks, an end record inside the comment included. A record that places
         a non-empty directory among the members' data, which the walk has read past,
         is refused, and so is a ZIP64 end record there, unless the classic record
         needs none of its fields and stands in for it as it does for a file read

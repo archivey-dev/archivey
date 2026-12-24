@@ -123,6 +123,7 @@ from archivey.internal.trailing_scan import MAX_TRAILING_SCAN
 from archivey.internal.unix_mode import special_file_type
 from archivey.speedups import (
     BlockDecompress,
+    BrotliFactory,
     Crc16,
     LzhFactory,
     LzwFactory,
@@ -1660,6 +1661,8 @@ class ReaderContext:
         self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
     ) -> BlockDecompress | None: ...
     @overload
+    def speedup(self, name: Literal["brotli"]) -> BrotliFactory | None: ...
+    @overload
     def speedup(self, name: Literal["lzh"]) -> LzhFactory | None: ...
     @overload
     def speedup(self, name: Literal["lzw"]) -> LzwFactory | None: ...
@@ -2132,7 +2135,7 @@ class ReaderContext:
         any other stream format raises ``UnsupportedFeatureError``. For a method it
         changes nothing. One exception, as for a ZIP member: under rapidgzip, several
         zlib streams whose last trailer matches the Adler-32 of them all read as one
-        (``openspec/specs/seekable-decompressor-streams``).
+        (``dev-docs/formats/gzip.md`` §5).
 
         ``size`` is the decoded length when the format stores it. Raw LZMA1 may have
         no end marker and needs it then.
@@ -2768,6 +2771,8 @@ class CodecCall:
         self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
     ) -> BlockDecompress | None: ...
     @overload
+    def speedup(self, name: Literal["brotli"]) -> BrotliFactory | None: ...
+    @overload
     def speedup(self, name: Literal["lzh"]) -> LzhFactory | None: ...
     @overload
     def speedup(self, name: Literal["lzw"]) -> LzwFactory | None: ...
@@ -2878,9 +2883,9 @@ class CodecCall:
 
     def reopen_input(self) -> BinaryIO | None:
         """The decompressor's input opened again, for a decoder that must decode part
-        of it a second time: ``brotli`` fails the same way on damaged data and on
-        bytes after the end of a stream, and Brotli's handler tells the two apart by
-        decoding again up to the failure.
+        of it a second time: the ``brotli`` package fails the same way on damaged data
+        and on bytes after the end of a stream, and Brotli's handler tells the two apart
+        by decoding again up to the failure.
 
         - Each call gives a new, independent reader, which can seek.
         - Its offset 0 is the first byte fed to this decompressor, also for one built

@@ -64,6 +64,9 @@ from tests.conftest import (
     sevenzip_with_riscv,
 )
 from tests.corruption_util import raises_corruption_not_truncation
+from tests.streams_util import FailsOnce
+from tests.test_audit_sevenzip import _aes_encrypt
+from tests.test_sevenzip_parser_hardening import _archive, _coder, _header, _linear
 
 _FILES = {
     "alpha.txt": b"alpha\n" * 100,
@@ -3323,3 +3326,35 @@ def test_a_filter_over_an_encrypted_stream_does_not_read_the_padding(
             stream.read()
             stream.seek(998)
             assert stream.read() == payload[998:]
+
+
+@requires("cryptography")
+def test_a_seek_in_an_encrypted_member_that_raised_leaves_the_right_bytes_at_tell() -> (
+    None
+):
+    """A seek moves the ciphertext source, then reads the block before the target. When
+    that read raises, the cipher and the position are still the old ones."""
+    payload = random.Random(82).randbytes(400_000)  # past one read buffer
+    packed = _aes_encrypt(payload, "secret")
+    source = FailsOnce(
+        _archive(
+            packed,
+            _header(
+                # AES properties: NumCyclesPower 0, no salt, zero IV.
+                folders=[_linear([_coder(b"\x06\xf1\x07\x01", props=b"\x00")])],
+                coder_unpack_sizes=[[len(payload)]],
+                pack_sizes=[len(packed)],
+                names=["a"],
+                folder_crcs=[zlib.crc32(payload)],
+            ),
+        )
+    )
+    with open_archive(source, password="secret", seekable_members=True) as reader:
+        (member,) = reader.members()
+        with reader.open(member) as stream:
+            assert stream.read(100) == payload[:100]
+            source.arm()
+            with pytest.raises(OSError, match="failed once"):
+                stream.seek(300_000)
+            at = stream.tell()
+            assert stream.read(300) == payload[at : at + 300]

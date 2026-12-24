@@ -918,7 +918,7 @@ class ArchiveStructureContext(_JsonSafeContext):
     """A structure of a disk image or archive that is damaged or disagrees with
     another, which the read worked around (``ARCHIVE_STRUCTURE_INCONSISTENT``).
 
-    ``format`` is ``"dmg"`` or ``"7z"``. ``structure`` names it:
+    ``format`` is ``"dmg"``, ``"7z"`` or ``"zip"``. ``structure`` names it:
 
     - ``"code_signature"``: the UDIF code signature's range is outside the file or
       overlaps another structure. It is ignored; ``offset`` is where it says it starts.
@@ -950,6 +950,9 @@ class ArchiveStructureContext(_JsonSafeContext):
     - ``"folder_thread"``: HFS+ folders whose thread record is missing, unreadable, or
       names another parent or name than the folder record. Reported once per volume; the folder
       records decide the paths, and ``offset`` is the first such folder's catalog id.
+    - ``"end_record"`` (ZIP): the file holds two usable end of central directory
+      records, one inside the other's archive comment, so two tools can list
+      different members. ``offset`` is the one not used.
     - ``"start_header"`` (7z): the start header is zero, as 7-Zip leaves it when a
       write stops before it fills it in, so the end header was found by its position,
       as 7-Zip finds it: from the last pair of its first two bytes in the file's last
@@ -2077,7 +2080,7 @@ _INFO_LOG_CODES: frozenset[DiagnosticCode] = frozenset(
         DiagnosticCode.SALVAGE_UNAVAILABLE,
     }
 )
-"""Codes whose log record is INFO rather than WARNING (``logging`` spec).
+"""Codes whose log record is INFO rather than WARNING (``dev-docs/topics/logging.md``).
 
 ``STREAM_REWIND_REDECOMPRESSES`` and ``SOLID_OPEN_REDECOMPRESSES`` report the caller's
 access pattern, not the archive: the reason they are out of

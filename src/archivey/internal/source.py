@@ -89,6 +89,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol, cast
 
+from archivey.exceptions import ArchiveyError, ArchiveyUsageError
 from archivey.internal.arg_checks import raise_if_text_stream
 from archivey.internal.caller_stop import raise_recarried
 from archivey.internal.overrides import override
@@ -99,6 +100,7 @@ from archivey.internal.read_progress import LocalPartsReporter, SourceReadReport
 # without a lazy import.
 from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 from archivey.internal.streams.callers_source import from_source_callback
+from archivey.internal.streams.kept_errors import KeptError
 from archivey.internal.streams.streamtools import (
     DEFAULT_UNKNOWN_LENGTH_READ_STEP,
     ReadOnlyIOStream,
@@ -114,6 +116,7 @@ from archivey.internal.streams.streamtools import (
 from archivey.internal.streams.streamtools.binaryio import (
     OverReadError,
     ask_resume_offset,
+    is_stall_of,
     read_arrived,
     read_blocking,
     readinto_via_read,
@@ -301,6 +304,27 @@ class _ArrivedView(ReadOnlyIOStream):
             return self._source.read(-1)
         return self._source.read_arrived(n)
 
+    def read_ahead(self, need: int, n: int, /) -> bytes:
+        """At least ``need`` bytes, up to ``n``, of what has arrived; fewer only at the
+        end. A read that raises after an earlier one took bytes puts them back, so the
+        retry returns them."""
+        self._checkClosed()
+        data = self._source.read_arrived(n)
+        if len(data) >= need or not data:
+            return data
+        parts = [data]
+        got = len(data)
+        try:
+            while got < need and (part := self._source.read_arrived(n - got)):
+                parts.append(part)
+                got += len(part)
+        except BaseException:
+            self._source._put_back(b"".join(parts))
+            # The frame's own list goes first: the raise's traceback keeps it.
+            parts.clear()
+            raise
+        return b"".join(parts)
+
 
 class PipeView(ReadOnlyIOStream):
     """A forward-only view of a stream, for ``open_archive(pipe=True)``:
@@ -363,6 +387,12 @@ class PipeView(ReadOnlyIOStream):
                 inner.close()
         finally:
             super().close()
+
+
+def _read_directly(reader: BinaryIO) -> BinaryIO | None:
+    """The stream an :class:`ArchiveSource` over ``reader`` reads, under the view that
+    ``open_archive(pipe=True)`` puts on it."""
+    return reader._inner if isinstance(reader, PipeView) else reader
 
 
 class ArchiveSource(ReadOnlyIOStream):
@@ -502,6 +532,9 @@ class ArchiveSource(ReadOnlyIOStream):
         # A read raised and may have left the reader past ``_pos``: the next read
         # sends it back first (:meth:`_resync`).
         self._resync_due = False
+        # Set once a read of a non-seekable source raised and may have taken bytes:
+        # every later read raises this (:meth:`_refuse_after`).
+        self._refusal: KeptError | None = None
         # Only a non-seekable source replays a prefix; a seekable one is rewound instead.
         self._replay = None if seekable else bytearray()
         # Whether a peek met the end of a non-seekable source: the replay prefix then
@@ -843,9 +876,12 @@ class ArchiveSource(ReadOnlyIOStream):
 
     def _raise_if_stopped(self) -> None:
         """Raise what ``on_source_read`` raised before the next source I/O, so a read
-        after a stop never waits on or reads the caller's source."""
+        after a stop never waits on or reads the caller's source. The same for the
+        refusal after a read that lost its place (:meth:`_refuse_after`)."""
         if self._reporter is not None:
             self._reporter.raise_if_stopped()
+        if self._refusal is not None:
+            self._refusal.raise_again()
 
     def raise_if_read_stopped(self) -> None:
         """Raise again what ``on_source_read`` raised, if it has; nothing when unset.
@@ -1142,9 +1178,8 @@ class ArchiveSource(ReadOnlyIOStream):
         """
         replay = self._replay
         assert replay is not None
-        if self._reporter is not None:
-            # Replayed bytes are not reported, but a stop holds for them too.
-            self._reporter.raise_if_stopped()
+        # Replayed bytes are not reported, but a stop holds for them too.
+        self._raise_if_stopped()
         if n >= len(replay):
             # The whole prefix: one copy, where a slice would copy it twice.
             head = bytes(replay)
@@ -1188,8 +1223,9 @@ class ArchiveSource(ReadOnlyIOStream):
         return data
 
     def _put_back(self, taken: bytes) -> None:
-        """Undo :meth:`_take_replayed` for ``taken``, when the source read after it
-        raised: a read that raises returns nothing, so the retry starts with them."""
+        """Undo :meth:`_take_replayed`, or :meth:`read_arrived`, for ``taken``, when the
+        source read after it raised: a read that raises returns nothing, so the retry
+        starts with them."""
         replay = self._replay
         assert replay is not None
         replay[:0] = taken
@@ -1280,16 +1316,52 @@ class ArchiveSource(ReadOnlyIOStream):
         returned, or a buffer's raw reads before the one that failed. The seek waits
         for the next read: on a decompressing source a seek back decodes again up to
         ``_pos``, which an interrupt on its way to the caller, or a read nobody
-        retries, must not pay for. A source that cannot seek gives back what it can
-        instead (:meth:`_drain`, :meth:`_put_back`). A stop from ``on_source_read`` is
-        left alone: no call after it touches the caller's source.
+        retries, must not pay for. A source that cannot seek refuses to read on
+        (:meth:`_refuse_after`). A stop from ``on_source_read`` is left alone: no call
+        after it touches the caller's source.
         """
-        if (
-            self._seekable
-            and self._reader is not None
-            and not from_source_callback(exc)
-        ):
+        if not self._seekable:
+            self._refuse_after(exc)
+        elif self._reader is not None and not from_source_callback(exc):
             self._resync_due = True
+
+    def _refuse_after(self, exc: BaseException) -> None:
+        """After a read of a source that cannot seek raised ``exc``, refuse every later
+        read, unless the read is known to have taken nothing that is not given back.
+
+        The source may have moved before it raised. A stream over a socket can raise
+        with part of a read consumed, and an ``io.BufferedReader`` drops the pieces of a
+        read whose next piece raised. Nothing tells how far it moved, so a read that
+        went on could return bytes from the wrong place.
+
+        A read goes on after the source answered ``None``, which says that nothing was
+        ready (:class:`_GatheringReader` gives back what came before it), and over
+        archivey's own stream, whose next read starts at its position or raises. Not
+        after a ``BlockingIOError`` that the source raised: a buffer over a raw stream
+        that raised it has dropped what it had gathered.
+
+        A verdict on the data is raised again as it is. It comes from archivey's own
+        stream under this one (a nested archive's data that ends early), and says more
+        than that this source cannot be read on.
+        """
+        if self._refusal is not None or self._reader is None:
+            return
+        read = _read_directly(self._reader)
+        if (
+            is_stall_of(exc, read)
+            or from_source_callback(exc)
+            or isinstance(read, ArchiveStreamImpl)
+        ):
+            return
+        if isinstance(exc, ArchiveyError):
+            self._refusal = KeptError.of(exc)
+            return
+        refusal = ArchiveyUsageError(
+            "this source cannot be read on: a read of it failed and may have taken "
+            "bytes, and it cannot seek back to them"
+        )
+        refusal.__cause__ = exc
+        self._refusal = KeptError.of(refusal)
 
     def _seek_back(self) -> None:
         """Send the reader back to ``_pos`` before a read, after one that raised. A
@@ -1313,8 +1385,8 @@ class ArchiveSource(ReadOnlyIOStream):
             # A stop holds before any I/O, and at the end too, as in ``read`` (inlined,
             # as there: every read of an archive pays for this method's calls).
             reporter = self._reporter
-            if reporter is not None:
-                reporter.raise_if_stopped()
+            if reporter is not None or self._refusal is not None:
+                self._raise_if_stopped()
             # Views released on return: see try_readinto.
             with memoryview(b) as outer, outer.cast("B") as whole:
                 limit = len(whole)
@@ -1387,11 +1459,11 @@ class ArchiveSource(ReadOnlyIOStream):
         seekable source is rewound instead of replayed, so this refuses there rather
         than growing a buffer nobody drains.
         """
+        _check_peek_range(n, start)
+        replay = self._replay
+        if replay is None:
+            raise io.UnsupportedOperation("peek: the source is seekable; rewind it")
         try:
-            _check_peek_range(n, start)
-            replay = self._replay
-            if replay is None:
-                raise io.UnsupportedOperation("peek: the source is seekable; rewind it")
             # A stop holds for bytes the prefix already holds, as in ``_take_replayed``.
             self._raise_if_stopped()
             missing = n - len(replay)
@@ -1409,8 +1481,10 @@ class ArchiveSource(ReadOnlyIOStream):
                 if len(chunk) < missing:
                     self._peek_met_end = True
             return bytes(replay[start:n])
-        except Exception as exc:
-            raise_recarried(exc)
+        except BaseException as exc:
+            self._resync(exc)
+            if isinstance(exc, Exception):
+                raise_recarried(exc)
             raise
 
     def read_arrived(self, n: int) -> bytes:
@@ -1424,14 +1498,14 @@ class ArchiveSource(ReadOnlyIOStream):
         writer that keeps a pipe open. ``None`` from the source raises
         ``BlockingIOError``, as :meth:`read` does.
         """
+        if n < 0:
+            raise ValueError("read size must be non-negative")
+        replay = self._replay
+        if replay is None:
+            raise io.UnsupportedOperation(
+                "read_arrived: the source is seekable; read() is already complete"
+            )
         try:
-            if n < 0:
-                raise ValueError("read size must be non-negative")
-            replay = self._replay
-            if replay is None:
-                raise io.UnsupportedOperation(
-                    "read_arrived: the source is seekable; read() is already complete"
-                )
             self._raise_if_stopped()
             if n == 0:
                 return b""
@@ -1442,17 +1516,20 @@ class ArchiveSource(ReadOnlyIOStream):
             if self._progress is not None:
                 self._progress.read(self._pos, len(data), at_end=not data)
             return data
-        except Exception as exc:
-            raise_recarried(exc)
+        except BaseException as exc:
+            self._resync(exc)
+            if isinstance(exc, Exception):
+                raise_recarried(exc)
             raise
 
     def arrived_view(self) -> io.RawIOBase:
-        """A raw stream over :meth:`read_arrived`, for a ``BufferedReader`` to fill from.
+        """A raw stream over :meth:`read_arrived`, for a buffer to fill from.
 
         Non-seekable only. The view does not own this source: closing it leaves
-        the source open. A ``BufferedReader`` over it keeps its full-count
-        ``read(n)``, because the buffer gathers until it has ``n`` bytes or reaches
-        the end. Only its fills stop waiting for bytes nobody asked for yet.
+        the source open. A buffer over it (``ReadAheadStream`` with ``fill_arrived``)
+        keeps its full-count ``read(n)``, because :meth:`_ArrivedView.read_ahead`
+        gathers until it has ``n`` bytes or reaches the end. Only its fills stop
+        waiting for bytes nobody asked for yet.
         """
         if self._replay is None:
             raise io.UnsupportedOperation("arrived_view: the source is seekable")
@@ -1472,11 +1549,11 @@ class ArchiveSource(ReadOnlyIOStream):
         already held: past it the answer is empty, and a caller cannot tell that from
         the end of the source.
         """
+        _check_peek_range(n, start)
+        replay = self._replay
+        if replay is None:
+            raise io.UnsupportedOperation("peek: the source is seekable; rewind it")
         try:
-            _check_peek_range(n, start)
-            replay = self._replay
-            if replay is None:
-                raise io.UnsupportedOperation("peek: the source is seekable; rewind it")
             self._raise_if_stopped()
             missing = n - len(replay)
             if missing > 0:
@@ -1491,8 +1568,10 @@ class ArchiveSource(ReadOnlyIOStream):
                         self._pos + len(replay), len(chunk), at_end=not chunk
                     )
             return bytes(replay[start:n])
-        except Exception as exc:
-            raise_recarried(exc)
+        except BaseException as exc:
+            self._resync(exc)
+            if isinstance(exc, Exception):
+                raise_recarried(exc)
             raise
 
     def held_rest(self) -> bytes | None:
@@ -1509,9 +1588,10 @@ class ArchiveSource(ReadOnlyIOStream):
     @override
     def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
         self._checkClosed()
+        if not self._seekable:
+            # Before the ``try``: the source is not touched, so it can be read on.
+            raise io.UnsupportedOperation("seek")
         try:
-            if not self._seekable:
-                raise io.UnsupportedOperation("seek")
             pos = self._pos
             if pos != self._seek_target:
                 self._reached = max(self._reached, pos)
@@ -1526,8 +1606,11 @@ class ArchiveSource(ReadOnlyIOStream):
             self._pos = self._seek_target = self._stream().seek(offset, whence)
             self._resync_due = False
             return self._pos
-        except Exception as exc:
-            raise_recarried(exc)
+        except BaseException as exc:
+            # A seek that raised may have moved the source part of the way.
+            self._resync(exc)
+            if isinstance(exc, Exception):
+                raise_recarried(exc)
             raise
 
     @override

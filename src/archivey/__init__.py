@@ -324,6 +324,7 @@ def _bind_annotation_names() -> None:
     """
     import archivey.exceptions as exceptions_module
     import archivey.types as types_module
+    from archivey.detection_cost import TierSkip
     from archivey.diagnostics import Diagnostic, ExtractionReport
     from archivey.types import ArchiveFormat, MemberType, MissingComponent
 
@@ -334,6 +335,7 @@ def _bind_annotation_names() -> None:
             ArchiveFormat,
             MemberType,
             MissingComponent,
+            TierSkip,
         ),
         types_module: (Diagnostic,),
     }

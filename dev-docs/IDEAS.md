@@ -156,19 +156,14 @@ Each idea carries a status:
   by its own sizes when the next header confirms them, and its member is listed with
   `MEMBER_HEADER_DAMAGED` (`salvage-step-1`). For damage a size cannot cross,
   `ArchiveyConfig(salvage=SalvageLimits())` searches for the next valid header in TAR,
-  CPIO, ar, RAR and 7z and lists every member it finds, flagged. In bzip2 and xz streams
-  it also restarts the decoder past a damaged block: a TAR, CPIO or ar walk goes on in
-  the segments after it, and a single-file stream lists each as a member
-  (`data.txt.segment-0002`). Not built yet: segments for other compressed streams, and
-  the later steps.
+  CPIO, ar, RAR and 7z and lists every member it finds, flagged. In gzip, lzip, bzip2
+  and xz streams it also restarts the decoder past a damaged member or block: a TAR,
+  CPIO or ar walk goes on in the segments after it, and a single-file stream lists each
+  as a member (`data.txt.segment-0002`). Not built yet: segments for other compressed
+  streams, and the later steps.
 
 ## Performance
 
-- **Batch small members into one `unrar` call.** *Open idea.* A non-solid
-  `stream_members()` pass spawns one `unrar` per member, about 5 ms each. Small adjacent
-  members could share a process and be split by size, as the solid path already does.
-  This needs a measured threshold and a spec change, because `format-rar` forbids
-  multiple member paths per call today.
 - **zstd frame index from frame headers.** *Open idea.* zstd seeks from frame starts a
   forward read has reached, and from the seekable format's seek table. A multi-frame file
   with no table (`pzstd`) could have its frames found by walking frame and block headers,
