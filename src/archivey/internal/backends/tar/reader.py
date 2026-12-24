@@ -30,8 +30,9 @@ After a full walk, :meth:`TarReader._verify_tar_eof` checks the end, from the
   member → ``ARCHIVE_EOF_MARKER_MISSING`` (``expected_marker="second_zero_block"``).
   With no member before the zero block it is ``CorruptionError``, so a file that is
   not a tar does not open as an empty one.
-- A non-zero byte within ``_MAX_TRAILING_SCAN`` bytes of a complete trailer, or of a
-  damaged second trailer block → ``ARCHIVE_TRAILING_DATA``. Zero padding passes.
+- A non-zero byte within ``_MAX_TRAILING_SCAN`` bytes (``_MAX_CHECKSUM_SCAN`` inside a
+  compressor that can carry a checksum) of a complete trailer, or of a damaged second
+  trailer block → ``ARCHIVE_TRAILING_DATA``. Zero padding passes.
 - A ``DIRTYPE`` header with a size as the last member, the walk stopped on a zero block
   inside the span that size declares → ``MEMBER_DATA_IGNORED`` naming the directory:
   the declared blocks, if there, were read as the marker and hid the members behind

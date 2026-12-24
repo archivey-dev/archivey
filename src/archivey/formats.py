@@ -2305,8 +2305,8 @@ class SequentialReader(FormatReader):
 
     link_target_in_data: ClassVar[bool] = False
     """``True`` when a symlink's target is its data (CPIO). archivey reads it while
-    walking, up to 4096 bytes, drops NULs at its end, and decodes it as UTF-8, with
-    ``surrogateescape`` for other bytes. A longer one, or one that does not match the
+    walking, up to 4096 bytes, drops NULs at its end, and decodes it as
+    :meth:`ReaderContext.decode_name` does. A longer one, or one that does not match the
     span's digests, is reported and left unset."""
 
     data_on_demand: ClassVar[bool] = False

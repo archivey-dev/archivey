@@ -54,6 +54,24 @@ def test_a_mistyped_scheme_does_not_print_the_password(
     assert "pw@" not in err and "s3cr3t" not in err
 
 
+@pytest.mark.parametrize(
+    "arg",
+    [
+        "zip://x::htps://user:pw@host/a.zip",
+        "zip://x::htps://host/a.zip?sig=s3cr3t",
+        "simplecache::zip://x::htps://user:pw@host/a.zip?sig=s3cr3t",
+    ],
+)
+def test_a_mistyped_scheme_later_in_a_chain_is_an_error_without_its_secrets(
+    arg: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pytest.importorskip("fsspec")
+    assert main(["list", arg]) != EXIT_OK
+    err = capsys.readouterr().err
+    assert "htps://host/a.zip" in err and "unknown protocol 'htps'" in err
+    assert "pw@" not in err and "s3cr3t" not in err
+
+
 def test_an_os_error_naming_a_local_path_is_shown_with_forward_slashes() -> None:
     exc = FileNotFoundError(errno.ENOENT, "No such file", "dir/sub/../a.zip")
     assert "'dir/sub/../a.zip'" in _format_os_error(exc)

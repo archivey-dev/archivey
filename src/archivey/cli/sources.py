@@ -124,11 +124,19 @@ def _is_registered(protocol: str) -> bool:
     return protocol in known_implementations or protocol in registry
 
 
+def _label_without_queries(arg: str) -> str:
+    """:func:`url_label` for an argument with a mistyped scheme, cut at the ``?`` of each
+    link. :func:`display_url` cuts it only for ``http`` and ``https``, and ``htps`` is
+    neither, while a signed URL carries its secret in the query."""
+    return "::".join(display_url(link).partition("?")[0] for link in arg.split("::"))
+
+
 def resolve_archive(arg: str) -> Any:
     """The source for the library: ``arg`` itself (a local path) or an ``OpenFile``.
 
     Raises :class:`~archivey.cli.errors.CliError` when ``arg`` is a URL candidate and
-    fsspec or the backend its protocol needs is missing. Other errors from setting up
+    fsspec or the backend its protocol needs is missing, or a later link of a chain has
+    a protocol fsspec does not know. Other errors from setting up
     the ``OpenFile`` (a chain's archive or cache file system reads the remote object)
     propagate, as the same errors do during later reads.
     """
@@ -138,13 +146,20 @@ def resolve_archive(arg: str) -> Any:
     if protocol is None or os.path.lexists(arg):
         return arg
     label = url_label(arg)
-    fsspec = _import_fsspec(label)
+    # Without fsspec nothing tells whether the scheme is mistyped.
+    fsspec = _import_fsspec(_label_without_queries(arg))
     if not _is_registered(protocol):
         # A mistyped scheme (``htps://``) is a path that does not exist. The message
         # that says so names the argument, as given or as ``Path`` folds its ``//``.
-        label = label.partition("?")[0]
+        label = _label_without_queries(arg)
         _run.redactions.update({arg: label, str(Path(arg)): label})
         return arg
+    for link in arg.split("::")[1:]:
+        later = first_protocol(link)
+        if later is not None and not _is_registered(later):
+            # Not a local path, since the first protocol is known; fsspec raises a
+            # bare ``ValueError`` for it.
+            raise CliError(f"{_label_without_queries(arg)}: unknown protocol {later!r}")
     begin_remote(arg)
     try:
         # url_to_fs and OpenFile rather than fsspec.open: fsspec 2024.2 open()

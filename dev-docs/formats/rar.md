@@ -1391,7 +1391,9 @@ two signals:
 | exit 10, named open | `CorruptionError` | "no files matched" — **also suppressed** when archivey has a hash, and the read then fails from the fused length check as `TruncatedError` instead, which is the observable difference |
 | exit 8 | `ResourceUnavailableError` | `unrar` could not allocate, most often the dictionary: no verdict on the data, so it holds with or without a hash |
 | exit 0 or 1 | pass | |
-| negative | pass | archivey terminated the process on an early close |
+| 255 after end of file | `ReadError` | `unrar` caught SIGINT or SIGTERM: something outside archivey stopped it |
+| negative (a signal) before end of file | pass | archivey terminated the process on an early close |
+| negative (a signal) after end of file | `ResourceUnavailableError` for SIGKILL, else `ReadError` | Something outside ended `unrar`, or it crashed (`signal_exit_error`) |
 
 Mapping runs on the completing (empty) read as well as on close, so a fault surfaces from
 `read()` rather than only from `close()`. Independently of the exit code, every RAR member

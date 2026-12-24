@@ -199,7 +199,8 @@ On a plain tar from a pipe, that buffer fills from what has arrived
 (`ArchiveSource.arrived_view`), while its own reads still gather a whole block. So a
 short tar whose writer keeps the pipe open opens at once, and its members can be read.
 The listing still waits at its end: the trailing-data scan reads up to 1 MiB past the
-trailer (4 MiB when compressed), so it waits for more bytes or for the end of the source
+trailer (4 MiB through gzip, bzip2, xz, zstd, LZ4, lzip or zlib), so it waits for more
+bytes or for the end of the source
 ([`docs/formats.md`](../../docs/formats.md#tar-and-compressed-tar)). A compressed tar
 from a pipe fills the same buffer from what the codec has decoded of what has arrived
 (`fill_arrived`, through the codec stream's `read_ahead`), so it opens at once too

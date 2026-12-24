@@ -715,8 +715,9 @@ Some formats behave differently from a pipe:
   wrong password or a member with no size, that member and every later member with data raise.
   Closing the reader can leave a read of the source pending, so give a socket a timeout, or call
   `shutdown()` on it before you close it.
-- **TAR** reads up to 1 MiB past the end of the archive (4 MiB when compressed) to check for
-  trailing data, so the listing ends only when the sender closes the pipe.
+- **TAR** reads up to 1 MiB past the end of the archive (4 MiB through gzip, bzip2, xz, zstd, LZ4,
+  lzip or zlib) to check for trailing data, so the listing ends only when the sender closes the
+  pipe.
 - **Compressed files** are decoded from what has arrived. bzip2 and bzip3 decode only whole blocks
   (about 900 kB, and 16 MiB by default), mozlz4 decodes only once the whole file has arrived, and
   `open_archive` on a file of a few KiB waits for the pipe to close. Close the sending side when
