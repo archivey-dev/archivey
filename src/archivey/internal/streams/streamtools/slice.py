@@ -36,6 +36,7 @@ from typing import BinaryIO, Protocol
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools.base import ReadOnlyIOStream
 from archivey.internal.streams.streamtools.binaryio import (
+    _BLOCKING_READ_MESSAGE,
     ask_resume_offset,
     is_seekable,
     read_exact,
@@ -302,6 +303,9 @@ class SlicingStream(ReadOnlyIOStream):
                     data = read_exact(self._stream, n)
                 else:
                     data = self._stream.read(n)
+                    if data is None:
+                        # As ``read_blocking``, inline: this is every member's read.
+                        raise BlockingIOError(_BLOCKING_READ_MESSAGE)
             except BaseException:
                 # A read that raised may have moved the handle all the same: the next
                 # read seeks back to this view's position rather than trust it. A

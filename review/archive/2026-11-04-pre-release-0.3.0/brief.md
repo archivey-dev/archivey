@@ -1,7 +1,7 @@
 # Brief — pre-release bug sweep for 0.3.0
 
 Commissioned 2026-11-04 against `main` @ `f3d1b616`. Conventions inherited from
-[`../README.md`](../README.md). Not repeated here.
+[`../README.md`](../../README.md). Not repeated here.
 
 ## The ask
 
