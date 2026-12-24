@@ -330,7 +330,7 @@ boundary-spanning members. Incomplete/out-of-order sets SHALL raise
 `UnsupportedFeatureError` or a truncated/corrupt error — never a partial result
 presented as complete. A RAR set with volumes missing (first, middle or last) lists
 the members the volumes present hold and then raises `TruncatedError`, the channel a
-cut file uses (`format-rar`).
+cut file uses (RAR's handbook page, "Missing volume rules").
 
 An explicitly passed sequence gets no discovery, so it SHALL be required to name the
 parts of one archive, and a sequence mixing two sets SHALL raise
@@ -967,8 +967,8 @@ in-flight chunk. Non-file members yield `None`, except a directory that declares
 (see "stream_members yields a stream for exactly the members open() reads").
 
 `file_copy_streams=False` SHALL also yield `None` for a `FILE` member that the archive
-stores as a copy of an earlier member (`extra["is_file_copy"]`; only `format-rar` has
-them), and the pass SHALL keep nothing for such copies. The copy's bytes and digests are
+stores as a copy of an earlier member (`extra["is_file_copy"]`; only RAR5 has them), and
+the pass SHALL keep nothing for such copies. The copy's bytes and digests are
 those of its source, `link_target_member`. The default yields the copy's bytes. A value
 that is not a `bool` SHALL raise `ArchiveyUsageError` at the call.
 
@@ -1101,8 +1101,9 @@ stored as `/a` (`tar -P` writes both), and so is a `..` that climbs out of the r
 link to it; `safe-extraction`). Absolute and `..`-escaping symlink targets stay
 unresolved (`None`; open → `LinkTargetNotFoundError`); the escape test runs on the
 collapsed form. A RAR file copy's source lookup keeps that escape test for its
-hardlink-style target (`format-rar`). A target without a final `/` is looked up
-under its bare and its `/`-suffixed spelling, since a directory's name ends in `/`.
+hardlink-style target (RAR's handbook page, "File copy rules"). A target without a final
+`/` is looked up under its bare and its `/`-suffixed spelling, since a directory's name
+ends in `/`.
 
 Follow chains recursively; detect cycles by **member id** (not name); no arbitrary
 depth limit. Missing target and cycle → `LinkTargetNotFoundError` (a `ReadError`).
