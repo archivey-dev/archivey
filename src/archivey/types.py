@@ -35,6 +35,7 @@ from archivey.exceptions import ArchiveyError
 from archivey.internal.dataclass_copy import copy_with
 from archivey.internal.open_names import (
     OpenName,
+    OpenValue,
     coerce_name,
     core_name,
     is_core_name,
@@ -344,6 +345,17 @@ class ArchiveFormat:
         return f"{self.container.value}.{self.stream.value}"
 
     @property
+    def outer_stream(self) -> StreamFormat | None:
+        """The compression around the whole file, which
+        :func:`~archivey.open_stream` removes: ``GZIP`` for a ``.gz`` and for a
+        ``.tar.gz``. ``None`` when there is none, as for a ZIP, whose members are
+        compressed one by one, or a plain TAR."""
+        from archivey.internal.format_args import outer_stream_format
+
+        stream = outer_stream_format(self)
+        return None if stream is StreamFormat.UNCOMPRESSED else stream
+
+    @property
     def display_name(self) -> str:
         """Human-readable name for this format, e.g. ``"ZIP"``, ``"TAR_GZ"``.
 
@@ -447,74 +459,59 @@ _FORMAT_NAMES: dict[ArchiveFormat, str] = {
 }
 
 
-class OptionalLibrary(StrEnum):
-    """An optional package archivey can decode with, by its import name.
+class OptionalLibrary(OpenName):
+    """A package that archivey or a plugin can decode with, by its import name.
 
-    :attr:`MissingComponent.name` holds one of these when the missing component is
-    one of archivey's own packages. A program (``unrar``) or a plugin's own module is
-    not a member.
+    A constant for each one archivey uses, or any other import name, such as a plugin's
+    (``OptionalLibrary("numpy")``). It is a string, equal to the plain one. Building
+    one checks the spelling only: whether archivey knows the package is checked when a
+    call uses it. ``archivey.core.list_known_libraries()`` lists the known ones.
+
+    :attr:`MissingComponent.name` holds one of the constants when the missing component
+    is one of archivey's own packages.
     """
 
-    PYPPMD = "pyppmd"
-    """PPMd members in 7z and ZIP."""
-    INFLATE64 = "inflate64"
+    __slots__ = ()
+    _listing: ClassVar[str] = "archivey.core.list_known_libraries() lists the packages"
+
+    PYPPMD: ClassVar[OptionalLibrary] = core_name("pyppmd")
+    """PPMd members in 7z and ZIP. archivey-speedups decodes them too, and is used
+    instead when it is installed and allowed."""
+    INFLATE64: ClassVar[OptionalLibrary] = core_name("inflate64")
     """Deflate64 members in ZIP and 7z."""
-    BROTLI = "brotli"
+    BROTLI: ClassVar[OptionalLibrary] = core_name("brotli")
     """Brotli streams and 7z members."""
-    LZ4 = "lz4"
+    LZ4: ClassVar[OptionalLibrary] = core_name("lz4")
     """LZ4 streams and 7z members."""
-    BACKPORTS_ZSTD = "backports.zstd"
+    BACKPORTS_ZSTD: ClassVar[OptionalLibrary] = core_name("backports.zstd")
     """Zstandard before Python 3.14."""
-    COMPRESSION_ZSTD = "compression.zstd"
+    COMPRESSION_ZSTD: ClassVar[OptionalLibrary] = core_name("compression.zstd")
     """Zstandard from Python 3.14, part of the standard library when the build has it."""
-    RAPIDGZIP = "rapidgzip"
+    RAPIDGZIP: ClassVar[OptionalLibrary] = core_name("rapidgzip")
     """The gzip, zlib, Deflate and bzip2 accelerator."""
-    CRYPTOGRAPHY = "cryptography"
+    CRYPTOGRAPHY: ClassVar[OptionalLibrary] = core_name("cryptography")
     """AES decryption in ZIP, 7z and RAR."""
-    COMPRESS_UTILS = "compress_utils"
+    COMPRESS_UTILS: ClassVar[OptionalLibrary] = core_name("compress_utils")
     """``compress-utils``: LZO1X in ``.lzo`` files and SquashFS images, and Snappy raw
     blocks in ``.sz`` files (chosen over cramjam when both are installed). archivey
     decodes both in Python without it, more slowly."""
-    BZIP3 = "bz3"
+    BZIP3: ClassVar[OptionalLibrary] = core_name("bz3")
     """The ``bzip3`` package (imported as ``bz3``): ``.bz3`` files."""
-    CRAMJAM = "cramjam"
+    CRAMJAM: ClassVar[OptionalLibrary] = core_name("cramjam")
     """Snappy raw blocks in ``.sz`` files. archivey decodes them in Python without it,
     more slowly."""
-    GOOGLE_CRC32C = "google_crc32c"
+    GOOGLE_CRC32C: ClassVar[OptionalLibrary] = core_name("google_crc32c")
     """``google-crc32c``: the CRC-32C of ``.sz`` files. archivey computes it in Python
     without it, more slowly."""
-    CRC32C = "crc32c"
+    CRC32C: ClassVar[OptionalLibrary] = core_name("crc32c")
     """``crc32c``: the CRC-32C of ``.sz`` files, used when ``google-crc32c`` is not
     installed."""
-    ARCHIVEY_SPEEDUPS = "archivey_speedups"
-    """``archivey-speedups``: Rust versions of decoders archivey otherwise runs in
-    Python: CAB's LZX, Unix ``compress`` (``.Z``), LZO, 7z's BCJ2, ARM64 and RISC-V
-    filters, traditional ZIP encryption, the CRC-16 of LHA archives, and the LZFSE
-    and LZVN of DMG images. They give the same bytes and the same errors, faster.
-    The package is not on PyPI yet; until it is installed, this switch changes
-    nothing."""
-
-
-OptionalLibraryStr = Literal[
-    "pyppmd",
-    "inflate64",
-    "brotli",
-    "lz4",
-    "backports.zstd",
-    "compression.zstd",
-    "rapidgzip",
-    "cryptography",
-    "compress_utils",
-    "compress-utils",
-    "bz3",
-    "cramjam",
-    "google_crc32c",
-    "google-crc32c",
-    "crc32c",
-    "archivey_speedups",
-    "archivey-speedups",
-]
-"""The values of :class:`OptionalLibrary`, for an argument that takes either spelling."""
+    ARCHIVEY_SPEEDUPS: ClassVar[OptionalLibrary] = core_name("archivey_speedups")
+    """``archivey-speedups``: archivey's own Rust decoders, faster and safer than the
+    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd, in a child process), and,
+    in place of Python decoders, CAB's LZX, Unix ``compress`` (``.Z``), LZO, 7z's BCJ2,
+    ARM64 and RISC-V filters, traditional ZIP encryption, the CRC-16 of LHA archives,
+    and the LZFSE and LZVN of DMG images. The results are the same either way."""
 
 
 BackendKindStr = Literal["reader", "codec", "library", "program"]
@@ -565,7 +562,8 @@ class MissingComponent:
     install_hint: str
     """For a package, the command that installs it, such as
     ``"pip install archivey[recommended]"``. For a program such as ``unrar``, the whole
-    message a read raises without it."""
+    message a read raises without it. Empty for a plugin package that is
+    installed and not loaded, or in use without the format asked for."""
 
     unlocks: tuple[str, ...] = ()
     """The codecs or features it enables, such as ``("ppmd",)``."""
@@ -598,7 +596,8 @@ class MissingComponent:
         For package entries only: a program entry's ``install_hint`` is already a
         complete message.
         """
-        # ``str()`` first: the repr of an OptionalLibrary member is the enum's.
+        # ``str()`` first: an OptionalLibrary's repr is its constant
+        # (``OptionalLibrary.LZ4``), not the quoted name.
         name = str(self.name)
         if self.reason:
             text = f"The {name!r} package is required for {purpose}, but {self.reason}."
@@ -615,8 +614,8 @@ class FormatSupport(Enum):
     FULL = "full"
     """The format can be read, with every optional codec and program it can use."""
     PARTIAL = "partial"
-    """Archives open and list, and members in the common methods read, but an optional
-    codec or program is missing."""
+    """Archives in the common methods open, list and read, but an optional codec or
+    program is missing."""
     NONE = "none"
     """The format cannot be read: its reader is missing, or for a single-file format,
     its only codec."""
@@ -774,81 +773,89 @@ class Verification(IntEnum):
     a 7z folder CRC, raises them all once it passes, read or not."""
 
 
-class CompressionAlgorithm(Enum):
+class CompressionAlgorithm(OpenValue):
     """A compression method or filter in a member's :class:`CompressionMethod` chain.
 
-    Later versions may add members, so treat the set as open-ended.
+    A constant for each one archivey names, or any other well-formed name, such as a
+    plugin's method (``CompressionAlgorithm("oodle")``). Later versions may add
+    constants. It is not a string: ``CompressionAlgorithm.XZ`` is unequal to ``"xz"``
+    and to ``StreamFormat.XZ``, because :attr:`FormatPolicy.exclude
+    <archivey.FormatPolicy.exclude>` takes both and they turn different things off.
+    ``value`` is the name as a string.
     """
 
-    STORED = "stored"
+    __slots__ = ()
+    _listing: ClassVar[str] = "The class's documentation lists the constants"
+
+    STORED: ClassVar[CompressionAlgorithm] = core_name("stored")
     """No compression."""
-    DEFLATE = "deflate"
-    DEFLATE64 = "deflate64"
-    BZIP2 = "bzip2"
-    LZMA = "lzma"
-    LZMA2 = "lzma2"
-    ZSTD = "zstd"
-    LZ4 = "lz4"
-    BROTLI = "brotli"
-    PPMD = "ppmd"
-    XZ = "xz"
+    DEFLATE: ClassVar[CompressionAlgorithm] = core_name("deflate")
+    DEFLATE64: ClassVar[CompressionAlgorithm] = core_name("deflate64")
+    BZIP2: ClassVar[CompressionAlgorithm] = core_name("bzip2")
+    LZMA: ClassVar[CompressionAlgorithm] = core_name("lzma")
+    LZMA2: ClassVar[CompressionAlgorithm] = core_name("lzma2")
+    ZSTD: ClassVar[CompressionAlgorithm] = core_name("zstd")
+    LZ4: ClassVar[CompressionAlgorithm] = core_name("lz4")
+    BROTLI: ClassVar[CompressionAlgorithm] = core_name("brotli")
+    PPMD: ClassVar[CompressionAlgorithm] = core_name("ppmd")
+    XZ: ClassVar[CompressionAlgorithm] = core_name("xz")
     """A complete ``.xz`` stream, with its own header and checks, as a ZIP member with
     method 95 stores it."""
-    BCJ = "bcj"
+    BCJ: ClassVar[CompressionAlgorithm] = core_name("bcj")
     """A filter that makes x86 executable code compress better. It does not compress
     by itself."""
-    BCJ2 = "bcj2"
+    BCJ2: ClassVar[CompressionAlgorithm] = core_name("bcj2")
     """7z's variant of ``BCJ``, which splits the code into four streams."""
-    DELTA = "delta"
+    DELTA: ClassVar[CompressionAlgorithm] = core_name("delta")
     """A filter that stores the difference between bytes a fixed distance apart. It
     does not compress by itself."""
-    SHRINK = "shrink"
+    SHRINK: ClassVar[CompressionAlgorithm] = core_name("shrink")
     """ZIP method 1, an LZW variant from PKZIP 1.x. No current tool writes it."""
-    IMPLODE = "implode"
+    IMPLODE: ClassVar[CompressionAlgorithm] = core_name("implode")
     """ZIP method 6, LZ77 with Shannon-Fano codes, from PKZIP 1.x. No current tool
     writes it."""
-    REDUCE = "reduce"
+    REDUCE: ClassVar[CompressionAlgorithm] = core_name("reduce")
     """ZIP methods 2 to 5, a byte predictor with an LZ77 layer, from PKZIP 0.9x. No
     current tool writes it."""
-    DCL_IMPLODE = "dcl_implode"
+    DCL_IMPLODE: ClassVar[CompressionAlgorithm] = core_name("dcl_implode")
     """ZIP method 10, the stream format of PKWARE's Data Compression Library (DCL),
     which is not the same as ``IMPLODE``. Old installers and games use it too."""
-    LZO = "lzo"
+    LZO: ClassVar[CompressionAlgorithm] = core_name("lzo")
     """Raw LZO1X with no header, as SquashFS stores a block. Not the ``.lzo`` file
     format, which is ``StreamFormat.LZOP``."""
-    LZX = "lzx"
+    LZX: ClassVar[CompressionAlgorithm] = core_name("lzx")
     """Microsoft's LZX, as cabinets store it: LZ77 with Huffman codes over a window
     of 32 KiB to 2 MiB."""
-    LZH = "lzh"
+    LZH: ClassVar[CompressionAlgorithm] = core_name("lzh")
     """LHA's LZ77 methods: with Huffman codes, ``-lh1-`` to ``-lh7-`` and their kin,
     and without, LArc's ``-lzs-`` and ``-lz5-``; and ARJ's methods 1 to 3.
     ``ArchiveMember.extra["lha.method"]`` or ``["arj.method"]`` names the exact
     method."""
-    ARJ_FAST = "arj_fast"
+    ARJ_FAST: ClassVar[CompressionAlgorithm] = core_name("arj_fast")
     """ARJ's method 4, "fastest": LZ77 with no Huffman codes."""
-    QUANTUM = "quantum"
+    QUANTUM: ClassVar[CompressionAlgorithm] = core_name("quantum")
     """Quantum, an older cabinet method. archivey lists its members but cannot read
     them."""
-    RAR = "rar"
+    RAR: ClassVar[CompressionAlgorithm] = core_name("rar")
     """RAR's own compression, any version. Not the same as ``ContainerFormat.RAR``,
     which is the archive format."""
-    LZW = "lzw"
+    LZW: ClassVar[CompressionAlgorithm] = core_name("lzw")
     """LZW as the Unix ``compress`` tool writes it, the method of a ``.Z`` file
     (``StreamFormat.UNIX_COMPRESS``)."""
-    BZIP3 = "bzip3"
+    BZIP3: ClassVar[CompressionAlgorithm] = core_name("bzip3")
     """bzip3's block-sorting compression, the method of a ``.bz3`` file
     (``StreamFormat.BZIP3``). Not the same as ``BZIP2``."""
-    SNAPPY = "snappy"
+    SNAPPY: ClassVar[CompressionAlgorithm] = core_name("snappy")
     """Snappy, the method of a ``.sz`` file (``StreamFormat.SNAPPY``)."""
-    LZFSE = "lzfse"
+    LZFSE: ClassVar[CompressionAlgorithm] = core_name("lzfse")
     """Apple's LZFSE, as macOS disk images (``ULFO``) store their data. A stream may
     hold LZVN blocks too, so excluding ``LZVN`` excludes LZFSE as well."""
-    LZVN = "lzvn"
+    LZVN: ClassVar[CompressionAlgorithm] = core_name("lzvn")
     """Apple's LZVN with no LZFSE framing, as HFS+ and APFS transparent compression
     stores a file (decmpfs types 7 and 8)."""
-    ADC = "adc"
+    ADC: ClassVar[CompressionAlgorithm] = core_name("adc")
     """Apple Data Compression, a small LZ77 that old disk images (``UDCO``) use."""
-    UNKNOWN = "unknown"
+    UNKNOWN: ClassVar[CompressionAlgorithm] = core_name("unknown")
     """A method archivey does not recognise. Listing still works."""
 
 
@@ -1607,7 +1614,8 @@ class ArchiveMember:
     """Raw Windows file-attribute bitmask, if recorded."""
 
     # compare=False: digests may be filled after first construction; equality is
-    # about the entry identity, not verification state (see archive-data-model).
+    # about the entry identity, not verification state (see
+    # dev-docs/topics/member-model.md).
     hashes: Mapping[HashAlgorithm, bytes] = field(default_factory=dict, compare=False)
     """Stored content digests keyed by :class:`HashAlgorithm` (values always ``bytes``).
 
@@ -1761,6 +1769,18 @@ class ArchiveMember:
     (``StreamCodec.checks_content``) or whose frames may each carry a check
     (``StreamCodec.checks_frames``). Only the listing's estimate of ``verifiable``
     reads it. Not part of the public contract."""
+
+    @override
+    def __getstate__(self) -> tuple[dict[str, object] | None, dict[str, object]]:
+        """The state of a pickle or a copy: the default one, a subclass's own
+        attributes included, but for ``_raw``, which belongs to the open reader and may
+        hold its locks and closures. The reader gives it back when the copy is
+        opened."""
+        attributes, slots = cast(
+            "tuple[dict[str, object] | None, dict[str, object]]",
+            object.__getstate__(self),
+        )
+        return attributes, {**slots, "_raw": None}
 
     # Mutable members are intentionally unhashable. ``@dataclass`` (``eq=True``, not
     # frozen) sets ``__hash__ = None``, which is what makes ``isinstance(m, Hashable)``
@@ -2113,8 +2133,12 @@ class ArchiveInfo:
     """Archive-level comment, if the format records one."""
 
     is_encrypted: bool
-    """Header-level encryption (7z, RAR5) — not per-member encryption (see
-    ``ArchiveMember.is_encrypted``)."""
+    """Whether the list of members itself is encrypted, so that listing the archive
+    needs the password: a 7z or RAR with encrypted headers, an encrypted disk image, an
+    encrypted makeself archive. ``False`` when only members' data is encrypted, in
+    every format. To know whether any member is, ask the members, which reads the whole
+    list: ``any(member.is_encrypted for member in archive.members())``. A streaming
+    reader has no ``members()``: check each member that ``stream_members()`` yields."""
 
     is_multivolume: bool
     """Whether the archive spans multiple volumes."""

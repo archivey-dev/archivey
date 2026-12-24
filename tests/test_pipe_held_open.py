@@ -19,6 +19,8 @@ before the close, and the flag catches it.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import bz2
 import gzip
 import io
@@ -43,7 +45,7 @@ from archivey import (
     open_archive,
     open_stream,
 )
-from archivey.types import ContainerFormat
+from archivey.types import ContainerFormat, StreamFormat
 from tests.conftest import requires, requires_zstd, zstd_backend
 from tests.streams_util import (
     brotli_declared_metablock_header,
@@ -299,6 +301,27 @@ def test_detect_format_does_not_wait_for_a_compressed_file_or_tar(
 ) -> None:
     _detects_without_waiting(compress(os.urandom(_NO_WAIT_SIZE)), bare)
     _detects_without_waiting(compress(_tar(_NO_WAIT_SIZE)), in_tar)
+
+
+def _uu(data: bytes) -> bytes:
+    lines = [binascii.b2a_uu(data[i : i + 45]) for i in range(0, len(data), 45)]
+    return b"begin 644 a.tar\n" + b"".join(lines) + b"`\nend\n"
+
+
+@pytest.mark.parametrize(
+    ("encode", "stream_format"),
+    [
+        pytest.param(_uu, StreamFormat.UU, id="uu"),
+        pytest.param(base64.encodebytes, StreamFormat.BASE64, id="base64"),
+    ],
+)
+def test_detect_format_does_not_wait_for_a_tar_in_text(
+    encode: Callable[[bytes], bytes], stream_format: StreamFormat
+) -> None:
+    """Text longer than every detection window and shorter than one decoder feed."""
+    payload = encode(_tar(25_000))
+    assert 33_000 < len(payload) < 64 * 1024
+    _detects_without_waiting(payload, ArchiveFormat(ContainerFormat.TAR, stream_format))
 
 
 @pytest.mark.parametrize("buffered", [False, True], ids=["raw", "buffered"])

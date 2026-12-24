@@ -15,15 +15,19 @@ import lzma
 import struct
 import subprocess
 import sys
+import tracemalloc
 import zlib
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from types import FrameType
+from typing import Any
 
 import pytest
 
 from archivey import MemberType, open_archive
 from archivey.config import ListingLimits
 from archivey.exceptions import (
+    CorruptionError,
     ResourceLimitError,
     TruncatedError,
     UnsupportedFeatureError,
@@ -34,6 +38,7 @@ from archivey.internal.backends.sevenzip import (
     reader as sevenzip_reader,
 )
 from archivey.internal.backends.sevenzip.parser import (
+    _MAX_SECTION_PROPERTIES,
     MAGIC_7Z,
     PlainHeader,
     SevenZipArchive,
@@ -44,8 +49,9 @@ from archivey.internal.backends.sevenzip.parser import (
 )
 from archivey.internal.backends.sevenzip.pipeline import plan_folder
 from archivey.internal.backends.sevenzip.reader import load_sevenzip_archive
-from tests.conftest import requires_binary
+from tests.conftest import requires_binary, run_7z
 from tests.corruption_util import raises_corruption_not_truncation
+from tests.memory_util import collector_paused
 
 _COPY = b"\x00"
 _DELTA = b"\x03"
@@ -678,6 +684,27 @@ def test_a_member_with_data_and_a_directory_mode_is_a_file(
     assert (tmp_path / "a").read_bytes() == _FILE_DATA
 
 
+@pytest.mark.parametrize(
+    ("attributes", "mode", "windows_attrs"),
+    [
+        pytest.param(0x0008_0020, None, 0x0008_0020, id="pinned"),
+        pytest.param(0x0040_0020, None, 0x0040_0020, id="recall-on-data-access"),
+        # INTEGRITY_STREAM shares its bit with the Unix extension.
+        pytest.param(0x0008_8020, None, 0x0008_8020, id="pinned-on-refs"),
+        pytest.param(0x81A4_8020, 0o644, 0x8020, id="unix-mode"),
+    ],
+)
+def test_windows_attrs_keep_the_bits_above_the_low_word(
+    attributes: int, mode: int | None, windows_attrs: int
+) -> None:
+    """7-Zip on Windows stores the whole attribute word of a file OneDrive keeps on the
+    device or in the cloud. The high word is left out only when it is a Unix mode."""
+    data = _copy_archive(["a.txt"], _attributes([attributes]))
+    with open_archive(io.BytesIO(data)) as reader:
+        (member,) = reader.members()
+    assert (member.mode, member.windows_attrs) == (mode, windows_attrs)
+
+
 def test_an_anti_bit_left_on_a_member_with_data_is_dropped() -> None:
     """``kEmptyStream`` repeated after ``kAnti`` moves the stream to the anti entry.
 
@@ -741,6 +768,292 @@ def test_a_stale_empty_file_bit_on_a_stream_less_member_is_dropped() -> None:
         assert members["b/"].type is MemberType.DIRECTORY
         assert members["c"].type is MemberType.FILE
         assert reader.read(members["c"]) == _FILE_DATA
+
+
+# ---------------------------------------------------------------------------
+# Repeated FilesInfo properties and header sections
+# ---------------------------------------------------------------------------
+
+_NAMES = 0x11
+_MTIME = 0x14
+_START_POS = 0x18
+_DUMMY = 0x19
+_TIME_A = 133_000_000_000_000_000  # 2022-06-18
+_TIME_B = 132_000_000_000_000_000  # 2019-04-17
+
+
+def _names(names: list[str]) -> bytes:
+    return _file_prop(
+        _NAMES, b"\x00" + b"".join(n.encode("utf-16le") + b"\x00\x00" for n in names)
+    )
+
+
+def _times(prop_id: int, values: list[int | None]) -> bytes:
+    """A time vector holding the values that are not ``None``."""
+    defined = [value is not None for value in values]
+    stored = b"".join(struct.pack("<Q", value) for value in values if value is not None)
+    return _file_prop(prop_id, b"\x00" + _bits(defined) + b"\x00" + stored)
+
+
+def _lines_run_by_parse(header: bytes) -> int:
+    """Python source lines ``parse_header_block`` runs: a cost with no clock in it."""
+    count = 0
+
+    def trace(_frame: FrameType, event: str, _arg: Any) -> Any:
+        nonlocal count
+        if event == "line":
+            count += 1
+        return trace
+
+    with collector_paused():
+        previous = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            parse_header_block(header)
+        except CorruptionError:
+            pass  # refusing the header is as good an answer as reading it
+        finally:
+            sys.settrace(previous)
+    return count
+
+
+def _peak_of_parse(header: bytes) -> int:
+    """The most memory a refused parse held, in bytes."""
+    tracemalloc.start()
+    try:
+        with pytest.raises(CorruptionError):
+            parse_header_block(header)
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+_COST_FILES = 400
+
+
+@pytest.mark.parametrize(
+    "repeated",
+    [
+        pytest.param(_file_prop(_ANTI, b""), id="anti"),
+        pytest.param(_file_prop(_EMPTY_FILE, b""), id="empty-file"),
+        pytest.param(
+            _file_prop(_EMPTY_STREAM, bytes(_COST_FILES // 8)), id="empty-stream"
+        ),
+        pytest.param(_times(_MTIME, [None] * _COST_FILES), id="mtime"),
+        pytest.param(_times(_START_POS, [None] * _COST_FILES), id="start-pos"),
+        pytest.param(_times(_ATTRIBUTES, [None] * _COST_FILES), id="attributes"),
+        pytest.param(_file_prop(_DUMMY, b""), id="dummy"),
+        pytest.param(None, id="files-info"),
+    ],
+)
+def test_a_repeated_file_property_does_not_walk_the_file_table_again(
+    repeated: bytes | None,
+) -> None:
+    """A property of a few bytes costs one pass over the declared files, however often
+    the header repeats it. An encoded header compresses the repeats away, so a pass
+    each time let a 5 KB archive hold ``open_archive`` for hours."""
+    repeats = 100
+
+    def header(times: int) -> bytes:
+        if repeated is None:
+            files = (b"\x05" + _num(_COST_FILES) + b"\x00") * times
+        else:
+            files = b"\x05" + _num(_COST_FILES) + repeated * times + b"\x00"
+        # A count may not pass the header's size, so an archive property pads it.
+        padding = b"\x02\x19" + _num(_COST_FILES) + bytes(_COST_FILES) + b"\x00"
+        return b"\x01" + padding + files + b"\x00"
+
+    once = _lines_run_by_parse(header(1))
+    many = _lines_run_by_parse(header(1 + repeats))
+    assert many - once < repeats * _COST_FILES // 4
+
+
+@pytest.mark.parametrize("all_defined", [False, True], ids=["bits", "all-defined"])
+def test_a_digest_list_longer_than_the_header_is_refused_before_it_is_built(
+    all_defined: bool,
+) -> None:
+    """The pack digests of 200,000 streams, with nothing left in the header for them:
+    refused by the count, not after a list of that many items."""
+    count = 200_000
+    sizes = b"\x09" + b"\x01" * count
+    header = b"\x01\x04\x06\x00" + _num(count) + sizes + b"\x0a"
+    # One CRC-32, or bits for all the streams but the last few.
+    header += b"\x01" + bytes(4) if all_defined else b"\x00" + bytes(count // 8 - 1)
+    # The sizes before the digests need a list too, so its peak is the measure.
+    without = _peak_of_parse(header[: header.index(b"\x0a")])
+    assert _peak_of_parse(header) < without + 4 * count
+
+
+def test_the_cost_of_a_file_table_grows_with_its_files() -> None:
+    """An ordinary header, each property once: twice the files, twice the work."""
+
+    def header(count: int) -> bytes:
+        return _header(
+            folders=[_linear([_coder(_COPY)])],
+            coder_unpack_sizes=[[1]],
+            pack_sizes=[1],
+            names=["d"] * count + ["f"],
+            file_props=_file_prop(_EMPTY_STREAM, _bits([True] * count + [False]))
+            + _times(_MTIME, [_TIME_A] * (count + 1))
+            + _attributes([0x10] * count + [0x20]),
+        )
+
+    small = _lines_run_by_parse(header(200))
+    large = _lines_run_by_parse(header(400))
+    assert large < 2.1 * small
+
+
+_REPEATED_PROPERTIES = {
+    "names": _names(["c", "d"]),
+    "mtime": _times(_MTIME, [_TIME_A, _TIME_A]) + _times(_MTIME, [_TIME_B, _TIME_B]),
+    "mtime-one-undefined": _times(_MTIME, [_TIME_A, _TIME_A])
+    + _times(_MTIME, [None, _TIME_B]),
+    "attributes": _attributes([0x10, 0x20]) + _attributes([0x12, 0x21]),
+    "anti": _file_prop(_ANTI, _bits([False])) + _file_prop(_ANTI, _bits([True])),
+    "dummy": _file_prop(_DUMMY, b"\x00\x00") * 3 + _file_prop(_DUMMY, b""),
+}
+
+
+@pytest.mark.parametrize("case", _REPEATED_PROPERTIES)
+@requires_binary("7z")
+def test_the_last_of_a_repeated_file_property_counts_as_in_7zip(
+    case: str, tmp_path: Path
+) -> None:
+    """7-Zip reads these headers, and each vector replaces the whole one before it. It
+    lists times in local time."""
+    archive = tmp_path / "a.7z"
+    archive.write_bytes(
+        _copy_archive(
+            ["a", "b"],
+            _file_prop(_EMPTY_STREAM, _bits([True, False]))
+            + _REPEATED_PROPERTIES[case],
+        )
+    )
+    listed = run_7z(["l", "-slt", "-ba", str(archive)], check=True, text=True).stdout
+    expected = []
+    for block in listed.strip().split("\n\n"):
+        fields = dict(
+            (line.split(" = ", 1) + [""])[:2] for line in block.splitlines() if line
+        )
+        fields = {key.strip(" ="): value for key, value in fields.items()}
+        expected.append(
+            (fields["Path"], fields["Modified"][:19], fields.get("Anti") == "+")
+        )
+    with open_archive(archive) as reader:
+        members = reader.members()
+        assert [
+            (
+                member.name.rstrip("/"),
+                member.modified.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+                if member.modified
+                else "",
+                member.type is MemberType.ANTI,
+            )
+            for member in members
+        ] == expected
+        if case == "attributes":
+            assert [member.windows_attrs for member in members] == [0x12, 0x21]
+        assert reader.read(members[1]) == _FILE_DATA
+
+
+_FILES_SECTION = (
+    b"\x05"
+    + _num(1)
+    + _names(["x"])
+    + _file_prop(_EMPTY_STREAM, _bits([True]))
+    + b"\x00"
+)
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        pytest.param(b"\x02\x19\x01\x00\x00", id="archive-properties"),
+        pytest.param(b"\x03\x00", id="additional-streams"),
+        pytest.param(b"\x04\x00", id="main-streams"),
+        pytest.param(_FILES_SECTION, id="files-info"),
+    ],
+)
+@requires_binary("7z")
+def test_a_repeated_header_section_is_refused_as_in_7zip(
+    section: bytes, tmp_path: Path
+) -> None:
+    files = b"" if section == _FILES_SECTION else _FILES_SECTION
+    for times, opens in ((1, True), (2, False)):
+        archive = tmp_path / f"{times}.7z"
+        archive.write_bytes(_archive(b"", b"\x01" + section * times + files + b"\x00"))
+        assert (run_7z(["l", str(archive)]).returncode == 0) is opens
+        if opens:
+            with open_archive(archive) as reader:
+                assert [member.name for member in reader.members()] == ["x/"]
+        else:
+            with raises_corruption_not_truncation(match="repeats its"):
+                open_archive(archive)
+
+
+@pytest.mark.parametrize(
+    ("section", "before", "after"),
+    [
+        ("FILES_INFO", b"\x05\x00", b"\x00"),
+        ("ARCHIVE_PROPERTIES", b"\x02", b"\x00"),
+        ("PACK_INFO", b"\x04\x06\x00\x00", b"\x00\x00"),
+        ("UNPACK_INFO", b"\x04\x07\x0b\x00\x00\x0c", b"\x00\x00"),
+        ("SUBSTREAMS_INFO", b"\x04\x07\x0b\x00\x00\x0c\x00\x08", b"\x00\x00"),
+    ],
+)
+def test_a_section_of_very_many_properties_is_refused(
+    section: str, before: bytes, after: bytes
+) -> None:
+    """Two bytes each, they compress to nothing: 5 KB held 2**24 of them, 20 s of
+    parsing."""
+
+    def header(properties: int) -> bytes:
+        return b"\x01" + before + b"\x30\x00" * properties + after + b"\x00"
+
+    # UNPACK_INFO has two of its own, before these.
+    most = _MAX_SECTION_PROPERTIES - (2 if section == "UNPACK_INFO" else 0)
+    parse_header_block(header(most))
+    with raises_corruption_not_truncation(match=f"{section} holds more than"):
+        parse_header_block(header(most + 1))
+
+
+@pytest.mark.parametrize(
+    ("section", "parts"),
+    [
+        ("PACK_INFO", (b"\x04\x06\x00\x00", b"\x09", b"\x0a\x01", b"\x00\x00")),
+        (
+            "UNPACK_INFO",
+            (b"\x04\x07", b"\x0b\x00\x00", b"\x0c", b"\x0a\x01", b"\x00\x00"),
+        ),
+        (
+            "SUBSTREAMS_INFO",
+            (
+                b"\x04\x07\x0b\x00\x00\x0c\x00\x08",
+                b"\x0d",
+                b"\x09",
+                b"\x0a\x01",
+                b"\x00\x00",
+            ),
+        ),
+    ],
+)
+def test_the_property_limit_holds_for_the_whole_section(
+    section: str, parts: tuple[bytes, ...]
+) -> None:
+    """Unknown properties on both sides of each known one add up."""
+    known = len(parts) - 2
+
+    def header(unknown: int) -> bytes:
+        gaps = [unknown // (known + 1)] * (known + 1)
+        gaps[-1] += unknown - sum(gaps)
+        body = parts[0]
+        for gap, part in zip(gaps, parts[1:], strict=True):
+            body += b"\x30\x00" * gap + part
+        return b"\x01" + body + b"\x00"
+
+    parse_header_block(header(_MAX_SECTION_PROPERTIES - known))
+    with raises_corruption_not_truncation(match=f"{section} holds more than"):
+        parse_header_block(header(_MAX_SECTION_PROPERTIES - known + 1))
 
 
 # ---------------------------------------------------------------------------
@@ -810,16 +1123,17 @@ def _python_calls_for_both_passes(count: int) -> int:
         members = reader.members()
         streamed = bytearray()
         opened = bytearray()
-        sys.setprofile(profile)
-        try:
-            for _, stream in reader.stream_members():
-                assert stream is not None
-                streamed += stream.read()
-            for member in members:
-                with reader.open(member) as stream:
-                    opened += stream.read()
-        finally:
-            sys.setprofile(None)
+        with collector_paused():
+            sys.setprofile(profile)
+            try:
+                for _, stream in reader.stream_members():
+                    assert stream is not None
+                    streamed += stream.read()
+                for member in members:
+                    with reader.open(member) as stream:
+                        opened += stream.read()
+            finally:
+                sys.setprofile(None)
     assert streamed == payload
     assert opened == payload
     return calls

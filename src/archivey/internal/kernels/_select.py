@@ -14,8 +14,8 @@ A kernel is used when all of these hold:
   one may differ from this archivey's Python twin, so it is skipped, logged once at
   DEBUG);
 - under ``ProcessIsolation.NATIVE_DECODERS``, which promises that no native decoder
-  runs in this process, a decoding kernel (ARM64, RISC-V, LZW, LZO1X, LZX, LZH, ZIP
-  legacy, ADC, LZFSE, LZVN) runs in the decoder child
+  runs in this process, a decoding kernel (ARM64, RISC-V, LZW, LZO1X, LZX, LZH, PPMd,
+  ZIP legacy, ADC, LZFSE, LZVN) runs in the decoder child
   (:mod:`archivey.internal.kernels.child`), and the Python twin decodes when no child
   can run it. BCJ2 is not run there yet, so its Python twin decodes it. CRC-16/ARC and
   ZipCrypto run in this process under every setting, as checksums and AES do.
@@ -37,6 +37,7 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.internal import logs
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.kernels import child
 from archivey.internal.kernels.child import ChildCodecs, ChildPanic
 from archivey.internal.streams.codecs import deps
@@ -55,6 +56,7 @@ MIN_REVISIONS: dict[str, int] = {
     "lzvn": 1,
     "lzw": 1,
     "lzx": 2,
+    "ppmd": 1,
     "riscv": 1,
     "zipcrypto": 1,
 }
@@ -70,7 +72,7 @@ Kernels = ModuleType | ChildCodecs
 child."""
 
 
-def kernels(name: str, excluded: frozenset[OptionalLibrary]) -> ModuleType | None:
+def kernels(name: str, excluded: LibrariesOff) -> ModuleType | None:
     """The ``archivey_speedups`` module when its ``name`` kernel is to be used in this
     process for a call whose policy turns off ``excluded``, else ``None``."""
     if OptionalLibrary.ARCHIVEY_SPEEDUPS in excluded:
@@ -82,7 +84,7 @@ def kernels(name: str, excluded: frozenset[OptionalLibrary]) -> ModuleType | Non
 
 
 def decoding_kernels(
-    name: str, excluded: frozenset[OptionalLibrary], *, isolated: bool
+    name: str, excluded: LibrariesOff, *, isolated: bool
 ) -> Kernels | None:
     """:func:`kernels` for a decoding kernel. ``isolated``: the call's
     ``process_isolation`` is ``NATIVE_DECODERS``, and the module's stand-in that runs

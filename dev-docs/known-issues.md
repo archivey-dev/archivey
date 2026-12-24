@@ -239,7 +239,8 @@ damaged or crafted PPMd data. pyppmd 1.3.2 fixes it (GHSA-rhhf-rggw-xcx8,
 GHSA-56q7-p87j-g8vc, GHSA-292h-wr4f-7p88, GHSA-8pqq-65h4-fmhg), 1.3.3 fixes an abort
 when the output buffer grows, and archivey requires 1.3.3 from 2026-12-19.
 
-**What archivey does.** Every PPMd member decodes in a child process unless
+**What archivey does.** With archivey-speedups installed, its Rust decoder reads PPMd
+and pyppmd is not used. Otherwise every PPMd member decodes in a child process unless
 `process_isolation` is `NONE` (`ppmd_child.py`, ADR 0022), and a crash becomes
 `CorruptionError` for that member. `PpmdDecoder` (`streams/codecs/ppmd_decoder.py`) also
 holds a member up to `DecoderLimits.max_ppmd_held_input` and hands it to pyppmd whole.
@@ -257,7 +258,8 @@ the maintainer's call. pyppmd sets a PPMd7 decoder's `eof` only at an end mark (
 1.3.2), which a 7z stream does not have, so `PpmdDecoder` holds back the pack's last
 byte to check that a 7z member uses all its input. A 7z PPMd member whose declared size
 stops a few symbols before the end of compressible data reads clean: those symbols need
-no more input, and pyppmd does not expose the range code 7-Zip checks. The 7z CRC
+no more input, and pyppmd does not expose the range code 7-Zip checks (archivey-speedups
+checks it, so there such a member is refused as 7-Zip refuses it). The 7z CRC
 catches it where the member has one (`dev-docs/formats/7z.md`). With pyppmd 1.3.1 still
 installed (below the `[recommended]` floor, which archivey does not check at run time),
 every 7z PPMd member fails with `TruncatedError`.
@@ -519,3 +521,20 @@ bug (the `rzlib` cause above), not filed yet.
 it had 35 failures, 12 errors and no ENOMEM. On the runner, 800 dropped default-preset xz
 decoders hold 9 MB on CPython and 6.4 GB on PyPy; with 8 MiB of pressure each, the PyPy
 heap stays at 82 MB. The xdist worker count and `PYPY_GC_MAX` are not the cause.
+
+## A damaged xz stream can lack the last good byte (open)
+
+**Symptom.** A read of a damaged stream gives the bytes before the damage, then raises.
+In these cases it gives one byte too few:
+
+- The block's own check is wrong.
+- A good block before the damage has LZMA2 chunks that average under 4 KiB.
+
+The error is still raised.
+
+**What archivey does.** The second decode that recovers the bytes before an error feeds
+the library one byte at a time, and the library reports the damage in the call that
+would have released the last byte. So it gives liblzma one xz block at a time
+(`_BlockwiseDecompressor`), which does not help in the cases above.
+
+**Evidence.** `tests/test_decode_prefix.py` covers the xz cases that work.

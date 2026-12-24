@@ -11,17 +11,24 @@ raises the codec's ``CorruptionError``. Found by fuzzing seekable against pipe r
 
 from __future__ import annotations
 
+import bz2
 import gzip
 import io
+import itertools
 import lzma
 import random
 import tarfile
+import zlib
+from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 
 import archivey
-from archivey import CorruptionError
-from tests.streams_util import NonSeekableBytesIO
+from archivey import ArchiveFormat, ArchiveReader, CorruptionError, DiagnosticCode
+from archivey.types import ContainerFormat, StreamFormat
+from tests.conftest import requires, requires_zstd, zstd_backend
+from tests.streams_util import NonSeekableBytesIO, make_lzip_member
 
 # A second gzip member whose first deflate block has the reserved type: zlib fails
 # on it at once, so the damage sits right after the first member's bytes.
@@ -112,3 +119,108 @@ def test_damage_inside_an_extended_header_raises_the_codec_error(cut: int) -> No
     ):
         list(reader)
     _raises_corruption(exc_info)
+
+
+def _zstd(raw: bytes) -> bytes:
+    zstd = zstd_backend()
+    return zstd.compress(raw, options={zstd.CompressionParameter.checksum_flag: 1})
+
+
+def _lz4(raw: bytes) -> bytes:
+    import lz4.frame
+
+    return lz4.frame.compress(raw, content_checksum=True)
+
+
+# Each codec with a check over the whole stream or its one block, and where from the
+# end a flipped byte makes only that check fail.
+_CHECKED_CODECS = [
+    pytest.param(StreamFormat.GZIP, gzip.compress, -8, id="gz"),
+    pytest.param(StreamFormat.ZLIB, zlib.compress, -1, id="zlib"),
+    pytest.param(StreamFormat.BZIP2, bz2.compress, -6, id="bz2"),
+    pytest.param(StreamFormat.XZ, lzma.compress, -29, id="xz"),
+    pytest.param(StreamFormat.LZIP, make_lzip_member, -20, id="lz"),
+    pytest.param(StreamFormat.ZSTD, _zstd, -1, id="zst", marks=requires_zstd()),
+    pytest.param(StreamFormat.LZ4, _lz4, -1, id="lz4", marks=requires("lz4")),
+]
+
+
+def _members(reader: ArchiveReader, dest: Path) -> None:
+    reader.members()
+
+
+def _pass(reader: ArchiveReader, dest: Path) -> None:
+    for _member, stream in reader.stream_members():
+        if stream is not None:
+            stream.read()
+
+
+def _extract(reader: ArchiveReader, dest: Path) -> None:
+    reader.extract_all(dest)
+
+
+def _verify(reader: ArchiveReader, dest: Path) -> None:
+    report = reader.verify_all()
+    assert [m.name for m, _ in report.failures] == ["f0"]
+    report.raise_for_failure()
+
+
+# Where the TAR ends after its last member: at the two zero blocks with no record
+# padding (``tar -b1``, Go's ``archive/tar``), inside the second one, after the first
+# one, and with no end marker.
+@pytest.mark.parametrize("zeros", [1024, 700, 512, 0])
+@pytest.mark.parametrize(
+    ("mode", "call"),
+    [
+        ("random", _members),
+        *itertools.product(["random", "streaming", "pipe"], [_pass, _extract, _verify]),
+    ],
+)
+@pytest.mark.parametrize(("codec", "compress", "flip"), _CHECKED_CODECS)
+def test_a_failed_checksum_raises_where_the_tar_has_no_padding(
+    codec: StreamFormat,
+    compress: Callable[[bytes], bytes],
+    flip: int,
+    mode: str,
+    call: Callable[[ArchiveReader, Path], None],
+    zeros: int,
+    tmp_path: Path,
+) -> None:
+    if codec is StreamFormat.BZIP2 and zeros == 1024 and call is not _verify:
+        # bzip2 hands over the whole second block, so the scan past it meets the
+        # failure, which cannot be told from junk there: a diagnostic, by rule.
+        pytest.skip("a bzip2 check that fails past the marker is a diagnostic")
+    data = bytearray(compress(_tar(1, 600)[: 3 * 512] + bytes(zeros)))
+    data[flip] ^= 0xFF
+    source = NonSeekableBytesIO(data) if mode == "pipe" else io.BytesIO(data)
+    with (
+        pytest.raises(CorruptionError) as exc_info,
+        archivey.open_archive(
+            source,
+            format=ArchiveFormat(ContainerFormat.TAR, codec),
+            streaming=mode != "random",
+            pipe=mode == "pipe",
+        ) as reader,
+    ):
+        call(reader, tmp_path / "out")
+    assert not isinstance(exc_info.value, archivey.TruncatedError)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(("codec", "compress", "flip"), _CHECKED_CODECS)
+def test_an_intact_stream_that_ends_inside_the_end_marker_is_a_short_marker(
+    codec: StreamFormat,
+    compress: Callable[[bytes], bytes],
+    flip: int,
+    streaming: bool,
+) -> None:
+    data = compress(_tar(1, 600)[: 3 * 512] + bytes(700))
+    with archivey.open_archive(
+        io.BytesIO(data),
+        format=ArchiveFormat(ContainerFormat.TAR, codec),
+        streaming=streaming,
+    ) as reader:
+        assert reader.verify_all().ok
+        assert set(reader.diagnostics.counts) == {
+            DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING
+        }

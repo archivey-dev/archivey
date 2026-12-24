@@ -243,20 +243,23 @@ Rules:
   **Breaking:**. A server that wants our packages and nobody else's writes
   `providers={"archivey", "archivey-disk-images"}`.
 - **Libraries (ruling R5).** `only_libraries` cannot be computed by subtracting from an
-  open type, so it is defined directly: under `only_libraries` a library may be used when it is
-  listed, whoever requires it. Today a plugin's own module stays enabled under
-  `only_libraries`; that exception goes, since core no longer knows which modules are
-  a plugin's (**Breaking:** in step 2). A name in either library set is checked when a
-  call starts, against the libraries that core, the hint table and the installed
-  manifests declare, so a typo is still an error and cannot leave a library on, and
-  a policy that excludes `brotli` stays valid on an install without the compressors
-  (review F7). Method names in `exclude=` are checked against the same three sets.
-  No library constant leaves core: every one of the 15 `OptionalLibrary` members
-  names a library that core's own extras install, so they stay, and a package's
-  constant for a library is the same value. `OptionalLibrary` stays a
-  type that extends `str` (ruling R8), and each package exports a constant for every
-  library it uses (`archivey_dmg.CRYPTOGRAPHY`-style names beside core's
-  `OptionalLibrary.PYPPMD`), so a caller rarely types a library name at all.
+  open type, so it is defined directly: under `only_libraries` a library may be used
+  when it is listed, whoever requires it. Today a plugin's own module stays enabled
+  under `only_libraries`; that exception goes, since core no longer knows which modules
+  are a plugin's (**Breaking:** in step 2). A name in either library set is checked when
+  a call starts, against the libraries that core, the hint table and the installed
+  manifests declare, so a typo is still an error and cannot leave a library on, and a
+  policy that excludes `brotli` stays valid on an install without the compressors
+  (review F7). `only_libraries` also takes an installed top-level package that nothing
+  declares, since a plugin may import one through `require_library`; `exclude_libraries`
+  refuses it, since excluding it would turn nothing off (maintainer, 2026-12-22). Method
+  names in `exclude=` are checked against the same three sets. No library constant
+  leaves core: every one of the 15 `OptionalLibrary` members names a library that core's
+  own extras install, so they stay, and a package's constant for a library is the same
+  value. `OptionalLibrary` stays a type that extends `str` (ruling R8), and each package
+  exports a constant for every library it uses (`archivey_dmg.CRYPTOGRAPHY`-style names
+  beside core's `OptionalLibrary.PYPPMD`), so a caller rarely types a library name at
+  all.
 - **Container and stream names share one namespace (ruling R10).** A name is a
   container or a stream, never both. The registry refuses a container name that a
   stream already owns, and the reverse, and the hint table reserves a name for both
@@ -1296,7 +1299,7 @@ and the evidence in front of him (review round A):
 - **R21. All four breaking trims ship in 0.6.0** (decision 10; maintainer,
   2026-11-27): one extraction error setting, the tiered root namespace, the smaller
   `ArchiveyConfig`, and the diagnostic-code audit
-  (`review/direction-2026-11/assessment.md`, items 4 to 7). They are a separate
+  (`review/archive/2026-12-04-direction/assessment.md`, items 4 to 7). They are a separate
   change and share no files with step 0. The root tiering lands before step 2, so
   that a root name step 2 retypes moves once.
 

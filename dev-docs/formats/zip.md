@@ -15,12 +15,15 @@ states the behaviour and links the row.
 | Access cost | `DIRECT` |
 | Stream capability | `SEEKABLE`; `FORWARD_ONLY` from a pipe |
 | Core dependencies | None — ZIP reads on a zero-dependency install |
-| Optional | `[recommended]`: Deflate64 (`inflate64`), PPMd (`pyppmd`), Zstd (`backports.zstd`, stdlib on 3.14+), WinZip AES (`cryptography`) |
+| Optional | `[recommended]`: Deflate64 (`inflate64`), PPMd (`pyppmd`; archivey-speedups first when installed), Zstd (`backports.zstd`, stdlib on 3.14+), WinZip AES (`cryptography`) |
 | Refuses | A pipe without `pipe=True` · from a pipe, a bit-3 LZMA member without the end marker (§2.2.2) · a split or spanned set with parts missing (both kinds are joined, §2.2) · unknown compression methods, at read · LZMA with `lc + lp` over 4 and PPMd restore method 2, at read (§2.3) · AES without `cryptography` · PKWARE Strong Encryption, at read (§2.3) |
 | Contract | Member order, and a local header that disagrees with its directory entry: [Guarantees](#guarantees) below. Everything else: the [`format-zip`](../../openspec/specs/format-zip/spec.md) spec |
 
 The extras are named for what they provide, not for ZIP, because every one of those
 codecs is shared with 7z or TAR. See [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md).
+
+How it reads 5,927 crafted ZIPs that readers disagree on, next to other tools:
+[`2026-12-zipdiff.md`](../investigations/2026-12-zipdiff.md).
 
 ## Guarantees
 
@@ -590,7 +593,10 @@ Windows path, so the parser normalizes it (`normalize_windows_link_target`, shar
 7z and with RAR5 redirect types 2 and 3): every `\` becomes `/`, a leading `\??\` or
 `\\?\` is dropped, and `UNC\` after it becomes `//`. So `\??\C:\Windows` lists as
 `C:/Windows`, `\??\UNC\srv\share` as `//srv/share` and `..\up\x` as `../up/x`, in
-all three formats. Extraction refuses a symlink target with a drive letter or a UNC root
+all three formats. A name that is neither a drive path nor `UNC\` after the prefix keeps
+it, spelled `//?/`: a junction to a mounted volume, `\??\Volume{guid}\`, lists as
+`//?/Volume{guid}/`, as `Volume{guid}/` alone would be a relative path the archive never
+stored (DR-1). Extraction refuses a symlink target with a drive letter or a UNC root
 at every policy and on every OS (maintainer ruling 2026-10-06, `safe-extraction`): on
 POSIX `C:/Windows` would otherwise be created as a relative link into a directory named
 `C:`, and on Windows the same archive is refused, so one archive would extract two ways.
@@ -728,8 +734,8 @@ passed by the same scan on its stored bytes. The scan starts at the bytes the wa
 of what the decode read (`_CODEC_RETAIN`, 4 MiB) and counts the ones before them into
 the size it matches, so the descriptor is found unless the decode read more than that
 past the data's end; then the scan runs to the end of the stream and the pass ends with
-its error. A bit-3 PPMd member is fed to pyppmd in pieces, in a child process unless
-`process_isolation` is `NONE`. Several
+its error. Where pyppmd decodes, a bit-3 PPMd member is fed to it in pieces, in a child
+process unless `process_isolation` is `NONE`. Several
 password candidates are confirmed on the first 1 MiB, kept and replayed (§2.3).
 
 **What the pass yields, and what changes at the end.** Each member is yielded with what
@@ -886,7 +892,10 @@ puts on the data it keeps for link targets, which an ordinary archive can reach:
   writes it.
 - The bomb limits count what the pass stages while it is staged, so a member staged and
   then not placed, a member the `filter` drops included, can still stop a run under
-  `max_entries` or `max_extracted_bytes` that the file read completes.
+  `max_entries` or `max_extracted_bytes` that the file read completes. A member whose
+  name the destination already holds under `SKIP` or `ERROR` is staged without an entry
+  counted, for at most `max_entries` such members. So extracting into the same folder
+  again counts only what is missing, unless the folder already holds more than that.
 - A run stopped before placement (`on_problem="stop"`, `abort_on`, a limit, a `STRICT`
   refusal at the directory) leaves nothing of its own in the destination, where the
   file read keeps every member it wrote before the stop, links made.

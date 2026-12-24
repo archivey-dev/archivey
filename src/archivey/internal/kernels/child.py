@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 from archivey.internal import logs
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.decoder_child import (
     DecoderChild,
@@ -183,8 +184,8 @@ class ChildLzhDecompressor(_KernelProxy):
         return self._child.flag("needs_input")
 
 
-class ChildZipLegacyDecompressor(_KernelProxy):
-    """``zip_legacy.Decompressor`` in a child."""
+class ChildEndInputDecompressor(_KernelProxy):
+    """``zip_legacy.Decompressor`` or ``ppmd.Decompressor`` in a child."""
 
     def decompress(self, data: bytes, max_length: int = -1) -> bytes:
         return self._call("decompress", data, max_length)
@@ -276,8 +277,13 @@ class ChildCodecs:
             )
         )
         self.zip_legacy = SimpleNamespace(
-            Decompressor=lambda method, size, flags=0: ChildZipLegacyDecompressor(
+            Decompressor=lambda method, size, flags=0: ChildEndInputDecompressor(
                 self.build("zip_legacy.Decompressor", method, size, flags)
+            )
+        )
+        self.ppmd = SimpleNamespace(
+            Decompressor=lambda *args, **kwargs: ChildEndInputDecompressor(
+                self.build("ppmd.Decompressor", *args, **kwargs)
             )
         )
         self.lzo1x = SimpleNamespace(
@@ -320,7 +326,7 @@ class ChildCodecs:
 _table: list[dict[str, int]] = []
 
 
-def open_kernels(excluded: frozenset[OptionalLibrary]) -> ChildCodecs | None:
+def open_kernels(excluded: LibrariesOff) -> ChildCodecs | None:
     """archivey-speedups in decoder children, or ``None`` when the call's policy turns it
     off (``excluded``), it is not installed, or no child can start or import it.
 
@@ -375,6 +381,11 @@ def _read_table() -> dict[str, int] | None:
 
 # Why no child could run archivey-speedups, once one failed (see :func:`open_kernels`).
 _failed: list[str] = []
+
+
+def no_child_reason() -> str | None:
+    """Why no decoder child can run archivey-speedups, once one failed to."""
+    return _failed[-1] if _failed else None
 
 
 def _no_child(reason: str) -> None:

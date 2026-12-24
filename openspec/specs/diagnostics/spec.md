@@ -46,7 +46,7 @@ context SHALL be `json.dumps`-safe without a custom encoder.
 | `ENCODING_ARGUMENT_UNUSED` | `UnusedArgumentContext`: `kind="unused_argument"`, `archive_name`, `argument="encoding"`, `format`, `reason` |
 | `PASSWORD_ARGUMENT_UNUSED` | `UnusedArgumentContext`: `kind="unused_argument"`, `archive_name`, `argument="password"`, `format`, `reason` |
 | `SCAN_ENTRY_VANISHED` | `ScanRaceContext`: `kind="scan_race"`, `archive_name`, `relative_path`, `entry_kind` ∈ `{"directory","entry"}` (a subdirectory the walk was about to list, or another entry) |
-| `ARCHIVE_EOF_MARKER_MISSING` | `ArchiveEofContext`: `kind="archive_eof"`, `archive_name`, `format`, `expected_marker` ∈ `{"two_zero_blocks","second_zero_block","end_of_archive_block","end_of_central_directory","zip64_end_of_central_directory","end_of_archive_byte","end_of_archive_header"}`, `expected_bytes`, `observed_bytes`, `observed_kind` |
+| `ARCHIVE_EOF_MARKER_MISSING` | `ArchiveEofContext`: `kind="archive_eof"`, `archive_name`, `format`, `expected_marker` ∈ `{"two_zero_blocks","second_zero_block","end_of_archive_block","end_of_central_directory","zip64_end_of_central_directory","end_of_archive_byte","end_of_archive_header","end_of_volume_space"}`, `expected_bytes`, `observed_bytes`, `observed_kind` |
 | `ARCHIVE_TRAILING_DATA` | `ArchiveEofContext`: `kind="archive_eof"`, `archive_name`, `format`, `expected_marker` ∈ `{"zeros_to_eof","end_of_stream","directory_padding"}`, `expected_bytes=0`, `observed_bytes`, `observed_kind="nonzero"` |
 | `ARCHIVE_UNLISTED_DATA` | `UnlistedDataContext`: `kind="unlisted_data"`, `archive_name`, `format`, `member_name`, `member_id` (the name and id the pass gave the entry before dropping it), `offset` (of its local header), `compressed_size` |
 | `ARCHIVE_UNREAD_SESSION` | `UnreadSessionContext`: `kind="unread_session"`, `archive_name`, `format="iso"`, `sector` (the image sector that holds the other volume's primary volume descriptor; for a `.cue` sheet that hides a session, the address by the sector headers of that session's primary volume descriptor). Emitted at open by a raw CD image read from its first track without its `.cue` sheet, when the data sectors after the listed volume hold another ISO 9660 volume that the sector addresses do not place in a readable later session; and by a `.cue` sheet, when the sector addresses of a data track after the chosen one start a later session that holds a volume the sheet-less reading lists |
@@ -65,7 +65,7 @@ context SHALL be `json.dumps`-safe without a custom encoder.
 | `MEMBER_SIZE_WRAPPED` | `SizeWrapContext`: `kind="size_wrap"`, `archive_name`, `format`, `member_name`, `member_id`, `stored_compressed_size`, `compressed_size`, `stored_size`, `size` (`None` when only a read can tell) |
 | `MEMBER_TYPE_UNKNOWN` | `UnknownMemberTypeContext`: `kind="unknown_member_type"`, `archive_name`, `member_name`, `member_id`, `stored_type` (the format's own spelling of the type: for TAR the typeflag byte as a one-character string, the byte read as Latin-1; for a RAR5 redirect, the type number in decimal; for a plugin format, the value its reader reports), `size` (the member's `size`; `None` for an `OTHER` member) |
 | `MEMBER_NAME_DUPLICATE` | `NameDuplicateContext`: `kind="name_duplicate"`, `archive_name`, `member_name`, `member_id`, `earlier_member_id` (the latest member listed before it under the name, or under it with or without a final `/`: listing order, whatever order the archive's own index keeps), `earlier_type` and `member_type` (`MemberType` values). Emitted at listing, in every format, when a member has the name of a member listed before it and the two are not both directories. Both take part whether current or superseded by a later copy of the same name; a backend's kept older versions (a RAR file version, an ISO 9660 version) do not. Names are compared as the listing presents them: a ZIP read from a pipe compares the central directory's names, once it has read the directory |
-| `MEMBER_NAME_DUPLICATE_UNEXPECTED` | `UnexpectedNameDuplicateContext`: `kind="name_duplicate_unexpected"`, `archive_name`, `member_name`, `member_id`, `format` (the format whose layout has no way to repeat a name, `"cab"`). Emitted at listing by a format with no append, update or file versions, when a member has the name, normalized, of an earlier one; the same member also reports `MEMBER_NAME_DUPLICATE`. CAB emits it; another format with no way to repeat a name may adopt it |
+| `MEMBER_NAME_DUPLICATE_UNEXPECTED` | `UnexpectedNameDuplicateContext`: `kind="name_duplicate_unexpected"`, `archive_name`, `member_name`, `member_id`, `format` (the format whose layout has no way to repeat a name: `"cab"` or `"xar"`). Emitted at listing by a format with no append, update or file versions, when a member has the name, normalized, of an earlier one; the same member also reports `MEMBER_NAME_DUPLICATE`. CAB and XAR emit it (XAR not when both are directories); another format with no way to repeat a name may adopt it |
 | `MEMBER_READERS_DISAGREE` | `ReaderDisagreementContext`: `kind="reader_disagreement"`, `archive_name`, `member_name`, `member_id`, `shape` (`"file_named_as_directory"`, `"link_name_on_file"` (the header's field or a PAX `linkpath` on a regular file), `"star_prefix"` or `"gnu_prefix_bytes"` for a TAR header; `"hardlink_to_symlink"` in every format with hard links; `"nul_in_name"` in every format; `"directory_attribute_without_slash"` for a ZIP entry; `"file_only_in_joliet"`, `"file_only_in_iso9660"` or `"file_only_in_udf"` for a file an ISO image's Joliet, plain ISO 9660 or UDF tree holds and its listed tree does not, with `member_name` its path in that tree and `member_id` `None`) |
 | `ENCRYPTED_MEMBER_UNVERIFIED` | `EncryptedVerificationContext`: `kind="encrypted_verification"`, `archive_name`, `member_name`, `member_id`, `check`, `reason` |
 | `SEEK_INDEX_DEGRADED` | `SeekIndexContext`: `kind="seek_index"`, `archive_name`, `member_name`, `member_id`, `codec`, `scan`, `error_type` (the failing exception's class name, or `"SeekIndexContradicted"` for an index a decode proved wrong) |
@@ -168,6 +168,8 @@ unchecked was delivered.
 | Non-zero byte within 1 MiB past a 7z archive's end (next header or last packed stream) | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="7z"` |
 | Non-zero byte within 1 MiB past a RAR volume's end-of-archive block | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="rar"`, once per volume |
 | Non-zero byte within 1 MiB past an ISO image's volume space and listed partitions | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="iso"` |
+| Non-zero byte within 1 MiB past the end a cabinet's header declares, outside the signature the header points at | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="cab"` |
+| Non-zero byte within 1 MiB past the last heap byte a XAR or package's table of contents names, a stapled notarization ticket and libarchive's copy of the table's first bytes not counted | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="xar"` |
 | Non-zero byte past a ZIP end record and its declared comment | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="zip"` |
 | A ZIP read from a pipe holds a local entry its central directory does not list | `ARCHIVE_UNLISTED_DATA` naming the entry; the entry is dropped from the listing, as the seekable read never sees it |
 | A raw CD image read without its `.cue` sheet whose sector addresses place no readable later session holds another ISO 9660 volume in the data sectors after the listed one, within 1 MiB | `ARCHIVE_UNREAD_SESSION` naming the volume's sector, and no `ARCHIVE_TRAILING_DATA` for those sectors; the listing is the first track's |
@@ -335,9 +337,9 @@ caller comparing readers asks for (`logging` spec).
 
 No collector/reader/stream/backend/registry lock while calling handlers/callbacks.
 Callbacks MAY read snapshots; same-emitting-reader/stream operational reentry is
-rejected: the reader's operation gate raises `ArchiveyUsageError` (reader-concurrency),
-and a re-entrant call that gets as far as emitting a diagnostic of its own raises
-`ArchiveyUsageError` from the collector; other readers OK.
+rejected: the reader's operation gate raises `ArchiveyUsageError`
+(`dev-docs/topics/concurrency.md`), and a re-entrant call that gets as far as emitting a
+diagnostic of its own raises `ArchiveyUsageError` from the collector; other readers OK.
 
 **Deduplication is a presentation concern; escalation is not.** Where a code is
 documented as recorded *at most once* per stream or per reader, that bound SHALL apply to
@@ -748,13 +750,17 @@ itself, and re-emitting would buy a duplicate record rather than a stop.
 
 ### Requirement: Report an open that decodes a solid run again
 
-On a 7z folder or a solid RAR, every `open()` decodes its member's run from the run's
-start. The system SHALL emit `SOLID_OPEN_REDECOMPRESSES` with a `SolidReopenContext`
-when an `open()` on a reader would decode again bytes an earlier `open()` on the same
-reader decoded. `bytes_again` SHALL be the part of the member's prefix that an earlier
-open decoded, plus the part of the member's own bytes that another open decoded and
-discarded; reading the same member again does not count its own bytes. A compressed
-TAR, a `DIRECT` reader and `stream_members()` SHALL NOT emit it.
+On a solid RAR, every `open()` decodes its member's run from the run's start. On a 7z
+folder, one does unless it goes on from the decoder an earlier `open()` left
+(7z's handbook page, "Kept decoder rules"). The system SHALL emit
+`SOLID_OPEN_REDECOMPRESSES` with a `SolidReopenContext` when an `open()` on a reader
+would decode again bytes an earlier `open()` on the same reader decoded. `bytes_again`
+SHALL be the part of the member's prefix this open decodes that an earlier open decoded,
+plus the part of the member's own bytes that another open decoded and discarded; reading
+the same member again does not count its own bytes. On a 7z folder whose decoder is
+kept, an earlier open counts to the point its reads reached, and to its member's end
+while its stream is open. A compressed TAR, a `DIRECT` reader and `stream_members()`
+SHALL NOT emit it.
 
 The check SHALL run before the member is opened, so an open that the policy refuses
 decodes nothing and is not counted as having decoded. The first occurrence on a reader
@@ -766,9 +772,13 @@ concern; escalation is not).
 
 | Case | Expected |
 | --- | --- |
-| `read("a")`, then `read("b")` on a solid 7z | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
+| `read("a")`, then `read("b")` on a solid RAR | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
+| `read("a")`, `read("b")`, `read("c")` on a solid 7z | None: each goes on from the last |
+| `read("b")`, then `read("a")` on a solid 7z | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
+| Solid 7z: `open("a")` read halfway and closed, then `read("b")` | None: `b` goes on from the middle of `a` |
+| Solid 7z: `open("a")` still open, then `read("b")` | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
 | A third out-of-order read | Not recorded again; passed to the policy |
-| `raise_on={SOLID_OPEN_REDECOMPRESSES}`: `read("a")`, `read("b")`, `read("a")` | `read("b")` raises before decoding; the later `read("a")` succeeds |
+| `raise_on={SOLID_OPEN_REDECOMPRESSES}`, solid 7z: `read("b")`, `read("a")`, `read("c")` | `read("a")` raises before decoding; the later `read("c")` goes on from `b` |
 
 ### Requirement: Report a selector entry that matched no member
 
@@ -867,8 +877,8 @@ outside `_INFO_LOG_CODES`.
 ### Requirement: Report every read of a member listed from a damaged header
 
 When a member walk lists a member from a header that failed its own check and resumes
-past it on a position the format's checks confirm (`format-rar`,
-and the TAR and LHA handbook pages), every read, open, stream or extraction of that
+past it on a position the format's checks confirm (the TAR,
+RAR and LHA handbook pages), every read, open, stream or extraction of that
 member SHALL emit `MEMBER_HEADER_DAMAGED` before any of its bytes are returned. Listing
 the member SHALL NOT emit it, so that a policy that raises on the code refuses that
 member's read and no other: the listing, the other members and the `CorruptionError`

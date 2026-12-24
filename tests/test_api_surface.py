@@ -118,7 +118,6 @@ def test_experimental_names_are_pinned() -> None:
     assert api_surface.EXPERIMENTAL == (
         "archivey.formats",
         "archivey.FormatPolicy.replace",
-        "archivey.detection.FormatInfo.from_plugin",
         "archivey.types.Verification",
         "archivey.ArchiveStream.verified",
         "archivey.ArchiveStream.verifiable",
