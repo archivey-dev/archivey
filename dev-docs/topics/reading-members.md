@@ -74,6 +74,7 @@ this page describes how it works today and may change.
 | A link that leads to no data raises `LinkTargetNotFoundError`, a loop included. `reason` says which: the archive has no target (`NOT_RECORDED`), it could not be read (`UNREADABLE`), or it leads nowhere (`UNRESOLVED`) | The second can work with a password or a package. The others cannot |
 | **A hard link means the last member of that name before it.** One that names only a later member has no target | It is what TAR writes and what `tar` and `unrar` do, and it is the same in every format and mode |
 | A symlink means the current member of its target's name, seen from the link's own folder. During a one-pass read, `link_target_member` is filled in when the pass ends | A symlink is a path, looked up when it is used. A target can come later than its link |
+| **A link whose target cannot be read costs only that target.** It is listed with `link_target` `None` and a `SYMLINK_TARGET_UNAVAILABLE` that says why, and the rest of the listing goes on. A diagnostic policy that raises on that code, and a spent listing limit, still stop it | One bad link must not hide an archive |
 | A hard link's `link_target` is written the way member names are, so it equals the `name` of its target. A symlink's is as stored | The first is a reference, the second is content |
 
 **While it reads** (`on_source_read=`)
