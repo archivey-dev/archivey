@@ -36,12 +36,13 @@ from archivey.exceptions import (
     CorruptionError,
     DiagnosticRaisedError,
     EncryptionError,
+    ResourceLimitError,
     TruncatedError,
 )
 from archivey.internal.streams.verification import raise_member_level
 from archivey.types import ArchiveMember, MemberType, Verification
 from tests.conftest import requires_binary
-from tests.streams_util import CountingBytesIO
+from tests.streams_util import CountingBytesIO, NonSeekableBytesIO
 from tests.test_sequential_verification_levels import _archive
 
 NONE = Verification.NONE
@@ -775,3 +776,36 @@ def test_an_intact_tar_padded_to_a_tape_record_passes(
     with open_archive(path) as ar:
         report = ar.verify_all()
     report.raise_for_failure()
+
+
+@pytest.mark.parametrize("from_pipe", [False, True], ids=["file", "pipe"])
+def test_the_padding_of_a_tape_record_is_not_a_decompression_bomb(
+    from_pipe: bool,
+) -> None:
+    """``tar -b 8192`` pads to 4 MiB. The zeros compress about 1000:1, and a member
+    that compresses well brings the total past the 5 MiB where the ratio check starts;
+    the padding does not count toward it."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tf:
+        info = tarfile.TarInfo("a.bin")
+        info.size = (4 << 20) + 100 * 1024
+        tf.addfile(info, io.BytesIO(b"A" * info.size))
+    data = gzip.compress(raw.getvalue().ljust(8 << 20, b"\0"), 9)
+    assert (8 << 20) / len(data) > 800
+    source = NonSeekableBytesIO(data) if from_pipe else io.BytesIO(data)
+    with open_archive(source, pipe=from_pipe) as ar:
+        ar.verify_all().raise_for_failure()
+
+
+def test_a_member_that_is_a_decompression_bomb_is_still_refused() -> None:
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tf:
+        info = tarfile.TarInfo("a.bin")
+        info.size = 12 << 20
+        tf.addfile(info, io.BytesIO(bytes(info.size)))
+    data = gzip.compress(raw.getvalue(), 9)
+    with (
+        pytest.raises(ResourceLimitError, match="decompression ratio"),
+        open_archive(io.BytesIO(data)) as ar,
+    ):
+        ar.members()

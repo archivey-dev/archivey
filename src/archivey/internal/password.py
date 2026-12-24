@@ -344,7 +344,8 @@ class _PasswordCandidates:
             # The caller's own exception, carried past every recovery to the public
             # call (``caller_stop``): ``input()`` and ``getpass()`` raise ``EOFError``
             # at Ctrl-D, which a decoder raises for a cut stream too.
-            # Rebinds ``exc``: a new name would outlive this arm and keep its frame alive.
+            # Rebinds ``exc``: a new name would outlive this arm and keep its frame
+            # alive.
             exc = without_stop_iteration(exc)
             mark_source_callback(exc)
             if (

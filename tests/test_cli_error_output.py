@@ -60,6 +60,7 @@ def test_a_mistyped_scheme_does_not_print_the_password(
         "zip://x::htps://user:pw@host/a.zip",
         "zip://x::htps://host/a.zip?sig=s3cr3t",
         "simplecache::zip://x::htps://user:pw@host/a.zip?sig=s3cr3t",
+        "zip://x::htps://user:s3cr3t#pw@host/a.zip",
     ],
 )
 def test_a_mistyped_scheme_later_in_a_chain_is_an_error_without_its_secrets(

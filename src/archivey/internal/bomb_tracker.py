@@ -813,6 +813,15 @@ class DecodeRatioGuard(_RatioCheck, DelegatingStream):
         self._tally = tally
         self._key = key
         self._nest = nest
+        # Decoded bytes the rule leaves out (:meth:`leave_out_padding`).
+        self._padding = 0
+
+    def leave_out_padding(self, nbytes: int) -> None:
+        """Judge the decode without up to ``nbytes`` bytes of it from now on: a reader's
+        bounded look at the padding past an archive's end. Zeros compress about 1000:1,
+        so the padding of an intact archive could pass the ratio its members do not.
+        A second call does not add to the first."""
+        self._padding = max(self._padding, nbytes)
 
     # ``_RatioCheck`` is not a stream and knows nothing of ``closed``: the stream
     # refuses a closed call here, before the checks run. The ty ignore: ty reports
@@ -854,11 +863,13 @@ class DecodeRatioGuard(_RatioCheck, DelegatingStream):
     @override
     def _limit(self) -> float:
         others = 0 if self._tally is None else self._tally.others(self._key)
-        return _archive_limit(self._limits, self._static_size, self._consumed) - others
+        limit = _archive_limit(self._limits, self._static_size, self._consumed)
+        return limit - others + self._padding
 
     @override
     def _judge(self, position: int) -> None:
         limits = self._limits
+        position = max(0, position - self._padding)
         if self._tally is not None:
             position = self._tally.advance(self._key, position)
         refuse_past_archive_ratio(

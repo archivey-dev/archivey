@@ -401,6 +401,9 @@ def test_an_unlisted_backend_exception_propagates(memfs: Any) -> None:
         "/local/path.zip",
         "HTTPS://Host/A.zip?q",
         "ftp://u@h/x#y",
+        "htps://user:s3c#ret@host/a.zip",
+        "ftp://user:s3c/ret@host/a.zip",
+        "https://[::1]:8080/pkg@v1/a.zip",
     ],
 )
 def test_display_url_matches_the_library_policy(url: str) -> None:

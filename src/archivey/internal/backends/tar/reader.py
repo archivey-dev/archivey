@@ -213,9 +213,10 @@ _TRAILING_SCAN_CHUNK = 64 * 1024
 _MAX_TRAILING_SCAN = MAX_TRAILING_SCAN
 # The bound where a checksum over the members may wait past the padding: tapes are
 # written in records of up to a few MiB (``tar -b 4096`` is 2 MiB), and stopping short
-# of the checksum makes ``verify_all()`` fail every member of an intact archive. Below
-# the 5 MiB of output where the decompression-ratio check starts, so the padding of a
-# small archive is not taken for a bomb.
+# of the checksum makes ``verify_all()`` fail every member of an intact archive. The
+# scan's bytes do not count toward the decompression ratio
+# (``DecodeRatioGuard.leave_out_padding``), so this bound is also the most output a
+# crafted archive gets past that check.
 _MAX_CHECKSUM_SCAN = 4 * MAX_TRAILING_SCAN
 
 # Stream formats that carry, or can carry, a checksum over the whole decoded stream
@@ -2927,6 +2928,11 @@ class TarReader(BaseArchiveReader):
             if self._format.stream in _STREAMS_WITH_CHECKSUM
             else _MAX_TRAILING_SCAN
         )
+        guard = None if self._codec_guard is None else self._codec_guard()
+        if guard is not None:
+            # The members were judged as they decoded, and this look is bounded. One
+            # chunk more, for the byte past the bound and a decoder's read-ahead.
+            guard.leave_out_padding(limit + _TRAILING_SCAN_CHUNK)
         while offset <= limit:
             # One byte past the bound, to learn whether the stream ended there.
             want = min(_TRAILING_SCAN_CHUNK, limit - offset) or 1

@@ -61,6 +61,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import io
+import re
 import sys
 import threading
 from collections.abc import Generator
@@ -172,6 +173,10 @@ def check_open_file(of: Any) -> None:
 _QUERY_DROPPED_SCHEMES = frozenset({"http", "https"})
 
 
+# A host name or a bracketed IPv6 address, with or without a port.
+_HOST_PORT = re.compile(r"(?:\[[^\]]*\]|[^:]*)(?::[0-9]*)?")
+
+
 def display_url(url: str) -> str:
     """``url`` as archivey shows it in a message, a name or a diagnostic.
 
@@ -183,13 +188,21 @@ def display_url(url: str) -> str:
     scheme, sep, rest = url.partition("://")
     if not sep:
         return url
+    # A password can hold a raw "?", "#" or "/", which end the authority for a parser.
+    # So the user part runs to the last "@" before the first "/", or, where what comes
+    # before that "/" is no "host:port", to the last "@" of all. A URL with an "@" in
+    # its query and no path is shown short: better than showing a password.
+    before_path, slash, path = rest.partition("/")
+    if "@" in before_path:
+        rest = before_path.rpartition("@")[2] + slash + path
+    elif "@" in path and _HOST_PORT.fullmatch(before_path) is None:
+        rest = rest.rpartition("@")[2]
     end = len(rest)
     for stop in "/?#":
         at = rest.find(stop)
         if at != -1:
             end = min(end, at)
     authority, tail = rest[:end], rest[end:]
-    authority = authority.rpartition("@")[2]
     if scheme.lower() in _QUERY_DROPPED_SCHEMES:
         for stop in "?#":
             tail = tail.partition(stop)[0]
