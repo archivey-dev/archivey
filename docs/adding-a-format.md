@@ -1210,8 +1210,8 @@ the path the archive was opened from, or `None` when it was opened from a stream
 
 ## Fast decoders from archivey-speedups
 
-archivey-speedups, archivey's optional Rust package, has fast versions of some
-decoders. A reader asks for one by name with `context.speedup()`, and a codec with
+archivey-speedups, archivey's optional Rust package, makes some decoders faster and safer, with the
+same results either way. A reader asks for one by name with `context.speedup()`, and a codec with
 `call.speedup()`. The call returns the speedup when it can run, and `None` when it can't:
 the package is not installed or too old, the caller's `FormatPolicy` turns it off, or,
 for a decoder under `ProcessIsolation.NATIVE_DECODERS`, no decoder child can run it.
