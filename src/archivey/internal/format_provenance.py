@@ -252,9 +252,9 @@ def _emit_unconfirmed_failure(
     #
     # A reader claims the emit before it happens (``claim_diagnostic``): under RAISE
     # the emit does not return, and a flag set afterwards would never be reached, so
-    # every retried read would record the diagnostic again. `diagnostics` splits those
-    # concerns ("deduplication is a presentation concern; escalation is not"), and
-    # normally a deduplicated code still escalates on later occurrences via
+    # every retried read would record the diagnostic again.
+    # dev-docs/topics/diagnostics.md splits those concerns ("recorded once, judged each
+    # time"), and normally a deduplicated code still escalates on later occurrences via
     # `escalate_only`. This code needs no such re-escalation: the caller re-raises the
     # stamped `exc` (same type, same `format_unconfirmed=True`) on every occurrence, so
     # a caller who asked to be stopped is stopped whether or not the diagnostic fires a

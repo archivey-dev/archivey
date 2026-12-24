@@ -1,9 +1,8 @@
 """``validate_code_context`` on codes that share a context kind.
 
 Six context kinds each serve more than one code, told apart by one context field
-(``diagnostics`` §"Complete initial warning taxonomy": "typed context distinguishes
-variants"). The kind match alone accepts a mismatched pairing, so every such code
-must also check its field.
+(``dev-docs/topics/diagnostics.md``, "When to add a code"). The kind match alone accepts
+a mismatched pairing, so every such code must also check its field.
 """
 
 from __future__ import annotations
