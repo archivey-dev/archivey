@@ -1,5 +1,11 @@
 # Direction reviews, November 2026
 
+> **Closed 2026-12-04.** The maintainer's answers are at the end of the assessment. The
+> last items were settled after it was written: no written freeze rule, and lazy member
+> fields parked until after the package split (both 2026-11-28), and two docs changes
+> (#1927, #1928). The package split itself is the open change
+> `openspec/changes/plugin-platform/`.
+
 Four agents from different providers each wrote a high-level direction review of archivey
 on 2026-11-23 and 2026-11-24: what is missing, what is too complicated in the API and the
 internals, and whether the project has gone too far. None of them read the others. They

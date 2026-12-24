@@ -49,6 +49,7 @@ from archivey.exceptions import (
     ArchiveyError,
     ReadError,
     ResourceLimitError,
+    ResourceUnavailableError,
     TruncatedError,
     exception_detail,
 )
@@ -505,7 +506,13 @@ class VolumeFeeder:
         self._thread = threading.Thread(
             target=self._run, name="archivey-unrar-volumes", daemon=True
         )
-        self._thread.start()
+        try:
+            self._thread.start()
+        except RuntimeError as exc:
+            raise ResourceUnavailableError(
+                "The system could not start a thread to give unrar the volumes of "
+                f"this archive ({exc})"
+            ) from exc
 
     @property
     def running(self) -> bool:
@@ -688,5 +695,9 @@ def start_rolling_unrar(
             stdout.close()
         finally:
             terminate_process(proc)
+            # The feeder closes these, and there is none.
+            for pipe in (proc.stdin, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
         raise
     return proc, stdout, feeder

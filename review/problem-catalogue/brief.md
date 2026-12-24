@@ -9,7 +9,7 @@ Commissioned 2026-08-15 against `main` @ `d4668c3`. Not a review of the code: an
 entry per non-trivial problem archivey has had to solve.
 
 Labels used here (`O-n` vs `On`, Topic numbers, phases) are defined in
-[`../docs-content/brief.md` §Where the labels are defined](../docs-content/brief.md).
+[`../docs-content/brief.md` §Where the labels are defined](../archive/2026-12-24-docs-content/brief.md).
 
 ## The ask
 
@@ -29,7 +29,7 @@ the entry itself must read as a constraint, not as a justification.
    vocabularies, and no one can count them.
 2. **Topic 8 is about to read every subsystem, once.** Its capability workers harvest the
    residue that never reached a register as a byproduct
-   ([`../docs-content/brief.md` §How to run this](../docs-content/brief.md)). That residue
+   ([`../docs-content/brief.md` §How to run this](../archive/2026-12-24-docs-content/brief.md)). That residue
    is not keyword-findable — a grep for `workaround|quirk` over `src/` finds four sites,
    while 136 comments name an upstream library — so it is reachable only by someone
    already reading the code. Free now, a full re-read later.
