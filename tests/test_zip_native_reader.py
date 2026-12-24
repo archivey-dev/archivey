@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import io
 import re
@@ -22,6 +23,7 @@ import struct
 import threading
 import tracemalloc
 import zipfile
+import zlib
 from collections.abc import Callable
 from functools import partial
 
@@ -243,6 +245,44 @@ def test_the_last_member_reads_when_the_directory_lost_its_first_bytes(
         assert type(report.error) is CorruptionError
         for member in report.members:
             assert reader.read(member) == member.name.encode() * 3
+
+
+def test_directory_entries_inside_a_walked_member_never_share_its_data() -> None:
+    """The one member the walk passes is stored and holds, by its stated size, all of the
+    directory and a second local header after it. Every directory entry before the
+    damaged one points at that header: read, each would decode the same bytes."""
+    big = bytes(1_000_000)
+    squeeze = zlib.compressobj(9, wbits=-15)
+    packed = squeeze.compress(big) + squeeze.flush()
+    crc = zlib.crc32(big)
+
+    def local(name: bytes, method: int, crc: int, packed: int, size: int) -> bytes:
+        fields = (20, 0, method, 0, 0x21, crc, packed, size, len(name), 0)
+        return struct.pack("<4s5H3I2H", b"PK\x03\x04", *fields) + name
+
+    def central(name: bytes, offset: int) -> bytes:
+        fields = (20, 20, 0, 8, 0, 0x21, crc, len(packed), len(big), len(name))
+        rest = (0, 0, 0, 0, 0, offset)
+        return struct.pack("<4s6H3I5H2I", b"PK\x01\x02", *fields, *rest) + name
+
+    names = [b"e%d" % i for i in range(5)]
+    head = len(local(b"w", 0, 0, 0, 0))
+    inner_at = head + 48 * (len(names) + 1)
+    directory = b"".join(central(name, inner_at) for name in names)
+    directory += b"XXXX" + central(b"ex", inner_at)[4:]
+    held = directory + local(b"e0", 8, crc, len(packed), len(big)) + packed
+    data = local(b"w", 0, zlib.crc32(held), len(held), len(held)) + held
+    # The directory is sought its size before the end record, so the size counts the
+    # second local header and its data too.
+    data += struct.pack("<4s4H2IH", b"PK\x05\x06", 0, 0, 6, 6, len(held), head, 0)
+    decoded = 0
+    with open_archive(io.BytesIO(data), format=ArchiveFormat.ZIP) as reader:
+        report = reader.members_report()
+        assert [m.name for m in report.members] == ["w", "e0", "e1", "e2", "e3", "e4"]
+        for member in report.members:
+            with contextlib.suppress(CorruptionError):
+                decoded += len(reader.read(member))
+    assert decoded <= len(held)
 
 
 def test_a_local_header_past_the_end_lists_nothing_more_past_a_damaged_directory() -> (

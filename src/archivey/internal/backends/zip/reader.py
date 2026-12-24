@@ -1207,8 +1207,8 @@ class ZipReader(BaseArchiveReader):
                         exc, UnsupportedFeatureError
                     ) and not from_source_callback(exc):
                         # No descriptor fits the member's data. Only a pipe can do
-                        # without one by reading a file: here the directory, which
-                        # has the size, is damaged too, so this is damage, and the
+                        # without one by reading a file: here no directory the reader
+                        # can use gives the size either, so this is damage, and the
                         # listing keeps the members before it.
                         exc = CorruptionError(
                             f"ZIP member #{entry.index} defers its sizes to a data "
@@ -1619,10 +1619,12 @@ class ZipReader(BaseArchiveReader):
             positions.append(position)
             offsets.append(offset)
             bounds.append(offset)
-        # Bytes lost at the directory's start, or a wrong size in the end record, put
-        # its start over the last members; the walk saw where they end.
-        members_end = max(self._end.cd_start, walked.members_end)
-        guard = _DataBounds(bounds, cd_start=members_end, moved=moved)
+        guard = _DataBounds(
+            bounds,
+            cd_start=self._end.cd_start,
+            moved=moved,
+            walked=(len(listed), walked.members_end),
+        )
         return _PastDamage(walked, offsets, guard, positions, cut)
 
     def _take_stored_offsets(self, offsets: array[int]) -> frozenset[int]:
@@ -3067,7 +3069,7 @@ class ZipReader(BaseArchiveReader):
         if loc.header_offset < 0:
             raise CorruptionError(self._front_cut_message(loc.header_offset))
         bounds = self._data_bounds()
-        if loc.header_offset >= bounds.members_end:
+        if loc.header_offset >= bounds.last_end(loc.index):
             # Every local header comes before the directory, as ``_holds_local_header``
             # says; not sought, since a source on disk cannot seek to every offset a
             # directory entry can state. For a ZIP with no end record the directory
