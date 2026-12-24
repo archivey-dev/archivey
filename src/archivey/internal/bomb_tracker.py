@@ -181,6 +181,7 @@ class BombTracker:
         self._owner = None if self._nest is None else self._nest.refusal_stamp
         self._max_entries = max_entries
         self._entry_count = 0
+        self._staged_uncounted = 0  # see ``start_staged``
         self._total_bytes = 0  # decoded output, cumulative across all members
         # Bytes copied from a file this run already wrote (the hardlink copy fallback).
         # They count toward the byte cap. The part copied at the filesystem's link-count
@@ -208,19 +209,48 @@ class BombTracker:
         The caller passes the original member, not a filter copy, so
         ``compressed_size`` and any late-bound fields are accurate. The entry-count
         guard, like the cumulative byte guard, halts even under ``OnError.CONTINUE``.
-        ``entry=False`` counts the output only: the hard-link fill reads an excluded
-        source into names whose links were counted as entries when they were placed.
+        ``entry=False`` counts the output only: a member that the overwrite policy can
+        still keep out is counted as an entry once it is let in (``count_entry``), and
+        the hard-link fill reads an excluded source into names whose links were counted
+        as entries when they were placed.
         """
         self._member = member
         self._member_bytes = 0
-        if not entry:
-            return
+        if entry:
+            self.count_entry()
+
+    def start_staged(self, member: ArchiveMember, *, kept_out: bool) -> bool:
+        """``start_member`` for a member a pass writes to its staging directory, and
+        whether it was counted as an entry.
+
+        One the overwrite policy looks set to keep out (``kept_out``) is not, so that
+        only the entries a run writes use up the limit. Its staged file is still a file
+        on disk until the pass ends, so at most ``max_entries`` members go uncounted,
+        and any after them count: the staging directory never holds more than twice the
+        limit. Files an earlier extraction wrote under the same limit are no more than
+        that.
+        """
+        counted = not kept_out or (
+            self._max_entries is not None
+            and self._staged_uncounted >= self._max_entries
+        )
+        if not counted:
+            self._staged_uncounted += 1
+        self.start_member(member, entry=counted)
+        return counted
+
+    def count_entry(self) -> None:
+        """Count the entry the current member is about to make (``check_entry_room``)."""
+        self.check_entry_room()
         self._entry_count += 1
-        if self._max_entries is not None and self._entry_count > self._max_entries:
+
+    def check_entry_room(self) -> None:
+        """Refuse one more entry past ``max_entries`` (always-stop)."""
+        if self._max_entries is not None and self._entry_count >= self._max_entries:
             raise own_refusal(
                 AlwaysStopResourceLimitError(
                     f"Entry-count limit reached: max_entries={self._max_entries} "
-                    f"(would write entry {self._entry_count})"
+                    f"(would write entry {self._entry_count + 1})"
                 ),
                 self._owner,
             )
@@ -244,6 +274,13 @@ class BombTracker:
         if entry:
             self._entry_count -= 1
         self._refunded_bytes += member_bytes
+
+    def recount(self, member_bytes: int) -> None:
+        """Count ``member_bytes`` toward the byte cap again after a ``refund`` of them:
+        a hard link was made to the file, so they stay on disk. Raises like a write of
+        them when they no longer fit."""
+        self._check_cumulative_bytes(member_bytes)
+        self._refunded_bytes -= member_bytes
 
     def check_recorded_size(self) -> None:
         """Refuse the current member before its data is read, when its recorded size

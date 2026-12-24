@@ -37,11 +37,10 @@ import bisect
 import dataclasses
 import stat
 import struct
-import typing
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Protocol
+from typing import Protocol
 
 from archivey.exceptions import (
     CorruptionError,
@@ -49,14 +48,6 @@ from archivey.exceptions import (
     UnsupportedFeatureError,
 )
 from archivey.types import ArchiveFormat
-
-# ``typing.override`` (Python 3.12) where there is one. A format written outside
-# archivey carries the same lines, so the module imports no internal name for it.
-if TYPE_CHECKING:
-    from typing_extensions import override
-else:
-    override = getattr(typing, "override", lambda method: method)
-
 
 # ECMA-167 2/9.1: the Volume Recognition Sequence starts at byte 32 768.
 VRS_START = 32768
@@ -170,7 +161,15 @@ def has_volume_recognition(read_at: _ReadAt) -> bool:
     for stride in _VRS_STRIDES:
         begun = extended = False
         for index in range(_VRS_MAX):
-            data = read_at(VRS_START + index * stride, 6)
+            try:
+                data = read_at(VRS_START + index * stride, 6)
+            except CorruptionError:
+                if stride == _VRS_STRIDES[0]:
+                    raise
+                # A place only the wider step looks at. ``cue_sheet.DiscSource`` reads
+                # a sector past the session's descriptors at its address on the whole
+                # disc, which can be in another session's audio track: an error there.
+                break
             ident = data[1:6]
             if ident == b"BEA01":
                 begun = extended = True
@@ -181,8 +180,10 @@ def has_volume_recognition(read_at: _ReadAt) -> bool:
                 extended = False
             elif ident not in (b"CD001", b"CDW02", b"BOOT2"):
                 break
-        if not begun:
-            # A plain ISO 9660 image: nothing to look for at a wider step.
+        if not begun and index % 2 == 0:
+            # A plain ISO 9660 image: the wider step meets this place too, and stops.
+            # At an odd one, a UDF volume of 4096-byte blocks may start at the next
+            # block, after an odd number of 2048-byte ISO 9660 descriptors.
             return False
     return False
 

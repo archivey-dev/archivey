@@ -579,8 +579,9 @@ def test_trusted_first_spelling_again_after_two_kept_partials(
     # Under TRUSTED and REPLACE: ``A.bin`` (damaged, or whole), the damaged
     # ``a.bin``, then a good member a filter maps to ``A.bin``. Where the filesystem
     # folds case, each later name lands over the one before, so every failed result
-    # loses its path; a whole first member keeps its result, as TRUSTED reports no
-    # collision. Where the names stay apart, only ``A.bin``'s file is replaced.
+    # loses its path; a whole first member keeps its result there, as TRUSTED reports no
+    # collision for a case variant. Where the names stay apart, only ``A.bin``'s file is
+    # replaced, at its very path, so its result stops saying EXTRACTED.
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
         zf.writestr("A.bin", _PAYLOAD)
@@ -612,8 +613,11 @@ def test_trusted_first_spelling_again_after_two_kept_partials(
     if first_damaged:
         assert first.status is ExtractionStatus.FAILED
         assert first.path is None
-    else:
+    elif folds:
         assert first.status is ExtractionStatus.EXTRACTED
+    else:
+        assert first.status is ExtractionStatus.OVERWRITTEN
+        assert first.path is None
     if folds:
         assert second.path is None
     else:

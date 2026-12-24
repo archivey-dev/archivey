@@ -306,6 +306,8 @@ class IsoVolume:
         # file: pycdlib took the volume to end there when its volume space size
         # said less (Office XP images do), and the trailing-data check still does.
         self.data_end = 0
+        # Whether a file the primary tree lists runs past the end of the image.
+        self.data_cut = False
         self._sp_skip = 0
         self._saw_rrip = False
         self._has_rr_entries = False
@@ -722,8 +724,12 @@ class IsoVolume:
             return
         block, length = entry.extents[0]
         end = block * self.block_size + length
-        if length and end <= self._image_length:
+        if not length:
+            return
+        if end <= self._image_length:
             self.data_end = max(self.data_end, end)
+        else:
+            self.data_cut = True
 
     # --- System Use (SUSP and Rock Ridge) ---------------------------------------
 

@@ -2776,6 +2776,27 @@ def test_dotdot_symlink_resolves_upward() -> None:
         assert ar.read("dir/up_link") == b"TOP"
 
 
+@pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
+def test_relative_symlink_reads_in_an_archive_of_absolute_names(
+    streaming: bool,
+) -> None:
+    """GNU ``tar -P`` over an absolute path stores ``/a/b`` and ``/a/l -> b``."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as t:
+        info = tarfile.TarInfo("/a/b")
+        info.size = 4
+        t.addfile(info, io.BytesIO(b"data"))
+        link = tarfile.TarInfo("/a/l")
+        link.type, link.linkname = tarfile.SYMTYPE, "b"
+        t.addfile(link)
+    with open_archive(io.BytesIO(buf.getvalue()), streaming=streaming) as ar:
+        target = [m.link_target_member for m in ar][1]
+        assert target is not None
+        assert target.name == "/a/b"
+    with open_archive(io.BytesIO(buf.getvalue())) as ar:
+        assert ar.read("/a/l") == b"data"
+
+
 def test_absolute_symlink_stays_unresolved() -> None:
     from archivey.exceptions import LinkTargetNotFoundError
 
