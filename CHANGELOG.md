@@ -135,6 +135,10 @@ line. How to write the entry: see
 - **Breaking:** `only=` and `exclude=` no longer take a plugin's format out of
   detection, so a file it recognises is refused at open instead of being read as another
   plugin's format. Use `providers=` to keep a plugin's code from running at all.
+- On Windows, extraction treats a junction already in the destination as a symlink to a
+  folder, in a real run and in a dry run. `overwrite="replace"` replaces the junction
+  itself, where it failed unless the folder it points to was empty. A directory member
+  of the same name is a clash too, where it went into that folder.
 - `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in

@@ -19,8 +19,11 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import struct
 from dataclasses import dataclass
+
+from archivey.internal.long_paths import long_path
 
 __all__ = [
     "FILE_ATTRIBUTE_REPARSE_POINT",
@@ -30,6 +33,7 @@ __all__ = [
     "ReparsePoint",
     "entry_is_junction",
     "is_junction",
+    "is_link",
     "normalize_windows_link_target",
     "parse_reparse_data",
     "reparse_payload_length",
@@ -65,6 +69,27 @@ def entry_is_junction(entry: os.DirEntry[str], st: os.stat_result) -> bool:
     if entry_says is not None:
         return bool(entry_says())
     return is_junction(st)
+
+
+# How ``os.readlink`` spells the target of a mounted volume.
+_VOLUME_TARGET = "\\\\?\\Volume{"
+
+
+def is_link(path: str | os.PathLike[str], st: os.stat_result) -> bool:
+    """Whether the entry at ``path`` (``st`` its ``lstat``) is a symlink, or a Windows
+    junction, which extraction treats as a symlink to a directory.
+
+    A volume mounted in a folder has a junction's tag too. It is a directory here, as
+    a mount point is on POSIX: removing that entry would unmount the volume."""
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if not is_junction(st):
+        return False
+    try:
+        target = os.readlink(long_path(path))
+    except OSError:
+        return True
+    return not target.startswith(_VOLUME_TARGET)
 
 
 # REPARSE_DATA_BUFFER: ULONG ReparseTag, USHORT ReparseDataLength, USHORT Reserved.

@@ -11,6 +11,7 @@ ones the format would allow.
 from __future__ import annotations
 
 import os
+import stat
 import struct
 import subprocess
 import tarfile
@@ -47,6 +48,7 @@ from archivey.internal.windows_reparse import (
     FILE_ATTRIBUTE_REPARSE_POINT,
     IO_REPARSE_TAG_MOUNT_POINT,
     IO_REPARSE_TAG_SYMLINK,
+    is_link,
     parse_reparse_data,
     reparse_payload_length,
     shorten_reparse_data,
@@ -1700,6 +1702,34 @@ def test_a_streaming_symlink_is_written(tmp_path: Path) -> None:
     assert by_name["link"].status is ExtractionStatus.EXTRACTED
     assert os.readlink(dest / "link") == "target.txt"
     assert by_name["target.txt"].status is ExtractionStatus.EXTRACTED
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("\\\\?\\C:\\elsewhere", True),
+        ("\\\\?\\Volume{0c4a4d5e-0000-0000-0000-100000000000}\\", False),
+        (None, True),  # its target cannot be read
+    ],
+    ids=["junction", "mounted-volume", "unreadable"],
+)
+def test_a_junction_is_a_link_and_a_mounted_volume_a_directory(
+    monkeypatch: pytest.MonkeyPatch, target: str | None, expected: bool
+) -> None:
+    # Both have the tag of a junction; only the target tells them apart. Simulated:
+    # mounting a volume needs an administrator.
+    def readlink(path: object) -> str:
+        if target is None:
+            raise PermissionError("unreadable")
+        return target
+
+    monkeypatch.setattr(os, "readlink", readlink)
+    st: Any = SimpleNamespace(
+        st_mode=stat.S_IFDIR | 0o777, st_reparse_tag=IO_REPARSE_TAG_MOUNT_POINT
+    )
+    assert is_link("j", st) is expected
+    plain_directory: Any = SimpleNamespace(st_mode=stat.S_IFDIR | 0o777)
+    assert is_link("d", plain_directory) is False
 
 
 def _unavailable_reasons(opened: object) -> list[str]:

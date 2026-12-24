@@ -36,7 +36,7 @@ from archivey.internal.filters import (
 )
 from archivey.internal.logs import extraction as logger
 from archivey.internal.long_paths import long_path, plain, plain_os_error
-from archivey.internal.windows_reparse import entry_is_junction, is_junction
+from archivey.internal.windows_reparse import entry_is_junction, is_link
 from archivey.types import ArchiveMember, ExtractionPolicy, ExtractionResult, MemberType
 
 # Prefix of the private scratch directory a dry run extracts into. Removed when the run
@@ -262,9 +262,9 @@ def _clear_files(directory: str) -> list[str]:
             for entry in entries
         ]
     subdirs = []
-    for name, is_dir, is_link in listed:
+    for name, is_dir, linked in listed:
         path = _entry_path(directory, name)
-        if is_link:
+        if linked:
             # ``rmdir`` removes a junction or a symlink to a directory, ``unlink`` a
             # symlink to anything else; neither touches what it points to.
             if is_dir:
@@ -871,7 +871,7 @@ class DryRun:
         meets nothing there, as it does in a directory that cannot be listed."""
         try:
             st = os.lstat(long_path(source))
-            if stat.S_ISLNK(st.st_mode) or is_junction(st):
+            if is_link(source, st):
                 if not self._copy_link(source, path):
                     open(long_path(path), "xb").close()
             elif stat.S_ISDIR(st.st_mode):

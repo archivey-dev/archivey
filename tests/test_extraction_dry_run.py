@@ -15,6 +15,8 @@ import logging
 import os
 import re
 import stat
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unicodedata
@@ -582,7 +584,8 @@ def _zip_blob(entries: dict[str, bytes]) -> bytes:
 
 def _put(dest: Path, entries: dict[str, object]) -> None:
     """Create ``entries`` under ``dest``: bytes for a file, ``None`` for a directory,
-    ``("sym", target)`` for a symlink, an int for a directory with that mode. A
+    ``("sym", target)`` for a symlink, ``("junction", target)`` for a Windows junction
+    to ``target`` under ``dest``, an int for a directory with that mode. A
     target's ``{dest}`` and ``{parent}`` name ``dest`` and the directory holding it."""
     dest.mkdir(parents=True, exist_ok=True)
     for name, what in entries.items():
@@ -595,9 +598,22 @@ def _put(dest: Path, entries: dict[str, object]) -> None:
         elif isinstance(what, int):
             path.mkdir()
             path.chmod(what)
+        elif what[0] == "junction":  # type: ignore[index]
+            _junction(path, dest / what[1])  # type: ignore[index]
         else:
             _, target = what  # type: ignore[misc]
             os.symlink(_expand(str(target), dest), path)
+
+
+def _junction(path: Path, target: Path) -> None:
+    target = target.resolve()
+    target.mkdir(exist_ok=True)
+    # Needs no privilege, unlike a symlink.
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(path), str(target)],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
 
 
 def _expand(text: str, dest: Path) -> str:
@@ -849,6 +865,44 @@ def test_existing_symlinks_are_met_alike(
     case: str, overwrite: OverwritePolicy, streaming: bool, tmp_path: Path
 ) -> None:
     held, members = _EXISTING_LINK_CASES[case]
+    _run_existing_case(held, members, overwrite, streaming, tmp_path)
+
+
+# A junction of the caller's, to a directory of dest that holds a file or to an empty
+# one, or out of dest.
+_JUNCTION_CASES: dict[str, tuple[dict[str, object], list[tuple[str, str, object]]]] = {
+    f"{kind}-over-junction-to-{where}": (
+        {"real/keep.txt": b"mine", "empty": None, "ln": ("junction", target)},
+        [("f", "file", b"f"), ("ln", kind, extra), ("after", "file", b"after")],
+    )
+    for kind, extra in (
+        ("file", b"theirs"),
+        ("sym", "real"),
+        ("hard", "f"),
+        ("dir", None),
+    )
+    for where, target in (
+        ("full", "real"),
+        ("empty", "empty"),
+        ("outside", "../elsewhere"),
+    )
+} | {
+    f"through-junction-to-{where}": (
+        {"real/keep.txt": b"mine", "ln": ("junction", target)},
+        [("ln/keep.txt", "file", b"theirs"), ("ln/new", "file", b"n")],
+    )
+    for where, target in (("inside", "real"), ("outside", "../elsewhere"))
+}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+@pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
+@pytest.mark.parametrize("overwrite", list(OverwritePolicy))
+@pytest.mark.parametrize("case", _existing_case_params(_JUNCTION_CASES))
+def test_existing_junctions_are_met_alike(
+    case: str, overwrite: OverwritePolicy, streaming: bool, tmp_path: Path
+) -> None:
+    held, members = _JUNCTION_CASES[case]
     _run_existing_case(held, members, overwrite, streaming, tmp_path)
 
 

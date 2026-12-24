@@ -763,6 +763,11 @@ records a `NOT_OVERWRITTEN` result and is not a failure. Existence checks SHALL 
 `lstat` semantics so dangling symlinks count as existing entries. `REPLACE` SHALL
 be atomic wherever the platform permits, and SHALL never write through a symlink.
 
+On Windows, a junction already in `dest` SHALL be treated as a symlink to a directory:
+the policy meets the link and not what it points to, `REPLACE` removes the junction
+alone, and a DIRECTORY member does not merge through it. A volume mounted in a folder
+is stored as a junction too, and is a directory, as a mount point is on POSIX.
+
 FILE and HARDLINK replacement SHALL be atomic: the new entry is built beside the
 destination (a temp file for FILE data, a temp link for HARDLINK), metadata is
 applied to it, and `os.replace()` moves it onto the destination. A failure part-way
@@ -2108,8 +2113,11 @@ the directory that holds `dest`, MAY be refused where a real extraction accepts 
 bytes a real extraction counts for copying a hardlink across a filesystem boundary
 inside `dest` are not counted. And a directory of `dest` gains its owner's read,
 write and search bits in the scratch directory, so a refusal that comes from its
-permissions MAY appear only in a real extraction; a symlink of `dest` that the OS will
-not create there is copied as an empty file; an entry that cannot be copied (the
+permissions MAY appear only in a real extraction; a link that
+`dest`'s filesystem will not create (exFAT, a network share that refuses symlinks) MAY
+fail only in a real extraction, as nothing is created there to find out; a symlink or
+junction of `dest` that the OS will not create in the scratch directory is copied as an
+empty file; an entry that cannot be copied (the
 scratch filesystem is full, or the name is too long there) is left out; and a path
 whose links expand past `PATH_MAX` cannot be resolved and is refused, so where the
 scratch directory's path and `dest`'s differ in length, a member whose resolution
