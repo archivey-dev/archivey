@@ -164,7 +164,10 @@ line. How to write the entry: see
 - An LHA member header that fails its checksum no longer ends the listing when the
   header or end byte its size points at confirms it: the member is listed, each read of
   it records `MEMBER_HEADER_DAMAGED`, and the listing ends in `CorruptionError`, as for
-  TAR and RAR.
+  TAR and RAR. ARJ does the same.
+- A damaged inode or directory listing in a SquashFS image no longer ends the listing:
+  the entries it holds are left out, the rest of the image is listed, and the listing
+  then ends in `CorruptionError`.
 - An ISO image that ends before the size it declares, such as a partial download, now
   records `ARCHIVE_EOF_MARKER_MISSING` when it opens, and `STRICT` refuses it. It still
   lists every file, and the files before the cut still read.
