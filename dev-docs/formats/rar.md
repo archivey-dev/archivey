@@ -79,7 +79,7 @@ and RAR5, in random access and in a streaming pass.
 
 | Guarantee | Why |
 | --- | --- |
-| The volumes that RAR writes read as one archive: `name.part1.rar`, `.part2.rar` …, and `name.rar`, `.r00`, `.r01` …. Volume 1 can be a self-extractor, `.exe` or `.sfx`. A member split between volumes lists once and reads whole | How a set is found from any part, and what a list of volumes may hold, is the same for every format (`archive-reading`) |
+| The volumes that RAR writes read as one archive: `name.part1.rar`, `.part2.rar` …, and `name.rar`, `.r00`, `.r01` …. Volume 1 can be a self-extractor, `.exe` or `.sfx`. A member split between volumes lists once and reads whole | How a set is found from any part, and what a list of volumes may hold, is the same for every format ([volumes](../topics/volumes.md)) |
 | A list of volume paths is read from those files, in that order, also when `unrar` would look for others. When `unrar` could not follow the list where the files are, archivey gives it a temporary directory of links to them, and copies them, within `SpoolLimits`, only where the file system refuses a link | The caller chose the files. `unrar` finds each next volume by its name, and could read a file that is not in the list |
 | With volumes missing, at the start, in the middle or at the end, the members in the others list, those that need no missing data read, and the listing ends in `TruncatedError` ([Missing volume rules](#missing-volume-rules)) | What is there can be read (DR-2), and a listing with no error would pass for the full one (DR-1). `unrar` reads such a set as far as it goes |
 | A member whose size `rar` did not know when it began (`rar a -v -si`) lists with the size that its last part gives. When no part gives one, a stored member that is not encrypted has the size of its packed data, and any other lists `size=None` until a read to its end finds it | Each earlier part holds a placeholder. Taken as a size, it made every read look cut short |
@@ -689,7 +689,8 @@ The absent RAR3 check value is why a wrong header password used to surface as
 
 These rules are part of the guarantee about RAR 1.5-4 symlinks: each numbered rule is a
 promise. They say what a read of the target does; `read_link_targets`, for every format,
-says whether there is one (`archive-reading`).
+says whether there is one ([Link targets stored as
+data](../topics/reading-members.md#1-link-targets-stored-as-data)).
 
 1. A target that is stored without compression is read from the archive itself. No
    program runs for it, also in a solid archive.
