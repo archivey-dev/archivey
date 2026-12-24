@@ -61,6 +61,7 @@ from typing import (
     TYPE_CHECKING,
     BinaryIO,
     Literal,
+    NamedTuple,
     NoReturn,
     TypeVar,
     cast,
@@ -707,6 +708,18 @@ class _ZisofsStream(io.RawIOBase):
                 super().close()
 
 
+class _WalkedFile(NamedTuple):
+    """A file of one directory, held while the directory's files are ordered."""
+
+    name: str
+    raw_name: bytes
+    entry: IsoEntry
+    fallback: str | None
+    # The name without its version, and the version (``IsoReader._split_version``).
+    presented: str
+    version: int | None
+
+
 class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
     """Reads an ISO 9660 image: Rock Ridge, UDF, Joliet or plain ISO 9660.
 
@@ -1026,23 +1039,24 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         only the later one current. A superseded version is presented by its stored
         spelling (see ``_make_member``), so the two stay apart there.
         """
-        rel = ns_path.lstrip("/")
+        return self._split_relative(ns_path.lstrip("/"))
+
+    def _split_relative(self, rel: str) -> tuple[str, int | None]:
+        """:meth:`_split_version` for a path without its leading ``/``, or for one
+        name of a directory."""
         if self._namespace == "rock_ridge":
             return rel, None
         parent, sep, base = rel.rpartition("/")
         stem, version = _strip_version(base, listed=True)
         return parent + sep + stem, version
 
-    def _version_order(
-        self, item: tuple[str, bytes, IsoEntry, str | None]
-    ) -> tuple[str, int]:
+    @staticmethod
+    def _version_order(file: _WalkedFile) -> tuple[str, int]:
         """Sort key putting each plain-ISO name's versions in ascending order."""
-        presented, version = self._split_version(item[0])
-        return presented, version or 0
+        return file.presented, file.version or 0
 
-    def _group_versions(
-        self, files: list[tuple[str, bytes, IsoEntry, str | None]]
-    ) -> list[tuple[str, bytes, IsoEntry, str | None]]:
+    @staticmethod
+    def _group_versions(files: list[_WalkedFile]) -> list[_WalkedFile]:
         """``files`` in record order, each name's versions together in ascending order.
 
         For Joliet. The versions of one name move to where its first record is, so the
@@ -1051,9 +1065,8 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         """
         first_at: dict[str, int] = {}
         keys: list[tuple[int, int]] = []
-        for index, (path, _, _, _) in enumerate(files):
-            presented, version = self._split_version(path)
-            keys.append((first_at.setdefault(presented, index), version or 0))
+        for index, file in enumerate(files):
+            keys.append((first_at.setdefault(file.presented, index), file.version or 0))
         order = sorted(range(len(files)), key=keys.__getitem__)
         return [files[i] for i in order]
 
@@ -1410,45 +1423,64 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         stack: list[tuple[str, bytes, IsoEntry, str | None]] = [("/", b"", root, None)]
         while stack:
             dirpath, raw_dirpath, directory, dir_fallback = stack.pop()
-            # Each listing keeps its own name's provenance beside its path: two
-            # ``CL`` placeholders can resolve to one entry under different names.
+            at_root = dirpath == "/"
+            # Names only: a path is joined as it is yielded, so ``max_metadata_bytes``
+            # weighs each one before the next is built. All of a wide directory's
+            # paths under a long one would take gigabytes. Each listing keeps its own
+            # name's provenance: two ``CL`` placeholders can resolve to one entry
+            # under different names.
             dirs: list[tuple[str, bytes, IsoEntry, str | None]] = []
-            files: list[tuple[str, bytes, IsoEntry, str | None]] = []
+            files: list[_WalkedFile] = []
             for child, named in self._children(directory, use_rr):
-                if (
-                    use_rr
-                    and dirpath == "/"
-                    and child.is_dir
-                    and self._is_rr_moved(child)
-                ):
+                if use_rr and at_root and child.is_dir and self._is_rr_moved(child):
                     continue
                 name, raw_name, fallback = self._entry_name(named)
-                path = self._join(dirpath, name)
-                raw_path = raw_name if dirpath == "/" else raw_dirpath + b"/" + raw_name
                 # A borrowed Joliet name ("") does not hide a codec a shallower
                 # component used: no codec decoded it, but one decoded the path.
                 if fallback is None or (fallback == "" and dir_fallback):
                     fallback = dir_fallback
-                (dirs if child.is_dir else files).append(
-                    (path, raw_path, child, fallback)
+                if child.is_dir:
+                    dirs.append((name, raw_name, child, fallback))
+                    continue
+                # Siblings share their directory's path, so their names alone order
+                # and group them as their paths would; a path's leading ``/`` is
+                # stripped, so in the root the name's own is too.
+                presented, version = self._split_relative(
+                    name.lstrip("/") if at_root else name
+                )
+                files.append(
+                    _WalkedFile(name, raw_name, child, fallback, presented, version)
                 )
             if self._namespace == "iso9660":
                 files.sort(key=self._version_order)
             elif self._namespace == "joliet":
                 files = self._group_versions(files)
             newest: dict[str, int] = {}
-            for path, _, _, _ in files:
-                presented, version = self._split_version(path)
-                if version is not None:
-                    newest[presented] = max(newest.get(presented, version), version)
-            for path, raw_path, entry, fallback in dirs:
+            for file in files:
+                if file.version is not None:
+                    newest[file.presented] = max(
+                        newest.get(file.presented, file.version), file.version
+                    )
+            raw_prefix = b"" if at_root else raw_dirpath + b"/"
+            entered: list[tuple[str, bytes, IsoEntry, str | None]] = []
+            for name, raw_name, entry, fallback in dirs:
+                path, raw_path = self._join(dirpath, name), raw_prefix + raw_name
                 yield path, raw_path, entry, False, fallback
-            for path, raw_path, entry, fallback in files:
-                presented, version = self._split_version(path)
-                superseded = version is not None and version < newest[presented]
-                yield path, raw_path, entry, superseded, fallback
-            for path, raw_path, entry, fallback in reversed(dirs):
-                if entry.children is None or entry.extent in seen_extents:
+                if entry.children is not None:
+                    entered.append((path, raw_path, entry, fallback))
+            for file in files:
+                superseded = (
+                    file.version is not None and file.version < newest[file.presented]
+                )
+                yield (
+                    self._join(dirpath, file.name),
+                    raw_prefix + file.raw_name,
+                    file.entry,
+                    superseded,
+                    file.fallback,
+                )
+            for path, raw_path, entry, fallback in reversed(entered):
+                if entry.extent in seen_extents:
                     continue
                 seen_extents.add(entry.extent)
                 stack.append((path, raw_path, entry, fallback))
@@ -2161,6 +2193,13 @@ class IsoReader(IndexedReader["IsoEntry | UdfEntry"]):
         # cut with TruncatedError. A zisofs file cut there fails at the block that is
         # cut, as a TruncatedError from the decoder.
         entry = locator
+        if entry.interleaved:
+            raise UnsupportedFeatureError(
+                f"ISO member {quoted(member.name)} is stored interleaved, in units with "
+                "gaps between them; reading it is not supported",
+                source_format=self._format,
+                archive_name=self._archive_name,
+            )
         zisofs = None if entry.rr is None else entry.rr.zisofs
         if zisofs is not None:
             refusal = _zisofs_refusal(zisofs)

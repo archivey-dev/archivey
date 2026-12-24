@@ -26,12 +26,19 @@ from typing import Any
 
 import pytest
 
-from archivey import ArchiveFormat, ArchiveyConfig, DiagnosticCode, open_archive
-from archivey.config import ListingLimits, SalvageLimits
+from archivey import (
+    ArchiveFormat,
+    ArchiveyConfig,
+    DiagnosticCode,
+    detect_format,
+    open_archive,
+)
+from archivey.config import AcceleratorMode, ListingLimits, SalvageLimits
 from archivey.diagnostics import Diagnostic, RegionSkippedContext, SalvageScanContext
 from archivey.exceptions import ArchiveyError, CorruptionError, ResourceLimitError
 from archivey.internal.backends.tar.parser import BLOCKSIZE
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
+from archivey.types import ContainerFormat
 from tests.conftest import requires
 from tests.salvage_util import SALVAGE, salvage_kwargs
 
@@ -185,6 +192,25 @@ def test_members_past_a_damaged_block_are_listed() -> None:
     assert len(names) > len(default)
     assert set(past) <= set(names)
     assert isinstance(error, CorruptionError)
+
+
+def test_a_walk_that_starts_on_the_accelerator_goes_on_in_the_next_segment(
+    tmp_path: Path,
+) -> None:
+    """rapidgzip reads segment 1 until the damage, then the standard library takes
+    over. The walk's handle kept taking its restart points for ones that skip no
+    decoding, so it read segment 1 on to reach segment 2, met the damage again, and
+    looped without an end."""
+    pytest.importorskip("rapidgzip")
+    path = tmp_path / "damaged.tar.bz2"
+    path.write_bytes(_damaged(3))
+    config = ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON, salvage=SalvageLimits())
+    with open_archive(path, config=config) as reader:
+        report = reader.members_report()
+        names = [m.name for m in report.members]
+    expected, _ = _listing(_damaged(3), salvage=True)
+    assert names == expected
+    assert isinstance(report.error, CorruptionError)
 
 
 def test_the_default_listing_is_a_prefix_of_the_salvage_listing() -> None:
@@ -471,6 +497,78 @@ def test_a_damaged_first_block_opens_in_salvage_mode() -> None:
     assert later and set(later) <= set(names)
     assert isinstance(error, CorruptionError)
     assert str(error) == str(default.value)
+
+
+@pytest.mark.parametrize(
+    ("name", "found"),
+    [
+        ("z.tar.bz2", ArchiveFormat.TAR_BZ2),
+        ("z.tbz2", ArchiveFormat.TAR_BZ2),
+        ("z.tar.xz", ArchiveFormat.TAR_XZ),
+        # Nothing says what these hold.
+        ("z.bz2", ArchiveFormat.BZ2),
+        ("z.bin", ArchiveFormat.BZ2),
+    ],
+)
+def test_a_name_gives_the_container_of_a_damaged_first_block(
+    name: str, found: ArchiveFormat, tmp_path: Path
+) -> None:
+    """Detection cannot see the tar in a first block that does not decode. Salvage
+    mode takes it from the name, as for a stream whose start is gone, so the walk
+    lists the members after the damage and not one blob of tar bytes (proof P1)."""
+    data = _damaged(0)
+    if name.endswith(".xz"):
+        # Damage deeper in the block leaves the tar's first header readable.
+        blob, starts = _xz_damaged()
+        at = starts[0] + 50
+        data = blob[:at] + bytes(64) + blob[at + 64 :]
+    path = tmp_path / name
+    path.write_bytes(data)
+    bare = ArchiveFormat(ContainerFormat.RAW_STREAM, found.stream)
+    assert detect_format(path).format == bare
+    with pytest.raises(CorruptionError), open_archive(path) as reader:
+        # An xz block gives the bytes before the damage, so its open passes.
+        reader.read(reader.members()[0])
+    assert detect_format(path, config=SALVAGE).format == found
+    with open_archive(path, config=SALVAGE) as reader:
+        assert reader.format == found
+        names = [m.name for m in reader.members_report().members]
+    if found == bare:
+        assert [n.rpartition(".")[2] for n in names[1:]] == ["segment-0002"]
+    else:
+        assert names == _listing(data, salvage=True, format=found)[0]
+        assert len(names) > 40
+
+
+def test_a_name_does_not_make_a_container_of_a_whole_first_block(
+    tmp_path: Path,
+) -> None:
+    """The first block decodes and holds no tar header, or the file is cut inside it:
+    the name is not taken for it."""
+    text = bz2.compress(_text(300_000, 3), 1)
+    path = tmp_path / "z.tar.bz2"
+    for data in (text, text[:20_000]):
+        path.write_bytes(data)
+        assert detect_format(path, config=SALVAGE).format == ArchiveFormat.BZ2
+
+
+def test_a_damaged_head_that_decodes_keeps_the_bare_codec(tmp_path: Path) -> None:
+    """A known limit (review K4): the first block hands out wrong bytes and fails its
+    check only at its end, past the bytes detection decodes. ``format=`` names the
+    container."""
+    from tests.test_salvage_segments_xz import _stream
+
+    tar = _tar()
+    raw = bytearray(tar.raw)
+    raw[257:262] = b"wrong"
+    blob, starts = _stream(bytes(raw), block=100_000)
+    data = bytearray(blob)
+    data[starts[1][0] - 1] ^= 0xFF
+    path = tmp_path / "z.tar.xz"
+    path.write_bytes(data)
+    assert detect_format(path, config=SALVAGE).format == ArchiveFormat.XZ
+    names, _error = _listing(bytes(data), salvage=True, format=ArchiveFormat.TAR_XZ)
+    assert tar.names[-1] in names
 
 
 def _header_damaged_tar() -> tuple[bytes, str]:

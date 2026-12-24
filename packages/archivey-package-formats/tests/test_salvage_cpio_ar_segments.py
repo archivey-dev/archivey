@@ -14,11 +14,13 @@ from __future__ import annotations
 import bz2
 import io
 import random
+from pathlib import Path
 
 import pytest
 from archivey_package_formats import AR, CPIO
 
-from archivey import ArchiveFormat, open_archive
+from archivey import ArchiveFormat, ArchiveyConfig, open_archive
+from archivey.config import AcceleratorMode, SalvageLimits
 from archivey.diagnostics import RegionSkippedContext, SalvageScanContext
 from archivey.exceptions import CorruptionError
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
@@ -120,6 +122,20 @@ def _found(contexts: list[object]) -> dict[str, SalvageScanContext]:
 
 def _regions(contexts: list[object]) -> list[RegionSkippedContext]:
     return [c for c in contexts if isinstance(c, RegionSkippedContext)]
+
+
+def test_a_cpio_bz2_walk_on_the_accelerator_goes_on_past_a_damaged_block(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("rapidgzip")
+    raw, _ = _cpio(_files())
+    path = tmp_path / "damaged.cpio.bz2"
+    path.write_bytes(_bz2_damaged(raw, 1))
+    config = ArchiveyConfig(use_rapidgzip=AcceleratorMode.ON, salvage=SalvageLimits())
+    with open_archive(path, format=CPIO_BZ2, config=config) as reader:
+        names = [m.name for m in reader.members_report().members]
+    expected = _listing(path.read_bytes(), CPIO_BZ2, salvage=True)[0]
+    assert names == expected
 
 
 def test_a_cpio_bz2_walk_goes_on_past_a_damaged_block() -> None:

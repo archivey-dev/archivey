@@ -141,6 +141,14 @@ members, and hands each tar to `open_nested` through `stream.take(size)`:
   parsed or listed. Their bytes may still be consumed from the source, since a pipe is
   read through a buffer.
 
+On a seekable source each tar is read with random access. The first open after a listing
+still decodes up to its member: the listing's inner reader is not kept, because that
+would hold every member twice in memory for a caller that only lists (a deliberate
+trade-off). From then on a member opened out of order is reached through the
+compression's restart points. Up to two walks are kept for
+this (`_IDLE_DATA_WALKS`), so reading `DEBIAN/` files between installed ones drops
+neither.
+
 Every inner span is yielded, in order, so the inner reader's member numbers match the
 outer listing (`open_nested`'s contract), and the outer listing checks every name once.
 

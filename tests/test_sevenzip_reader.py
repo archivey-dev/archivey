@@ -3208,6 +3208,19 @@ def test_created_slot_follows_the_writer(
         assert member.ctime is None
 
 
+def test_the_last_access_time_is_accessed() -> None:
+    from dataclasses import replace
+    from datetime import UTC, datetime
+
+    record = replace(
+        _created_slot_record(None), last_access_time=_to_filetime_ticks(1_600_000_100)
+    )
+    with open_archive(io.BytesIO(_EMPTY_7Z)) as reader:
+        assert isinstance(reader, SevenZipReader)
+        member = reader._to_member(record, 0)
+    assert member.accessed == datetime.fromtimestamp(1_600_000_100, tz=UTC)
+
+
 @requires_binary("7z")
 def test_real_7z_cli_created_slot_matches_its_host(tmp_path: Path) -> None:
     """The real writer behind the rule, on whichever host runs the suite."""
