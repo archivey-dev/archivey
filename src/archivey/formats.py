@@ -59,7 +59,6 @@ import functools
 import io
 import re
 import struct
-import threading
 from abc import ABC, abstractmethod
 from collections.abc import (
     Callable,
@@ -2475,9 +2474,6 @@ class SequentialFormatHandler(FormatHandler):
         takes when it opens the archive."""
 
 
-_register_lock = threading.Lock()
-
-
 def register_format(
     handler: type[IndexedFormatHandler | SequentialFormatHandler],
     *,
@@ -2507,8 +2503,9 @@ def register_format(
     # neighbours, so a module-level import would be circular for a caller that imports
     # archivey.formats first.
     from archivey.internal.format_adapter import register_plugin
+    from archivey.internal.registry import registration_lock
 
-    with _register_lock:
+    with registration_lock():
         register_plugin(handler, provider=provider)
 
 
@@ -2577,8 +2574,9 @@ def disable_autoload() -> None:
     package in one call only, use ``FormatPolicy(providers=)``.
     """
     from archivey.internal import autoload
+    from archivey.internal.registry import registration_lock
 
-    with _register_lock:
+    with registration_lock():
         autoload.disable()
 
 
@@ -2593,10 +2591,10 @@ def load_provider(name: str) -> None:
     cannot use it, and ``ArchiveyUsageError`` when ``name`` is not a distribution name.
     """
     from archivey.internal import autoload
-    from archivey.internal.registry import get_registry
+    from archivey.internal.registry import get_registry, registration_lock
 
     registry = get_registry()
-    with _register_lock:
+    with registration_lock():
         autoload.load_one(registry, name)
 
 
@@ -3229,8 +3227,9 @@ def register_codec(handler: type[CodecHandler], *, provider: str | None = None) 
     """
     # Imported here for the reason given in register_format.
     from archivey.internal.codec_adapter import register_plugin_codec
+    from archivey.internal.registry import registration_lock
 
-    with _register_lock:
+    with registration_lock():
         register_plugin_codec(handler, provider=provider)
 
 

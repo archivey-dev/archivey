@@ -612,9 +612,19 @@ def disc_source(
                 )
         extents, tracks = _layout_extents(files, opened, archive_name)
         if not extents:
+            unread = sorted({t.mode for _, t, _ in tracks} & {"MODE2/2336", "CDI/2352"})
+            if unread:
+                message = (
+                    f"the .cue sheet's data tracks are {' and '.join(unread)}, which "
+                    "archivey does not read"
+                )
+            else:
+                message = (
+                    "the .cue sheet lists no data track (an audio CD): there is no "
+                    "filesystem to list"
+                )
             raise UnsupportedFeatureError(
-                "the .cue sheet lists no data track (an audio CD): there is no "
-                "filesystem to list",
+                message,
                 source_format=ArchiveFormat.ISO,
                 archive_name=archive_name,
             )

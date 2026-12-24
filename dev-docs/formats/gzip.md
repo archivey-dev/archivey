@@ -21,7 +21,7 @@ behaviour and links the row.
 | Digests | None listed. Every gzip member's CRC-32 is checked on read, and a zlib stream's Adler-32 too; under `rapidgzip`, archivey checks the Adler-32 when the stream is read to its end (§2.3) |
 | Metadata | gzip only: `MTIME` → `modified`, `FNAME` → `raw_name` and `extra["gzip.original_filename"]` |
 | Truncation | Always raised by the standard library engine. Through `rapidgzip`, raised by `rapidgzip` itself from 0.17, which checks every member's CRC-32 and ISIZE (§2.3) |
-| Refuses | A member whose method is not 8 (deflate) or whose header sets a reserved FLG bit, as `UnsupportedFeatureError` (gzip: "-- not supported"; `gzip_error`). A zlib stream whose CM is not 8 is `CorruptionError`, not unsupported (`zlib_error`): zlib reports it as damage ("unknown compression method"), RFC 1950 defines no other method, and DR-4 covers only valid features. This changes only if a zlib method other than 8 is ever defined. A zlib stream with a preset dictionary fails to decode, since archivey holds no dictionary |
+| Refuses | A member whose method is not 8 (deflate) or whose header sets a reserved FLG bit, as `UnsupportedFeatureError` (gzip: "-- not supported"; `gzip_error`). A zlib stream whose CM is not 8 is `CorruptionError`, not unsupported (`zlib_error`): zlib reports it as damage ("unknown compression method"), RFC 1950 defines no other method, and DR-4 covers only valid features. This changes only if a zlib method other than 8 is ever defined. A zlib stream with a preset dictionary is valid, and archivey holds no dictionary, so it is `UnsupportedFeatureError` (DR-4), as a zstd frame that names one is |
 
 **Four things a reader might expect and will not find.** The gzip trailer's CRC-32 is not
 in `member.hashes`, even for a one-member file: proving there is one member means reading
@@ -574,7 +574,7 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | Trailing junk after a `.gz` is a warning, where `GzipFile` raises | **archivey** | The rule is shared by every codec ([`single-file.md`](single-file.md) §6); `DiagnosticPolicy.STRICT` raises |
 | A `.gz` with bytes after it under `rapidgzip` decodes part of the file twice | **archivey** | The switch to the standard library replays up to where `rapidgzip` failed (§2.3); a resumed replay that reaches a member's end starts over to check its CRC-32 |
 | One warning on `archivey.streams` that `rapidgzip` cannot run | **archivey** | No child process can start here; `AUTO` used the standard library. `use_rapidgzip=OFF` silences it |
-| A zlib stream with a preset dictionary is not detected, and fails when opened by name | **format** | archivey holds no dictionary |
+| A zlib stream with a preset dictionary is not detected, and raises `UnsupportedFeatureError` when opened by name | **format** | archivey holds no dictionary |
 | A large `.gz` opened without `seekable_members=True` is no faster with `[seekable]` installed | **archivey** | Without declared seeking, `AUTO` uses `rapidgzip` only from 16 MiB, at 3:1 or less, and only on Linux and macOS (§2.3). Declare seeking, or set `use_rapidgzip=ON` |
 | A cold backward seek under `rapidgzip` still re-decodes megabytes, and the log says so | **library** | Its index is sparse: three points over 5 MB of `gzip.compress` output |
 

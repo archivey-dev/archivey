@@ -1030,6 +1030,19 @@ _HOST_DEPENDENT_ENTRIES = [
 ]
 
 
+def test_info_zips_host_11_is_windows_ntfs() -> None:
+    """APPNOTE 4.4.2.2 gives 10 to Windows NTFS and 11 to MVS, but Info-ZIP's Windows
+    ``zip`` stamps 11 on NTFS (``FS_NTFS_``, ``unzpriv.h``), and ``unzip`` reads 11 so.
+    """
+    entry = _Entry(
+        b"dir\\file.txt", b"x", create_system=11, external_attr=_FILE_ATTRIBUTE_ARCHIVE
+    )
+    with archivey.open_archive(io.BytesIO(_build_zip([entry]))) as ar:
+        (member,) = ar.members()
+    assert member.create_system is archivey.CreateSystem.WINDOWS_NTFS
+    assert member.name == "dir/file.txt"
+
+
 @pytest.mark.parametrize("windows", [False, True], ids=["posix_host", "windows_host"])
 def test_member_type_does_not_depend_on_the_host(
     monkeypatch: pytest.MonkeyPatch, windows: bool

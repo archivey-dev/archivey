@@ -38,6 +38,22 @@ def test_an_os_error_naming_a_plain_url_keeps_its_slashes(remote_run: str) -> No
     assert remote_run in _format_os_error(exc)
 
 
+@pytest.mark.parametrize("command", ["list", "test", "extract"])
+def test_a_mistyped_scheme_does_not_print_the_password(
+    command: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """No backend knows ``htps``, so the argument is a local path that does not exist.
+    The message still names it without its credentials."""
+    monkeypatch.chdir(tmp_path)
+    assert main([command, SIGNED.replace("http:", "htps:")]) != EXIT_OK
+    err = capsys.readouterr().err
+    assert "htps://10.255.255.1/d.zip" in err
+    assert "pw@" not in err and "s3cr3t" not in err
+
+
 def test_an_os_error_naming_a_local_path_is_shown_with_forward_slashes() -> None:
     exc = FileNotFoundError(errno.ENOENT, "No such file", "dir/sub/../a.zip")
     assert "'dir/sub/../a.zip'" in _format_os_error(exc)

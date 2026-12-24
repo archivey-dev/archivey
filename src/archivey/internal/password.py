@@ -30,7 +30,7 @@ from archivey.exceptions import (
     _UsageValueError,
 )
 from archivey.internal.callback_scope import user_callback
-from archivey.internal.caller_stop import ProviderStop
+from archivey.internal.caller_stop import ProviderStop, without_stop_iteration
 from archivey.internal.streams.callers_source import mark_source_callback
 from archivey.types import ArchiveMember
 
@@ -344,14 +344,15 @@ class _PasswordCandidates:
             # The caller's own exception, carried past every recovery to the public
             # call (``caller_stop``): ``input()`` and ``getpass()`` raise ``EOFError``
             # at Ctrl-D, which a decoder raises for a cut stream too.
-            mark_source_callback(exc)
+            own = without_stop_iteration(exc)
+            mark_source_callback(own)
             if (
                 isinstance(exc, ArchiveyError)
                 and member is not None
                 and exc.member_name is None
             ):
                 exc.member_name = member.name
-            raw, stop = None, ProviderStop(exc)
+            raw, stop = None, ProviderStop(own)
         else:
             stop = None
         finally:

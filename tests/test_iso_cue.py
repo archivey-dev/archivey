@@ -439,6 +439,18 @@ def test_an_audio_cd_has_no_filesystem(tmp_path: Path) -> None:
         open_archive(cue)
 
 
+@pytest.mark.parametrize("mode", ["MODE2/2336", "CDI/2352"])
+def test_a_disc_of_unreadable_data_tracks_is_not_called_an_audio_cd(
+    tmp_path: Path, mode: str
+) -> None:
+    (tmp_path / "cd.bin").write_bytes(bytes(2352 * 336))
+    cue = tmp_path / "cd.cue"
+    cue.write_text(f'FILE "cd.bin" BINARY\n  TRACK 01 {mode}\n    INDEX 01 00:00:00\n')
+    with pytest.raises(UnsupportedFeatureError, match=mode) as caught:
+        open_archive(cue)
+    assert "audio" not in str(caught.value)
+
+
 def test_an_oversized_sheet_is_refused(tmp_path: Path) -> None:
     cue = tmp_path / "big.cue"
     cue.write_text("REM " + "x" * 70_000 + "\n")

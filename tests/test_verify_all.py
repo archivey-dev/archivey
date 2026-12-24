@@ -755,3 +755,23 @@ def test_verify_all_after_two_passes_reports_trailing_data_once() -> None:
         _pass_over(reader, 4)
         reader.verify_all()
         assert reader.diagnostics.counts[DiagnosticCode.ARCHIVE_TRAILING_DATA] == 1
+
+
+@pytest.mark.parametrize("mode", ["w:gz", "w:bz2", "w:xz"])
+def test_an_intact_tar_padded_to_a_tape_record_passes(
+    tmp_path: Path, mode: str
+) -> None:
+    """``tar -b 4096`` pads to 2 MiB. The checksum past the zeros is still reached, so
+    no file is reported as unverified."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tf:
+        info = tarfile.TarInfo("a.txt")
+        info.size = 5
+        tf.addfile(info, io.BytesIO(b"hello"))
+    data = raw.getvalue().ljust(4096 * 512, b"\0")
+    pack = {"w:gz": gzip.compress, "w:bz2": bz2.compress, "w:xz": lzma.compress}[mode]
+    path = tmp_path / f"tape.tar.{mode[2:]}"
+    path.write_bytes(pack(data))
+    with open_archive(path) as ar:
+        report = ar.verify_all()
+    report.raise_for_failure()

@@ -531,6 +531,36 @@ def test_externally_killed_decompressor_is_not_reported_as_truncation(
         assert isinstance(info.value, ResourceUnavailableError), repr(info.value)
 
 
+@requires_binary("unrar")
+@pytest.mark.parametrize("streaming", [False, True])
+def test_unrar_out_of_memory_is_not_reported_as_truncation(
+    streaming: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``unrar`` exits 8 (``RARX_MEMORY``) when it cannot allocate the dictionary. That
+    says nothing about the data, so it is no verdict on the archive."""
+    from archivey.internal.backends.rar import unrar as rar_unrar
+
+    real_spawn = rar_unrar.spawn_for_stdout
+
+    def out_of_memory(argv: list[str], *args: Any, **kwargs: Any) -> Any:
+        return real_spawn(
+            [sys.executable, "-c", "raise SystemExit(8)"], *args, **kwargs
+        )
+
+    monkeypatch.setattr(rar_unrar, "spawn_for_stdout", out_of_memory)
+    with (
+        open_archive(
+            _fixture("seek_respawn_solid__.rar"),
+            config=_UNRAR_ONLY,
+            streaming=streaming,
+        ) as archive,
+        pytest.raises(ResourceUnavailableError, match="memory"),
+    ):
+        for _, stream in archive.stream_members():
+            if stream is not None:
+                stream.read()
+
+
 # --- R23: the RAR5 archive comment is read by its unpacked size ----------------
 
 

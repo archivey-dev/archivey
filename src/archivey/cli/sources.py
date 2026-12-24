@@ -38,6 +38,7 @@ import re
 import sys
 import unicodedata
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from archivey.cli.errors import CliError
@@ -139,6 +140,10 @@ def resolve_archive(arg: str) -> Any:
     label = url_label(arg)
     fsspec = _import_fsspec(label)
     if not _is_registered(protocol):
+        # A mistyped scheme (``htps://``) is a path that does not exist. The message
+        # that says so names the argument, as given or as ``Path`` folds its ``//``.
+        label = label.partition("?")[0]
+        _run.redactions.update({arg: label, str(Path(arg)): label})
         return arg
     begin_remote(arg)
     try:
