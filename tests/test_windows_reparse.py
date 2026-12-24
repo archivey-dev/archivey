@@ -1005,7 +1005,7 @@ def test_a_unc_symlink_is_blocked_at_extraction(tmp_path: Path) -> None:
 def test_a_stored_junction_buffer_sets_the_flag(tmp_path: Path) -> None:
     """No Windows tool writes this, but the format allows it and the reader handles it.
 
-    This is the one path on which the `archive-data-model` junction promise can be
+    This is the one path on which the junction promise of `topics/member-model.md` can be
     kept, so it is worth having even though the probe found nothing that produces it.
     """
     archive = tmp_path / "stored_junction.zip"

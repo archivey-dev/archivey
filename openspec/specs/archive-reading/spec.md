@@ -898,7 +898,7 @@ A `replace()` copy SHALL open as the listed member it was made from: the type re
 and link following judge the copy, and then the read uses the listed member's data; the
 stream's `name` and the errors the read raises name the listed member, and a late field
 the read fills (`size`) goes on the listed member, never on the copy
-(`archive-data-model`).
+(`dev-docs/topics/member-model.md`).
 
 **Diagnostics (observable):** A reader-owned stream's `diagnostics` shows only
 that open operation's events; the same events also appear on the reader's
@@ -1113,7 +1113,7 @@ target is known but following it reaches no member that holds data (no such memb
 one the link may not use, or a cycle). Extraction raises the same type and reasons for
 a link it fails.
 Terminal fully-dereferenced target (when known) is `member.link_target_member`
-(see `archive-data-model`). Diagnostics for a linked open cover follow + read of
+(see `dev-docs/topics/member-model.md`). Diagnostics for a linked open cover follow + read of
 that one `open()` operation.
 
 #### Scenario: link resolution matrix
@@ -1730,7 +1730,7 @@ the stream has passed (a link, a folder, an empty file) and otherwise fails with
 `member_state_final` as `False` on the first call. The `filter` SHALL NOT run during
 the pass: it is called once per member, at placement, on the member as the pass left
 it, whose `member_state_final` is `True` unless the pass ended on damage or something
-else the member waits on (an unread size) is still pending (`archive-data-model`).
+else the member waits on (an unread size) is still pending (`dev-docs/topics/member-model.md`).
 
 #### Scenario: selector matrix
 
