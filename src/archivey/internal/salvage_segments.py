@@ -352,10 +352,10 @@ class SalvageSegments:
         going on there would skip the members before it (:meth:`_header_before`).
 
         The look decodes ahead to the second header. The walk then comes back for both,
-        so they stay in memory (:meth:`SegmentedStream.remember`), with what follows
-        the first one: a long name, or the records of an extended header. Only a wrong
-        hint makes the walk decode again, from the segment's first byte to where the
-        look stopped, and so does a read of that first member's data.
+        so they stay in memory (:meth:`SegmentedStream.remember`), with what follows the
+        first one: a long name, or the records of an extended header. Only a hint the
+        look does not confirm makes the walk decode again, from the segment's first byte
+        to where the look stopped, and so does a read of that first member's data.
 
         Sizes in the archive say how far the look goes, so what it decodes counts
         against ``SalvageLimits.max_search_bytes`` in ``state``, the walk's search
