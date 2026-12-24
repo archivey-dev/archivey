@@ -493,7 +493,12 @@ def test_a_stapled_ticket_is_not_trailing_data() -> None:
     assert _trailing(raw + _staple(b"s8ch ticket")) == []
     # Stapled twice: the second ticket goes after the first.
     assert _trailing(raw + _staple(b"one") + _staple(b"two")) == []
+    # Padded, as a copy to a block device or a download tool may leave it.
+    assert _trailing(raw + _staple(b"ticket") + bytes(512)) == []
+    # The ticket may hold a trailer's magic, or a whole trailer of another length.
+    assert _trailing(raw + _staple(b"t8lr" + _staple(b"in")[:-4]) + bytes(5)) == []
     assert _trailing(raw + _staple(b"ticket") + b"JUNK") == [0]
+    assert _trailing(raw + _staple(b"ticket") + bytes(512) + b"JUNK") == [0]
     assert _trailing(raw + b"JUNK" + _staple(b"ticket")) == [0]
 
 
