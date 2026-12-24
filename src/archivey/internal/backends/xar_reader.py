@@ -166,6 +166,8 @@ _STAPLE_TERMINATOR = 1
 _STAPLE_TICKET = 2
 # Stapling again appends another ticket. More than this many is no package's.
 _MAX_STAPLES = 16
+# The longest ticket looked for. A real one is a few KiB.
+_MAX_TICKET = 1024 * 1024
 # A tag (or a comment or processing instruction, which honest TOCs keep short) of
 # more than ``_MAX_TAG_PIECES`` pieces. ``<`` cannot appear in an attribute value,
 # but ``>`` can, so quoted values are taken whole. Each piece starts with a different
@@ -643,26 +645,35 @@ class XarReader(IndexedReader[_Location]):
         )
 
     def _is_stapled(self, end: int) -> bool:
-        """Whether the file from ``end`` on is stapled notarization tickets, read
-        backwards from the file's end as Apple's tools find one."""
-        at = self._source.size
+        """Whether stapled notarization tickets start at ``end``, with only zero bytes
+        after the last one."""
         for _ in range(_MAX_STAPLES):
-            if at is None or at - 2 * _STAPLE.size < end:
+            after = self._staple_end(end)
+            if after is None:
                 return False
-            magic, _version, kind, length, _unused = _STAPLE.unpack(
-                self._source.read_exact(at - _STAPLE.size, _STAPLE.size)
-            )
-            at -= 2 * _STAPLE.size + length
-            if magic != _STAPLE_MAGIC or kind != _STAPLE_TICKET or at < end:
-                return False
-            magic, _version, kind, length, _unused = _STAPLE.unpack(
-                self._source.read_exact(at, _STAPLE.size)
-            )
-            if magic != _STAPLE_MAGIC or kind != _STAPLE_TERMINATOR or length:
-                return False
-            if at == end:
+            if self._source.first_nonzero(after) is None:
                 return True
+            end = after
         return False
+
+    def _staple_end(self, start: int) -> int | None:
+        """Where the stapled ticket at ``start`` ends, or ``None`` when none is there.
+        Only its trailer holds the ticket's length, so the trailer is searched for."""
+        head = self._source.read_at(start, _STAPLE.size)
+        if len(head) < _STAPLE.size:
+            return None
+        magic, _version, kind, length, _unused = _STAPLE.unpack(head)
+        if magic != _STAPLE_MAGIC or kind != _STAPLE_TERMINATOR or length:
+            return None
+        ticket = start + _STAPLE.size
+        data = self._source.read_at(ticket, _MAX_TICKET + _STAPLE.size)
+        at = data.find(_STAPLE_MAGIC)
+        while 0 <= at <= len(data) - _STAPLE.size:
+            _magic, _version, kind, length, _unused = _STAPLE.unpack_from(data, at)
+            if kind == _STAPLE_TICKET and length == at:
+                return ticket + at + _STAPLE.size
+            at = data.find(_STAPLE_MAGIC, at + 1)
+        return None
 
     def _checksum_name(self, algorithm: int, header_size: int) -> str | None:
         """The TOC checksum algorithm the header names, as a ``hashlib`` name, or

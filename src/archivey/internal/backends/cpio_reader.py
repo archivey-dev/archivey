@@ -479,13 +479,17 @@ class CpioReader(SequentialReader):
                 # of its own, as GNU cpio's copy-in and 7-Zip extract it. binary and
                 # odc repeat the data with every link, so data of a size the group
                 # does not have yet is another file, alike in all that the key holds.
-                own_data = size > 0 and (
-                    self._defers_link_data(header) or size not in group.by_size
-                )
+                # In odc that leaves out no data at all: afio stores a later link so.
+                if self._defers_link_data(header):
+                    own_data = size > 0
+                else:
+                    own_data = size not in group.by_size and (
+                        size > 0 or header.variant is not Variant.ODC
+                    )
                 if group.name is not None and not own_data:
                     # A later link of a file already yielded. binary and odc repeat
                     # the data here, which is skipped as the span's unread bytes; afio
-                    # leaves it out.
+                    # (odc only) leaves it out.
                     member.type = MemberType.HARDLINK
                     member.link_target = group.by_size.get(size, group.name)
                     member.size = None
