@@ -121,6 +121,38 @@ def test_every_name_of_an_entry_gets_the_spelling_it_was_written_under() -> None
     check()
 
 
+@pytest.mark.parametrize(
+    ("rule", "steps"),
+    [
+        # The removed spelling held several folds, and the entry is made anew.
+        pytest.param(
+            "both", ["write k.", "write K", "remove k", "write k", "write K"], id="kept"
+        ),
+        # The name that held the widest fold is removed, beside one that stays.
+        pytest.param(
+            "case",
+            [
+                "write \N{KELVIN SIGN}",
+                "write K",
+                "remove \N{KELVIN SIGN}",
+                "write K",
+                "write k",
+            ],
+            id="widest",
+        ),
+    ],
+)
+def test_a_removed_spelling_is_not_found_again(
+    monkeypatch: pytest.MonkeyPatch, rule: str, steps: list[str]
+) -> None:
+    disk = _Disk(monkeypatch, rule)
+    for step, name in (text.split(" ", 1) for text in steps):
+        if step == "remove":
+            del disk.entries[disk.rule(name)]
+        else:
+            assert disk.write(name) == disk.entries[disk.rule(name)]
+
+
 def test_an_accent_is_joined_beside_a_name_kept_apart_by_case(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

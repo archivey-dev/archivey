@@ -309,21 +309,34 @@ class Spellings:
         if first == name:
             return name
         free: list[str | tuple[int, str]] = []
-        for key in (wide, *enumerate(_narrower_folds(name))):
+        for key in _lookup_keys(name):
             used = names.get(key)
-            if used == name:
-                return name
-            same = None if used is None else _same_entry(folder, used, name)
-            if used is not None and same:
+            if used is None:
+                free.append(key)
+                continue
+            same = used == name or _same_entry(folder, used, name)
+            if same:
+                # Never left empty: the next name would take it without a question.
+                names.setdefault(wide, used)
                 return used
             if same is None:
+                # Its entry is gone, so it goes from every fold it holds: one left
+                # would be found again once ``name`` makes the entry anew.
+                for held in _lookup_keys(used):
+                    if names.get(held) == used:
+                        del names[held]
+                # A folder settled under it would keep it.
+                self.forget_folders()
                 free.append(key)
         for key in free:
             names[key] = name
-        if wide in free:
-            # A folder settled under the spelling that is gone would keep it.
-            self.forget_folders()
         return name
+
+
+def _lookup_keys(name: str) -> Iterator[str | tuple[int, str]]:
+    """What ``Spellings`` records and looks up ``name`` by, the widest fold first."""
+    yield _entry_fold(name)
+    yield from enumerate(_narrower_folds(name))
 
 
 def _narrower_folds(name: str) -> Iterator[str]:
