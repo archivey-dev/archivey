@@ -17,15 +17,15 @@ it.
 
 | Label | Means | Defined in |
 |---|---|---|
-| **Topic 4–10** | Review *topics* — IDs, not an order. This review is Topic 8; the problem catalogue is Topic 10 | The review backlog, now tracked internally; finished topics are under [`../archive/`](../archive/) |
-| **phase 1–4** | The docs IA review's process: audit → decide → execute → guardrail. All four are done | [`../archive/2026-10-06-docs/brief.md` §Suggested process](../archive/2026-10-06-docs/brief.md) (`:233-257`) |
-| **Phase 8, Phase 9** | *Capability implementation* phases — a different scheme entirely, about what the library builds and when, not about this review | [`openspec/project.md` §Implementation order](../../openspec/project.md) (`:83`) |
-| **D1–D11** | The IA review's maintainer decisions (unpublish `docs/internal/`, the ADR summary page, the Gotchas rule, `AGENTS`/`CLAUDE`, `dev-docs/` …) | [`../archive/2026-10-06-docs/DECISIONS.md`](../archive/2026-10-06-docs/DECISIONS.md) — one `## DN` section each |
-| **D-a–D-e** | Five later page-shape decisions taken *while* the splits were implemented (nav order, the `reading.md` split, the config screen, `extracting.md`'s name, the damage contract's home) | [`../archive/2026-10-06-docs/outline.md` §Decided](../archive/2026-10-06-docs/outline.md) (`:719-840`) |
-| **O-1–O-26** | Content observations recorded by the IA audit and handed here — **hyphenated** | [`../archive/2026-10-06-docs/observations.md`](../archive/2026-10-06-docs/observations.md) |
-| **O1–O9** | Threat-model residuals — the security gap register, **no hyphen**. O6 is nested-archive amplification, O9 is attacker-controlled bytes reaching the terminal | [`dev-docs/threat-model.md`](../../dev-docs/threat-model.md) (`:18-344`) |
-| **W1–W9** | Topic 9's pay list, all landed in #232 | [`../archive/2026-08-15-simplicity-consistency/WORKPLAN.md`](../archive/2026-08-15-simplicity-consistency/WORKPLAN.md) |
-| **finding N** | Numbered items in the two automated review rounds on #223, with their dispositions | [`../archive/2026-10-06-docs/outline.md` §Review disposition](../archive/2026-10-06-docs/outline.md) (`:669-718`, two rounds) |
+| **Topic 4–10** | Review *topics* — IDs, not an order. This review is Topic 8; the problem catalogue is Topic 10 | The review backlog, now tracked internally; finished topics are under [`../archive/`](../) |
+| **phase 1–4** | The docs IA review's process: audit → decide → execute → guardrail. All four are done | [`../archive/2026-10-06-docs/brief.md` §Suggested process](../2026-10-06-docs/brief.md) (`:233-257`) |
+| **Phase 8, Phase 9** | *Capability implementation* phases — a different scheme entirely, about what the library builds and when, not about this review | [`openspec/project.md` §Implementation order](../../../openspec/project.md) (`:83`) |
+| **D1–D11** | The IA review's maintainer decisions (unpublish `docs/internal/`, the ADR summary page, the Gotchas rule, `AGENTS`/`CLAUDE`, `dev-docs/` …) | [`../archive/2026-10-06-docs/DECISIONS.md`](../2026-10-06-docs/DECISIONS.md) — one `## DN` section each |
+| **D-a–D-e** | Five later page-shape decisions taken *while* the splits were implemented (nav order, the `reading.md` split, the config screen, `extracting.md`'s name, the damage contract's home) | [`../archive/2026-10-06-docs/outline.md` §Decided](../2026-10-06-docs/outline.md) (`:719-840`) |
+| **O-1–O-26** | Content observations recorded by the IA audit and handed here — **hyphenated** | [`../archive/2026-10-06-docs/observations.md`](../2026-10-06-docs/observations.md) |
+| **O1–O9** | Threat-model residuals — the security gap register, **no hyphen**. O6 is nested-archive amplification, O9 is attacker-controlled bytes reaching the terminal | [`dev-docs/threat-model.md`](../../../dev-docs/threat-model.md) (`:18-344`) |
+| **W1–W9** | Topic 9's pay list, all landed in #232 | [`../archive/2026-08-15-simplicity-consistency/WORKPLAN.md`](../2026-08-15-simplicity-consistency/WORKPLAN.md) |
+| **finding N** | Numbered items in the two automated review rounds on #223, with their dispositions | [`../archive/2026-10-06-docs/outline.md` §Review disposition](../2026-10-06-docs/outline.md) (`:669-718`, two rounds) |
 
 > **The collision worth knowing:** `O-16` is a *documentation* observation and `O6` is a
 > *threat-model* residual. The hyphen is the whole distinction, and this brief uses both.
@@ -39,7 +39,7 @@ Judge the published guide against the code and fix it. The question is:
 > Does every claim on the 15 published pages still describe what the library does —
 > and where the guide is silent, is that silence a decision or an omission?
 
-Deliverable shape per [`review/README.md`](../README.md): `SUMMARY.md` (headline +
+Deliverable shape per [`review/README.md`](../../README.md): `SUMMARY.md` (headline +
 ranked findings with severity / where / status), theme files as useful, `QUESTIONS.md`
 for maintainer decisions, and a "**what is actually fine**" section so verified pages
 are not re-verified by the next pass. This brief carries a light recon (§Known seeds);
@@ -48,7 +48,7 @@ the seeds are a floor, not the job.
 **This review writes, unlike Topic 9.** The simplicity pass was analysis-first because
 library behaviour freezes at the tag. Prose does not: a docs edit is reversible, cheap,
 and the specification for most of it already exists in
-[`../archive/2026-10-06-docs/outline.md`](../archive/2026-10-06-docs/outline.md).
+[`../archive/2026-10-06-docs/outline.md`](../2026-10-06-docs/outline.md).
 So this review is expected to land page-sized
 PRs, not only findings. The one hard exception is §Hard constraints' first rule — a
 **library** defect found while writing is never fixed inside a docs PR.
@@ -83,12 +83,12 @@ first because each pass makes the next one cheaper, never what to drop.
 
 | This review | Not this review |
 |---|---|
-| Accuracy of published prose vs shipped code and specs | Where pages live / nav shape (settled: [`../archive/2026-10-06-docs/DECISIONS.md`](../archive/2026-10-06-docs/DECISIONS.md) D1–D11, `outline.md` D-a–D-e) |
-| Writing the prose `outline.md` specifies and no merge could supply | Library behaviour changes ([Topic 9](../archive/2026-08-15-simplicity-consistency/brief.md) closed that class; new defects → separate PR) |
-| Register and concision on migrated maintainer prose ([O-16 / O-17](../archive/2026-10-06-docs/observations.md)) | Decode-engine performance (Topic 6, tracked internally) |
+| Accuracy of published prose vs shipped code and specs | Where pages live / nav shape (settled: [`../archive/2026-10-06-docs/DECISIONS.md`](../2026-10-06-docs/DECISIONS.md) D1–D11, `outline.md` D-a–D-e) |
+| Writing the prose `outline.md` specifies and no merge could supply | Library behaviour changes ([Topic 9](../2026-08-15-simplicity-consistency/brief.md) closed that class; new defects → separate PR) |
+| Register and concision on migrated maintainer prose ([O-16 / O-17](../2026-10-06-docs/observations.md)) | Decode-engine performance (Topic 6, tracked internally) |
 | Reference completeness — what a user cannot look up | Whether the docs *persuade* (Topic 7, the capstone; tracked internally) |
-| Triaging the maintainer registers the IA move left stale ([O-9, O-15](../archive/2026-10-06-docs/observations.md)) | Re-litigating settled ADRs or archived review KEEPs |
-| A guardrail that makes accuracy a CI failure rather than a review | Feature work (salvage mode, `archive-writing`, [Phase 8](../../openspec/project.md) blocked gzip) |
+| Triaging the maintainer registers the IA move left stale ([O-9, O-15](../2026-10-06-docs/observations.md)) | Re-litigating settled ADRs or archived review KEEPs |
+| A guardrail that makes accuracy a CI failure rather than a review | Feature work (salvage mode, `archive-writing`, [Phase 8](../../../openspec/project.md) blocked gzip) |
 
 ## Values (tie-breakers)
 
@@ -114,7 +114,7 @@ conflict, prefer the reading below.
   1–4; it is not permission to stop after the first. The backlog's "if time forces a
   choice, do (1) alone" was written when this topic might have been squeezed against the
   release — it is not, so the fallback does not apply.
-- **Three outcomes, only one is a docs fix** ([O-26](../archive/2026-10-06-docs/observations.md)).
+- **Three outcomes, only one is a docs fix** ([O-26](../2026-10-06-docs/observations.md)).
   When prose and behaviour disagree,
   the code may be wrong, the spec may be wrong, or the prose may be wrong. Check the
   spec before rewriting the sentence. Softening the guide to match buggy code is the
@@ -123,17 +123,17 @@ conflict, prefer the reading below.
   promoted from a threat model, an ADR or a capability spec is accurate and carries the
   wrong register. Plainer is not vaguer: "we can't tell which bytes are good" is both
   plainer and more precise than "the prefix is best-effort salvageable"
-  ([O-17](../archive/2026-10-06-docs/observations.md)).
+  ([O-17](../2026-10-06-docs/observations.md)).
 - **Silence is a claim too.** A behaviour a competent user will hit and the signature
   does not reveal is a documentation defect whether or not any sentence is wrong —
-  that is what [`must-explain.md`](../archive/2026-10-06-docs/independent/must-explain.md)
+  that is what [`must-explain.md`](../2026-10-06-docs/independent/must-explain.md)
   measures.
 - **Write the record after the work, never before.** Three of the four findings in
-  [#223's round-2 re-review](../archive/2026-10-06-docs/outline.md)
+  [#223's round-2 re-review](../2026-10-06-docs/outline.md)
   were the same mistake: a decision recorded in the present
   tense ahead of the prose it depended on. A worklist and a record are different
   documents.
-- **Do not document an accident you could delete.** [Topic 9](../archive/2026-08-15-simplicity-consistency/brief.md)'s rule still applies; the
+- **Do not document an accident you could delete.** [Topic 9](../2026-08-15-simplicity-consistency/brief.md)'s rule still applies; the
   vehicle is now a separate fix PR rather than this review.
 
 ## The surface being reviewed (measured at `d4668c3`)
@@ -147,9 +147,9 @@ Denominators, not targets.
 | Code blocks in the guide | 39 | 35 of them `python` — the doctest guardrail's domain |
 | Public names that freeze at the tag | 87 | `archivey.__all__` |
 | Names with an API-reference entry | 56 | `::: archivey.…` in `docs/api.md` — **31 have none** (§D) |
-| Behaviours not inferable from signatures | 29 | [`../archive/2026-10-06-docs/independent/must-explain.md`](../archive/2026-10-06-docs/independent/must-explain.md) |
-| "Why" questions the code does not answer | 32 | [`../archive/2026-10-06-docs/independent/rationale-gaps.md`](../archive/2026-10-06-docs/independent/rationale-gaps.md), 7 sections |
-| Content observations recorded, not acted on | 26 | [`../archive/2026-10-06-docs/observations.md`](../archive/2026-10-06-docs/observations.md) O-1…O-26 (many now closed — §Provenance) |
+| Behaviours not inferable from signatures | 29 | [`../archive/2026-10-06-docs/independent/must-explain.md`](../2026-10-06-docs/independent/must-explain.md) |
+| "Why" questions the code does not answer | 32 | [`../archive/2026-10-06-docs/independent/rationale-gaps.md`](../2026-10-06-docs/independent/rationale-gaps.md), 7 sections |
+| Content observations recorded, not acted on | 26 | [`../archive/2026-10-06-docs/observations.md`](../2026-10-06-docs/observations.md) O-1…O-26 (many now closed — §Provenance) |
 | Maintainer registers left stale by the IA move | 2 | `dev-docs/known-issues.md` (709 lines, untriaged), `dev-docs/open-issues.md` (310; moved out of the repo 2026-10-09) |
 
 Baseline is green at commission: `uv run --group docs python scripts/checks/check_docs_nav.py`
@@ -159,7 +159,7 @@ reports *15 pages, all in nav; repo, site and anchor links all resolve*.
 
 The review backlog (now tracked internally) ranks passes 1–4 and that ranking is the
 plan; **pass 0 was added 2026-08-16** by
-[`../archive/2026-10-06-docs/outline.md` D-f](../archive/2026-10-06-docs/outline.md). All of them run
+[`../archive/2026-10-06-docs/outline.md` D-f](../2026-10-06-docs/outline.md). All of them run
 (§Definition of done). Do not bundle them: each one makes the next cheaper, and running
 them together is how a rewrite ends up arguing about a paragraph's structure before
 knowing whether the paragraph is true.
@@ -211,10 +211,10 @@ knowing whether the paragraph is true.
 | **Diagnostics gained a written ceiling** (`#234`/`#235`, O-23 retired) | Admission ("only what the caller could not determine and can act on") and placement ("a structured per-item report is the sole carrier of per-item outcomes"). Any guide sentence implying diagnostics report caller usage is now contradicted by spec. | Rule is settled; prose unchecked |
 | **Topic 9's W1–W9** (`#232`, six changes + ADRs 0015–0017) | Six behavioural contracts changed at once — `format_availability().required_source`, metadata decoupled from declared seekability, bidi override rejection, strict archive EOF + trailing bytes, rewind redecode diagnostic. Each has a page that should mention it. | Method proven; unchecked page by page |
 | **`#225`'s four fixes** | Solid-archive password laziness, `format=` rejected on a directory, seekable (non-`Path`) size/CRC probes, close-on-reader-close. `formats.md` / `access-and-cost.md` describe all four areas. | Re-verify |
-| **Terminal escaping — did the guide catch up to `#236`?** | Archive-derived text is now escaped **where it becomes a message**: `ArchiveyError` / `ArchiveyUsageError` escape at construction, `Diagnostic` escapes its `message`, and the primitive lives in `archivey/terminal.py`. That is a caller-visible contract — `error-handling` and `diagnostics` both require messages to be *"inert for terminal display"* — and no page states it. `cli.md` (48 lines) is the thinnest page against the largest recent change to CLI output. **[Threat-model O9](../../dev-docs/threat-model.md) is closed by that change, not open** (§Provenance); the question here is documentation coverage, not whether a gap remains. | Unchecked |
+| **Terminal escaping — did the guide catch up to `#236`?** | Archive-derived text is now escaped **where it becomes a message**: `ArchiveyError` / `ArchiveyUsageError` escape at construction, `Diagnostic` escapes its `message`, and the primitive lives in `archivey/terminal.py`. That is a caller-visible contract — `error-handling` and `diagnostics` both require messages to be *"inert for terminal display"* — and no page states it. `cli.md` (48 lines) is the thinnest page against the largest recent change to CLI output. **[Threat-model O9](../../../dev-docs/threat-model.md) is closed by that change, not open** (§Provenance); the question here is documentation coverage, not whether a gap remains. | Unchecked |
 | **Every `python` block should run** | 35 blocks, none executed by CI. This is mechanically checkable and doubles as the pass-1 method: a block that no longer imports is an accuracy finding with a zero-judgement repro. | Ripe; see §Deliverables guardrail |
 
-**Apply the [O-21](../archive/2026-10-06-docs/observations.md)
+**Apply the [O-21](../2026-10-06-docs/observations.md)
 method to each claim, not each page:** find the line that implements the
 behavioural claim, then check the branch where it does not hold. That method produced
 `#225`; reading pages for plausibility does not.
@@ -233,7 +233,7 @@ Verified still open at `d4668c3`:
 | `how-it-works.md` (~150, all six D2 sections) | **Does not exist.** The only page in the outline with no file, and the reason nav is 15 where the outline says 16 |
 | `install.md` (~45) | 34 lines, two sections; no `format_availability()` section, matrix not re-cut by extra |
 | `access-and-cost.md` (~55) | Has the AUTO threshold; **no measurement section** (`enable_measurement` / `IoStats` are public and unexplained), and §Checklist is a situation→API table, not the config-at-a-glance screen finding 4 asked for |
-| `extracting.md` (~90) | "What `TRUSTED` does not relax" **is** covered; the bounded-recursion **worked recipe** ([threat-model O6](../../dev-docs/threat-model.md), not observation O-6) is still a one-paragraph pointer under Limits |
+| `extracting.md` (~90) | "What `TRUSTED` does not relax" **is** covered; the bounded-recursion **worked recipe** ([threat-model O6](../../../dev-docs/threat-model.md), not observation O-6) is still a one-paragraph pointer under Limits |
 | `errors-and-diagnostics.md` (~55) | Grew +61 in `#235`; **no error-translation narrative** — `CONTRIBUTING.md`'s boundary contract (raw library/`OSError` translated, unrecognized propagate raw, `ArchiveyUsageError` deliberately outside the tree) is a user-facing promise the guide never states |
 | `opening-and-listing.md` / `reading-members.md` (~25 / ~35) | Largely written in `#224`; confirm the remainders (sources, `stream_members` lifetime, the `extract()` pipe note) rather than assuming |
 
@@ -290,7 +290,7 @@ The steps below say *what* to do; §How to run this says how to decompose them a
 sessions and workers, and which splits are unsafe.
 
 1. **Scope each page (pass 0).** Before the claim inventory, apply
-   [`../archive/2026-10-06-docs/outline.md` D-f](../archive/2026-10-06-docs/outline.md)
+   [`../archive/2026-10-06-docs/outline.md` D-f](../2026-10-06-docs/outline.md)
    to all 16 pages: one paragraph each on what the page is for and what is explicitly
    out, and a re-derived §B worklist with every row routed to the guide, the threat
    model, or a docstring. Commit it as `scope.md`.
@@ -392,7 +392,7 @@ that is itself a finding — either the claim is wrong or the page is documentin
   section: the non-trivial *problems* it met in that subsystem — format quirks, upstream
   library defects, hostile-input hazards, usage traps — stated so that someone who has
   never seen archivey could understand them, with evidence. The coordinator files these
-  under [`../problem-catalogue/harvest/`](../problem-catalogue/harvest/README.md); the schema and
+  under [`../problem-catalogue/harvest/`](../../problem-catalogue/harvest/README.md); the schema and
   the neutrality rule are that brief's, not this one's.
   **Why here:** most of this residue exists only as a comment or a branch and was never
   written to a register — a grep for `workaround|quirk` across `src/` finds four sites,
@@ -458,7 +458,7 @@ pause, and the record has to say which. The review is done when **all** of these
 | 0 | **`scope.md` exists**: every page has a stated job and an explicit out-of-scope list, and every §B worklist row is routed to the guide, the threat model, or a docstring (D-f) |
 | 1 | **Every checkable claim on every page is marked** verified / wrong / unverifiable in `claims.md`. No bare gaps. *Unverifiable* names its reason — format unavailable in the session, behaviour genuinely undecided, a spec question raised in `QUESTIONS.md` — and never means "not checked" |
 | 2 | **Every §B worklist row is written**, or dropped with a recorded reason that *supersedes* it — a decision, a duplicate, a page that turned out not to need it. "Ran out of time" is not one of those reasons |
-| 3 | **The guide is complete against `outline.md`**: 16 pages, `how-it-works.md` among them with its `documentation` spec delta, and the nav matching. **It does not wait on [Topic 10](../problem-catalogue/brief.md)** — D2 already names a source for each of its six sections (`VISION.md`, ADRs 0001/0002/0003/0006, `library-analysis.md`, the `backend-registry` spec, `dev-docs/decisions/`), and none of them is the catalogue. Cite whatever catalogue rows exist when the page is written; anything that lands later is a follow-up edit, not a blocker |
+| 3 | **The guide is complete against `outline.md`**: 16 pages, `how-it-works.md` among them with its `documentation` spec delta, and the nav matching. **It does not wait on [Topic 10](../../problem-catalogue/brief.md)** — D2 already names a source for each of its six sections (`VISION.md`, ADRs 0001/0002/0003/0006, `library-analysis.md`, the `backend-registry` spec, `dev-docs/decisions/`), and none of them is the catalogue. Cite whatever catalogue rows exist when the page is written; anything that lands later is a follow-up edit, not a blocker |
 | 4 | **Every page carrying promoted maintainer prose has had the register pass**, with the O-16 safety-claim class fixed first |
 | 5 | **Pass 4 is recorded per page** as done or deliberately skipped, with the reason. Silence about a page is not an outcome |
 | 6 | **The register is triaged** — O-15 (`known-issues.md`), a required follow-up rather than an optional one. O-9 (`open-issues.md`) closed when the page moved out of the repo |
@@ -467,7 +467,7 @@ pause, and the record has to say which. The review is done when **all** of these
 | 9 | **`SUMMARY.md` lists every page verified clean** under "what is actually fine", so the next review skips them instead of re-deriving them |
 
 Then `docs-content/` archives too; `../docs/` already moved to
-[`../archive/2026-10-06-docs/`](../archive/2026-10-06-docs/) on 2026-10-09
+[`../archive/2026-10-06-docs/`](../2026-10-06-docs/) on 2026-10-09
 (§Provenance sequencing note).
 
 ## Deliverables
@@ -480,7 +480,7 @@ Then `docs-content/` archives too; `../docs/` already moved to
 | `QUESTIONS.md` | Maintainer decisions with fix vehicle: the §D API-reference shape, O-12 (should an error message cite a document), anything where the code/spec/prose winner is not obvious |
 | Page PRs | One page or coupled pair each, against the re-tallied `outline.md` worklist |
 | Fix findings | For each library defect: `file:line`, the input that triggers it, the config it reproduces in, and a proposed vehicle. Not fixed here |
-| `../problem-catalogue/harvest/` | The per-capability problem harvest (§How to run this). Belongs to [Topic 10](../problem-catalogue/brief.md); produced here because these workers are the only readers who will be inside those subsystems |
+| `../problem-catalogue/harvest/` | The per-capability problem harvest (§How to run this). Belongs to [Topic 10](../../problem-catalogue/brief.md); produced here because these workers are the only readers who will be inside those subsystems |
 | **Guardrail** | Executable examples — doctest or a tested snippets file over the 35 `python` blocks, plus whatever the §D decision implies (e.g. an assertion that every `__all__` name has a reference entry). This is the difference between doing this pass once and doing it every release, and the docs review's own conclusion was that the guardrail phase decides whether a review has to be run twice |
 
 ## Provenance / do not resurface
@@ -509,6 +509,6 @@ If this review rediscovers one of these, the finding is "regression since settle
 "the prose never caught up" — not a new design question.
 
 **Sequencing note for the maintainer.** `../docs/` was archived on 2026-10-09 as
-[`../archive/2026-10-06-docs/`](../archive/2026-10-06-docs/), after its last deliverable
+[`../archive/2026-10-06-docs/`](../2026-10-06-docs/), after its last deliverable
 (`how-it-works.md`) shipped; this brief's citations were repointed then. Its `outline.md`
 and `observations.md` remain this review's inputs.

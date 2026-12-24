@@ -224,7 +224,7 @@ re-decode from block start) stays under `AccessCost` / `solid_block_count` /
 | `stream_members()` handle with `seekable_members=True`, `streaming=False` or `True`, file source, every format | `seekable()` false; `seek()` → `io.UnsupportedOperation`; `tell()` + forward reads OK |
 | `extract_all()` with nothing declared | Completes; internal opens ungated |
 | `open_archive(p, member_streams=...)` | `TypeError` — the parameter no longer exists |
-| Seek before the start of a random `open()` stream with `seekable_members=True` | Relative (`SEEK_CUR` / `SEEK_END`) underflow clamps to 0, as `io.BytesIO`; negative `SEEK_SET` or unknown `whence` → `ValueError`, never a translated archive error; a non-integer offset or `whence` (`seek(1.5)`) → `TypeError` with `io.BytesIO`'s message, before the stream moves. Directory member: relative underflow is the OS file's `OSError` |
+| Seek before the start of a random `open()` stream with `seekable_members=True`, or of an `open_stream(seekable=True)` one | Relative (`SEEK_CUR` / `SEEK_END`) underflow clamps to 0, as `io.BytesIO`; negative `SEEK_SET` or unknown `whence` → `ValueError`, never a translated archive error; a non-integer offset or `whence` (`seek(1.5)`) → `TypeError` with `io.BytesIO`'s message, before the stream moves. Directory member: relative underflow is the OS file's `OSError` |
 | Seek back from the end (`seek(-n, SEEK_END)`) of a member with a declared size | Counts from the declared size, where the reads end, also when damaged data decodes to another length (DR-5; `compressed-streams`: a read stops at the declared size) |
 | Seek after a read or a seek that raised | Reads from the new position, up to the damage; the error comes again from the read that reaches it. A seek that raised at a limit: until the next seek, every read raises the limit again, or the member's content error if a read already raised one (`compressed-streams`: a seek re-decodes from the nearest seek point) |
 | `read(n)` on any member stream with a size that is neither an integer nor `None` (`read(1.5)`, `read("3")`), or an integer outside the `Py_ssize_t` range (`read(2**70)`) | `TypeError`, or `OverflowError` for the out-of-range integer, with `io.BytesIO`'s message, before anything is read; later reads return the member's bytes, never a translated archive error. `read(None)` reads to EOF |
@@ -296,28 +296,36 @@ the header chain of a member with no data. When the members are listed, each `M`
 header strictly inside a member SHALL be checked against it: inside a member with
 data, it names the member (cut to 100 bytes); in the member's data, its offset and
 size add up to the member's size and its size is the bytes left from there; among
-the member's headers, its offset is 0. A volume with no `M` header SHALL join on a
-member boundary, inside the header chain of a member with no data, or in the end of
-the archive; an unlabelled volume whose `M` header falls on a member boundary SHALL
-give offset 0; a volume join among headers that do not parse SHALL raise
-`TruncatedError`. A list with no `M` header and no label anywhere whose joins fail is
-no GNU set (a plain TAR cut by `split`), and SHALL raise `UnsupportedFeatureError`.
-A first volume that starts with an `M` header, a check that fails, a `V` label whose
-volume number ("LABEL Volume N") is not the volume's place in the set, and a last
-volume after which the archive has no end-of-archive marker SHALL raise
-`TruncatedError` naming the volume. A missing volume that both started and ended on a
-member boundary leaves the bytes around the gap whole, so it is not seen unless the
-volumes are labelled; GNU tar does not see it either. Nor is one that started inside
-the header chain of a member with no data, whose `M` header names a later member,
-nor one after which only members with no data follow. A member with data at or after
-a volume with no `M` header SHALL raise `TruncatedError` (or, in a list with no `M`
-header and no label anywhere, `UnsupportedFeatureError`); a set in GNU tar's POSIX
-format
-(`g` headers with `GNU.volume.*` records) SHALL raise `UnsupportedFeatureError`. Any
-other list of two or more sources that are not named parts of one byte-slice set
-SHALL be read only as a multi-volume format (7z, RAR, ZIP, ARJ), and any other detected
-format SHALL raise `UnsupportedFeatureError`, since nothing says the sources are one
-file. RAR parses self-describing volumes in order and stitches
+the member's headers, its offset is 0. For a sparse member the offset counts logical
+bytes and the size stored ones, so before its data the offset is its logical size less
+its stored size instead of 0. A volume with no `M` header SHALL join on a member
+boundary, inside the header chain of a member with no data, or in the end of the
+archive; an unlabelled volume whose `M` header falls on a member boundary SHALL give
+offset 0, or that sparse offset; an `M` header with the sparse offset at, or inside the
+header chain of, a member with no data SHALL be the one of the next member with data (or
+of a sparse member that is all hole before it), by its name, its size and its offset. GNU
+tar names a member with data in one `M` header only: a later volume that opens at that
+member's own header or among its headers SHALL also join with no `M` header, or with one
+that names the member after it. A volume join among headers that do not parse SHALL
+raise `TruncatedError`. A list with no
+`M` header and no label anywhere whose joins fail is no GNU set (a plain TAR cut by
+`split`), and SHALL raise `UnsupportedFeatureError`. A first volume that starts with an
+`M` header, a check that fails, a `V` label whose volume number ("LABEL Volume N") is
+not the volume's place in the set, and a last volume after which the archive has no
+end-of-archive marker SHALL raise `TruncatedError` naming the volume. A missing volume
+that both started and ended on a member boundary leaves the bytes around the gap whole,
+so it is not seen unless the volumes are labelled; GNU tar does not see it either. Nor
+is one that started inside the header chain of a member with no data, whose `M` header
+names a later member, nor one after which only members with no data follow. A member
+with data SHALL raise `TruncatedError` when a volume with no `M` header opens in its
+data, or, unless an earlier `M` header named the member, at its header or among its
+headers (in a list with no `M` header and no label anywhere it SHALL raise
+`UnsupportedFeatureError`); a set in GNU
+tar's POSIX format (`g` headers with `GNU.volume.*` records) SHALL raise
+`UnsupportedFeatureError`. Any other list of two or more sources that are not named
+parts of one byte-slice set SHALL be read only as a multi-volume format (7z, RAR, ZIP,
+ARJ), and any other detected format SHALL raise `UnsupportedFeatureError`, since nothing says
+the sources are one file. RAR parses self-describing volumes in order and stitches
 boundary-spanning members. Incomplete/out-of-order sets SHALL raise
 `UnsupportedFeatureError` or a truncated/corrupt error — never a partial result
 presented as complete. A RAR set with volumes missing (first, middle or last) lists
@@ -1279,7 +1287,10 @@ Backends SHALL apply the strongest signal reachable, in this order:
 
 1. **Cheap key check** — an O(1) test that confirms the *key* without decoding payload
    data. Confirms only at ≥ 2⁻³²; SHALL NOT reject on its own where a format permits
-   writers to vary the bytes it inspects.
+   writers to vary the bytes it inspects. Where the bytes are padding, which the format
+   gives no value, and another candidate may be tried, it SHALL run after rungs 2 and 3,
+   and only for a candidate they left `INCONCLUSIVE`: a crafted archive can make a wrong
+   candidate pass it.
 2. **Integrity anchor** — a stored checksum over a decodable prefix of the unit. The
    **earliest sufficient** anchor SHALL be used, and a plan SHALL stop once
    checksum-verified bytes reach 4; a shorter verified prefix carries less than 32 bits
