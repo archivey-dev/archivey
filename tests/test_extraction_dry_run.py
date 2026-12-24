@@ -923,6 +923,25 @@ def test_existing_junctions_are_met_alike(
     _run_existing_case(held, members, overwrite, streaming, tmp_path)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+@pytest.mark.parametrize("overwrite", list(OverwritePolicy))
+@pytest.mark.parametrize("case", _existing_case_params(_JUNCTION_CASES))
+def test_existing_junctions_are_met_alike_without_the_symlink_privilege(
+    case: str,
+    overwrite: OverwritePolicy,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An ordinary Windows user can make a junction and not a symlink. A junction copied
+    # in as a file failed every member with it on its path, which a real run extracts.
+    def no_symlinks(src: object, dst: object, **_kwargs: object) -> None:
+        raise OSError(None, "A required privilege is not held", src, 1314, dst)
+
+    monkeypatch.setattr(os, "symlink", no_symlinks)
+    held, members = _JUNCTION_CASES[case]
+    _run_existing_case(held, members, overwrite, False, tmp_path)
+
+
 @pytest.mark.parametrize("dry_run", [True, False], ids=["dry", "real"])
 @pytest.mark.parametrize("overwrite", list(OverwritePolicy))
 @pytest.mark.parametrize(
@@ -1303,7 +1322,7 @@ def test_symlink_the_os_will_not_create_is_an_exemption(
     # scratch tree (Windows without the privilege) is copied as an empty file, so
     # a member under it meets a file where a real run writes through the link.
     monkeypatch.setattr(
-        dry_run_module.DryRun, "_copy_link", lambda self, source, path: False
+        dry_run_module.DryRun, "_copy_link", lambda self, source, st, path: False
     )
     blob = _tar([("ln/x", "file", b"theirs")])
     real, dry = _both(
@@ -1846,7 +1865,9 @@ def test_a_junction_of_dest_is_copied_in_as_a_link_without_os_path_isjunction(
 
     copied: list[str] = []
 
-    def copy_link(self: dry_run_module.DryRun, source: Path, path: Path) -> bool:
+    def copy_link(
+        self: dry_run_module.DryRun, source: Path, st: os.stat_result, path: Path
+    ) -> bool:
         copied.append(source.name)
         return False
 

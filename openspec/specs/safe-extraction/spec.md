@@ -778,6 +778,9 @@ destination (a temp file for FILE data, a temp link for HARDLINK), metadata is
 applied to it, and `os.replace()` moves it onto the destination. A failure part-way
 through preserves the existing entry and discards only the temp. `os.replace()`
 moves the entry itself, so a destination symlink is replaced rather than followed.
+Windows moves no file over a directory symlink or a junction, so there `REPLACE` removes
+that link once the temp is complete, just before the move: a member that fails while it
+is read or checked leaves the link.
 
 Under `ERROR`, `SKIP` and `RENAME`, a FILE or HARDLINK whose name the existence check
 found free SHALL land only while the name is still free, so an entry another writer
@@ -2118,11 +2121,11 @@ the directory that holds `dest`, MAY be refused where a real extraction accepts 
 bytes a real extraction counts for copying a hardlink across a filesystem boundary
 inside `dest` are not counted. And a directory of `dest` gains its owner's read,
 write and search bits in the scratch directory, so a refusal that comes from its
-permissions MAY appear only in a real extraction; a link that
-`dest`'s filesystem will not create (exFAT, a network share that refuses symlinks) MAY
-fail only in a real extraction, as nothing is created there to find out; a symlink or
-junction of `dest` that the OS will not create in the scratch directory is copied as an
-empty file; an entry that cannot be copied (the
+permissions MAY appear only in a real extraction; a link that `dest`'s filesystem will
+not create (exFAT, a network share that refuses symlinks) MAY fail only in a real
+extraction, as nothing is created there to find out; a symlink of `dest` that the OS
+will not create in the scratch directory is copied as an empty file (a junction is
+copied as a junction, which needs no privilege); an entry that cannot be copied (the
 scratch filesystem is full, or the name is too long there) is left out; and a path
 whose links expand past `PATH_MAX` cannot be resolved and is refused, so where the
 scratch directory's path and `dest`'s differ in length, a member whose resolution

@@ -408,7 +408,7 @@ def _leads_to_directory(path: str | os.PathLike[str], st: os.stat_result) -> boo
 def _is_windows_directory_link(path: Path, st: os.stat_result) -> bool:
     """Whether the entry at ``path`` (``st`` its ``lstat``) is a Windows directory
     symlink or a junction: ``os.replace`` cannot move a file over one (access denied),
-    so it is removed first, as a directory is."""
+    so the landing removes it just before the move (``_replace_entry``)."""
     return is_link(path, st) and bool(
         getattr(st, "st_file_attributes", 0) & 0x10  # FILE_ATTRIBUTE_DIRECTORY
     )
@@ -1208,8 +1208,8 @@ class _OldEntry(Enum):
     to replace, and not replaced yet: a write that fails now leaves it, with its
     content and its records."""
     REMOVED = "removed"
-    """Removed before the new entry was made (``_prepare_destination``): a write
-    that fails now leaves a hole."""
+    """Removed before the new entry was in place (``_prepare_destination``, or on
+    Windows a landing over a directory link): a write that fails now leaves a hole."""
     REPLACED = "replaced"
     """An atomic landing put the new entry over it (``_swap_into_place``,
     ``_swap_link_into_place``)."""
@@ -1236,10 +1236,10 @@ class _MemberState:
     # spelling differs, so an error raised while writing can name it as listed.
     spelled_from: ArchiveMember | None = None
     # What the landing did to the entry at the member's destination, as the writers
-    # report it (``_OldEntry``, ``_old_entry_gone``). Only a DIRECTORY landing, a
-    # directory in the way and, on Windows, a directory link in the way of a FILE or
-    # HARDLINK remove an entry up front (``REMOVED``), as does a SYMLINK on Windows
-    # that is or replaces a directory link once it is checked and made (a symlink it
+    # report it (``_OldEntry``, ``_old_entry_gone``). Only a DIRECTORY landing and a
+    # directory in the way remove an entry up front (``REMOVED``). On Windows, so does
+    # a landing over a directory link, once the new entry is complete under its temp
+    # name (``_replace_entry``), and a SYMLINK that is a directory link (a symlink it
     # replaced is put back if the check after landing refuses it,
     # ``_put_back_symlink``); a FILE or HARDLINK lands by a rename or a link
     # (``_swap_into_place``), a SYMLINK by a rename (``_swap_link_into_place``), and
@@ -5893,12 +5893,13 @@ class ExtractionCoordinator:
         if moves_links:
             self._note_link_change(dest_path)
         kept = atomic or (swaps and not parked)
-        if not kept or (atomic and _is_windows_directory_link(dest_path, st)):
+        if not kept:
             with self._readonly_cleared(dest_path):
                 os.unlink(long_path(dest_path))
             self._old_entry_gone(dest_path, _OldEntry.REMOVED)
         elif not parked:
-            # Left for the landing to replace (``_swap_into_place``). Until it does,
+            # Left for the landing to replace (``_swap_into_place``), a directory link
+            # on Windows too, which it removes last (``_replace_entry``). Until it does,
             # the entry keeps its content, so it stays a hardlink source, and a held
             # link's placeholder there stays to be filled, whatever the write does.
             self._current.old_entry = _OldEntry.KEPT
@@ -6408,17 +6409,39 @@ class ExtractionCoordinator:
                 if landed is not None:
                     return landed
             try:
-                os.replace(long_path(tmp), long_path(dest))
+                self._replace_entry(tmp, dest)
             except PermissionError as exc:
                 if not self._taken_after_check(dest, atomic=True):
                     raise
                 raise self._refusal(dest, member) from exc
-            self._old_entry_gone(dest, _OldEntry.REPLACED)
             if fresh and not _WINDOWS:
                 return dest
             with contextlib.suppress(OSError):
                 os.unlink(long_path(tmp))
             return dest
+
+    def _replace_entry(self, tmp: Path, dest: Path) -> None:
+        """``os.replace`` the finished temp ``tmp`` onto ``dest`` and record that the
+        old entry is gone, for ``_swap_into_place``.
+
+        Windows will not move a file over a directory symlink or a junction. One that
+        this member may replace (under REPLACE, or a copy this run parked) is removed
+        here, once ``tmp`` holds the whole new entry, and ``tmp`` renamed into the free
+        name: a member that fails while it is read or checked leaves the link."""
+        try:
+            os.replace(long_path(tmp), long_path(dest))
+        except PermissionError:
+            if (
+                self._overwrite is not OverwritePolicy.REPLACE
+                and dest not in self._current.parked
+            ) or not _is_windows_directory_link(dest, os.lstat(long_path(dest))):
+                raise
+        else:
+            self._old_entry_gone(dest, _OldEntry.REPLACED)
+            return
+        os.unlink(long_path(dest))
+        self._old_entry_gone(dest, _OldEntry.REMOVED)
+        os.rename(long_path(tmp), long_path(dest))
 
     def _land_on_free_name(
         self, tmp: Path, dest: Path, member: ArchiveMember

@@ -48,7 +48,10 @@ from archivey.internal.windows_reparse import (
     FILE_ATTRIBUTE_REPARSE_POINT,
     IO_REPARSE_TAG_MOUNT_POINT,
     IO_REPARSE_TAG_SYMLINK,
+    create_junction,
+    is_junction,
     is_link,
+    junction_reparse_data,
     parse_reparse_data,
     reparse_payload_length,
     shorten_reparse_data,
@@ -95,6 +98,55 @@ def test_junction_buffer_yields_the_target_and_the_flag() -> None:
     assert parsed is not None
     assert parsed.is_junction
     assert parsed.target == "C:/tree/target"
+
+
+def test_a_junction_buffer_is_the_one_windows_lays_out() -> None:
+    target = "C:\\tree\\targ\U0001f600t"
+    data = junction_reparse_data(target)
+    assert data == _reparse_buffer(
+        IO_REPARSE_TAG_MOUNT_POINT, "\\??\\" + target, target
+    )
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "real",
+        "\\real",
+        "C:real",
+        "\\\\server\\share\\dir",
+        "\\\\?\\Volume{b75e2c83-0000-0000-0000-602f00000000}\\",
+        "C:\\out\\..\\real",
+        "C:\\" + "x" * 9000,
+    ],
+)
+def test_a_target_no_junction_can_have_is_refused(target: str) -> None:
+    with pytest.raises(OSError):
+        junction_reparse_data(target)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions are Windows-only")
+@pytest.mark.parametrize("exists", [True, False], ids=["target", "dangling"])
+def test_a_junction_is_created(tmp_path: Path, exists: bool) -> None:
+    target = tmp_path.resolve() / "real"
+    if exists:
+        target.mkdir()
+        (target / "f").write_bytes(b"x")
+    link = tmp_path / "ln"
+    create_junction(link, str(target))
+    st = os.lstat(link)
+    assert is_junction(st)
+    assert is_link(link, st)
+    assert os.readlink(link).removeprefix("\\\\?\\") == str(target)
+    assert os.path.isdir(link) is exists
+    if exists:
+        assert os.listdir(link) == ["f"]
+
+
+def test_a_junction_that_cannot_be_made_leaves_nothing(tmp_path: Path) -> None:
+    with pytest.raises(OSError):
+        create_junction(tmp_path / "ln", "\\\\server\\share")
+    assert os.listdir(tmp_path) == []
 
 
 def test_symlink_buffer_is_not_a_junction() -> None:
