@@ -102,6 +102,10 @@ in the files §8 names explore each row's cases.
   the **last** link only, the earlier ones empty. That one fact drives the hard-link
   handling in §2.2.
 - **A symlink's target is its data,** so the walk reads it before it lists the member.
+- **A name or a target can end in several NULs.** `c_namesize` counts the name's ending
+  NUL and may count more of them, which `dracut-cpio` and the kernel's
+  `gen_init_cpio -a` use to align the data. `gen_init_cpio` counts a symlink target's
+  ending NUL too. The reader takes off every NUL at the end of either.
 
 ## 2. The pipeline here
 

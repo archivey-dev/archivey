@@ -18,7 +18,7 @@ and registered as a built-in, as ISO, SquashFS and ar are.
 | Core dependencies | None. zlib, bz2 and lzma from the standard library; the XML through `xml.parsers.expat` |
 | Encryption | None read. Apple's `xar` can sign the TOC (`<signature>`), which is not checked |
 | Name encoding | UTF-8 text in the XML, or base64 of raw bytes (`enctype="base64"`), then UTF-8 first, `fallback_encoding`, escaped |
-| Checksums | The TOC's (SHA-1 by default, MD5, or a named algorithm), checked at open; each file's `extracted-checksum` as `member.hashes`, checked by the verifying stream. One whose style is not MD5, SHA-1, SHA-224, SHA-256, SHA-384 or SHA-512, or that names no style, is not a hash: the file reads unchecked and reports `DIGEST_UNVERIFIABLE` (`reason="unknown_algorithm_or_backend"`, the style in `algorithm`) |
+| Checksums | The TOC's (SHA-1 by default, MD5, SHA-256, SHA-512, or a named algorithm), checked at open; each file's `extracted-checksum` as `member.hashes`, checked by the verifying stream. One whose style is not MD5, SHA-1, SHA-224, SHA-256, SHA-384 or SHA-512, or that names no style, is not a hash: the file reads unchecked and reports `DIGEST_UNVERIFIABLE` (`reason="unknown_algorithm_or_backend"`, the style in `algorithm`) |
 | Refuses | Version other than 1; a DOCTYPE in the TOC; a pipe, with `StreamNotSeekableError` |
 | Contract | [Guarantees](#guarantees) below, with the tests in §3. No OpenSpec spec |
 
@@ -55,14 +55,14 @@ cases.
 | A `<name>` given twice with the same text is one name. Two different names raise `CorruptionError` | Apple's `productbuild` writes each top-level name twice, so real installer packages need the first; picking one of two different names would be a guess (DR-1) |
 | Members carry the stored `mode`, `uid`, `gid`, `uname` and `gname`, and `mtime`, `atime` and `ctime` as `modified`, `accessed` and `ctime`, in UTC. `created` is `None`. A time with no zone, or not a date, is `None` with `MEMBER_TIMESTAMP_INVALID` | These are the fields a caller restores on extraction. XAR stores no birth time, and `ctime` is the change time. A time stored without its `Z` has no defined zone, and guessing one would give a wrong time rather than none (DR-1) |
 | A `hardlink` marked `link="original"` is a `FILE`. Every other `hardlink` is a `HARDLINK` whose `link_target` is the member with the id it names, listed after that member even when the archive writes it first. An id that no entry has raises `CorruptionError` | A hard link resolves to an earlier member only, in every format. bsdtar can write a link before its original, and those archives still read |
-| `fifo`, `character special`, `block special` and `socket` entries are `OTHER`. A type archivey does not know is a `FILE` when it has data and `OTHER` otherwise, with `MEMBER_TYPE_UNKNOWN` | Special files are not extracted as data. An unknown type loses no bytes and says why (DR-25) |
+| `fifo`, `character special`, `block special` and `socket` entries are `OTHER`, with `extra["special_file_type"]`. A type archivey does not know is a `FILE` when it has data and `OTHER` otherwise, with `MEMBER_TYPE_UNKNOWN` | Special files are not extracted as data. An unknown type loses no bytes and says why (DR-25) |
 | `ArchiveInfo.format_version` is `"1"`, the header's version, for every XAR and package archivey reads | It is the format's own version field, so a caller can report it as for other formats |
 
 **Checksums**
 
 | Guarantee | Why |
 | --- | --- |
-| The table of contents' checksum (SHA-1, MD5, or an algorithm the header names) is checked at open; a mismatch raises `CorruptionError`. A named algorithm archivey does not compute raises `UnsupportedFeatureError` | The table of contents says where every file is and what its checksum is, so nothing listed from a damaged one can be trusted (DR-1). An algorithm archivey cannot compute is not damage (DR-4) |
+| The table of contents' checksum (SHA-1, MD5, SHA-256, SHA-512, or an algorithm the header names) is checked at open; a mismatch raises `CorruptionError`. A named algorithm archivey does not compute raises `UnsupportedFeatureError` | The table of contents says where every file is and what its checksum is, so nothing listed from a damaged one can be trusted (DR-1). An algorithm archivey cannot compute is not damage (DR-4) |
 | A file's `extracted-checksum` in MD5, SHA-1, SHA-224, SHA-256, SHA-384 or SHA-512 is in `member.hashes`. A full read checks the data against it: a match sets `verified` to `Verification.CHECKSUM`, and a mismatch raises `CorruptionError` at the point the shared rules for a failed check give | It is the archive's own record of each file, so bytes that differ from it must not pass as the file (DR-1) |
 | A file checksum of another style, or with no style, gives no hash and reports `DIGEST_UNVERIFIABLE` (`reason="unknown_algorithm_or_backend"`). A file with no checksum reports nothing | The archive claims a check archivey cannot run, so the file reads unchecked and the caller is told, as for ZIP and 7z members nothing can check |
 
@@ -100,7 +100,8 @@ From Apple's `xar` sources (`include/xar.h.in`, `lib/archive.c`) and libarchive'
 
 - **Header**, big-endian, 28 bytes or more: `xar!`, its own size, version 1, the TOC's
   compressed and decoded sizes (64-bit each), and the checksum algorithm (0 none, 1
-  SHA-1, 2 MD5, 3 named: the name follows the fixed header, NUL-padded).
+  SHA-1, 2 MD5, 3 named: the name follows the fixed header, NUL-padded; Apple's 3, with
+  no name there, is SHA-256, and its 4 SHA-512).
 - **TOC**, zlib-compressed XML: `<xar><toc>`, an optional `<creation-time>`, the TOC
   `<checksum style=…>` with the heap `<offset>` and `<size>` of the digest, and the
   `<file id=…>` elements, a directory's files nested inside it.
