@@ -101,8 +101,8 @@ def test_colliding_wrong_candidate_does_not_hide_the_right_password() -> None:
     with archivey.open_archive(io.BytesIO(blob), password="right") as ar:
         assert ar.read(ar.members()[0]) == _LZMA_COLLISION_PAYLOAD  # fixture sanity
 
-    # format-zip "Confirm multi-candidate ZipCrypto passwords": a wrong candidate that
-    # passes the verification byte is rejected and the correct one reads (LZMA row).
+    # dev-docs/formats/zip.md, Password rules 3 and 5: a wrong candidate that passes the
+    # check byte is rejected and the correct one reads.
     with archivey.open_archive(io.BytesIO(blob), password=["wrong", "right"]) as ar:
         assert ar.read(ar.members()[0]) == _LZMA_COLLISION_PAYLOAD
 
