@@ -678,14 +678,19 @@ def test_the_padding_before_a_later_archive_is_bounded(
     first = _newc((b"early", _FILE, 7, 1, b"x"))
     second = _newc((b"late", _FILE, 8, 1, b"data"))
     reads = 0
-    read = ForwardStream.read
 
-    def counted(self: ForwardStream, size: int) -> bytes:
-        nonlocal reads
-        reads += 1
-        return read(self, size)
+    def counted(
+        read: Callable[[ForwardStream, int], bytes],
+    ) -> Callable[[ForwardStream, int], bytes]:
+        def count(self: ForwardStream, size: int) -> bytes:
+            nonlocal reads
+            reads += 1
+            return read(self, size)
 
-    monkeypatch.setattr(ForwardStream, "read", counted)
+        return count
+
+    monkeypatch.setattr(ForwardStream, "read", counted(ForwardStream.read))
+    monkeypatch.setattr(ForwardStream, "read1", counted(ForwardStream.read1))
     for zeros, names in (
         ((1 << 20) - 1, ["early", "late"]),
         (1 << 20, ["early"]),
@@ -695,6 +700,38 @@ def test_the_padding_before_a_later_archive_is_bounded(
             assert [m.name for m in reader.members()] == names
             assert reader.diagnostics.total_count == 0
     assert reads < 3 * ((1 << 20) // 64)
+
+
+class _OneByte(io.RawIOBase):
+    """A pipe that gives one byte to a read, whatever it asks for."""
+
+    def __init__(self, data: bytes) -> None:
+        self._data = io.BytesIO(data)
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        return self._data.readinto(memoryview(buffer)[:1])
+
+
+@pytest.mark.parametrize("kind", ["gzip", "xz", "lzma", "plain", "junk", "short-junk"])
+@pytest.mark.parametrize("zeros", [0, 100])
+def test_a_later_archive_that_arrives_a_byte_at_a_time(kind: str, zeros: int) -> None:
+    """How much each read of a pipe gives does not change what is found."""
+    second = _newc((b"late", _FILE, 8, 1, b"data"))
+    later = {
+        "plain": second,
+        "junk": b"0707xx, not an archive",
+        "short-junk": b"07",
+    }.get(kind) or _COMPRESS[kind](second)
+    data = _newc((b"early", _FILE, 7, 1, b"x")) + bytes(zeros) + later
+    with open_archive(_OneByte(data), streaming=True, pipe=True) as reader:
+        names = [member.name for member, _stream in reader.stream_members()]
+        counts = reader.diagnostics.counts
+    junk = kind.endswith("junk")
+    assert names == (["early"] if junk else ["early", "late"])
+    assert counts.get(DiagnosticCode.ARCHIVE_TRAILING_DATA, 0) == junk
 
 
 def test_a_second_binary_archive_is_reported(tmp_path: Path) -> None:

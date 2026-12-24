@@ -33,6 +33,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
+from functools import partial
 from typing import BinaryIO
 
 import pytest
@@ -880,6 +881,15 @@ def _initramfs() -> tuple[bytes, list[str]]:
     return data, ["early", "main"]
 
 
+def _initramfs_start(zeros: int) -> tuple[bytes, list[str]]:
+    # Only the start of the compressed archive: fewer bytes than a CPIO header has.
+    encoder = zlib.compressobj(wbits=31)
+    main = _newc((b"main", b""), (b"more", b""))
+    sent = encoder.compress(main[:120]) + encoder.flush(zlib.Z_SYNC_FLUSH)
+    assert len(sent) < 76
+    return _newc((b"early", b"e")) + bytes(zeros) + sent, ["early", "main"]
+
+
 def _deb() -> tuple[bytes, list[str]]:
     out = b"!<arch>\n"
     small = _tar_gz(10)
@@ -894,14 +904,22 @@ def _deb() -> tuple[bytes, list[str]]:
     return out[: -len(data) + 30_000], ["DEBIAN/a.bin", "a.bin"]
 
 
-@pytest.mark.parametrize("build", [_initramfs, _deb])
+@pytest.mark.parametrize(
+    "build",
+    [
+        _initramfs,
+        pytest.param(partial(_initramfs_start, 0), id="_initramfs_start"),
+        pytest.param(partial(_initramfs_start, 100), id="_initramfs_start-zeros"),
+        _deb,
+    ],
+)
 @pytest.mark.parametrize("buffered", [False, True])
 def test_a_nested_archive_lists_what_has_arrived(
     build: Callable[[], tuple[bytes, list[str]]], buffered: bool
 ) -> None:
     """The archive inside is decoded from what has arrived, as one on its own is."""
     payload, names = build()
-    fmt = ArchiveFormat.CPIO if build is _initramfs else ArchiveFormat.DEB
+    fmt = ArchiveFormat.DEB if build is _deb else ArchiveFormat.CPIO
     with (
         _held_open_pipe(payload, buffered=buffered) as (stream, closed),
         open_archive(stream, format=fmt, streaming=True, pipe=True) as reader,

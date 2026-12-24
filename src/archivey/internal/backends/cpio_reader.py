@@ -950,13 +950,17 @@ class CpioReader(SequentialReader):
         limit = end + DEFAULT_TRAILING_SCAN
         while not head:
             # Nothing read can be given back, so a read takes no more than the smallest
-            # header there may be: what it took goes on to the header's parse.
-            group = stream.read(min(_ODC_SIZE, limit - stream.offset))
+            # header there may be: what it took goes on to the header's parse. It takes
+            # what has arrived: a compressed archive's first bytes may be fewer.
+            group = stream.read1(min(_ODC_SIZE, limit - stream.offset))
             if not group:
                 return b""
             head = group.lstrip(b"\0")
-        if len(head) < 6:
-            head += stream.read(6 - len(head))
+        while len(head) < 6 and _compressor(head) is None:
+            more = stream.read1(6 - len(head))
+            if not more:
+                break
+            head += more
         if head[:6] in _VARIANT_OF_MAGIC or _compressor(head) is not None:
             return head
         at = stream.offset - len(head) - end
