@@ -31,7 +31,7 @@ each format's own check is, is on its page in [`formats/`](../formats/README.md)
 | One password function runs at a time for each reader, and a call on the same reader from inside it raises `ArchiveyUsageError` | Two prompts at once help nobody |
 
 The limits of the last row, and what a function that starts a thread of its own gets,
-are in `dev-docs/topics/concurrency.md`.
+are in [`concurrency.md`](concurrency.md).
 
 ## 1. How a password is confirmed
 
