@@ -1,6 +1,7 @@
 """Members of an archive read inside another (``ReaderContext.open_nested``) opened out
 of order: a jump back into the inner archive a walk is inside starts no new walk, for a
-``.deb``'s tars and a makeself archive's payloads."""
+``.deb``'s tars and a makeself archive's payloads. ``tests/test_nested_random_access.py``
+has the same rules for a format of the tests' own, and runs without this package."""
 
 from __future__ import annotations
 
@@ -13,36 +14,28 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
-from archivey_package_formats import makeself
+from archivey_package_formats import MAKESELF, makeself
 from archivey_package_formats.deb import DebReader
 from archivey_package_formats.makeself import MakeselfReader
 
 import archivey
 from archivey import CorruptionError, open_archive
 from archivey.formats import ForwardStream, MemberSpan
-from archivey.internal.watched_take import take_watched
 from tests.deb_samples import ar as _ar, deb as _deb, tar_of as _tar
 from tests.makeself_samples import (
     with_payload as _with_payload,
     with_payloads as _with_payloads,
 )
-from tests.streams_util import NonSeekableBytesIO
-from tests.test_format_api_nested import (
-    BoxesHandler,
-    BoxesReader,
-    _boxes,
-    _tar as _box_tar,
-    boxes,  # noqa: F401 -- a fixture
+from tests.nested_samples import (
+    FILES,
+    CountingBytesIO,
+    jump_reads as _jump_reads,
+    members as _members,
+    shuffled as _shuffled,
 )
+from tests.streams_util import NonSeekableBytesIO
 
-_RANDOM = random.Random(20261222)
-# 60 files of 40 KB that do not compress, so an inner stream holds many restart points
-# and a decoder that starts over reads most of the archive again.
-FILES = {f"d/f{i:02}": _RANDOM.randbytes(40_000 + i) for i in range(60)}
-
-
-def _members(files: dict[str, bytes]) -> list[tuple[str, bytes | None]]:
-    return [("d/", None), *files.items()]
+_RANDOM = random.Random(20261223)
 
 
 def _deb_of(kind: str) -> bytes:
@@ -62,34 +55,11 @@ _BUILD: dict[str, Callable[[str], bytes]] = {"deb": _deb_of, "makeself": _makese
 _READER: dict[str, type[Any]] = {"deb": DebReader, "makeself": MakeselfReader}
 
 
-class CountingBytesIO(io.BytesIO):
-    """Counts the bytes read, and how often each is."""
-
-    def __init__(self, data: bytes) -> None:
-        super().__init__(data)
-        self.total = 0
-
-    def _count(self, data: bytes) -> bytes:
-        self.total += len(data)
-        return data
-
-    def read(self, n: int | None = -1) -> bytes:
-        return self._count(super().read(n))
-
-    def read1(self, n: int | None = -1) -> bytes:
-        return self._count(super().read1(n))
-
-    def readinto(self, buffer: Any) -> int:
-        got = super().readinto(buffer)
-        self.total += got
-        return got
-
-
 @pytest.fixture
 def walks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """One entry per walk a ``.deb``, makeself or BOXES reader starts."""
+    """One entry per walk a ``.deb`` or makeself reader starts."""
     started: list[str] = []
-    for cls in (DebReader, MakeselfReader, BoxesReader):
+    for cls in (DebReader, MakeselfReader):
 
         def walk(
             self: Any, stream: ForwardStream, _walk: Any = cls.walk
@@ -99,12 +69,6 @@ def walks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
         monkeypatch.setattr(cls, "walk", walk)
     return started
-
-
-def _shuffled(names: list[str], seed: int) -> list[str]:
-    names = list(names)
-    random.Random(seed).shuffle(names)
-    return names
 
 
 @pytest.mark.parametrize("kind", ["gz", "xz", "bz2", ""])
@@ -118,21 +82,6 @@ def test_members_read_out_of_order_share_one_walk(
             assert reader.read(name) == FILES[name], name
     # The listing's, and the one the reads share.
     assert len(walks) == 2
-
-
-def _jump_reads(data: bytes) -> list[int]:
-    """The source bytes each of a few jumps back reads, once the last file was read."""
-    source = CountingBytesIO(data)
-    names = list(FILES)
-    read: list[int] = []
-    with open_archive(source) as reader:
-        reader.members()
-        reader.read(names[-1])
-        for at in (50, 30, 45, 10):
-            before = source.total
-            assert reader.read(names[at]) == FILES[names[at]]
-            read.append(source.total - before)
-    return read
 
 
 @pytest.mark.parametrize("outer", ["deb", "makeself"])
@@ -236,52 +185,13 @@ def test_streams_open_at_once_each_have_a_walk() -> None:
             assert (early.read(), late.read()) == (FILES["d/f10"], FILES["d/f50"])
 
 
-@pytest.mark.usefixtures("boxes")
-def test_a_reader_that_leaves_an_inner_archive_early(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The walk closed the inner reader after two members: an open behind it walks
-    again, and never reads through the closed one."""
-    monkeypatch.setattr(BoxesReader, "consume", "first2")
-    data = _boxes(
-        (b"T", _box_tar([("a", b"a"), ("b", b"b"), ("c", b"c")])),
-        (b"X", _box_tar([("x", b"x"), ("y", b"y"), ("z", b"z")], xz=True)),
-    )
-    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
-        assert [m.name for m in reader.members()] == ["0/a", "0/b", "1/x", "1/y"]
-        for name in ("1/y", "0/b", "0/a", "1/x", "0/a", "1/y", "1/x", "0/b"):
-            assert reader.read(name) == name[-1:].encode()
-
-
-@pytest.mark.usefixtures("boxes")
-def test_a_walk_that_lists_other_members_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A member the second walk passed under another name is not handed out as the
-    listed one: the open walks again and refuses it, as a walk forward does."""
-    names: list[str] = []
-
-    def rename(box: int, place: int, name: str) -> str:
-        names.append(name)
-        return f"{len(names)}" if place == 0 else name
-
-    monkeypatch.setattr(BoxesReader, "rename", staticmethod(rename))
-    data = _boxes((b"T", _box_tar([("a", b"a"), ("b", b"b"), ("c", b"c")])))
-    with open_archive(io.BytesIO(data), format=BoxesHandler.format) as reader:
-        members = reader.members()
-        assert reader.read(members[2]) == b"c"
-        assert reader.read(members[1]) == b"b"
-        with pytest.raises(ValueError, match="when walked again"):
-            reader.read(members[0])
-
-
 # makeself's digests over bytes the TAR reader reads with random access ----------------
 
 
 def test_a_makeself_listing_reads_its_payload_once() -> None:
     data = _makeself_of("gz")
     source = CountingBytesIO(data)
-    with open_archive(source, format=archivey.ArchiveFormat.MAKESELF) as reader:
+    with open_archive(source, format=MAKESELF) as reader:
         reader.members()
         assert reader.members()[-1].verified is archivey.types.Verification.CHECKSUM
     assert source.total < len(data) * 1.2
@@ -293,7 +203,7 @@ def test_a_stored_makeself_listing_reads_its_payload_at_most_twice() -> None:
     files = {f"f{i}": _RANDOM.randbytes(1000) for i in range(1000)}
     data = _with_payload("nocomp-2.7.1.run", _tar(_members(files)))
     source = CountingBytesIO(data)
-    with open_archive(source, format=archivey.ArchiveFormat.MAKESELF) as reader:
+    with open_archive(source, format=MAKESELF) as reader:
         assert reader.members()[-1].verified is archivey.types.Verification.CHECKSUM
     assert source.total < len(data) * 2.1
 
@@ -322,60 +232,6 @@ def test_bytes_after_the_tar_in_a_payload_count_in_its_digests(
         pytest.raises(CorruptionError, match="do not match the header's"),
     ):
         reader.members()
-
-
-def _forward(data: bytes) -> ForwardStream:
-    """A walk's stream over ``data``, as the adapter builds it for a file."""
-    source = io.BytesIO(data)
-
-    def skip(offset: int, n: int) -> None:
-        source.seek(offset + n)
-
-    def view(offset: int, n: int) -> io.BytesIO | None:
-        return (
-            io.BytesIO(data[offset : offset + n]) if offset + n <= len(data) else None
-        )
-
-    forward = ForwardStream(source.read, skip)
-    forward._view_fn = view
-    forward._seek_fn = source.seek
-    return forward
-
-
-def test_a_watched_take_shows_each_byte_once_and_in_order() -> None:
-    from archivey.formats import _view_of_taken
-
-    data = bytes(range(256)) * 40
-    rng = random.Random(6)
-    for _ in range(200):
-        forward = _forward(data)
-        header = rng.randrange(1, 3000)
-        forward.read(header)
-        unread = rng.randrange(header)
-        start = header - unread
-        size = rng.randrange(0, len(data) - start)
-        seen: list[bytes] = []
-        watched = take_watched(forward, size, seen.append, unread=unread)
-        assert watched is not None
-        taken, finish = watched
-        view = _view_of_taken(taken) if rng.random() < 0.7 else taken
-        for _ in range(rng.randrange(6)):
-            if view is not taken and rng.random() < 0.5:
-                view.seek(rng.randrange(size + 1))
-            view.read(rng.randrange(size + 1))
-        if view is not taken:
-            view.close()
-        finish()
-        assert b"".join(seen) == data[start : start + size]
-        assert forward.read(5) == data[start + size : start + size + 5]
-
-
-def test_a_watched_take_needs_bytes_it_can_read_again() -> None:
-    forward = _forward(b"x" * 100)
-    assert take_watched(forward, 101, lambda _: None) is None
-    assert forward.offset == 0
-    pipe = ForwardStream(io.BytesIO(b"x" * 100).read, lambda offset, n: None)
-    assert take_watched(pipe, 10, lambda _: None) is None
 
 
 @pytest.mark.parametrize("order", [(3, 0), (2, 2), (3, 2, 1, 0, 1, 2, 3)])
