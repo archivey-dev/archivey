@@ -11,7 +11,7 @@ machinery lives elsewhere:
 
 | Concern | Spec |
 | --- | --- |
-| `streaming` legality × method table, cost receipts | `dev-docs/topics/access-modes.md` |
+| What each access mode allows, cost receipts | `dev-docs/topics/access-modes.md` |
 | Diagnostic values, retention budget, watermarks | `diagnostics` |
 | Detection → reader diagnostic handoff | `format-detection` |
 | `MemberStreams.CONCURRENT`, ownership, free-threaded opens | `reader-concurrency` |
@@ -616,7 +616,8 @@ With `streaming=True`, `members()` / `get()` / `open()` / `read()` SHALL raise
 (`__iter__`/`stream_members` or one `extract_all`) is allowed, with
 `members_report()` to finish/return it and `members_report_if_available()`
 anytime.
-Canonical access-mode × method table: `dev-docs/topics/access-modes.md`.
+What each access mode allows: `dev-docs/topics/access-modes.md`, Guarantees, "The three
+ways to read".
 
 #### Scenario: iteration / access-mode matrix
 

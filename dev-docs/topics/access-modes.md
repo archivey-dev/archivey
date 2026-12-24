@@ -23,14 +23,14 @@ raise beside a running pass is with the rules for threads and passes.
 | Guarantee | Why |
 | --- | --- |
 | By default the source must be able to seek, and every method works, in any order, as often as wanted | Code tested on one format works on all of them |
-| With `streaming=True` there is one pass, on every format: `stream_members()`, iteration or `extract_all()`. A second one raises `ArchiveyUsageError`, also after a `break`. `members()`, `get()`, `open()` and `read()` raise from the start, even where an index would make them cheap | The caller asked to be stopped when their code would read an archive twice, and a test on a ZIP must catch what would be slow on a `.tar.gz` |
+| With `streaming=True` or `pipe=True` there is one pass, on every format: `stream_members()`, iteration or `extract_all()`. A second one raises `ArchiveyUsageError`, also after a `break`. `members()`, `get()`, `open()` and `read()` raise from the start, even where an index would make them cheap | The caller asked to be stopped when their code would read an archive twice, and a test on a ZIP must catch what would be slow on a `.tar.gz` |
 | `streaming=True` gives the same members, metadata and errors as the default. The one difference is a TAR with a damaged header, where the pass looks ahead 4 MiB for the next header and the default has no limit | It is a promise about the calling code, and not another way to understand the archive |
 | **A source that cannot seek opens only with `pipe=True`.** Otherwise it raises `StreamNotSeekableError` before any member, and the message says what to do | A pipe gives less for some formats, so the caller chooses it. A socket passed by accident is found at once |
 | **Archivey never copies such a source to memory or disk behind the caller's back.** RAR is the one format that writes what it reads to a temporary place, bounded by `SpoolLimits` | A copy has no bound, and someone who streams a large file does so to avoid it |
 | With `pipe=True` the result depends on the bytes, the name and the arguments, and not on whether the object can seek. Archivey never seeks the object | Code meant for a pipe can be tested with a file |
 | A format that cannot be read from a pipe says so, before it says that a package is missing | Installing the package would not help |
 | `pipe=True` refuses a directory and a set of volumes, and `concurrent_operations=True` goes with neither one-pass mode | One stream cannot carry them, and one pass cannot serve two readers |
-| `members_report()` works in every mode. On a one-pass reader it runs what is left of the pass and returns everything seen | It is the way to a full list after a loop that stopped early |
+| `members_report()` works in every mode. On a one-pass reader it runs what is left of the pass and returns everything seen, or raises `ResourceLimitError` where the rest crosses a listing limit | It is the way to a full list after a loop that stopped early |
 | `members_report_if_available()` never reads anything and never uses up the pass. It returns the list when archivey already has one, and else `None` | A program can show a total when it is free |
 | Members from that call are the same objects that later calls return, and a link whose target is stored as member data is filled in on them later | A program can keep them |
 
@@ -49,7 +49,7 @@ raise beside a running pass is with the rules for threads and passes.
 | --- | --- |
 | `reader.cost` is there from the open, reads no member, and never changes, whatever is read later | A program decides how to read before it reads |
 | `access_cost` says whether reaching a member can mean decompressing others (`SOLID`), `listing_cost` what a listing has to read, `stream_capability` whether the source could seek | Each answers a question a program asks: loop or look up, list first or not, try again or not |
-| `StreamCapability` values can be compared, `FORWARD_ONLY < SEEKABLE`. The other two cannot | "Is this source good enough" is a real question. The kinds of work are not one better than the other |
+| `StreamCapability` values can be compared, `FORWARD_ONLY < SEEKABLE`. `ListingCost` and `AccessCost` values cannot | "Is this source good enough" is a real question. The kinds of work are not one better than the other |
 | Cost never allows or refuses a call | A call that works on one archive must not fail on another because it is slower |
 
 ## 1. How a source is read
@@ -81,8 +81,9 @@ of this one was read. With `format=` nothing was read, and it says that instead.
 index before its first member, so a loop that stops at once has paid for it (maintainer,
 2026-11-24). On an ISO that is about 0.65 s for 20,000 members.
 
-**What `members_report_if_available()` has.** After the open: the full list for ZIP, 7z,
-RAR and ISO from a file. For a directory, a TAR or a ZIP from a pipe: nothing until a
+**What `members_report_if_available()` has.** After the open: the full list for a format
+with an index (ZIP, 7z, RAR, ISO, CAB and others) and for a single compressed file, when
+the source can seek. For a directory, a TAR or a ZIP from a pipe: nothing until a
 listing or a pass has ended. After damage: the members found, with the error.
 `members()` still raises then. After a listing limit: nothing.
 

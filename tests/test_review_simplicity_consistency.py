@@ -203,10 +203,10 @@ def test_gzip_reports_no_crc32_on_either_decoder(tmp_path: Path) -> None:
 def test_directory_report_peek_returns_none(streaming: bool, tmp_path: Path) -> None:
     """F6 (fixed, spec side): the directory backend has no upfront index to peek at.
 
-    `topics/access-modes.md` used to list "Leading (directory, ISO)" as offering a
-    complete report in both modes, which the directory backend never did. The **spec**
-    was the thing that was wrong: the filesystem walk is lazy, so before it there is
-    nothing to peek at. The table now has a scan-based row.
+    The `access-mode-and-cost` spec, now removed, used to list "Leading (directory, ISO)"
+    as offering a complete report in both modes, which the directory backend never did.
+    The **spec** was the thing that was wrong: the filesystem walk is lazy, so before it
+    there is nothing to peek at. `dev-docs/topics/access-modes.md` §1 has the rule.
     """
     from archivey.cost import ListingCost
 
@@ -1170,16 +1170,16 @@ def test_every_block_aligned_zero_length_is_a_valid_empty_tar(
 
 
 # ---------------------------------------------------------------------------
-# O2a — a solid out-of-order open() deliberately says nothing
+# O2a — a small compressed TAR read out of order says nothing
 # ---------------------------------------------------------------------------
 
 
-def test_solid_out_of_order_open_emits_nothing(tmp_path: Path) -> None:
-    """Reading a small solid archive out of order reports nothing.
+def test_small_tar_gz_out_of_order_reads_emit_nothing(tmp_path: Path) -> None:
+    """A compressed TAR read out of order reports nothing when the rewind is small.
 
-    ``cost.access_cost == SOLID`` on the receipt says at open that such reads decode
-    data again. A diagnostic comes only when that is at least about 1 MiB: on a
-    compressed TAR, ``STREAM_REWIND_REDECOMPRESSES``, once.
+    ``cost.access_cost == SOLID`` said so at open, and ``STREAM_REWIND_REDECOMPRESSES``
+    comes only once a rewind decodes about 1 MiB again. A solid 7z or RAR is different:
+    it reports ``SOLID_OPEN_REDECOMPRESSES`` once, at any size.
     """
     from archivey.cost import AccessCost
 
