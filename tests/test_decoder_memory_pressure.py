@@ -204,7 +204,10 @@ def test_closing_drops_the_bz2_decoder(
 ) -> None:
     """``bz2`` cannot end a decoder, so a close lets go of it. PyPy frees a chain of
     objects with finalizers one link per collection, and a decoder at the bottom of a
-    closed ``tar.bz2``'s streams, with its 3.5 MB, stayed for 12 collections."""
+    closed ``tar.bz2``'s streams, with its 3.5 MB, stayed for 12 collections.
+
+    A member with a decoder of its own lets go of it when the member's stream closes. A
+    TAR's members share the archive's decoder, which lasts until the archive closes."""
     made: list[Bzip2BlockDecompressor] = []
     init = Bzip2BlockDecompressor.__init__
 
@@ -219,6 +222,8 @@ def test_closing_drops_the_bz2_decoder(
         with archive.open(member) as stream:
             assert stream.read(2000) == _payload()[:2000]
             assert any(_holds_bz2(d) for d in made)
+        if kind != "tar":
+            assert not any(_holds_bz2(d) for d in made)
     assert not any(_holds_bz2(d) for d in made)
 
 

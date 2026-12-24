@@ -14,9 +14,12 @@ import io
 import os
 import pickle
 import tarfile
+import threading
 import zipfile
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -26,8 +29,8 @@ from archivey import (
     CorruptionError,
     open_archive,
 )
-from archivey.exceptions import FilterRejectionError
-from archivey.types import ExtractionStatus, OnProblem
+from archivey.exceptions import ExtractionError, FilterRejectionError
+from archivey.types import ArchiveMember, ExtractionStatus, MemberType, OnProblem
 
 _PAYLOAD = bytes(range(256)) * 40
 
@@ -271,6 +274,82 @@ def test_the_error_raised_with_its_report_survives_pickle_and_copy(
     assert dup.report is not None
     assert _statuses(dup.report) == _statuses(caught.value.report)
     assert next(r.error for r in dup.report.results if r.error) is dup
+
+
+def _ar(data: bytes) -> bytes:
+    header = f"{'a.txt/':<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(data):<10}`\n"
+    return b"!<arch>\n" + header.encode() + data + b"\n" * (len(data) % 2)
+
+
+def _tar_gz(data: bytes) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as archive:
+        info = tarfile.TarInfo("a.txt")
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+class _NamedMember(ArchiveMember):
+    """A plugin's member: an attribute of its own in the instance's ``__dict__``."""
+
+
+class _SlottedMember(ArchiveMember):
+    __slots__ = ("display_name",)
+
+
+def _stored_zip(data: bytes) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("a.txt", data)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "duplicate",
+    [lambda e: pickle.loads(pickle.dumps(e)), copy.deepcopy, copy.copy],
+    ids=["pickle", "deepcopy", "copy"],
+)
+@pytest.mark.parametrize("base", [ArchiveMember, _SlottedMember, _NamedMember])
+def test_a_copied_member_keeps_the_attributes_of_its_subclass(
+    base: type[ArchiveMember], duplicate: Callable[[Any], Any]
+) -> None:
+    member = base(type=MemberType.FILE, name="a.txt", _raw=threading.Lock())
+    if base is not ArchiveMember:
+        member.display_name = "A"  # type: ignore[attr-defined]
+    again = duplicate(member)
+    assert type(again) is base
+    assert again == member
+    assert again._raw is None and member._raw is not None
+    assert getattr(again, "display_name", None) == getattr(member, "display_name", None)
+
+
+@pytest.mark.parametrize(
+    "duplicate",
+    [lambda e: pickle.loads(pickle.dumps(e)), copy.deepcopy, copy.copy],
+    ids=["pickle", "deepcopy", "copy"],
+)
+@pytest.mark.parametrize("build", [_ar, _tar_gz, _stored_zip], ids=["ar", "tgz", "zip"])
+def test_a_report_and_its_members_survive_pickle_and_copy(
+    tmp_path: Path, build: Callable[[bytes], bytes], duplicate: Callable[[Any], Any]
+) -> None:
+    """The members in a report leave the open reader's own handle behind, which may hold
+    locks, and the reader still opens a copied member."""
+    (tmp_path / "a.txt").write_bytes(b"already here")
+    with open_archive(io.BytesIO(build(b"hello"))) as reader:
+        with pytest.raises(ExtractionError) as caught:
+            reader.extract_all(tmp_path)
+        dup = duplicate(caught.value)
+        assert type(dup) is type(caught.value)
+        assert str(dup) == str(caught.value)
+        assert dup.report is not None and caught.value.report is not None
+        assert _statuses(dup.report) == _statuses(caught.value.report)
+
+        (member,) = reader.members()
+        again = duplicate(member)
+        assert again == member
+        assert reader.read(again) == b"hello"
+        assert reader.read(member) == b"hello"
 
 
 def test_an_old_keyword_beside_on_problem_is_a_usage_error(tmp_path: Path) -> None:

@@ -1,5 +1,11 @@
 # Windows findings for archivey
 
+> **Closed 2026-12-17.** The report below says each finding stays open, because it changed
+> no code. Since then: findings 1 and 3 were fixed in #2134, 2 in #2136, 4 in #2137, 6 in
+> #2122 and 7 in #2138. Finding 5 keeps its behaviour, which the extraction spec asks for
+> (`"trusted"` keys entries by their exact path); #2137 corrected the docs that said
+> otherwise.
+
 Checked against `main` at `cdc47ce2` (`archivey 0.6.3.dev0`), except case 8. Case 8 used `archivey 0.6.2` in a separate venv. The library was not changed.
 
 Machine settings touched, then put back:
