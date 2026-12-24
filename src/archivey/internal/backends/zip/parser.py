@@ -1002,25 +1002,6 @@ def _read_zip64_records(
     return adjacent - extensible, this_disk, cd_disk, entries_total, cd_size, cd_offset
 
 
-def starts_a_later_entry(read_at: ReadAt, start: int, offset: int) -> bool:
-    """Whether a directory entry starts at ``offset``, by the lengths of the entries
-    from the directory's ``start`` on. A header inside an entry's name, extra field or
-    comment is none."""
-    data, data_at, pos = b"", start, start
-    while pos < offset:
-        if pos - data_at + CENTRAL_HEADER_SIZE > len(data):
-            # Up to ``offset`` at most: past it nothing decides.
-            wanted = min(max(offset - pos, CENTRAL_HEADER_SIZE), _WALK_CHUNK)
-            data, data_at = read_at(pos, wanted), pos
-        at = pos - data_at
-        if len(data) - at < CENTRAL_HEADER_SIZE or not data.startswith(
-            CENTRAL_HEADER_SIGNATURE, at
-        ):
-            return False
-        pos += _central_entry_size(data, at)
-    return pos == offset
-
-
 def _undeferred_differences(
     classic: tuple[int, int, int, int, int], zip64: tuple[int, int, int, int, int]
 ) -> tuple[tuple[str, int, int], ...]:
@@ -1191,7 +1172,15 @@ class DirectoryOffsetWrapped:
     corrected: int
 
 
-WalkFinding = EntryCountMismatch | CommentCutShort | DirectoryOffsetWrapped
+@dataclass(frozen=True, slots=True)
+class HeaderInsideEntry:
+    """The central header at the offset the end record stores (``stored_header_at``)
+    is inside an entry of the directory, not the start of one."""
+
+
+WalkFinding = (
+    EntryCountMismatch | CommentCutShort | DirectoryOffsetWrapped | HeaderInsideEntry
+)
 
 #: The amount a 32-bit offset field wraps by.
 OFFSET_WRAP = 1 << 32
@@ -1320,8 +1309,13 @@ class CentralDirectoryWalk:
         *,
         local_name_at: Callable[[int], bytes | None] | None = None,
         local_data_start_at: Callable[[int], int | None] | None = None,
+        stored_header_at: int | None = None,
     ) -> None:
         self._read_at = read_at
+        # Where in the directory the end record's stored offset meets a header
+        # signature, when it is not the directory's start: a finding unless an entry
+        # starts there.
+        self._stored_header_at = stored_header_at
         self._end = end
         # The stored name of the local header an offset in the directory points at,
         # asked for wherever a length or offset field may be wrong: a corrected
@@ -1405,6 +1399,7 @@ class CentralDirectoryWalk:
         cd_size = end.cd_size
         base = end.base
         read_at = self._read_at
+        stored_header_at = self._stored_header_at
         data = b""  # directory bytes from data_start, never past cd_size
         data_start = 0  # directory-relative offset of data[0]
 
@@ -1549,6 +1544,8 @@ class CentralDirectoryWalk:
                     # entry's last field, may be cut. The extra field is checked
                     # field by field where it is read.
                     entry.comment = b""
+            if stored_header_at is not None and pos < stored_header_at < entry_end:
+                self.findings.append(HeaderInsideEntry())
             yield entry
             index += 1
             pos = entry_end

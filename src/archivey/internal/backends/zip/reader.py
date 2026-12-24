@@ -203,6 +203,7 @@ from archivey.internal.backends.zip.parser import (
     DirectoryOffsetWrapped,
     EndRecord,
     EntryCountMismatch,
+    HeaderInsideEntry,
     LocalHeader,
     ReadAt,
     SpannedPartsError,
@@ -212,7 +213,6 @@ from archivey.internal.backends.zip.parser import (
     read_end_record,
     read_local_header,
     spanned_parts_missing,
-    starts_a_later_entry,
     step_over_directory,
     unused_zip64_values,
     written_by_archive_utility,
@@ -915,6 +915,9 @@ class ZipReader(BaseArchiveReader):
     # whose ZIP offsets count from the archive's start (``_region``). Range hints and
     # the offsets a message names count from the source's start (``_at``).
     _origin = 0
+    # A header signature at the end record's stored offset, inside the directory used:
+    # where in it (``_report_end_record_conflicts``), for the walk to settle.
+    _stored_header_at: int | None = None
 
     def __init__(
         self,
@@ -1403,25 +1406,16 @@ class ZipReader(BaseArchiveReader):
 
         Not the start of a later entry of the directory used: an archive that lost its
         first bytes has an offset too large by as many, which can meet one. A tool that
-        starts there meets fewer entries than the end record declares."""
+        starts there meets fewer entries than the end record declares. Only the entries
+        show that, so for an offset inside the directory its walk decides
+        (``HeaderInsideEntry``), and the report comes with the listing (DR-15b)."""
         end = self._end
         used, other = self._at(end.cd_start), end.cd_offset
-        if (
-            other != used
-            and read_file_at(other, 4) == CENTRAL_HEADER_SIGNATURE
-            and not (
-                used < other < used + end.cd_size
-                and starts_a_later_entry(read_file_at, used, other)
-            )
-        ):
-            self._emit_structure(
-                "directory",
-                other,
-                "ZIP archive has two central directories: the one before the end "
-                f"record, at offset {used}, is used, as unzip uses it; another tool "
-                f"may use the one at offset {other}, which the end record names, and "
-                "list other members.",
-            )
+        if other != used and read_file_at(other, 4) == CENTRAL_HEADER_SIGNATURE:
+            if used < other < used + end.cd_size:
+                self._stored_header_at = other - used
+            else:
+                self._report_other_directory()
         if end.zip64_differs:
             values = "; ".join(
                 f"{name} {value} where the end record stores {stored}"
@@ -1434,6 +1428,19 @@ class ZipReader(BaseArchiveReader):
                 "to it there; the ZIP64 values are used, and a tool that uses the end "
                 "record's may list other members.",
             )
+
+    def _report_other_directory(self) -> None:
+        """Report the directory at the offset the end record stores, not the one
+        used."""
+        used, other = self._at(self._end.cd_start), self._end.cd_offset
+        self._emit_structure(
+            "directory",
+            other,
+            "ZIP archive has two central directories: the one before the end "
+            f"record, at offset {used}, is used, as unzip uses it; another tool "
+            f"may use the one at offset {other}, which the end record names, and "
+            "list other members.",
+        )
 
     def _emit_structure(self, structure: str, offset: int, message: str) -> None:
         """Report ``ARCHIVE_STRUCTURE_INCONSISTENT`` for ``structure`` at ``offset``."""
@@ -2248,12 +2255,16 @@ class ZipReader(BaseArchiveReader):
             self._end,
             local_name_at=name_at,
             local_data_start_at=data_start_at,
+            stored_header_at=self._stored_header_at,
         )
 
     def _emit_walk_finding(self, finding: WalkFinding) -> None:
         """One disagreement between the end record and the central directory."""
         end = self._end
         archive_name = self._archive_name
+        if isinstance(finding, HeaderInsideEntry):
+            self._report_other_directory()
+            return
         if isinstance(finding, DirectoryOffsetWrapped):
             self._diagnostics_collector.emit(
                 code=DiagnosticCode.ARCHIVE_OFFSET_WRAPPED,

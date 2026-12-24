@@ -2545,6 +2545,7 @@ class ZipForwardReader(ZipReader):
             end,
             local_name_at=local_name_at,
             local_data_start_at=self._mac_data_starts.get,
+            stored_header_at=self._stored_header_at,
         )
         offsets = array("q")
         entries: list[CentralEntry] = []

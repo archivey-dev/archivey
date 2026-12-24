@@ -30,8 +30,8 @@ _ALL32 = 0xFFFF_FFFF
 
 @dataclass
 class _Entry:
-    """A stored member. ``local`` and ``listed`` are the sizes the two headers give
-    (compressed, uncompressed), the data's own when ``None``."""
+    """A member, stored or (``method=8``) deflated. ``local`` and ``listed`` are
+    the sizes the two headers give (compressed, uncompressed), the data's own when ``None``."""
 
     name: bytes
     data: bytes
@@ -42,9 +42,17 @@ class _Entry:
     extra: bytes = b""
     descriptor: tuple[int, int] | None = None
     external: int = 0
+    method: int = 0
+
+    @property
+    def packed(self) -> bytes:
+        if self.method == 0:
+            return self.data
+        deflate = zlib.compressobj(wbits=-15)
+        return deflate.compress(self.data) + deflate.flush()
 
     def local_bytes(self) -> bytes:
-        crc, sizes = zlib.crc32(self.data), (len(self.data), len(self.data))
+        crc, sizes = zlib.crc32(self.data), (len(self.packed), len(self.data))
         after = b""
         if self.descriptor is not None:
             after = struct.pack("<4s3L", b"PK\x07\x08", crc, *self.descriptor)
@@ -52,13 +60,13 @@ class _Entry:
         return (
             struct.pack(
                 "<4s5H3L2H",
-                *(b"PK\x03\x04", 20, self.flags, 0, 0, 0x5A21, crc),
+                *(b"PK\x03\x04", 20, self.flags, self.method, 0, 0x5A21, crc),
                 *(self.local or sizes),
                 *(len(self.name), len(self.local_extra)),
             )
             + self.name
             + self.local_extra
-            + self.data
+            + self.packed
             + after
         )
 
@@ -66,9 +74,9 @@ class _Entry:
         return (
             struct.pack(
                 "<4s6H3L5H2L",
-                *(b"PK\x01\x02", 0x314, 20, self.flags, 0, 0, 0x5A21),
+                *(b"PK\x01\x02", 0x314, 20, self.flags, self.method, 0, 0x5A21),
                 zlib.crc32(self.data),
-                *(self.listed or (len(self.data), len(self.data))),
+                *(self.listed or (len(self.packed), len(self.data))),
                 *(len(self.name), len(self.extra), 0, 0, 0),
                 *(self.external, offset),
             )
@@ -165,17 +173,24 @@ def test_local_sizes_with_a_reason_are_silent(entry: _Entry) -> None:
 # -- the data descriptor --------------------------------------------------------------
 
 
+@pytest.mark.parametrize("method", [0, 8], ids=["stored", "deflated"])
 @pytest.mark.parametrize("size", [0, 3, 9])
 def test_a_wrong_stored_size_in_descriptor_and_directory_fails_a_pipe(
-    size: int,
+    size: int, method: int
 ) -> None:
     """As it fails a file read, which takes that many bytes."""
     entry = _Entry(
-        b"a", b"12345678", flags=_BIT3, descriptor=(size, 8), listed=(size, 8)
+        b"a",
+        b"12345678",
+        flags=_BIT3,
+        method=method,
+        descriptor=(size, 8),
+        listed=(size, 8),
     )
-    for pipe in (False, True):
-        with pytest.raises(CorruptionError):
-            _read(_zip(entry), pipe=pipe)
+    with pytest.raises(CorruptionError):
+        _read(_zip(entry))
+    with pytest.raises(CorruptionError, match=f"both give {size} bytes stored"):
+        _read(_zip(entry), pipe=True)
 
 
 # -- the Unicode Path field -----------------------------------------------------------
@@ -385,6 +400,13 @@ def test_a_header_inside_an_entry_of_the_directory_is_reported(pipe: bool) -> No
     assert found == {"a": b"1", "b": b"2"}
     assert [_structure(r) for r in reports] == [("directory", at)]
     _refused_when_strict(data, reports[0].code, pipe=pipe)
+    if not pipe:
+        # The walk over the entries finds it, and opening walks none (DR-15b).
+        with open_archive(io.BytesIO(data)) as reader:
+            assert not reader.diagnostics.retained
+            reader.members()
+            reader.members()
+            assert len(reader.diagnostics.retained) == 1
 
 
 @pytest.mark.parametrize("pipe", [False, True])
