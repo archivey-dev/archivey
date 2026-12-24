@@ -16,7 +16,7 @@ one member at open and decodes it through ``open_codec_stream``, like a member o
 any other archive.
 
 The backend is codec-agnostic; adding a standalone codec is "add codec + enum +
-detection" — no new backend class (see ``format-single-file-compressors``). Basic
+detection" — no new backend class (see ``dev-docs/formats/single-file.md``). Basic
 ZST/LZ4 read is already here; remaining seekable-index / accelerator work for those
 codecs is an idea in ``dev-docs/IDEAS.md`` ("Seekable zstd through a native frame index").
 """
@@ -206,7 +206,8 @@ def _infer_member_name(archive_name: str | None) -> str:
     a one-word suffix in ``_SUFFIX_REPLACEMENTS`` is swapped (``a.tgz`` gives
     ``a.tar``), and any other name gets ``.uncompressed`` appended. With no usable
     source name (a pipe, a nameless stream) the member is called ``data``. The full
-    table, edge cases included, is in the ``format-single-file-compressors`` spec.
+    table, edge cases included, is in ``dev-docs/formats/single-file.md``, Member name
+    rules.
     """
     return infer_member_name_from_archive(
         archive_name,

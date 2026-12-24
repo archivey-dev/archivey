@@ -60,7 +60,6 @@ See `openspec/schemas/library/README.md` and the `rules:` / `context:` blocks in
 | `access-mode-and-cost` | the `streaming: bool` access mode and the `CostReceipt` cost surface |
 | `safe-extraction` | `extract_all()`, extraction policies, the path-safety checks no option turns off, decompression-bomb limits, and the extraction report |
 | `format-detection` | `detect_format()`, magic table, non-seekable peek/replay |
-| `detection-cost` | What detection may spend (`DetectionBudget`) and what it reports having spent |
 | `backend-registry` | How a format finds its reader, what each format can do in this install, and optional dependencies |
 | `format-manifest` | Core's formats described as data, so `import archivey` loads no reader |
 | `format-plugins` | `archivey.formats`: what a format or stream plugin declares and which services it gets |
@@ -95,8 +94,8 @@ These are **decided** deferrals (a conscious "not for v1"):
 - NTFS junction recreation on non-Windows.
 - Async API.
 
-Multi-volume **joining** is **no longer deferred**: `format-rar` and `format-7z` now
-specify reading a split set as one logical archive (RAR volume stitching; 7z volume
-concatenation). See those specs.
+Multi-volume **joining** is **no longer deferred**: a split set reads as one logical
+archive (RAR volume stitching; 7z volume concatenation). See `archive-reading`,
+"Multi-volume and multi-source input", and the RAR and 7z handbook pages.
 
 For looser, speculative "might do later" ideas see `dev-docs/IDEAS.md`.
