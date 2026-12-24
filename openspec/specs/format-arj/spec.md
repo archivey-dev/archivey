@@ -56,11 +56,12 @@ pipe SHALL be refused with `StreamNotSeekableError`.
 
 archivey SHALL look for `60 EA` behind a self-extracting stub, whether the package that
 reads ARJ is installed or not. It SHALL read the header at each candidate and accept it
-only when its size, CRC-32 and fixed part hold and its file type is the main header's
-(2); the reader checks the extended headers. A main header the source ends inside SHALL
-be graded `DAMAGED`. When the source does not start with
-`60 EA`, an open SHALL run the same scan over the shared SFX window, so a forced
-`format="arj"` opens the archive detection would.
+only when its size, CRC-32, fixed part and name hold, its file type is the main header's
+(2), and each of its extended headers passes its CRC-32, so that a header the reader
+refuses does not hide an archive after it. A main header the source ends inside SHALL be
+graded `DAMAGED`. When the source does not start with `60 EA`, an open SHALL run the
+same scan over the shared SFX window, so a forced `format="arj"` opens the archive
+detection would.
 
 #### Scenario: ARJ self-extractors
 

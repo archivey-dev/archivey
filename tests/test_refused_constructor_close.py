@@ -378,7 +378,8 @@ _CLOSE_STATE_FIRST = {
 }
 
 
-# The packages of formats beside archivey (``archivey_legacy_formats``), where installed.
+# The packages of formats beside archivey (``archivey_legacy_formats``), where
+# installed.
 _FORMAT_PACKAGES = sorted(
     path.name
     for path in Path(__file__).parents[1].glob("packages/archivey-*/src/archivey_*")
