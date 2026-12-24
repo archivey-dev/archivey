@@ -415,6 +415,7 @@ def test_a_package_that_fails_to_import_is_found(
 
 
 @requires("archivey_compressors")
+@pytest.mark.usefixtures("brotli_through_its_package")
 def test_report_counts_a_package_that_fails_to_import_as_absent(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

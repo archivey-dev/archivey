@@ -33,6 +33,8 @@ from typing import Literal, Protocol, overload
 
 __all__ = [
     "BlockDecompress",
+    "BrotliDecompressor",
+    "BrotliFactory",
     "Crc16",
     "LzhDecompressor",
     "LzhFactory",
@@ -46,11 +48,21 @@ __all__ = [
 ]
 
 SpeedupName = Literal[
-    "adc", "crc16_arc", "lzfse", "lzh", "lzo1x", "lzvn", "lzw", "lzx", "zip_legacy"
+    "adc",
+    "brotli",
+    "crc16_arc",
+    "lzfse",
+    "lzh",
+    "lzo1x",
+    "lzvn",
+    "lzw",
+    "lzx",
+    "zip_legacy",
 ]
 """The speedups a plugin can ask for, and what each one returns:
 
 - ``"adc"``: :class:`BlockDecompress`, Apple Data Compression (old DMG images).
+- ``"brotli"``: :class:`BrotliFactory`, Brotli (``.br``, 7z's Brotli).
 - ``"crc16_arc"``: :class:`Crc16`, CRC-16/ARC (LHA).
 - ``"lzfse"``, ``"lzvn"``: :class:`BlockDecompress`, Apple's LZFSE and raw LZVN (DMG).
 - ``"lzh"``: :class:`LzhFactory`, every compressed LHA and ARJ method archivey reads
@@ -96,6 +108,44 @@ class BlockDecompress(Protocol):
         out_size: int | None = None,
         max_size: int | None = None,
     ) -> bytes: ...
+
+
+class BrotliDecompressor(Protocol):
+    """One Brotli stream, with the interface of ``lzma.LZMADecompressor``.
+
+    The stream marks its own end: ``eof`` is set there, and the bytes after it are
+    ``unused_data``. A stream that ends early raises nothing, and ``eof`` stays false.
+    An error raises once the output decoded before it is handed out, and again from
+    every later call. How much output that is can depend on how the input was split.
+    Raises ``ResourceUnavailableError`` when the window, at most 16 MiB, cannot be
+    allocated.
+    """
+
+    def decompress(
+        self, data: bytes | bytearray | memoryview, max_length: int = -1
+    ) -> bytes: ...
+
+    def close(self) -> None:
+        """Give back the decoder child this object runs in, if any; in this process it
+        does nothing. Close it when the member it decodes is done: archivey closes what
+        is still open when the reader or the stream closes. Closing twice is
+        harmless; a closed object in a decoder child raises ``ArchiveyUsageError``."""
+        ...
+
+    @property
+    def eof(self) -> bool: ...
+
+    @property
+    def unused_data(self) -> bytes: ...
+
+    @property
+    def needs_input(self) -> bool: ...
+
+
+class BrotliFactory(Protocol):
+    """``Decompressor()``."""
+
+    def __call__(self) -> BrotliDecompressor: ...
 
 
 class LzhDecompressor(Protocol):

@@ -14,7 +14,7 @@ behaviour and links the row.
 | --- | --- |
 | Read | Brotli as a one-member archive and inside `.tar.br` |
 | Write | **Not shipped** |
-| Backends | `brotli` 1.2.1 or later, from `[recommended]`, through its incremental `Decompressor` under `DecompressorStream` |
+| Backends | archivey-speedups' Rust kernel when it can run, else `brotli` 1.2.1 or later, from `[recommended]`, through its incremental `Decompressor` (§2.3) |
 | Seeking | A backward seek decodes again from the start |
 | Size | `None`. Brotli has no size field |
 | Digests | None. Brotli has no checksum |
@@ -66,7 +66,7 @@ decodes to different output with no error.
 Brotli is the third content probe, after LZMA Alone and zlib, and runs only when no magic,
 SFX scan or far magic has matched. Far magic running first is what keeps a bootable ISO,
 whose system area can start like a Brotli stream, from being claimed. The probe is skipped
-when `brotli` is not installed.
+when neither `brotli` nor archivey-speedups is installed.
 
 The probe (`brotli_codec.probe_brotli`) takes a `ProbeContext`, through which it reads
 past the bytes it is handed and runs its decoder under the detection budget. It applies,
@@ -127,7 +127,21 @@ is empty ([`single-file.md`](single-file.md) §2.2).
 
 ### 2.3 Member data
 
-`BrotliHandler` is a codec handler on the public interface; its `BrotliDecompressor`
+`BrotliHandler` is a codec handler on the public interface. It decodes with
+archivey-speedups' `brotli` kernel (`CodecCall.speedup("brotli")`) when that can run,
+and with the `brotli` package otherwise. Either is enough to read Brotli, and
+`backends_used` names the one that decoded.
+
+**The kernel** wraps `brotli-decompressor`, a Rust port of Google's decoder with no
+`unsafe` code in the build archivey uses. It runs at about the package's speed. What it
+adds is the end of the stream: the bytes after it are `unused_data`, so nothing below
+about the replay applies to it, and a pipe with bytes after its Brotli stream reads as a
+file does. On damaged data it raises where the package does. The bytes before the error
+are the same ones, but how many can differ: the package drops what the failing call had
+decoded, and the kernel hands it out first, up to the length the damaged meta-block
+declares. With both, the count also depends on how the input was split.
+
+**The `brotli` package.** `BrotliDecompressor`
 feeds `brotli.Decompressor` incrementally, built through `CodecCall.native`
 (`brotli_worker`), so `NATIVE_DECODERS` runs it in a decoder child. It asks for output
 with `output_buffer_limit` and checks `can_accept_more_data()` before feeding more, so a
@@ -142,20 +156,21 @@ decompressor simply never reports that it finished, so the engine arms a `Trunca
 at the end of input ([`single-file.md`](single-file.md) §2.3). A backward seek decodes again
 from the start, and the rewind report says so.
 
-**Bytes after the end.** The library does not say where a stream ends. A `process()`
-call whose input runs past the end fails with the same "decoder failed" as damage,
-returns none of that call's output, and leaves the decompressor unusable. So
-`BrotliDecompressor` replays on any `brotli.error`. It keeps the input offset of the
-last point where everything handed over had been decoded and returned. That point needs
-a call that returned nothing: the library holds output back even from a call with no
-limit, so input is handed over in 64 KiB pieces and each is drained until it settles. It
-builds a fresh decompressor, brings it to that point by decoding the input again from
-its first byte (`CodecCall.reopen_input()`) with the output thrown away, and then hands
-over the bytes up to the failure one at a time, draining output before each byte. If the
-stream finishes on one of them, the rest is trailing data: the output lost with the
-failed call is delivered, skipping what the caller already had, and the bytes after the
-end are reported as `ARCHIVE_TRAILING_DATA` unless they are zeros. If not, the original
-error stands and is raised as `CorruptionError`.
+**Bytes after the end, with the `brotli` package.** The library does not say where a
+stream ends. A `process()` call whose input runs past the end fails with the same
+"decoder failed" as damage, returns none of that call's output, and leaves the
+decompressor unusable. So `BrotliDecompressor` replays on any `brotli.error`. It keeps
+the input offset of the last point where everything handed over had been decoded and
+returned. That point needs a call that returned nothing: the library holds output back
+even from a call with no limit, so input is handed over in 64 KiB pieces and each is
+drained until it settles. It builds a fresh decompressor, brings it to that point by
+decoding the input again from its first byte (`CodecCall.reopen_input()`) with the
+output thrown away, and then hands over the bytes up to the failure one at a time,
+draining output before each byte. If the stream finishes on one of them, the rest is
+trailing data: the output lost with the failed call is delivered, skipping what the
+caller already had, and the bytes after the end are reported as `ARCHIVE_TRAILING_DATA`
+unless they are zeros. If not, the original error stands and is raised as
+`CorruptionError`.
 
 The replay reads the source a second time, so it needs a seekable source. From a pipe the
 error is raised unchanged, and a Brotli stream with bytes after it is a `CorruptionError`
@@ -187,7 +202,7 @@ detection census in the investigation linked in §9.
 | --- | --- |
 | `brotli` output, any size | Detected by the probe and read. A compressed first block is `PROBABLE` without an extension |
 | A Brotli file named `.brotli` | Detected by the probe, corroborated by the name, like `.br` |
-| A Brotli file followed by `junk` | Reads, then `ARCHIVE_TRAILING_DATA`; from a pipe, `CorruptionError` |
+| A Brotli file followed by `junk` | Reads, then `ARCHIVE_TRAILING_DATA`; from a pipe without archivey-speedups, `CorruptionError` |
 | A cut Brotli file | `TruncatedError` |
 | A `/usr` tree of 150 623 files, none of them Brotli | 29 claimed as Brotli (0.019%), measured with the 256-byte sample before the 4 KiB window; each claim's read error is stamped `format_unconfirmed` |
 | OLE files (`.msi`, old `.doc`, `Thumbs.db`) | Not probed: the OLE signature stops the content probes ([`detection.md`](../topics/detection.md) §2.6). `FormatDetectionError`, or the extension guess |
@@ -225,9 +240,9 @@ upstream library's behaviour, fixable only there or by replacing it · **archive
 | `member.size` is `None` | **format** | No size field |
 | Damaged data reads with no error | **format** | No checksum |
 | A backward seek re-decodes from the start | **format** | No restart points |
-| From a pipe, bytes after a Brotli stream are `CorruptionError` | **library** / **archivey** | Telling them from damage needs a second read of the source (§2.3) |
+| From a pipe, bytes after a Brotli stream are `CorruptionError` with the `brotli` package | **library** | Telling them from damage needs a second read of the source (§2.3). archivey-speedups' kernel finds the end |
 | A flip near the end can read as a shorter stream plus trailing data | **format** | No checksum, and the damaged bytes may form a valid end (§2.3) |
-| No Brotli support without `[recommended]`, and no detection either | **archivey** | The probe needs the decoder |
+| No Brotli support without `archivey-compressors` and one of `brotli` and archivey-speedups, and no detection by content either | **archivey** | The probe needs the decoder |
 
 ## 6. Decisions
 

@@ -12,10 +12,10 @@ from __future__ import annotations
 import bz2
 import contextlib
 import functools
-import gzip
 import io
 import lzma
 import random
+import zlib
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -522,11 +522,11 @@ def test_verify_all_reports_the_damaged_member_alone(tmp_path: Path) -> None:
     assert [member.name for member, _ in report.failures] == ["data.txt"]
 
 
-@pytest.mark.parametrize("suffix", ["gz", "lzma"])
+@pytest.mark.parametrize("suffix", ["zz", "lzma"])
 def test_a_codec_without_a_segment_search_says_so(suffix: str, tmp_path: Path) -> None:
     blob = (
-        gzip.compress(DATA)
-        if suffix == "gz"
+        zlib.compress(DATA)
+        if suffix == "zz"
         else lzma.compress(DATA, format=lzma.FORMAT_ALONE)
     )
     path = _write(tmp_path, blob, f"data.txt.{suffix}")

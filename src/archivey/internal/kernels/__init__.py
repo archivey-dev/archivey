@@ -75,6 +75,7 @@ __all__ = [
     "ZipCryptoDecryptor",
     "ZipCryptoFactory",
     "bcj2",
+    "brotli",
     "caused_by_panic",
     "crc16_arc",
     "filters",
@@ -290,6 +291,13 @@ def ppmd(excluded: LibrariesOff, *, isolated: bool) -> PpmdFactory | None:
     from archivey.internal.kernels import rust
 
     return _bind(rust.PpmdDecompressor, module)
+
+
+def brotli(excluded: LibrariesOff, *, isolated: bool) -> bool:
+    """Whether ``brotli.Decompressor`` can run. It has no Python twin: Brotli's codec, a
+    plugin's, asks for it with ``CodecCall.speedup`` and decodes with the ``brotli``
+    package otherwise."""
+    return decoding_kernels("brotli", excluded, isolated=isolated) is not None
 
 
 def bcj2(excluded: LibrariesOff, *, isolated: bool) -> Bcj2:
@@ -517,6 +525,7 @@ def for_plugin(
     if name in ("adc", "lzfse", "lzvn"):
         return rust.apple_lz_decompress(module, name)
     stream = {
+        "brotli": rust.BrotliDecompressor,
         "lzh": rust.LzhDecompressor,
         "lzx": rust.LzxDecompressor,
         "zip_legacy": rust.ZipLegacyDecompressor,

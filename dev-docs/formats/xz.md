@@ -292,6 +292,17 @@ was read from) and emits `DIGEST_UNVERIFIABLE` (`reason="unknown_algorithm_or_ba
 stream, so re-decoding after a seek does not repeat it; a single-file archive reports it
 at open too, from the one-byte probe. Check ID 0 declares no check and is not reported.
 
+**Salvage: what decodes after damage** (`ArchiveyConfig(salvage=SalvageLimits())`). In
+an `.xz` with several blocks the decode goes on at the next block that passes, found
+from the index when it is intact and else by its header (`streams/codecs/segments.py`).
+In an `.lz` it goes on at the next member: `LZIP`, version 1, an allowed dictionary
+size, then a decode whose CRC-32, data size and member size match its trailer
+(`streams/codecs/lzip_segments.py`). A file of one block or one member gains nothing.
+The place of a later lzip member in the decoded stream is not known, since the damaged
+member's trailer is a field nothing checks. LZMA1 also hands bytes out before the CRC-32
+check, and damage can change how many, so a TAR, CPIO or ar walk over a damaged `.lz`
+searches for its next header at every byte.
+
 ### 2.4 Extract
 
 Nothing here is specific to these formats ([`single-file.md`](single-file.md) §2.4).

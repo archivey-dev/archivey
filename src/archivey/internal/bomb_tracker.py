@@ -909,6 +909,16 @@ class ReadRatioTally:
                 self._total += position - before
             return self._total
 
+    def move(self, count: int, old: int, new: int) -> None:
+        """Make ``count`` bytes counted as ``old``'s the first bytes of ``new``, which
+        decodes the same ones again. The total stands. Nothing to move where no
+        ratio is set, so nothing was counted."""
+        with self._lock:
+            counted = self._furthest.get(old, 0)
+            count = min(count, counted)
+            self._furthest[old] = counted - count
+            self._furthest[new] = self._furthest.get(new, 0) + count
+
 
 class MemberRatioCheck(_RatioCheck):
     """The reads and seeks of a member's decoded stream on ``open()`` or

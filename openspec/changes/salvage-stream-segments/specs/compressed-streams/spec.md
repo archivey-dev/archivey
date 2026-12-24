@@ -33,8 +33,10 @@ hands out and raises. Its offsets SHALL count from its first byte; its seek poin
 be its unit starts. `DecoderLimits` and `process_isolation` SHALL apply to it and to
 each trial decode. Every decode a salvage listing does on its own (trial decodes, later
 segments, the single-file listing decode) SHALL count toward `max_decoded_bytes` and the
-archive-wide ratio as one running total over the listing, not one count per trial. A
-limit error inside a trial decode SHALL end the segment search with that error; it SHALL
+archive-wide ratio as one running total over the listing, not one count per trial. The
+first unit of a segment, which its trial and its read both decode, SHALL count once
+toward the archive-wide ratio and twice toward `max_decoded_bytes`. A limit error inside
+a trial decode SHALL end the segment search with that error; it SHALL
 NOT count as a failed candidate.
 
 #### Scenario: segments
@@ -74,6 +76,10 @@ bytes: None, CRC-32, CRC-64, SHA-256) SHALL only order the types tried, and the 
 type whose check verifies SHALL be taken; `Check=None` SHALL be taken only at a distance
 of 0 with the next header passing its CRC-32. When no type verifies, the unit has
 failed. zstd skippable frames SHALL be passed over.
+In a segment after the first, a unit that asks for what archivey does not support SHALL
+end the segment as a damaged unit does: a damaged header reads the same way. (DR-4,
+"unsupported is not corrupt", covers a valid file; past damage, a header that reads as
+unsupported is more likely damaged.)
 
 #### Scenario: restart points
 

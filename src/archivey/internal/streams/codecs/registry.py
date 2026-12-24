@@ -406,7 +406,7 @@ def _open_backend(
     # even when a recorder reaches the probe.
     if usage is not None and config.probe_read_bound is None:
         sc = _BY_CODEC[backend.codec]
-        for kind, name in sc.backend_uses():
+        for kind, name in sc.backend_uses(config):
             usage.note_backend(kind, name, sc.stream_name)
     return stream
 

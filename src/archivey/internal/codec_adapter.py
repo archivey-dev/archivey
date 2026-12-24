@@ -63,6 +63,7 @@ from archivey.internal.streams.codecs.base import (
     Codec,
     CodecId,
     CodecParams,
+    CodecSource,
     ForwardProbeSample,
     MetadataContext,
     ProbeChargeDecode,
@@ -157,7 +158,10 @@ class PluginCodec(StreamCodec):
         return self.handler.install_hint
 
     @override
-    def backend_uses(self) -> tuple[tuple[BackendKindStr, str], ...]:
+    def backend_uses(
+        self, config: StreamConfig
+    ) -> tuple[tuple[BackendKindStr, str], ...]:
+        del config
         # The plugin, then the packages its ``requires`` names, as a format plugin's
         # are listed. A codec archivey ships through the plugin interface is
         # archivey's own code, so only its packages are listed. The speed-ups a
@@ -1300,13 +1304,57 @@ class PackagedCodec(PluginCodec):
         return None if self.entry is None else self.entry.install_hint
 
     @override
-    def backend_uses(self) -> tuple[tuple[BackendKindStr, str], ...]:
-        uses = super().backend_uses()
+    def backend_uses(
+        self, config: StreamConfig
+    ) -> tuple[tuple[BackendKindStr, str], ...]:
+        uses = super().backend_uses(config)
         if self.requirement is None:
             return uses
-        # The library by the name archivey has for it, not the module's.
         codec = tuple(use for use in uses if use[0] == "codec")
-        return codec + StreamCodec.backend_uses(self)
+        if self._speedup_runs(
+            config.excluded_libraries,
+            isolated=config.process_isolation is ProcessIsolation.NATIVE_DECODERS,
+        ):
+            # ``CodecCall.speedup`` records archivey-speedups itself.
+            return codec
+        # The library by the name archivey has for it, not the module's.
+        return codec + StreamCodec.backend_uses(self, config)
+
+    def _speedup_runs(self, excluded: LibrariesOff, *, isolated: bool) -> bool:
+        """Whether archivey-speedups decodes this in place of the library in
+        ``requirement`` (``CodecHint.speedup_runs``)."""
+        runs = None if self.hint is None else self.hint.speedup_runs
+        return (
+            runs is not None
+            and self.entry is not None
+            and not bars_provider(self.package, excluded)
+            and runs(excluded, isolated=isolated)
+        )
+
+    @override
+    def available(self, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:
+        # Whether the installed archivey-speedups has the decoder, wherever it would
+        # run; ``open`` checks that it can run there.
+        return super().available(excluded) or self._speedup_runs(
+            excluded, isolated=False
+        )
+
+    @override
+    def open(
+        self, source: CodecSource, params: CodecParams, config: StreamConfig
+    ) -> BinaryIO:
+        excluded = config.excluded_libraries
+        if (
+            config.process_isolation is ProcessIsolation.NATIVE_DECODERS
+            and not super().available(excluded)
+            and self._speedup_runs(excluded, isolated=False)
+            and not self._speedup_runs(excluded, isolated=True)
+        ):
+            # Only a decoder child is missing, and the library would need one too.
+            from archivey.internal.kernels.child import no_child_error
+
+            raise no_child_error(self.stream_name)
+        return super().open(source, params, config)
 
     @override
     def missing_speedups(

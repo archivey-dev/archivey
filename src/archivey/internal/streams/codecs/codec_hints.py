@@ -35,7 +35,9 @@ class CodecHint:
     ``requirement`` is the library it cannot decode without, ``present`` whether that
     library can be used here, and ``install_both`` the command that installs the package
     and the library, for a listing where the package is missing. ``missing_speedups``
-    gives the absent libraries it would decode faster with. ``checks_content`` and
+    gives the absent libraries it would decode faster with. ``speedup_runs`` says whether
+    archivey-speedups can decode it, for a codec that takes that decoder in place of
+    ``requirement``'s library and so needs only one of the two. ``checks_content`` and
     ``checks_frames`` repeat the handler's ``checks_content`` and ``frame_check`` (set
     or not), so a listing runs none of its code. ``codec_name`` is the name messages
     use, when not the codec's own.
@@ -47,6 +49,7 @@ class CodecHint:
     missing_speedups: Callable[[LibrariesOff], tuple[MissingComponent, ...]] | None = (
         None
     )
+    speedup_runs: Callable[..., bool] | None = None
     checks_content: bool = False
     checks_frames: bool = False
     skippable_frames: bool = False
@@ -62,6 +65,14 @@ LZ4_REQUIREMENT = MissingComponent(
     ("lz4",),
     reason=deps.unused_reason(OptionalLibrary.LZ4),
 )
+
+
+def _brotli_kernel_runs(excluded: LibrariesOff, *, isolated: bool) -> bool:
+    # Imported here: the kernels import the codecs package.
+    from archivey.internal import kernels
+
+    return kernels.brotli(excluded, isolated=isolated)
+
 
 CODEC_HINTS: Mapping[Codec, CodecHint] = {
     Codec.LZ4: CodecHint(
@@ -89,6 +100,7 @@ CODEC_HINTS: Mapping[Codec, CodecHint] = {
             OptionalLibrary.BROTLI, "pip install archivey[recommended]", ("brotli",)
         ),
         present=lambda: deps.brotli.available(),
+        speedup_runs=_brotli_kernel_runs,
         install_both="pip install archivey-compressors brotli",
         codec_name="brotli",
     ),

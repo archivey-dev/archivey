@@ -150,6 +150,19 @@ def main() -> None:
         f"  rust {mb / rs:8.1f} MB/s  x{c / rs:6.1f}"
     )
 
+    # Brotli has none either: the brotli package is the other side.
+    import brotli as brotli_package
+    from archivey_speedups import brotli
+
+    stored = brotli_package.compress(text, quality=5)
+    c = best(lambda: brotli_package.decompress(stored))
+    rs = best(lambda: brotli.Decompressor().decompress(stored))
+    mb = len(text) / 1e6
+    print(
+        f"{'Brotli (quality 5)':34} {mb:7.1f} MB  brotli {mb / c:.1f} MB/s"
+        f"  rust {mb / rs:8.1f} MB/s  x{c / rs:6.1f}"
+    )
+
     # Branch filters on an executable and on text (few candidates).
     elf = Path(sys.executable).resolve().read_bytes()
     lib = max(
