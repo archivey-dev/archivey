@@ -172,6 +172,36 @@ def test_a_uuencoded_line_with_a_checksum_character_decodes(tmp_path: Path) -> N
     assert _read_only(path) == b"A" * 45
 
 
+@pytest.mark.parametrize("zero", [b"``", b"  ", b"` ", b" `", b"`  "])
+@pytest.mark.parametrize("size", [0, 200])
+def test_the_zero_length_line_may_carry_a_checksum_too(
+    zero: bytes, size: int, tmp_path: Path
+) -> None:
+    # An encoder that adds a checksum character adds one to every line, the closing
+    # one included; mail may strip a space there.
+    data = _PAYLOAD[:size]
+    encoded = _uu(data)
+    assert encoded.endswith(b"`\nend\n")
+    path = tmp_path / "old.bin"  # no name to help: detected by its lines
+    path.write_bytes(encoded.removesuffix(b"`\nend\n") + zero + b"\nend\n")
+    assert detect_format(path).format == ArchiveFormat.UU
+    assert _read_only(path) == data
+
+
+def test_a_data_line_with_a_damaged_length_is_not_taken_for_the_zero_length_line(
+    tmp_path: Path,
+) -> None:
+    # Taking any line whose length says 0 as the end, as libarchive does, would drop
+    # this line's bytes with no error.
+    lines = _uu(_PAYLOAD[:135]).split(b"\n")
+    assert lines[2].startswith(b"M")
+    lines[2] = b"`" + lines[2][1:]
+    path = tmp_path / "damaged.uu"
+    path.write_bytes(b"\n".join(lines))
+    with pytest.raises(CorruptionError, match="bad uuencoded line"):
+        _read_only(path)
+
+
 def test_a_tar_inside_uuencode_lists_the_tar(tmp_path: Path) -> None:
     path = tmp_path / "files.tar.uu"
     path.write_bytes(_uu(_tar_bytes()))

@@ -49,7 +49,7 @@ question and not a test.
 **Triage (2026-11-04), not a ruling.** Likely not an escape. Win32 path
 normalization resolves `.` and `..` segments before it trims trailing dots
 and spaces, so `foo/.. /x` trims to `foo//x` and lands in `foo`, the same
-merge `a/.../b` gets. [`docs/extracting.md`](../../docs/extracting.md)
+merge `a/.../b` gets. [`docs/extracting.md`](../../../docs/extracting.md)
 already says `"trusted"` writes such a name as is. Reasoned from Microsoft's
 documented normalization order, not run on Windows.
 
