@@ -1152,7 +1152,7 @@ def _core_lock_holds() -> int:
 
 
 def _hold_core_lock_for_fork() -> None:
-    """``os.fork``'s ``before`` hook: take ``_core_lock``, whatever interrupts it.
+    """``os.fork``'s ``before`` hook: take ``_core_lock``, also when interrupted.
 
     ``os.fork()`` ignores an exception from this hook and forks anyway, so an interrupt
     that left the lock untaken would give the child a copy held by a thread it does
@@ -1160,13 +1160,19 @@ def _hold_core_lock_for_fork() -> None:
     way, since ``os.fork()`` discards it. An interrupt can also arrive just after
     ``acquire()`` has taken the lock; the hold count tells that case apart, so the
     lock is taken exactly once (``after_in_parent`` releases it once).
+
+    Two instants stay open, because Python code cannot hold signals off its own
+    bytecode: an interrupt before the ``try`` is entered, and a second one while the
+    ``except`` clause handles the first. Either can leave the lock untaken.
     """
-    count = _core_lock_holds()
+    count: int | None = None
     while True:
         try:
+            if count is None:
+                count = _core_lock_holds()
             _core_lock.acquire()
         except BaseException:  # noqa: BLE001 - see the docstring
-            if _core_lock_holds() > count:
+            if count is not None and _core_lock_holds() > count:
                 return
             continue
         return
