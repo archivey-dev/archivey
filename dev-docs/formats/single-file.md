@@ -75,7 +75,7 @@ a size is missing, a missing package) is not repeated here.
 
 | Guarantee | Why |
 | --- | --- |
-| The source lists as exactly one member, a `FILE`, with `INDEXED` listing and `DIRECT` access. Salvage mode is the exception: it can list more parts of a damaged stream, by [Segment rules](#segment-rules) | Callers handle a `.gz` and a `.zip` with the same code, and learn from the receipt that listing costs nothing here (DR-10) |
+| The source lists as exactly one member, a `FILE`, with `INDEXED` listing and `DIRECT` access. Salvage mode is the exception: it can list more parts of a damaged stream, and its listing has to decode, by [Segment rules](#segment-rules) | Callers handle a `.gz` and a `.zip` with the same code, and learn from the receipt that listing costs nothing here (DR-10) |
 | The member's name comes from the source's filename, never from a name stored in the stream. [Member name rules](#member-name-rules) has every case | It is the name the caller chose, it exists for every codec, and it is not bytes an attacker picked (§6) |
 | `compression` is the one method the stream decodes with, by [Compression rules](#compression-rules). It is `()` for uuencode, base64 and a plugin codec with no method of its own. A file inside the file names only its own layer, and the members of a `.tar.gz` do not name the gzip around them | A caller can sort members by method without a special case for single files. `UNKNOWN` would be wrong for `()`: it means a method archivey cannot decode |
 | Each of these formats can be read forward from a pipe | Compressed files often arrive as a stream, and none of the formats needs its end first |
@@ -225,6 +225,8 @@ segment is, and what holds for its offsets and limits, is on
    no default member.
 7. The default member is listed before anything more is decoded, and the stream is
    decoded up to the next damage only when the next member is asked for.
+8. `cost.listing_cost` is `REQUIRES_DECOMPRESSION` in salvage mode, on an intact stream
+   too: only decoding the stream shows whether there is a second member.
 
 ### Snappy rules
 
