@@ -43,8 +43,8 @@ class FormatInfo:
     detected_by: Literal["magic", "extension", "content_probe", "sfx_scan", "directory"]
     payload_offset: int = 0
     diagnostics: DiagnosticSummary = DiagnosticSummary.empty()
-    cost_receipt: DetectionCostReceipt | None = None   # compare=False; see detection-cost
-    unavailable_tiers: tuple[TierSkip, ...] = ()       # compare=False; see detection-cost
+    cost_receipt: DetectionCostReceipt | None = None   # compare=False; see detection.md
+    unavailable_tiers: tuple[TierSkip, ...] = ()       # compare=False; see detection.md
     prefixed: bool = False
     payload_end: int | None = None
 ```
@@ -73,7 +73,7 @@ non-seekable source that states a size: the size counts from the object's offset
 detection cannot tell where such a stream starts in it. `None`,
 the common case, means the region runs to the end of the source. `open_archive` passes both bounds to the reader
 (`archive-reading`). `cost_receipt` and
-`unavailable_tiers` are part of this contract; `detection-cost` defines what they hold.
+`unavailable_tiers` are part of this contract; `detection.md` defines what they hold.
 `FormatInfo` also carries a provisional `corroborated: bool` for `open_archive`'s own use,
 which SHALL NOT be part of this contract: its `False` cannot tell an uncorroborated probe
 from a result that was not a probe.
@@ -83,7 +83,7 @@ confidence=CERTAIN, detected_by="directory")` without reading anything, the same
 format `open_archive` reads it as. Its `cost_receipt` SHALL be the zero receipt (one pass, no
 bytes read). It SHALL NOT raise `IsADirectoryError` or any
 other `OSError`. An empty string is not a directory path, although `Path("")` is
-`Path(".")`: `detect_format("")` SHALL raise `ValueError` (`dev-docs/topics/errors.md`).
+`Path(".")`: `detect_format("")` SHALL raise `ValueError` (`error-handling`).
 
 A **path to a volume of a set** SHALL be detected on the source `open_archive` resolves
 for it: any part of a numbered split set (`set.7z.002`, `set.zip.003`, `set.exe.002`) on
@@ -947,7 +947,7 @@ not asked for the trailer, because a rewind would re-decode, and it decodes the 
 forward once. That holds whether the member stream reaches detection bare, under a
 pass-through buffer, wrapped in the `ArchiveSource` that `open_archive` builds, or as a
 volume in a list passed to `open_archive`. A source that is not asked records `trailer`
-as *capability unavailable* (detection-cost), unless it is shorter than the 512-byte
+as *capability unavailable* (`detection.md`), unless it is shorter than the 512-byte
 block: then there is no block to miss and nothing is recorded. The rule is stated flatly rather than
 derived from a cost model because `StreamCapability` cannot distinguish a cheap seek
 from an expensive one.
@@ -1183,7 +1183,7 @@ The walk SHALL be **bounded by a declared link count** (today: 8). Cheap random
 access SHALL retain header seeks at any offset, without buffering literal bodies.
 Sources requiring buffer growth SHALL retain the existing 1 MiB/read-ceiling limit.
 On forward-only sources, additional buffering SHALL also obey
-`max_probe_forward_bytes` (`detection-cost`); with a zero allowance, only bytes already
+`max_probe_forward_bytes` (`detection.md`); with a zero allowance, only bytes already
 buffered may be inspected. Exhausting a limit means *cannot disprove*: the probe
 SHALL keep the verdict the earlier rules reached and MUST NOT reject on that basis.
 Absence of evidence is not evidence against, so budget exhaustion cannot manufacture
@@ -1210,7 +1210,7 @@ decode is a sequential read of `[0, end)`, mostly a copy of the declared bytes. 
 stay within its own input cap (`end` at most 1 MiB, applied to every source),
 independently of cheap header-seek offsets, and inside the detection budget: it is
 charged to `max_decode_input` and SHALL NOT read past the budget's prefix/far/scan
-ceiling (see `detection-cost`). When `end` is out of reach, the budget cannot cover it,
+ceiling (see `detection.md`). When `end` is out of reach, the budget cannot cover it,
 or the read is declined, the walk's verdict stands (*cannot disprove*). A real stream
 decodes cleanly or runs out of input there, and both SHALL be accepted.
 
@@ -1257,8 +1257,8 @@ When a result's format came from a content probe with **no corroborating evidenc
 itself) — at any `DetectionConfidence` — a
 decode failure while reading the fabricated single member SHALL report that the format
 identification was unconfirmed, rather than presenting as a plain truncation of a file
-whose format is settled. See `dev-docs/topics/errors.md` for the attribute, message, and
-diagnostic contract.
+whose format is settled. See `error-handling` for the attribute, message, and diagnostic
+contract.
 
 The system SHALL NOT refuse the open on this basis — a genuine extensionless stream that
 the probe correctly identified must still be readable, and a probe-only result that reads
@@ -1292,7 +1292,7 @@ The upgrade is not a second guess about the same bytes: reaching it required the
 decompression to actually produce output, and that output to contain a `ustar` signature
 at the offset TAR specifies. Two independent things had to hold. A result reached that way
 SHALL therefore report `PROBABLE` rather than `GUESS`, and SHALL NOT be stamped
-`format_unconfirmed` on a later decode failure (see `dev-docs/topics/errors.md`).
+`format_unconfirmed` on a later decode failure (see `error-handling`).
 
 The population is small — a `.tar.br` with no filename to go on — but the alternative is
 treating a stream that decompressed successfully into a recognisable TAR as no better

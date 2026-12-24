@@ -161,7 +161,7 @@ The system SHALL decompress supported codecs through these default backends:
 | lz4 | `lz4` | optional `[recommended]` |
 | Brotli | `brotli` | optional `[recommended]` |
 | unix-compress `.Z` | native LZW `DecompressorStream` | core |
-| PPMd var.H | `pyppmd` | optional `[recommended]` |
+| PPMd var.H | `archivey-speedups` when it can run, else `pyppmd` | optional (`pyppmd`: `[recommended]`) |
 | Deflate64 | `inflate64` | optional `[recommended]` |
 | AES-256 decrypt stage | wrapped crypto backend | optional `[recommended]` |
 
@@ -209,7 +209,7 @@ optional component.
 
 | Case | Expected |
 | --- | --- |
-| PPMd stream without `pyppmd` | `PackageNotInstalledError` naming `pyppmd` |
+| PPMd stream without `pyppmd` or `archivey-speedups` | `PackageNotInstalledError` naming `pyppmd` |
 | AES stream without `cryptography` | `PackageNotInstalledError` naming the crypto backend |
 
 ### Requirement: Returned streams translate decompression errors
@@ -717,7 +717,7 @@ The system SHALL decide where each native decoder runs from
 
 | Value | Runs in a child process | Runs in the caller's process |
 | --- | --- | --- |
-| `KNOWN_CRASHES` (default) | rapidgzip (every codec it decodes); `pyppmd` (every PPMd member) | every other decoder |
+| `KNOWN_CRASHES` (default) | rapidgzip (every codec it decodes); `pyppmd` (every PPMd member it decodes) | every other decoder, `archivey-speedups`' PPMd decoder included |
 | `NATIVE_DECODERS` | every native decoder: `zlib`, `bz2`, `lzma` (all formats and filter chains), zstd, `lz4` (frame and block), `brotli`, `inflate64`, `pyppmd`, rapidgzip, Snappy's raw-block decoder and CRC-32C (`compress-utils` or `cramjam`, `google-crc32c` or `crc32c`) | nothing that decodes compressed data |
 | `NONE` | nothing | every decoder |
 
@@ -785,7 +785,7 @@ inherited decoder leaves the parent's child alone, and a call on one SHALL raise
 | Two members of one archive read on two threads under `NATIVE_DECODERS` | Two children, decoding at the same time |
 | A ZIP of 1,000 small deflate members read one after another under `NATIVE_DECODERS` | Children reused; far fewer than 1,000 started |
 | A two-stream `.xz`, two-member gzip or two-frame zstd or lz4 file read under `NATIVE_DECODERS`, every finished decoder kept referenced | The first stream's child is back in the pool before the next stream's decoder takes one; at most one child is leased at a time |
-| 1,000 small valid PPMd members read one after another under `KNOWN_CRASHES` | Each in a child process; children reused |
+| 1,000 small valid PPMd members read one after another under `KNOWN_CRASHES`, decoded by `pyppmd` | Each in a child process; children reused |
 | A PPMd member that ends early (corrupt or cut) | Child process; that child is not reused |
 | Member A leaves its reused child damaged without crashing; member B's decode then crashes in that child | B re-runs in a fresh child and reads correctly; nothing is charged to B |
 | A corrupt member decoded in a reused child | Its error comes from the re-run in a fresh child, the same error as in-process |
@@ -811,15 +811,15 @@ error under every value.
 
 ### Requirement: Start failures, NONE and time limits
 
-Under `NATIVE_DECODERS`, and for PPMd and rapidgzip `ON` under `KNOWN_CRASHES`, where no
-child process can be started (a frozen application,
-an interpreter without `sys.executable`, an archivey imported from a zip with no worker
-script on disk, a spawn the operating system refuses), opening a decoder SHALL raise
-`ResourceUnavailableError` naming the reason and `process_isolation`; it MUST NOT decode
-in-process. A decoder that needs a fresh child part-way through a member (a re-run, or
-the move past the replay record's bound) SHALL raise the same error the same failure
-raises at open. rapidgzip `AUTO` under `KNOWN_CRASHES` keeps falling back to the standard
-library with one warning.
+Under `NATIVE_DECODERS`, and for `pyppmd` and rapidgzip `ON` under `KNOWN_CRASHES`,
+where no child process can be started (a frozen application, an interpreter without
+`sys.executable`, an archivey imported from a zip with no worker script on disk, a spawn
+the operating system refuses), opening a decoder SHALL raise `ResourceUnavailableError`
+naming the reason and `process_isolation`; it MUST NOT decode in-process. A decoder that
+needs a fresh child part-way through a member (a re-run, or the move past the replay
+record's bound) SHALL raise the same error the same failure raises at open. rapidgzip
+`AUTO` under `KNOWN_CRASHES` keeps falling back to the standard library with one
+warning.
 
 Under `NONE` no child process SHALL be started for decoding. PPMd SHALL decode
 in-process at any size, a ZIP member with bit 3 set read from a non-seekable source
@@ -837,8 +837,10 @@ The system SHALL NOT bound the time a decoder takes under any value.
 | Case | Expected |
 | --- | --- |
 | `NATIVE_DECODERS`, no child process can be started | `ResourceUnavailableError` naming `process_isolation`; nothing decoded in-process |
-| 7z PPMd member of 1 KB, default config, no child process can be started | `ResourceUnavailableError` naming `process_isolation` on the first read |
+| 7z PPMd member of 1 KB, default config, no `archivey-speedups`, no child process can be started | `ResourceUnavailableError` naming `process_isolation` on the first read |
 | A decoder needs a fresh child part-way through a member, and none can start / the fresh child cannot allocate the PPMd model | `ResourceUnavailableError` naming `process_isolation` / `ResourceUnavailableError` saying the decoder process could not allocate the model |
+| The system refuses the memory of a PPMd member's declared model (within `max_decoder_memory`), any `process_isolation`, `archivey-speedups` or `pyppmd` | `ResourceUnavailableError` naming the `mem_size` |
+| PPMd member, `NATIVE_DECODERS`, `archivey-speedups` installed, `pyppmd` installed or not, no child process can be started | `ResourceUnavailableError` naming `process_isolation` and `KNOWN_CRASHES`, under which `archivey-speedups` decodes in-process |
 | 7z PPMd member of 200 KB compressed, `max_ppmd_held_input=1024`, `NONE` | Decoded in-process |
 | gzip stream opened seekable, `use_rapidgzip=AUTO`, `NONE` | Standard library decoder; no warning |
 

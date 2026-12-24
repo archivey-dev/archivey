@@ -383,8 +383,8 @@ format whose `support` is NONE lists none.
 Four public functions take a format argument. Each SHALL accept a value of the types
 its own signature declares, **or that format spelled as a string**, and SHALL reject
 anything else with `ArchiveyUsageError` — which sits outside `ArchiveyError`
-(`dev-docs/topics/errors.md`), so `except ArchiveyError` cannot swallow a caller bug —
-**before** resolving, peeking or reading the source:
+(`error-handling`), so `except ArchiveyError` cannot swallow a caller bug — **before**
+resolving, peeking or reading the source:
 
 | Call | Accepts | Anything else |
 | --- | --- | --- |
@@ -408,9 +408,8 @@ An `ArchiveFormat` is a `(container, stream)` pair rather than an `Enum`, so it 
 and its **attribute name** (`"TAR_GZ"`), both derived from the existing tables so a
 format added later is spellable without a second edit. `DIRECTORY` and `UNKNOWN` have
 no extension, so the name alone spells those. Case is ignored and `-` and `_` are
-interchangeable, matching the boundary rule in `dev-docs/topics/errors.md`. No two
-formats may share a spelling, and the test suite SHALL fail if a new format introduces a
-collision.
+interchangeable, matching the boundary rule in `error-handling`. No two formats may
+share a spelling, and the test suite SHALL fail if a new format introduces a collision.
 
 `open_stream` SHALL resolve a string against `ArchiveFormat` before `StreamFormat`. The
 spellings the two types share name the same format at two levels, so the order picks a

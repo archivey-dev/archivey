@@ -16,7 +16,7 @@ format specs.
 | `format-rar` | Native RAR metadata, `unrar` data path, crypto/checksum extras |
 | `archive-reading` | Reader API exposed by core installs |
 | `access-mode-and-cost` | Seekable gzip/bzip2 capability and access-cost reporting |
-| `reader-concurrency` | Supported `MemberStreams.CONCURRENT` contract |
+| `dev-docs/topics/concurrency.md` | Supported `MemberStreams.CONCURRENT` contract |
 | `cli` | `[recommended]` extra supplies `tqdm`; command-line dependency |
 
 ## Requirements
@@ -257,8 +257,8 @@ Windows. The public API remains synchronous.
 Readers and writers are not generally thread-safe. The supported
 `MemberStreams.CONCURRENT` contract — what concurrent opens, materialization,
 passes, close/lifecycle, and same-stream rules mean — lives entirely in
-`reader-concurrency` (default single-live-stream rule: `archive-reading`). This
-capability SHALL NOT restate that contract.
+`dev-docs/topics/concurrency.md` (default single-live-stream rule: `archive-reading`).
+This capability SHALL NOT restate that contract.
 
 When that contract is declared, behavior SHALL be data-race-free on regular
 CPython and on the backend/runtime combinations exercised by the required Linux
@@ -520,7 +520,8 @@ listing it in `missing` with the policy as its `reason`; `list_supported_formats
 it (`backend-registry`, *Format support is tri-state and compositional*).
 
 The `PackageNotInstalledError` for an excluded package SHALL list it in `missing` (see
-`dev-docs/topics/errors.md`), with the policy as its `reason`.
+`error-handling`, *PackageNotInstalledError carries its missing components*), with the
+policy as its `reason`.
 
 `exclude_libraries` SHALL take `OptionalLibrary` values or import names as strings, and
 store `frozenset[OptionalLibrary]`. A string that spells the import name of one of
@@ -571,7 +572,8 @@ combining both fields, and every check archivey makes SHALL agree with it.
 #### Scenario: An excluded pyppmd refuses only the PPMd member
 
 - **WHEN** a caller opens a 7z archive that holds a PPMd member and a LZMA2 member with
-  `FormatPolicy(exclude_libraries={"pyppmd"})`, with `pyppmd` installed
+  `FormatPolicy(exclude_libraries={"pyppmd"})`, with `pyppmd` installed and
+  `archivey-speedups` not
 - **THEN** both members are listed
 - **AND** reading the PPMd member raises `PackageNotInstalledError` whose `missing`
   holds `pyppmd` with the policy as its `reason`

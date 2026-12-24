@@ -65,7 +65,7 @@ context SHALL be `json.dumps`-safe without a custom encoder.
 | `MEMBER_SIZE_WRAPPED` | `SizeWrapContext`: `kind="size_wrap"`, `archive_name`, `format`, `member_name`, `member_id`, `stored_compressed_size`, `compressed_size`, `stored_size`, `size` (`None` when only a read can tell) |
 | `MEMBER_TYPE_UNKNOWN` | `UnknownMemberTypeContext`: `kind="unknown_member_type"`, `archive_name`, `member_name`, `member_id`, `stored_type` (the format's own spelling of the type: for TAR the typeflag byte as a one-character string, the byte read as Latin-1; for a RAR5 redirect, the type number in decimal; for a plugin format, the value its reader reports), `size` (the member's `size`; `None` for an `OTHER` member) |
 | `MEMBER_NAME_DUPLICATE` | `NameDuplicateContext`: `kind="name_duplicate"`, `archive_name`, `member_name`, `member_id`, `earlier_member_id` (the latest member listed before it under the name, or under it with or without a final `/`: listing order, whatever order the archive's own index keeps), `earlier_type` and `member_type` (`MemberType` values). Emitted at listing, in every format, when a member has the name of a member listed before it and the two are not both directories. Both take part whether current or superseded by a later copy of the same name; a backend's kept older versions (a RAR file version, an ISO 9660 version) do not. Names are compared as the listing presents them: a ZIP read from a pipe compares the central directory's names, once it has read the directory |
-| `MEMBER_NAME_DUPLICATE_UNEXPECTED` | `UnexpectedNameDuplicateContext`: `kind="name_duplicate_unexpected"`, `archive_name`, `member_name`, `member_id`, `format` (the format whose layout has no way to repeat a name, `"cab"`). Emitted at listing by a format with no append, update or file versions, when a member has the name, normalized, of an earlier one; the same member also reports `MEMBER_NAME_DUPLICATE`. CAB emits it; another format with no way to repeat a name may adopt it |
+| `MEMBER_NAME_DUPLICATE_UNEXPECTED` | `UnexpectedNameDuplicateContext`: `kind="name_duplicate_unexpected"`, `archive_name`, `member_name`, `member_id`, `format` (the format whose layout has no way to repeat a name: `"cab"` or `"xar"`). Emitted at listing by a format with no append, update or file versions, when a member has the name, normalized, of an earlier one; the same member also reports `MEMBER_NAME_DUPLICATE`. CAB and XAR emit it (XAR not when both are directories); another format with no way to repeat a name may adopt it |
 | `MEMBER_READERS_DISAGREE` | `ReaderDisagreementContext`: `kind="reader_disagreement"`, `archive_name`, `member_name`, `member_id`, `shape` (`"file_named_as_directory"`, `"link_name_on_file"` (the header's field or a PAX `linkpath` on a regular file), `"star_prefix"` or `"gnu_prefix_bytes"` for a TAR header; `"hardlink_to_symlink"` in every format with hard links; `"nul_in_name"` in every format; `"directory_attribute_without_slash"` for a ZIP entry; `"file_only_in_joliet"`, `"file_only_in_iso9660"` or `"file_only_in_udf"` for a file an ISO image's Joliet, plain ISO 9660 or UDF tree holds and its listed tree does not, with `member_name` its path in that tree and `member_id` `None`) |
 | `ENCRYPTED_MEMBER_UNVERIFIED` | `EncryptedVerificationContext`: `kind="encrypted_verification"`, `archive_name`, `member_name`, `member_id`, `check`, `reason` |
 | `SEEK_INDEX_DEGRADED` | `SeekIndexContext`: `kind="seek_index"`, `archive_name`, `member_name`, `member_id`, `codec`, `scan`, `error_type` (the failing exception's class name, or `"SeekIndexContradicted"` for an index a decode proved wrong) |
@@ -114,8 +114,8 @@ when detection refuses the bytes outright.
 `PROBE_FORMAT_UNCONFIRMED` is a **separate code**, not a widening of
 `EXTENSION_FORMAT_UNCONFIRMED`. The two describe different provenance and fire on
 different events: the extension code keys on `detected_by="extension"` **and an empty
-listing or a decode failure** (see `dev-docs/topics/errors.md`,
-*A guessed format*); the probe code keys on **probe-only
+listing or a decode failure** (see `error-handling`, *A decode failure on an
+extension-only format names its provenance*); the probe code keys on **probe-only
 provenance** — `detected_by="content_probe"` with nothing corroborating the claim (no
 matching extension, no inner-TAR upgrade, no self-checking header) — **and a decode
 failure**. A probe-only read failure MUST NOT double-report under the extension code.
@@ -126,9 +126,9 @@ compressed-first Brotli hit (`PROBABLE`) are stamped exactly as an uncorroborate
 `GUESS` hit is. Confidence grades how strong the evidence looked; this code answers
 whether anything independent corroborated it. Keying the diagnostic on confidence left
 53% of measured fabrications unsignalled, and made a probe's confidence value double as
-a switch for error behaviour. This matches `dev-docs/topics/errors.md`'s
-`format_unconfirmed`, and the two SHALL agree by construction: the diagnostic is emitted
-while stamping that attribute, never on a separate test.
+a switch for error behaviour. This matches `error-handling`'s `format_unconfirmed`, and
+the two SHALL agree by construction: the diagnostic is emitted while stamping that
+attribute, never on a separate test.
 
 `ExtractionOutcomeContext`, `NameCollisionContext` and `NameSanitizedContext` SHALL
 NOT exist: per-member extraction outcomes are carried by `ExtractionResult` (see
@@ -168,6 +168,8 @@ unchecked was delivered.
 | Non-zero byte within 1 MiB past a 7z archive's end (next header or last packed stream) | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="7z"` |
 | Non-zero byte within 1 MiB past a RAR volume's end-of-archive block | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="rar"`, once per volume |
 | Non-zero byte within 1 MiB past an ISO image's volume space and listed partitions | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="iso"` |
+| Non-zero byte within 1 MiB past the end a cabinet's header declares, outside the signature the header points at | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="cab"` |
+| Non-zero byte within 1 MiB past the last heap byte a XAR or package's table of contents names, a stapled notarization ticket and libarchive's copy of the table's first bytes not counted | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="xar"` |
 | Non-zero byte past a ZIP end record and its declared comment | `ARCHIVE_TRAILING_DATA` with `expected_marker="zeros_to_eof"` and `format="zip"` |
 | A ZIP read from a pipe holds a local entry its central directory does not list | `ARCHIVE_UNLISTED_DATA` naming the entry; the entry is dropped from the listing, as the seekable read never sees it |
 | A raw CD image read without its `.cue` sheet whose sector addresses place no readable later session holds another ISO 9660 volume in the data sectors after the listed one, within 1 MiB | `ARCHIVE_UNREAD_SESSION` naming the volume's sector, and no `ARCHIVE_TRAILING_DATA` for those sectors; the listing is the first track's |
@@ -335,9 +337,9 @@ caller comparing readers asks for (`logging` spec).
 
 No collector/reader/stream/backend/registry lock while calling handlers/callbacks.
 Callbacks MAY read snapshots; same-emitting-reader/stream operational reentry is
-rejected: the reader's operation gate raises `ArchiveyUsageError` (reader-concurrency),
-and a re-entrant call that gets as far as emitting a diagnostic of its own raises
-`ArchiveyUsageError` from the collector; other readers OK.
+rejected: the reader's operation gate raises `ArchiveyUsageError`
+(`dev-docs/topics/concurrency.md`), and a re-entrant call that gets as far as emitting a
+diagnostic of its own raises `ArchiveyUsageError` from the collector; other readers OK.
 
 **Deduplication is a presentation concern; escalation is not.** Where a code is
 documented as recorded *at most once* per stream or per reader, that bound SHALL apply to
@@ -694,9 +696,8 @@ that is a property of the current call sites, not of the type: a future message 
 as `f"...{name}"` would look exactly like its neighbours and emit raw control bytes, and
 only for a hostile archive.
 
-`Diagnostic.message` is subject to the escape-exactly-once rule in
-`dev-docs/topics/errors.md`: values interpolated into it SHALL be raw, via `quoted()`
-rather than `!r`.
+`Diagnostic.message` is subject to the escape-exactly-once rule in `error-handling`:
+values interpolated into it SHALL be raw, via `quoted()` rather than `!r`.
 
 #### Scenario: a diagnostic message cannot spoof a terminal line
 
@@ -710,8 +711,8 @@ rather than `!r`.
 ### Requirement: A probe-only decode failure is filterable as unconfirmed
 
 When a single-file decode fails and `ArchiveyError.format_unconfirmed` is true (see
-`dev-docs/topics/errors.md`), the system SHALL also emit `PROBE_FORMAT_UNCONFIRMED` so
-callers that filter diagnostics — without inspecting exception attributes — see the same
+`error-handling`), the system SHALL also emit `PROBE_FORMAT_UNCONFIRMED` so callers
+that filter diagnostics — without inspecting exception attributes — see the same
 fact. The exception attribute and the diagnostic are two views of one provenance;
 neither replaces the other.
 
@@ -751,7 +752,7 @@ itself, and re-emitting would buy a duplicate record rather than a stop.
 
 On a solid RAR, every `open()` decodes its member's run from the run's start. On a 7z
 folder, one does unless it goes on from the decoder an earlier `open()` left
-(`format-7z`, "Keep the last folder's decoder between opens"). The system SHALL emit
+(7z's handbook page, "Kept decoder rules"). The system SHALL emit
 `SOLID_OPEN_REDECOMPRESSES` with a `SolidReopenContext` when an `open()` on a reader
 would decode again bytes an earlier `open()` on the same reader decoded. `bytes_again`
 SHALL be the part of the member's prefix this open decodes that an earlier open decoded,
@@ -946,16 +947,17 @@ disk offset and `compressed_size` its length. A partition whose type holds no fi
 
 ### Requirement: Salvage diagnostics
 
-Salvage mode SHALL report with three codes, none of them in `ARCHIVE_INTEGRITY_CODES`,
+Salvage mode SHALL report with these codes, none of them in `ARCHIVE_INTEGRITY_CODES`,
 so that `DiagnosticPolicy.STRICT` does not stop a salvage listing:
 
 | Code | Context | Emitted | Default delivery |
 | --- | --- | --- | --- |
 | `MEMBER_FOUND_BY_SCAN` | `SalvageScanContext`: `kind="salvage_scan"`, `archive_name`, `member_name`, `member_id`, `format`, `method` (`"header_search"`, or `"held_link"` for a CPIO hard link held before the damage), `offset` (of the member's header in its layer), `confirmed` (bool), `unchecked` (tuple of field names; always holds `"position"`) | once per found member, at listing | warning |
+| `MEMBER_HIDDEN` | `SalvageScanContext` with `method="unlisted_header"` | once per member that the index of an archive the default reads whole leaves out, at listing, in place of `MEMBER_FOUND_BY_SCAN` | warning |
 | `ARCHIVE_REGION_SKIPPED` | `RegionSkippedContext`: `kind="region_skipped"`, `archive_name`, `format`, `layer` (`"archive"` or a codec name), `offset`, `length` (`None` when unknown), `reason` ∈ `{"no_header","search_limit","report_limit"}` | once per range the search stepped over, at listing | warning |
 | `SALVAGE_UNAVAILABLE` | `SalvageUnavailableContext`: `kind="salvage_unavailable"`, `archive_name`, `format`, `reason` ∈ `{"no_salvage_search","forward_only_reader"}` | once at open, salvage on, on a format without salvage support (`"no_salvage_search"`) or on a forward-only nested reader its search cannot run on (`"forward_only_reader"`) | info |
 
-`DiagnosticCodeStr` SHALL list the three codes. None SHALL be emitted with
+`DiagnosticCodeStr` SHALL list the codes. None SHALL be emitted with
 salvage off.
 
 #### Scenario: salvage diagnostics
@@ -965,4 +967,5 @@ salvage off.
 | Damaged TAR, salvage on, `STRICT` | Listing completes with the found members; the pass ends in the damage error |
 | Found member whose next header passes | `MEMBER_FOUND_BY_SCAN` with `confirmed=True` |
 | Found member whose next header fails | `confirmed=False`; the search continues inside its data |
-| Any reader, salvage off | None of the three codes |
+| Intact ZIP with an entry deleted from its directory alone, salvage on | `MEMBER_HIDDEN` for it; no `MEMBER_FOUND_BY_SCAN` |
+| Any reader, salvage off | None of the codes |

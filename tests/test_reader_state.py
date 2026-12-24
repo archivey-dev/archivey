@@ -786,3 +786,33 @@ def test_a_failed_pass_close_does_not_hide_the_extraction_error() -> None:
     assert any("close failed" in note for note in excinfo.value.__notes__)
     with pytest.raises(OSError, match="close failed"), _closing_pass(FailingClose()):
         pass
+
+
+@pytest.mark.parametrize("last", ["dangling", "cycle"])
+@pytest.mark.parametrize("link", ["symlink", "hardlink-to-symlink"])
+def test_a_pass_leaves_no_superseded_target_on_a_link_that_resolves_to_none(
+    tmp_path: Path, last: str, link: str
+) -> None:
+    """The pass points ``L`` at the ``a`` before it. The end of the listing replaces
+    that ``a`` with a link that reaches no data, so ``L`` reaches none either, as on a
+    reader that ran no pass."""
+    entries: list[tuple[str, str, str | None]] = [
+        ("a", "file", None),
+        ("L", "sym", "a"),
+    ]
+    if link == "hardlink-to-symlink":
+        entries.append(("H", "hard", "L"))
+    entries.append(("a", "sym", "nope" if last == "dangling" else "L"))
+    name = entries[-2][0]
+    path = _tar(tmp_path / "twice.tar", entries)
+    with (
+        open_archive(path) as fresh,
+        pytest.raises(LinkTargetNotFoundError),
+    ):
+        fresh.read(name)
+    with open_archive(path) as reader:
+        for _ in reader.stream_members():
+            pass
+        with pytest.raises(LinkTargetNotFoundError):
+            reader.read(name)
+        assert reader.get(name).link_target_member is None  # type: ignore[union-attr]

@@ -353,9 +353,9 @@ Escaping SHALL happen where archive-derived text **becomes a message**, not wher
 message is displayed:
 
 - **Exception and diagnostic messages** escape themselves at construction
-  (`dev-docs/topics/errors.md`, `diagnostics`). This is the only placement that also
-  covers a message the CLI never prints itself — an uncaught exception whose traceback
-  the interpreter writes to stderr, whose final line is the exception's message.
+  (`error-handling`, `diagnostics`). This is the only placement that also covers a
+  message the CLI never prints itself — an uncaught exception whose traceback the
+  interpreter writes to stderr, whose final line is the exception's message.
 - **Print sites** escape the member names and member-derived paths they format
   themselves — listings, report lines, summaries — and every archive-level value they
   print, of which the archive comment `archivey info` shows is the widest: arbitrary
@@ -931,7 +931,7 @@ URL the line SHALL also show the range requests so far and the bytes they fetche
 `extract`, `info` and `cat` with `ArchiveyConfig(salvage=SalvageLimits())`.
 `extract --salvage` SHALL extract with `on_problem="keep_partial"` (with
 `--stop-on-error` it still stops). `list` SHALL mark each member salvage found
-(`MEMBER_FOUND_BY_SCAN` or `MEMBER_NAME_UNKNOWN`): the line ends in
+(`MEMBER_FOUND_BY_SCAN`, `MEMBER_NAME_UNKNOWN` or `MEMBER_HIDDEN`): the line ends in
 `(found by salvage)`, and `list --details` adds a `found: by salvage (<method>)` line.
 The exit code SHALL be the one the damage gives without `--salvage`. `--salvage` on
 stdin (`-`) or on a path that can be read only once (a pipe) SHALL fail with a usage

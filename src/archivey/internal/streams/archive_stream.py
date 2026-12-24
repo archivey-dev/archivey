@@ -772,7 +772,7 @@ class ArchiveStreamImpl(ArchiveStream):
         if inner is None:
             # Closed while ``open_fn`` ran: close what it opened outside the lock,
             # which may take a backend lock or emit a diagnostic (claim, call,
-            # publish, as ``reader-concurrency`` asks).
+            # publish, as ``topics/concurrency.md`` asks).
             try:
                 opened.close()
             except Exception:  # noqa: BLE001, S110 - best-effort; stream already closing
