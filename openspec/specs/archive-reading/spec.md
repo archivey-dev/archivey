@@ -1569,7 +1569,8 @@ password, salt and cost SHALL cost nothing, and every candidate password tried S
 count. The check SHALL run before the derivation that would cross the cap, and SHALL
 raise `ResourceLimitError`, which SHALL NOT be treated as a wrong password by candidate
 iteration. Under `process_isolation=KNOWN_CRASHES` (the default) and `NATIVE_DECODERS`,
-every PPMd member SHALL decode in a child process (`compressed-streams`, "Native
+every PPMd member that `pyppmd` decodes (`archivey-speedups` is not installed, or cannot
+run) SHALL decode in a child process (`compressed-streams`, "Native
 decoders run where process_isolation puts them"), where a crash of the native decoder (a
 fault signal such as SIGSEGV, or the Windows status for the same fault) SHALL surface as
 `CorruptionError`. A child killed by SIGKILL, or one that dies allocating the member's

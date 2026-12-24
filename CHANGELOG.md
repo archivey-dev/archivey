@@ -269,6 +269,12 @@ line. How to write the entry: see
   import loads about 90 fewer modules and takes about a third less time. A format
   written against `archivey.formats` loads its reader on the first open of that
   format, or earlier when detection first needs one of its probes or checks.
+- With archivey-speedups installed, PPMd members of 7z and ZIP archives decode with its
+  Rust decoder instead of pyppmd, in the caller's process rather than a child: an
+  archive of many small members reads in about half the time, and PPMd no longer needs
+  pyppmd. `backends_used` then names `archivey_speedups`, and
+  `exclude_libraries={"pyppmd"}` alone no longer refuses PPMd: list both packages to do
+  that.
 - Reading the members of a solid 7z archive in order through `open()` or `read()`
   decompresses each solid block once, as `stream_members()` does, and no longer once per
   member. The archive keeps one decompressor in memory between those reads. This does
