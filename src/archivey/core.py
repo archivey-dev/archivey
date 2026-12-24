@@ -1203,9 +1203,20 @@ def _decide_format(
             if followed is None:
                 raise
             resolved = followed
-            detected = detect_format_into(
-                slot.current, config=config, collector=collector
-            )
+            try:
+                detected = detect_format_into(
+                    slot.current, config=config, collector=collector
+                )
+            except FormatDetectionError as volume_exc:
+                if not from_source_callback(volume_exc):
+                    # Both passes missed. The error lists what either one left out, as
+                    # ``detect_format``'s does, which shares one receipt between them.
+                    volume_exc.unavailable_tiers = tuple(
+                        dict.fromkeys(
+                            exc.unavailable_tiers + volume_exc.unavailable_tiers
+                        )
+                    )
+                raise
         return _FormatDecision(
             resolved=resolved,
             format=detected.format,

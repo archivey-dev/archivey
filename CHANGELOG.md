@@ -106,6 +106,10 @@ line. How to write the entry: see
   `ArchiveInfo.extra`: `ZipExtra.COMPRESS_TYPE`, `DebExtra.PACKAGE` and so on in
   `archivey.types`. A type checker knows the value's type from a subscript and, new,
   from `.get()`. A plugin makes its own and lists them in its handler's `extra_keys`.
+- `FormatDetectionError.unavailable_tiers` lists the detection steps that were skipped
+  or cut short, with the reason, as `FormatInfo.unavailable_tiers` does for a format
+  that was found. With a `BUDGET_EXHAUSTED` one, a larger `detection_budget` may find
+  the format.
 
 ### Changed
 
