@@ -56,7 +56,7 @@ def test_kernels_table() -> None:
         "lzx": 2,
         "ppmd": 1,
         "riscv": 1,
-        "zip_legacy": 1,
+        "zip_legacy": 2,
         "zipcrypto": 1,
     }
 

@@ -24,7 +24,7 @@ input does (``end_input``); a last entry that runs past the size is refused by t
 member's size check above the decoder. DCL Implode ends at its own end code, so it
 needs no size and reads from a pipe. The bits left in the last byte are padding. A
 whole byte after the end is ``unused_data``, which ``FramedDecoder`` reports as input
-after the end.
+after the end; Implode takes one more zero literal there first, as one writer left it.
 
 All four decode forward only: a seek goes back to the start and decodes again.
 """
@@ -34,7 +34,6 @@ from __future__ import annotations
 import heapq
 import operator
 from collections.abc import Callable, Generator
-from functools import partial
 from typing import TYPE_CHECKING
 
 from archivey.exceptions import CorruptionError, TruncatedError
@@ -515,9 +514,16 @@ def _copy_match(history: bytearray, distance: int, count: int) -> None:
 class ImplodeDecompressor(_BitDecompressor):
     """Implode: a 4 KiB or 8 KiB window, and two or three Shannon-Fano trees.
 
-    ``min_match``: the shortest match, which a stored length counts from. ``None`` is
-    APPNOTE's rule, 3 bytes with a literal tree and 2 without; PKZIP 1.01 and 1.02 had
-    another (:class:`EarlyImplodeDecompressor`)."""
+    ``early``: count match lengths from the shortest match of PKZIP 1.01 and 1.02
+    (:class:`EarlyImplodeDecompressor`) instead of APPNOTE's, 3 bytes with a literal
+    tree and 2 without. ``exact``: refuse a last match that runs past the declared size
+    instead of cutting it there, and leave the extra zero below in ``unused_data``.
+
+    A ZIP writer of 1991 coded one more literal after the member's last byte, a zero,
+    which can take one or two whole bytes. ``unzip`` warns of them and 7-Zip refuses
+    them. They are read as the end of the data when they hold that literal and nothing
+    after it, so they hide nothing.
+    """
 
     label = "Implode"
 
@@ -527,7 +533,8 @@ class ImplodeDecompressor(_BitDecompressor):
         *,
         large_window: bool,
         literal_tree: bool,
-        min_match: int | None = None,
+        early: bool = False,
+        exact: bool = False,
     ) -> None:
         if unpack_size is None:
             raise CorruptionError(
@@ -535,11 +542,8 @@ class ImplodeDecompressor(_BitDecompressor):
             )
         self._large_window = large_window
         self._literal_tree = literal_tree
-        if min_match is None:
-            min_match = 3 if literal_tree else 2
-        self._min_match = min_match
-        #: Whether the last match ran past the declared size, and was cut to it.
-        self.overran = False
+        self._min_match = 3 if (large_window if early else literal_tree) else 2
+        self._exact = exact
         super().__init__(unpack_size)
 
     @override
@@ -571,8 +575,9 @@ class ImplodeDecompressor(_BitDecompressor):
                     length += yield from self._bits_value(8)
                 length += min_match
                 if length > size - self._produced:
+                    if self._exact:
+                        raise CorruptionError("Implode match runs past the size")
                     length = size - self._produced
-                    self.overran = True
                 # A source before the first output byte reads zero, as Info-ZIP reads
                 # it.
                 _copy_match(history, distance, length)
@@ -580,17 +585,53 @@ class ImplodeDecompressor(_BitDecompressor):
             yield from self._budget()
             if len(history) > 4 * window:
                 del history[: len(history) - window]
+        if not self._exact:
+            yield from self._skip_extra_zero(literals)
 
-    def decode_exactly(self, data: bytes) -> bool:
-        """Decode ``data``, a whole member, keeping its output for :meth:`decompress`.
-        Whether it is one: no error, no input left over, and the output ends at the
-        declared size with no match cut short."""
-        self.decompress(data, 0)
-        try:
-            self.end_input()
-        except (CorruptionError, TruncatedError):
-            return False
-        return self._raise_after is None and not self._unused and not self.overran
+    def _skip_extra_zero(self, literals: dict | None) -> _Step:
+        """At the declared size: take the input left if it is one more zero literal."""
+        while True:
+            # Read again from the end of the member each time: nothing is taken until
+            # the input has ended.
+            left = self._data[self._data_pos :]
+            if self._eof and not left:
+                return
+            used = _zero_literal_bits(
+                self._bits | int.from_bytes(left[:3], "little") << self._nbits,
+                self._nbits + 8 * min(len(left), 3),
+                literals,
+            )
+            if used is None:
+                if self._eof:
+                    return
+            elif used <= self._nbits or (used - self._nbits + 7) // 8 != len(left):
+                return
+            elif self._eof:
+                self._data_pos = len(self._data)
+                return
+            yield False
+
+
+def _zero_literal_bits(bits: int, nbits: int, literals: dict | None) -> int | None:
+    """How many of ``bits`` (``nbits`` of them) code a zero literal; 0 when they start
+    another symbol, ``None`` when they end before that shows."""
+    if not nbits:
+        return None
+    if not bits & 1:
+        return 0
+    if literals is None:
+        if nbits < 9:
+            return None
+        return 0 if bits >> 1 & 0xFF else 9
+    acc = 0
+    for length in range(1, 17):
+        if length >= nbits:
+            return None
+        acc = acc << 1 | (bits >> length & 1)
+        value = literals.get((length, acc))
+        if value is not None:
+            return 0 if value else length + 1
+    return 0
 
 
 #: The most compressed data :class:`EarlyImplodeDecompressor` holds, and the largest
@@ -611,44 +652,44 @@ class EarlyImplodeDecompressor:
     The data does say. A match is one byte longer under one rule than under the other,
     so with any match the wrong rule ends off the declared size or with input left. So
     the input is held until it ends, then decoded by the early rule. If that rule
-    alone fits exactly, its output is the member's. If not, ``standard`` builds the
-    ordinary decoder, which gets the same input: its output and errors are those of any
-    other member. Both rules fit when there is no match, or when set bits in the last
-    byte's padding read as the literals the early rule is short of. APPNOTE's rule then
-    holds. Input past ``max_held`` goes to the ordinary decoder at once.
+    alone fits exactly, its output is the member's. If not, the ordinary decoder gets
+    the same input: its output and errors are those of any other member. Both rules fit
+    when there is no match, or when set bits in the last byte's padding read as the
+    literals the early rule is short of. APPNOTE's rule then holds. Input past
+    ``max_held`` goes to the ordinary decoder at once.
+
+    ``make`` builds a decoder of the member, with these flags added to its own.
     """
 
     def __init__(
         self,
-        unpack_size: int,
+        make: Callable[[int], ZipLegacyDecompressor],
         *,
-        large_window: bool,
-        literal_tree: bool,
-        standard: Callable[[], ZipLegacyDecompressor],
         max_held: int = MAX_EARLY_IMPLODE,
     ) -> None:
-        self._by_rule = partial(
-            ImplodeDecompressor,
-            unpack_size,
-            large_window=large_window,
-            literal_tree=literal_tree,
-        )
-        self._early_min_match = 3 if large_window else 2
-        self._standard = standard
+        self._make = make
         self._max_held = max_held
         self._held = bytearray()
         self._inner: ZipLegacyDecompressor | None = None
+        # The early rule's output, from ``_out_pos`` on not yet returned.
+        self._out: bytes | None = None
+        self._out_pos = 0
         self._ended = False
 
     def decompress(
         self, data: bytes | bytearray | memoryview, max_length: int = -1
     ) -> bytes:
+        if self._out is not None:
+            end = len(self._out) if max_length < 0 else self._out_pos + max_length
+            piece = self._out[self._out_pos : end]
+            self._out_pos += len(piece)
+            return piece
         inner = self._inner
         if inner is None:
             self._held += data
             if len(self._held) <= self._max_held:
                 return b""
-            inner = self._inner = self._standard()
+            inner = self._inner = self._make(0)
         if self._held:
             data = bytes(self._held)
             self._held.clear()
@@ -664,14 +705,30 @@ class EarlyImplodeDecompressor:
         if self._inner is not None:
             self._end(self._inner)
             return
+        if self._ended:
+            return
         self._ended = True
         data = bytes(self._held)
-        early = self._by_rule(min_match=self._early_min_match)
-        if early.decode_exactly(data) and not self._by_rule().decode_exactly(data):
-            self._inner = early
+        out = self._decode_exactly(IMPLODE_EARLY, data)
+        if out is not None and self._decode_exactly(0, data) is None:
+            self._out = out
             self._held.clear()
         else:
-            self._inner = self._standard()
+            self._inner = self._make(0)
+
+    def _decode_exactly(self, rule: int, data: bytes) -> bytes | None:
+        """The output of ``data`` by ``rule``, or ``None`` when it is not a whole member
+        by it: an error, input left over, or a match past the declared size."""
+        decoder = self._make(rule | IMPLODE_EXACT)
+        try:
+            out = decoder.decompress(data)
+            if not decoder.eof:
+                decoder.end_input()
+            return None if decoder.unused_data else out
+        except (CorruptionError, TruncatedError):
+            return None
+        finally:
+            decoder.close()
 
     @staticmethod
     def _end(inner: ZipLegacyDecompressor) -> None:
@@ -684,6 +741,8 @@ class EarlyImplodeDecompressor:
 
     @property
     def eof(self) -> bool:
+        if self._out is not None:
+            return self._out_pos >= len(self._out)
         return self._inner is not None and not self._held and self._inner.eof
 
     @property
@@ -955,6 +1014,11 @@ class DclImplodeDecompressor(_BitDecompressor):
 #: The ZIP general-purpose flags Implode reads: an 8 KiB window, and a literal tree.
 IMPLODE_LARGE_WINDOW = 0x2
 IMPLODE_LITERAL_TREE = 0x4
+#: Two more settings of Implode, in bits ZIP leaves unused: the shortest match of PKZIP
+#: 1.01 and 1.02, and refusing a match past the declared size and leaving an extra zero
+#: literal after the end in ``unused_data``.
+IMPLODE_EARLY = 0x8000
+IMPLODE_EXACT = 0x4000
 
 
 def decompressor(
@@ -967,7 +1031,8 @@ def decompressor(
 ):
     """The decoder of ZIP ``method`` (1 Shrink, 2 to 5 Reduce, 6 Implode, 10 DCL
     Implode) for a member of ``size`` bytes, ``None`` when unknown; ``flags`` is the
-    member's general-purpose flags, of which Implode reads bits 1 and 2. The twin of
+    member's general-purpose flags, of which Implode reads bits 1 and 2, and two of its
+    own (``IMPLODE_EARLY``, ``IMPLODE_EXACT``) in bits ZIP leaves unused. The twin of
     ``archivey_speedups.zip_legacy.Decompressor``.
 
     Reduce and Implode have no end marker, so they need the size; a method this
@@ -995,6 +1060,8 @@ def decompressor(
             size,
             large_window=bool(flags & IMPLODE_LARGE_WINDOW),
             literal_tree=bool(flags & IMPLODE_LITERAL_TREE),
+            early=bool(flags & IMPLODE_EARLY),
+            exact=bool(flags & IMPLODE_EXACT),
         )
     if method == 10:
         return DclImplodeDecompressor(size)
