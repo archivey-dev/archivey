@@ -2379,13 +2379,13 @@ class ExtractionCoordinator:
         ):
             with contextlib.suppress(OSError):  # not empty: members under it
                 os.rmdir(long_path(place))
-                state.written_paths.discard(path)
+                self._off_disk(path)
                 # A later link may take the name (``_record_run_symlink``).
                 self._resolutions_changed()
         else:
             # Gone, or no longer the directory this run wrote: nothing of this copy
             # is left there to take back.
-            state.written_paths.discard(path)
+            self._off_disk(path)
 
     def _drop_parked_copies(self, name: str, result_index: int | None) -> None:
         """Remove each parked copy of ``name`` unless the member just handled, recorded
@@ -2426,7 +2426,7 @@ class ExtractionCoordinator:
                 with self._readonly_cleared(path, ours=True):
                     os.unlink(long_path(path))
             except FileNotFoundError:
-                state.written_paths.discard(path)
+                self._off_disk(path)
             except OSError as exc:
                 self._rebase_os_error(exc)
                 logger.warning(
@@ -2436,7 +2436,7 @@ class ExtractionCoordinator:
                 self._claim(path, index)
                 state.unremoved.setdefault(name, {})[path] = index
             else:
-                state.written_paths.discard(path)
+                self._off_disk(path)
                 self._forget_source_path(path)
 
     # --- selection / transform -----------------------------------------------------
@@ -2733,11 +2733,10 @@ class ExtractionCoordinator:
         # First of all, so that every record below is asked about one path per entry:
         # a folder RENAME moved is found by any spelling of its name.
         spelled = self._settle_spelling(requested)
-        target = self._settle_spelling(
-            self._follow_renamed_dirs(
-                spelled, is_dir=transformed.type == MemberType.DIRECTORY
-            )
+        followed = self._follow_renamed_dirs(
+            spelled, is_dir=transformed.type == MemberType.DIRECTORY
         )
+        target = self._settle_spelling(followed)
         self._refuse_through_run_link(transformed, target)
 
         if original.is_anti:
@@ -2750,8 +2749,9 @@ class ExtractionCoordinator:
             transformed,
             target,
             # A numbered name is made from the member's own spelling: ``readme``
-            # beside ``README`` is ``readme (1)``.
-            asked_name=requested.name if target.name == spelled.name else target.name,
+            # beside ``README`` is ``readme (1)``, in a renamed folder too. Only a
+            # directory that RENAME moved itself goes by the name it has now.
+            asked_name=requested.name if followed.name == spelled.name else target.name,
         )
         # Stashed for the failure handler: an ERROR-policy collision becomes a FAILED
         # result built there, and it has to carry the collision too.
@@ -3097,7 +3097,8 @@ class ExtractionCoordinator:
         (``_rename_callers_parent``).
         """
         if self._overwrite is OverwritePolicy.RENAME:
-            requested = self._rename_callers_parent(requested)
+            # Settled again, as the names in the renamed parent are not yet recorded.
+            requested = self._settle_spelling(self._rename_callers_parent(requested))
         if transformed.type == MemberType.DIRECTORY and not self._blocks_directory(
             requested
         ):
@@ -3913,7 +3914,7 @@ class ExtractionCoordinator:
         try:
             st = os.lstat(long_path(dest_path))
         except FileNotFoundError:
-            written_paths.discard(dest_path)
+            self._off_disk(dest_path)
             self._release_claim(dest_path)
             return ExtractionResult(
                 original, dest_path, ExtractionStatus.EXTRACTED, None
@@ -3933,7 +3934,7 @@ class ExtractionCoordinator:
                 os.unlink(long_path(dest_path))
             if stat.S_ISLNK(st.st_mode):
                 self._note_link_change(dest_path)
-        written_paths.discard(dest_path)
+        self._off_disk(dest_path)
         self._release_claim(dest_path)
         self._forget_source_path(dest_path)
         return ExtractionResult(original, dest_path, ExtractionStatus.EXTRACTED, None)
@@ -4588,7 +4589,7 @@ class ExtractionCoordinator:
             self._forget_source_path(landed)
             with contextlib.suppress(OSError):
                 os.unlink(long_path(physical))
-            self._state.written_paths.discard(landed)
+            self._off_disk(landed)
             raise
         held = self._state.held.setdefault(source.member_id, _HeldSource(source))
         link = _HeldLink(
@@ -4835,10 +4836,10 @@ class ExtractionCoordinator:
             )
             return
         self._forget_source_path(link.path)
-        state.written_paths.discard(link.physical)
+        self._off_disk(link.physical)
         prior = state.results[link.result_index].path
         if prior is not None:
-            state.written_paths.discard(prior)
+            self._off_disk(prior)
             claim = state.placements.at_key(self._claimed_key(prior))
             if claim is not None and claim.result_index == link.result_index:
                 self._release_claim(prior)
@@ -5038,6 +5039,7 @@ class ExtractionCoordinator:
             current.old_entry = how
         if how is _OldEntry.REMOVED:
             current.entry_removed = True
+            self._state.spellings.entry_gone(path)
         self._forget_source_path(path)
         owner = current.owner
         if (
@@ -5054,6 +5056,12 @@ class ExtractionCoordinator:
             # name leaves it alone. The claim names one directory entry, so other
             # hard-link names of the file stay recorded.
             self._forget_source_path(owner.path)
+
+    def _off_disk(self, path: Path) -> None:
+        """Record that the entry this run wrote at ``path`` is no longer on disk, so
+        its spelling is free for the next member that uses another one."""
+        self._state.written_paths.discard(path)
+        self._state.spellings.entry_gone(path)
 
     def _forget_source_path(self, path: Path) -> None:
         """Stop offering ``path`` as a hardlink source: something else is going there.
@@ -5095,6 +5103,7 @@ class ExtractionCoordinator:
         self._state.resolved_parents.clear()
         self._state.resolved_last = (None, "")
         if not created:
+            self._state.spellings.forget_folders()
             self._state.through_run_link.clear()
             self._state.links.forget_caller_walks()
 
@@ -5166,7 +5175,7 @@ class ExtractionCoordinator:
                 link_target=state.stored_targets.get(link.result_index, link.target),
             )
             first = first or error
-            state.written_paths.discard(link.dest_path)
+            self._off_disk(link.dest_path)
             self._release_claim(link.dest_path)
             if prior.status is ExtractionStatus.EXTRACTED:
                 self._set_result(

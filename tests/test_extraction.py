@@ -4680,6 +4680,62 @@ def test_a_renamed_folder_is_followed_from_any_spelling_of_its_name(
     assert (dest / "A").read_bytes() == b"caller"
 
 
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_case_variant_in_a_renamed_folder_is_numbered_under_its_own_spelling(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """The caller has a file ``Docs``, so ``Docs/`` is written as ``Docs (1)/``."""
+    dest = _joining_dest(tmp_path)
+    (dest / "Docs").write_bytes(b"caller")
+    archive = _tar_bytes(
+        [("dir", "Docs", None)]
+        + [("file", "Docs/README", b"1"), ("file", "Docs/readme", b"2")]
+    )
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        reader.extract_all(dest, policy=policy, overwrite=OverwritePolicy.RENAME)
+    assert sorted(os.listdir(dest / "Docs (1)")) == ["README", "readme (1)"]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_folder_in_a_renamed_parent_keeps_its_first_spelling(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """The caller has a file ``A``, so the parent of ``a/X/`` is written as ``a (1)/``,
+    with no member for the parent itself."""
+    dest = _joining_dest(tmp_path)
+    (dest / "A").write_bytes(b"caller")
+    archive = _tar_bytes([("dir", "a/X", None), ("dir", "A/x/f", None)])
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest, policy=policy, overwrite=OverwritePolicy.RENAME
+        ).results
+    assert os.listdir(dest / "a (1)") == ["X"]
+    assert results[1].path is not None
+    assert results[1].path.relative_to(dest).as_posix() == "a (1)/X/f"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+def test_a_folder_made_again_after_its_removal_has_the_spelling_that_makes_it(
+    tmp_path: Path, policy: ExtractionPolicy, streaming: bool
+) -> None:
+    """``A/`` and ``a/x`` are taken back as the filter refuses their later copies, and
+    the folder goes with them. ``a/y`` then makes it again, as ``a``."""
+    dest = _joining_dest(tmp_path)
+    archive = _tar_bytes(
+        [("dir", "A", None), ("file", "a/x", b"1")]
+        + [("file", "a/x", b"2"), ("dir", "A", None), ("file", "a/y", b"3")]
+    )
+    with open_archive(io.BytesIO(archive), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest, policy=policy, filter=lambda m: None if m.member_id in (2, 3) else m
+        ).results
+    assert results[-1].path == dest / "a" / "y"
+    assert os.listdir(dest) == ["a"]
+
+
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
 @pytest.mark.parametrize("streaming", [False, True])
 def test_a_folder_is_not_written_through_a_link_under_another_spelling(
@@ -5354,6 +5410,45 @@ def test_an_anti_item_under_trusted_deletes_the_file_the_disk_finds_by_its_name(
     assert [r.status for r in results] == [ExtractionStatus.EXTRACTED] * 2
     assert os.listdir(dest) == ([] if one_file else ["README"])
     assert results[1].path == dest / ("README" if one_file else "readme")
+
+
+class _RemovedThenAnotherSpellingReader(_FileThenAntiReader):
+    """Yields ``names`` in order: ``-x`` is an anti-item for ``x``."""
+
+    names: tuple[str, ...] = ()
+
+    def _iter_members(self) -> Iterator[ArchiveMember]:
+        for name in self.names:
+            if name.startswith("-"):
+                yield ArchiveMember(type=MemberType.ANTI, name=name[1:])
+            elif name.endswith("/"):
+                yield ArchiveMember(type=MemberType.DIRECTORY, name=name)
+            else:
+                yield ArchiveMember(type=MemberType.FILE, name=name, size=5)
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("A/", "a/x", "-a/x", "-A", "a/y"),
+        # ``a/x`` is refused, as ``A`` is a file; its folder was looked up by then.
+        ("A", "a/x", "-A", "a/y"),
+    ],
+    ids=["folder", "file"],
+)
+def test_a_folder_named_after_an_anti_item_has_its_own_spelling(
+    tmp_path: Path, names: tuple[str, ...]
+) -> None:
+    dest = _joining_dest(tmp_path)
+    with _RemovedThenAnotherSpellingReader(
+        ArchiveFormat.SEVEN_Z, True, "x.7z"
+    ) as reader:
+        reader.names = names
+        results = reader.extract_all(
+            dest, policy=ExtractionPolicy.TRUSTED, on_problem="continue"
+        ).results
+    assert results[-1].path == dest / "a" / "y"
+    assert os.listdir(dest) == ["a"]
 
 
 def test_streaming_duplicate_name_known_differences(tmp_path: Path) -> None:

@@ -248,7 +248,10 @@ class Spellings:
         self._prefix = dest_prefix
         self._top = dest_as_parent
         # Folder as spelled by a member -> as this run spells it.
+        # It holds only while the folder is there: ``entry_gone``.
         self._folders: dict[str, str] = {dest_as_parent: dest_as_parent}
+        # The last name of each folder there, as spelled by this run.
+        self._folder_names: set[str] = set()
         # Where a folder physically is -> fold of a name in it -> the spelling in use.
         # The wide fold is the key by itself, a narrower one with its place in
         # ``_narrower_folds``.
@@ -278,6 +281,19 @@ class Spellings:
                 return path if settled == text else Path(settled)
             folder, name = pending.pop()
             self._folders[folder] = known = settled
+            self._folder_names.add(os.path.basename(settled))
+
+    def entry_gone(self, path: Path) -> None:
+        """The entry at ``path`` was removed. A folder of that name settled before is
+        looked up again, so that the next spelling used for it is the one it is made
+        with. By name alone, as a caller's symlink gives one folder several paths."""
+        if path.name in self._folder_names:
+            self.forget_folders()
+
+    def forget_folders(self) -> None:
+        """Look every folder up again, by the names in use."""
+        self._folders = {self._top: self._top}
+        self._folder_names.clear()
 
     def _join(self, folder: str, name: str) -> str:
         # Not ``os.path.join``: a Windows name can look like a drive.
@@ -306,7 +322,7 @@ class Spellings:
             names[key] = name
         if wide in free:
             # A folder settled under the spelling that is gone would keep it.
-            self._folders = {self._top: self._top}
+            self.forget_folders()
         return name
 
 
