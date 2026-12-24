@@ -120,7 +120,7 @@ from archivey.internal.streams.streamtools.binaryio import (
 if TYPE_CHECKING:
     from _typeshed import ReadableBuffer, WriteableBuffer
 
-    from archivey.types import OptionalLibrary
+    from archivey.internal.excluded_libraries import LibrariesOff
 
 # The most filters one liblzma chain holds (``LZMA_FILTERS_MAX`` in lzma/filter.h).
 _LIBLZMA_MAX_FILTERS = 4
@@ -632,7 +632,7 @@ def _open_aes_stage(
     *,
     password: bytes | None,
     key_cache: SevenZipKeyCache,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> BinaryIO:
     if password is None:
         raise EncryptionError("Password required to decrypt this 7z folder")
@@ -710,7 +710,7 @@ def aes_tail_confirms(
     *,
     password: bytes,
     key_cache: SevenZipKeyCache,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> bool:
     """Whether the last AES block of the pack stream decrypts to zero padding.
 

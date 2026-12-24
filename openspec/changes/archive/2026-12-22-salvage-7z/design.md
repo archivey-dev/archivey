@@ -186,7 +186,7 @@ Only the pair nearest the end is tried, as 7-Zip does, so the default opens what
 opens and nothing more. If it does not parse, the open raises `CorruptionError` as today
 ("signature header CRC mismatch", plus "the start header is zero and no end header was
 found in the last 512 bytes"). Bytes after the header's `kEnd` stay a `CorruptionError`,
-as the format-7z spec already says.
+as the 7z handbook page's Header rules say.
 
 The archive emits `ARCHIVE_STRUCTURE_INCONSISTENT` once at open, with
 `ArchiveStructureContext(format="7z", structure="start_header", offset=<absolute offset of the next header used>)`.

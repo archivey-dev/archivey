@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, BinaryIO
 from archivey.exceptions import TruncatedError
 from archivey.internal import kernels
 from archivey.internal.diagnostics_collector import DiagnosticCollector
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.kernels import BranchDecoder
 from archivey.internal.overrides import override
 from archivey.internal.streams.codecs.arm64_filter import FILTER_ARM64
@@ -23,7 +24,6 @@ from archivey.internal.streams.decompressor_stream import (
     DecompressorStream,
     SeekPoint,
 )
-from archivey.types import OptionalLibrary
 
 if TYPE_CHECKING:
     from archivey.formats import Decompressor
@@ -223,7 +223,7 @@ def branch_maker(
     filter_id: int,
     start_offset: int,
     *,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     natives: Natives,
 ) -> Callable[[], BranchDecoder] | None:
     """What builds the ARM64 or RISC-V filter for ``filter_id``, as
@@ -240,7 +240,7 @@ def _filter_decoder(
     lzma_filter: Mapping[str, int],
     unpack_size: int,
     natives: Natives,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> FilterDecoder | BranchFilterDecoder:
     make_branch = branch_maker(
         lzma_filter["id"],
@@ -264,7 +264,7 @@ def FilterStream(
     collector: DiagnosticCollector | None = None,
     owns_inner: bool = False,
     natives: Natives = IN_PROCESS,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> DecompressorStream:
     """Apply a filter-only stage — BCJ branch filter or Delta (forward-only).
 

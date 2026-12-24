@@ -46,7 +46,7 @@ context SHALL be `json.dumps`-safe without a custom encoder.
 | `ENCODING_ARGUMENT_UNUSED` | `UnusedArgumentContext`: `kind="unused_argument"`, `archive_name`, `argument="encoding"`, `format`, `reason` |
 | `PASSWORD_ARGUMENT_UNUSED` | `UnusedArgumentContext`: `kind="unused_argument"`, `archive_name`, `argument="password"`, `format`, `reason` |
 | `SCAN_ENTRY_VANISHED` | `ScanRaceContext`: `kind="scan_race"`, `archive_name`, `relative_path`, `entry_kind` ∈ `{"directory","entry"}` (a subdirectory the walk was about to list, or another entry) |
-| `ARCHIVE_EOF_MARKER_MISSING` | `ArchiveEofContext`: `kind="archive_eof"`, `archive_name`, `format`, `expected_marker` ∈ `{"two_zero_blocks","second_zero_block","end_of_archive_block","end_of_central_directory","zip64_end_of_central_directory","end_of_archive_byte","end_of_archive_header"}`, `expected_bytes`, `observed_bytes`, `observed_kind` |
+| `ARCHIVE_EOF_MARKER_MISSING` | `ArchiveEofContext`: `kind="archive_eof"`, `archive_name`, `format`, `expected_marker` ∈ `{"two_zero_blocks","second_zero_block","end_of_archive_block","end_of_central_directory","zip64_end_of_central_directory","end_of_archive_byte","end_of_archive_header","end_of_volume_space"}`, `expected_bytes`, `observed_bytes`, `observed_kind` |
 | `ARCHIVE_TRAILING_DATA` | `ArchiveEofContext`: `kind="archive_eof"`, `archive_name`, `format`, `expected_marker` ∈ `{"zeros_to_eof","end_of_stream","directory_padding"}`, `expected_bytes=0`, `observed_bytes`, `observed_kind="nonzero"` |
 | `ARCHIVE_UNLISTED_DATA` | `UnlistedDataContext`: `kind="unlisted_data"`, `archive_name`, `format`, `member_name`, `member_id` (the name and id the pass gave the entry before dropping it), `offset` (of its local header), `compressed_size` |
 | `ARCHIVE_UNREAD_SESSION` | `UnreadSessionContext`: `kind="unread_session"`, `archive_name`, `format="iso"`, `sector` (the image sector that holds the other volume's primary volume descriptor; for a `.cue` sheet that hides a session, the address by the sector headers of that session's primary volume descriptor). Emitted at open by a raw CD image read from its first track without its `.cue` sheet, when the data sectors after the listed volume hold another ISO 9660 volume that the sector addresses do not place in a readable later session; and by a `.cue` sheet, when the sector addresses of a data track after the chosen one start a later session that holds a volume the sheet-less reading lists |
@@ -748,13 +748,17 @@ itself, and re-emitting would buy a duplicate record rather than a stop.
 
 ### Requirement: Report an open that decodes a solid run again
 
-On a 7z folder or a solid RAR, every `open()` decodes its member's run from the run's
-start. The system SHALL emit `SOLID_OPEN_REDECOMPRESSES` with a `SolidReopenContext`
-when an `open()` on a reader would decode again bytes an earlier `open()` on the same
-reader decoded. `bytes_again` SHALL be the part of the member's prefix that an earlier
-open decoded, plus the part of the member's own bytes that another open decoded and
-discarded; reading the same member again does not count its own bytes. A compressed
-TAR, a `DIRECT` reader and `stream_members()` SHALL NOT emit it.
+On a solid RAR, every `open()` decodes its member's run from the run's start. On a 7z
+folder, one does unless it goes on from the decoder an earlier `open()` left
+(`format-7z`, "Keep the last folder's decoder between opens"). The system SHALL emit
+`SOLID_OPEN_REDECOMPRESSES` with a `SolidReopenContext` when an `open()` on a reader
+would decode again bytes an earlier `open()` on the same reader decoded. `bytes_again`
+SHALL be the part of the member's prefix this open decodes that an earlier open decoded,
+plus the part of the member's own bytes that another open decoded and discarded; reading
+the same member again does not count its own bytes. On a 7z folder whose decoder is
+kept, an earlier open counts to the point its reads reached, and to its member's end
+while its stream is open. A compressed TAR, a `DIRECT` reader and `stream_members()`
+SHALL NOT emit it.
 
 The check SHALL run before the member is opened, so an open that the policy refuses
 decodes nothing and is not counted as having decoded. The first occurrence on a reader
@@ -766,9 +770,13 @@ concern; escalation is not).
 
 | Case | Expected |
 | --- | --- |
-| `read("a")`, then `read("b")` on a solid 7z | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
+| `read("a")`, then `read("b")` on a solid RAR | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
+| `read("a")`, `read("b")`, `read("c")` on a solid 7z | None: each goes on from the last |
+| `read("b")`, then `read("a")` on a solid 7z | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
+| Solid 7z: `open("a")` read halfway and closed, then `read("b")` | None: `b` goes on from the middle of `a` |
+| Solid 7z: `open("a")` still open, then `read("b")` | One `SOLID_OPEN_REDECOMPRESSES`, `bytes_again` = `a`'s size |
 | A third out-of-order read | Not recorded again; passed to the policy |
-| `raise_on={SOLID_OPEN_REDECOMPRESSES}`: `read("a")`, `read("b")`, `read("a")` | `read("b")` raises before decoding; the later `read("a")` succeeds |
+| `raise_on={SOLID_OPEN_REDECOMPRESSES}`, solid 7z: `read("b")`, `read("a")`, `read("c")` | `read("a")` raises before decoding; the later `read("c")` goes on from `b` |
 
 ### Requirement: Report a selector entry that matched no member
 
