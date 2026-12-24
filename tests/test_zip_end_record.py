@@ -437,8 +437,14 @@ def test_an_end_record_with_zip64_placeholders_keeps_its_members(
         open_archive(io.BytesIO(data), config=_STRICT, format=ArchiveFormat.ZIP)
 
 
-@pytest.mark.parametrize("record", [b"", _EOCD + bytes(18), _other_zip()])
-@pytest.mark.parametrize("comment", [_EOCD + bytes(18), _other_zip()])
+# Named ids: the ZIP holds the time it was built, so two xdist workers would collect
+# different ids.
+@pytest.mark.parametrize(
+    "record", [b"", _EOCD + bytes(18), _other_zip()], ids=["none", "empty", "zip"]
+)
+@pytest.mark.parametrize(
+    "comment", [_EOCD + bytes(18), _other_zip()], ids=["empty", "zip"]
+)
 @pytest.mark.parametrize(
     ("field", "value"), [(16, 0), (16, 0xFFFFFFF0), (12, 7), (12, 2**31)]
 )
