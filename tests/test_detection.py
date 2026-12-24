@@ -1334,14 +1334,16 @@ def test_a_failed_detection_lists_the_steps_that_the_budget_cut_short(
 
 
 def test_a_failed_detection_that_a_larger_budget_would_not_change_says_so() -> None:
-    from archivey.detection_cost import TierSkipReason
+    from archivey.detection_cost import TierSkip, TierSkipReason
 
     with pytest.raises(FormatDetectionError) as caught:
         detect_format(
             io.BytesIO(b"just text"), config=ArchiveyConfig(detection_budget="fast")
         )
-    reasons = {skip.reason for skip in caught.value.unavailable_tiers}
-    assert reasons <= {TierSkipReason.NOT_ENABLED_BY_POLICY}
+    # The probes for formats without a signature are off for a source with no name.
+    assert caught.value.unavailable_tiers == (
+        TierSkip("content_probe", TierSkipReason.NOT_ENABLED_BY_POLICY),
+    )
 
 
 def test_the_error_for_a_format_that_was_detected_lists_no_skipped_steps() -> None:
