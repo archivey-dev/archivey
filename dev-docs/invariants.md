@@ -37,7 +37,7 @@ for the next test; **unit** means unit tests pin it and no property test covers 
 
 | ID | Invariant | Source | Status |
 | --- | --- | --- | --- |
-| INV-4 | A member stream returns the member's bytes from its position, a bounded read returns `min(n, remaining)` bytes, and `tell()` follows | compressed-streams "full-count" reads | **tested**: `ReaderLifecycle` |
+| INV-4 | A member stream returns the member's bytes from its position, a bounded read returns `min(n, remaining)` bytes, and `tell()` follows, also after a read or seek that raised: the next call returns the bytes from `tell()`, or raises | compressed-streams "full-count" reads | **tested**: `ReaderLifecycle`; `test_every_failed_read_or_seek_can_be_retried` |
 | INV-6 | After a content verdict, every `read` raises it again (same type and arguments, no bytes) until a seek; after a seek, a read inside the member returns the prefix and the read that reaches the end raises the verdict again | compressed-streams "close vs read matrix" | **tested**: `test_verdict_sequence`; `ReaderLifecycle` in deep runs (`read(0)` exempt, Q2) |
 | INV-7 | A second `open()` while a stream is open, without `concurrent_operations=True`, raises `ArchiveyUsageError` and leaves the first stream readable at the same position | error-handling "usage error matrix" | **tested**: `ReaderLifecycle` |
 | INV-8 | `close()` on a stream never raises a verdict and can repeat; a closed stream's `read` raises `ValueError` | compressed-streams, concurrency.md | **tested**: `ReaderLifecycle` |

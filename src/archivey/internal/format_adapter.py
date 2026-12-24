@@ -165,10 +165,8 @@ from archivey.internal.streams.streamtools import (
     OverReadError,
     ReadOnlyIOStream,
     SharedSource,
-    SharedView,
     SlicingStream,
     check_read_size,
-    ensure_bufferedio,
     is_seekable,
     read_arrived,
     read_exact,
@@ -2446,7 +2444,7 @@ class _Layer:
     __slots__ = ("drawn", "forward", "shared", "stream")
 
     def __init__(
-        self, stream: BinaryIO, shared: SharedSource | None, *, drawn: bool
+        self, stream: ReadAheadStream, shared: SharedSource | None, *, drawn: bool
     ) -> None:
         self.stream = stream
         self.shared = shared
@@ -2646,8 +2644,7 @@ class _ForwardInput(ReadOnlyIOStream):
 
     def __init__(self, stream: BinaryIO) -> None:
         super().__init__()
-        # The walk's buffer: archivey's ReadAheadStream (over a codec, or a parent
-        # layer) or a BufferedReader over the source's arrived view.
+        # The walk's buffer: archivey's ReadAheadStream, or a parent layer.
         self._stream = stream
 
     @override
@@ -2873,7 +2870,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         source = self._source
         assert source is not None
         # Streaming: the buffer the walk reads through, made here, so closed here.
-        self._owned_stream: BinaryIO | None = None
+        self._owned_stream: ReadAheadStream | None = None
         # The listing walk: the layer it reads now and its own views (``_new_walk``).
         self._listing_walk = _Walk()
         # The layer of the member a streaming pass yielded last.
@@ -3018,16 +3015,9 @@ class SequentialReaderAdapter(_PluginAdapter):
         if self._streaming:
             if source.seekable():
                 self._walk_start = source.tell()
-                # A view: it goes back to its own place after an inner archive's reader
-                # moved the source (``_layer_forward``).
-                raw: BinaryIO = SharedView(
-                    self._track_source_seeks(source), lock=nullcontext()
-                )
-            else:
-                # On a pipe, the buffer fills from what has arrived, so a short archive
-                # whose writer keeps the pipe open opens at once (TAR's rule).
-                raw = self._track_source_seeks(cast(BinaryIO, source.arrived_view()))
-            self._owned_stream = cast(BinaryIO, ensure_bufferedio(raw))
+            # Its view goes back to its own place after an inner archive's reader moved
+            # the source (``_layer_forward``).
+            self._owned_stream = self._buffered_forward_source(source, _WALK_BUFFER)
         else:
             self._shared = SharedSource(source, wrap_handle=self._seek_handle_wrapper())
 
@@ -3095,7 +3085,10 @@ class SequentialReaderAdapter(_PluginAdapter):
         # would decode the tail again; and a skip reads through it, which is what a
         # seek of the decoder would do, and finds where the data ends.
         view = ReadAheadStream(
-            shared.view(0, None), _WALK_BUFFER, rewind_oversize=not compressed
+            shared.view(0, None),
+            _WALK_BUFFER,
+            rewind_oversize=not compressed,
+            holds_errors=compressed,
         )
         walk.views.append(view)
         # A codec under ``shared`` draws from the budget: an outer one
@@ -3272,9 +3265,15 @@ class SequentialReaderAdapter(_PluginAdapter):
             # A plain file of known size clamps the read to what is left, as ``skip``
             # trusts that size: no step copies, so a large honest table (an ar ``//``
             # member) costs one buffer, not the steps and their join.
+            # A member read of a pass comes here too: when a later step raises, the
+            # steps before it go back in the buffer for the retry.
             remaining = size - stream.tell() if seekable and size is not None else None
             return read_within_reach(
-                refusing, n, remaining=remaining, step=_HEADER_READ_STEP
+                refusing,
+                n,
+                remaining=remaining,
+                step=_HEADER_READ_STEP,
+                give_back=stream.unread,
             )
 
         layer.forward = ForwardStream(

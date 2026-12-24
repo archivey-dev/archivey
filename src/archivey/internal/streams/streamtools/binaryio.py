@@ -69,6 +69,27 @@ _BLOCKING_READ_MESSAGE = (
 )
 
 
+def _stall(stream: object) -> BlockingIOError:
+    """The error for a ``None`` that a read of ``stream`` returned: nothing was ready,
+    and the read took nothing."""
+    stall = BlockingIOError(_BLOCKING_READ_MESSAGE)
+    # An id and not the stream, which the error would keep alive.
+    stall.__dict__[_STALL_OF] = id(stream)
+    return stall
+
+
+_STALL_OF = "_archivey_stall_of"
+
+
+def is_stall_of(exc: BaseException, stream: object) -> bool:
+    """Whether ``exc`` was raised for a ``None`` that a read of ``stream`` itself
+    returned, so that read took nothing.
+
+    A ``BlockingIOError`` that ``stream`` raised is not one, nor is a ``None`` below
+    it: an ``io.BufferedReader`` drops what it had gathered when a raw read raises."""
+    return exc.__dict__.get(_STALL_OF) == id(stream)
+
+
 def ask_resume_offset(inner: object | None, target: int) -> int | None:
     """Ask ``inner`` for the decompressed offset a seek to ``target`` would resume from.
 
@@ -258,7 +279,7 @@ def try_readinto(
         # except can verify.
         return None
     if n is None:
-        raise BlockingIOError(_BLOCKING_READ_MESSAGE)
+        raise _stall(stream)
     return n
 
 
@@ -275,7 +296,7 @@ def read_blocking(stream: ReadableStream, n: int = -1) -> bytes:
     """
     data: bytes | None = stream.read(n)
     if data is None:
-        raise BlockingIOError(_BLOCKING_READ_MESSAGE)
+        raise _stall(stream)
     return data
 
 
@@ -363,7 +384,12 @@ def readinto_or_read(stream: ReadableStream, b: WriteableBuffer) -> int:
     return n
 
 
-def read_exact(stream: ReadableStream, n: int) -> bytes:
+def read_exact(
+    stream: ReadableStream,
+    n: int,
+    *,
+    give_back: Callable[[bytes], None] | None = None,
+) -> bytes:
     """Read up to ``n`` bytes, treating a short non-empty return as "ask again".
 
     Stops only on empty (EOF) or once ``n`` bytes are gathered. That is the
@@ -372,6 +398,8 @@ def read_exact(stream: ReadableStream, n: int) -> bytes:
     (nothing ready on a non-blocking stream) is not EOF either, so it raises
     ``BlockingIOError``, as :func:`read_blocking` does. When ``None`` follows a
     short chunk, that chunk has already left the stream and is not returned.
+    The same goes for any raise after a short chunk. ``give_back``, when given, gets
+    those bytes before the raise goes on, for a caller that must keep them for a retry.
 
     This is the *exception*, not the default. Most bounded reads in the stream
     layer issue a plain ``inner.read(n)``, because their inner is full-count
@@ -408,7 +436,7 @@ def read_exact(stream: ReadableStream, n: int) -> bytes:
     data: bytes | None = stream.read(n)
     if not data:
         if data is None:
-            raise BlockingIOError(_BLOCKING_READ_MESSAGE)
+            raise _stall(stream)
         return b""
 
     # Fast path, and the common one since the source boundary makes every
@@ -431,14 +459,19 @@ def read_exact(stream: ReadableStream, n: int) -> bytes:
     # chunks: join wins every size, extend by 1.05-1.2x and prealloc by 1.3-1.5x.
     chunks = [data]
     gathered = len(data)
-    while gathered < n:
-        chunk: bytes | None = stream.read(n - gathered)
-        if not chunk:
-            if chunk is None:
-                raise BlockingIOError(_BLOCKING_READ_MESSAGE)
-            break
-        chunks.append(chunk)
-        gathered += len(chunk)
+    try:
+        while gathered < n:
+            chunk: bytes | None = stream.read(n - gathered)
+            if not chunk:
+                if chunk is None:
+                    raise _stall(stream)
+                break
+            chunks.append(chunk)
+            gathered += len(chunk)
+    except BaseException:
+        if give_back is not None:
+            give_back(b"".join(chunks))
+        raise
     if gathered > n:
         # The excess is already consumed and cannot be given back, so this refuses
         # rather than clamps. Off the single-read fast path above, so it costs that
