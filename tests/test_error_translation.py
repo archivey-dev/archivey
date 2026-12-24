@@ -2,8 +2,8 @@
 
 A raw decode error raised while reading a member stream must surface as an
 ``ArchiveyError`` subclass (via the backend's ``_translate_exception``) stamped with
-format/archive/member context (via ``_stamp_error_context``). See ``error-handling`` and
-Phase-2 task 0.1.
+format/archive/member context (via ``_stamp_error_context``). See ``topics/errors.md``
+and Phase-2 task 0.1.
 """
 
 from __future__ import annotations

@@ -4,7 +4,7 @@ Access *mode* is not modelled here — it is the plain ``streaming: bool`` and
 ``pipe: bool`` parameters of ``open_archive`` (``streaming=False`` = random access;
 ``streaming=True`` = forward-only, single pass; ``pipe=True`` = a single pass read as a
 pipe is read, the only mode that takes a non-seekable source). This module is only the
-cost half of the ``access-mode-and-cost`` capability.
+cost half; both are described in ``dev-docs/topics/access-modes.md``.
 """
 
 from __future__ import annotations
@@ -105,7 +105,7 @@ class CostReceipt:
 
     The three axes are **orthogonal** and must not be conflated: ``listing_cost`` is about
     enumeration, ``access_cost`` about the format layout, and ``stream_capability`` about
-    the source bytes. See the ``access-mode-and-cost`` capability spec for the full model.
+    the source bytes.
     """
 
     listing_cost: ListingCost
