@@ -517,7 +517,7 @@ class ImplodeDecompressor(_BitDecompressor):
     ``early``: count match lengths from the shortest match of PKZIP 1.01 and 1.02
     (:class:`EarlyImplodeDecompressor`) instead of APPNOTE's, 3 bytes with a literal
     tree and 2 without. ``exact``: refuse a last match that runs past the declared size
-    instead of cutting it there, and any byte after the end.
+    instead of cutting it there, and leave the extra zero below in ``unused_data``.
 
     A ZIP writer of 1991 coded one more literal after the member's last byte, a zero,
     which can take one or two whole bytes. ``unzip`` warns of them and 7-Zip refuses
@@ -1015,7 +1015,8 @@ class DclImplodeDecompressor(_BitDecompressor):
 IMPLODE_LARGE_WINDOW = 0x2
 IMPLODE_LITERAL_TREE = 0x4
 #: Two more settings of Implode, in bits ZIP leaves unused: the shortest match of PKZIP
-#: 1.01 and 1.02, and no match past the declared size and no byte after the end.
+#: 1.01 and 1.02, and refusing a match past the declared size and leaving an extra zero
+#: literal after the end in ``unused_data``.
 IMPLODE_EARLY = 0x8000
 IMPLODE_EXACT = 0x4000
 

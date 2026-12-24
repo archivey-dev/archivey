@@ -960,28 +960,28 @@ about 6,500 Implode members in 764 archives from CDs of 1990 to 1992, 35 have on
 flag set, all by the APPNOTE rule, so few members pay for it.
 
 One of those archives, `DSKUTL11.ZIP` (`PC/UNIX` on the garbo CD, at
-`http://cd.textfiles.com/garbo/PC/UNIX/DSKUTL11.ZIP`), is from a ZIP writer of 1991 whose
-entries say Unix, version 0.7. It coded one more literal, a zero, after the last byte of
-all 17 members. In 11 of them that takes one or two whole bytes more, which `unzip` warns
-of and 7-Zip refuses. They are read as the member's end when they hold that zero literal
-and nothing after it, since nothing can hide in them. Any other byte left over is refused
-as in every method (DR-3). The CRC-32 of all 17 matches.
+`http://cd.textfiles.com/garbo/PC/UNIX/DSKUTL11.ZIP`), is from a ZIP writer of 1991
+whose entries say Unix, version 0.7. It coded one more literal, a zero, after the last
+byte of all 17 members. In 11 of them that takes one or two whole bytes more, which
+`unzip` warns of and 7-Zip refuses. They are read as the member's end when they hold
+that zero literal and nothing after it, since nothing can hide in them. Any other byte
+left over is refused as in every method (DR-3). The CRC-32 of all 17 matches.
 
-The test-only encoders in
-`tests/zip_legacy_build.py` make the fixtures, checked with `unzip` and 7-Zip 26.05;
-Commons Compress's five PKZIP archives match it in the corpus test. A partial clear
-makes no output, so no limit sees it: the decoder keeps a child count per slot and the
-set of leaves, and a clear costs the slots it frees, not a walk over the table.
-Shrink stores each slot's string as unix-compress's LZW decoder does (flat up to 256
-bytes, then links with 128-byte tails, its `_expand`), so a code is one lookup, not a
-walk up its parents; only a slot added under a free parent (an orphan) and the slots
-below it walk, since that parent slot can be taken over. That and an inline bit loop
-made it 1.5 to 1.9x faster on text and about 36x on long runs (3 to 6 MB/s on text, about
-half the unix-compress decoder's speed). The caps bound the memory: a full 13-bit table
-of long entries peaks at about 1.8 MiB (0.7 MiB when every code walked), where flat
-strings would hold about 32 MiB. `unshrink_reference` in `tests/zip_legacy_build.py`
-walks every code and scans the table at each clear; the tests check the decoder against
-it on mutated streams with long links, clears and orphans.
+The test-only encoders in `tests/zip_legacy_build.py` make the fixtures, checked with
+`unzip` and 7-Zip 26.05; Commons Compress's five PKZIP archives match it in the corpus
+test. A partial clear makes no output, so no limit sees it: the decoder keeps a child
+count per slot and the set of leaves, and a clear costs the slots it frees, not a walk
+over the table. Shrink stores each slot's string as unix-compress's LZW decoder does
+(flat up to 256 bytes, then links with 128-byte tails, its `_expand`), so a code is one
+lookup, not a walk up its parents; only a slot added under a free parent (an orphan) and
+the slots below it walk, since that parent slot can be taken over. That and an inline
+bit loop made it 1.5 to 1.9x faster on text and about 36x on long runs (3 to 6 MB/s on
+text, about half the unix-compress decoder's speed). The caps bound the memory: a full
+13-bit table of long entries peaks at about 1.8 MiB (0.7 MiB when every code walked),
+where flat strings would hold about 32 MiB. `unshrink_reference` in
+`tests/zip_legacy_build.py` walks every code and scans the table at each clear; the
+tests check the decoder against it on mutated streams with long links, clears and
+orphans.
 
 Reduce (methods 2 to 5, PKZIP 0.9x) has no end marker either, so it is ended and
 refused from a pipe the same way. Its decoder follows APPNOTE 5.2 and Info-ZIP

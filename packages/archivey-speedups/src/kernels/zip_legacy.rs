@@ -458,7 +458,8 @@ struct Implode {
     literal_tree: bool,
     /// The shortest match, which a stored length counts from.
     min_match: u32,
-    /// Refuse a last match past the size, and any byte after the end.
+    /// Refuse a last match past the size, and leave an extra zero literal after the end
+    /// in `unused`.
     exact: bool,
     trees: Option<(Option<SfTree>, SfTree, SfTree)>,
     history: Vec<u8>,
@@ -780,7 +781,8 @@ impl Dcl {
 
 /// Implode flag: the shortest match of PKZIP 1.01 and 1.02. In a bit ZIP leaves unused.
 const EARLY: u32 = 0x8000;
-/// Implode flag: refuse a last match past the size, and any byte after the end.
+/// Implode flag: refuse a last match past the size, and leave an extra zero literal
+/// after the end in `unused`.
 const EXACT: u32 = 0x4000;
 
 enum Method {
