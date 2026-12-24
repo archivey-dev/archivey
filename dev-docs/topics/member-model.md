@@ -5,8 +5,8 @@ with `None` where the archive does not say. A member is a live object: archivey 
 what it learns later, and `member_state_final` says when nothing more will change. This
 page has what callers may rely on in these records, and the rules a backend follows to
 fill them. Each field is described in its docstring in `src/archivey/types.py`, which is
-the [API reference](../../docs/api.md#members-and-archive-details). What a format puts in
-each field is on its page in [`formats/`](../formats/README.md), and `verified` is in
+the [API reference](../../docs/api.md#members-and-archive-details). What a format puts
+in each field is on its page in [`formats/`](../formats/README.md), and `verified` is in
 [`verification.md`](verification.md).
 
 ## Guarantees
@@ -30,7 +30,7 @@ each field is on its page in [`formats/`](../formats/README.md), and `verified` 
 | Guarantee | Why |
 | --- | --- |
 | A device, FIFO or socket without data is `OTHER` in every format, and extraction never creates it | An empty file in its place would hide what the archive said |
-| **An entry that has data is never hidden behind its type.** A "device" with data is a `FILE`, and a directory with data can be opened. Both are reported | [DR-25](../design-rules.md#dr-25-type-follows-the-formats-own-type-field-contradictions-are-reported-and-lose-no-bytes) |
+| **An entry that has data is never hidden behind its type.** A "device" with data is a `FILE`, and a directory with data can be opened. Both are reported. The one exception is GNU tar's own list of a directory's contents (`tar -G`), which is no file data ([`tar.md`](../formats/tar.md)) | [DR-25](../design-rules.md#dr-25-type-follows-the-formats-own-type-field-contradictions-are-reported-and-lose-no-bytes) |
 | The kind that the archive named stays readable in `extra["special_file_type"]` | The type alone no longer says it |
 | Windows junctions and links are `SYMLINK`, with `is_junction` and `is_reparse_point` | Their targets are Windows paths |
 | `link_target_unrecorded` is `True` only when the archive has no target. It is `False` for a target that could not be read | The first is a fact about the archive, the second may work with a password |
@@ -44,7 +44,7 @@ each field is on its page in [`formats/`](../formats/README.md), and `verified` 
 | It never turns `True` because something stopped: a loop that was left, a failed read, a limit, damage, a closed reader | The part that was not read could have changed the member. It can stay `False` for good |
 | It says nothing about the member's data, nor about `verified` and `diagnostics`, which can still grow | Those are answers about reading, not about the listing |
 | `replace()` returns a copy and leaves the original as it is. The copy does not follow later changes, except that a link target read through it is filled in | It is an edit, not a second view |
-| Members compare by their metadata. `hashes`, `extra`, `diagnostics` and the verification fields do not count. They cannot be hashed | Two listings of one archive are equal, whatever was read in between. A record that changes is no safe key |
+| Members compare by their metadata. `hashes`, `extra`, `diagnostics`, `link_target_member` and the verification fields do not count. A size or link target that a read fills in later does. They cannot be hashed | Checking a member should not make it a different one. A record that changes is no safe key |
 
 **Formats and names**
 
@@ -70,9 +70,10 @@ added to a directory, and the `/` that a ZIP stores after a directory link.
 `tar czf a.tar.gz .` writes `./` on every member, and reporting that would make `STRICT`
 refuse ordinary archives (maintainer, 2026-10-31).
 
-`name_encoding` names the codec when the stored bytes were not valid in the encoding they
-claim, or claim none. The field is set whether or not the matching report is kept. The two
-kinds of member that have the field and no report are in its docstring.
+`name_encoding` names the fallback codec when the stored bytes are not valid UTF-8 and
+either declare no encoding or break the one they declare. The field is set whether or
+not the matching report is kept. The two kinds of member that have the field and no
+report are in its docstring.
 
 ## 2. When data and type disagree
 
@@ -84,17 +85,17 @@ The format's own type field decides, and bytes are never lost:
 | The same with data (`zip -FI` on a pipe) | `FILE`, `MEMBER_SPECIAL_FILE_HAS_DATA` |
 | TAR device or FIFO header with a size | `CorruptionError`: the type byte is the structure, and GNU tar ignores the size |
 | TAR type byte that archivey does not know | `FILE` with data and `OTHER` without, `MEMBER_TYPE_UNKNOWN` |
-| Directory with a size, or a body where an empty one is expected | `DIRECTORY`, `MEMBER_DATA_IGNORED`. Extraction makes the directory |
+| Directory with a size, or a body where an empty one is expected | `DIRECTORY`, `MEMBER_DATA_IGNORED`. Extraction makes the directory. A GNU dumpdir has no `size` and no report |
 | ZIP or 7z entry with the reparse bit, and data that is no link | `FILE`, and `is_reparse_point` stays |
 
 `open()` reads a directory that declares data where the bytes can be decoded, checked
 like a file's. A directory with no size, an `OTHER` and an `ANTI` are usage errors.
-`stream_members()` gives a stream for the same members, except for a ZIP directory with a
-data descriptor on a pipe.
+`stream_members()` gives a stream for the same members, except for a ZIP directory with
+a data descriptor on a pipe.
 
 Several of these shapes are written by no tool we have, so their tests build them: a
-junction with its data in a ZIP, RAR5 Windows links, a TAR device, and a 7z delete marker
-where the installed `7z` cannot write one. The tests say so.
+junction with its data in a ZIP, RAR5 Windows links, a TAR device, and a 7z delete
+marker where the installed `7z` cannot write one. The tests say so.
 
 ## 3. What can still change
 
@@ -102,12 +103,15 @@ A member waits for one of three things:
 
 - **The end of the listing.** Until then a later entry can have the same name, and links
   have no target member. On a ZIP from a pipe the index comes last, so the type, the
-  mode, the owner, the comment and the times can change too. `members()`,
-  `members_report()`, `get()` and a pass that reached the end settle it.
-  `members_report_if_available()` does not, since it resolves no links.
+  name (a DOS host makes `\` a separator), the mode, the host, the owner, the comment
+  and the times can change too. `members()`, `members_report()`, `get()` and a pass that
+  reached the end settle it. `members_report_if_available()` does not, since it resolves
+  no links.
 - **A link target stored as data** (ZIP, 7z, RAR 4). The default reads it while listing.
-- **A size that only a full read finds** (`.gz`, and large members of a ZIP from macOS).
-  A read from start to end without a skip sets it.
+- **A size that only a full read finds** (`.gz`, `.bz2` and the other single files that
+  record none, and a ZIP member from macOS whose size was stored modulo 2³²). A read
+  from start to end without a skip sets it, and for that ZIP member only when the length
+  and the CRC-32 agree.
 
 A listing that ended on damage settles nothing, since the lost part could hold a later
 entry of the same name. The public description is in
@@ -115,10 +119,10 @@ entry of the same name. The public description is in
 
 ## 4. For who writes a backend
 
-- `created` and `ctime`: a format with one slot (ZIP, RAR, 7z) fills one of the two, by
-  who wrote the archive. Rock Ridge and libarchive's PAX records fill both.
-- `is_current`: mark only your own history rows (`FILE;1` in RAR and ISO). The shared pass
-  marks repeated names and leaves those rows alone.
+- `created` and `ctime`: a format with one slot (ZIP, RAR, 7z) fills at most one of the
+  two, by who wrote the archive. Rock Ridge and libarchive's PAX records fill both.
+- `is_current`: mark only your own history rows (`FILE;1` in RAR and ISO). The shared
+  pass marks repeated names and leaves those rows alone.
 - `compression` lists the methods in the order they were applied. An unknown one is
   `UNKNOWN`. RAR's own methods are `RAR` with the level.
 - `extra`: each key has a constant that carries its type (`ZipExtra.COMPRESS_TYPE`), and
