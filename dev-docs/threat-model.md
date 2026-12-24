@@ -1416,7 +1416,8 @@ entry or member, and the scan is paid before the table's final consistency check
 raise. A table whose entries each name a one-byte frame, or a file of empty members,
 costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
 (36 MB) parses in 3.36 s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s.
-Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`
+Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`, and
+the walk for 7z restarts ends there
 ([seekable-decompressor-streams](../openspec/specs/seekable-decompressor-streams/spec.md)
 §"zstd reads the Seekable Zstandard seek table", §"BGZF members are walked without
 decoding"). A zlib snapshot point holds about 40 KiB, so those entries alone could reach
