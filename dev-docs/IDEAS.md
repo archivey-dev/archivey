@@ -146,8 +146,8 @@ Each idea carries a status:
   inside a truncated archive, `TruncatedError` is the right answer, so first find out
   which sources raise it, and when.
 - **Salvage mode.** *In progress* (the OpenSpec changes `salvage-mode`,
-  `salvage-rar-search`, `salvage-7z` and `salvage-stream-segments`). The design and the
-  maintainer rulings of 2026-11-20 are in
+  `salvage-zip`, `salvage-rar-search`, `salvage-7z` and `salvage-stream-segments`). The
+  design and the maintainer rulings of 2026-11-20 are in
   [`investigations/salvage-design.md`](investigations/salvage-design.md), whose §11 says
   which steps are built. Backups are full of truncated and corrupt archives. Reads
   already return the readable prefix and then raise, and a member's data error already
