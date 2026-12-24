@@ -882,7 +882,12 @@ class _FolderChecks(DelegatingStream):
             self._gap_target = None
             if whence == io.SEEK_CUR:
                 offset, whence = max(0, due + offset), io.SEEK_SET
-        pos = self._inner.seek(offset, whence)
+        try:
+            pos = self._inner.seek(offset, whence)
+        except BaseException:
+            # It may have moved part of the way, so nothing more is in order.
+            self._pos = None
+            raise
         if pos == 0:
             self._restart()
         elif pos != self._pos:
@@ -1720,9 +1725,8 @@ class SevenZipReader(BaseArchiveReader):
         self-extractor's certificate table is not reported: ``_view`` stops before it,
         because it is identified, not unexplained (maintainer decision; see
         ``dev-docs/formats/7z.md`` §6). Any other tail of a self-extractor is reported,
-        measured from the archive's own end, except a tail that follows the program
-        resource the archive is stored in (``ProgramResources.explains``): that is the
-        rest of the program.
+        measured from the archive's own end, except the rest of the program that the
+        archive is stored in as a resource (``ProgramResources.data_after``).
         """
         fp = self._view(self._archive.end_offset)
         try:
@@ -1733,10 +1737,11 @@ class SevenZipReader(BaseArchiveReader):
             return
         archive_end = self._origin + self._archive.end_offset
         resources = self._program_resources
-        if resources is not None and resources.explains(
-            archive_end, archive_end + found
-        ):
-            return
+        if resources is not None:
+            data_at = resources.data_after(archive_end, archive_end + found)
+            if data_at is None:
+                return
+            found = data_at - archive_end
         self._diagnostics_collector.emit(
             code=DiagnosticCode.ARCHIVE_TRAILING_DATA,
             message=(

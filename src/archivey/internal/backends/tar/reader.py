@@ -66,7 +66,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, Literal, assert_never, cast
+from typing import TYPE_CHECKING, BinaryIO, Literal, assert_never
 
 from archivey.config import ArchiveyConfig
 from archivey.cost import (
@@ -162,7 +162,6 @@ from archivey.internal.streams.streamtools import (
     ReadOnlyIOStream,
     SharedView,
     SparseStream,
-    ensure_bufferedio,
 )
 from archivey.internal.streams.streamtools.binaryio import read_blocking, source_name
 from archivey.internal.streams.verification import (
@@ -1136,21 +1135,11 @@ class TarReader(BaseArchiveReader):
                 fill_arrived=not source.seekable(),
             )
             return self._owned_stream
-        if streaming and not source.seekable():
-            # The buffer fills from what has arrived, not a full 8 KiB, so a short
-            # tar on a pipe whose writer keeps it open opens at once. Its own reads
-            # still gather until they are full, as the walker needs.
-            view = cast("BinaryIO", source.arrived_view())
-            self._owned_stream = cast(
-                "BinaryIO", ensure_bufferedio(self._track_source_seeks(view))
-            )
-            return self._owned_stream
-        stream = self._track_source_seeks(source)
         if streaming:
             # Random access buffers each walk's own view instead (_new_walker).
-            self._owned_stream = cast("BinaryIO", ensure_bufferedio(stream))
+            self._owned_stream = self._buffered_forward_source(source, _WALK_BUFFER)
             return self._owned_stream
-        return stream
+        return self._track_source_seeks(source)
 
     @property
     def _plain_source_size(self) -> int | None:
@@ -1183,8 +1172,9 @@ class TarReader(BaseArchiveReader):
                 source_seekable=self._source.seekable(),
                 owner=self._nest.refusal_stamp,
             )
-        # Plain file: a read larger than the buffer rewinds the prefetched tail and
-        # returns the file's own buffer. Joining the tail on would copy the member.
+        # Plain file: with bytes buffered, a read larger than the buffer rewinds over
+        # them and returns the file's own bytes, so the member is not copied to join
+        # them. With none buffered, a read up to 64 KiB brings the next header too.
         # A codec keeps the join: rewinding it would decode the tail again.
         handle: BinaryIO = self._stream
         restarts: _DecodeThroughSkips | None = None
@@ -1195,6 +1185,7 @@ class TarReader(BaseArchiveReader):
             SharedView(handle, 0, lock=self._io_guard()),
             _WALK_BUFFER,
             rewind_oversize=not self._compressed,
+            holds_errors=self._compressed,
         )
         # Only one walk runs at a time, and a pass's member streams are closed when it
         # ends, so a walk started over replaces the last one's view.

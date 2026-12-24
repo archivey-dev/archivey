@@ -18,6 +18,7 @@ from __future__ import annotations
 import bz2
 import functools
 import io
+import lzma
 import random
 import tarfile
 from dataclasses import dataclass
@@ -46,7 +47,7 @@ from archivey.internal.backends.tar.parser import BLOCKSIZE
 from archivey.internal.streams.codecs.bzip2_blocks import BLOCK_MAGIC, find_markers
 from archivey.types import ContainerFormat
 from tests.salvage_util import SALVAGE, salvage_kwargs
-from tests.tar_build import END, block as _block, pax as _pax
+from tests.tar_build import END, block as _block, data as tar_data, pax as _pax
 
 
 def _text(size: int, seed: int) -> bytes:
@@ -1353,3 +1354,77 @@ def test_codec_damage_in_a_sparse_map_is_the_codecs_error(streaming: bool) -> No
 def test_the_walk_goes_on_past_codec_damage_in_a_sparse_map() -> None:
     names = _salvaged(_damaged_sparse_map())
     assert (names[0], names[-1]) == ("first", "last")
+
+
+class _FailsAt(io.BytesIO):
+    """A source whose read number ``fail_at`` raises ``error``; later reads work."""
+
+    def __init__(self, raw: bytes, fail_at: int, error: BaseException) -> None:
+        super().__init__(raw)
+        self.reads = 0
+        self._fail_at = fail_at
+        self._error = error
+
+    def _count(self) -> None:
+        self.reads += 1
+        if self.reads == self._fail_at:
+            raise self._error
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._count()
+        return super().read(size)
+
+    def readinto(self, buffer: bytearray | memoryview, /) -> int:  # type: ignore[override]
+        self._count()
+        return super().readinto(buffer)
+
+
+@pytest.mark.parametrize("error", [OSError("once"), KeyboardInterrupt()], ids=repr)
+def test_a_retried_tar_xz_listing_gives_the_members_past_the_damage(
+    error: BaseException,
+) -> None:
+    """A source read that fails, or Ctrl-C, while the listing works out which block is
+    damaged does not settle the answer: the listing made again finds the members after
+    the damage, with the same records as an undisturbed one."""
+    noise = random.Random(1)
+    parts = [
+        bytearray(
+            lzma.compress(
+                _block(b"q%d" % i, size=1000)
+                + tar_data(noise.randbytes(1000))
+                + (END if i == 3 else b"")
+            )
+        )
+        for i in range(4)
+    ]
+    parts[1][len(parts[1]) // 2] ^= 0xFF
+    raw = b"".join(parts)
+
+    def listing(fail_at: int) -> tuple[bool, list[str], list[str], int]:
+        source = _FailsAt(raw, fail_at, error)
+        interrupted = False
+        with open_archive(
+            source, config=SALVAGE, format=ArchiveFormat.TAR_XZ
+        ) as reader:
+            opened = source.reads
+            try:
+                report = reader.members_report()
+            except type(error):
+                interrupted = True
+                report = reader.members_report()
+            names = [member.name for member in report.members]
+            codes = [d.code.name for d in reader.diagnostics.retained]
+        return interrupted, names, codes, opened
+
+    _, names, codes, opened = listing(0)
+    if names != [f"q{i}" for i in range(4)]:
+        pytest.fail(f"an undisturbed salvage listing should give all four: {names}")
+    # Each read of the listing in turn, until the listing makes no such read.
+    fail_at = opened + 1
+    wrong = {}
+    while (result := listing(fail_at))[0]:
+        if result[1:3] != (names, codes):
+            wrong[fail_at] = result[1:3]
+        fail_at += 1
+    assert fail_at > opened + 1
+    assert not wrong

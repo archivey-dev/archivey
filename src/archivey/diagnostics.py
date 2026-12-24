@@ -839,7 +839,8 @@ class ArchiveEofContext(_JsonSafeContext):
       CPIO trailer, ``"lha"`` for an LHA archive's end byte, ``"arj"`` for an ARJ
       archive's end header (where the scan covers 64 KiB and also allows the DOS
       end-of-file byte 0x1A), ``"cab"`` for the end a cabinet's header declares (a
-      signature the header places after it is skipped), ``"xar"`` for the furthest byte
+      signature the header places after it is skipped, and so is the rest of a Windows
+      program the cabinet is stored in), ``"xar"`` for the furthest byte
       a XAR or ``.pkg`` table of contents names (a stapled notarization ticket is
       skipped) and ``"dmg"`` for the end of an encrypted DMG image's last
       encrypted block; a format plugin names its own format. ``observed_bytes`` is that
@@ -920,7 +921,7 @@ class ArchiveStructureContext(_JsonSafeContext):
     """A structure of a disk image or archive that is damaged or disagrees with
     another, which the read worked around (``ARCHIVE_STRUCTURE_INCONSISTENT``).
 
-    ``format`` is ``"dmg"`` or ``"7z"``. ``structure`` names it:
+    ``format`` is ``"dmg"``, ``"7z"`` or ``"zip"``. ``structure`` names it:
 
     - ``"code_signature"``: the UDIF code signature's range is outside the file or
       overlaps another structure. It is ignored; ``offset`` is where it says it starts.
@@ -952,6 +953,9 @@ class ArchiveStructureContext(_JsonSafeContext):
     - ``"folder_thread"``: HFS+ folders whose thread record is missing, unreadable, or
       names another parent or name than the folder record. Reported once per volume; the folder
       records decide the paths, and ``offset`` is the first such folder's catalog id.
+    - ``"end_record"`` (ZIP): the file holds two usable end of central directory
+      records, one inside the other's archive comment, so two tools can list
+      different members. ``offset`` is the one not used.
     - ``"start_header"`` (7z): the start header is zero, as 7-Zip leaves it when a
       write stops before it fills it in, so the end header was found by its position,
       as 7-Zip finds it: from the last pair of its first two bytes in the file's last
@@ -1551,10 +1555,11 @@ class NameDuplicateContext(_JsonSafeContext):
 @dataclass(frozen=True)
 class UnexpectedNameDuplicateContext(_JsonSafeContext):
     """A member has the name of an earlier member in a format whose layout gives no
-    way to repeat a name, so no writer produced it (``MEMBER_NAME_DUPLICATE_UNEXPECTED``).
+    meaning to a repeated name (``MEMBER_NAME_DUPLICATE_UNEXPECTED``).
 
-    ``format`` names the format whose rule it breaks (``"cab"`` or ``"xar"``). Names are
-    compared after normalization, as the listing presents them. The member also reports
+    ``format`` names the format whose rule it breaks (``"cab"`` or ``"xar"``). A XAR's
+    names are compared after normalization, as the listing presents them, and a
+    cabinet's by their stored bytes. The member also reports
     ``MEMBER_NAME_DUPLICATE`` with :class:`NameDuplicateContext`, which names the
     earlier member; this code adds that the format allows no repeat, and
     ``DiagnosticPolicy.STRICT`` raises on it.
@@ -2053,8 +2058,8 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deli
   another tool will extract: ``DiagnosticPolicy(raise_on=...)`` with them, or
   ``DiagnosticPolicy.PEDANTIC``, refuses what other readers may read otherwise.
   Their sibling ``MEMBER_NAME_DUPLICATE_UNEXPECTED`` is **in** the set: it reports a
-  repeated name only in a format with no way to repeat one (CAB), where no writer
-  makes the shape (maintainer, 2026-11-11).
+  repeated name only in a format that gives one no meaning (CAB, XAR), where no known
+  writer makes the shape (maintainer, 2026-11-11).
 - ``MEMBER_FOUND_BY_SCAN``, ``MEMBER_NAME_UNKNOWN``, ``MEMBER_HIDDEN``,
   ``ARCHIVE_REGION_SKIPPED`` and ``SALVAGE_UNAVAILABLE`` — recorded only when the caller
   turned salvage on, which lists past damage, and what an index leaves out, on purpose.
