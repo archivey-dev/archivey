@@ -84,7 +84,8 @@ _CASES: dict[str, tuple[Callable[[Path], Path], CostReceipt]] = {
     ),
     "directory": (
         _directory,
-        # A directory walk is a scan, not an O(1) index (review C3 / format-directory spec).
+        # A directory walk is a scan, not an O(1) index (review C3 /
+        # dev-docs/formats/directory.md).
         CostReceipt(
             ListingCost.REQUIRES_SCANNING,
             AccessCost.DIRECT,

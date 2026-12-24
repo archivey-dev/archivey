@@ -19,7 +19,7 @@ their contract on the handbook page (`dev-docs/formats/tar.md`, Guarantees).
 | `access-mode-and-cost` | Cost axes and streaming vs random-access method rules |
 | `safe-extraction` | Pull-based extraction coordinator, `OnError`, hardlink outcomes |
 | `diagnostics` | Timestamp and archive-EOF diagnostic values / policy |
-| `reader-concurrency` | `MemberStreams.CONCURRENT`, operation ownership, lock boundaries |
+| `dev-docs/topics/concurrency.md` | `MemberStreams.CONCURRENT`, operation ownership, lock boundaries |
 
 ## Requirements
 
