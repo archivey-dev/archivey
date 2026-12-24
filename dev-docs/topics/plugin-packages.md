@@ -13,8 +13,8 @@ how archivey makes sure that only the package's own code runs. To write a packag
 | --- | --- |
 | `import archivey` imports no reader and looks for no package | It stays quick, and a broken plugin cannot break it |
 | Finding packages, listing formats and asking for availability run none of a package's code | Asking what is there must be safe |
-| **A package's code runs only when a call needs it and its `FormatPolicy` allows the package**: the reader when a file of the format is opened, the probe when a file can be recognised by it only | A program that reads hostile files chooses whose code runs |
-| **Only files of the package itself run for it.** When another package, a directory on `sys.path` or an import hook could answer to the same name, the open is refused | Otherwise a policy that allows one package would allow whatever has its name |
+| **A package's code runs only when a call needs it and its `FormatPolicy` allows the package**: the reader when a file of the format is opened, the probe when a file can be recognised by it only. A probe whose format needs a library that the policy turns off does not run either | A program that reads hostile files chooses whose code runs |
+| **Only files of the package itself run for it.** When another package, a directory on `sys.path` or an import hook could answer to the same name, the open is refused. For an import hook that is added while the package itself is being imported, the refusal comes after the hook's file ran ([§4](#4-running-only-the-packages-own-files)) | Otherwise a policy that allows one package would allow whatever has its name |
 | A plugin adds and takes nothing over. A format whose name or signature is taken is refused, and an extension that is taken is left out | Installing something must not change how existing files are read |
 | A fault in one package changes nothing for the others, and never makes an unrelated call fail | One bad install must not stop a program |
 | `archivey.formats.list_providers()` and `archivey --version -v` list every package found, with what was refused and why | Otherwise "it does not work" has no answer |
@@ -69,12 +69,13 @@ An entry point in the group `archivey.plugins` names one top-level package. Its
 `archivey-manifest.toml` is read as a file of the distribution that has the entry point.
 `api` is checked first: same major version, and a minor version no higher than
 archivey's. For any other version only the names of the formats are read. In an accepted
-one an unknown key is an error, so that a typo is not lost.
+one an unknown key is an error, so that a typo is not lost. Every path to code in it
+(`handler`, `probe`) has to begin with the manifest's own package.
 
 | Outcome | When |
 | --- | --- |
 | Found | A wheel, a package inside a zip file on `sys.path`, or an editable install that adds a directory |
-| Refused | Two packages have the same top-level name, or the metadata does not say which files are the package's (an editable install through an import hook) |
+| Refused | Two packages have the same top-level name; the metadata does not say which files are the package's (an editable install through an import hook); the package has the name of archivey or of a standard library module; or it has more than one entry point, or one that names no top-level package |
 | Unreadable | No manifest, not TOML, over 1 MiB, a value of the wrong kind |
 | Incompatible | It asks for another version. Both versions are reported |
 
@@ -94,10 +95,10 @@ of a manifest is imported:
    and its lock. `importlib.util.find_spec` is never given a dotted name, because that
    runs the parent.
 
-A module that is already imported is used when it came from the listed file. One case is
-left: an import hook that is added *during* the import, by the module itself or by
-another thread. Its file is refused after it ran. A package that does this could run the
-code itself, so nothing is lost.
+A module that is already imported is used only when it came from the listed file, and
+otherwise the open is refused. One case is left: an import hook that is added *during*
+the import, by the module itself or by another thread. Its file is refused after it ran.
+A package that does this could run the code itself, so nothing is lost.
 
 ## 5. Where the tests are
 

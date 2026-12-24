@@ -25,7 +25,7 @@ install) and to limit what a hostile file can reach.
 | `faster_with` holds packages that only make reading faster. They are never in `missing` | Not having them is not a problem to report |
 | `required_source` says whether the format can be read from a pipe at all, also when a package for it is missing | A program can choose to download first, without trying |
 | `config=` counts the packages that its policy turns off as missing, and answers for a `replace=` reader. `only=`, `exclude=` and `providers=` do not change the answer; `config.formats.allows()` answers for those | What an install can do and what a call may do are two questions |
-| `check_programs=False` starts no program | A caller may not want one run |
+| `check_programs=False` starts no program and counts none as missing, so RAR answers `FULL` without `unrar` too | A caller may not want one run |
 
 **What `format=` may be**
 

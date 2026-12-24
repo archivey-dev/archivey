@@ -12,7 +12,7 @@ diagnostics). Detection never discards bytes the opener still needs.
 | --- | --- |
 | `archive-reading` | Auto-detect inside `open_archive`; caller sees events on `reader.diagnostics` |
 | `diagnostics` | Collector/budget/policy; this spec owns the open handoff |
-| `dev-docs/topics/format-support.md` | Container `MAGIC` / `EXTENSIONS` / `CONTENT_PROBES` |
+| `dev-docs/topics/plugin-packages.md` §1 | Container `MAGIC` / `EXTENSIONS` / `CONTENT_PROBES` |
 | `compressed-streams` | Codec descriptors supply stream-codec magic/probes |
 
 ## Requirements
