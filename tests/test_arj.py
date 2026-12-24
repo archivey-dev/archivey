@@ -16,7 +16,7 @@ import struct
 import zlib
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -32,6 +32,7 @@ from archivey import (
 from archivey.config import PasswordRequest
 from archivey.diagnostics import DiagnosticCode
 from archivey.exceptions import (
+    ArchiveyError,
     CorruptionError,
     EncryptionError,
     OpenError,
@@ -44,9 +45,12 @@ from archivey.formats import PasswordConfirmVerdict
 from archivey.internal.backends.arj_reader import ArjReader, _Location
 from archivey.internal.measurement import enable_measurement
 from archivey.internal.password import is_unverified_data_error
-from archivey.types import CompressionAlgorithm, CreateSystem
+from archivey.types import CompressionAlgorithm, CreateSystem, Verification
 from tests.pe_build import elf_file, pe_file
 from tests.streams_util import NonSeekableBytesIO, ShortReadBytesIO
+
+if TYPE_CHECKING:
+    from _typeshed import WriteableBuffer
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "external" / "arj_310"
 
@@ -89,6 +93,7 @@ def test_each_method_decodes(method: int) -> None:
             assert member.extra["arj.method"] in (0, method)
             assert member.create_system is CreateSystem.UNIX
             assert member.mode == 0o644
+            assert member.verified is Verification.CHECKSUM
         words = members["words.txt"]
         expected = (
             CompressionAlgorithm.ARJ_FAST if method == 4 else CompressionAlgorithm.LZH
@@ -295,6 +300,58 @@ def test_skipped_garbled_members_never_prompt() -> None:
             if member.name == "small.txt" and stream is not None:
                 assert stream.read() == b"hello arj\n"
     assert asked == ["small.txt"]
+
+
+@pytest.mark.parametrize(("size", "asked_twice"), [(3, True), (4, False)])
+def test_a_match_under_four_bytes_does_not_confirm_a_password(
+    size: int, asked_twice: bool
+) -> None:
+    plain = b"wxyz"[:size]
+    garbled = bytes(b ^ k for b, k in zip(plain, b"secret", strict=False))
+    member = {"flags": 0x01, "stored": size, "size": size, "crc": zlib.crc32(plain)}
+    out = _header(b"test.arj", file_type=2)
+    for name in (b"a", b"b"):
+        out += _header(name, file_type=0, **member) + garbled
+    asked: list[str] = []
+
+    def provider(request: PasswordRequest) -> bytes:
+        assert request.member is not None
+        asked.append(request.member.name)
+        return b"secret"
+
+    with open_archive(io.BytesIO(out + b"\x60\xea\0\0"), password=provider) as reader:
+        assert [reader.read(m) for m in reader.members()] == [plain, plain]
+    assert asked == (["a", "b"] if asked_twice else ["a"])
+
+
+@pytest.mark.parametrize("name", ["garbled.arj", "garbled_m1.arj"])
+@pytest.mark.parametrize("error", [OSError, CorruptionError])
+def test_a_source_that_fails_in_a_trial_is_not_a_wrong_password(
+    name: str, error: type[Exception]
+) -> None:
+    # A source that is a member of a damaged archive raises CorruptionError, as a
+    # decoder fed the wrong password's bytes does.
+    class Failing(io.BytesIO):
+        broken = False
+
+        def readinto(self, buffer: WriteableBuffer, /) -> int:
+            if self.broken:
+                raise error("the source went away")
+            return super().readinto(buffer)
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            if self.broken:
+                raise error("the source went away")
+            return super().read(size)
+
+    source = Failing((_FIXTURES / name).read_bytes())
+    with open_archive(source, password=["wrong", "secret"]) as reader:
+        member = reader.members()[0]
+        source.broken = True
+        with pytest.raises((OSError, ArchiveyError)) as caught:
+            reader.read(member)
+    assert not isinstance(caught.value, EncryptionError)
+    assert "the source went away" in str(caught.value)
 
 
 def test_a_cut_garbled_member_is_truncated_not_a_wrong_password() -> None:
@@ -517,6 +574,7 @@ def test_a_split_member_lists_the_sizes_of_all_its_parts() -> None:
         with reader.open(member) as stream:
             assert stream.read(11_000) == data[:11_000]
             assert stream.read() == data[11_000:]
+        assert member.verified is Verification.CHECKSUM
         assert reader.verify_all().ok
 
 
@@ -777,6 +835,90 @@ def test_a_damaged_last_part_is_corruption(damage: str) -> None:
         assert failed == ["cut"]
 
 
+@pytest.mark.parametrize(
+    "second",
+    [
+        pytest.param([(b"other", b"defg", 0x08, 3)], id="another-name"),
+        pytest.param([(b"cut", b"defg", 0x08, 2)], id="another-start"),
+        pytest.param(
+            [(b"mid", b"m", 0, 0), (b"cut", b"defg", 0x08, 3)], id="not-first"
+        ),
+    ],
+)
+def test_a_part_that_does_not_continue_the_member_is_not_joined(
+    second: list[tuple[bytes, bytes, int, int]],
+) -> None:
+    volumes = [_volume(0, (b"cut", b"abc", 0x04, 0)), _volume(1, *second, last=True)]
+    found = _partial([io.BytesIO(volume) for volume in volumes])
+    assert found.pop("mid", b"m") == b"m"
+    assert found and set(found.values()) == {TruncatedError}
+
+
+def test_two_parts_in_one_volume_are_not_joined() -> None:
+    both = _volume(0, (b"cut", b"abc", 0x04, 0), (b"cut", b"defg", 0x08, 3), last=True)
+    with open_archive(io.BytesIO(both)) as reader:
+        listed = reader.members_report().members
+    assert [(member.name, member.size) for member in listed] == [("cut", None)] * 2
+
+
+def test_a_gap_between_whole_members_shows_in_the_volume_names() -> None:
+    first = _volume(0, (b"a", b"alpha", 0, 0))
+    third = _volume(2, (b"c", b"gamma", 0, 0), last=True)
+    found = _partial([io.BytesIO(first), io.BytesIO(third)])
+    assert found == {"a": b"alpha", "c": b"gamma"}
+
+
+def test_a_next_volume_with_no_main_header_is_corruption() -> None:
+    first = _volume(0, (b"a", b"alpha", 0, 0))
+    headless = _header(b"b", file_type=0) + b"\x60\xea\0\0"
+    with (
+        open_archive([io.BytesIO(first), io.BytesIO(headless)]) as reader,
+        pytest.raises(CorruptionError, match="has no main header"),
+    ):
+        reader.members()
+
+
+def test_a_part_shorter_than_its_size_is_truncated() -> None:
+    header = _header(b"cut", file_type=0, flags=0x08, stored=2, size=5, part_start=7)
+    last = _header(b"x.a02", file_type=2) + header + b"hi" + b"\x60\xea\0\0"
+    with (
+        open_archive([io.BytesIO(part) for part in (_FIRST, _MIDDLE, last)]) as reader,
+        pytest.raises(TruncatedError, match="part 3 ends 3 bytes before"),
+    ):
+        reader.read("cut")
+
+
+def test_a_split_member_is_tried_up_to_a_part_that_confirms_the_password() -> None:
+    """The first part is 1 byte, so a wrong password with the same first letter gives
+    it right. Only the second part tells them apart."""
+    parts = [b"a", b"bcdefgh"]
+    volumes = []
+    for number, part in enumerate(parts):
+        garbled = bytes(b ^ k for b, k in zip(part, b"secretsecret", strict=False))
+        volumes.append(
+            _header(
+                b"x.a%02d" % number if number else b"x.arj",
+                file_type=2,
+                flags=0 if number else 0x04,
+            )
+            + _header(
+                b"cut",
+                file_type=0,
+                flags=0x01 | (0x08 if number else 0x04),
+                stored=len(part),
+                size=len(part),
+                crc=zlib.crc32(part),
+                part_start=number,
+            )
+            + garbled
+            + b"\x60\xea\0\0"
+        )
+    with open_archive(
+        [io.BytesIO(volume) for volume in volumes], password=["swrong", "secret"]
+    ) as reader:
+        assert reader.read("cut") == b"abcdefgh"
+
+
 def test_an_unknown_method_is_listed_and_refused() -> None:
     data = _archive((b"a.txt", b"alpha"), method=9)
     with open_archive(io.BytesIO(data)) as reader:
@@ -997,10 +1139,11 @@ def test_the_header_crc_is_a_stored_digest() -> None:
 
 
 def test_the_listing_is_a_header_walk() -> None:
-    from archivey.cost import ListingCost
+    from archivey.cost import AccessCost, ListingCost
 
     with open_archive(_FIXTURES / "method1.arj") as reader:
         assert reader.cost.listing_cost is ListingCost.REQUIRES_SCANNING
+        assert reader.cost.access_cost is AccessCost.DIRECT
 
 
 def test_a_unix_time_of_zero_is_the_epoch() -> None:
@@ -1016,6 +1159,41 @@ def test_a_unix_time_of_zero_is_the_epoch() -> None:
 def test_windows_hosts(host: int, system: CreateSystem) -> None:
     (members, _codes, _reads) = _one(_header(b"a", file_type=0, host=host))
     assert members[0].create_system is system
+
+
+def test_an_unmapped_host_is_unknown() -> None:
+    (members, _codes, _reads) = _one(_header(b"a", file_type=0, host=99))
+    assert members[0].create_system is CreateSystem.UNKNOWN
+    assert members[0].windows_attrs == 0x20
+
+
+def test_a_unix_host_keeps_a_backslash_in_a_name() -> None:
+    (members, _codes, _reads) = _one(_header(b"a\\b", file_type=0, host=2))
+    assert members[0].name == "a\\b"
+
+
+@pytest.mark.parametrize(
+    ("file_type", "expected"),
+    [
+        (0, MemberType.FILE),
+        (1, MemberType.FILE),  # text
+        (3, MemberType.DIRECTORY),
+        (4, MemberType.OTHER),  # a volume label
+        (5, MemberType.OTHER),  # a chapter label
+        (6, MemberType.OTHER),  # a Unix special file with no ``U`` header
+    ],
+)
+def test_file_types(file_type: int, expected: MemberType) -> None:
+    (members, _codes, _reads) = _one(_header(b"x", file_type=file_type))
+    assert members[0].type is expected
+    assert members[0].extra["arj.file_type"] == file_type
+    assert members[0].extra["arj.method"] == 0
+
+
+def test_an_archive_that_starts_with_a_member_header_is_corruption() -> None:
+    data = _header(b"a.txt", file_type=0) + b"\x60\xea\0\0"
+    with pytest.raises(CorruptionError, match="no main header"):
+        open_archive(io.BytesIO(data), format=ArchiveFormat.ARJ)
 
 
 def test_a_garbled_flag_marks_any_member_encrypted() -> None:

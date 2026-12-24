@@ -28,7 +28,7 @@ from typing import BinaryIO
 import pytest
 
 from archivey import ArchiveReader, ArchiveyConfig, open_archive
-from archivey.config import RarDecompressor, RarOptions, SpoolLimits
+from archivey.config import PasswordInput, RarDecompressor, RarOptions, SpoolLimits
 from archivey.exceptions import (
     ArchiveyError,
     CorruptionError,
@@ -48,6 +48,7 @@ from archivey.internal.backends.rar import (
 from archivey.internal.external import cli, unar
 from tests.conftest import requires_binary
 from tests.corruption_util import raises_corruption_not_truncation
+from tests.rar_util import member_infos, replace_password_checks
 from tests.test_unar_probe import GOOD_UNAR_EXTRACT
 
 _RAR = Path(__file__).parent / "fixtures" / "rar"
@@ -651,6 +652,39 @@ def test_empty_pipe_for_encrypted_data_is_a_password_error(
         pytest.raises(EncryptionError, match="missing or wrong"),
     ):
         archive.read("secret.txt")
+
+
+@pytest.mark.parametrize("password", ["password", lambda _: "password"])
+@requires_binary("unar")
+def test_solid_pass_checks_the_first_encrypted_member(password: PasswordInput) -> None:
+    """A provider is asked only when the pass starts ``unar``: the first member's
+    tweaked digest is still checked."""
+    data = bytearray((_RAR / "encryption_solid__.rar").read_bytes())
+    first = member_infos(bytes(data), "password")[0]
+    data[first.data_offset + first.compress_size - 16] ^= 1
+    with open_archive(io.BytesIO(data), config=_UNAR, password=password) as archive:
+        pass_ = iter(archive.stream_members())
+        _, stream = next(pass_)
+        assert stream is not None
+        with pytest.raises(CorruptionError):
+            stream.read()
+
+
+@pytest.mark.parametrize("password", [["wrong", "password"], lambda _: "password"])
+@pytest.mark.parametrize("name", ["encryption__.rar", "encryption_solid__.rar"])
+@requires_binary("unar")
+def test_password_list_without_a_password_check(
+    name: str, password: PasswordInput
+) -> None:
+    """``unar`` decodes with each candidate; the digest is keyed with the winner."""
+    data = replace_password_checks((_RAR / name).read_bytes(), "password")
+    with open_archive(io.BytesIO(data), config=_UNAR, password="password") as archive:
+        expected = [archive.read(m) for m in archive.members()]
+    with open_archive(io.BytesIO(data), config=_UNAR, password=password) as archive:
+        assert [archive.read(m) for m in archive.members()] == expected
+    with open_archive(io.BytesIO(data), config=_UNAR, password=password) as archive:
+        got = [s.read() for _, s in archive.stream_members() if s is not None]
+        assert got == expected
 
 
 @requires_binary("unar", "rar")
