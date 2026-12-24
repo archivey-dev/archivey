@@ -2,7 +2,8 @@
 
 ## Purpose
 
-TBD - created by archiving change fsspec-integration. Update Purpose after archive.
+Reading archives through fsspec: a remote source is read in planned, bounded requests,
+and `ArchiveyFileSystem` shows an archive as a read-only fsspec file system.
 
 ## Requirements
 
@@ -187,12 +188,13 @@ member under one of the archive's own symlinks SHALL be listed where extraction 
 it, through the link, and SHALL be absent when the link leads to no directory. Paths
 SHALL compare as on a case-sensitive disk, with only files and links colliding by the
 policy's collision key. On Windows the tree SHALL drop a trailing dot or space from each
-name segment and symlink target, as extraction writes them there. Behaviour that depends
-on a destination (`overwrite=`, existing files, other names its file system cannot hold,
-a disk that folds case, a link Windows keeps because it collapses `..` first), a link a
-later member makes lead out, and `filter=` are outside the tree. A hard link to a
-symlink SHALL be listed as that symlink, with its target read from the hard link's own
-directory, as extraction writes it.
+name segment and symlink target, and SHALL read a `\` in either as a separator, as
+extraction writes them there. Behaviour that depends on a destination (`overwrite=`,
+existing files, other names its file system cannot hold, a disk that folds case, a link
+Windows keeps because it collapses `..` first), a link a later member makes lead out,
+and `filter=` are outside the tree. A hard link to a symlink SHALL be listed as that
+symlink, with its target read from the hard link's own directory, as extraction writes
+it.
 
 | Operation | Behaviour |
 | --- | --- |

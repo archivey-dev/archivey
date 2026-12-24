@@ -4515,3 +4515,27 @@ def test_a_flood_of_found_headers_reads_a_plain_file_about_once() -> None:
     with open_archive(source, config=SALVAGE) as reader:
         reader.members_report()
     assert source.read_bytes < 6 * len(data), source.read_bytes / len(data)
+
+
+@pytest.mark.parametrize("cut", [0, 1, 100, 511])
+def test_a_header_across_the_edge_of_a_gap_is_found(
+    cut: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first pass searches the last bytes its window holds of an unconfirmed
+    member, and the second pass the gap before them. In an archive cut inside a
+    block, that edge falls inside a block too, and the header there is found
+    wherever it sits around the edge."""
+    monkeypatch.setattr(tar_parser, "_FORWARD_HOLD", 4096)
+    bad = bytearray(_header("bad", 3)[:BLOCKSIZE])
+    bad[100:300] = b"\x99" * 200
+    head = _member("a.txt", b"abc") + bytes(bad) + b"xyz".ljust(BLOCKSIZE, b"\0")
+    head += _header("big.bin", 1 << 20)[:BLOCKSIZE]
+    total = len(head) + 40 * BLOCKSIZE + cut
+    edge = (total - 4096) // BLOCKSIZE * BLOCKSIZE
+    for block_at in range(edge - 2 * BLOCKSIZE, edge + 3 * BLOCKSIZE, BLOCKSIZE):
+        raw = bytearray(head + b"\x99" * (total - len(head)))
+        inner = _member("inner.txt", b"hello")
+        raw[block_at : block_at + len(inner)] = inner
+        for source in (bytes(raw), gzip.compress(bytes(raw), 1)):
+            names = _list(source, salvage=True).names
+            assert names == ["a.txt", "big.bin", "inner.txt"], block_at - edge

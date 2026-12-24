@@ -656,8 +656,8 @@ class FormatSupport(Enum):
     FULL = "full"
     """The format can be read, with every optional codec and program it can use."""
     PARTIAL = "partial"
-    """Archives open and list, and members in the common methods read, but an optional
-    codec or program is missing."""
+    """Archives in the common methods open, list and read, but an optional codec or
+    program is missing."""
     NONE = "none"
     """The format cannot be read: its reader is missing, or for a single-file format,
     its only codec."""
@@ -1811,6 +1811,18 @@ class ArchiveMember:
     (``StreamCodec.checks_frames``). Only the listing's estimate of ``verifiable``
     reads it. Not part of the public contract."""
 
+    @override
+    def __getstate__(self) -> tuple[dict[str, object] | None, dict[str, object]]:
+        """The state of a pickle or a copy: the default one, a subclass's own
+        attributes included, but for ``_raw``, which belongs to the open reader and may
+        hold its locks and closures. The reader gives it back when the copy is
+        opened."""
+        attributes, slots = cast(
+            "tuple[dict[str, object] | None, dict[str, object]]",
+            object.__getstate__(self),
+        )
+        return attributes, {**slots, "_raw": None}
+
     # Mutable members are intentionally unhashable. ``@dataclass`` (``eq=True``, not
     # frozen) sets ``__hash__ = None``, which is what makes ``isinstance(m, Hashable)``
     # False. Do not add a ``__hash__`` method that raises: it makes the class claim to
@@ -2162,8 +2174,12 @@ class ArchiveInfo:
     """Archive-level comment, if the format records one."""
 
     is_encrypted: bool
-    """Header-level encryption (7z, RAR5) — not per-member encryption (see
-    ``ArchiveMember.is_encrypted``)."""
+    """Whether the list of members itself is encrypted, so that listing the archive
+    needs the password: a 7z or RAR with encrypted headers, an encrypted disk image, an
+    encrypted makeself archive. ``False`` when only members' data is encrypted, in
+    every format. To know whether any member is, ask the members, which reads the whole
+    list: ``any(member.is_encrypted for member in archive.members())``. A streaming
+    reader has no ``members()``: check each member that ``stream_members()`` yields."""
 
     is_multivolume: bool
     """Whether the archive spans multiple volumes."""

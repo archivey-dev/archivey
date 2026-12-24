@@ -452,12 +452,13 @@ Once the round is done, the PR should record what happened to every finding.
   An open thread also blocks the merge. The `main-rules` ruleset requires conversation
   resolution (maintainer, 2026-10-27), so every unresolved review thread blocks, whatever
   its tier and whoever wrote it: a 💡, 📚 or 🎉 annotation, a disproven finding, and an
-  outdated thread too. Each one gets its reply. With the GitHub connector tool, not raw
-  `gh api`, resolve what you fixed, the annotations, a split-off once its PR or issue is
-  linked, and anything the maintainer settled on the thread. Everything else, a
-  disproven, not reproduced or won't-fix finding included, stays open for the maintainer
-  to read and resolve (maintainer, 2026-11-03: a false finding can hint at another
-  problem); name each one in your summary. If a merge is refused with every thread resolved, check that the
+  outdated thread too. Each one gets its reply. Resolve what you fixed, the annotations,
+  a split-off once its PR or issue is linked, and anything the maintainer settled on the
+  thread, with the GitHub connector tool or, in a session without it, with `gh api`
+  ("Without the connector tools" below). Everything else, a disproven, not reproduced or
+  won't-fix finding included, stays open for the maintainer to read and resolve
+  (maintainer, 2026-11-03: a false finding can hint at another problem); name each one
+  in your summary. If a merge is refused with every thread resolved, check that the
   ruleset still has that requirement.
 - **Say what you did not do, and why.** Split-off and disproven findings get a line each.
 - **Attribute every settled decision to the maintainer** (§6). A bullet decided by a human
@@ -555,12 +556,13 @@ dashboard puts nothing on: it shows `rounds`, and the maintainer decides. A rech
 label you take off after Opus approved stays off.
 
 **After an approving verdict with CI green**, turn on squash auto-merge
-(`enable_pr_auto_merge`, the connector tool, not `gh pr merge` or raw `gh api`) for a
-PR whose reviews approved (on standard and deep, after the Opus pass approves; on deep,
-after a second model's review approves too), unless it is one of the few the maintainer
-merges. Decide with the tier script as the pull request's base branch has it (the same
-ref `risk-label.yml` uses), never the pull request's copy, and never from the labels
-alone (a label can be removed, and a fork's pull request gets none):
+(`enable_pr_auto_merge`, the connector tool, or its `gh api` call below; never
+`gh pr merge`) for a PR whose reviews approved (on standard and deep, after the Opus
+pass approves; on deep, after a second model's review approves too), unless it is one of
+the few the maintainer merges. Decide with the tier script as the pull request's base
+branch has it (the same ref `risk-label.yml` uses), never the pull request's copy, and
+never from the labels alone (a label can be removed, and a fork's pull request gets
+none):
 
 ```bash
 base=main  # the pull request's base branch
@@ -579,3 +581,32 @@ fixed, or the merge queue will not take the PR (the rule is in the list above). 
 you cannot resolve yet, such as an escalated question or a finding you disproved, did not
 reproduce or will not fix (the maintainer reads and resolves those), keeps the PR out of
 the queue until it is answered, which is the intent: auto-merge stays pending until then.
+
+**Without the connector tools**, resolve threads and turn on auto-merge with `gh api`
+(maintainer, 2026-12-24). In a Claude Code cloud session the calls are these; the first
+lists the threads with their comment ids:
+
+```bash
+gh api repos/archivey-dev/archivey/pulls/<PR>/ccr/review_threads
+gh api -X POST repos/archivey-dev/archivey/pulls/<PR>/ccr/comments/<comment id>/resolve
+gh api -X PUT repos/archivey-dev/archivey/pulls/<PR>/ccr/auto_merge -f merge_method=squash
+```
+
+Those `ccr` paths exist only behind that session's proxy; anywhere else they answer 404.
+Any other session (Codex, Cursor, a GitHub Actions job) uses GitHub's GraphQL API, which
+the cloud session's proxy refuses in turn. The first call lists the thread ids:
+
+```bash
+gh api graphql -F n=<PR> -f query='query($n: Int!) {
+  repository(owner: "archivey-dev", name: "archivey") { pullRequest(number: $n) {
+    id reviewThreads(first: 100) { nodes {
+      id isResolved path comments(first: 1) { nodes { body } } } } } } }'
+gh api graphql -f id=<thread id> -f query='mutation($id: ID!) {
+  resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }'
+gh api graphql -f id=<pull request id> -f query='mutation($id: ID!) {
+  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) {
+    pullRequest { number } } }'
+```
+
+What you may resolve, and which pull requests you may queue, does not change with the
+tool.

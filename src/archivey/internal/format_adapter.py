@@ -166,6 +166,7 @@ from archivey.internal.streams.streamtools import (
     OverReadError,
     ReadOnlyIOStream,
     SharedSource,
+    SharedView,
     SlicingStream,
     check_read_size,
     ensure_bufferedio,
@@ -183,7 +184,6 @@ from archivey.internal.streams.streamtools.kept import KeptBytes, read_keeping
 from archivey.internal.streams.verification import (
     SpanningCheckError,
     ask_verification_proofs,
-    drop_spanning_ceiling,
     mark_spanning_checksum,
     raise_member_level,
 )
@@ -1703,22 +1703,59 @@ class IndexedReaderAdapter(_PluginAdapter):
         plugin_source._progress_reporter = source.progress_reporter
         plugin = self._plugin
         assert isinstance(plugin, IndexedFormatHandler)
-        # What the open decodes (an index) is part of the first listing, as the first
-        # step of a sequential walk is.
-        with self._translated_errors(), self._handle_guard(), self._listing_work():
-            reader = plugin.open(plugin_source, context)
-            reader = self._resolve_returned(
-                reader,
-                key=("open",),
-                run=_call,
-                allow_provider=True,
-                method=f"{type(plugin).__name__}.open()",
+        opened: IndexedReader[Any] | None = None
+        try:
+            # What the open decodes (an index) is part of the first listing, as the
+            # first step of a sequential walk is.
+            with self._translated_errors(), self._handle_guard(), self._listing_work():
+                reader = plugin.open(plugin_source, context)
+                reader = self._resolve_returned(
+                    reader,
+                    key=("open",),
+                    run=_call,
+                    allow_provider=True,
+                    method=f"{type(plugin).__name__}.open()",
+                )
+                if not isinstance(reader, IndexedReader):
+                    self._wrong_reader(reader, "open", "an IndexedReader")
+                opened = reader
+                self._listing_cost = self._declared_listing_cost(reader)
+        except BaseException:
+            # As _close_archive closes: reader, then source. A failing close() must not
+            # replace the error being raised.
+            try:
+                if opened is not None:
+                    with suppress(Exception), self._handle_guard():
+                        opened.close()
+            finally:
+                shared.close()
+            raise
+        self._indexed = opened
+        self._MEMBER_LIST_UPFRONT = self._listing_cost is ListingCost.INDEXED
+        return opened
+
+    def _declared_listing_cost(self, reader: IndexedReader[Any]) -> ListingCost:
+        """The reader's ``listing_cost``, checked: it goes into the public receipt, and
+        decides whether a peek may list the members."""
+        name = type(reader).__name__
+        # A reader written for archivey 0.6 may still say ``False`` here. Ignoring it
+        # would report the default, ``INDEXED``, and let a peek run its whole scan.
+        # Looked up without the reader's own ``__getattr__``, which may answer any name.
+        if inspect.getattr_static(reader, "member_list_upfront", None) is not None:
+            raise _plugin_bug(
+                TypeError(
+                    f"{name} sets member_list_upfront, which archivey no longer reads: "
+                    f"set listing_cost to a ListingCost instead"
+                )
             )
-        if not isinstance(reader, IndexedReader):
-            self._wrong_reader(reader, "open", "an IndexedReader")
-        self._indexed = reader
-        self._MEMBER_LIST_UPFRONT = reader.member_list_upfront
-        return reader
+        cost: object = reader.listing_cost
+        if not isinstance(cost, ListingCost):
+            raise _plugin_bug(
+                TypeError(
+                    f"{name}.listing_cost is {type(cost).__name__}, not a ListingCost"
+                )
+            )
+        return cost
 
     def _marked_view(self, start: int, length: int | None) -> BinaryIO:
         """``ReaderSource.view``: a view of the shared source, marked with its span
@@ -1736,11 +1773,7 @@ class IndexedReaderAdapter(_PluginAdapter):
     @override
     def _cost(self, info: ReaderArchiveInfo) -> CostReceipt:
         return CostReceipt(
-            listing_cost=(
-                ListingCost.INDEXED
-                if self._indexed.member_list_upfront
-                else ListingCost.REQUIRES_SCANNING
-            ),
+            listing_cost=self._listing_cost,
             access_cost=AccessCost.SOLID if info.is_solid else AccessCost.DIRECT,
             stream_capability=StreamCapability.SEEKABLE,
             solid_block_count=None,
@@ -2032,6 +2065,7 @@ def _outer_copy(member: ArchiveMember) -> ArchiveMember:
     # The inner listing settled the target (an empty one it reported): the outer
     # listing does not look for it in the data, nor report it again.
     copy._link_target_resolved = member._link_target_resolved
+    copy._link_target_absent = member._link_target_absent
     copy._name_fallback_reported = member._name_fallback_reported
     copy._superseded_by_name = member._superseded_by_name
     return copy
@@ -2180,7 +2214,9 @@ class _NestedData(io.RawIOBase):
         # whole (bytes after its compressed stream, say) was reported then.
         self._quiet = collector.archive_reports_muted if repeat else nullcontext
         # The inner archive, when its reader reads with random access (a view of a
-        # seekable source): it can open the member again while the walk is inside it.
+        # seekable source): it can open the member again while the walk is inside it,
+        # and a walk that passes the data decodes nothing for it. ``None`` when the
+        # inner reader reads forward through the data.
         self.nest = nest
         self._collector = collector
         self._first = first
@@ -2194,12 +2230,6 @@ class _NestedData(io.RawIOBase):
         """Attach what the inner reader attaches from now on to ``member`` instead:
         the listed member, for data read again (``_reopen_nested``)."""
         self._outer = member
-
-    @property
-    def on_demand(self) -> bool:
-        """Whether the data reads the inner archive only when read, so the outer walk
-        moves past it without draining it, as a ``data_on_demand`` reader's."""
-        return self.nest is not None
 
     @property
     def inner(self) -> ArchiveMember:
@@ -2244,9 +2274,10 @@ class _NestedData(io.RawIOBase):
 
 
 def _on_demand(data: object) -> bool:
-    """Whether a span's ``data`` reads its archive only when read
-    (:attr:`_NestedData.on_demand`)."""
-    return isinstance(data, _NestedData) and data.on_demand
+    """Whether the outer walk moves past a span's ``data`` without draining it, as past
+    a ``data_on_demand`` reader's: an inner reader gets past its own members, from a
+    pipe too, also past one it cannot decode."""
+    return isinstance(data, _NestedData)
 
 
 class _OpenNest:
@@ -2502,6 +2533,7 @@ class _Decoded:
         "index",
         "name",
         "on_demand",
+        "opens_again",
         "prefix",
         "size",
         "stream",
@@ -2521,9 +2553,11 @@ class _Decoded:
         on_demand: bool = False,
     ) -> None:
         self.stream = stream
-        # The data reads its archive only when read (an inner reader with random
-        # access, ``_NestedData.on_demand``): the walk moves past it undrained.
+        # The walk moves past the data undrained (``_on_demand``).
         self.on_demand = on_demand
+        # The member is in an inner archive whose reader has random access
+        # (``_OpenNest``): a seek back opens it again there.
+        self.opens_again = False
         self.checked = checked
         # The span's digests as (name, expected): a rewalk must state the same ones.
         self.digests = _digest_values(digests)
@@ -2983,14 +3017,18 @@ class SequentialReaderAdapter(_PluginAdapter):
                 )
             return
         if self._streaming:
-            # On a pipe, the buffer fills from what has arrived, so a short archive
-            # whose writer keeps the pipe open opens at once (TAR's rule).
-            raw = source if source.seekable() else cast(BinaryIO, source.arrived_view())
             if source.seekable():
                 self._walk_start = source.tell()
-            self._owned_stream = cast(
-                BinaryIO, ensure_bufferedio(self._track_source_seeks(raw))
-            )
+                # A view: it goes back to its own place after an inner archive's reader
+                # moved the source (``_layer_forward``).
+                raw: BinaryIO = SharedView(
+                    self._track_source_seeks(source), lock=nullcontext()
+                )
+            else:
+                # On a pipe, the buffer fills from what has arrived, so a short archive
+                # whose writer keeps the pipe open opens at once (TAR's rule).
+                raw = self._track_source_seeks(cast(BinaryIO, source.arrived_view()))
+            self._owned_stream = cast(BinaryIO, ensure_bufferedio(raw))
         else:
             self._shared = SharedSource(source, wrap_handle=self._seek_handle_wrapper())
 
@@ -3245,19 +3283,29 @@ class SequentialReaderAdapter(_PluginAdapter):
             skip,
             functools.partial(self._decompress_layer, walk, layer),
         )
-        shared = layer.shared
-        if seekable and shared is not None and not layer.drawn:
+        shared, base = layer.shared if seekable else None, 0
+        if self._walk_start is not None and not layer.drawn:
+            # A streaming walk over a file: its own stream is a view of the source too.
+            assert self._source is not None
+            shared = SharedSource(self._source, wrap_handle=self._seek_handle_wrapper())
+            base = self._walk_start
+            # The inner reader read those bytes: the walk does not read them again.
+            layer.forward._pass_view_fn = stream.seek
+        if shared is not None and not layer.drawn:
             # The archive's own bytes on a seekable source: an inner archive a
             # reader takes (``ForwardStream.take``, ``_view_of_taken``) reads a view of
-            # them, so its reader can go back (maintainer ruling, 2026-11-22).
+            # them, so its reader can go back (maintainer ruling, 2026-11-22). In one
+            # streaming pass too: a decoder that fails then gives every byte before the
+            # damage, as with random access.
             def view(offset: int, n: int) -> BinaryIO | None:
                 size = shared.size
-                if size is None or offset + n > size:
+                if size is None or base + offset + n > size:
                     return None
-                return shared.view(offset, n)
+                return shared.view(base + offset, n)
 
             layer.forward._view_fn = view
-            layer.forward._seek_fn = stream.seek
+            if self._walk_start is None:
+                layer.forward._seek_fn = stream.seek
         return layer
 
     def _decompress_layer(
@@ -3460,7 +3508,12 @@ class SequentialReaderAdapter(_PluginAdapter):
                 self._listing_decoded = None
                 with self._translated_errors(member.name), guard:
                     self._leave_decoded(decoded)
-                prefix += decoded.consumed
+                data = span.data if isinstance(span, MemberSpan) else None
+                passed = decoded.consumed
+                if isinstance(data, _NestedData) and data.nest is None:
+                    # The inner reader reads past what the caller left.
+                    passed = max(passed, decoded.size or 0)
+                prefix += passed
                 with boundary, guard:
                     span = self._walk_next(walk, winners=self._listing_walk.winners)
                 continue
@@ -3495,47 +3548,16 @@ class SequentialReaderAdapter(_PluginAdapter):
         if size is not None and codec.tell() == size:
             codec.read(1)
 
-    def _raise_members_the_codec_checked(self) -> None:
-        """Raise every listed file to ``CHECKSUM`` once the walk ends at the end of an
-        outer codec whose whole-stream checksum matched (a ``.cpio.gz`` trailer).
+    @override
+    def _outer_codec(self) -> BinaryIO | None:
+        return self._codec_stream
 
-        That checksum covers every decoded byte, so a member whose data is a slice of
-        those bytes is checked, read or not. Data a reader decodes itself
-        (``MemberSpan.data``) or a layer it starts with ``ForwardStream.decompress``
-        is decoded again from those bytes, so it is left to its own reads. A walk
-        cut short raises nothing. When the walk ended without that proof because a
-        frame has no check, the members marked as covered fall to what their own
-        reads reach (``drop_spanning_ceiling``). When the codec has a check and the
-        walk did not reach it, most likely because the archive ends early, that is
-        treated as damage: they keep the ceiling and are failures of every later
-        ``verify_all()`` (``_note_spanning_unreachable``).
-        """
-        codec = self._codec_stream
-        if codec is None:
-            return
-        proofs = ask_verification_proofs(codec)
-        if not (proofs.ended and proofs.content):
-            if proofs.frame_unchecked or not proofs.content_possible:
-                # A frame with no check: no read of this archive can check every
-                # byte, so the members marked as covered fall to what their own
-                # reads reach. That is the format, not damage.
-                for member in self._listed:
-                    drop_spanning_ceiling(member, Verification.LENGTH)
-            else:
-                # The check exists but this walk did not reach it, most likely
-                # because the archive ends early. Treated as damage: the ceiling
-                # stays and the covered members are failures of verify_all().
-                self._note_spanning_unreachable("codec", self._listed, None)
-            return
-        self._spanning_check_ran("codec")
-        for member in self._listed:
-            if self._codec_covers(member):
-                raise_member_level(member, Verification.CHECKSUM, Verification.CHECKSUM)
-
+    @override
     def _codec_covers(self, member: ArchiveMember) -> bool:
-        """Whether ``member``'s data is a slice of the outer codec's decoded bytes,
-        which that codec's whole-stream checksum covers: not in a later segment of a
-        damaged stream."""
+        """As the base says, and not in a later segment of a damaged stream. Data a
+        reader decodes itself (``MemberSpan.data``) or a layer it starts with
+        ``ForwardStream.decompress`` is decoded again from the codec's bytes, so it is
+        left to its own reads."""
         record = member._raw
         outer = self._owned_stream if self._streaming else self._shared
         segments = self._salvage_segments
@@ -3740,6 +3762,9 @@ class SequentialReaderAdapter(_PluginAdapter):
                 span.digests,
                 on_demand=_on_demand(data),
             )
+            decoded.opens_again = (
+                isinstance(data, _NestedData) and data.nest is not None
+            )
         forward = layer.forward
         if unlocked is PasswordConfirmVerdict.CONFIRMED and member.is_encrypted:
             # The walk unlocked the member's data with a confirmed password.
@@ -3754,32 +3779,73 @@ class SequentialReaderAdapter(_PluginAdapter):
             and member.link_target is None
             and not member._link_target_resolved
         ):
-            self._read_link_target(member, decoded, forward, length, index)
+            self._read_link_target(member, record, index)
         return member
 
     def _read_link_target(
-        self,
-        member: ArchiveMember,
-        decoded: _Decoded | None,
-        forward: ForwardStream,
-        length: int,
-        index: int,
+        self, member: ArchiveMember, record: _Span, index: int
     ) -> None:
         """Set a symlink's target from its data, for a format that stores it there
-        (``SequentialReader.link_target_in_data``), or report it too long."""
-        if decoded is not None:
+        (``SequentialReader.link_target_in_data``), or report it too long or damaged."""
+        decoded = record.decoded
+        target = b""
+        too_long = decoded is None and record.length > MAX_LINK_TARGET_BYTES
+        if not too_long:
             with self._translated_errors(member.name), self._handle_guard():
-                target = read_exact(decoded, MAX_LINK_TARGET_BYTES + 1)
-            if len(target) > MAX_LINK_TARGET_BYTES:
-                self._emit_link_target_too_long(member, member_id=index)
-            else:
-                member.link_target = target.decode("utf-8", errors="surrogateescape")
-        elif length > MAX_LINK_TARGET_BYTES:
+                target = (
+                    record.layer.forward.read_exact(record.length)
+                    if decoded is None
+                    else read_exact(decoded, MAX_LINK_TARGET_BYTES + 1)
+                )
+        if too_long or len(target) > MAX_LINK_TARGET_BYTES:
             self._emit_link_target_too_long(member, member_id=index)
+            return
+        damage = self._link_target_damage(member, record, target)
+        if damage is None:
+            # The kernel's CPIO writer counts the target's ending NUL in its size. No
+            # target ends in one, so the NULs at the end are the writer's.
+            member.link_target = target.rstrip(b"\0").decode(
+                "utf-8", errors="surrogateescape"
+            )
+        elif record.unlocked is PasswordConfirmVerdict.INCONCLUSIVE:
+            reason, message = self._locked_link_target_report(
+                member, unverified_data_error(damage.raw_message)
+            )
+            self._emit_link_target_unavailable(
+                member,
+                reason=reason,
+                message=message,
+                target_in_archive=True,
+                member_id=index,
+            )
         else:
-            with self._translated_errors(member.name), self._handle_guard():
-                target = forward.read_exact(length)
-            member.link_target = target.decode("utf-8", errors="surrogateescape")
+            self._report_unreadable_link_target(member, damage, member_id=index)
+
+    def _link_target_damage(
+        self, member: ArchiveMember, record: _Span, target: bytes
+    ) -> CorruptionError | None:
+        """What the checks of a member's data say about ``target``, a symlink's whole
+        data: the span's digests, and the listed size when a reader decoded it."""
+        expected = record.expected if record.expected is not None else member.hashes
+        size = member.size if record.decoded is not None else None
+        if not expected and not record.custom and size is None:
+            return None
+        parts = self._member_parts(
+            io.BytesIO(target),
+            member.name,
+            # Counted where it was read, by the walk.
+            track_output=False,
+            expected_hashes=expected or None,
+            expected_size=size,
+            custom_digests=record.custom,
+        )
+        try:
+            # The hasher can be the plugin's own.
+            with self._handle_guard(), self._member_stream(parts) as stream:
+                stream.read()
+        except CorruptionError as exc:
+            return exc
+        return None
 
     @override
     def _pass_reads_through_walk(self) -> bool:
@@ -3880,7 +3946,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                         suggest_install=False,
                         # A seek back decodes the members before this one again too,
                         # except in an inner archive that opens the member again.
-                        min_redecode_bytes=0 if decoded.on_demand else decoded.prefix,
+                        min_redecode_bytes=0 if decoded.opens_again else decoded.prefix,
                     )
             elif self._decoded_in_place(decoded):
                 # No handle lock: see ``_SpanWindow`` below.

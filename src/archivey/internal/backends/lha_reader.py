@@ -45,6 +45,7 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Protocol
 
+from archivey.cost import ListingCost
 from archivey.diagnostics import (
     ArchiveEofContext,
     DiagnosticCode,
@@ -658,7 +659,7 @@ class LhaReader(_Headers, IndexedReader[_Location]):
     """One open LHA archive."""
 
     # LHA has no index: listing reads each header and seeks past its member's data.
-    member_list_upfront = False
+    listing_cost = ListingCost.REQUIRES_SCANNING
 
     def __init__(self, source: ReaderSource, context: ReaderContext) -> None:
         source = _payload(source)
