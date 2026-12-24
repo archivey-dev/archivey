@@ -88,7 +88,9 @@ and RAR5, in random access and in a streaming pass.
 **Reading data, with and without a program**
 
 Which program runs, and what it must be, is in `packaging-and-extras` ("RAR data uses
-RARLAB unrar only"). | Guarantee | Why |
+RARLAB unrar only").
+
+| Guarantee | Why |
 | --- | --- |
 | A stored member that is not encrypted is read from the archive itself, with no program, also when it is split between volumes or lies in a solid archive | Its bytes are there. A program would have to be installed, and in a solid archive would decode all that comes before |
 | A stored, encrypted member in one part (RAR 2.9 and later) is decrypted by archivey when `cryptography` is installed. Otherwise the program reads it, and with neither, the `PackageNotInstalledError` names both. The bytes are checked against the member's own checksum in both cases | The same: the bytes are there. When it is split, each part is encrypted on its own, and the program reads it |
