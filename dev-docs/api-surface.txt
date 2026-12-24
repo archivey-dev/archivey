@@ -1689,6 +1689,15 @@ function archivey.formats.unix_member_type(mode: int, *, has_data: bool) -> tupl
 module archivey.speedups
 class archivey.speedups.BlockDecompress(Protocol)
 init archivey.speedups.BlockDecompress(*args, **kwargs)
+class archivey.speedups.BrotliDecompressor(Protocol)
+init archivey.speedups.BrotliDecompressor(*args, **kwargs)
+method archivey.speedups.BrotliDecompressor.close(self) -> None
+method archivey.speedups.BrotliDecompressor.decompress(self, data: bytes | bytearray | memoryview, max_length: int = -1) -> bytes
+property archivey.speedups.BrotliDecompressor.eof: bool
+property archivey.speedups.BrotliDecompressor.needs_input: bool
+property archivey.speedups.BrotliDecompressor.unused_data: bytes
+class archivey.speedups.BrotliFactory(Protocol)
+init archivey.speedups.BrotliFactory(*args, **kwargs)
 class archivey.speedups.Crc16(Protocol)
 init archivey.speedups.Crc16(*args, **kwargs)
 class archivey.speedups.LzhDecompressor(Protocol)
@@ -1728,7 +1737,7 @@ method archivey.speedups.LzxDecompressor.set_output_size(self, output_size: int,
 property archivey.speedups.LzxDecompressor.total_out: int
 class archivey.speedups.LzxFactory(Protocol)
 init archivey.speedups.LzxFactory(*args, **kwargs)
-alias archivey.speedups.SpeedupName = Literal['adc', 'crc16_arc', 'lzfse', 'lzh', 'lzo1x', 'lzvn', 'lzw', 'lzx', 'zip_legacy']
+alias archivey.speedups.SpeedupName = Literal['adc', 'brotli', 'crc16_arc', 'lzfse', 'lzh', 'lzo1x', 'lzvn', 'lzw', 'lzx', 'zip_legacy']
 class archivey.speedups.ZipLegacyDecompressor(Protocol)
 init archivey.speedups.ZipLegacyDecompressor(*args, **kwargs)
 method archivey.speedups.ZipLegacyDecompressor.close(self) -> None

@@ -480,7 +480,8 @@ class OptionalLibrary(OpenName):
     INFLATE64: ClassVar[OptionalLibrary] = core_name("inflate64")
     """Deflate64 members in ZIP and 7z."""
     BROTLI: ClassVar[OptionalLibrary] = core_name("brotli")
-    """Brotli streams and 7z members."""
+    """Brotli streams and 7z members. archivey-speedups decodes them too, and is used
+    first when installed: turn off both to refuse Brotli."""
     LZ4: ClassVar[OptionalLibrary] = core_name("lz4")
     """LZ4 streams and 7z members."""
     BACKPORTS_ZSTD: ClassVar[OptionalLibrary] = core_name("backports.zstd")
@@ -508,10 +509,11 @@ class OptionalLibrary(OpenName):
     installed."""
     ARCHIVEY_SPEEDUPS: ClassVar[OptionalLibrary] = core_name("archivey_speedups")
     """``archivey-speedups``: archivey's own Rust decoders, faster and safer than the
-    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd, in a child process), and,
-    in place of Python decoders, CAB's LZX, Unix ``compress`` (``.Z``), LZO, 7z's BCJ2,
-    ARM64 and RISC-V filters, traditional ZIP encryption, the CRC-16 of LHA archives,
-    and the LZFSE and LZVN of DMG images. The results are the same either way."""
+    ones it runs otherwise: PPMd in 7z and ZIP (else pyppmd, in a child process), Brotli
+    (else brotli), and, in place of Python decoders, CAB's LZX, Unix ``compress``
+    (``.Z``), LZO, 7z's BCJ2, ARM64 and RISC-V filters, traditional ZIP encryption, the
+    CRC-16 of LHA archives, and the LZFSE and LZVN of DMG images. The results are
+    the same either way."""
 
 
 BackendKindStr = Literal["reader", "codec", "library", "program"]

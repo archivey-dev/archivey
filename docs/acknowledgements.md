@@ -63,6 +63,8 @@ Archivey itself needs no third-party package. Optional packages add formats and 
 [Install](install.md) says which extra brings in which:
 
 - **[pyppmd](https://github.com/miurahr/pyppmd):** PPMd compression in 7z and ZIP.
+- **[brotli-decompressor](https://github.com/dropbox/rust-brotli-decompressor):** the Brotli
+  decoder inside archivey-speedups, a Rust port of Google's.
 - **[ppmd-rust](https://github.com/hasenbanck/ppmd-rust):** the PPMd decoder inside
   archivey-speedups, a Rust port of 7-Zip's.
 - **[inflate64](https://github.com/miurahr/inflate64):** Deflate64 in ZIP and 7z.

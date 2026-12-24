@@ -349,7 +349,9 @@ _NEVER_IMPORTED = textwrap.dedent(
     del sys.modules["brotli"]
     from archivey import ArchiveyConfig, FormatPolicy, PackageNotInstalledError
     from archivey import open_stream
-    config = ArchiveyConfig(formats=FormatPolicy(exclude_libraries={{"brotli"}}))
+    # archivey-speedups decodes Brotli too.
+    off = {{"brotli", "archivey_speedups"}}
+    config = ArchiveyConfig(formats=FormatPolicy(exclude_libraries=off))
     try:
         open_stream(io.BytesIO(data), format="br", config=config).read()
     except PackageNotInstalledError as exc:
