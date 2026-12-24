@@ -5,7 +5,7 @@ or a compression format, or replace one of archivey's readers for a call. The pl
 parses, and archivey does everything a caller sees: names, limits, checks, passwords,
 extraction. The interface is experimental: any release may change it. What a plugin has
 to do, and what each call does, is in [the guide](../../docs/adding-a-format.md) and in
-the docstrings of `src/archivey/formats.py`, and only there. This page has what the
+the docstrings of `src/archivey/formats.py`. This page has what the
 program that uses a plugin may rely on, and how archivey's side works. How an installed
 package is found is on a page of its own, `dev-docs/topics/plugin-packages.md`.
 
@@ -16,10 +16,10 @@ package is found is on a page of its own, `dev-docs/topics/plugin-packages.md`.
 | Guarantee | Why |
 | --- | --- |
 | A format or codec that was added works in the same calls as a built-in one: `open_archive`, `open_stream` (a codec), `detect_format`, `format_availability`, the format lists, `format=` and the command line | The program needs no second way to read |
-| **Adding a plugin does not change how a file that archivey reads is recognised.** Its signature or probe counts only when nothing of archivey's matched with the same or more confidence, its names and extensions may not be taken, and a probe that raises counts as no match, except for `MemoryError` and `OSError`. One thing does change: a `.gz` or other compressed file that holds a format of the plugin is then that format, not one compressed file | One plugin must not break reading for the whole program |
+| **A plugin never takes a file that archivey recognises by an exact signature.** Its signature or probe counts only when nothing of archivey's matched with the same or more confidence. A file that archivey knows only by weaker evidence can go to a plugin whose signature matches: an old TAR without the `ustar` mark, an archive found by the scan behind other data, a file known by its extension. Its names and extensions may not be taken, and a probe that raises counts as no match, except for `MemoryError` and `OSError`. One thing does change: a `.gz` or other compressed file that holds a format of the plugin is then that format, not one compressed file | One plugin must not break reading for the whole program |
 | Names are normalized and checked, limits are applied, and links and extraction are handled as for a built-in format. Member data is held to the size and the checksums that the plugin gives | The rules that keep a hostile archive harmless must not depend on who wrote the reader |
 | **A plugin's own code is trusted.** It runs in the caller's process, and no limit of archivey covers what its parser does by itself. `FormatPolicy(providers=)` chooses whose code runs | archivey can check only what it is handed |
-| `password=` works as for a built-in format: the same order of passwords, the same errors, and one prompt for each part. A plugin that takes no passwords is named in a `PASSWORD_ARGUMENT_UNUSED` report when a password is given. A callback that was given is then never called, and not reported | The user is asked in the same way, whoever wrote the reader |
+| `password=` works as for a built-in format: the same order of passwords, the same errors, and one prompt for each part. A plugin that takes no passwords is named in a `PASSWORD_ARGUMENT_UNUSED` report when a password is given. A callback given as `password=` is not called, and not reported | The user is asked in the same way, whoever wrote the reader |
 | An archive read inside another by `open_nested` has no limits of its own. Its members, memory and decoded bytes count with those of the archive that the caller opened, its reports go to that archive's reader, and it may be at most 8 levels below the outermost one | Nesting must not be a way around a limit |
 | `FormatPolicy(replace=)` changes one call and is checked when the policy is built. Detection stays archivey's own | A replacement is something the caller asked for by name |
 | `format_info.provider` says who ships the reader, and it is `None` for a plugin that was registered without a name. For a replaced format it stays archivey's | A program can show it, or decide on it |
