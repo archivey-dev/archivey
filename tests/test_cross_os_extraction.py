@@ -2443,7 +2443,9 @@ def test_a_symlink_the_platform_refuses_keeps_a_directory_link_it_would_replace(
     (dest / "d").mkdir(parents=True)
     os.symlink("d", dest / "a")
     monkeypatch.setattr(
-        extraction, "_is_windows_directory_link", lambda st: stat.S_ISLNK(st.st_mode)
+        extraction,
+        "_is_windows_directory_link",
+        lambda path, st: stat.S_ISLNK(st.st_mode),
     )
 
     def no_symlinks(*_args: object, **_kwargs: object) -> None:
@@ -2491,7 +2493,9 @@ def test_a_file_link_replacing_a_directory_link_lands_by_rename(
     one renamed into place."""
     _record_symlinks(monkeypatch)
     monkeypatch.setattr(
-        extraction, "_is_windows_directory_link", lambda st: stat.S_ISLNK(st.st_mode)
+        extraction,
+        "_is_windows_directory_link",
+        lambda path, st: stat.S_ISLNK(st.st_mode),
     )
     real_replace = os.replace
 

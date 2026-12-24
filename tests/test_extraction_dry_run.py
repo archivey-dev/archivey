@@ -33,6 +33,7 @@ from archivey.cli.main import main
 from archivey.config import ExtractionLimits
 from archivey.exceptions import ExtractionError, NameCollisionError
 from archivey.internal import dry_run as dry_run_module
+from archivey.internal.windows_reparse import is_junction
 from archivey.terminal import display_path
 from archivey.types import AbortOn, ExtractionStatus, OverwritePolicy
 from tests.conftest import CPYTHON, case_sensitive
@@ -199,7 +200,7 @@ def _snapshot(root: Path) -> dict[str, tuple[object, ...]] | None:
         for name in (*dirnames, *filenames):
             path = Path(parent) / name
             st = path.lstat()
-            if path.is_symlink():
+            if path.is_symlink() or is_junction(st):
                 detail: object = os.readlink(path)
             elif path.is_dir():
                 detail = None
