@@ -279,13 +279,15 @@ on the handbook page, and general ones in `dev-docs/design-rules.md`.
   and deep that approval includes the Opus pass, and on deep a second model's review too
   (maintainer, 2026-11-22). The exceptions are of two kinds:
   - **Approved first, then an agent merges:** a public name removed or a top-level one
-    added (`design-rules.md` DR-12a), a config default, and a behaviour change users
-    would notice. The maintainer approves the change itself, in a message, on a decision
-    card or in a plan they accepted. After that an agent merges the PR like any other
-    (maintainer, 2026-12-22). The PR body's Decisions section says which approval it is,
-    with its date and place, and the agent that merges reads the approval itself, not
-    only that line. An approval covers what it named: ask again about anything the PR
-    changes beyond it. With no approval yet, the PR waits for one.
+    added (`design-rules.md` DR-12a), a config default, a behaviour change users would
+    notice, and a ruling of theirs reversed. The maintainer approves the change itself,
+    in a message, on a decision card or in a plan they accepted. After that an agent
+    merges the PR like any other (maintainer, 2026-12-22). The PR body's Decisions
+    section says which approval it is, with its date and place, and an agent reads the
+    approval itself, not only that line, before the PR can merge: the review when it can
+    open it, otherwise the agent that addresses the review, which says so in a reply. An
+    approval covers what it named: ask again about anything the PR changes beyond it.
+    With no approval yet, the PR waits for one.
   - **The maintainer merges:** a release, what a workflow may do (its permissions,
     secrets, triggers or actions, a new workflow, a required check or a job dropped from
     a `needs:` list), which PRs skip the external review, a defended property dropped or
@@ -296,13 +298,13 @@ on the handbook page, and general ones in `dev-docs/design-rules.md`.
   maintainer merges this one"). It cannot see an approval, so for the first kind the
   approval outranks the line and the `merge: maintainer` label. The review lists what a
   script cannot see (a behaviour change, a reversed ruling) in its maintainer decisions
-  block, unless it is already approved. Size alone is not a reason: a large diff merges
-  like any other.
+  block, unless it is approved and the approval was read. Size alone is not a reason: a
+  large diff merges like any other.
 - `main` refuses a merge while any review thread is open, so every thread needs its
   reply and its resolution first (`address-review-findings` §7). Standing rule from the
   maintainer (2026-11-03): an agent resolves each thread whose finding it fixed, right
-  after its "Fixed in" reply, and turns on squash auto-merge for a PR the tier lets an
-  agent merge once its review approves and CI is green (the PR dashboard also does this
+  after its "Fixed in" reply, and turns on squash auto-merge for a PR an agent may merge
+  (above) once its review approves and CI is green (the PR dashboard also does this
   at `next: merge`), never on a PR labelled `hold`, which waits for a later release
   until the maintainer takes the label off. Use the GitHub connector tools
   (`resolve_review_thread`, `enable_pr_auto_merge`); a session without them does these

@@ -577,12 +577,15 @@ decisions block names a decision `AGENTS.md` §Decide or ask keeps for the maint
 look at each decision listed (`AGENTS.md` §Working with the maintainer, "Pull
 requests"):
 
-- **A public name, a config default or a behaviour change the maintainer already
-  approved**, in a message, on a decision card or in a plan they accepted: an agent
-  merges (maintainer, 2026-12-22). Read the approval itself and check that it covers
-  what the pull request changes; the pull request's own word is not enough. Name it in
-  the PR body's Decisions section with its date and place. If a round stopped for a
-  decision that this answers, say so in a reply and add the `review` label again.
+- **A public name, a config default, a behaviour change or a reversed ruling the
+  maintainer already approved**, in a message, on a decision card or in a plan they
+  accepted: an agent merges (maintainer, 2026-12-22). Read the approval itself and check
+  that it covers what the pull request changes; the pull request's own word is not
+  enough. Name it in the PR body's Decisions section with its date and place. If a round
+  listed the change as "approved, not opened from here", or stopped for a decision that
+  the approval answers, reply on the PR: what was approved, when and where, that you
+  read it there, and that it covers the change. Then add the `review` label again. If
+  you cannot open it either, or it does not cover the change, ask (§6).
 - **The same without an approval:** ask for one (§6), and wait.
 - **Anything else listed**, such as a release file or a workflow's permissions: the
   maintainer merges.

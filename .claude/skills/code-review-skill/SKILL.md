@@ -411,17 +411,21 @@ default change users would see, a public concept no merged plan settled, a rever
 ruling of theirs, a weakened defence the threat model still claims, a weakened gate (a
 job dropped from `CI gate`'s `needs:`), or any other call `AGENTS.md` §Decide or ask
 keeps for the maintainer. A new internal subsystem, a refactor, a process or review-rule
-change is not one: an agent merges those. **A change the maintainer has already approved
-is not one either** (maintainer, 2026-12-22): when the PR body names the approval with
-its date and place, and what it describes covers the change, do not ask again and do not
-ask who merges. An agent merges that PR, also when the tier script prints "merge: the
-maintainer merges this one" for a public name or a config default. Write in block 1
-which approval you relied on, or "ruling not verified (card)" when you cannot open it,
-and list here only what the PR changes beyond it. Put a question here only when
-`AGENTS.md` §Decide or ask keeps it for the maintainer; any other call goes in block 2
-with your recommendation, for the implementer to make and record. Routine
-"please add a test for X" fixes belong in block 2. Nothing to decide → `None.` Do not
-invent filler questions, and do not drop a real decision gap to keep the section empty.
+change is not one: an agent merges those. **A public name, a config default, a behaviour
+change users would notice or a reversed ruling that the maintainer has already approved
+is not one either** (maintainer, 2026-12-22), once the approval has been read at its
+source and covers the change. You read it when it is a comment or review of theirs on
+GitHub, or a plan merged in the repo; name it in block 1. An approval in a chat or on a
+card you cannot open: list the change here in one line, as "approved on <date>
+in <place>, not opened from here", so that the PR stops. It is not a question to the
+maintainer. An agent that can open the approval reads it and replies on the PR
+(`address-review-findings` §7), and the next round accepts that reply. A weakened
+defence, a weakened gate and everything else `AGENTS.md` has the maintainer merge stay
+here even when approved. Put a question here only when `AGENTS.md` §Decide or ask keeps
+it for the maintainer; any other call goes in block 2 with your recommendation, for the
+implementer to make and record. Routine "please add a test for X" fixes belong in
+block 2. Nothing to decide → `None.` Do not invent filler questions, and do not drop a
+real decision gap to keep the section empty.
 
 Posting for a split implementor/maintainer workflow: blocks 1–2 go on the PR; if you also
 chat with the maintainer, send **block 3 packets only** unless they ask for the full
