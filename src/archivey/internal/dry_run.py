@@ -3,7 +3,7 @@ into for real, and the translation of every path it reports back to the caller's
 
 The copy starts empty and is filled from dest as the pass goes (``DryRun.bring_in``):
 each entry of dest that a member's path, link target or hardlink source names is copied
-in before the pass looks at it, a file as an empty file and a symlink as a symlink.
+in before the pass looks at it, a file as an empty file and a link as a link.
 dest itself is only read.
 
 ``ExtractionCoordinator`` is the only user. Its ``run`` enters :func:`scratch_for` and
@@ -36,7 +36,12 @@ from archivey.internal.filters import (
 )
 from archivey.internal.logs import extraction as logger
 from archivey.internal.long_paths import long_path, plain, plain_os_error
-from archivey.internal.windows_reparse import entry_is_junction, is_junction
+from archivey.internal.windows_reparse import (
+    create_junction,
+    entry_is_junction,
+    is_junction,
+    is_link,
+)
 from archivey.types import ArchiveMember, ExtractionPolicy, ExtractionResult, MemberType
 
 # Prefix of the private scratch directory a dry run extracts into. Removed when the run
@@ -90,7 +95,8 @@ def scratch_tree(
     root: Path,
 ) -> tuple[tuple[tuple[str, bool], ...], tuple[tuple[str, str], ...]] | None:
     """Every entry under ``root``, as (its path relative to ``root`` with ``/``
-    separators, whether it is a directory and not a symlink), and every symlink, as
+    separators, whether it is a directory and not a link), and every link (a symlink,
+    or a Windows junction, which only the copy of one of dest's can be), as
     (that path, its target), each sorted; ``None`` when part of the tree could not be
     read.
 
@@ -113,9 +119,10 @@ def scratch_tree(
                 for entry in entries:
                     path = Path(plain(entry.path))
                     rel = path.relative_to(root).as_posix()
-                    is_dir = entry.is_dir(follow_symlinks=False)
+                    linked = _is_link(entry)
+                    is_dir = not linked and entry.is_dir(follow_symlinks=False)
                     found.append((rel, is_dir))
-                    if entry.is_symlink():
+                    if linked:
                         links.append((rel, plain(os.readlink(long_path(entry.path)))))
                     elif is_dir:
                         pending.append(path)
@@ -262,9 +269,9 @@ def _clear_files(directory: str) -> list[str]:
             for entry in entries
         ]
     subdirs = []
-    for name, is_dir, is_link in listed:
+    for name, is_dir, linked in listed:
         path = _entry_path(directory, name)
-        if is_link:
+        if linked:
             # ``rmdir`` removes a junction or a symlink to a directory, ``unlink`` a
             # symlink to anything else; neither touches what it points to.
             if is_dir:
@@ -570,7 +577,10 @@ class DryRun:
         ):
             top = tuple(
                 sorted(
-                    (entry.name, entry.is_dir(follow_symlinks=False))
+                    (
+                        entry.name,
+                        not _is_link(entry) and entry.is_dir(follow_symlinks=False),
+                    )
                     for entry in entries
                     if entry.name not in copied or entry.name in ours
                 )
@@ -709,11 +719,12 @@ class DryRun:
             except (OSError, ValueError):  # missing, or a name the OS does not take
                 kept = 1
                 continue
-            if stat.S_ISDIR(st.st_mode):
+            linked = is_link(path, st)
+            if stat.S_ISDIR(st.st_mode) and not linked:
                 current = path
                 ends_on_directory = True
                 continue
-            if not stat.S_ISLNK(st.st_mode):
+            if not linked:
                 kept = 1
                 continue
             hops += 1
@@ -859,20 +870,22 @@ class DryRun:
 
     def _copy_in(self, source: Path, path: Path) -> None:
         """Create at ``path`` a copy of ``source``, an entry of dest: a directory, with
-        its entries left for later; an empty file with the file's mode; or a symlink
-        with its target, rewritten as ``target_on_disk`` rewrites a link member's.
+        its entries left for later; an empty file with the file's mode; or a link with
+        its target (``_copy_link``), rewritten as ``target_on_disk`` rewrites a link
+        member's.
 
         A directory's copy gets the owner's read, write and search bits added to its
         mode (``_dir_copy_mode``). Anything that is not a directory or a symlink (a
         FIFO, a device) is copied as an empty file, as the pass treats each such entry
-        as a file. So is a symlink the OS will not create (Windows without the
-        privilege). An entry that cannot be copied at all (it went away, the scratch
+        as a file. So is a link the OS will not create (a symlink on Windows without
+        the privilege). An entry that cannot be copied at all (it went away, the scratch
         filesystem is full, its name is too long there) is left out, so the pass
         meets nothing there, as it does in a directory that cannot be listed."""
         try:
             st = os.lstat(long_path(source))
-            if stat.S_ISLNK(st.st_mode) or is_junction(st):
-                if not self._copy_link(source, path):
+            linked = is_link(source, st)
+            if linked:
+                if not self._copy_link(source, st, path):
                     open(long_path(path), "xb").close()
             elif stat.S_ISDIR(st.st_mode):
                 os.mkdir(long_path(path))
@@ -892,21 +905,33 @@ class DryRun:
                 elif os.path.lexists(long_path(path)):
                     os.unlink(long_path(path))
             return
-        self._copies[path] = _Copy(source, made.st_ino, stat.S_ISDIR(made.st_mode))
+        # ``lstat`` calls the copy of a junction a directory too.
+        is_dir = not linked and stat.S_ISDIR(made.st_mode)
+        self._copies[path] = _Copy(source, made.st_ino, is_dir)
 
-    def _copy_link(self, source: Path, path: Path) -> bool:
-        """Create at ``path`` a symlink with ``source``'s target; whether it was
-        made."""
+    def _copy_link(self, source: Path, st: os.stat_result, path: Path) -> bool:
+        """Create at ``path`` a link with the target of ``source`` (``st`` its
+        ``lstat``); whether it was made. A junction is copied as a junction, which
+        needs no privilege, and as a symlink where the scratch filesystem refuses
+        one, or its target is not a path on a drive (``junction_reparse_data``)."""
         try:
-            target = plain(os.readlink(long_path(source)))
+            target = self.target_on_disk(plain(os.readlink(long_path(source))))
+            if is_junction(st):
+                try:
+                    create_junction(path, target)
+                except OSError as exc:
+                    plain_os_error(exc)
+                    logger.debug("Dry run could not make a junction: %s", exc)
+                else:
+                    return True
             os.symlink(
-                self.target_on_disk(target),
+                target,
                 long_path(path),
                 target_is_directory=os.path.isdir(long_path(source)),
             )
         except OSError as exc:
             plain_os_error(exc)
-            logger.debug("Dry run copies symlink %r as a file: %s", str(source), exc)
+            logger.debug("Dry run copies link %r as a file: %s", str(source), exc)
             return False
         return True
 

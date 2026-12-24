@@ -2486,6 +2486,10 @@ class XzDecoder(BaseDecoder):
     table holds.
     """
 
+    # The hand-off moved ``inner``, so the count of the bytes fed no longer says where
+    # it stands (``DecompressorStream._read_feed_slice``).
+    moved_source = False
+
     def __init__(
         self,
         engine: _XzState | _XzBlockResume | _XzSegmentResume,
@@ -2720,6 +2724,7 @@ class XzDecoder(BaseDecoder):
         point = self._handoff
         self._handoff = None
         self._inner.seek(point.compressed_offset)
+        self.moved_source = True
 
         frame_checks = self.frame_checks
         assert frame_checks is not None  # set in __init__
@@ -2766,17 +2771,19 @@ class XzDecoder(BaseDecoder):
             return None
         if self._resolved:
             return self._failed_unit
-        self._resolved = True
         unit: FailedUnit | None = getattr(self._engine, "failed", None)
         if unit is None:
+            self._resolved = True
             return None
         if isinstance(self._engine, _XzState):
             # Its offsets count from the file, ``origin`` included.
             unit = unit.moved(-self._origin, 0)
         unit = unit.moved(0, self._engine_origin)
         if unit.pending and unit.check is not None:
+            # Reads the source: a read that raises leaves the question open.
             unit = self._settle(unit)
         self._failed_unit = unit
+        self._resolved = True
         return unit
 
     def _settle(self, unit: FailedUnit) -> FailedUnit:

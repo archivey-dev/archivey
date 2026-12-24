@@ -105,7 +105,8 @@ another thread's `close()` can cause once every declared byte was delivered.
 
 A handler reaches past `Exception` only when an interrupt must not skip what it does:
 releasing a resource (cleanup and re-raise), reaping a process or marking an object closed
-before raising (error combination, e.g. `ProcessOutputStream.close`), or keeping the
-exception out of C++ (the trap). All three hand the interrupt back. None swallows
+before raising (error combination, e.g. `ProcessOutputStream.close`), marking a decoder
+that must not be called again (`DecompressorStream._after_failure`), or keeping the
+exception out of C++ (the trap). All of them hand the interrupt back. None swallows
 `KeyboardInterrupt`, `SystemExit` or `MemoryError`, and a new `BaseException` handler that
 would needs its reason stated in the code.

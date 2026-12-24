@@ -1,6 +1,6 @@
 """Random access in bzip3: every block is a seek point, and the block headers are an index.
 
-``seekable-decompressor-streams`` §"bzip3 uses its blocks". Each block decodes on its own
+``dev-docs/formats/bzip3.md`` §2.1. Each block decodes on its own
 and its header gives its compressed and decoded size, so a forward read records each
 block's start, and on a source that can seek the headers are walked without decoding.
 The walk is trusted like the xz and lzip indexes (threat-model O17).
