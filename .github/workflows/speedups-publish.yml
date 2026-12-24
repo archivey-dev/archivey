@@ -107,9 +107,10 @@ env:
   PACKAGE: packages/archivey-speedups
 
 # GitHub names a skipped job by the text of its `name`, with expressions unread. The
-# quoted names below (`${{ 'scope' }}`) are plain names for a job that runs; for one
-# that a text edit's run skips they differ from it, so the skipped check does not
-# replace, and hide, the result of the real one.
+# `${{ github.event.unset }}` below is a field no event has, so it adds nothing to the
+# name of a job that runs; one that a text edit's run skips keeps it in its name, so the
+# skipped check does not replace, and hide, the result of the real one. (A constant
+# expression, `${{ 'scope' }}`, does not work: GitHub reads that one.)
 jobs:
   # Which wheels a run builds. A pull request that changes neither the package nor how
   # this file builds and tests it cannot change a wheel: what it can break is that a
@@ -118,7 +119,7 @@ jobs:
   # skipped. They are ten jobs, macOS among them, and the organization runs 20 jobs at
   # once, shared with the merge queue. Every other run, and a diff git cannot read, builds everything.
   scope:
-    name: ${{ 'scope' }}
+    name: scope${{ github.event.unset }}
     # Every other job needs this one, so they are all skipped with it.
     if: >-
       github.event.action != 'edited'
@@ -165,7 +166,7 @@ jobs:
           echo "legs=$(jq -c . <<< "$LEGS")" >> "$GITHUB_OUTPUT"
 
   rust-checks:
-    name: ${{ 'cargo fmt, clippy and test' }}
+    name: cargo fmt, clippy and test${{ github.event.unset }}
     needs: scope
     if: needs.scope.outputs.full == 'true'
     runs-on: ubuntu-latest
@@ -273,7 +274,7 @@ jobs:
           if-no-files-found: error
 
   sdist:
-    name: ${{ 'sdist' }}
+    name: sdist${{ github.event.unset }}
     needs: scope
     if: needs.scope.outputs.full == 'true'
     runs-on: ubuntu-latest
@@ -326,7 +327,7 @@ jobs:
     # archivey's own tests of the code that uses the kernels (the switch, the decoder
     # child, the plugin helper, the CAB, 7z and .Z call sites), with the Linux x86_64
     # wheel installed. The main CI does not install the package, so there they skip.
-    name: ${{ 'archivey''s tests with the wheel' }}
+    name: archivey's tests with the wheel${{ github.event.unset }}
     needs: wheels
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -354,7 +355,7 @@ jobs:
           tests/test_sevenzip_riscv.py tests/test_lha.py tests/test_arj.py
           tests/test_zip_reduce_dcl.py tests/test_zip_legacy_methods.py
   check:
-    name: ${{ 'distribution metadata' }}
+    name: distribution metadata${{ github.event.unset }}
     needs: [wheels, sdist]
     runs-on: ubuntu-latest
     timeout-minutes: 10
