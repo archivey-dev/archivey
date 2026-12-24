@@ -54,7 +54,7 @@ from archivey.exceptions import (
     TruncatedError,
     exception_detail,
 )
-from archivey.internal.backends.rar.rar5 import load_vint
+from archivey.internal.backends.rar.rar5 import RAR5_VINT_MAX_BYTES, load_vint
 from archivey.internal.backends.rar.synthetic import (
     _RAR3_ENDARC,
     _RAR3_ENDARC_FLAGS,
@@ -226,10 +226,10 @@ def _rar5_extra_without_hash(extra: bytes) -> bytes:
         except CorruptionError:
             break  # no size, so no next record
         end = body + size
-        try:
-            kind, _ = load_vint(extra[body:end], 0)
-        except CorruptionError:
-            kind = None
+        head = extra[body : min(end, body + RAR5_VINT_MAX_BYTES)]
+        # A vint ends at its first byte under 0x80. Looked for rather than caught: a
+        # crafted area can hold an unreadable record per byte.
+        kind = load_vint(head, 0)[0] if any(byte < 0x80 for byte in head) else None
         if kind != _RAR5_EXTRA_HASH:
             out += extra[q:end]
         q = end
