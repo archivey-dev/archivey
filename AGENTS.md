@@ -277,18 +277,27 @@ on the handbook page, and general ones in `dev-docs/design-rules.md`.
   review-rule and merge-rule edits included (maintainer, 2026-12-16: "let's change it so
   you can merge everything unless it's something I actually care about"). On standard
   and deep that approval includes the Opus pass, and on deep a second model's review too
-  (maintainer, 2026-11-22). The maintainer merges only what they care about: a change
-  users would notice (a public name removed or a top-level one added, `design-rules.md`
-  DR-12a; a config default; a defended property dropped or cut down, or a non-guarantee
-  accepted; a new runtime dependency), a release, and what a workflow may do (its
-  permissions, secrets, triggers or actions, a new workflow, a required check or a job
-  dropped from a `needs:` list). The tier command's `merge:` line says which, run from
-  the base branch's copy as `address-review-findings` §7 shows ("merge: the maintainer
-  merges this one"). So does a decision a script cannot see that §Decide or ask keeps
-  for the maintainer (a user-visible behaviour change, a reversed ruling of theirs),
-  which the review lists in its maintainer decisions block. New public names that a plan
-  the maintainer already merged settles (the plugin platform plan, for one) are an
-  agent's merge. Size alone is not a reason: a large diff merges like any other.
+  (maintainer, 2026-11-22). The exceptions are of two kinds:
+  - **Approved first, then an agent merges:** a public name removed or a top-level one
+    added (`design-rules.md` DR-12a), a config default, and a behaviour change users
+    would notice. The maintainer approves the change itself, in a message, on a decision
+    card or in a plan they accepted. After that an agent merges the PR like any other
+    (maintainer, 2026-12-22). The PR body's Decisions section says which approval it is,
+    with its date and place, and the agent that merges reads the approval itself, not
+    only that line. An approval covers what it named: ask again about anything the PR
+    changes beyond it. With no approval yet, the PR waits for one.
+  - **The maintainer merges:** a release, what a workflow may do (its permissions,
+    secrets, triggers or actions, a new workflow, a required check or a job dropped from
+    a `needs:` list), which PRs skip the external review, a defended property dropped or
+    cut down, a non-guarantee accepted, and a new runtime dependency.
+
+  The tier command's `merge:` line names those of both kinds that a script can see, run
+  from the base branch's copy as `address-review-findings` §7 shows ("merge: the
+  maintainer merges this one"). It cannot see an approval, so for the first kind the
+  approval outranks the line and the `merge: maintainer` label. The review lists what a
+  script cannot see (a behaviour change, a reversed ruling) in its maintainer decisions
+  block, unless it is already approved. Size alone is not a reason: a large diff merges
+  like any other.
 - `main` refuses a merge while any review thread is open, so every thread needs its
   reply and its resolution first (`address-review-findings` §7). Standing rule from the
   maintainer (2026-11-03): an agent resolves each thread whose finding it fixed, right
