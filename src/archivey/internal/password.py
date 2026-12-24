@@ -330,7 +330,7 @@ class _PasswordCandidates:
                     "back into archivey from the provider."
                 )
             # Another thread's provider call is running: wait for it rather than
-            # refuse, so callbacks stay serialized (reader-concurrency).
+            # refuse, so callbacks stay serialized (topics/concurrency.md).
             while self._provider_owner is not None:
                 self._provider_turn.wait()
             self._provider_owner = (me, token)

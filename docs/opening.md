@@ -3,8 +3,8 @@
 ## What you can open
 
 `open_archive` takes a path, a binary file object or a folder. A folder opens like an archive of the
-files inside it. For a 7z, RAR or ARJ archive split into several volumes, the path of any one of
-them is enough, and archivey finds the others. If it can't find them by name, such as volumes you
+files inside it. For a 7z, RAR, ARJ or CAB archive split into several volumes, the path of any one
+of them is enough, and archivey finds the others. If it can't find them by name, such as volumes you
 hold as open file objects, you can pass a list of them, in order. A ZIP split by 7-Zip into
 `.zip.001`, `.zip.002` and so on opens the same way. So does any archive cut into pieces named
 `.part1`, `.part2` and so on, as `split` or a download site leaves it: `lean.tar.gz.part01` through

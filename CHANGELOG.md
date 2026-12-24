@@ -64,6 +64,10 @@ line. How to write the entry: see
 - ARJ volume sets (`.arj`, `.a01`, `.a02` …) open from any one volume, or from a list of
   them, as one archive, with the files split across volumes joined. One volume of a set
   opened without the others now raises `TruncatedError` once its files are listed.
+- A Microsoft cabinet split over several files opens from any one of them, or from a
+  list of them, as one archive, where it raised `UnsupportedFeatureError`. archivey
+  finds the others by the names in the cabinets' headers. With one missing, the files
+  present are listed and `TruncatedError` names it.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
