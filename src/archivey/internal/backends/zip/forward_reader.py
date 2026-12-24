@@ -129,6 +129,7 @@ from archivey.internal.password_confirm import (
     PasswordConfirmVerdict,
     attempt_with_confirm,
 )
+from archivey.internal.salvage import emit_salvage_unavailable
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     MemberStreamParts,
@@ -2026,6 +2027,17 @@ class ZipForwardReader(ZipReader):
     def _open_index(
         self, source: ArchiveSource, start_offset: int, end_offset: int | None
     ) -> None:
+        if self._salvage_mode.enabled:
+            # The search reads back to a found member's data, which a source that
+            # reads forward only cannot give.
+            self._salvage_mode.enabled = False
+            if not self._salvage_mode.repeat:
+                emit_salvage_unavailable(
+                    self._diagnostics_collector,
+                    archive_name=self._archive_name,
+                    format_name=ArchiveFormat.ZIP.display_name,
+                    reason="forward_only_reader",
+                )
         self._fp = None
         self._walker = LocalHeaderWalk(source, offset=0, find_start=True)
         # ``end_offset`` is not used: detection reports no payload end for a source

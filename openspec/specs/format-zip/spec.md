@@ -52,7 +52,7 @@ ended by its own end code (these four by the package `archivey-legacy-formats`, 
 `[recommended]`), and extended codecs when their backends are
 installed: Deflate64 (method 9, via `[recommended]`/`inflate64`), ZSTD (method 93, and
 20 from APPNOTE 6.3.7), PPMD (method 98, ZIP PPMd8 framing via
-`[recommended]`/`pyppmd`). A missing optional backend SHALL raise
+`archivey-speedups` or `[recommended]`/`pyppmd`). A missing optional backend SHALL raise
 `PackageNotInstalledError`. An unknown/unsupported method id SHALL
 raise `UnsupportedFeatureError`. `format_availability(ZIP)` SHALL report FULL
 when every optional ZIP member codec is installed, else PARTIAL with the missing
@@ -252,11 +252,10 @@ cannot find its end SHALL be passed by the same scan for its descriptor on its s
 bytes, with no key. The scan starts at the last 4 MiB the decode read and counts the
 bytes before them into the size it matches; a decode that read more than that past the
 data's end leaves the descriptor behind the scan's start, and the pass SHALL then end
-with the scan's error. A bit-3 PPMd member is decoded in a child process, like every
-PPMd member, except under `process_isolation=NONE`, which SHALL decode it in-process,
-fed in pieces. Several
-password candidates SHALL be confirmed on a kept prefix of the member's data
-(`archive-reading`, "A unit read once").
+with the scan's error. A bit-3 PPMd member that `pyppmd` decodes runs in a child
+process, like every such PPMd member, except under `process_isolation=NONE`, which SHALL
+decode it in-process, fed in pieces. Several password candidates SHALL be confirmed on a
+kept prefix of the member's data (`archive-reading`, "A unit read once").
 
 `stream_members()` SHALL yield each member with what its local header gives: `mode`,
 `create_system` and `comment` are `None`, `uid` and `gid` are `None` even when the local
@@ -685,14 +684,15 @@ Each member SHALL be what its local header says, as a pipe read lists it before 
 directory: no `mode`, `create_system` or comment; a bit-3 member takes its CRC and
 sizes from its data descriptor, and a read checks the data against them. A member whose
 data the file cuts, or whose descriptor the walk does not find, SHALL be listed last,
-and reading it SHALL raise the walk's error. `ArchiveInfo.member_count` SHALL be
-`None`. With no member before the walk's error, `open_archive` SHALL raise it. A walk
-that meets more local headers than `max_members` SHALL stop there and the archive
-SHALL open; the listing then raises `ResourceLimitError` as when the directory's
-entries cross the limit: a streaming pass, from a file as from a pipe, yields the
-members before it first, and a random-access listing lists none.
-After that streaming pass, `members_report_if_available()` SHALL return `None`, as for
-a pipe read.
+and reading it SHALL raise the walk's error. A member whose local signature alone is
+damaged SHALL be listed and passed as a forward read passes it.
+`ArchiveInfo.member_count` SHALL be `None`. With no member before the walk's error,
+`open_archive` SHALL raise it. A walk that meets more local headers than `max_members`
+SHALL stop there and the archive SHALL open; the listing then raises
+`ResourceLimitError` as when the directory's entries cross the limit: a streaming pass,
+from a file as from a pipe, yields the members before it first, and a random-access
+listing lists none. After that streaming pass, `members_report_if_available()` SHALL
+return `None`, as for a pipe read.
 
 Two shapes read differently from a pipe, which decodes each member as it passes:
 
@@ -725,6 +725,7 @@ Both write the same files.
 | Cut where the directory starts | Three members listed and read, then `TruncatedError` naming the end after 3 members |
 | Cut inside the directory, or right before the end record | Three members, then `TruncatedError`: the stream ends inside the central directory |
 | Cut inside the third member's data | Three members, then `TruncatedError` naming member #2, which its read raises too; the first two read |
+| Cut where the directory starts, the second member's local signature damaged | Three members, then `TruncatedError`; the second one's read raises `CorruptionError` |
 | Cut inside the second local header | One member, then `TruncatedError` naming local header #1 |
 | `JUNK` where the directory should start | Three members, then `CorruptionError`: the bytes after member #2 are not a ZIP header |
 | `JUNK` after a whole directory, where the end record should be | Three members, then `CorruptionError` naming the bytes after the central directory |
@@ -1198,3 +1199,47 @@ file does.
 - **THEN** the pass ends at the second member with an error, as it did before this
   rule (`UnsupportedFeatureError` for a STORED member, `CorruptionError` "no data
   descriptor after member #1" for a compressed one); a file read still lists all five
+
+### Requirement: Salvage mode lists the ZIP members nothing else accounts for
+
+In salvage mode a ZIP read from a seekable source SHALL list, besides the default's
+members, each local header in the bytes that no listed member, the central directory or
+the end records account for: past damage, in front of or after the listed archive, or
+between its members. A listed member accounts for its local header, data and data
+descriptor; one whose data nothing confirms, or whose offset points at no local header,
+accounts for its header alone or for nothing. A header counts when it passes the checks
+detection makes and fits in those bytes.
+
+A found member SHALL be what its local header says, as in a ZIP with no end record, and
+be listed in data order among the others. It SHALL be `confirmed` when a ZIP record that
+may follow a member comes after its data (for bit 3, after a data descriptor that states
+the distance from its start), when its data ends where the searched bytes do, or when
+stored data matches its CRC-32. The search SHALL go on after a confirmed member and
+inside any other. A bit-3 member with no such descriptor SHALL be listed with no size,
+and its read SHALL raise `CorruptionError`. No read of a found member SHALL run into the
+next header found or the bytes a listed member accounts for.
+
+When the default's listing raises, or a directory entry's local header cannot be read,
+found members SHALL carry `MEMBER_FOUND_BY_SCAN` with `method="header_search"`; else
+`MEMBER_HIDDEN` with `method="unlisted_header"`. A found copy of a listed member's name
+SHALL be current only when the listed copy that would be current cannot be read. Found
+members SHALL count against `max_members`, and their names and extra fields against
+`max_metadata_bytes`. `ArchiveInfo.member_count` SHALL be `None`.
+
+An archive the default refuses at open for damage SHALL open when it holds a local
+header anywhere; its listing SHALL end in that error.
+
+#### Scenario: ZIP salvage
+
+| Archive, salvage on | Expected |
+| --- | --- |
+| Intact, every byte in a member, the directory or the end records | As without salvage; no salvage code |
+| Intact, with other bytes that hold no local header | As without salvage, plus one `ARCHIVE_REGION_SKIPPED` per range |
+| An entry deleted from the directory alone | Listed in its place and read, `MEMBER_HIDDEN`; nothing raised |
+| A ZIP appended to another | Both archives' members; a name in both is current in the appended one |
+| A stored member that is itself a ZIP | Its own members are not listed |
+| No directory, one local header zeroed | The members after it with `MEMBER_FOUND_BY_SCAN`, then the default's error |
+| An entry whose offset points at no header, or whose data overlaps the next member | Its read fails; a header found under its name is the current copy |
+| Two listed copies of a name, the last unreadable, no copy found | The last stays current, as without salvage |
+| Bit-3 member found, its descriptor destroyed | Listed with `size=None`, `confirmed=False`; its read raises; the members after it read |
+| Local headers overlapping under long names, `max_metadata_bytes` crossed | `ResourceLimitError` |

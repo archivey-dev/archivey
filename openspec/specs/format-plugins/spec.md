@@ -635,15 +635,14 @@ passed to `ReaderContext.decompress()`, the caller's `DecoderLimits`, and, durin
 detection probe only, the probe's output bound. For a ZIP member it SHALL also carry the
 member's method number (`method_id`) and general-purpose flags (`method_flags`), and
 `input_runs_on` SHALL be true where the input goes on after a member whose size the
-reader does not know.
-After `register_codec()`, archivey SHALL read the format as a single compressed file,
-around a TAR, around each sequential plugin format registered before or after it, in
-`open_stream()` and in `ReaderContext.decompress()`, and `detect_format`,
-`format_availability`, the format lists and `format=` SHALL know it. The decoder's
-output SHALL be held to the decoder limits and the ratio guard, and its end of data
-SHALL follow the rules of the built-in one-stream codecs (truncation, zero padding,
-further streams by magic, trailing data). `FormatPolicy(providers=)` SHALL bar the codec
-unless it lists its provider.
+reader does not know. After `register_codec()`, archivey SHALL read the format as a
+single compressed file, around a TAR, around each sequential plugin format registered
+before or after it, in `open_stream()` and in `ReaderContext.decompress()`, and
+`detect_format`, `format_availability`, the format lists and `format=` SHALL know it.
+The decoder's output SHALL be held to the decoder limits and the ratio guard, and its
+end of data SHALL follow the rules of the built-in one-stream codecs (truncation, zero
+padding, further streams by magic, trailing data). `FormatPolicy(providers=)` SHALL bar
+the codec unless it lists its provider.
 
 #### Scenario: a registered codec
 
