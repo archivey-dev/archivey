@@ -1386,7 +1386,10 @@ commands and full tables does the same, at about 2 µs an input byte
 chunks costs about 360 ns an input byte where a forward read walks its blocks for block
 points (restart points, random access), one Python step per chunk header, against
 liblzma's near-instant decode; a walk kept only to raise members from block checks gives
-up on such a stream (`_XzBlockWalker._chunk`). A file cut into many tiny units costs
+up on such a stream (`_XzBlockWalker._chunk`). The walk that looks for restarts in a 7z
+LZMA2 folder costs the same Python step per chunk header, but gives up once chunks
+average under 256 packed bytes ([7z restart rules](formats/7z.md#restart-rules)), so it
+costs at most about 6 ns a packed byte. A file cut into many tiny units costs
 calls, not bytes, under `ProcessIsolation.NATIVE_DECODERS`, where each decoder call is a
 round trip to the child. A plain decode makes about one call per 64 KiB of input. A
 concatenated stream (gzip members, bzip2 or xz streams, zstd or lz4 frames) opens a new

@@ -3,9 +3,11 @@ reset before the member, not at the folder's first byte."""
 
 from __future__ import annotations
 
+import contextlib
 import io
 import random
 from collections.abc import Iterator
+from itertools import pairwise
 from typing import BinaryIO, cast
 
 import pytest
@@ -87,24 +89,45 @@ def test_a_restart_past_the_kept_decoder_is_used(archive: bytes) -> None:
     assert decoded == 11 * _SIZE - _restart(11 * _SIZE) + _SIZE
 
 
-def test_reading_in_order_reads_no_chunk_headers(
+def test_reading_in_order_reads_each_chunk_header_once(
     archive: bytes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    walks: list[int] = []
+    walks: list[tuple[int, int]] = []
     real = lzma2_restarts._walk_on
 
     def spy(walk, source: BinaryIO, target: int):
-        walks.append(target)
-        return real(walk, source, target)
+        found = real(walk, source, target)
+        walks.append((walk.compressed, found.compressed))
+        return found
 
     monkeypatch.setattr(lzma2_restarts, "_walk_on", spy)
     with open_archive(io.BytesIO(archive)) as reader:
         for name in _NAMES:
             reader.read(name)
-        assert walks == []
+        assert walks
+        assert all(a[1] == b[0] for a, b in pairwise(walks))
+        before = len(walks)
         reader.read(_NAMES[6])
-        reader.read(_NAMES[5])  # Known from the walk before.
-        assert walks == [6 * _SIZE]
+        reader.read(_NAMES[5])
+        assert len(walks) == before
+
+
+@pytest.mark.parametrize("before", [None, *range(8)])
+def test_what_was_read_before_does_not_change_the_outcome(before: int | None) -> None:
+    """Damage just before a restart, between it and a kept decoder close by."""
+    files = {name: random.Random(name).randbytes(5000) * 100 for name in _NAMES[:8]}
+    sizes = [len(data) for data in files.values()]
+    assert sum(sizes[:2]) < _BLOCK < sum(sizes[:3])
+    data = bytearray(write_7z(files, solid=True, block_size=_BLOCK))
+    stream = lzma2_blocks(b"".join(files.values()), _BLOCK)
+    restart = lzma2_blocks(b"".join(files.values())[:_BLOCK], _BLOCK)[:-1]
+    at = bytes(data).index(stream) + len(restart)
+    data[at - 40 : at - 8] = bytes(b ^ 0x55 for b in data[at - 40 : at - 8])
+    with open_archive(io.BytesIO(bytes(data))) as reader:
+        if before is not None:
+            with contextlib.suppress(ArchiveyError):
+                reader.read(_NAMES[before])
+        assert reader.read(_NAMES[3]) == files[_NAMES[3]]
 
 
 @pytest.mark.parametrize("seekable", [False, True])
@@ -250,9 +273,33 @@ def test_a_chain_of_tiny_chunks_is_given_up_on() -> None:
     assert Source.seeks < 2000
 
 
+@pytest.mark.parametrize(
+    "chunk",
+    [
+        pytest.param(b"\xff\xff\xff\x00\x00\x5d\x00", id="claims 2 MiB"),
+        pytest.param(b"\xe0\x10\x00\x01\x2b\x5d" + bytes(300), id="306 bytes"),
+    ],
+)
+def test_the_walk_costs_what_the_packed_bytes_allow(chunk: bytes) -> None:
+    """Whatever the chunk headers claim to unpack to."""
+
+    class Source(io.BytesIO):
+        seeks = 0
+
+        def seek(self, *args) -> int:
+            self.seeks += 1
+            return super().seek(*args)
+
+    packed = chunk * (3_000_000 // len(chunk)) + b"\x00"
+    source = Source(packed)
+    points = Lzma2Restarts().points_to(source, 1 << 62)
+    assert source.seeks <= 300 + len(packed) // 256
+    assert len(points) <= len(packed) // 1024
+
+
 def test_points_are_thinned_past_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(lzma2_restarts, "MAX_SEEK_POINTS", 8)
-    block = lzma2_stream(bytes(MIN_RESTART_DISTANCE))[:-1]
+    block = lzma2_stream(random.Random(0).randbytes(2048) * 512)[:-1]
     points = _points(block * 100 + b"\x00", 1 << 40)
     assert 4 <= len(points) <= 8
     assert all(point % MIN_RESTART_DISTANCE == 0 for point in points)
