@@ -272,7 +272,8 @@ def infer_member_name_from_archive(
     """Infer a presented member name from the archive source path.
 
     Shared by single-file compressors and nameless 7z members (see
-    ``format-single-file-compressors`` and ``dev-docs/formats/7z.md``):
+    ``dev-docs/formats/single-file.md``, Member name rules, and
+    ``dev-docs/formats/7z.md``):
 
     - No usable archive filename → ``\"data\"``.
     - Basename matches ``strip_suffix_re`` or ends with a ``strip_suffixes`` entry
