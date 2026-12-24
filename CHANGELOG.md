@@ -132,6 +132,9 @@ line. How to write the entry: see
   member went from 28 s to 0.5 s. A member of a compressed TAR keeps too: a seek back
   in it decodes the TAR's stream again. A stream read forward only writes nothing.
   `SpoolLimits(max_seek_bytes=0)` restores the old behaviour.
+- A ZIP's archive comment can hold another end record, or a whole ZIP, without hiding
+  the archive's own members. The second reading is reported as
+  `ARCHIVE_STRUCTURE_INCONSISTENT`, so `DiagnosticPolicy.STRICT` refuses the archive.
 - The `[seekable]` extra needs rapidgzip 0.17.0 or later. PyPI withdrew 0.16.0 and
   0.16.1. With 0.17.0, a gzip member before the last with a wrong size field raises,
   as it does without rapidgzip, and several zlib streams under a forged trailer read

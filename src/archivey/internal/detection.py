@@ -1589,7 +1589,7 @@ def _probe_pe_tail(
     found = locate_classic_record(read_at, end)
     if found is None:
         return None
-    eocd_offset, record, _comment = found
+    eocd_offset, record = found.offset, found.record
     base = confirm_tail_record(read_at, eocd_offset, record, layout.overlay_start)
     if base is None:
         return None
