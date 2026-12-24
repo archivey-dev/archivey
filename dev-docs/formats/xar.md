@@ -53,6 +53,7 @@ cases.
 | Data stored, or encoded as zlib (`application/x-gzip`), bzip2, LZMA Alone (`application/x-lzma`) or xz, reads with no optional dependency. Any other encoding lists, with `CompressionAlgorithm.UNKNOWN`, and raises `UnsupportedFeatureError` when read | These are the encodings Apple's `xar` and bsdtar write. A file archivey cannot decode is something it does not read, not damage, and the rest of the archive stays readable (DR-4) |
 | A name stored as base64 (`enctype="base64"`) is decoded from base64 and then as any stored name: UTF-8 first, then `fallback_encoding`. `raw_name` holds the decoded bytes | Writers store names that are not UTF-8 this way, so the caller's `fallback_encoding` must reach them as it reaches every other format's byte names |
 | A `<name>` given twice with the same text is one name. Two different names raise `CorruptionError` | Apple's `productbuild` writes each top-level name twice, so real installer packages need the first; picking one of two different names would be a guess (DR-1) |
+| An entry listed under a name an earlier entry has, compared after normalization and without a directory's final `/`, is reported with `MEMBER_NAME_DUPLICATE_UNEXPECTED`, and `DiagnosticPolicy.STRICT` refuses the archive. Two directories are not reported. The entry listed last is the current one | No writer lists a name twice: Apple's `xar` finds the existing entry and bsdtar merges the two, and neither appends to an archive. The shape is damage or an attempt to show two tools different files, as in a cabinet. A repeated directory changes no file |
 | Members carry the stored `mode`, `uid`, `gid`, `uname` and `gname`, and `mtime`, `atime` and `ctime` as `modified`, `accessed` and `ctime`, in UTC. `created` is `None`. A time with no zone, or not a date, is `None` with `MEMBER_TIMESTAMP_INVALID` | These are the fields a caller restores on extraction. XAR stores no birth time, and `ctime` is the change time. A time stored without its `Z` has no defined zone, and guessing one would give a wrong time rather than none (DR-1) |
 | A `hardlink` marked `link="original"` is a `FILE`. Every other `hardlink` is a `HARDLINK` whose `link_target` is the member with the id it names, listed after that member even when the archive writes it first. An id that no entry has raises `CorruptionError` | A hard link resolves to an earlier member only, in every format. bsdtar can write a link before its original, and those archives still read |
 | `fifo`, `character special`, `block special` and `socket` entries are `OTHER`, with `extra["special_file_type"]`. A type archivey does not know is a `FILE` when it has data and `OTHER` otherwise, with `MEMBER_TYPE_UNKNOWN` | Special files are not extracted as data. An unknown type loses no bytes and says why (DR-25) |
@@ -72,6 +73,7 @@ cases.
 | --- | --- |
 | A header version other than 1 raises `UnsupportedFeatureError` | Every writer emits version 1. A later version is something archivey does not read, which is not damage (DR-4) |
 | An archive cut short in its heap still lists every member. A member whose data lies past the end raises `TruncatedError` when read | The table of contents is whole, so what it lists can be delivered, and files whose data is all there stay readable (DR-2) |
+| Bytes after the last heap byte the table of contents names are reported as `ARCHIVE_TRAILING_DATA` when one of the first 1 MiB is not zero, and `DiagnosticPolicy.STRICT` refuses the archive. A notarization ticket stapled to a package, and the copy of the table of contents' first bytes that bsdtar leaves, are not counted | Something was appended to the archive, and the caller should hear of it (DR-3). Signed and stapled packages are what Apple's tools write, so they must open under `STRICT` |
 
 **Limits on the table of contents**
 
@@ -169,6 +171,20 @@ not gzip), `application/x-bzip2`, `application/x-lzma` (LZMA Alone) and
   one or more streams. The extracted checksum is `member.hashes`, and the verifying
   stream checks it (`hashlib.new(..., usedforsecurity=False)`, so a FIPS OpenSSL still
   computes MD5 and SHA-1).
+- **Where the archive ends.** After the furthest range the TOC names in the heap: the
+  TOC checksum, a `<signature>` or `<x-signature>`, a file's data or an extended
+  attribute. Two things may follow. `xcrun stapler` appends a notarization ticket
+  between two 16-byte trailers that start with `t8lr` (layout from apple-codesign's
+  `stapling.rs`, checked on a python.org installer); up to 16 tickets of up to 1 MiB
+  each are skipped, and so is zero padding after the last one.
+  libarchive's writer copies as many bytes too many as the TOC checksum has (16 for MD5,
+  20 for SHA-1), and they are the first bytes of the compressed TOC; exactly those are
+  skipped. Seen with bsdtar 3.7.2, and in every archive of
+  `tests/fixtures/external/xar_bsdtar`.
+- **Ranges that say where the heap ends.** Only those of `<data>`, `<checksum>`, `<ea>`,
+  `<signature>` and `<x-signature>`. Reads use only a `<file>`'s `<data>` and the TOC's
+  own `<checksum>`, and raise when one runs past the end of the file. Any other range
+  that does is left out: it would hide what is appended, unnoticed.
 - **Shared heap data.** Several files may name one heap range: `xar --coalesce-heap`
   stores identical files once. Each is read as its own member, and each counts in the
   archive-wide ratio, so a TOC of many files over one range stops at `max_ratio` times

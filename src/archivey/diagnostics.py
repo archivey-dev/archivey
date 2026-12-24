@@ -824,7 +824,10 @@ class ArchiveEofContext(_JsonSafeContext):
       end-of-central-directory record and its declared comment, ``"cpio"`` for the
       CPIO trailer, ``"lha"`` for an LHA archive's end byte, ``"arj"`` for an ARJ
       archive's end header (where the scan covers 64 KiB and also allows the DOS
-      end-of-file byte 0x1A) and ``"dmg"`` for the end of an encrypted DMG image's last
+      end-of-file byte 0x1A), ``"cab"`` for the end a cabinet's header declares (a
+      signature the header places after it is skipped), ``"xar"`` for the furthest byte
+      a XAR or ``.pkg`` table of contents names (a stapled notarization ticket is
+      skipped) and ``"dmg"`` for the end of an encrypted DMG image's last
       encrypted block; a format plugin names its own format. ``observed_bytes`` is that
       byte's offset past the end. RAR emits one per volume, and its offset counts from
       that volume's end block, unlike member offsets, which count across the whole set;
@@ -1536,8 +1539,8 @@ class UnexpectedNameDuplicateContext(_JsonSafeContext):
     """A member has the name of an earlier member in a format whose layout gives no
     way to repeat a name, so no writer produced it (``MEMBER_NAME_DUPLICATE_UNEXPECTED``).
 
-    ``format`` names the format whose rule it breaks (``"cab"``). Names are compared
-    after normalization, as the listing presents them. The member also reports
+    ``format`` names the format whose rule it breaks (``"cab"`` or ``"xar"``). Names are
+    compared after normalization, as the listing presents them. The member also reports
     ``MEMBER_NAME_DUPLICATE`` with :class:`NameDuplicateContext`, which names the
     earlier member; this code adds that the format allows no repeat, and
     ``DiagnosticPolicy.STRICT`` raises on it.

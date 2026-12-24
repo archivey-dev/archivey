@@ -11,6 +11,7 @@ import lzma
 import random
 import sys
 import tarfile
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -540,3 +541,61 @@ def test_magic_confirmed_failure_is_not_stamped_as_extension_only(
     assert DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED not in {
         d.code for d in diagnostics
     }
+
+
+def _zip_behind_junk_with_a_damaged_directory(path: Path) -> None:
+    """Four members, the third one's directory header damaged, and bytes in front, so
+    only the ``.zip`` name gives the format."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as zf:
+        for i in range(4):
+            zf.writestr(f"m{i}", b"x" * 10 * i)
+    data = bytearray(out.getvalue())
+    third = -1
+    for _ in range(3):
+        third = data.index(b"PK\x01\x02", third + 1)
+    data[third : third + 4] = b"XXXX"
+    path.write_bytes(b"not an archive at all " * 5 + data)
+
+
+@pytest.mark.parametrize("stop", ["policy", "callback"])
+def test_a_refused_damaged_listing_does_not_come_back_empty(
+    tmp_path: Path, stop: str
+) -> None:
+    """The refusal comes as the listing ends. A later call lists what was recovered,
+    or, after a callback's own exception, raises that again."""
+    path = tmp_path / "junk.zip"
+    _zip_behind_junk_with_a_damaged_directory(path)
+    with open_archive(path) as reader:
+        plain = reader.members_report()
+    recovered = [m.name for m in plain.members]
+    assert recovered and plain.error is not None
+
+    def refuse(diagnostic: Diagnostic) -> None:
+        if diagnostic.code is DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED:
+            raise KeyError("the caller's own")
+
+    code = DiagnosticCode.EXTENSION_FORMAT_UNCONFIRMED
+    if stop == "policy":
+        reader = open_archive(
+            path,
+            config=ArchiveyConfig(diagnostic_policy=DiagnosticPolicy(raise_on={code})),
+        )
+        with reader:
+            with pytest.raises(CorruptionError):
+                reader.members_report()
+            report = reader.members_report()
+            assert [m.name for m in report.members] == recovered
+            assert type(report.error) is type(plain.error)
+            assert str(report.error) == str(plain.error)
+            assert reader.diagnostics.counts[code] == 1
+        return
+    with open_archive(path, on_diagnostic=refuse) as reader:
+        for ask in (
+            reader.members_report,
+            reader.members,
+            reader.members_report_if_available,
+            reader.members_report,
+        ):
+            with pytest.raises(KeyError, match="the caller's own"):
+                ask()

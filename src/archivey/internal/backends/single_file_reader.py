@@ -400,6 +400,9 @@ class SingleFileReader(BaseArchiveReader):
         anything (``StreamCodec.check_accelerator``), so rapidgzip absent or no child
         process possible fails at open. ``AUTO`` is left to the read, which resolves it
         against the config the registry prepares.
+
+        The probe reaches the end of an empty stream, and does not report the bytes
+        after it: the member read does.
         """
         held: bytes | None = None
         if not self._seekable:
@@ -441,6 +444,7 @@ class SingleFileReader(BaseArchiveReader):
                 self._open_codec_parts(
                     attribute_member=False,
                     accelerated=False,
+                    report_trailing_data=False,
                     held=None if held is None else io.BytesIO(held),
                     watched=True,
                 )
@@ -795,6 +799,7 @@ class SingleFileReader(BaseArchiveReader):
         attribute_member: bool = True,
         accelerated: bool = True,
         held: BinaryIO | None = None,
+        report_trailing_data: bool = True,
         watched: bool = False,
     ) -> MemberStreamParts:
         """Open a fresh decompression stream over the source, as the member's parts.
@@ -812,6 +817,8 @@ class SingleFileReader(BaseArchiveReader):
         read where the first segment ends. ``held`` replaces the source with a copy of
         the bytes the source still holds, for the open-time probe of a non-seekable
         source.
+        ``report_trailing_data=False`` leaves the data after the stream to the member's
+        own reads to report, for the probe, which can reach the end of an empty stream.
         """
         member_name = self._member.name if attribute_member else None
         watch = (
@@ -854,6 +861,8 @@ class SingleFileReader(BaseArchiveReader):
                 stamp(exc)
                 raise
             config = without_accelerators(config)
+        if not report_trailing_data:
+            config = replace(config, report_trailing_data=False)
         if self._seek_index is not None:
             config = replace(config, seek_index=self._seek_index)
         raw = open_codec_stream(
