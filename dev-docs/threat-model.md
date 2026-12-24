@@ -1430,15 +1430,17 @@ still bounds the amount, only the rate is lower. Detection of an unrecognised fi
 no known extension scans up to 2 MiB for an archive behind leading bytes, and 2 MiB of
 back-to-back ZIP local-header signatures costs about 2.4 s to reject, one validation each
 ([prefixed archives §3](topics/prefixed-archives.md#3-cost-is-what-tiers-this-not-false-positives)).
-In salvage mode, the search for a TAR header in a later segment of a damaged `.tar.bz2`
-runs at every byte offset (`tar_unaligned_header_search`) and checks the header at each
-`ustar` it meets. Bytes made of nothing but `ustar\0` repeated hold about 85 of them in
-512 bytes, so they search at about 5 MB/s (CPython 3.11), against about 1.5 GB/s on
-random bytes or in the search at the walk's phase. bzip2 compresses such bytes to almost
-nothing: a 125 KB file that decodes to 100 MB of them lists in about 12 s before the
-default `max_ratio` refuses it, about 93 µs an input byte. The search counts one byte
-for each offset it examines against `max_search_bytes`, not one block for each header
-it checks. A CPIO or ar walk over such a segment searches at every byte too
+In salvage mode, the search for a TAR header in a later segment of a damaged compressed
+tar runs at every byte offset (`tar_unaligned_header_search`), and so does every search
+over a codec whose damage can shift the bytes after it, gzip first among them
+(`salvage_segments.counts_exactly`, `tar_shifted_header_search`). It checks the header
+at each `ustar` it meets. Bytes made of nothing but `ustar\0` repeated hold about 85 of
+them in 512 bytes, so they search at about 5 MB/s (CPython 3.11), against about 1.5 GB/s
+on random bytes or in the search at the walk's phase. bzip2 compresses such bytes to
+almost nothing: a 125 KB file that decodes to 100 MB of them lists in about 12 s before
+the default `max_ratio` refuses it, about 93 µs an input byte. The search counts one
+byte for each offset it examines against `max_search_bytes`, not one block for each
+header it checks. A CPIO or ar walk over such a stream searches at every byte too
 (`HeaderSearch.unaligned`), as an `odc` CPIO and a lost start already do on a plain
 file: bytes of nothing but `0707` (CPIO's magic prefix) or `` `\n `` (ar's header end)
 search at about 6 to 8 MB/s (CPython 3.11), against about 70 MB/s on bytes that hold

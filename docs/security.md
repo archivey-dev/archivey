@@ -209,8 +209,8 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   Extraction checks every found member as it checks any other, so the guarantees at the top of this
   page still hold. In an undamaged ZIP, salvage also lists what the archive's index leaves out. TAR
   (compressed or not), ZIP, CPIO, ar (a `.deb` package's outer layer among them), RAR, 7z, and
-  single `.bz2` and `.xz` files have salvage support; every other format reads as it does without
-  salvage and records `SALVAGE_UNAVAILABLE`.
+  single `.gz`, `.lz`, `.bz2` and `.xz` files have salvage support; every other format reads as it
+  does without salvage and records `SALVAGE_UNAVAILABLE`.
 
 ## Decoders in a child process
 

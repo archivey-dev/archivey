@@ -136,7 +136,7 @@ from archivey.internal.salvage import (
     emit_salvage_unavailable,
     requesting_salvage,
 )
-from archivey.internal.salvage_segments import SalvageSegments
+from archivey.internal.salvage_segments import SalvageSegments, counts_exactly
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import MemberStreamParts, RewindWarning
 from archivey.internal.streams.blocks import BlockStream
@@ -3056,6 +3056,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 walk,
                 self._shared,
                 compressed=self._compressed,
+                stream_format=self._format.stream,
                 layer_name=(
                     self._format.stream.name.lower()
                     if self._compressed
@@ -3076,10 +3077,16 @@ class SequentialReaderAdapter(_PluginAdapter):
                 self._walk_step = None
 
     def _random_access_layer(
-        self, walk: _Walk, shared: SharedSource, *, compressed: bool, layer_name: str
+        self,
+        walk: _Walk,
+        shared: SharedSource,
+        *,
+        compressed: bool,
+        stream_format: StreamFormat,
+        layer_name: str,
     ) -> _Layer:
-        """A layer over ``shared`` with a view of its own for ``walk``, named
-        ``layer_name`` in salvage records."""
+        """A layer over ``shared``, which holds what ``stream_format`` decodes to, with
+        a view of its own for ``walk``, named ``layer_name`` in salvage records."""
         # A plain file: a read larger than the buffer rewinds the prefetched tail and
         # returns the file's own bytes. A codec keeps the join, since rewinding it
         # would decode the tail again; and a skip reads through it, which is what a
@@ -3098,7 +3105,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         )
         if self._salvage_mode.enabled:
             self._walk_salvages[layer.forward] = self._layer_salvage(
-                walk, layer, shared, layer_name
+                walk, layer, shared, stream_format, layer_name
             )
         return layer
 
@@ -3117,7 +3124,12 @@ class SequentialReaderAdapter(_PluginAdapter):
             forward.skip(n)
 
     def _layer_salvage(
-        self, walk: _Walk, layer: _Layer, shared: SharedSource, layer_name: str
+        self,
+        walk: _Walk,
+        layer: _Layer,
+        shared: SharedSource,
+        stream_format: StreamFormat,
+        layer_name: str,
     ) -> WalkSalvage:
         """The salvage search of one random-access layer: reads through views of
         ``shared`` of its own, and moves the walk's stream to what it finds. A walk
@@ -3205,6 +3217,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             # Only the outer codec's layer has segments; a layer the walk starts
             # with ``ForwardStream.decompress`` reads as without them.
             segments=segments,
+            counts_exactly=counts_exactly(stream_format),
         )
 
     def _layer_forward(self, walk: _Walk, layer: _Layer, *, seekable: bool) -> _Layer:
@@ -3410,6 +3423,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 walk,
                 shared,
                 compressed=True,
+                stream_format=stream_format,
                 layer_name=stream_format.name.lower(),
             )
         walk.layer = layer
