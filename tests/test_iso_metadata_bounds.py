@@ -17,7 +17,9 @@ import pytest
 from archivey import open_archive
 from archivey.config import ArchiveyConfig, ListingLimits
 from archivey.diagnostics import DiagnosticCode
+from archivey.exceptions import ResourceLimitError
 from tests.conftest import requires
+from tests.iso_minimal import _both32, _record, minimal_iso
 from tests.memory_util import traced_peak
 
 pytestmark = requires("pycdlib")
@@ -273,3 +275,53 @@ def test_a_continuation_area_ending_at_its_block_end_opens() -> None:
     data[at + 20 : at + 28] = _both(2048 - offset)
     with open_archive(io.BytesIO(bytes(data))) as reader:
         assert [m.name for m in reader.members()] == ["a" * 230]
+
+
+def _wide_directory_under_a_long_path(depth: int, width: int) -> bytes:
+    """``depth`` nested directories with 200-byte names, the last holding ``width``
+    one-block files."""
+    block, root = 2048, 20
+    name = b"D" * 200
+    per_block = block // len(_record(b"00000", 21, 1, is_dir=False))
+    wide = -(-width // per_block) + 1
+    image = bytearray(minimal_iso())
+    first = len(image) // block
+
+    def put(at: int, length: int, records: list[bytes]) -> bytes:
+        out = bytearray()
+        for record in (
+            _record(b"\x00", at, length, is_dir=True),
+            _record(b"\x01", at, length, is_dir=True),
+            *records,
+        ):
+            if len(out) % block + len(record) > block:
+                out += bytes(-len(out) % block)
+            out += record
+        return bytes(out).ljust(length, b"\0")
+
+    def child(index: int) -> bytes:
+        length = wide * block if index == depth - 1 else block
+        return _record(name, first + index, length, is_dir=True)
+
+    image[root * block : (root + 1) * block] = put(root, block, [child(0)])
+    for index in range(depth - 1):
+        image += put(first + index, block, [child(index + 1)])
+    files = [_record(b"%05d" % i, 21, 1, is_dir=False) for i in range(width)]
+    image += put(first + depth - 1, wide * block, files)
+    image[_PVD + 80 : _PVD + 88] = _both32(len(image) // block)
+    return bytes(image)
+
+
+def test_a_wide_directory_under_a_long_path_is_weighed_a_path_at_a_time() -> None:
+    """The paths of one directory were all built before the first was weighed: width
+    times path length, 4.9 GB for a 1.7 MB image under the default limit."""
+    image = _wide_directory_under_a_long_path(depth=100, width=2000)
+    limit = 2 * 2**20 + 2**18
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=limit))
+    with open_archive(io.BytesIO(image), config=config) as reader:
+
+        def refused() -> None:
+            with pytest.raises(ResourceLimitError, match="max_metadata_bytes"):
+                reader.members()
+
+        assert traced_peak(refused) < 8 * limit

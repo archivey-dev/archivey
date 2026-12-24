@@ -32,8 +32,6 @@ from archivey.types import (
     ArchiveFormat,
     ContainerFormat,
     OnSourceRead,
-    PluginContainer,
-    StreamFormat,
 )
 
 
@@ -91,36 +89,9 @@ def outer_format(
         warnings.simplefilter("ignore", DeprecationWarning)
         probing = replace(config or DEFAULT_ARCHIVEY_CONFIG, always_probe_content=True)
     fmt = detect_format(source, config=probing).format
-    outer = outer_layer_format(fmt)
-    if outer is None:
+    if fmt.outer_stream is None:
         raise no_compression_layer(shown, fmt, verb=verb)
-    return outer
-
-
-def outer_layer_format(fmt: ArchiveFormat) -> ArchiveFormat | None:
-    """The single-file format of ``fmt``'s compression layer, or ``None``.
-
-    The same rule as the library's ``outer_stream_format``, which decides what
-    ``open_stream`` (and so ``cat --outer``) accepts; it is internal, so the CLI keeps
-    this copy, and ``tests/test_cli_outer.py`` pins the two to the same answer for
-    every ``ArchiveFormat``.
-    """
-    if fmt.container is ContainerFormat.RAW_STREAM:
-        return fmt
-    if (
-        fmt.container
-        in (
-            ContainerFormat.TAR,
-            ContainerFormat.AR,
-            ContainerFormat.DEB,
-            ContainerFormat.CPIO,
-            ContainerFormat.RPM,
-            ContainerFormat.MAKESELF,
-        )
-        or isinstance(fmt.container, PluginContainer)
-    ) and fmt.stream is not StreamFormat.UNCOMPRESSED:
-        return ArchiveFormat(ContainerFormat.RAW_STREAM, fmt.stream)
-    return None
+    return ArchiveFormat(ContainerFormat.RAW_STREAM, fmt.outer_stream)
 
 
 def refuse_outer_selection(

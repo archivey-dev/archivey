@@ -15,6 +15,10 @@ line. How to write the entry: see
 
 ### Added
 
+- Salvage mode reads a damaged `.bz2` or multi-block `.xz` file past the damage: each
+  part that decodes again is listed as its own member (`data.txt.segment-0002`), flagged
+  `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too,
+  as the format its name gives (`.tar.bz2`).
 - `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
   (the totals of `parent=`), with no `seekable_members` at any level and no copy up
   front. When the inner archive seeks back in a member that has to be decoded (a
@@ -39,6 +43,21 @@ line. How to write the entry: see
   not see it either, in a set without `-V` labels: it both started and ended between
   files or among the headers before a file's data, or it ended inside a stored TAR and
   the next volume opens on a long name in it.
+- `FormatPolicy(providers={"archivey", "some-plugin"})` lists the packages whose code
+  may run in a call, by name. A format or codec from any other is not detected and not
+  decoded, inside an archive either. `register_format()` and `register_codec()` take the
+  name as `provider=`, and `FormatInfo.provider` reports it (`"archivey"` for a built-in
+  format).
+- An installed package can add formats with no call in the program: an entry point in
+  the `archivey.plugins` group and an `archivey-manifest.toml` file say what it adds.
+  archivey reads the file and runs the package's code only when a call that allows the
+  package needs it. `archivey.formats.list_providers()` and `archivey --version -v` list
+  the packages found and what was refused. `ARCHIVEY_PLUGIN_AUTOLOAD=0` or
+  `archivey.formats.disable_autoload()` turns this off, and
+  `archivey.formats.load_provider()` then loads one package by name.
+- ARJ volume sets (`.arj`, `.a01`, `.a02` …) open from any one volume, or from a list of
+  them, as one archive, with the files split across volumes joined. One volume of a set
+  opened without the others now raises `TruncatedError` once its files are listed.
 - `DiagnosticCode.group` says what each code tells you, from
   `archivey.diagnostics.DiagnosticGroup`. Any code in `DiagnosticGroup.DAMAGE` means the
   archive is damaged or possibly incomplete, such as a TAR cut between two members,
@@ -70,9 +89,34 @@ line. How to write the entry: see
   `CodecHandler.probe` with a keyword-only `context` parameter gets an
   `archivey.formats.ProbeContext`. `CodecCall.reopen_input()` lets a decoder read its
   input a second time, from its first byte, when the data can be read twice.
+- `archivey.types.ExtraKey` and a constant for every key of `ArchiveMember.extra` and
+  `ArchiveInfo.extra`: `ZipExtra.COMPRESS_TYPE`, `DebExtra.PACKAGE` and so on in
+  `archivey.types`. A type checker knows the value's type from a subscript and, new,
+  from `.get()`. A plugin makes its own and lists them in its handler's `extra_keys`.
 
 ### Changed
 
+- **Breaking:** `ContainerFormat` and `StreamFormat` are open string types instead of
+  enums, so a plugin's format is a name like any other: `ArchiveFormat("zoo")`. The
+  constants keep their values and still work with `is`, `==`, `match`, `.name`,
+  `.value`, `str()` and `pickle`. What changes: `isinstance(x, enum.Enum)` is false,
+  `repr()` is `ContainerFormat.ZIP`, and a misspelled name is no longer refused when it
+  is built (`ContainerFormat("zpi")`, `ArchiveFormat("zpi")`) but by the call that uses
+  it, with `ArchiveyUsageError`, which is a `ValueError` too. Iterating over the types,
+  `len()`, `ContainerFormat["ZIP"]` and `__members__` work for this minor release with a
+  `DeprecationWarning`; `archivey.core.list_known_formats()` lists the formats.
+- **Breaking:** A `format=` or a `FormatPolicy` naming a format or codec no plugin has
+  registered raises `ArchiveyUsageError` when the call starts. `format=` raised
+  `UnsupportedFeatureError`, and the policy was accepted.
+- **Breaking:** `FormatPolicy.COMMON` runs no plugin's code: it now has
+  `providers={"archivey"}`. Its `only=` already refused every plugin format, so what
+  opens is the same, unless you build on it with
+  `dataclasses.replace(FormatPolicy.COMMON, only=...)` to add a plugin's format: add the
+  plugin's provider there too.
+- **Breaking:** `only=` and `exclude=` no longer take a plugin's format out of
+  detection, so a file it recognises is refused at open instead of being read as another
+  plugin's format. Use `providers=` to keep a plugin's code from running at all.
+- `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
   memory, the rest in a temporary file, removed when the stream closes. Seeking back
@@ -117,19 +161,54 @@ line. How to write the entry: see
 - A file in a Debian package whose `md5sums` line holds something other than an MD5,
   such as a SHA-256 digest, now has a `DIGEST_UNVERIFIABLE` diagnostic. Before, it was
   read unchecked with nothing said. `DiagnosticPolicy.STRICT` raises on such a package.
+- **Breaking:** For type checkers only, `extra["zip.compress_type"]` with a string
+  literal now reads as `object`. Use the key's constant for the value's type:
+  `extra[ZipExtra.COMPRESS_TYPE]` is an `int`. The dictionaries hold the same keys and
+  values as before.
 - A file replaced on an HTTP server while archivey reads it raises `SourceChangedError`
   when the new one has the same length too, if the server sends an `ETag` or
   `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at
   open, unless the server redirects.
 
+### Deprecated
+
+- `FormatPolicy(plugins=)` and `FormatPolicy.plugins`, which go in the next minor
+  release: `plugins=False` is `providers={"archivey"}`.
+
 ### Removed
 
+- **Breaking:** The experimental `FormatInfo.from_plugin` is gone. Use
+  `info.provider != "archivey"`.
+- **Breaking:** The experimental `PluginContainer` and `PluginStream` are gone. A plugin
+  declares `format = ArchiveFormat("zoo")`, a codec `stream_format =
+  StreamFormat("lzham")`. A name a built-in or another plugin's container or
+  compression has, in any case, is refused at registration.
+- **Breaking:** `OptionalLibrary` and `CompressionAlgorithm` are open types in the same
+  way: `OptionalLibrary("numpy")` is a value, and so is a method archivey has no
+  constant for. `CompressionAlgorithm` is still not a string. What the enums did
+  (iterating, `len()`, `X["NAME"]`, `__members__`) warns for this minor release.
+  `OptionalLibraryStr` is gone: the parameters take `str`.
+- **Breaking:** `FormatPolicy(only_libraries=)` turns off every package it does not
+  list, a plugin's own included. A plugin whose `requires` names a package needs it
+  listed; before, a package archivey did not use was always left on.
+  `exclude_libraries=` takes a plugin's packages too, and `allows_library()` answers for
+  them.
+- **Breaking:** A misspelled package in `exclude_libraries=` or `only_libraries=` is
+  refused by the call that uses the policy, not when the policy is built, still with
+  `ArchiveyUsageError`. A string there is an import name: `"bzip3"`, `"backports_zstd"`
+  and `"compression_zstd"`, the names of constants, are refused with the constant to use
+  (`OptionalLibrary.BZIP3`, imported as `bz3`).
+- `archivey.core.list_known_libraries()` lists the packages archivey and the registered
+  plugins may decode with, and `ArchiveFormat.outer_stream` is the compression around a
+  whole file (`GZIP` for a `.tar.gz`), or `None`.
 - **Breaking:** `OptionalLibrary.PYCDLIB` is gone, as 0.6.0 announced. ISO images have
   needed no optional package since 0.6.0; a policy that names `"pycdlib"` now raises a
   usage error instead of a `DeprecationWarning`.
 
 ### Fixed
 
+- Listing a damaged `.tar.bz2` in salvage mode with rapidgzip in use (by default for a
+  file of 1 MiB or more on Linux and macOS) no longer runs forever.
 - A `.cue` sheet opened through fsspec or from a stream raises `UnsupportedFeatureError`
   saying a sheet is read only from a local path (its track files are found beside it),
   where it was read as an ISO image and failed as cut short.
@@ -137,9 +216,14 @@ line. How to write the entry: see
   it would replace and then fail. Its checks run before anything is removed, so a link
   refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will
   not create without Developer Mode leaves the old file there, still `EXTRACTED`.
+- `extract_all()` with a `members=` predicate on a solid RAR no longer keeps the data of
+  files whose copies the predicate did not select (since 0.6.2).
 
 ### Performance
 
+- Files of a `.deb` or makeself archive opened out of order no longer decode everything
+  before them each time: 20 files of a 100 MB package in a random order went from 4 s to
+  0.1 s. A `--base64` or encrypted makeself payload reads as before.
 - `import archivey` no longer imports any format's reader: they load on the first call
   that needs the format list (an open, `detect_format`, `format_availability`). The
   import loads about 90 fewer modules and takes about a third less time. A format
@@ -149,6 +233,8 @@ line. How to write the entry: see
   archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
   old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,
   `speedup("zip_legacy")` and `speedup("adc")`.
+- A pass over a remote RAR whose members need `unrar`, and a read far into a remote
+  solid RAR, download the members once. They fetched most of the archive twice.
 
 ## [0.6.2] - 2026-12-15
 

@@ -121,7 +121,7 @@ of release may change:
 
 - **A patch release (0.2.1)** fixes bugs and makes improvements that need no change in your
   code. It may read archives it used to refuse, report a new
-  [diagnostic code](errors-and-diagnostics.md), or add a value to an enum that says it is
+  [diagnostic code](errors-and-diagnostics.md), or add a value to a type that says it is
   open-ended, such as `CompressionAlgorithm`. It doesn't add, remove or change a function,
   class, parameter or attribute. A new code that `DiagnosticPolicy.STRICT` raises waits for a
   minor release, unless it reports damage archivey should already have caught.
@@ -151,10 +151,9 @@ A few things you can see aren't part of the API either, and can change in any re
   - `accelerator` in a stream rewind's diagnostic context, and `scan` and `error_type`
     in a seek index's. The diagnostic codes, and the other fields of those contexts, are
     part of the API.
-- The experimental plugin interface: the `archivey.formats` module and the names that exist
-  only for it (`PluginContainer`, `PluginStream`, `FormatPolicy.replace` and
-  `FormatInfo.from_plugin`). Any release may change or remove them, with no deprecation
-  warning first, until the interface is declared stable. See
+- The experimental plugin interface: the `archivey.formats` module and the name that exists
+  only for it, `FormatPolicy.replace`. Any release may change or
+  remove them, with no deprecation warning first, until the interface is declared stable. See
   [Adding a format](adding-a-format.md).
 - The experimental verification level: `Verification`, `ArchiveMember.verified`,
   `ArchiveMember.verifiable`, `ArchiveStream.verified`, `ArchiveStream.verifiable`,

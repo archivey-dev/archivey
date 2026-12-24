@@ -19,13 +19,17 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, BinaryIO
 
+from archivey.config import ProcessIsolation
 from archivey.exceptions import ArchiveyError
 from archivey.internal.config import (
     DEFAULT_STREAM_CONFIG,
     StreamConfig,
 )
 from archivey.internal.dataclass_copy import copy_with
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+)
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
     ExceptionTranslator,
@@ -36,7 +40,6 @@ from archivey.internal.streams.archive_stream import (
 from archivey.internal.streams.codecs import core_handler
 from archivey.internal.streams.codecs.base import (
     _DEFAULT_PARAMS,
-    AnyStreamFormat,
     Codec,
     CodecId,
     CodecParams,
@@ -78,7 +81,7 @@ from archivey.internal.streams.streamtools import (
 )
 from archivey.types import (
     MissingComponent,
-    OptionalLibrary,
+    StreamFormat,
 )
 
 if TYPE_CHECKING:
@@ -125,7 +128,7 @@ _STREAM_CODECS: list[StreamCodec] = [
 ]
 
 _BY_CODEC: dict[CodecId, StreamCodec] = {c.codec: c for c in _STREAM_CODECS}
-_BY_STREAM_FORMAT: dict[AnyStreamFormat, StreamCodec] = {
+_BY_STREAM_FORMAT: dict[StreamFormat, StreamCodec] = {
     c.stream_format: c for c in _STREAM_CODECS if c.stream_format is not None
 }
 
@@ -142,7 +145,7 @@ def single_file_codecs() -> tuple[StreamCodec, ...]:
     return tuple(c for c in _STREAM_CODECS if c.single_file_format is not None)
 
 
-def single_file_codec(stream_format: AnyStreamFormat) -> StreamCodec | None:
+def single_file_codec(stream_format: StreamFormat) -> StreamCodec | None:
     """The single-file codec for ``stream_format``, or ``None`` when no codec decodes
     it as a standalone stream (``UNCOMPRESSED`` included)."""
     sc = _BY_STREAM_FORMAT.get(stream_format)
@@ -181,18 +184,18 @@ def stream_codec(codec: CodecId) -> StreamCodec:
     return _BY_CODEC[codec]
 
 
-def stream_codec_for_format(stream_format: AnyStreamFormat) -> StreamCodec:
+def stream_codec_for_format(stream_format: StreamFormat) -> StreamCodec:
     """The codec object that decodes a single-file/TAR ``StreamFormat``."""
     return _BY_STREAM_FORMAT[stream_format]
 
 
-def codec_for_stream_format(stream_format: AnyStreamFormat) -> CodecId:
+def codec_for_stream_format(stream_format: StreamFormat) -> CodecId:
     """Map a single-file/TAR ``StreamFormat`` to its codec."""
     return _BY_STREAM_FORMAT[stream_format].codec
 
 
 def codec_requirement(
-    codec: CodecId, excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS
+    codec: CodecId, excluded: LibrariesOff = NO_EXCLUSIONS
 ) -> MissingComponent | None:
     """The optional-dependency requirement declared by ``codec``, if any, as a call
     with ``excluded`` reports it (:meth:`StreamCodec.requirement_under`)."""
@@ -202,7 +205,7 @@ def codec_requirement(
 
 def codec_missing_speedups(
     codec: CodecId,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     config: ArchiveyConfig,
 ) -> tuple[MissingComponent, ...]:
     """The absent packages ``codec`` would decode faster with under ``config``
@@ -211,9 +214,7 @@ def codec_missing_speedups(
     return sc.missing_speedups(excluded, config) if sc is not None else ()
 
 
-def is_codec_available(
-    codec: CodecId, excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS
-) -> bool:
+def is_codec_available(codec: CodecId, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:
     """Whether ``codec``'s decompression backend is importable right now, and
     ``excluded`` (a call's ``FormatPolicy._libraries_off``) does not turn it off.
 
@@ -450,7 +451,7 @@ def _decoder_config(
     whether the source can seek, fills the known input size, then lets the codec adjust
     it.
     """
-    # One copy for all four adjustments, and none when nothing changes: a ZIP reader
+    # One copy for all these adjustments, and none when nothing changes: a ZIP reader
     # opens a codec per member, and each copy of this dataclass is a few microseconds.
     changes: dict[str, Any] = {}
     if collector is not None and config.collector is not collector:
@@ -476,6 +477,8 @@ def _decoder_config(
         size = source_byte_size(source)
         if size is not None:
             changes["compressed_input_size"] = size
+    if config.process_isolation is ProcessIsolation.NATIVE_DECODERS:
+        changes["child_stream"] = object()
     if changes:
         config = copy_with(config, **changes)
     # Fill before resolve_codec so the translator and rewind_warning agree with open.

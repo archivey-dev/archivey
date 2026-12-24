@@ -29,6 +29,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
 
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.kernels._select import (
     caused_by_panic,
     decoding_kernels,
@@ -267,7 +268,7 @@ def _bind(cls: Callable[..., Any], module: object) -> Any:
     return functools.partial(cls, module)
 
 
-def crc16_arc(excluded: frozenset[OptionalLibrary]) -> Crc16 | None:
+def crc16_arc(excluded: LibrariesOff) -> Crc16 | None:
     """``crc16_arc``: the package's when it is installed and ``excluded`` leaves it
     on, else ``None``. Its Python twin lives with the LHA reader, which leaves core
     (:func:`archivey.internal.backends.lha_reader.crc16_arc`), so core never loads
@@ -280,7 +281,7 @@ def crc16_arc(excluded: frozenset[OptionalLibrary]) -> Crc16 | None:
     return rust.crc16_arc(module)
 
 
-def zipcrypto(excluded: frozenset[OptionalLibrary]) -> ZipCrypto:
+def zipcrypto(excluded: LibrariesOff) -> ZipCrypto:
     """``zipcrypto``, in this process under every isolation setting."""
     module = kernels("zipcrypto", excluded)
     if module is None:
@@ -292,7 +293,7 @@ def zipcrypto(excluded: frozenset[OptionalLibrary]) -> ZipCrypto:
     return ZipCrypto(Decryptor=_bind(rust.ZipCryptoDecryptor, module), library=_CODECS)
 
 
-def filters(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Filters:
+def filters(excluded: LibrariesOff, *, isolated: bool) -> Filters:
     """``filters`` (ARM64 and RISC-V). The two filters are separate kernels, so each
     is the package's or the twin as its own revision allows."""
     from archivey.internal.kernels import rust
@@ -312,7 +313,7 @@ def filters(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Filters:
     )
 
 
-def lzo1x(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzo1x:
+def lzo1x(excluded: LibrariesOff, *, isolated: bool) -> Lzo1x:
     """``lzo1x``. Under ``isolated`` each block decodes in a decoder child. LZO's call
     site takes only the package from here: compress-utils comes between it and the
     Python decoder (design question 11), which the call site calls directly."""
@@ -326,7 +327,7 @@ def lzo1x(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzo1x:
     return Lzo1x(decompress=rust.lzo1x_decompress(module), library=_CODECS)
 
 
-def lzw(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> LzwFactory | None:
+def lzw(excluded: LibrariesOff, *, isolated: bool) -> LzwFactory | None:
     """``lzw.Decompressor`` (Unix ``compress``), or ``None`` when the package's cannot
     run. Its Python twin lives with the ``.Z`` codec, which leaves core
     (:mod:`archivey.internal.streams.codecs.unix_compress_decoder`), so core never
@@ -339,7 +340,7 @@ def lzw(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> LzwFactory |
     return _bind(rust.LzwDecompressor, module)
 
 
-def zip_legacy(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> ZipLegacy:
+def zip_legacy(excluded: LibrariesOff, *, isolated: bool) -> ZipLegacy:
     """``zip_legacy`` (ZIP's Shrink, Reduce, Implode and DCL Implode)."""
     module = decoding_kernels("zip_legacy", excluded, isolated=isolated)
     if module is None:
@@ -353,7 +354,7 @@ def zip_legacy(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> ZipLe
     )
 
 
-def lzh(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzh:
+def lzh(excluded: LibrariesOff, *, isolated: bool) -> Lzh:
     """``lzh`` (every LHA and ARJ method archivey decodes)."""
     module = decoding_kernels("lzh", excluded, isolated=isolated)
     if module is None:
@@ -365,7 +366,7 @@ def lzh(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzh:
     return Lzh(Decompressor=_bind(rust.LzhDecompressor, module), library=_CODECS)
 
 
-def lzx(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzx:
+def lzx(excluded: LibrariesOff, *, isolated: bool) -> Lzx:
     """``lzx`` (CAB's LZX)."""
     module = decoding_kernels("lzx", excluded, isolated=isolated)
     if module is None:
@@ -377,7 +378,7 @@ def lzx(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Lzx:
     return Lzx(Decompressor=_bind(rust.LzxDecompressor, module), library=_CODECS)
 
 
-def bcj2(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Bcj2:
+def bcj2(excluded: LibrariesOff, *, isolated: bool) -> Bcj2:
     """``bcj2`` (7-Zip's four-stream x86 filter). Under ``isolated`` the twin
     decodes, until the decoder child can carry BCJ2's four inputs."""
     module = None if isolated else kernels("bcj2", excluded)
@@ -390,19 +391,19 @@ def bcj2(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> Bcj2:
     return Bcj2(Decompressor=_bind(rust.Bcj2Decompressor, module), library=_CODECS)
 
 
-def adc(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> AppleLz:
+def adc(excluded: LibrariesOff, *, isolated: bool) -> AppleLz:
     """``adc`` (Apple Data Compression, in old DMG runs). Under ``isolated`` each run
     decodes in a decoder child."""
     return _apple_lz("adc", excluded, isolated=isolated)
 
 
-def lzfse(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> AppleLz:
+def lzfse(excluded: LibrariesOff, *, isolated: bool) -> AppleLz:
     """``lzfse`` (Apple's LZFSE, in DMG runs). Under ``isolated`` each stream decodes
     in a decoder child."""
     return _apple_lz("lzfse", excluded, isolated=isolated)
 
 
-def lzvn(excluded: frozenset[OptionalLibrary], *, isolated: bool) -> AppleLz:
+def lzvn(excluded: LibrariesOff, *, isolated: bool) -> AppleLz:
     """``lzvn`` (raw LZVN, in HFS+ compressed files). Under ``isolated`` each chunk
     decodes in a decoder child."""
     return _apple_lz("lzvn", excluded, isolated=isolated)
@@ -413,7 +414,7 @@ AppleLzName = Literal["adc", "lzfse", "lzvn"]
 
 def _apple_lz(
     kernel: AppleLzName,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     *,
     isolated: bool,
 ) -> AppleLz:
@@ -518,19 +519,24 @@ class CallSpeedups:
         "label",
         "lease",
         "native",
+        "stream",
         "usage",
     )
 
     def __init__(
         self,
-        excluded: frozenset[OptionalLibrary],
+        excluded: LibrariesOff,
         *,
         usage: ResourceUsageRecorder | None = None,
         isolation: str = "KNOWN_CRASHES",
         native: NativeTarget | None = None,
         label: str = "",
+        stream: object | None = None,
     ) -> None:
         self.excluded = excluded
+        # Stands for the stream whose units one decode's decompressors read, so their
+        # decoder children count them as one decoder (``DecoderChild``'s ``stream``).
+        self.stream = object() if stream is None else stream
         # The stream's name, what ``backends_used`` says a speed-up was used for.
         self.label = label
         self.usage = usage
@@ -550,6 +556,7 @@ class CallSpeedups:
             isolation=self.isolation,
             native=self.native,
             label=self.label,
+            stream=self.stream,
         )
 
     @override
@@ -563,7 +570,7 @@ class CallSpeedups:
 
 
 def _call_speedups(
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     isolation: str = "KNOWN_CRASHES",
     native: NativeTarget | None = None,
 ) -> CallSpeedups:
@@ -583,7 +590,7 @@ def speedups_of(call: object) -> CallSpeedups:
 
 def for_plugin(
     name: SpeedupName,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     *,
     isolated: bool,
     lease: KernelLease,

@@ -201,8 +201,8 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   of an archive stored inside a member passes too, and a crafted file can put one anywhere.
   Extraction checks every found member as it checks any other, so the guarantees at the top of this
   page still hold. TAR (compressed or not), CPIO, ar (a `.deb` package's outer layer among them),
-  RAR and 7z have salvage support; every other format reads as it does without salvage and records
-  `SALVAGE_UNAVAILABLE`.
+  RAR, 7z, and single `.bz2` and `.xz` files have salvage support; every other format reads as it
+  does without salvage and records `SALVAGE_UNAVAILABLE`.
 
 ## Decoders in a child process
 
@@ -390,10 +390,12 @@ totals from the outermost reader's config:
 - `DecoderLimits.max_nest_decoded_bytes`, if you set it: a fixed amount of decoding work for the
   whole upload, whatever its size. It counts every byte decoded, again each time it is decoded
   again, including bytes decoded only to get past a member, and it never refills. It is off by
-  default. The read that goes over it can pass it by the bytes the outer archives decode to
-  fill that read. On one thread, a nest decodes at most about twice the cap, however deep it
-  goes. A cap set on an inner reader stops that reader's reads, but the outer readers decode
-  for it up to their own cap.
+  default. On one thread, reads pass it by at most 64 KiB, however deep the nest goes. A forward
+  seek, the start of a solid RAR, or a 7z header stored compressed decodes in one go: it is refused
+  when it doesn't fit, but what the outer archives decode for it can bring the total to about twice
+  the cap. In a member whose size is not known yet, a seek reads the gap in 64 KiB steps instead, so
+  one that doesn't fit uses up the cap, as a read does. A cap set on an inner reader stops that
+  reader's reads, but the outer readers decode for it up to their own cap.
 
 Going over a total raises `ResourceLimitError`, and an extraction stops there. The parent can
 already be closed, so you can extract an upload first and open what you find afterwards. With no
@@ -422,8 +424,17 @@ setting does.
 If you know which formats you accept, a [`FormatPolicy`](opening.md#configuration) with an
 `only=` list refuses the rest before any reader runs on them, including formats a later archivey
 release adds and plugin formats that another library registers. An `exclude=` list refuses only
-what it names, so a format added later opens. The policy decides which reader runs, not what
-detection reads: detection still looks for every built-in format, within `detection_budget`.
+what it names, so a format added later opens. Both lists decide which reader runs, not
+what detection reads: detection still looks for every format, within `detection_budget`, and that
+can run the detection code of each plugin, registered or installed. To keep plugin code from running
+at all, add `providers={"archivey"}`, which `FormatPolicy.COMMON` already has.
+
+A [plugin package](adding-a-format.md#a-package-archivey-finds-by-itself) is found because it's
+installed, with no call in your program. Its code is trusted like any other dependency's: archivey
+can't confine it. Three settings decide whether it runs. `providers=` decides for one call.
+`ARCHIVEY_PLUGIN_AUTOLOAD=0` turns the finding off for the whole process. And archivey runs only the
+files that belong to the package, so another package can't pass for it by using the same import
+name.
 
 An optional package that's installed is used whenever a file needs it, even one installed system-wide
 that your program doesn't depend on. If you'd rather a package didn't parse your input, for
