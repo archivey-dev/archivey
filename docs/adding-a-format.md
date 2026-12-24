@@ -17,7 +17,7 @@ and it is not public.
 
 !!! warning "Experimental"
     `archivey.formats` is experimental and outside the
-    [stability policy](how-it-is-built.md#versioning-and-stability): any release, a patch
+    [stability policy](versioning.md): any release, a patch
     release included, may change or remove it with no deprecation warning first. So may
     the name that exists only for it, `FormatPolicy.replace`. A program that calls
     `register_format()` itself should pin the exact archivey version it is tested with
@@ -1299,6 +1299,7 @@ Each one decodes one format's variant of a method, so check that yours is the sa
 | Name | What it decodes |
 | --- | --- |
 | `"adc"` | Apple Data Compression, in old DMG images |
+| `"brotli"` | Brotli |
 | `"crc16_arc"` | The CRC-16/ARC checksum, as LHA uses |
 | `"lzfse"`, `"lzvn"` | Apple's LZFSE and raw LZVN |
 | `"lzh"` | The LHA and ARJ methods |
@@ -1307,13 +1308,13 @@ Each one decodes one format's variant of a method, so check that yours is the sa
 | `"lzx"` | Microsoft LZX, in CAB |
 | `"zip_legacy"` | ZIP's Shrink, Reduce, Implode and DCL Implode |
 
-`archivey.speedups` has the interface each one returns. A speedup gives the same
-bytes and raises the same errors as a correct Python decoder of the same interface, so the
-choice changes speed only. When a speedup runs in a decoder child, archivey gives
-the child back when the reader closes (for `context.speedup()`) or when the member
-stream closes (for `call.speedup()`). It does so too when the reader's `open` or the
-handler's `decompressor()` raises. A reader that makes an `"lzw"` or `"lzx"`
-decompressor for each member calls its `close()` when the member is done, so it does
+`archivey.speedups` has the interface each one returns. A speedup gives
+the same bytes and raises the same errors as a correct Python decoder of the same interface, so the
+choice changes speed only. `"brotli"` also reports where a stream ends, which the `brotli` package
+can't. When a speedup runs in a decoder child, archivey gives the child back when the reader closes
+(for `context.speedup()`) or when the member stream closes (for `call.speedup()`). It does so too
+when the reader's `open` or the handler's `decompressor()` raises. A reader that makes an `"lzw"` or
+`"lzx"` decompressor for each member calls its `close()` when the member is done, so it does
 not hold a decoder child per member until the reader closes. Closing twice is harmless,
 so archivey's own close at the end does no harm. The Python decoder you keep for the
 `None` case needs a `close()` too, one that does nothing.
@@ -1662,7 +1663,7 @@ Answer `PROBABLE` for a match, or `GUESS` for a weak one, which detection raises
 ### Reading the input again
 
 A library that fails the same way on damage and on bytes after the end of its stream
-(`brotli` does) cannot tell its caller where the stream ended. Its decoder can find out
+(the `brotli` package does) cannot tell its caller where the stream ended. Its decoder can find out
 by decoding part of the input a second time: `call.reopen_input()` returns a new,
 independent, seekable reader of the decoder's input. Its offset 0 is the first byte fed
 to this decoder (also for one built at a restart point), and it reads to the end of the

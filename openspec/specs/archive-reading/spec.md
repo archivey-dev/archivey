@@ -2211,25 +2211,29 @@ verification level.
 A PE program can hold an archive as one of its resources, inside its resource section,
 with other resources, other sections and a certificate table after it (Squirrel's setup
 program holds its ZIP this way). For a backend whose format can carry a stub (ZIP, 7z,
-RAR), on a seekable source of known size, `open_archive` SHALL let the backend learn the
-file extents of the resources of a PE program at the start of the source, read from its
-headers and the start of its resource directory, whether the format was detected or
-named. The ZIP, 7z and RAR (lone archive) readers SHALL NOT report
-`ARCHIVE_TRAILING_DATA` for a non-zero byte that lies at or past the end of the resource
-whose data holds the archive's end. A non-zero byte after the archive and before that
-resource's end SHALL be reported as before. An archive whose end lies in no resource
-SHALL be reported as before. The extents SHALL be read only when a reader has found a
-non-zero byte after its archive, at most 4096 header bytes and 64 KiB of resource tables,
-and they SHALL NOT change what the archive lists. LHA is not covered and reports as
-before.
+RAR, CAB), on a seekable source of known size, `open_archive` SHALL let the backend
+learn the file extents of the resources of a PE program at the start of the source, read
+from its headers and the start of its resource directory, whether the format was
+detected or named. For an archive whose end lies in a resource's data, the ZIP, 7z, RAR
+(lone archive) and CAB readers SHALL NOT report `ARCHIVE_TRAILING_DATA` for what lies
+between that resource's end and the end of the program's last section, nor for its
+certificate table. A non-zero byte after the archive and before that resource's end
+SHALL be reported as before, and so SHALL one after the program, before or after a
+certificate table that ends within the file. An archive whose end lies in no resource
+SHALL be reported as before, except a cabinet that ends after every resource and inside
+the resource section, which is treated as one in a resource that ends with it. The
+extents SHALL be read only when a reader has found a non-zero byte after its archive, at
+most 4096 header bytes and 64 KiB of resource tables, and they SHALL NOT change what the
+archive lists. LHA and ARJ are not covered and report as before.
 
 #### Scenario: archive stored as a program resource
 
 | Case | Default policy | `STRICT` |
 | --- | --- | --- |
-| ZIP, 7z or RAR filling one resource, other resources and `.reloc` after it, detected or forced | Nothing reported | Opens |
+| ZIP, 7z, RAR or CAB filling one resource, other resources and `.reloc` after it, detected or forced | Nothing reported | Opens |
 | The same, signed | Nothing reported | Opens |
 | Zero padding after the archive inside its resource | Nothing reported | Opens |
+| The same, signed or not, with non-zero bytes after the program | `ARCHIVE_TRAILING_DATA`, measured from the archive's end | Refused |
 | Non-zero bytes after the archive inside its resource | `ARCHIVE_TRAILING_DATA`, measured from the archive's end | Refused |
 | Archive appended in the overlay of a program that has resources, bytes after it | `ARCHIVE_TRAILING_DATA` | Refused |
 | GitHub Desktop's Squirrel installer | `ZIP` at 169 888, 5 members, nothing reported | Opens |

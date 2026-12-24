@@ -448,7 +448,7 @@ _PE32_PLUS_MAGIC = 0x20B
 # per magic.
 _SIZE_OF_HEADERS = 60
 _DATA_DIRECTORIES = {_PE32_MAGIC: (92, 96), _PE32_PLUS_MAGIC: (108, 112)}
-_SECURITY_DIRECTORY = 4
+SECURITY_DIRECTORY = 4
 _SECTION_HEADER_SIZE = 40
 # The PE format defines 16 data directories; a larger declared count adds none.
 _MAX_DATA_DIRECTORIES = 16
@@ -580,9 +580,9 @@ def pe_layout(prefix: bytes, total_size: int | None) -> ExecutableLayout | None:
         return ExecutableLayout(overlay_start, None)
     if overlay_start > total_size:
         return None
-    if len(headers.data_directories) <= _SECURITY_DIRECTORY:
+    if len(headers.data_directories) <= SECURITY_DIRECTORY:
         return ExecutableLayout(overlay_start, None)
-    cert_start, cert_size = headers.data_directories[_SECURITY_DIRECTORY]
+    cert_start, cert_size = headers.data_directories[SECURITY_DIRECTORY]
     if (
         cert_size
         and overlay_start <= cert_start
@@ -623,9 +623,9 @@ def overlay_start_of(source: BinaryIO) -> int | None:
     """The overlay start (:func:`executable_layout`) of the seekable ``source`` from
     its current position, or ``None``; the position is restored.
 
-    For the RAR, 7z, LHA and ARJ parsers' scans, which judge the candidate there first, as
-    detection does (``format-detection``, *Overlay start first*). One read of the
-    bytes the scan reads anyway.
+    For the RAR, 7z, LHA, ARJ and CAB parsers' scans, which judge the candidate there
+    first, as detection does (``format-detection``, *Overlay start first*). One read of
+    the bytes the scan reads anyway.
     """
     position = source.tell()
     try:
@@ -1277,9 +1277,9 @@ def iter_magic_in_prefix(
 
 # ── Built-in format readers behind a stub ──────────────────────────────────────────
 #
-# What the LHA and ARJ readers (``archivey.formats`` built-ins that declare SFX magic)
-# share: the source their hit validator reads headers from, and the scan that finds
-# their payload when a forced ``format=`` opens a file whose byte 0 is not theirs.
+# What the LHA, ARJ and CAB readers (``archivey.formats`` built-ins that declare SFX
+# magic) share: the source their hit validator reads headers from, and the scan that
+# finds their payload when a forced ``format=`` opens a file whose byte 0 is not theirs.
 
 
 class ShortPeek(Exception):
@@ -1345,9 +1345,12 @@ def scan_reader_source(
 
 
 def scan_miss_error(format_name: str, scan: MagicScan) -> CorruptionError:
-    """The error for a forced ``format=`` whose scan found no candidate."""
+    """The error for a forced ``format=`` whose scan found no candidate. ``format_name``
+    is read letter by letter: a CAB, an LHA."""
+    article = "an" if format_name[0] in "AEFHILMNORSX" else "a"
     return CorruptionError(
-        f"Not an {format_name} archive: " + describe_scan_miss(scan, limit=SFX_MAX)
+        f"Not {article} {format_name} archive: "
+        + describe_scan_miss(scan, limit=SFX_MAX)
     )
 
 
@@ -1364,7 +1367,25 @@ def rebased_source(source: ReaderSource, origin: int) -> ReaderSource:
         lambda offset, n: source.read_at(origin + offset, n),
     )
     rebased._origin = source._origin + origin
+    rebased._program = source._program
     return rebased
+
+
+def data_after_program(
+    source: ReaderSource, archive_end: int, nonzero_at: int
+) -> int | None:
+    """Where the first non-zero byte is that comes after the cabinet in ``source``
+    and does not belong to the program the cabinet is stored in, or ``None`` when
+    there is none (``ProgramResources.data_after``). The search starts at
+    ``nonzero_at``, the first non-zero byte after the cabinet. Without such a program
+    that byte is the answer. The offsets are ``source``'s."""
+    if source._program is None:
+        return nonzero_at
+    origin = source._origin
+    found = source._program.data_after(
+        origin + archive_end, origin + nonzero_at, in_section=True
+    )
+    return None if found is None else found - origin
 
 
 def file_offset(source: object, offset: int) -> int:

@@ -660,7 +660,7 @@ def test_max_metadata_bytes_is_one_budget_for_the_whole_image() -> None:
 
 def test_filesystem_oserror_propagates_unwrapped(tmp_path: Path) -> None:
     # A genuine OSError (missing file) is unrelated to ISO decoding and must propagate
-    # unchanged, not be reclassified as CorruptionError (error-handling spec).
+    # unchanged, not be reclassified as CorruptionError (topics/errors.md).
     missing = tmp_path / "does-not-exist.iso"
     with pytest.raises(FileNotFoundError):
         open_archive(missing, format=ISO)

@@ -66,7 +66,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, Literal, assert_never, cast
+from typing import TYPE_CHECKING, BinaryIO, Literal, assert_never
 
 from archivey.config import ArchiveyConfig
 from archivey.cost import (
@@ -138,7 +138,7 @@ from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.salvage import ARCHIVE_LAYER, noting_search_limit
-from archivey.internal.salvage_segments import SalvageSegments
+from archivey.internal.salvage_segments import SalvageSegments, counts_exactly
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
@@ -161,7 +161,6 @@ from archivey.internal.streams.streamtools import (
     ReadOnlyIOStream,
     SharedView,
     SparseStream,
-    ensure_bufferedio,
 )
 from archivey.internal.streams.streamtools.binaryio import read_blocking, source_name
 from archivey.internal.streams.verification import (
@@ -1137,21 +1136,11 @@ class TarReader(BaseArchiveReader):
                 fill_arrived=not source.seekable(),
             )
             return self._owned_stream
-        if streaming and not source.seekable():
-            # The buffer fills from what has arrived, not a full 8 KiB, so a short
-            # tar on a pipe whose writer keeps it open opens at once. Its own reads
-            # still gather until they are full, as the walker needs.
-            view = cast("BinaryIO", source.arrived_view())
-            self._owned_stream = cast(
-                "BinaryIO", ensure_bufferedio(self._track_source_seeks(view))
-            )
-            return self._owned_stream
-        stream = self._track_source_seeks(source)
         if streaming:
             # Random access buffers each walk's own view instead (_new_walker).
-            self._owned_stream = cast("BinaryIO", ensure_bufferedio(stream))
+            self._owned_stream = self._buffered_forward_source(source, _WALK_BUFFER)
             return self._owned_stream
-        return stream
+        return self._track_source_seeks(source)
 
     @property
     def _plain_source_size(self) -> int | None:
@@ -1184,8 +1173,9 @@ class TarReader(BaseArchiveReader):
                 source_seekable=self._source.seekable(),
                 owner=self._nest.refusal_stamp,
             )
-        # Plain file: a read larger than the buffer rewinds the prefetched tail and
-        # returns the file's own buffer. Joining the tail on would copy the member.
+        # Plain file: with bytes buffered, a read larger than the buffer rewinds over
+        # them and returns the file's own bytes, so the member is not copied to join
+        # them. With none buffered, a read up to 64 KiB brings the next header too.
         # A codec keeps the join: rewinding it would decode the tail again.
         handle: BinaryIO = self._stream
         restarts: _DecodeThroughSkips | None = None
@@ -1196,6 +1186,7 @@ class TarReader(BaseArchiveReader):
             SharedView(handle, 0, lock=self._io_guard()),
             _WALK_BUFFER,
             rewind_oversize=not self._compressed,
+            holds_errors=self._compressed,
         )
         # Only one walk runs at a time, and a pass's member streams are closed when it
         # ends, so a walk started over replaces the last one's view.
@@ -1210,6 +1201,7 @@ class TarReader(BaseArchiveReader):
             end=end,
             restarts=restarts,
             owner=self._nest.refusal_stamp,
+            counts_exactly=counts_exactly(self._format.stream),
         )
         if self._segments is not None:
             walker.spaces = self._space_of
@@ -1685,7 +1677,7 @@ class TarReader(BaseArchiveReader):
 
         A found header whose chain does not make a member (it does not parse, or
         names data past the end) is passed over: the search goes on at the block
-        after it, or at the next byte where the walk's phase is not proven. Each
+        after it, or at the next byte where the search runs at every byte. Each
         search first puts back what the found chain before it changed
         (:meth:`_SalvageWalk.search_starts`). Damage to a codec stream around the
         tar ends the search, as it ends the default walk, except where the stream
@@ -1757,7 +1749,7 @@ class TarReader(BaseArchiveReader):
                 self._realign(walker, found)
                 salvage.found_at = found
                 return entry
-            start = found + (1 if walker.space(found).phase is None else BLOCKSIZE)
+            start = found + walker.search_step(found)
 
     # Salvage over stream segments (salvage step 6) ---------------------------------
 
@@ -1766,8 +1758,8 @@ class TarReader(BaseArchiveReader):
     ) -> SegmentedStream | None:
         """The random-access walk's stream over a compressed tar's codec stream
         ``stream``, in salvage mode on a seekable source whose codec has a segment
-        search (bzip2, xz): a :class:`SegmentedStream`, which reads segment 1 as
-        ``stream`` and each later segment the walk finds at an origin of its own.
+        search (gzip, lzip, bzip2, xz): a :class:`SegmentedStream`, which reads segment
+        1 as ``stream`` and each later segment the walk finds at an origin of its own.
         ``None`` otherwise: the walk reads ``stream`` as on main."""
         found = SalvageSegments.open(self, source, stream, self._member_streams)
         if found is None:

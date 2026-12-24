@@ -178,6 +178,7 @@ def test_a_pipe_reads_and_reports_the_same(suffix: str) -> None:
 
 
 @requires("brotli")
+@pytest.mark.usefixtures("brotli_through_its_package")
 def test_brotli_on_a_pipe_cannot_tell_appended_bytes_from_damage() -> None:
     """``brotli`` fails the same way on both; telling them apart re-reads the source."""
     source = NonSeekableBytesIO(_brotli(_PAYLOAD) + _JUNK)
@@ -235,6 +236,7 @@ def test_brotli_damage_is_still_corruption(tmp_path: Path) -> None:
 
 @requires("brotli")
 @pytest.mark.parametrize("chunk", [-1, 65536])
+@pytest.mark.usefixtures("brotli_through_its_package")
 def test_brotli_replay_keeps_output_the_library_held_back(
     tmp_path: Path, chunk: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1302,6 +1304,7 @@ def _format(suffix: str):  # returns an ArchiveFormat
 
 
 @requires("brotli")
+@pytest.mark.usefixtures("brotli_through_its_package")
 def test_brotli_small_reads_hold_one_block_of_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

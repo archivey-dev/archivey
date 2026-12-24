@@ -112,6 +112,7 @@ from archivey.internal.manifest import API_VERSION
 from archivey.internal.naming import normalize_member_name
 from archivey.internal.nesting import NestDraws
 from archivey.internal.overrides import override
+from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.reader_state import closed_reader_error
 from archivey.internal.resource_usage import ResourceUsageRecorder
 from archivey.internal.salvage import WalkSalvage
@@ -122,6 +123,7 @@ from archivey.internal.trailing_scan import MAX_TRAILING_SCAN
 from archivey.internal.unix_mode import special_file_type
 from archivey.speedups import (
     BlockDecompress,
+    BrotliFactory,
     Crc16,
     LzhFactory,
     LzwFactory,
@@ -604,6 +606,9 @@ class ReaderSource:
     # name file offsets (``sfx.file_offset``), so they point where a hex editor shows
     # the bytes. Set by archivey only; a plugin's source always starts the file.
     _origin: int = 0
+    # The resources of the program at the file's start, for the reader of a built-in
+    # format stored in one (``sfx.data_after_program``). Set by archivey only.
+    _program: ProgramResources | None = None
     # Tells archivey that ``[start, end)`` of this source is read next, so a remote
     # source fetches the span in one request (``ArchiveSource.will_read``). Set by
     # archivey only, for its built-in readers, and only on a remote source: ``None``
@@ -1659,6 +1664,8 @@ class ReaderContext:
         self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
     ) -> BlockDecompress | None: ...
     @overload
+    def speedup(self, name: Literal["brotli"]) -> BrotliFactory | None: ...
+    @overload
     def speedup(self, name: Literal["lzh"]) -> LzhFactory | None: ...
     @overload
     def speedup(self, name: Literal["lzw"]) -> LzwFactory | None: ...
@@ -2133,7 +2140,7 @@ class ReaderContext:
         any other stream format raises ``UnsupportedFeatureError``. For a method it
         changes nothing. One exception, as for a ZIP member: under rapidgzip, several
         zlib streams whose last trailer matches the Adler-32 of them all read as one
-        (``openspec/specs/seekable-decompressor-streams``).
+        (``dev-docs/formats/gzip.md`` §5).
 
         ``size`` is the decoded length when the format stores it. Raw LZMA1 may have
         no end marker and needs it then.
@@ -2795,6 +2802,8 @@ class CodecCall:
         self, name: Literal["adc", "lzfse", "lzo1x", "lzvn"]
     ) -> BlockDecompress | None: ...
     @overload
+    def speedup(self, name: Literal["brotli"]) -> BrotliFactory | None: ...
+    @overload
     def speedup(self, name: Literal["lzh"]) -> LzhFactory | None: ...
     @overload
     def speedup(self, name: Literal["lzw"]) -> LzwFactory | None: ...
@@ -2905,9 +2914,9 @@ class CodecCall:
 
     def reopen_input(self) -> BinaryIO | None:
         """The decompressor's input opened again, for a decoder that must decode part
-        of it a second time: ``brotli`` fails the same way on damaged data and on
-        bytes after the end of a stream, and Brotli's handler tells the two apart by
-        decoding again up to the failure.
+        of it a second time: the ``brotli`` package fails the same way on damaged data
+        and on bytes after the end of a stream, and Brotli's handler tells the two apart
+        by decoding again up to the failure.
 
         - Each call gives a new, independent reader, which can seek.
         - Its offset 0 is the first byte fed to this decompressor, also for one built

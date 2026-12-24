@@ -353,9 +353,11 @@ refuses a file, so the bytes did not confirm the choice. Two things follow from 
   would say that the bytes never confirmed it. The open is not refused, because an empty tar
   is byte-for-byte the same file.
 
-When no step matches, `FormatDetectionError` says so. A source with no bytes left at its
-current position gets a different message, saying it is empty or already at its end. The
-general message would tell the caller that some magic byte was wrong.
+When no step matches, `FormatDetectionError` says so, and its `unavailable_tiers` lists
+the steps that were skipped or cut short (§4), so a caller can tell whether a larger
+budget may help. A source with no bytes left at its current position gets a different
+message, saying it is empty or already at its end. The general message would tell the
+caller that some magic byte was wrong.
 
 ### 2.8 Special sources
 
@@ -516,6 +518,11 @@ three reasons:
 - `BUDGET_EXHAUSTED`: it started or would have started, and the budget cut it short
   (`header_check` with a `max_prefix_bytes` from 1 to 511, under its one block). The
   search is incomplete.
+
+A content probe whose package is absent, or turned off by `ArchiveyConfig.formats`,
+records nothing: it answers no. Otherwise almost every unrecognized file would carry a
+skip on an install without the optional packages. `format_availability()` names what is
+missing.
 
 The distinction matters to a caller deciding whether a miss means "not an archive" or "not
 found within what I allowed". The invariant a test holds: a receipt over its budget always

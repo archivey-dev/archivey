@@ -498,6 +498,7 @@ def test_corrupt_lzma2_translates_to_corruption() -> None:
 
 
 @requires("brotli")
+@pytest.mark.usefixtures("brotli_through_its_package")
 def test_corrupt_brotli_translates_to_corruption_with_cause() -> None:
     import brotli
 
@@ -2108,7 +2109,7 @@ def _assert_hint_is_installable(message: str) -> None:
         pytest.param(Codec.BZIP3, "bzip3", marks=requires("bz3")),
     ],
 )
-@pytest.mark.usefixtures("ppmd_through_pyppmd")
+@pytest.mark.usefixtures("ppmd_through_pyppmd", "brotli_through_its_package")
 def test_absent_codec_backend_hint_is_installable(
     codec: Codec, absent_global: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

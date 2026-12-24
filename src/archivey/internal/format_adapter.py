@@ -137,7 +137,7 @@ from archivey.internal.salvage import (
     emit_salvage_unavailable,
     requesting_salvage,
 )
-from archivey.internal.salvage_segments import SalvageSegments
+from archivey.internal.salvage_segments import SalvageSegments, counts_exactly
 from archivey.internal.sfx import (
     HitValidator,
     ScanNeedle,
@@ -173,10 +173,8 @@ from archivey.internal.streams.streamtools import (
     OverReadError,
     ReadOnlyIOStream,
     SharedSource,
-    SharedView,
     SlicingStream,
     check_read_size,
-    ensure_bufferedio,
     is_seekable,
     read_arrived,
     read_exact,
@@ -1679,11 +1677,13 @@ class IndexedReaderAdapter(_PluginAdapter):
         self,
         *args: Any,
         region: tuple[int, int | None] = (0, None),
+        program: ProgramResources | None = None,
         stub_scan: tuple[Sequence[ScanNeedle], HitValidator] | None = None,
         **kwargs: Any,
     ) -> None:
         self._origin, self._region_end = region
         self._stub_scan = stub_scan
+        self._program = program
         super().__init__(*args, **kwargs)
 
     @override
@@ -1710,6 +1710,7 @@ class IndexedReaderAdapter(_PluginAdapter):
             self._marked_view, shared.size, source.path, shared.read_at
         )
         plugin_source._origin = self._origin
+        plugin_source._program = self._program
         # Only a remote source acts on a hint; elsewhere a reader would gather hints
         # (the ISO reader reads a path table for them) that change nothing.
         if source.is_lone_remote:
@@ -2488,7 +2489,7 @@ class _Layer:
     __slots__ = ("drawn", "forward", "shared", "stream")
 
     def __init__(
-        self, stream: BinaryIO, shared: SharedSource | None, *, drawn: bool
+        self, stream: ReadAheadStream, shared: SharedSource | None, *, drawn: bool
     ) -> None:
         self.stream = stream
         self.shared = shared
@@ -2688,8 +2689,7 @@ class _ForwardInput(ReadOnlyIOStream):
 
     def __init__(self, stream: BinaryIO) -> None:
         super().__init__()
-        # The walk's buffer: archivey's ReadAheadStream (over a codec, or a parent
-        # layer) or a BufferedReader over the source's arrived view.
+        # The walk's buffer: archivey's ReadAheadStream, or a parent layer.
         self._stream = stream
 
     @override
@@ -2915,7 +2915,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         source = self._source
         assert source is not None
         # Streaming: the buffer the walk reads through, made here, so closed here.
-        self._owned_stream: BinaryIO | None = None
+        self._owned_stream: ReadAheadStream | None = None
         # The listing walk: the layer it reads now and its own views (``_new_walk``).
         self._listing_walk = _Walk()
         # The layer of the member a streaming pass yielded last.
@@ -3064,16 +3064,9 @@ class SequentialReaderAdapter(_PluginAdapter):
         if self._streaming:
             if source.seekable():
                 self._walk_start = source.tell()
-                # A view: it goes back to its own place after an inner archive's reader
-                # moved the source (``_layer_forward``).
-                raw: BinaryIO = SharedView(
-                    self._track_source_seeks(source), lock=nullcontext()
-                )
-            else:
-                # On a pipe, the buffer fills from what has arrived, so a short archive
-                # whose writer keeps the pipe open opens at once (TAR's rule).
-                raw = self._track_source_seeks(cast(BinaryIO, source.arrived_view()))
-            self._owned_stream = cast(BinaryIO, ensure_bufferedio(raw))
+            # Its view goes back to its own place after an inner archive's reader moved
+            # the source (``_layer_forward``).
+            self._owned_stream = self._buffered_forward_source(source, _WALK_BUFFER)
         else:
             self._shared = SharedSource(source, wrap_handle=self._seek_handle_wrapper())
 
@@ -3112,6 +3105,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 walk,
                 self._shared,
                 compressed=self._compressed,
+                stream_format=self._format.stream,
                 layer_name=(
                     self._format.stream.name.lower()
                     if self._compressed
@@ -3132,16 +3126,25 @@ class SequentialReaderAdapter(_PluginAdapter):
                 self._walk_step = None
 
     def _random_access_layer(
-        self, walk: _Walk, shared: SharedSource, *, compressed: bool, layer_name: str
+        self,
+        walk: _Walk,
+        shared: SharedSource,
+        *,
+        compressed: bool,
+        stream_format: StreamFormat,
+        layer_name: str,
     ) -> _Layer:
-        """A layer over ``shared`` with a view of its own for ``walk``, named
-        ``layer_name`` in salvage records."""
+        """A layer over ``shared``, which holds what ``stream_format`` decodes to, with
+        a view of its own for ``walk``, named ``layer_name`` in salvage records."""
         # A plain file: a read larger than the buffer rewinds the prefetched tail and
         # returns the file's own bytes. A codec keeps the join, since rewinding it
         # would decode the tail again; and a skip reads through it, which is what a
         # seek of the decoder would do, and finds where the data ends.
         view = ReadAheadStream(
-            shared.view(0, None), _WALK_BUFFER, rewind_oversize=not compressed
+            shared.view(0, None),
+            _WALK_BUFFER,
+            rewind_oversize=not compressed,
+            holds_errors=compressed,
         )
         walk.views.append(view)
         # A codec under ``shared`` draws from the budget: an outer one
@@ -3151,7 +3154,7 @@ class SequentialReaderAdapter(_PluginAdapter):
         )
         if self._salvage_mode.enabled:
             self._walk_salvages[layer.forward] = self._layer_salvage(
-                walk, layer, shared, layer_name
+                walk, layer, shared, stream_format, layer_name
             )
         return layer
 
@@ -3170,7 +3173,12 @@ class SequentialReaderAdapter(_PluginAdapter):
             forward.skip(n)
 
     def _layer_salvage(
-        self, walk: _Walk, layer: _Layer, shared: SharedSource, layer_name: str
+        self,
+        walk: _Walk,
+        layer: _Layer,
+        shared: SharedSource,
+        stream_format: StreamFormat,
+        layer_name: str,
     ) -> WalkSalvage:
         """The salvage search of one random-access layer: reads through views of
         ``shared`` of its own, and moves the walk's stream to what it finds. A walk
@@ -3258,6 +3266,7 @@ class SequentialReaderAdapter(_PluginAdapter):
             # Only the outer codec's layer has segments; a layer the walk starts
             # with ``ForwardStream.decompress`` reads as without them.
             segments=segments,
+            counts_exactly=counts_exactly(stream_format),
         )
 
     def _layer_forward(self, walk: _Walk, layer: _Layer, *, seekable: bool) -> _Layer:
@@ -3318,9 +3327,15 @@ class SequentialReaderAdapter(_PluginAdapter):
             # A plain file of known size clamps the read to what is left, as ``skip``
             # trusts that size: no step copies, so a large honest table (an ar ``//``
             # member) costs one buffer, not the steps and their join.
+            # A member read of a pass comes here too: when a later step raises, the
+            # steps before it go back in the buffer for the retry.
             remaining = size - stream.tell() if seekable and size is not None else None
             return read_within_reach(
-                refusing, n, remaining=remaining, step=_HEADER_READ_STEP
+                refusing,
+                n,
+                remaining=remaining,
+                step=_HEADER_READ_STEP,
+                give_back=stream.unread,
             )
 
         layer.forward = ForwardStream(
@@ -3457,6 +3472,7 @@ class SequentialReaderAdapter(_PluginAdapter):
                 walk,
                 shared,
                 compressed=True,
+                stream_format=stream_format,
                 layer_name=stream_format.name.lower(),
             )
         walk.layer = layer
@@ -4778,6 +4794,7 @@ class _PluginBackend(ReadBackend):
             reader = IndexedReaderAdapter(
                 *common,
                 region=(start_offset, end_offset),
+                program=program_resources,
                 stub_scan=self._stub_scan(),
                 **options,
             )

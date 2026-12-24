@@ -76,6 +76,7 @@ whether it was filed.
 | --- | --- |
 | [`close()` while threads read](close-under-concurrency/README.md) | Whether `close()` should wait, refuse or return at once |
 | [Parallel-safe reader](parallel-reader.md) | The early exploration; superseded by [`topics/concurrency.md`](../topics/concurrency.md) |
+| [Parallel extraction](parallel-extraction-2026-12.md) | What decoding on several threads buys, and four shapes for it; nothing is built |
 | [ADR 0014 background](adr-0014-investigation.md) | The trade-offs behind reporting integrity from reads, not from `close()` |
 | [Capability declaration vs behaviour](capability-declaration-vs-behaviour.md) | Whether each reader does what its declared capabilities say |
 

@@ -31,7 +31,7 @@ layer; what differs is on [`tar.md`](tar.md) §2.3.
 | Listing cost | `INDEXED`. The one member is built at open without decoding; the few fields that need the source come from its header or its end (§2.2) |
 | Access cost | `DIRECT` — one member, nothing solid in front of it |
 | Stream capability | `SEEKABLE` on a seekable source, `FORWARD_ONLY` on a pipe. What a backward seek costs depends on the codec (§2.3) |
-| Core dependencies | The standard library reads gzip, zlib, bzip2, xz, lzip, LZMA Alone. zstd uses `compression.zstd` on Python 3.14+ and `backports.zstd` from `[recommended]` below it. LZ4 (`lz4`), Brotli (`brotli`) and `.Z` are `[recommended]`, and need the package below |
+| Core dependencies | The standard library reads gzip, zlib, bzip2, xz, lzip, LZMA Alone. zstd uses `compression.zstd` on Python 3.14+ and `backports.zstd` from `[recommended]` below it. LZ4 (`lz4`), Brotli (`brotli`; archivey-speedups first when installed) and `.Z` are `[recommended]`, and need the package below |
 | Packages | Core recognises every file on this page, and names the package to install when it is missing. LZ4, mozlz4, Brotli, lzop, bzip3 and Snappy are read by `archivey-compressors`, `.Z` by `archivey-legacy-formats` and pbzx by `archivey-package-formats`, all in `[recommended]` ([`plugin-packages.md`](../topics/plugin-packages.md)) |
 | Optional | `[seekable]`: `rapidgzip`, a seek index for gzip, zlib, raw DEFLATE and bzip2 |
 | Refuses | `start_offset` · random access on a non-seekable source · a second open of the member of a non-seekable source (`StreamNotSeekableError`) · writing |
@@ -432,7 +432,7 @@ the bound that holds.
 `is_solid=False`.
 
 **In salvage mode a damaged stream can list more than one member**
-(`ArchiveyConfig(salvage=SalvageLimits())`, bzip2 and xz so far;
+(`ArchiveyConfig(salvage=SalvageLimits())`, gzip, lzip, bzip2 and xz so far;
 `backends/single_file_salvage.py`). The default member comes first, unchanged. Then each
 run of units that decode after a gap (a *segment*, `streams/codecs/segments.py`) is a
 member of its own, `data.txt.segment-0002` for the first, flagged `MEMBER_NAME_UNKNOWN`
@@ -471,12 +471,12 @@ ZIP's DEFLATE, 7z's LZMA2, a `.tar.xz`'s outer stream.
 **One engine.** Every codec decodes through archivey's own engine, `DecompressorStream`
 (`internal/streams/decompressor_stream.py`): zlib and gzip with the standard library's
 `zlib`, xz and lzip with the standard library's `lzma` driven by archivey's own framing
-code, Brotli with the `brotli` package, and `.Z` with archivey's own LZW. bzip2, LZMA
-Alone, zstd and LZ4 run their library's one-stream decompressor inside
-`FramedDecompressorStream`, which starts another at the next stream's magic. The library
-file objects (`bz2.open`, `lzma.LZMAFile`, the packages' `open`) cannot say where the last
-stream ends, which reporting bytes after it needs (§2.3). The engine owns the output
-buffer, the position and the seek table; a codec plugs in as a `Decoder` with
+code, Brotli with archivey-speedups or the `brotli` package, and `.Z` with archivey's
+own LZW. bzip2, LZMA Alone, zstd and LZ4 run their library's one-stream decompressor
+inside `FramedDecompressorStream`, which starts another at the next stream's magic. The
+library file objects (`bz2.open`, `lzma.LZMAFile`, the packages' `open`) cannot say
+where the last stream ends, which reporting bytes after it needs (§2.3). The engine owns
+the output buffer, the position and the seek table; a codec plugs in as a `Decoder` with
 `feed`/`flush`/`recreate` and, where the format has an index, `build_index`. The
 `rapidgzip` accelerator for gzip, zlib and bzip2 is the one stream outside it.
 
@@ -643,7 +643,7 @@ codecs' own tools disagree; archivey treats every codec with an end marker the s
 | zstd | as above | `zstd -t`: "unsupported format", exit 1 |
 | xz, lzip, zstd, LZ4, bzip2, a second stream whose magic has one damaged byte | `CorruptionError`, on a read and on a seek | `xz -t`: "Compressed data is corrupt", exit 1; `lzip` reports a corrupt header; `bzip2 -t`: "trailing garbage after EOF ignored", exit 0 |
 | gzip, the same | The first member, then `ARCHIVE_TRAILING_DATA` | `gzip -t`: "trailing garbage ignored", exit 2 |
-| Brotli from a pipe | `CorruptionError`: telling the junk from damage needs a second read ([`brotli.md`](brotli.md) §2.3) | — |
+| Brotli from a pipe | As above with archivey-speedups. With the `brotli` package, `CorruptionError`: telling the junk from damage needs a second read ([`brotli.md`](brotli.md) §2.3) | — |
 | `.Z` | `TruncatedError`, because the junk decodes as codes | — |
 
 ## 4. Threat surface
@@ -764,9 +764,10 @@ pbzip2 lbzip2 lzip plzip zstd lz4 brotli ncompress`.
 
 ## 9. References
 
-- Specs: [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md)
-  · [`seekable-decompressor-streams`](../../openspec/specs/seekable-decompressor-streams/spec.md)
-  · [`format-detection`](../../openspec/specs/format-detection/spec.md)
+- Pages and specs:
+  [`compressed-streams`](../../openspec/specs/compressed-streams/spec.md) ·
+  [`seeking.md`](../topics/seeking.md) ·
+  [`format-detection`](../../openspec/specs/format-detection/spec.md)
 - Code: `internal/backends/single_file_reader.py` (the reader) · `internal/streams/codecs/`
   (codec descriptors, accelerators, probes) · `internal/streams/decompressor_stream.py`
   (the engine and seek table) · `internal/streams/archive_stream.py` (translation, rewind

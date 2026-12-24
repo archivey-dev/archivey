@@ -27,6 +27,7 @@ from archivey.internal.hint_checks import (
 )
 from archivey.internal.sfx import HitOutcome
 from tests.arj_util import archive as arj_archive, header as arj_header
+from tests.cab_util import CabFile, write_cab
 from tests.conftest import requires
 from tests.lha_util import Member, archive as lha_archive
 from tests.pe_build import pe_file
@@ -124,23 +125,33 @@ def test_a_binary_cpio_is_one_format_on_every_install(
 
 
 _ARJ = arj_archive((b"a.txt", b"hello\n"))
+_CAB = write_cab([CabFile("a.txt", b"hello\n")])
 _LHA = lha_archive([Member(b"a.txt", b"hello\n", method="-lh0-", level=2)])
 
 
 @pytest.mark.parametrize(
     "install",
     [
-        pytest.param("package", marks=requires("archivey_legacy_formats")),
-        pytest.param("barred", marks=requires("archivey_legacy_formats")),
+        "package",
+        "barred",
         "not-loaded",
     ],
 )
 @pytest.mark.parametrize("behind", ["start", "stub"])
-@pytest.mark.parametrize("name", ["lha", "arj"])
-def test_an_lha_or_arj_is_one_format_on_every_install(
-    tmp_path: Path, name: str, behind: str, install: str
+@pytest.mark.parametrize(
+    ("name", "package"),
+    [
+        ("lha", "archivey-legacy-formats"),
+        ("arj", "archivey-legacy-formats"),
+        ("cab", "archivey-package-formats"),
+    ],
+)
+def test_an_lha_arj_or_cab_is_one_format_on_every_install(
+    tmp_path: Path, name: str, package: str, behind: str, install: str
 ) -> None:
-    data = _LHA if name == "lha" else _ARJ
+    if install != "not-loaded":
+        pytest.importorskip(package.replace("-", "_"))
+    data = {"lha": _LHA, "arj": _ARJ, "cab": _CAB}[name]
     if behind == "stub":
         data = pe_file(0x1000, payload=data)
     path = tmp_path / "setup.exe"
@@ -157,7 +168,7 @@ def test_an_lha_or_arj_is_one_format_on_every_install(
             else "PackageNotInstalledError"
         )
         assert printed[1].startswith(error)
-        assert "archivey-legacy-formats" in printed[1]
+        assert package in printed[1]
 
 
 def test_a_program_with_arjs_two_bytes_by_chance_is_no_arj() -> None:

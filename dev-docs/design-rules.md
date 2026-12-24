@@ -323,8 +323,11 @@ verified (DR-1 wins).
 
 **Rule.**
 - Leftover compressed input inside a member's declared data is a `CorruptionError` by
-  default. rapidgzip on a DEFLATE member is the one exception, for a long second stream
-  (DR-5a).
+  default. rapidgzip on a DEFLATE member lets a long second stream through (DR-5a).
+  Bytes that a known writer leaves and that can hold nothing else are part of the data's
+  end: one zero byte after LZMA data with no end marker, which 7-Zip's encoder sometimes
+  writes, and one more zero literal after an Implode member (agent decision, PR #2368,
+  2026-12-24).
 - Bytes after the end of an archive or stream are reported as `ARCHIVE_TRAILING_DATA`: a
   warning by default, refused under strict.
 - Zero padding is silent.
@@ -960,7 +963,7 @@ the rulings above.
   checksum). `EXPERIMENTAL` lists them. The checks themselves are not experimental: a
   failed check raises as it always did.
 
-Public docs: `docs/how-it-is-built.md` §Versioning and stability.
+Public docs: `docs/versioning.md`.
 
 **Why.** 1.0 waits until early users have run archivey for a while (maintainer,
 2026-10-21), so those users are who the 0.x line serves. A warning release keeps their
