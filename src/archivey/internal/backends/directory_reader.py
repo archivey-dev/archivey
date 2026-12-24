@@ -1,10 +1,10 @@
 """Directory pseudo-backend: presents a filesystem directory as an ArchiveReader.
 
-Uniformity principle (`format-directory`): this reader is never more lenient than
-archive readers. Declared member-stream capabilities (`MemberStreams.CONCURRENT` /
-`SEEKABLE`) gate concurrent opens and seekability here exactly as for ZIP/TAR/ISO —
-the directory backend exists to keep archive-vs-directory code uniform, not to offer a
-more permissive escape hatch.
+Uniformity principle (`dev-docs/formats/directory.md`, Guarantees): this reader is never
+more lenient than archive readers. Declared member-stream capabilities
+(`MemberStreams.CONCURRENT` / `SEEKABLE`) gate concurrent opens and seekability here
+exactly as for ZIP/TAR/ISO — the directory backend exists to keep archive-vs-directory
+code uniform, not to offer a more permissive escape hatch.
 
 ``open_archive`` routes a directory path here (``ArchiveSource.is_directory``); there is
 no magic or extension to detect. Listing is a depth-first ``os.scandir`` walk that
@@ -205,7 +205,7 @@ class DirectoryReader(BaseArchiveReader):
     # os.scandir walk (a scan). So this is False (like plain TAR) — members_report_if_available()
     # returns None rather than triggering an uncached walk on every call, and the walk only runs
     # once under the materialization election (which also removes the free-threaded cache race on
-    # _uname_cache/_gname_cache). See format-directory.
+    # _uname_cache/_gname_cache). See dev-docs/formats/directory.md §1.
     _MEMBER_LIST_UPFRONT = False
 
     def __init__(
