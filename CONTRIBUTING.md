@@ -225,9 +225,8 @@ Commits, where `fix` means a patch and `feat` a minor. Here the public API file 
 `needs-minor` label decide ([Cutting a release](#cutting-a-release)), and some features
 ship in a patch. (Maintainer, 2026-12-24.)
 
-The squash commit on `main` takes the title. When the pull request has a single commit,
-GitHub takes that commit's subject instead, so give that commit the same title. A new
-title does not reach a commit the merge queue has already built.
+The squash commit on `main` takes the title. A new title does not reach a commit the
+merge queue has already built.
 
 The PR dashboard checks every open pull request (`scripts/review/pr_title.py`, which you
 can run on a title first). A bad title gets a failed `PR title` status and waits at

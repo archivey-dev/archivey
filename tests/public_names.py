@@ -36,8 +36,8 @@ def _imported_names(path: Path) -> Iterator[tuple[str, str]]:
 
 
 # The stub scan's names a reader behind a stub uses until core runs the scan from the
-# entry: the hit validator's outcome and peek, the scan at open, and the file offset
-# for a message.
+# entry: the hit validator's outcome and peek, the scan at open, the file offset
+# for a message, and whether a byte after the archive is the program's.
 _SFX_NAMES = frozenset(
     {
         "VALIDATOR_PEEK_MAX",
@@ -45,6 +45,7 @@ _SFX_NAMES = frozenset(
         "PeekSource",
         "ScanNeedle",
         "ShortPeek",
+        "data_after_program",
         "file_offset",
         "rebased_source",
         "scan_miss_error",
