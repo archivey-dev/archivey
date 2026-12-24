@@ -17,7 +17,7 @@ from typing import ClassVar
 import pytest
 
 from archivey import ArchiveMember, CorruptionError, open_archive
-from archivey.formats import CodecCall, PluginStream, StoredMetadata, register_codec
+from archivey.formats import CodecCall, StoredMetadata, register_codec
 from archivey.internal.format_adapter import registration_scope
 from archivey.internal.streams.codecs.base import Codec, MetadataContext
 from archivey.internal.streams.codecs.core_handler import core_handler_codec
@@ -28,14 +28,10 @@ _TEXT = b"stored metadata\n" * 50
 _WHEN = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
 
 
-class _MetaStream(PluginStream):
-    TOYM = "toym"
-
-
 class _MetaHandler(ToyHandler):
     """TOY streams whose first record is described by a fixed record."""
 
-    stream_format = _MetaStream.TOYM
+    stream_format = StreamFormat("toym")
     extension_aliases = ()
     metadata_head = 6
     record: ClassVar[StoredMetadata | None] = None

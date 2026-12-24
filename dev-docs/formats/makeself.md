@@ -3,9 +3,10 @@
 Current maintainer truth for makeself archives, the `.run` installers. A makeself
 archive is a shell script that states where its payloads start, followed by those
 payloads: one or more compressed TARs. archivey parses the script and never runs it,
-then reads each TAR in one forward pass, from a pipe too. The reader is written against
-`archivey.formats` and registered as a built-in the way RPM is; it uses one internal
-hook, for the payload digests (§3).
+then reads each TAR in one forward pass, from a pipe too, or with random access on a
+file. The reader is written against `archivey.formats` and registered as a built-in the
+way RPM is; it uses one internal hook, for the payload digests over bytes read with
+random access (§3).
 
 ## At a glance
 
@@ -35,8 +36,12 @@ From `makeself-header.sh` at each release tag:
 - **The variable block**, before the first function (`MS_Printf()`): `CRCsum`, `MD5`,
   `SHA` (2.4.0+), `label`, `script`, `licensetxt`, `targetdir`, `filesizes`,
   `totalsize` (2.4.x+), `decrypt_cmd` (2.4.2+), `skip` (2.4.2+), `SIGNATURE`. Values
-  are double-quoted; `licensetxt` is escaped by makeself and may span lines; `label`
-  and `scriptargs` are not escaped.
+  are double-quoted; `licensetxt` and `helpheader` may span lines. makeself escapes the
+  license since 2.4.0 (2.2.0 to 2.3.1 write it as it is), and the help header in no
+  release that double-quotes it (2.5.0 to 2.7.1); `label` and `scriptargs` are never
+  escaped. A quoted word in such a text, as in MIT's `(the "Software")`, closes the
+  value and opens it again, and one with a space in it (`"AS IS"`) makes the shell run
+  the rest as a command, which fails; the script goes on and installs either way.
 - **The header is `skip` lines.** 2.4.2+ state `skip="N"`; 2.2.0 to 2.4.0 write N into
   each ``offset=`head -n N "$0" | wc -c | tr -d " "` `` line of the script.
 - **The payload command** is the one the script pipes each payload through:
@@ -79,9 +84,20 @@ from where the last chunk stopped (`_LineCounter` likewise for the `skip` lines)
 hostile header costs time linear in its length, and it keeps only the variables in
 `_USED`, so memory does not grow with it. Its patterns repeat possessively (`*+`), since
 a repeated alternation keeps about 150 bytes of backtracking state per byte of a value.
+A line whose value a quoted word closes is read on as the shell reads it, through quoted
+and bare parts, comments, escapes and lines a backslash joins to it, to the newline
+outside quotes (`_read_rest`); command substitution, `${…}`, `$'…'` and `<<` between the
+quotes are `CorruptionError`, since a quote inside them follows other rules. `label`,
+`script` and `targetdir` get the value the shell gives them when only blanks, then a `;`
+or a comment, follow the word. Where anything else does they get none: most often it is a
+command, and the shell sets them for that command only. A redirection, `&&`, `||` or
+another assignment (`label="a" b=c`) gets none either, though the shell keeps the value
+there.
+
 A used variable assigned twice, or given a plain `NAME=` where the parse does not read
 assignments (an indented line, after a `;` or `export`, after another value on its
-line), text with a quote after a value, numbers that are not numbers, digests of the
+line), anything but a `;` or a comment after a value the payloads' reading depends on,
+numbers that are not numbers or have over 40 digits, digests of the
 wrong length or count, `totalsize` not the sum of `filesizes`, old offset lines
 that disagree, and payload commands that differ are `CorruptionError`. A command
 archivey does not know is `UnsupportedFeatureError` naming it. More payloads than
@@ -94,12 +110,19 @@ than archivey does: §4, first row.
 
 ### 2.3 Read the payloads
 
-Each payload is a `_Payload` stream (left-over header bytes, then `ForwardStream.take`),
-which feeds the digests as it is read, base64-decoded by `_Base64Reader` when the header
-says so (text after a padded group decodes on, as GNU `base64 -d -i` does), and handed
-to `ReaderContext.open_nested` as a TAR in the payload's compressor. After the TAR's
-last member the rest of the payload is read for the digests. Bytes after the last
-payload that are not zero are `ARCHIVE_TRAILING_DATA`.
+On a seekable source, a payload that is neither base64 nor encrypted is a `take()` of
+the file's own bytes, stepping back over what the header read took of it. `open_nested`
+gives the TAR reader a seekable view of them, so a salvage search can go back, and a
+member opened out of order is reached through the compression's restart points
+(`_DataWalk`). The first open after a listing still decodes up to its member, as in a
+`.deb` ([deb.md](deb.md) says why).
+
+Otherwise a payload is a `_Payload` stream (left-over header bytes, then
+`ForwardStream.take`), which feeds the digests as it is read, base64-decoded by
+`_Base64Reader` when the header says so (text after a padded group decodes on, as GNU
+`base64 -d -i` does), and handed to `ReaderContext.open_nested` as a TAR in the
+payload's compressor. After the TAR's last member the rest of the payload is read for
+the digests. Bytes after the last payload that are not zero are `ARCHIVE_TRAILING_DATA`.
 
 ## 3. The payload digests
 
@@ -116,6 +139,21 @@ walk passes the check. An encrypted payload's files are covered with
 `CHECKSUM` level. The POSIX `cksum` CRC is CRC-32 MSB first, computed with
 `binascii.crc32` over bit-reversed bytes (`_Cksum`).
 
+With random access the TAR reader may read the stored bytes in any order, or not all of
+them. `internal/watched_take.py` gives the digests each byte once, in order, as reads
+reach it, and reads what is left once the TAR is listed. Each byte reaches the digests
+once, but the source can be read more than once:
+
+- **Compressed payload, read front to back:** the listing reads it about once.
+- **Stored TAR:** the listing skips file data, so what it read past the first skipped file
+  is read again for the digests. Measured: 1.9 times the payload with 1 KB files, 1.4
+  with 20 KB, 1.01 with 1 MB.
+- **rapidgzip:** it reads in its own order. Measured: 1.6 times a 17 MB payload.
+
+Reading the skipped data in passing would avoid the second case, but every later jump to
+a member would then read all the data before it. It is internal because a public `take()`
+that reports its reads would be a new API.
+
 ## 4. Sharp edges
 
 **format** — inherent · **library** — upstream's · **archivey** — ours.
@@ -124,6 +162,7 @@ walk passes the check. An encrypted payload's files are covered with
 | --- | --- | --- |
 | The listing is what the TARs hold, not what running the script does | **format** | Threat model §4 "A self-extracting archive's stub is not run" |
 | An old archive lists `.` as a directory member | **format** | makeself before 2.4.2 tars `.` itself |
+| A license or help text with a quoted word is refused when `NAME=` for a variable the reader uses comes after that word | **archivey** | The text after the first inner quote is partly shell code, so all of it is checked for a hidden `NAME=` (§2.2) |
 | A 2.4.x header whose `--help-header` text holds `NAME=` for a variable the reader uses (`label=`, `skip=`) is refused | **archivey** | That makeself writes `helpheader='…'` single-quoted, which the parse does not read as a value, so its lines are checked for a hidden `NAME=` (§2.2) |
 | gpg payloads are refused | **archivey** | Decided 2026-11-08: no OpenPGP implementation here |
 | A wrong password is told from the first decrypted bytes; damaged padding only at the payload's end | **format** | §1 "Encryption" |

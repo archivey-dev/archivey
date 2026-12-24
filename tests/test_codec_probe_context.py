@@ -30,7 +30,7 @@ from archivey.formats import (
 )
 from archivey.internal.codec_adapter import takes_context
 from archivey.internal.format_adapter import registration_scope
-from archivey.types import PluginStream
+from archivey.types import StreamFormat
 from tests.streams_util import NonSeekableBytesIO
 from tests.test_codec_api import (
     _PROBED_MAGIC,
@@ -44,11 +44,7 @@ from tests.test_codec_api import (
 _PROBE_ALL = ArchiveyConfig(always_probe_content=True)
 
 
-class ContextStream(PluginStream):
-    CONTEXT = "toyctx"
-
-
-_CONTEXT = ArchiveFormat(ContainerFormat.RAW_STREAM, ContextStream.CONTEXT)
+_CONTEXT = ArchiveFormat(ContainerFormat.RAW_STREAM, StreamFormat("toyctx"))
 
 
 class _Seen:
@@ -79,7 +75,7 @@ def _context_probe(prefix: bytes, *, context: ProbeContext) -> DetectionConfiden
 
 
 class ContextHandler(CodecHandler):
-    stream_format = ContextStream.CONTEXT
+    stream_format = StreamFormat("toyctx")
     probe = staticmethod(_context_probe)
 
     def decompressor(self, call: CodecCall) -> ProbedDecompressor:
@@ -223,10 +219,6 @@ def test_a_one_argument_probe_still_gets_the_bytes_alone() -> None:
 # --- reopen_input -----------------------------------------------------------------------
 
 
-class AgainStream(PluginStream):
-    AGAIN = "toyagain"
-
-
 class _AgainDecompressor(ProbedDecompressor):
     """Reads its whole input again on its first call, and records it."""
 
@@ -252,7 +244,7 @@ class _AgainDecompressor(ProbedDecompressor):
 
 
 class AgainHandler(CodecHandler):
-    stream_format = AgainStream.AGAIN
+    stream_format = StreamFormat("toyagain")
     # So a further stream is found after the first.
     magic = (Magic(0, _PROBED_MAGIC),)
 
@@ -388,10 +380,6 @@ def test_a_pickled_call_reads_no_reopen_input() -> None:
     assert copy.copy(call).reopen_input() is not None
 
 
-class _GreedyStream(PluginStream):
-    GREEDY = "toygreedy"
-
-
 def _greedy_probe(prefix: bytes, *, context: ProbeContext) -> DetectionConfidence:
     _Seen.answers = [
         context.read_at(0, 2 << 20),
@@ -402,7 +390,7 @@ def _greedy_probe(prefix: bytes, *, context: ProbeContext) -> DetectionConfidenc
 
 
 class GreedyHandler(CodecHandler):
-    stream_format = _GreedyStream.GREEDY
+    stream_format = StreamFormat("toygreedy")
     probe = staticmethod(_greedy_probe)
 
     def decompressor(self, call: CodecCall) -> ProbedDecompressor:

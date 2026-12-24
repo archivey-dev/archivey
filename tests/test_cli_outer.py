@@ -14,14 +14,13 @@ from pathlib import Path
 
 import pytest
 
-from archivey.cli.common import outer_layer_format
 from archivey.cli.exit_codes import EXIT_FAIL, EXIT_OK, EXIT_USAGE
 from archivey.cli.main import main
 from archivey.internal.format_args import outer_stream_format
+from archivey.internal.open_names import core_names
 from archivey.types import (
     ArchiveFormat,
     ContainerFormat,
-    PluginContainer,
     StreamFormat,
 )
 
@@ -157,24 +156,19 @@ def test_outer_on_a_pipe_points_at_cat(tmp_path: Path) -> None:
     assert "archivey cat --outer" in err
 
 
-class _PluginContainer(PluginContainer):
-    SEQ = "outer-rule-seq"
-
-
-@pytest.mark.parametrize("container", [*ContainerFormat, _PluginContainer.SEQ])
-@pytest.mark.parametrize("stream", list(StreamFormat))
+@pytest.mark.parametrize(
+    "container", [*core_names(ContainerFormat), ContainerFormat("outer-rule-seq")]
+)
+@pytest.mark.parametrize("stream", core_names(StreamFormat))
 def test_outer_rule_matches_what_open_stream_accepts(
-    container: ContainerFormat | PluginContainer, stream: StreamFormat
+    container: ContainerFormat, stream: StreamFormat
 ) -> None:
-    """extract/test --outer and cat --outer (open_stream) peel the same formats,
-    a plugin container's compressed pair (``.cpio.gz``) included."""
+    """extract/test --outer (``outer_stream``) and cat --outer (open_stream) peel the
+    same formats, a plugin container's compressed pair (``.cpio.gz``) included."""
     fmt = ArchiveFormat(container, stream)
-    outer = outer_layer_format(fmt)
     codec = outer_stream_format(fmt)
-    if codec is None:
-        assert outer is None
-    else:
-        assert outer == ArchiveFormat(ContainerFormat.RAW_STREAM, codec)
+    # ``open_stream`` takes a bare uncompressed stream so far as to refuse it by name.
+    assert fmt.outer_stream is (None if codec is StreamFormat.UNCOMPRESSED else codec)
 
 
 def test_exclude_alone_is_named_in_the_refusal(tmp_path: Path) -> None:

@@ -20,9 +20,12 @@ from archivey.config import (
     ProcessIsolation,
 )
 from archivey.exceptions import ResourceLimitError
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+)
 from archivey.internal.overrides import override
-from archivey.types import CompressionAlgorithm, OptionalLibrary
+from archivey.types import CompressionAlgorithm
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -184,7 +187,7 @@ class StreamConfig:
     says: one read of it can hold several whole members before the damage, which a
     lost decoder call would take with it."""
 
-    excluded_libraries: frozenset[OptionalLibrary] = NO_EXCLUSIONS
+    excluded_libraries: LibrariesOff = NO_EXCLUSIONS
     """The packages the caller's ``FormatPolicy`` turns off (``FormatPolicy._libraries_off``,
     from ``exclude_libraries`` and ``only_libraries``): a codec whose package it names
     opens as if the package were not installed."""
@@ -213,6 +216,11 @@ class StreamConfig:
     is a stream that ends there. Other codecs hold nothing back and ignore it. Restart
     points are not kept."""
 
+    child_stream: object | None = field(default=None, compare=False)
+    """Under ``NATIVE_DECODERS``, an object that stands for the one stream this config
+    decodes (``open_codec_stream`` sets it), so the decoder children of a file of many
+    tiny units count them as one decoder (``decoder_child.MAX_DECODERS_PER_CHILD``)."""
+
     @property
     def natives(self) -> Natives:
         """The native decoders ``process_isolation`` selects: in a child process
@@ -220,7 +228,7 @@ class StreamConfig:
         # Imported here: the codecs package imports this module.
         from archivey.internal.streams.codecs.isolated import natives_for
 
-        return natives_for(self.process_isolation)
+        return natives_for(self.process_isolation, self.child_stream)
 
     @property
     def records_restart_points(self) -> bool:

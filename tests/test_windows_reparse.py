@@ -23,8 +23,8 @@ from typing import Any, BinaryIO
 
 import pytest
 
-from archivey import open_archive
-from archivey.config import ArchiveyConfig
+from archivey import ArchiveReader, open_archive
+from archivey.config import ArchiveyConfig, ListingLimits
 from archivey.diagnostics import (
     DiagnosticCode,
     DiagnosticPolicy,
@@ -35,6 +35,7 @@ from archivey.exceptions import (
     DiagnosticRaisedError,
     FilterRejectionError,
     LinkTargetNotFoundError,
+    ResourceLimitError,
 )
 from archivey.internal.backends import directory_reader
 from archivey.internal.backends.rar import parser as rar_parser
@@ -48,6 +49,7 @@ from archivey.internal.windows_reparse import (
     IO_REPARSE_TAG_SYMLINK,
     parse_reparse_data,
     reparse_payload_length,
+    shorten_reparse_data,
 )
 from archivey.types import (
     ArchiveMember,
@@ -845,6 +847,133 @@ def test_a_7z_pass_still_reads_a_real_link_buffer_as_a_link(tmp_path: Path) -> N
         ("after.txt", MemberType.FILE, b"next member"),
     ]
     assert link.link_target == "C:/target"
+
+
+# A symlink buffer of 64 KiB whose names are both empty, and one that a byte past its
+# declared end makes no link buffer.
+_BIG_NAMELESS = struct.pack("<IHH", IO_REPARSE_TAG_SYMLINK, 0xFFF0, 0) + bytes(0xFFF0)
+_BIG_NO_BUFFER = _BIG_NAMELESS + b"P"
+_BIG_NAMED = (
+    struct.pack("<IHHHHHHI", IO_REPARSE_TAG_SYMLINK, 0xFFF0, 0, 0, 0, 0, 2, 0)
+    + "t".encode("utf-16-le")
+    + bytes(0xFFF0 - 14)
+)
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["members", "stream"])
+@pytest.mark.parametrize(
+    ("buffer", "expected"),
+    [
+        pytest.param(_BIG_NAMELESS, (MemberType.SYMLINK, None), id="nameless"),
+        pytest.param(_BIG_NO_BUFFER, (MemberType.FILE, None), id="no-link-buffer"),
+        pytest.param(_BIG_NAMED, (MemberType.SYMLINK, "t"), id="padded-name"),
+    ],
+)
+def test_reparse_buffers_a_7z_reads_ahead_do_not_pile_up(
+    tmp_path: Path,
+    streaming: bool,
+    buffer: bytes,
+    expected: tuple[MemberType, str | None],
+) -> None:
+    """The reader reads every link of a folder before it resolves the first, up to
+    64 KiB each. It keeps what the parse uses, so the listing stays small."""
+    count = 200
+    attributes = 0x20 | FILE_ATTRIBUTE_REPARSE_POINT
+    archive = tmp_path / "links.7z"
+    _sevenzip_with_members(
+        archive, [(f"l{i}", attributes, buffer) for i in range(count)]
+    )
+    config = ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=1 << 20))
+    members: list[ArchiveMember] = []
+
+    def listing() -> None:
+        with open_archive(archive, streaming=streaming, config=config) as reader:
+            if streaming:
+                for _ in reader.stream_members():
+                    pass
+                members[:] = reader.members_report().members
+            else:
+                members[:] = reader.members()
+
+    listing()  # what the first open imports is not part of the peak
+    assert traced_peak(listing) < 4 << 20
+    assert [(member.type, member.link_target) for member in members] == (
+        [expected] * count
+    )
+
+
+@pytest.mark.parametrize("streaming", [False, True], ids=["members", "stream"])
+def test_link_targets_a_7z_reads_ahead_count_as_metadata(
+    tmp_path: Path, streaming: bool
+) -> None:
+    """The targets kept for later are refused at ``max_metadata_bytes`` before the rest
+    are read, a second call refuses again, and just enough budget lists them all."""
+    count = 50
+    target = b"t" * 4000
+    archive = tmp_path / "links.7z"
+    _sevenzip_with_members(
+        archive,
+        [(f"l{i}", 0x8000 | (0o120777 << 16), target) for i in range(count)],
+    )
+
+    def listing(reader: ArchiveReader) -> list[ArchiveMember]:
+        if not streaming:
+            return reader.members()
+        for _ in reader.stream_members():
+            pass
+        return reader.members_report().members
+
+    def config(cap: int) -> ArchiveyConfig:
+        return ArchiveyConfig(listing_limits=ListingLimits(max_metadata_bytes=cap))
+
+    with open_archive(
+        archive, streaming=streaming, config=config(10 * len(target))
+    ) as reader:
+        # A streaming reader takes one pass only.
+        for _ in range(1 if streaming else 3):
+            with pytest.raises(ResourceLimitError, match="link targets read ahead"):
+                listing(reader)
+    enough = config(count * len(target) + 1000)
+    with open_archive(archive, streaming=streaming, config=enough) as reader:
+        targets = [member.link_target for member in listing(reader)]
+    assert targets == [target.decode()] * count
+
+
+@pytest.mark.parametrize("junction", [False, True], ids=["symlink", "junction"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "C:\\target",
+        "\\??\\C:\\dir",
+        "\\??\\UNC\\srv\\share",
+        "\\??\\\\??\\x",
+        "lone\ud800",
+        "\U0001f600" * 5,
+    ],
+)
+def test_a_shortened_buffer_parses_as_the_whole_one(name: str, junction: bool) -> None:
+    tag = IO_REPARSE_TAG_MOUNT_POINT if junction else IO_REPARSE_TAG_SYMLINK
+    path = name.encode("utf-16-le", errors="surrogatepass")
+    names = struct.pack("<HHHH", 6, len(path), 0, 0)
+    flags = b"" if junction else bytes(4)
+    body = names + flags + b"pad..." + path + bytes(5000)
+    for declared, data in ((len(body), body), (len(body) + 9, body), (1, body)):
+        whole = struct.pack("<IHH", tag, declared, 0) + data
+        short = shorten_reparse_data(whole, MAX_LINK_TARGET_BYTES)
+        assert parse_reparse_data(short) == parse_reparse_data(whole)
+        assert len(short) <= 20 + len(path)
+    assert shorten_reparse_data(b"", MAX_LINK_TARGET_BYTES) == b""
+
+
+@pytest.mark.parametrize("prefix", ["", "\\??\\", "\\??\\UNC\\"])
+def test_a_shortened_name_past_the_cap_stays_past_it(prefix: str) -> None:
+    whole = _reparse_buffer(IO_REPARSE_TAG_SYMLINK, "", prefix + "x" * 20_000)
+    short = shorten_reparse_data(whole, MAX_LINK_TARGET_BYTES)
+    parsed = parse_reparse_data(short)
+    assert parsed is not None
+    assert len(parsed.target) > MAX_LINK_TARGET_BYTES
+    assert len(short) < 3 * MAX_LINK_TARGET_BYTES
 
 
 def test_a_unc_symlink_is_blocked_at_extraction(tmp_path: Path) -> None:

@@ -66,7 +66,9 @@ from archivey.formats import (
     ReaderContext,
     SequentialFormatHandler,
     SequentialReader,
+    SpanningCheck,
 )
+from archivey.internal.watched_take import take_watched
 from archivey.types import (
     ArchiveFormat,
     ArchiveInfoExtra,
@@ -116,6 +118,32 @@ _USED = frozenset(
         b"SIGNATURE",
     }
 )
+# The used ones that are only shown (``info.extra``). makeself writes them unescaped, so
+# their value may hold quoted words; one of the others with more after its value than
+# ``_VALUE_ONLY`` allows is damage.
+_SHOWN = frozenset({b"label", b"script", b"targetdir"})
+# The text of a shell line outside quotes, up to a quote, the line's end, or what this
+# parse does not follow (a backtick, ``$(``, ``${``, ``$'``, ``<<``): matched up to and
+# including the line's newline, so a lookahead always has its byte. ``#`` starts a
+# comment, which runs to the line's end, only where a word could start: not after an
+# escaped byte. At the start of a joined line ``_read_rest`` decides it.
+_BARE = re.compile(
+    rb"""(?:[^\n"'`\\$<#]++|\\.\#*+|\$(?=[^({'])|<(?=[^<])"""
+    rb"""|(?<![ \t;&|()])\#|(?<=[ \t;&|()])\#[^\n]*+)*+""",
+    re.DOTALL,
+)
+# What a word can start after, outside quotes.
+_WORD_START = b" \t;&|()"
+# Bare text's part of the word it goes on, and what comes after that word. The shell sets
+# the variable when only blanks, then a ``;`` or a comment, follow the word. Most often a
+# command does, and the shell sets the variable for that command alone: it is not kept
+# then, nor in the rare case of a redirection, ``&&``, ``||`` or another assignment
+# (``label="a" b=c``), though the shell keeps it there.
+_WORD_REST = re.compile(rb"((?:[^ \t;&|<>()\\]++|\\.)*+)(.*)", re.DOTALL)
+_WORD_GAP = re.compile(rb"(?:[ \t]|\\\n)*+")
+# What may follow a value's closing quote on its line for the value to be the whole of
+# what the shell sets: blanks, then a ``;`` or a comment.
+_VALUE_ONLY = re.compile(rb"[ \t]*+(?:;.*|(?<=[ \t])\#.*)?", re.DOTALL)
 # A plain ``NAME=`` for a used variable where the parse does not read assignments:
 # indented, after a ``;`` or ``export``, unquoted. makeself writes each used variable
 # at the start of its own line, so this catches a header edited by hand or by a
@@ -216,6 +244,10 @@ class _Digests:
     sha: Any = None
     hashers: list[Any] = field(default_factory=list)
 
+    def update(self, data: bytes) -> None:
+        for hasher in self.hashers:
+            hasher.update(data)
+
 
 class MakeselfReader(SequentialReader):
     """Walks a makeself archive: its header, then the TAR in each payload."""
@@ -248,6 +280,29 @@ class MakeselfReader(SequentialReader):
         inner = ArchiveFormat(ContainerFormat.TAR, header.compressor)
         for index, size in enumerate(header.sizes):
             digests = _digests_for(header, index)
+            check = (
+                self._context.spanning_check(("makeself payload", index))
+                if digests.hashers
+                else None
+            )
+            if header.encoding is None:
+                # On a seekable source the TAR reader reads the file's own bytes,
+                # with random access, so a member opened out of order is reached
+                # through the compression's restart points (``open_nested``).
+                watched = take_watched(
+                    stream, size, digests.update, unread=len(pending.data)
+                )
+                if watched is not None:
+                    pending.data = b""
+                    taken, finish = watched
+                    for span in self._context.open_nested(taken, inner):
+                        if check is not None:
+                            check.cover(span.member)
+                        yield span
+                    if check is not None:
+                        finish()
+                        self._conclude(check, header, index, digests)
+                    continue
             payload = _Payload(pending, stream, size, digests.hashers, index)
             data: BinaryIO = io.BufferedReader(payload, _READ_SIZE)
             if header.encoding == "base64" or (
@@ -260,11 +315,6 @@ class MakeselfReader(SequentialReader):
                     data, header.cipher, header.compressor, index
                 )
                 data = io.BufferedReader(decrypted, _READ_SIZE)
-            check = (
-                self._context.spanning_check(("makeself payload", index))
-                if digests.hashers
-                else None
-            )
             for span in self._context.open_nested(data, inner):
                 if check is not None:
                     # The digests cover the stored bytes: with them intact, the
@@ -285,12 +335,18 @@ class MakeselfReader(SequentialReader):
                 pass
             payload.drain()
             if check is not None:
-                failure = _mismatch(header, index, digests)
-                if failure is None:
-                    check.passed()
-                else:
-                    raise check.failed(failure)
+                self._conclude(check, header, index, digests)
         self._check_end(pending, stream)
+
+    @staticmethod
+    def _conclude(
+        check: SpanningCheck, header: _Header, index: int, digests: _Digests
+    ) -> None:
+        """Compare payload ``index``'s digests, all its bytes counted."""
+        failure = _mismatch(header, index, digests)
+        if failure is not None:
+            raise check.failed(failure)
+        check.passed()
 
     def _decrypt(
         self, data: BinaryIO, cipher: _Cipher, compressor: StreamFormat, index: int
@@ -374,7 +430,7 @@ class MakeselfReader(SequentialReader):
                 searched = len(buffer)
                 found = _OLD_OFFSET.search(buffer, scanned, whole_end)
                 if found is not None:
-                    skip = int(found.group(1))
+                    skip = _number(found.group(1), "the line count in the script")
                 else:
                     scanned = max(scanned, whole_end)
             if skip is not None:
@@ -419,7 +475,10 @@ class MakeselfReader(SequentialReader):
         body = text[block_end:]
         if b"skip" not in variables:
             # Every offset line of the script must state the same count.
-            counts = {int(m.group(1)) for m in _OLD_OFFSET.finditer(body)}
+            counts = {
+                _number(m.group(1), "the line count in the script")
+                for m in _OLD_OFFSET.finditer(body)
+            }
             if counts != {skip}:
                 raise CorruptionError(
                     "makeself header: its offset lines state different lengths "
@@ -574,6 +633,14 @@ class _VariableParser:
     skipped line or after another value on its line (``_HIDDEN_ASSIGNMENT``, which
     says what it does not catch).
 
+    makeself writes some texts with their own quotes unescaped (the license before
+    2.4.0, the help header since 2.5.0, the label in every release), so a quoted word
+    in one closes the value and opens it again. The rest of such a line is read as the
+    shell reads it, bare and quoted parts, to the newline outside quotes
+    (``_read_rest``), as is that of a value a word goes on after or that a backslash
+    joins to the next line. A variable that says how to read the payloads may have only
+    a ``;`` or a comment after its value (``_VALUE_ONLY``), with no quote in it.
+
     ``feed`` goes on from where the last call stopped and reads each byte about once:
     a newline is looked for only past where the last search ended, a line is matched
     only once its newline is in, and a value that runs over lines is read on from the
@@ -588,6 +655,19 @@ class _VariableParser:
         self._value_start = 0
         self._value_end = 0
         self._searched = 0  # no newline between the last search's start and here
+        # Reading the rest of a line whose value a quote reopens: the start of that
+        # rest (-1 while not), the start of the part being read, where its read
+        # stopped, and the quote it is in (0 outside quotes).
+        self._rest = -1
+        self._part = 0
+        self._at = 0
+        self._quote = 0
+        # The value the shell gives a ``_SHOWN`` variable; ``None`` when it is not
+        # kept, or the shell sets it for one command only. ``_word_ended`` once a blank
+        # ended its word, ``_settled`` once a ``;`` or a comment ended the assignment.
+        self._word: bytearray | None = None
+        self._word_ended = False
+        self._settled = False
 
     def feed(self, buffer: bytearray) -> bool:
         """Read on in ``buffer``; ``True`` once the variable block has ended."""
@@ -597,14 +677,17 @@ class _VariableParser:
                 return False
             self._pos = found + 1
         while True:
+            if self._rest >= 0 and not self._read_rest(buffer):
+                return False
             if self._name is None:
                 eol = self._newline(buffer, self._pos)
                 if eol < 0:
                     return False
                 whole = _LINE_ASSIGNMENT.match(buffer, self._pos, eol + 1)
                 if whole is not None:
-                    self._keep(whole.group(1), whole.group(2), whole.group(3))
-                    self._pos = whole.end()
+                    self._name = bytes(whole.group(1))
+                    self._value_start = whole.start(2)
+                    self._end_value(buffer, whole.end(2), eol)
                     continue
                 if _FUNCTION.fullmatch(buffer, self._pos, eol):
                     self.block_end = self._pos
@@ -627,11 +710,124 @@ class _VariableParser:
             if eol < 0:
                 self._value_end = stop
                 return False
-            self._keep(
-                self._name, buffer[self._value_start : stop], buffer[stop + 1 : eol]
-            )
+            self._end_value(buffer, stop, eol)
+
+    def _end_value(self, buffer: bytearray, stop: int, eol: int) -> None:
+        """The value's quote closed at ``stop``, on a line that ends at ``eol``: keep
+        the variable, or start on the rest of its line when a quote, a backslash that
+        joins the next line or, for a used variable, other text follows it."""
+        name = self._name
+        assert name is not None
+        after = buffer[stop + 1 : eol]
+        found = None
+        if any(quote in after for quote in (b'"', b"'", b"`")):
+            found = "a quote"
+        elif _joins_the_next(buffer, stop + 1, eol):
+            found = "a joined line"
+        elif name in _USED and _VALUE_ONLY.fullmatch(after) is None:
+            found = "text"
+        if found is not None:
+            if name in _USED and name not in _SHOWN:
+                raise CorruptionError(
+                    f"makeself header: {found} after the value of {_shown(name)}"
+                )
+            self._rest = self._part = self._at = stop + 1
+            self._quote = 0
+            self._word = None
+            self._word_ended = self._settled = False
+            if name in _SHOWN:
+                self._word = bytearray(_undone(buffer[self._value_start : stop]))
+            return
+        # makeself writes ``; export USER_PWD`` after one value.
+        _refuse_hidden(after, 0, len(after))
+        if name in _USED:
+            self._keep(name, _undone(buffer[self._value_start : stop]))
+        self._name = None
+        self._pos = eol + 1
+
+    def _read_rest(self, buffer: bytearray) -> bool:
+        """Read on in the rest of a line, up to the newline outside quotes that ends
+        it; ``True`` once it has ended."""
+        name = self._name
+        assert name is not None
+        while True:
+            if self._quote:
+                if self._quote == 0x22:
+                    read = _VALUE.match(buffer, self._at)
+                    assert read is not None  # it matches the empty string
+                    end = read.end()
+                else:
+                    end = buffer.find(self._quote, self._at)
+                    end = len(buffer) if end < 0 else end
+                if end >= len(buffer) or buffer[end] != self._quote:
+                    self._at = end
+                    return False
+                if self._word is not None and not self._settled:
+                    part = buffer[self._part : end]
+                    if self._word_ended:
+                        self._word = None  # a command's word
+                    else:
+                        self._word += _undone(part) if self._quote == 0x22 else part
+                self._quote = 0
+                self._part = self._at = end + 1
+                continue
+            eol = self._newline(buffer, self._at)
+            if eol < 0:
+                return False
+            if buffer[self._at] == 0x23:
+                if _starts_a_word(buffer, self._at):
+                    self._at = eol  # a comment
+                    continue
+                if self._word is not None and not self._settled:
+                    self._word += b"#"
+                self._at += 1
+                continue
+            # With the newline, which it takes only after a backslash.
+            read = _BARE.match(buffer, self._at, eol + 1)
+            assert read is not None  # it matches the empty string
+            end = read.end()
+            self._add_bare(buffer[self._at : end])
+            self._at = end
+            if end > eol:
+                continue  # a line that a backslash joins to the next
+            if buffer[end] in b"\"'":
+                self._quote = buffer[end]
+                self._part = self._at = end + 1
+                continue
+            if end < eol:
+                raise CorruptionError(
+                    f"makeself header: after the value of {_shown(name)} comes shell "
+                    f"syntax this reader does not read: {_shown(bytes(buffer[end : end + 2]))}"
+                )
+            _refuse_hidden(buffer, self._rest, eol)
+            if self._word is not None:
+                self._keep(name, bytes(self._word))
+            self._rest = -1
             self._name = None
             self._pos = eol + 1
+            return True
+
+    def _add_bare(self, part: bytearray) -> None:
+        """Take text outside quotes, whole escapes only: more of the value's word, or
+        what tells whether the shell keeps the value once that word has ended."""
+        if self._word is None or self._settled:
+            return
+        start = 0
+        if not self._word_ended:
+            read = _WORD_REST.fullmatch(part)
+            assert read is not None  # a backslash always has its byte
+            self._word += re.sub(
+                rb"\\(.)", _unescape_one, read.group(1), flags=re.DOTALL
+            )
+            start = read.start(2)
+            self._word_ended = start < len(part)
+        gap = _WORD_GAP.match(part, start)
+        assert gap is not None  # it matches the empty string
+        after = part[gap.end() : gap.end() + 1]
+        if after and after in b";#":
+            self._settled = True
+        elif after:
+            self._word = None
 
     def _newline(self, buffer: bytearray, start: int) -> int:
         """The next newline from ``start``, or -1. The searches start in order, so
@@ -640,24 +836,38 @@ class _VariableParser:
         self._searched = len(buffer) if found < 0 else found
         return found
 
-    def _keep(
-        self, name: bytes, raw: bytes | bytearray, after: bytes | bytearray
-    ) -> None:
-        """One assignment: ``raw`` is the value as quoted, ``after`` the rest of the
-        line after its closing quote."""
-        name = bytes(name)
-        # makeself writes ``; export USER_PWD`` after one value; a quote there would
-        # open a word this parse does not follow.
-        if any(quote in after for quote in (b'"', b"'", b"`")):
-            raise CorruptionError(
-                f"makeself header: a quote after the value of {_shown(name)}"
-            )
-        _refuse_hidden(after, 0, len(after))
-        if name not in _USED:
-            return
+    def _keep(self, name: bytes, value: bytes) -> None:
         if name in self.variables:
             raise CorruptionError(f"makeself header assigns {_shown(name)} twice")
-        self.variables[name] = _ESCAPE.sub(_unescape_one, bytes(raw))
+        self.variables[name] = value
+
+
+def _joins_the_next(buffer: bytearray, start: int, eol: int) -> bool:
+    """Whether a backslash joins the bare text ``buffer[start:eol]`` to the next line.
+    One that ends a comment does not. Text ``_BARE`` stops in counts as joined, which
+    ``_read_rest`` refuses for its syntax."""
+    if buffer[eol - 1] != 0x5C:
+        return False
+    read = _BARE.match(buffer, start, eol + 1)
+    return read is not None and read.end() != eol
+
+
+def _starts_a_word(buffer: bytearray, at: int) -> bool:
+    """Whether a word can start at ``at``, outside quotes, looking back over the
+    backslash-newlines that join its line to the ones before."""
+    while buffer[at - 2 : at] == b"\\\n":
+        at -= 2
+    if buffer[at - 1] not in _WORD_START:
+        return False
+    escapes = 0
+    while buffer[at - 2 - escapes] == 0x5C:
+        escapes += 1
+    return escapes % 2 == 0
+
+
+def _undone(raw: bytes | bytearray) -> bytes:
+    """A double-quoted part's text, its escapes undone."""
+    return _ESCAPE.sub(_unescape_one, bytes(raw))
 
 
 def _refuse_hidden(line: bytes | bytearray, start: int, end: int) -> None:
@@ -750,6 +960,10 @@ def _required(variables: dict[bytes, bytes], name: bytes) -> bytes:
     return value
 
 
+# Digits a count, size or checksum may have (:func:`_number` has the reason).
+_MAX_DIGITS = 40
+
+
 # One whitespace-separated entry of a list variable, as ``bytes.split()`` splits.
 _TOKEN = re.compile(rb"[^ \t\n\r\f\v]++")
 
@@ -763,6 +977,12 @@ def _number(raw: bytes, what: str) -> int:
     text = raw.strip()
     if not text.isdigit():
         raise CorruptionError(f"makeself header: {what} {_shown(raw)} is not a number")
+    # ``int()`` raises a bare ``ValueError`` past 4 300 digits, and no count, size or
+    # CRC comes near this many.
+    if len(text) > _MAX_DIGITS:
+        raise CorruptionError(
+            f"makeself header: {what} states a number of {len(text)} digits"
+        )
     return int(text)
 
 

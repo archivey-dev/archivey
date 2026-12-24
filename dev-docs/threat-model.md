@@ -43,6 +43,12 @@ Older references use register ids (`O1` to `O22`, `C1` to `C4`). The
   accelerators, `unrar` / `rar` / `unar`) are trusted not to be malicious, but not
   trusted to be robust on hostile input. Their failures should surface as typed errors;
   where that cannot hold, it is an [accepted non-guarantee](#4-accepted-non-guarantees).
+- **An installed plugin package** is trusted code, as any dependency is. Its probe can
+  run by default, on any file that core's signals leave unidentified and that has the
+  plugin's extension. A caller bars it with `FormatPolicy(providers=)`, which
+  `FormatPolicy.COMMON` sets, or for the process with `ARCHIVEY_PLUGIN_AUTOLOAD=0`. That
+  a barred package runs no code, and that an allowed package's name runs only that
+  package's files, is defended.
 
 ## 2. Trust boundaries
 
@@ -52,6 +58,7 @@ Older references use register ids (`O1` to `O22`, `C1` to `C4`). The
 | Parsers to decoders | Compressed streams, declared decoder parameters; on POSIX, a read-only descriptor of the archive file for a rapidgzip child that reads a member's byte range itself (the child's copy outlives the parent's handle, so the parent checks before each call that its own source is still open) | `DecoderLimits` checked before allocation; crash-prone native decoders in a child process ([errors](#errors-are-typed-and-honest)) |
 | archivey to external programs | Archive path, member selection, password | RARLAB `unrar` / `rar`, or `unar` under `"auto"`; fixed argv; a member name only inside an include-mask switch, or an entry index ([external programs](#external-programs-get-a-fixed-command-line)) |
 | archivey to the destination | Names, link targets, modes, data | `check_universal` and the extraction coordinator ([extraction](#extraction-stays-in-the-destination), [names](#names-are-safe-on-the-target-filesystem)) |
+| Installed packages to archivey | A plugin package's entry point, its manifest, and the module paths in it | Entry points are listed and the manifest read as a file, nothing imported. A module path runs only after the call's policy allows the package, from a file the package's own distribution lists, and only when no other distribution has the same top-level name (`internal/discovery.py`) |
 | archivey to a terminal or log | Messages carrying archive-derived text | Escaped at construction ([terminal](#attacker-bytes-reaching-a-terminal-are-inert)) |
 | Directory source to other processes | The tree between listing and reading | No-follow opens and identity checks ([directory sources](#directory-sources-changed-concurrently)) |
 | Caller to fsspec, through `archivey://` | A `str` archive location given to `ArchiveyFileSystem`, which fsspec opens with whatever protocol it names; a URL chained on `::` | Not defended: the location is trusted caller input, unlike a `str` given to `open_archive`, which is only ever a local path. A member name belongs in the path given to `open()`, never formatted into a URL, where a `::` in it would name a protocol of its own (`ArchiveyFileSystem` docstring). The tree holds only paths extraction under the file system's policy writes |
@@ -308,13 +315,13 @@ bytes. The outcome is the same on every platform. ADR
   passes through (`foo\x` and `foo. /x` both become `foo/x`), and the first check saw
   only the stored spelling, so a `foo` symlink in the destination that leaves it was
   not checked on the path actually written.
-- `collision_key` casefolds, NFC-normalizes and trims a trailing dot or space from each
-  segment. The coordinator (`_register_collision_key`, `_resolve_collision`,
-  `_derive_free_name`) treats a collision as an event: `OverwritePolicy` applies,
-  `RENAME` writes `photo (1).jpg`, and a `REPLACE` revises the clobbered member's
-  result to `OVERWRITTEN` (`_mark_overwritten`) so the merge is visible.
-  `ExtractionReport.results` is the only record.
-  The deprecated `abort_on={AbortOn.NAME_COLLISION}` makes any collision fatal, and
+- `collision_key` ignores case and Unicode normalization (`folded_name`) and trims a
+  trailing dot or space from each segment. The coordinator (`_register_collision_key`,
+  `_resolve_collision`, `_derive_free_name`) treats a collision as an event:
+  `OverwritePolicy` applies, `RENAME` writes `photo (1).jpg`, and a `REPLACE` revises
+  the clobbered member's result to `OVERWRITTEN` (`_mark_overwritten`) so the merge is
+  visible. `ExtractionReport.results` is the only record. The deprecated
+  `abort_on={AbortOn.NAME_COLLISION}` makes any collision fatal, and
   `abort_on={AbortOn.NAME_SANITIZED}` refuses any rewritten name, until 0.7.0.
 - A name the filter accepted but the filesystem refuses at write (`EILSEQ` on APFS,
   `ENAMETOOLONG`, Windows `winerror` 123 and 206) is translated to a typed
@@ -1383,27 +1390,24 @@ up on such a stream (`_XzBlockWalker._chunk`). A file cut into many tiny units c
 calls, not bytes, under `ProcessIsolation.NATIVE_DECODERS`, where each decoder call is a
 round trip to the child. A plain decode makes about one call per 64 KiB of input. A
 concatenated stream (gzip members, bzip2 or xz streams, zstd or lz4 frames) opens a new
-decoder in the child for each unit and makes about three round trips a unit, and the
-child is replaced after `MAX_DECODERS_PER_CHILD` (64) decoders
-(`decoder_child.py`), so every 64 units also start a process. 30 000 one-byte units,
-CPython 3.13: gzip (630 KB) 13.0 s isolated against 0.06 s in the parent, about 20 s a
-MB; zstd (300 KB) 15.9 s against 0.9 s, about 50 s a MB; xz (1.8 MB) 14.8 s; lz4
-(720 KB) 14.4 s; bzip2 streams (1.1 MB) 13.4 s. Empty gzip members cost the same. With
-the replacement turned off, the gzip case takes 3.8 s, so process starts are about 70% of
-it. A normal 30 MB gzip member decodes isolated in 0.11 s. Inside one bzip2 stream,
-one-byte blocks cost at least two `bz2` calls a block in the standard library engine
-(the feed up to the block marker, which returns the block, and one empty drain call;
-[bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them (671 KB) decode
-isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match of the block
-magic inside block data costs the same feed and drain. All of these are linear in the
-input and need the caller to opt into `NATIVE_DECODERS`. Keeping the child across unit
-boundaries for one stream is tracked internally for a later release. On declared seek demand,
-a forward seek past the known points, a `SEEK_END` or a size query reads a Seekable
-Zstandard seek table, and a forward seek past the known points or a `SEEK_END` walks a
-BGZF file's members. Both scans are linear but run one
-Python step per table entry or member, and the scan is paid before the table's final
-consistency check can raise. A table whose entries each name a one-byte frame, or a
-file of empty members, costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
+decoder in the child for each unit and makes about three round trips a unit. One child
+serves them all: a child is replaced after `MAX_DECODERS_PER_CHILD` (64) decoders, and
+one stream's decoders count as one (`decoder_child.py`). 6 000 one-byte units, CPython
+3.11: gzip (126 KB) 1.0 s isolated against 0.3 s or less in the parent, about 8 s a MB;
+zstd (60 KB) 1.8 s against 0.3 s, about 30 s a MB; xz (360 KB) 1.7 s; lz4 (144 KB) 1.5
+s; bzip2 streams (222 KB) 1.9 s. A normal 30 MB gzip member decodes isolated in 0.11 s.
+Inside one bzip2 stream, one-byte blocks cost at least two `bz2` calls a block in the
+standard library engine (the feed up to the block marker, which returns the block, and
+one empty drain call; [bzip2 §2.3](formats/bzip2.md#23-member-data)), so 30 000 of them
+(671 KB) decode isolated in 2.6 s, about 4 s a MB, against 0.15 s in the parent; a match
+of the block magic inside block data costs the same feed and drain. All of these are
+linear in the input and need the caller to opt into `NATIVE_DECODERS`. On declared seek
+demand, a forward seek past the known points, a `SEEK_END` or a size query reads a
+Seekable Zstandard seek table, and a forward seek past the known points or a `SEEK_END`
+walks a BGZF file's members. Both scans are linear but run one Python step per table
+entry or member, and the scan is paid before the table's final consistency check can
+raise. A table whose entries each name a one-byte frame, or a file of empty members,
+costs about 70-95 ns a byte, about 1.5 minutes a GB: a 4,000,000-entry table
 (36 MB) parses in 3.36 s, and 1,000,000 empty BGZF members (28 MB) walk in 1.95 s.
 Memory stays bounded, because the seek-point table is thinned at `MAX_SEEK_POINTS`
 ([seekable-decompressor-streams](../openspec/specs/seekable-decompressor-streams/spec.md)

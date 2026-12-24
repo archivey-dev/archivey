@@ -803,12 +803,15 @@ class DecoderLimits:
     header stored compressed). A byte decoded again counts again. The read that crosses
     it raises :exc:`~archivey.exceptions.ResourceLimitError`, which stops an
     extraction. In an archive opened alone, that read decodes one byte past the cap.
-    In a nested archive it can go further: to fill an inner reader's read, the outer
-    reader decodes bytes that count too, after the inner read has sized itself
-    against what is left. Each read is sized against what is left when it starts, so
-    on one thread a nest decodes at most about twice the cap, at any depth. A child
-    whose cap is stricter than its outer readers' stops its own reads at its cap,
-    but the bytes the outer readers decode for it are held only by their cap.
+    In a nested archive it can go further, because to fill an inner reader's read the
+    outer reader decodes bytes that count too: by at most 64 KiB on one thread, at any
+    depth. A step that cannot stop part way (a forward seek, the start of a solid RAR, a
+    7z header stored compressed) is refused when it does not fit, but the outer reader's
+    bytes for it can bring the total to at most about twice the cap. (In a member whose
+    size is not known yet, a seek reads the gap in 64 KiB steps instead, so one that
+    does not fit uses up the cap, as a read does.) A child whose cap
+    is stricter than its outer readers' stops its own reads at its cap, but the bytes
+    the outer readers decode for it are held only by their cap.
 
     The count never refills while the nest lives, so on a reader kept open for long
     (an :class:`~archivey.fsspec.ArchiveyFileSystem`, a reader a server shares) this
@@ -872,9 +875,10 @@ class SpoolLimits:
     limit. What was written is then removed.
 
     The copy of a member, a solid stream or a batch counts while it is on disk, and one
-    that is refused leaves later copies that fit to go ahead. A copy of the whole archive
-    counts until the reader closes, and a volume set is one such copy. Once a whole copy
-    is refused, later reads that need a copy are refused without copying again.
+    that is refused leaves later copies that fit to go ahead. A copy of the whole
+    archive counts until the reader closes, and a volume set is one such copy. Once a
+    whole copy is refused, later reads that need a copy are refused without copying
+    again.
 
     ``0`` refuses every copy: a stream source then reads only the members archivey can
     read without ``unrar``, such as stored, unencrypted RAR members. The copy goes

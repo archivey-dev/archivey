@@ -106,8 +106,8 @@ KNOWN_MODELS = frozenset({"opus", "fable", *SECOND_MODELS})
 #: as its own app. A review by anyone else is not an approval, since anyone can post a
 #: COMMENT review on a public repository.
 TRUSTED_REVIEWERS = frozenset({MAINTAINER, "cursor", "cursor[bot]"})
-#: `pr-dashboard-signal.yml`'s job, which only starts this script and says nothing about
-#: the code; a newer one may still be running on the head when this run reads it.
+#: `pr-dashboard-signal.yml`'s job, always skipped: its run only starts this script and
+#: says nothing about the code. One still queued would show the row as pending.
 SIGNAL_CHECK = "Signal the PR dashboard"
 #: Conclusions that say nothing about the code: a cancelled run is usually superseded.
 NEUTRAL = frozenset({"CANCELLED", "SKIPPED", "NEUTRAL", "STALE"})
@@ -164,7 +164,8 @@ NEXT_STEPS = {
     "codex": "Codex's cold read or recheck (`cold-review: codex`)",
     "antigravity": "Antigravity's cold read or recheck (`cold-review: antigravity`)",
     "fixes": "The implementer: fix findings, answer or resolve threads, or merge main",
-    "ci": "CI: pending or red",
+    "ci": "CI: pending or red, or no `risk:` label yet (rerun the Risk label workflow, "
+    "or set the label by hand on a fork's pull request)",
     "maintainer": "The maintainer: a decision, a review, spent rounds or the merge",
     "merge": "Approved and green: the dashboard queues it (`enable_owed_auto_merge`), "
     "or an agent enables auto-merge",
@@ -348,8 +349,15 @@ class Row:
         return [n for n in self.needed if not covered[n]]
 
     @property
+    def tier_known(self) -> bool:
+        """A `risk:` label names one of the three tiers. Without one, `needed` holds
+        only what every tier needs, so a deep pull request would pass on Opus's
+        approval alone (#2198 and #2243 merged that way)."""
+        return self.tier in ("light", "standard", "deep")
+
+    @property
     def approved(self) -> bool:
-        return not self.missing
+        return self.tier_known and not self.missing
 
 
 def _nodes(obj: dict | None, key: str) -> list:
@@ -1029,7 +1037,8 @@ def next_step(pr: dict, row: Row) -> str | None:
         return _owed_round(pr, row, sha)
     if row.open_threads:
         return "fixes"
-    if row.ci in ("failure", "pending"):
+    # An unknown tier waits for `risk-label.yml`, a workflow run like CI's.
+    if row.ci in ("failure", "pending") or not row.tier_known:
         return "ci"
     if row.held:
         return "hold"
@@ -1401,8 +1410,9 @@ def release_held(
 
 def approvals_status(row: Row) -> tuple[str, str]:
     """The `STATUS_CONTEXT` commit status: success once the `ok:` labels cover what the
-    tier needs. Commits made since an approval do not fail it: the implementer takes a
-    label off after a significant change (`address-review-findings`)."""
+    tier needs, which takes a `risk:` label (`Row.tier_known`). Commits made since an
+    approval do not fail it: the implementer takes a label off after a significant
+    change (`address-review-findings`)."""
     got = [m for m in row.approvals if m == "opus" or m in SECOND_MODELS]
     text = f"{_got_of_needed(row)} approvals"
     if got:
@@ -1413,6 +1423,9 @@ def approvals_status(row: Row) -> tuple[str, str]:
         if row.sweep:
             text += "; second model at the feature sweep"
         return "success", text
+    if not row.missing:
+        text += "; no `risk:` label, so a second model may be needed"
+        return "failure", text
     names = {
         "opus": "opus",
         "second model": ", ".join(SECOND_MODELS[:-1]) + " or " + SECOND_MODELS[-1],

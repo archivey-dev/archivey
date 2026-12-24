@@ -84,8 +84,13 @@ def node(
     unlabeled: list[tuple[str, ...]] | None = None,
     draft: bool = False,
     checks: list[dict] | None = None,
+    tiered: bool = True,
 ) -> dict:
+    """A pull request as the query returns it. It gets `risk: standard` unless `labels`
+    names a tier or `tiered` is off (`risk-label.yml` has not labelled it)."""
     commits = SHAS if commits is None else commits
+    if tiered and not any(n.startswith("risk: ") for n in labels):
+        labels = (*labels, "risk: standard")
     return {
         "number": number,
         "title": f"PR {number}",
@@ -182,7 +187,7 @@ def test_parse_review_ignores_other_bodies() -> None:
 def test_tier_comes_from_the_risk_label() -> None:
     assert dash.summarize(node(labels=("risk: deep",))).tier == "deep"
     assert dash.summarize(node(labels=("risk: light",))).tier == "light"
-    assert dash.summarize(node()).tier == "?"
+    assert dash.summarize(node(tiered=False)).tier == "?"
 
 
 def test_rounds_count_the_round_markers() -> None:
@@ -400,6 +405,28 @@ def test_approvals_status_follows_the_labels() -> None:
     assert dash.approvals_status(row) == ("failure", "0/1 approvals; needs opus")
 
 
+def test_an_unknown_tier_is_not_approved() -> None:
+    """Without a `risk:` label nothing says whether a second model must read the pull
+    request. #2198 and #2243 were deep, lost their label run to a description edit, and
+    merged on Opus's approval alone."""
+    pr = node(labels=("ok:opus",), tiered=False)
+    row = dash.summarize(pr)
+    assert not row.approved
+    assert dash.approvals_status(row) == (
+        "failure",
+        "1/1 approvals: opus; no `risk:` label, so a second model may be needed",
+    )
+    assert row.next == "ci"
+    assert not dash.auto_merge_owed(pr, row)
+    # A label set by hand with a typo names no tier either.
+    row = dash.summarize(node(labels=("ok:opus", "risk: Deep")))
+    assert not row.approved
+    # Before Opus approves, the review is still the next step.
+    row = dash.summarize(node(tiered=False))
+    assert row.next == "opus"
+    assert dash.approvals_status(row)[1].startswith("0/1 approvals; needs opus")
+
+
 def test_status_is_posted_only_when_it_changes() -> None:
     current = {
         "__typename": "StatusContext",
@@ -437,6 +464,22 @@ def test_ci_and_merge_state() -> None:
     assert (row.ci, row.conflict, row.behind) == ("failure", True, False)
     row = dash.summarize(node(ci=None, merge_state="BEHIND"))
     assert (row.ci, row.conflict, row.behind) == ("none", False, True)
+
+
+def test_the_signal_takes_no_machine() -> None:
+    """The signal's job is always skipped: its run still finishes and starts the
+    dashboard. While it ran a step, it asked for a machine on every pull request event,
+    1,107 times by 15:15 UTC on 2026-12-23, in line with the merge queue's jobs."""
+    yaml = pytest.importorskip("yaml")
+    workflows = ROOT / ".github" / "workflows"
+    signal = yaml.safe_load((workflows / "pr-dashboard-signal.yml").read_text())
+    assert [job["if"] for job in signal["jobs"].values()] == [False]
+    dashboard = yaml.safe_load((workflows / "pr-dashboard.yml").read_text())
+    trigger = dashboard[True]["workflow_run"]
+    assert signal["name"] in trigger["workflows"]
+    assert trigger["types"] == ["completed"]
+    # No condition on the finished run's conclusion, which is "skipped" now.
+    assert "workflow_run.conclusion" not in dashboard["jobs"]["dashboard"]["if"]
 
 
 def test_ci_keeps_the_latest_run_of_each_check_and_ignores_the_signal() -> None:
