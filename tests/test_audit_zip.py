@@ -110,11 +110,10 @@ def test_colliding_wrong_candidate_does_not_hide_the_right_password() -> None:
 def test_colliding_lone_wrong_password_is_a_noted_resource_limit() -> None:
     blob = _zipcrypto_lzma_with_colliding_wrong_password()
     # ``dev-docs/formats/zip.md``, Password rules (maintainer decision 2026-09-28): the
-    # decrypted LZMA properties ask
-    # for a dictionary over max_decoder_memory. With one password nothing tells a
-    # wrong key's garbage from a real size, so the open raises ResourceLimitError
-    # (raising the cap is what a right password needs) and says the ZipCrypto
-    # password may be wrong.
+    # decrypted LZMA properties ask for a dictionary over max_decoder_memory. With one
+    # password nothing tells a wrong key's garbage from a real size, so the open raises
+    # ResourceLimitError (raising the cap is what a right password needs) and says the
+    # ZipCrypto password may be wrong.
     with archivey.open_archive(io.BytesIO(blob), password="wrong") as ar:
         member = ar.members()[0]
         with pytest.raises(ResourceLimitError) as excinfo:

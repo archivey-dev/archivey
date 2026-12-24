@@ -59,7 +59,7 @@ passwords and providers are asked, how a weak check is confirmed) is not repeate
 | --- | --- |
 | Members that are stored, or compressed with Deflate, bzip2, LZMA, XZ or an old PKZIP method (Shrink, Reduce, Implode, DCL Implode), read with no package. Deflate64, PPMd and Zstandard (methods 93 and 20) need the package that `format_availability()` names, and reading one without it raises `PackageNotInstalledError` | The first group is in Python or in archivey. An archive with one member that needs a package still lists, and its other members read |
 | A member with a method that archivey does not know lists. Reading it raises `UnsupportedFeatureError` | Another tool may read it. The archive is sound (DR-4) |
-| So does reading one with a setting that archivey's decoder does not have: LZMA with `lc + lp` over 4, and PPMd with restore method 2. A setting that no version of the format allows raises `CorruptionError` | 7-Zip writes or names the first two. It draws the same line, with "Unsupported Method" and "Data Error" (DR-6) |
+| So does reading one with a setting that archivey's decoder does not have: LZMA with `lc + lp` over 4, and PPMd with restore method 2 (under ZipCrypto, [Password rules](#password-rules) 5 says what is raised). A setting that no version of the format allows raises `CorruptionError` | 7-Zip writes or names the first two. It draws the same line, with "Unsupported Method" and "Data Error" (DR-6) |
 | A member's compressed data is the data of its method and nothing else. A byte after its end, a zero included, raises `CorruptionError` once the data before it was read, whatever the size and the CRC-32 cover ([Data end rules](#data-end-rules)) | Such bytes can carry data past a scanner that stops at the end (DR-3). 7-Zip fails these members too |
 
 **What a member lists**
@@ -605,15 +605,18 @@ rule is a promise.
    version 2.1 on Unix, sizes in a data descriptor, not encrypted, and an old Info-ZIP
    Unix field as its only extra field. Under a ZIP64 end record nothing is corrected.
 2. The compressed size is measured from the member's data to the next member, or to the
-   directory. It is used only when it is the stored size plus a multiple of 2³².
+   directory. It is used only when, less the 16 bytes of the data descriptor, it is the
+   stored size plus a multiple of 2³².
 3. A stored member's size is then its compressed size. A deflated member's is the only
    value that fits: the stored size plus a multiple of 2³², up to 1032 times the
    compressed size, which is the most that Deflate can give. When several fit, `size` is
    `None`, and `extra["size_mod_2_32"]` has the stored one. With no CRC-32 to check a
-   read against, the stored size stays.
+   read against, the stored size stays. When none fits, the stored size stays too, and
+   the read fails on it.
 4. A read to the end of a member of unknown size fills `size` in, once the length fits
    rule 3 and the CRC-32 matches. Otherwise it raises `CorruptionError`, and `size`
-   stays `None`. `member_state_final` is false until `size` is known.
+   stays `None`. `member_state_final` is false until `size` is known. The key
+   `size_mod_2_32` stays after `size` is filled in.
 5. Only a corrected size is reported as proof that the archive is over 4 GiB. An
    unknown one is not: a small member can have this shape too.
 
@@ -762,15 +765,17 @@ so is in `archive-reading` and `access-mode-and-cost`.
 6. At the end of the pass, these raise `CorruptionError` for the member: a size or
    CRC-32 after the data that the directory contradicts, a local header that the
    directory contradicts on the CRC-32, the sizes or the encryption, and an entry with
-   no local header. `extract_all()` does not write such a member. Two entries on one
-   local header end the pass.
+   no local header. A directory CRC-32 of 0 over data that the local header gives a
+   CRC-32 for is no contradiction: the local one is used, as from a file.
+   `extract_all()` does not write such a member. Two entries on one local header end the
+   pass.
 7. The data that the pass keeps for link targets does not count toward the listing
    limits, and is at most `max_metadata_bytes`. A link whose data was dropped lists with
    no target, and `SYMLINK_TARGET_UNAVAILABLE` says `target_data_dropped`.
 8. A local header whose four signature bytes alone are damaged does not end the pass,
-   when the rest of it is a valid header, its sizes lead to another ZIP record at most
-   4 MiB on, and the member before it has its sizes in its header. The member lists, and
-   reading it raises `CorruptionError`, as from a file.
+   when there is a member before it, both of them have their sizes in their headers, the
+   rest of the damaged header is valid, and its sizes lead to another ZIP record at most
+   4 MiB on. The member lists, and reading it raises `CorruptionError`, as from a file.
 9. `max_members` counts the local headers, and then the directory's entries.
 
 ##### How the pass works
@@ -923,7 +928,8 @@ directory (a CRC-32 of 0 aside, §5).
 
 **Where the pass and a file read differ.** The first seven are shapes only crafted archives
 have (DR-5a). The next five come from staging the
-members before the directory is read, and DR-5a names each of them. The rest come from
+members before the directory is read, and DR-5a names each of them. The one after those
+is about when an error comes, not which. The rest come from
 damage, from the directory's refusals the file read is to drop, or, for the last one
 only, from the bound the pass puts on the data it keeps for link targets, which an
 ordinary archive can reach:
@@ -980,6 +986,11 @@ ordinary archive can reach:
 - A run stopped before placement (`on_problem="stop"`, `abort_on`, a limit, a `STRICT`
   refusal at the directory) leaves nothing of its own in the destination, where the
   file read keeps every member it wrote before the stop, links made.
+- An archive-wide refusal that the directory or the end record makes comes from a file
+  read before the first member, and from the pass after the last one. A policy that
+  raises on `MEMBER_LOCAL_HEADER_DIFFERS` or `MEMBER_LOCAL_CRC_USED` is the same: a file
+  read raises when it lists or opens the member, the pass once it has read the
+  directory.
 - A bit-3 codec member whose data is damaged can fail with another error than from a
   file (`TruncatedError` where the file read says `DataAfterEndError`, for one): the
   file read knows its stored size, and the pass finds its end by the scan for its
@@ -1037,12 +1048,13 @@ rule is a promise.
    the padding that XZ allows between and after them (groups of four zero bytes). All
    are read.
 3. An LZMA member without an end marker, and a PPMd, Shrink, Reduce or Implode member,
-   end at their declared size. A size that is less than the data holds raises
-   `CorruptionError`, not `TruncatedError`. One zero byte after LZMA data of this kind
-   is allowed. A PPMd member must have its end mark.
+   end at their declared size. For LZMA and PPMd, a size that is less than the data
+   holds raises `CorruptionError`, not `TruncatedError`. For the other three it raises
+   `TruncatedError`. One zero byte after LZMA data of this kind is allowed. A PPMd
+   member must have its end mark.
 4. The result is the same with an accelerator and without. The one exception is a
-   Deflate member with a second stream, whose size and CRC-32 cover both: `rapidgzip`
-   can read it as both.
+   Deflate member with a second stream that holds the last point of `rapidgzip`'s index,
+   whose size and CRC-32 cover both: `rapidgzip` reads it as both.
 
 #### How member data is decoded
 
