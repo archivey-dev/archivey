@@ -34,6 +34,7 @@ from __future__ import annotations
 import heapq
 import operator
 from collections.abc import Callable, Generator
+from functools import partial
 from typing import TYPE_CHECKING
 
 from archivey.exceptions import CorruptionError, TruncatedError
@@ -593,7 +594,8 @@ class ImplodeDecompressor(_BitDecompressor):
 
 
 #: The most compressed data :class:`EarlyImplodeDecompressor` holds, and the largest
-#: member the codec asks it to decode.
+#: member the codec asks it to decode. The writers were DOS programs of 1989, and no
+#: such member near this size is known. A lower ``max_decoder_memory`` lowers it.
 MAX_EARLY_IMPLODE = 8 << 20
 
 
@@ -607,13 +609,13 @@ class EarlyImplodeDecompressor:
     rule holds: a local header has the same version for both.
 
     The data does say. A match is one byte longer under one rule than under the other,
-    so with any match at all the wrong rule ends a byte or more off the declared size,
-    or with input left: the shortest item, 9 bits, does not fit in the last byte's
-    padding. (With no match, the output is the same under both.) So the input is
-    held until it ends, then decoded by the early rule. If that fits exactly, its
-    output is the member's. If not, ``standard`` builds the ordinary decoder, which
-    gets the same input: its output and errors are those of any other member. Input
-    past :data:`MAX_EARLY_IMPLODE` goes to the ordinary decoder at once.
+    so with any match the wrong rule ends off the declared size or with input left. So
+    the input is held until it ends, then decoded by the early rule. If that rule
+    alone fits exactly, its output is the member's. If not, ``standard`` builds the
+    ordinary decoder, which gets the same input: its output and errors are those of any
+    other member. Both rules fit when there is no match, or when set bits in the last
+    byte's padding read as the literals the early rule is short of. APPNOTE's rule then
+    holds. Input past ``max_held`` goes to the ordinary decoder at once.
     """
 
     def __init__(
@@ -623,14 +625,17 @@ class EarlyImplodeDecompressor:
         large_window: bool,
         literal_tree: bool,
         standard: Callable[[], ZipLegacyDecompressor],
+        max_held: int = MAX_EARLY_IMPLODE,
     ) -> None:
-        self._early = ImplodeDecompressor(
+        self._by_rule = partial(
+            ImplodeDecompressor,
             unpack_size,
             large_window=large_window,
             literal_tree=literal_tree,
-            min_match=3 if large_window else 2,
         )
+        self._early_min_match = 3 if large_window else 2
         self._standard = standard
+        self._max_held = max_held
         self._held = bytearray()
         self._inner: ZipLegacyDecompressor | None = None
         self._ended = False
@@ -641,7 +646,7 @@ class EarlyImplodeDecompressor:
         inner = self._inner
         if inner is None:
             self._held += data
-            if len(self._held) <= MAX_EARLY_IMPLODE:
+            if len(self._held) <= self._max_held:
                 return b""
             inner = self._inner = self._standard()
         if self._held:
@@ -660,8 +665,9 @@ class EarlyImplodeDecompressor:
             self._end(self._inner)
             return
         self._ended = True
-        early = self._early
-        if early.decode_exactly(bytes(self._held)):
+        data = bytes(self._held)
+        early = self._by_rule(min_match=self._early_min_match)
+        if early.decode_exactly(data) and not self._by_rule().decode_exactly(data):
             self._inner = early
             self._held.clear()
         else:

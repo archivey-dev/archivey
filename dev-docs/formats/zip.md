@@ -949,9 +949,10 @@ later writer use the literal-tree flag, so a member of theirs with only one of t
 flags set reads wrong by the APPNOTE rule. Three of the 13 members of PKZIP 1.01's own
 archive (`pkz101.exe`) are like that, and 7-Zip 23.01 and later PKUNZIPs refuse them. A
 local header has the same version fields for both rules, so the decoder tells them apart
-by the data: a member of up to 8 MiB with only one flag set is held until its input ends
-and decoded by the early rule, and if that does not end exactly at the declared size
-with all the input used, the ordinary decoder gets it (`EarlyImplodeDecompressor`). Of
+by the data: a member of up to 8 MiB (or a quarter of `max_decoder_memory`) with only
+one flag set is held until its input ends and decoded by the early rule. Unless that
+rule alone ends exactly at the declared size with all the input used, the ordinary
+decoder gets it (`EarlyImplodeDecompressor`). Of
 about 6,500 Implode members in 764 archives from CDs of 1990 to 1992, 35 have only one
 flag set, all by the APPNOTE rule, so few members pay for it. One of those archives,
 from a Unix ZIP writer of 1991, has one or two bytes left after the end of 11 of its 17

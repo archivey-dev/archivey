@@ -85,15 +85,21 @@ class ImplodeCodec(StreamCodec):
         flags = (IMPLODE_LARGE_WINDOW if params.implode_large_window else 0) | (
             IMPLODE_LITERAL_TREE if params.implode_literal_tree else 0
         )
+        # The input held and a copy of it, and the output of each rule.
+        cap = config.decoder_limits.max_decoder_memory
+        max_held = (
+            MAX_EARLY_IMPLODE if cap is None else min(MAX_EARLY_IMPLODE, cap // 4)
+        )
         if (
             params.implode_large_window != params.implode_literal_tree
-            and size <= MAX_EARLY_IMPLODE
+            and size <= max_held
         ):
             return EarlyImplodeDecompressor(
                 size,
                 large_window=params.implode_large_window,
                 literal_tree=params.implode_literal_tree,
                 standard=lambda: _decompressor(config, 6, size, flags),
+                max_held=max_held,
             )
         return _decompressor(config, 6, size, flags)
 

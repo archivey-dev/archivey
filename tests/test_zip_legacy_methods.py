@@ -18,7 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from archivey import open_archive
+from archivey import ArchiveyConfig, open_archive
+from archivey.config import DecoderLimits
 from archivey.exceptions import (
     CorruptionError,
     EncryptionError,
@@ -28,7 +29,6 @@ from archivey.exceptions import (
 )
 from archivey.internal.streams.codecs.framed_decoder import FramedDecoder
 from archivey.internal.streams.codecs.zip_legacy_decoder import (
-    MAX_EARLY_IMPLODE,
     EarlyImplodeDecompressor,
     ImplodeDecompressor,
     ShrinkDecompressor,
@@ -477,21 +477,76 @@ def test_damaged_early_data_gives_what_the_ordinary_decoder_gives(
         assert run(both) == run(standard())
 
 
-def test_a_large_member_is_not_held(monkeypatch: pytest.MonkeyPatch) -> None:
+def _either_rule(
+    size: int, *, large: bool, literal: bool, **kwargs: int
+) -> EarlyImplodeDecompressor:
+    """The decoder of a member with one flag set, over the Python APPNOTE one."""
+    return EarlyImplodeDecompressor(
+        size,
+        large_window=large,
+        literal_tree=literal,
+        standard=lambda: ImplodeDecompressor(
+            size, large_window=large, literal_tree=literal
+        ),
+        **kwargs,
+    )
+
+
+def test_a_member_appnote_reads_whole_reads_by_appnote() -> None:
+    """With a literal tree a literal can be as short as 2 bits, so the early rule, a
+    byte short, can take one from the last byte's padding and end exactly too. No
+    writer is known to leave bits set there."""
+    rng = random.Random(2)
+    both = 0
+    for _ in range(12):
+        data = bytes(rng.choices(b"opqrstuvwil", k=rng.randrange(20, 40)))
+        data += data[:3] + bytes(rng.choices(b"rstuvwil", k=3))
+        entry = implode_entry("x", data, large_window=False, literal_tree=True)
+        for padding in range(256):
+            compressed = entry.compressed[:-1] + bytes([entry.compressed[-1] | padding])
+            appnote, early = (
+                ImplodeDecompressor(
+                    len(data), large_window=False, literal_tree=True, min_match=shortest
+                )
+                for shortest in (3, 2)
+            )
+            if not appnote.decode_exactly(compressed):
+                continue
+            both += early.decode_exactly(compressed)
+            decoder = _either_rule(len(data), large=False, literal=True)
+            decoder.decompress(compressed)
+            decoder.end_input()
+            assert decoder.decompress(b"") == appnote.decompress(b"")
+    assert both
+
+
+def test_what_is_held_stays_under_the_decoder_memory_cap() -> None:
+    """A member is held only where a quarter of ``max_decoder_memory`` holds it. Under
+    a tighter cap it reads by the APPNOTE rule alone."""
+    data = _DATA["letters"]
+    appnote, early = (
+        build_zip(
+            [implode_entry("x", data, large_window=True, literal_tree=False, early=old)]
+        )
+        for old in (False, True)
+    )
+
+    def read(archive: bytes, cap: int) -> bytes:
+        config = ArchiveyConfig(decoder_limits=DecoderLimits(max_decoder_memory=cap))
+        with open_archive(io.BytesIO(archive), config=config) as reader:
+            return reader.read("x")
+
+    assert read(early, 4 * len(data)) == data
+    assert read(appnote, 4 * len(data)) == data
+    assert read(appnote, 4 * len(data) - 4) == data
+    with pytest.raises(CorruptionError):
+        read(early, 4 * len(data) - 4)
+
+
+def test_a_large_member_is_not_held() -> None:
     """Held input is capped: past it, the ordinary decoder takes over at once."""
     entry = implode_entry("x", _DATA["random"], large_window=True, literal_tree=False)
-    decoder = EarlyImplodeDecompressor(
-        len(entry.data),
-        large_window=True,
-        literal_tree=False,
-        standard=lambda: ImplodeDecompressor(
-            len(entry.data), large_window=True, literal_tree=False
-        ),
-    )
-    assert MAX_EARLY_IMPLODE == 8 << 20
-    monkeypatch.setattr(
-        "archivey.internal.streams.codecs.zip_legacy_decoder.MAX_EARLY_IMPLODE", 1_000
-    )
+    decoder = _either_rule(len(entry.data), large=True, literal=False, max_held=1_000)
     assert decoder.decompress(entry.compressed[:900]) == b""
     first = decoder.decompress(entry.compressed[900:2_000])
     assert first and entry.data.startswith(first)
