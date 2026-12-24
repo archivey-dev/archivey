@@ -326,7 +326,7 @@ def test_extract_all(toys: ArchiveFormat, tmp_path: Path, pipe: bool) -> None:
 def test_detection_and_availability(toys: ArchiveFormat, tmp_path: Path) -> None:
     info = detect_format(io.BytesIO(build_toys(_ENTRIES)))
     assert info.format == toys
-    assert info.from_plugin
+    assert info.provider is None
     availability = format_availability("toys")
     assert availability.required_source is StreamCapability.FORWARD_ONLY
 
@@ -1060,7 +1060,7 @@ def test_detected_inside_a_compression_stream(
     info = detect_format(io.BytesIO(data))
     assert info.format == ArchiveFormat(ContainerFormat("toys"), stream)
     assert info.detected_by == "content_probe"
-    assert info.from_plugin
+    assert info.provider is None
     with open_archive(io.BytesIO(data)) as reader:
         assert reader.read("b.bin") == _DATA["b.bin"]
 

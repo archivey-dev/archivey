@@ -37,6 +37,10 @@ src/archivey/
     ├── filters.py       path-safety checks and policy permission transforms
     ├── detection.py     detect_format() and FormatInfo
     ├── registry.py      ArchiveFormat → backend; format_availability()
+    ├── manifest.py      a plugin package's archivey-manifest.toml, as format entries
+    ├── discovery.py     finds plugin packages without running them; loads their code
+    │                    only from their own files
+    ├── autoload.py      puts the installed packages' formats in the registry
     ├── reader_state.py  operation ownership, live-stream gate, lifecycle leases
     ├── backends/        one reader module per format (core's table: format_table.py)
     ├── external/        format-agnostic external decompressor programs (unar)
@@ -140,7 +144,7 @@ Three things about this path are worth knowing before you debug it:
 | Concurrency, locking, `MemberStreams` | `internal/reader_state.py` + `streams/streamtools/locked.py`; spec `reader-concurrency` |
 | Format detection or a magic number | `internal/detection.py`, handbook [`topics/detection.md`](topics/detection.md); UDIF `koly` trailer: declared in `internal/format_table.py`, parsed in `backends/udif.py`, handbook [`formats/dmg.md`](formats/dmg.md); prefixed/SFX payloads: `internal/sfx.py` + `<fmt>_detect.py` validators, handbook [`topics/prefixed-archives.md`](topics/prefixed-archives.md) |
 | Adding a backend | a module in `backends/` + its entry in `internal/format_table.py` (`CORE_FORMATS`); `internal/registry.py` |
-| The CLI | `cli/main.py` dispatches; one module per subcommand |
+| The CLI | `cli/main.py` dispatches; one module per subcommand; `extract` also has `smart_dest.py` (where to write), `hoist.py` (lifting a sole root out of the wrapper) and `extract_report.py` (its output) |
 | Terminal-safe output of hostile text | `terminal.py`; threat-model O9 |
 | Hypothesis inputs that break name handling (Unicode digits, lookalikes, bidi, case folds, surrogates, risky components) | `tests/risky_text.py`; used by `tests/test_property_safety.py` |
 | Test-suite leak oracle (live children, owning streams; pipe fds as context) | `tests/leak_oracle.py` (autouse plugin); `tests/test_leak_oracle.py` |

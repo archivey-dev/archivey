@@ -25,7 +25,7 @@ The cross-format tests, reference implementations, seek counts and checks for
 repeated decompression are strong reasons to build on the library. The main
 maintenance cost is the interaction between reader lifetime, late metadata,
 recovery and optional backends. Keep new public concepts to a minimum. The
-[November review](../direction-2026-11/assessment.md) covered the cleanup.
+[November review](../archive/2026-12-04-direction/assessment.md) covered the cleanup.
 After the split, judge changes by the code a caller can delete.
 
 The planning docs need a short update. For example, [VISION](../../VISION.md)
