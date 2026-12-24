@@ -8,6 +8,8 @@ checked by test_release_script.py.
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -46,9 +48,29 @@ def test_uv_never_brings_its_own_python() -> None:
     assert env["UV_PYTHON_DOWNLOADS"] == "never"
 
 
+def _hosted_legs(jobs: dict) -> tuple[list[dict], list[dict]]:
+    """The hosted legs of a full run, and those of a stacked pull request's."""
+    include = jobs["hosted"]["strategy"]["matrix"]["include"]
+    m = re.fullmatch(
+        r"\$\{\{ fromJSON\(format\('\[\{0\}\{1\}\]', "
+        r"\(github\.event_name != 'pull_request' "
+        r"\|\| github\.event\.pull_request\.base\.ref == 'main'\) "
+        r"&& '([^']*)' \|\| '', '([^']*)'\)\) \}\}",
+        include,
+    )
+    assert m, include
+    return json.loads(f"[{m[1]}{m[2]}]"), json.loads(f"[{m[2]}]")
+
+
+def test_a_stacked_pull_request_leaves_out_the_macos_leg() -> None:
+    full, stacked = _hosted_legs(_load()["jobs"])
+    assert stacked == [leg for leg in full if not leg["os"].startswith("macos")]
+    assert len(stacked) == len(full) - 1
+
+
 def test_every_distribution_has_a_leg() -> None:
     jobs = _load()["jobs"]
-    rows = jobs["hosted"]["strategy"]["matrix"]["include"]
+    rows, _ = _hosted_legs(jobs)
     sources = {(row["source"], row["os"]) for row in rows}
     assert sources == {
         ("python.org", "macos-latest"),

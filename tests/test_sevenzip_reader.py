@@ -1411,6 +1411,7 @@ def test_unknown_folder_method_is_rejected() -> None:
         _open_pipeline(reader, io.BytesIO(b""), _folder(b"\x99"), password=None)
 
 
+@pytest.mark.usefixtures("ppmd_through_pyppmd")
 def test_ppmd_without_pyppmd_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     reader = _reader_for_unit_tests()
     monkeypatch.setattr(

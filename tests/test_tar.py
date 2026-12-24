@@ -222,7 +222,7 @@ def plain_tar(tmp_path: Path) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Cost / format properties (access-mode-and-cost for TAR)
+# Cost / format properties (topics/access-modes.md for TAR)
 # ---------------------------------------------------------------------------
 
 
@@ -2618,7 +2618,7 @@ def test_old_style_directory_with_data_before_lone_zero_block_lists(
 
 def test_filesystem_oserror_propagates_unwrapped(tmp_path: Path) -> None:
     # A genuine OSError (missing file) is not archive corruption: it must propagate
-    # unchanged, not be reclassified as CorruptionError (error-handling spec).
+    # unchanged, not be reclassified as CorruptionError (topics/errors.md).
     missing = tmp_path / "does-not-exist.tar"
     with pytest.raises(FileNotFoundError):
         open_archive(missing, format=ArchiveFormat.TAR)
