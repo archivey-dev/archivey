@@ -335,7 +335,7 @@ caller comparing readers asks for (`logging` spec).
 
 No collector/reader/stream/backend/registry lock while calling handlers/callbacks.
 Callbacks MAY read snapshots; same-emitting-reader/stream operational reentry is
-rejected: the reader's operation gate raises `ArchiveyUsageError` (reader-concurrency),
+rejected: the reader's operation gate raises `ArchiveyUsageError` (`concurrency.md`),
 and a re-entrant call that gets as far as emitting a diagnostic of its own raises
 `ArchiveyUsageError` from the collector; other readers OK.
 

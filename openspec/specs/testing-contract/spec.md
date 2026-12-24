@@ -14,7 +14,7 @@ reader stress.
 | `archive-reading` | Public read API, member identity, streaming pass rules |
 | `safe-extraction` | Extraction safety limits and path/link rejection |
 | `access-mode-and-cost` | Streaming legality, seekability, fail-fast source requirements |
-| `reader-concurrency` | Capability gates, lifecycle leases, free-threaded contract |
+| `concurrency.md` | Capability gates, lifecycle leases, free-threaded contract |
 | `format-7z` | Native 7z corpus and oracle validation |
 | `format-rar` | Native RAR corpus, `unrar`, encrypted headers, Blake2sp validation |
 | `packaging-and-extras` | Optional dependency and oracle availability rules |
@@ -441,7 +441,7 @@ installed only via the CI `fuzz` dependency group (`packaging-and-extras`).
 ### Requirement: Concurrent member-stream correctness and free-threaded stress
 
 The test suite SHALL exercise the supported post-materialization concurrency
-contract from `reader-concurrency` for readers opened with
+contract from `concurrency.md` for readers opened with
 `concurrent_operations=True`. Coverage MUST include representative backend shapes:
 directory independent handles, ZIP library-coordinated handles, Archivey
 `SharedSource` views for single-file and native 7z/RAR as available, and

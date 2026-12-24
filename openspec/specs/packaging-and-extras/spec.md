@@ -16,7 +16,7 @@ format specs.
 | `format-rar` | Native RAR metadata, `unrar` data path, crypto/checksum extras |
 | `archive-reading` | Reader API exposed by core installs |
 | `access-mode-and-cost` | Seekable gzip/bzip2 capability and access-cost reporting |
-| `reader-concurrency` | Supported `MemberStreams.CONCURRENT` contract |
+| `concurrency.md` | Supported `MemberStreams.CONCURRENT` contract |
 | `cli` | `[recommended]` extra supplies `tqdm`; command-line dependency |
 
 ## Requirements
@@ -257,7 +257,7 @@ Windows. The public API remains synchronous.
 Readers and writers are not generally thread-safe. The supported
 `MemberStreams.CONCURRENT` contract — what concurrent opens, materialization,
 passes, close/lifecycle, and same-stream rules mean — lives entirely in
-`reader-concurrency` (default single-live-stream rule: `archive-reading`). This
+`concurrency.md` (default single-live-stream rule: `archive-reading`). This
 capability SHALL NOT restate that contract.
 
 When that contract is declared, behavior SHALL be data-race-free on regular
