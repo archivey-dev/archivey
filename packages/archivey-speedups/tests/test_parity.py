@@ -1610,13 +1610,26 @@ def zip_legacy_streams(rng: random.Random, data: bytes) -> list[tuple[int, int, 
     """``(method, flags, stored)`` for each legacy method, from the test encoders."""
     from tests.zip_legacy_build import dcl_implode, implode, reduce, shrink
 
-    large, literal = rng.random() < 0.5, rng.random() < 0.5
-    flags = (2 if large else 0) | (4 if literal else 0)
+    large, literal, early = (rng.random() < 0.5 for _ in range(3))
+    flags = (2 if large else 0) | (4 if literal else 0) | (0x8000 if early else 0)
     factor = rng.randint(1, 4)
     return [
         (1, 0, shrink(data, clear=rng.random() < 0.8)[0]),
         (1 + factor, 0, reduce(data, factor=factor)[0]),
-        (6, flags, implode(data, large_window=large, literal_tree=literal)[0]),
+        *(
+            (
+                6,
+                flags | exact,
+                implode(
+                    data,
+                    large_window=large,
+                    literal_tree=literal,
+                    early=early,
+                    after=after,
+                )[0],
+            )
+            for exact, after in ((0, ()), (0, (0,)), (0x4000, ()))
+        ),
         (
             10,
             0,
@@ -1670,7 +1683,7 @@ def test_zip_legacy_parity_random_bytes(method: int) -> None:
         size: int | None = rng.choice((0, 1, 100, 70_000))
         if method in (1, 10) and rng.random() < 0.3:
             size = None
-        flags = rng.choice((0, 2, 4, 6))
+        flags = rng.choice((0, 2, 4, 6)) | rng.choice((0, 0x4000, 0x8000, 0xC000))
         assert zip_legacy_run(PYTHON, method, size, flags, stored, case) == (
             zip_legacy_run(RUST, method, size, flags, stored, case)
         ), (case, stored.hex() if len(stored) < 40 else len(stored), size, flags)

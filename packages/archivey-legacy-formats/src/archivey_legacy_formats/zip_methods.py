@@ -90,10 +90,7 @@ class ImplodeHandler(_LegacyHandler):
         one_flag = flags in (IMPLODE_LARGE_WINDOW, IMPLODE_LITERAL_TREE)
         if one_flag and size <= max_held:
             return EarlyImplodeDecompressor(
-                size,
-                large_window=flags == IMPLODE_LARGE_WINDOW,
-                literal_tree=flags == IMPLODE_LITERAL_TREE,
-                standard=lambda: _decompressor(call, 6, size, flags),
+                lambda rule: _decompressor(call, 6, size, flags | rule),
                 max_held=max_held,
             )
         return _decompressor(call, 6, size, flags)
