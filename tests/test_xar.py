@@ -340,6 +340,22 @@ def test_a_toc_checked_with_a_named_algorithm(algorithm: str) -> None:
         _open(bad)
 
 
+@pytest.mark.parametrize(("number", "algorithm"), [(3, "sha256"), (4, "sha512")])
+def test_a_toc_checked_with_a_numbered_sha2(number: int, algorithm: str) -> None:
+    """Apple's ``xar`` numbers these two, with no name after the 28-byte header."""
+    size = hashlib.new(algorithm).digest_size
+    toc_text = (
+        f'<xar><toc><checksum style="{algorithm}"><offset>0</offset>'
+        f'<size>{size}</size></checksum><file id="1"><name>a</name>'
+        "<type>directory</type></file></toc></xar>"
+    ).encode()
+    digest = hashlib.new(algorithm, zlib.compress(toc_text)).digest()
+    with _open(pack_xar(toc_text, digest, algorithm=number)) as reader:
+        assert [m.name for m in reader.members()] == ["a/"]
+    with pytest.raises(CorruptionError, match="fails its checksum"):
+        _open(pack_xar(toc_text, bytes(size), algorithm=number))
+
+
 def test_a_toc_checked_with_an_unknown_algorithm_is_unsupported() -> None:
     raw = _named_algorithm(b"whirlpool", "whirlpool", 64, bytes(64))
     with pytest.raises(UnsupportedFeatureError, match="whirlpool"):
@@ -494,6 +510,22 @@ def test_a_directory_listing_files_before_its_name_is_refused() -> None:
         _open(pack_xar(xml, b"", algorithm=0), format=ArchiveFormat.XAR)
 
 
+@pytest.mark.parametrize(
+    ("stored", "kind"),
+    [
+        ("fifo", "fifo"),
+        ("character special", "char_device"),
+        ("block special", "block_device"),
+        ("socket", "socket"),
+    ],
+)
+def test_a_special_file_names_its_kind(stored: str, kind: str) -> None:
+    with _open(write_xar([XarFile("x", type=stored)])) as reader:
+        [member] = reader.members()
+    assert member.type is MemberType.OTHER
+    assert member.extra["special_file_type"] == kind
+
+
 def test_device_entries_are_other_and_unknown_types_are_reported() -> None:
     files = [
         XarFile("pipe", type="fifo"),
@@ -504,6 +536,8 @@ def test_device_entries_are_other_and_unknown_types_are_reported() -> None:
         pipe, odd, empty_odd = reader.members()
         assert pipe.type is MemberType.OTHER
         assert not pipe.diagnostics
+        # No key for a type that names no special file, as for a TAR typeflag.
+        assert "special_file_type" not in odd.extra
         # A type xar does not write keeps its data readable.
         assert odd.type is MemberType.FILE
         assert reader.read("odd") == b"payload"
@@ -897,11 +931,9 @@ def test_a_negative_length_or_size_is_refused(data_xml: str) -> None:
         _open(_single(data_xml), format=ArchiveFormat.XAR)
 
 
-def test_a_named_algorithm_needs_room_for_its_name() -> None:
-    """Algorithm 3 names its hash after the 28 header bytes: a 28-byte header has no
-    name, which is damage, not an unknown hash."""
+def test_a_header_that_names_a_checksum_needs_one_in_the_toc() -> None:
     xml = b"<xar><toc></toc></xar>"
-    with pytest.raises(CorruptionError, match="^XAR checksum algorithm 3"):
+    with pytest.raises(CorruptionError, match="the table of contents has none"):
         _open(pack_xar(xml, b"", algorithm=3), format=ArchiveFormat.XAR)
 
 
