@@ -330,7 +330,7 @@ boundary-spanning members. Incomplete/out-of-order sets SHALL raise
 `UnsupportedFeatureError` or a truncated/corrupt error — never a partial result
 presented as complete. A RAR set with volumes missing (first, middle or last) lists
 the members the volumes present hold and then raises `TruncatedError`, the channel a
-cut file uses (`format-rar`).
+cut file uses (RAR's handbook page, "Missing volume rules").
 
 An explicitly passed sequence gets no discovery, so it SHALL be required to name the
 parts of one archive, and a sequence mixing two sets SHALL raise
@@ -967,8 +967,8 @@ in-flight chunk. Non-file members yield `None`, except a directory that declares
 (see "stream_members yields a stream for exactly the members open() reads").
 
 `file_copy_streams=False` SHALL also yield `None` for a `FILE` member that the archive
-stores as a copy of an earlier member (`extra["is_file_copy"]`; only `format-rar` has
-them), and the pass SHALL keep nothing for such copies. The copy's bytes and digests are
+stores as a copy of an earlier member (`extra["is_file_copy"]`; only RAR5 has them), and
+the pass SHALL keep nothing for such copies. The copy's bytes and digests are
 those of its source, `link_target_member`. The default yields the copy's bytes. A value
 that is not a `bool` SHALL raise `ArchiveyUsageError` at the call.
 
@@ -1101,8 +1101,9 @@ stored as `/a` (`tar -P` writes both), and so is a `..` that climbs out of the r
 link to it; `safe-extraction`). Absolute and `..`-escaping symlink targets stay
 unresolved (`None`; open → `LinkTargetNotFoundError`); the escape test runs on the
 collapsed form. A RAR file copy's source lookup keeps that escape test for its
-hardlink-style target (`format-rar`). A target without a final `/` is looked up
-under its bare and its `/`-suffixed spelling, since a directory's name ends in `/`.
+hardlink-style target (RAR's handbook page, "File copy rules"). A target without a final
+`/` is looked up under its bare and its `/`-suffixed spelling, since a directory's name
+ends in `/`.
 
 Follow chains recursively; detect cycles by **member id** (not name); no arbitrary
 depth limit. Missing target and cycle → `LinkTargetNotFoundError` (a `ReadError`).
@@ -1588,7 +1589,7 @@ at construction, as the accelerator fields are. `process_isolation=NONE` togethe
 still beat `config.extraction_limits`, then reader/library default. Other per-call
 operational args stay outside `ArchiveyConfig`. `detection_budget` SHALL bound what
 format detection spends, for `detect_format` and for every detection `open_archive` and
-`open_stream` run (see `detection-cost`): the auto-detection itself, and under `format=`
+`open_stream` run (see `detection.md`): the auto-detection itself, and under `format=`
 the stub-volume check and the rescan that confirms an empty listing. It is annotated as
 a `DetectionBudget`, like the accelerator fields beside it: a preset member or its name
 is converted at construction, so the field always holds a budget. `always_probe_content`
@@ -2560,13 +2561,16 @@ a seekable file. On a random-access reader, `members()`, `stream_members()`,
 `extract_all()` and `verify_all()` SHALL all see the salvage listing.
 
 In salvage mode the reader SHALL list every member the default lists, in the same
-order, with the same fields, data and diagnostics, and MAY list more members after
+order, with the same fields, data and diagnostics (`is_current` excepted, which an added
+copy of the same name MAY change), and MAY list more members after
 damage that the default cannot cross. Each added member SHALL carry
 `MEMBER_FOUND_BY_SCAN` (or another salvage code a format defines, such as
 `MEMBER_NAME_UNKNOWN`). Added members SHALL be listed
 in archive order, between the default's members where their bytes are. The pass SHALL
-still end in the error that ends the default pass; an archive the default reads without
-error SHALL read the same in salvage mode.
+still end in the error that ends the default pass. In an archive the default reads
+without error, a format whose archives have an index (ZIP) MAY add the members the index
+leaves out, each with `MEMBER_HIDDEN` in place of `MEMBER_FOUND_BY_SCAN`; the pass SHALL
+raise nothing for them, and the archive SHALL otherwise read the same in salvage mode.
 
 A nested reader archivey opens itself SHALL inherit its parent's `salvage`; a format
 whose search cannot run on such a forward-only reader SHALL record `SALVAGE_UNAVAILABLE`
@@ -2582,7 +2586,8 @@ with `reason="no_salvage_search"`.
 | `open_archive(stream, streaming=True, parent=salvaging_reader)` | `ArchiveyUsageError`, source not read |
 | Intact TAR, salvage on | Same members, bytes and diagnostics as with salvage off |
 | Damaged TAR, salvage on, `members()` | The default's members first, unchanged, then the found ones, each with `MEMBER_FOUND_BY_SCAN`; then the default's error |
-| ZIP, salvage on | One `SALVAGE_UNAVAILABLE`; listing as the default |
+| ZIP with a member its directory leaves out, salvage on | The default's members and that one, with `MEMBER_HIDDEN`; nothing raised |
+| RPM, salvage on | One `SALVAGE_UNAVAILABLE`; listing as the default |
 
 ### Requirement: Salvage searches are bounded by SalvageLimits
 
