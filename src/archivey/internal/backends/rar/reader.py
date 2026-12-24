@@ -1990,7 +1990,7 @@ class RarReader(BaseArchiveReader):
         """The open-time cost notes the source's shape calls for.
 
         They come from the source shape, not from later materialization
-        (CostReceipt is a static snapshot; see access-mode-and-cost). With no
+        (CostReceipt is a static snapshot; see topics/access-modes.md). With no
         program nothing is ever copied, so there is no copy to warn about.
         """
         notes = (

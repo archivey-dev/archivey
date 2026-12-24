@@ -203,10 +203,10 @@ def test_gzip_reports_no_crc32_on_either_decoder(tmp_path: Path) -> None:
 def test_directory_report_peek_returns_none(streaming: bool, tmp_path: Path) -> None:
     """F6 (fixed, spec side): the directory backend has no upfront index to peek at.
 
-    `access-mode-and-cost` used to list "Leading (directory, ISO)" as offering a complete
-    report in both modes, which the directory backend never did. The **spec** was the
-    thing that was wrong: the filesystem walk is lazy, so before it there is nothing to
-    peek at. The table now has a scan-based row.
+    `topics/access-modes.md` used to list "Leading (directory, ISO)" as offering a
+    complete report in both modes, which the directory backend never did. The **spec**
+    was the thing that was wrong: the filesystem walk is lazy, so before it there is
+    nothing to peek at. The table now has a scan-based row.
     """
     from archivey.cost import ListingCost
 
@@ -1175,16 +1175,11 @@ def test_every_block_aligned_zero_length_is_a_valid_empty_tar(
 
 
 def test_solid_out_of_order_open_emits_nothing(tmp_path: Path) -> None:
-    """O2a (guardrail): the silence is the decision, not an omission.
+    """Reading a small solid archive out of order reports nothing.
 
-    Three separate reviews have proposed adding a warning here. The answer is no, and
-    `access-mode-and-cost` now says so: `cost.access_cost == SOLID` is on the receipt at
-    open, before the caller does anything — a *better* signal than the rewind case gets,
-    and that one only emits because it has no open-time signal at all. Emitting per
-    `open()` would also produce one occurrence per member on exactly the workload that
-    provokes it.
-
-    Pinned so a fourth review that adds one breaks a test instead of a decision.
+    ``cost.access_cost == SOLID`` on the receipt says at open that such reads decode
+    data again. A diagnostic comes only when that is at least about 1 MiB: on a
+    compressed TAR, ``STREAM_REWIND_REDECOMPRESSES``, once.
     """
     from archivey.cost import AccessCost
 

@@ -2143,7 +2143,7 @@ class ArchiveInfo:
     """Whether the archive spans multiple volumes."""
 
     cost: CostReceipt
-    """Listing/access cost receipt for the archive (see the ``access-mode-and-cost`` capability)."""
+    """Listing/access cost receipt for the archive."""
 
     extra: ArchiveInfoExtra = field(default_factory=ArchiveInfoExtra, compare=False)
     """Format-specific archive-level metadata, keyed by namespaced strings (mirrors

@@ -11,7 +11,7 @@ machinery lives elsewhere:
 
 | Concern | Spec |
 | --- | --- |
-| `streaming` legality × method table, cost receipts | `access-mode-and-cost` |
+| `streaming` legality × method table, cost receipts | `dev-docs/topics/access-modes.md` |
 | Diagnostic values, retention budget, watermarks | `diagnostics` |
 | Detection → reader diagnostic handoff | `format-detection` |
 | `MemberStreams.CONCURRENT`, ownership, free-threaded opens | `reader-concurrency` |
@@ -570,7 +570,7 @@ listing error SHALL propagate (yield-then-raise). In **random-access**,
 `members()` MAY scan formats without a central directory; after **successful
 complete** materialization, later `__iter__` calls MUST use the cache. In
 **streaming**, no cache-replay: `__iter__` is part of the single forward pass (see
-`access-mode-and-cost`).
+`dev-docs/topics/access-modes.md`).
 
 `members()` SHALL remain **complete-or-raise**: it returns a fully-resolved
 `list[ArchiveMember]` only when the listing completes; on a terminal
@@ -608,15 +608,15 @@ the upfront index as a complete report for backends that carry one, else `None`.
 It never scans, reads member data, or starts/consumes the forward pass — an
 incomplete report is only returned when a prior pass already stored it, so the
 never-scan promise holds. Report members may have unresolved links when targets
-live in member data (see `access-mode-and-cost`); link resolution is independent
-of `error` (completeness).
+live in member data (see `dev-docs/topics/access-modes.md`); link resolution is
+independent of `error` (completeness).
 
 With `streaming=True`, `members()` / `get()` / `open()` / `read()` SHALL raise
 `ArchiveyUsageError` uniformly. Only one forward pass
 (`__iter__`/`stream_members` or one `extract_all`) is allowed, with
 `members_report()` to finish/return it and `members_report_if_available()`
 anytime.
-Canonical access-mode × method table: `access-mode-and-cost`.
+Canonical access-mode × method table: `dev-docs/topics/access-modes.md`.
 
 #### Scenario: iteration / access-mode matrix
 

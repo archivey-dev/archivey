@@ -209,7 +209,8 @@ unknown values as possible. A source with no bytes left at its current position 
 or already read to its end) SHALL raise `FormatDetectionError` saying there are no bytes
 to read, not that nothing matched. A non-blocking stream whose `read` returns `None` has
 not run out of bytes; it SHALL raise `BlockingIOError`, whether nothing has arrived or only
-part of the prefix has (`access-mode-and-cost`, "a non-blocking read is not end of file").
+part of the prefix has (`dev-docs/topics/access-modes.md`, "a non-blocking read is not
+end of file").
 
 #### Scenario: unrecognised bytes, no path
 
