@@ -89,6 +89,7 @@ from typing import (
 )
 
 from archivey.config import ArchiveyConfig, DecoderLimits
+from archivey.cost import ListingCost
 from archivey.detection import DetectionConfidence
 from archivey.diagnostics import (
     DiagnosticCode,
@@ -631,8 +632,9 @@ class ReaderSource:
 
     @property
     def path(self) -> Path | None:
-        """The file the archive was opened from, for a library that needs a name.
-        ``None`` for a stream."""
+        """The file the archive was opened from, for a library that needs a name. It is
+        absolute, so it names the same file after the program changes directory (the
+        archive's own name stays as given). ``None`` for a stream."""
         return self._path
 
     def view(self, start: int, length: int | None = None) -> BinaryIO:
@@ -2247,9 +2249,13 @@ class IndexedReader(FormatReader, Generic[LocatorT]):
     :class:`FormatReader` for the thread rules).
     """
 
-    member_list_upfront: ClassVar[bool] = True
-    """``True`` when the member list is read from an index without a scan of the
-    archive; ``False`` when :meth:`iter_members` walks headers through the file."""
+    listing_cost: ClassVar[ListingCost] = ListingCost.INDEXED
+    """What :meth:`iter_members` does to find the members, for the cost receipt:
+    ``INDEXED`` reads an index, ``REQUIRES_SCANNING`` walks headers through the file,
+    and ``REQUIRES_DECOMPRESSION`` decompresses the archive's data (a macOS package,
+    whose files are inside compressed payloads). A reader that decompresses only the
+    index is ``INDEXED``. archivey takes the list as cheap to read only when this is
+    ``INDEXED``."""
 
     @abstractmethod
     def iter_members(

@@ -21,9 +21,6 @@ for it:
 - a header flag of a second gzip member (``dev-docs/formats/gzip.md`` §5): ``_damaged``;
 - the seek that decodes at once and the one that decodes at the next read
   (``compressed-streams`` "A decoder seek decodes at the next read"): ``_same_calls``;
-- the ratio limit or the end of the data, whichever a decoder meets first, in a member
-  that declares gigabytes it does not hold (``dev-docs/invariants.md``):
-  ``_zip_false_size``;
 - the checksum given up by a seek that jumps over data (DR-1): ``_same_calls``;
 - truncated or corrupt away from Linux, where rapidgzip is built on another decoder
   (DR-4: the split is best effort): ``_kind``.
@@ -149,9 +146,9 @@ def _zip(payloads: list[bytes], method: int) -> bytes:
 
 
 def _zip_false_size(payloads: list[bytes]) -> bytes:
-    """A DEFLATE archive whose members declare sizes far from their data's, all under
-    the size where the decompression ratio is judged."""
-    sizes = itertools.cycle([1_000_000, 5])
+    """A DEFLATE archive whose members declare sizes far from their data's, one of
+    them past what the decompression ratio limit allows."""
+    sizes = itertools.cycle([0xFFFFFFF0, 5, 1_000_000])
     return _build_zip(
         [
             _Entry(b"m%d" % number, _raw_deflate(p), 8, plain=p, usize=size)

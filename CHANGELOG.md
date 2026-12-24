@@ -96,6 +96,16 @@ line. How to write the entry: see
 
 ### Changed
 
+- A macOS package (`.pkg`, `.xip`) reports `ListingCost.REQUIRES_DECOMPRESSION`, where
+  it reported `REQUIRES_SCANNING`: its files are listed from inside its payloads, which
+  are normally compressed. A package with uncompressed payloads, or with none, reports it
+  too and costs less to list.
+- **Breaking:** A format plugin's `IndexedReader` declares what its listing costs with
+  `listing_cost`, a `ListingCost`, in place of `member_list_upfront`. Replace
+  `member_list_upfront = False` with `listing_cost = ListingCost.REQUIRES_SCANNING`, or
+  with `REQUIRES_DECOMPRESSION` where the reader decompresses the archive to list it.
+  Opening an archive with a reader that still sets `member_list_upfront` raises
+  `TypeError`.
 - **Breaking:** `ContainerFormat` and `StreamFormat` are open string types instead of
   enums, so a plugin's format is a name like any other: `ArchiveFormat("zoo")`. The
   constants keep their values and still work with `is`, `==`, `match`, `.name`,
@@ -155,6 +165,9 @@ line. How to write the entry: see
   header or end byte its size points at confirms it: the member is listed, each read of
   it records `MEMBER_HEADER_DAMAGED`, and the listing ends in `CorruptionError`, as for
   TAR and RAR.
+- An ISO image that ends before the size it declares, such as a partial download, now
+  records `ARCHIVE_EOF_MARKER_MISSING` when it opens, and `STRICT` refuses it. It still
+  lists every file, and the files before the cut still read.
 - A cut LHA or ARJ member, of any compressed method, raises `TruncatedError` at the
   first command past its data, where it often raised `CorruptionError` from the CRC.
   Valid members read the same.
@@ -169,6 +182,11 @@ line. How to write the entry: see
   when the new one has the same length too, if the server sends an `ETag` or
   `Last-Modified` header. `SOURCE_CHANGE_UNDETECTABLE` is then no longer recorded at
   open, unless the server redirects.
+- **Breaking:** `ArchiveInfo.is_encrypted` is `True` only when the list of members is
+  encrypted, as its documentation says and as ZIP and ARJ already did. For a 7z or RAR
+  whose members' data alone is encrypted it was `True` and is now `False`: use
+  `any(member.is_encrypted for member in archive.members())`. The line of
+  `archivey info` that shows it is now `enc_headers`.
 
 ### Deprecated
 
@@ -229,6 +247,12 @@ line. How to write the entry: see
   import loads about 90 fewer modules and takes about a third less time. A format
   written against `archivey.formats` loads its reader on the first open of that
   format, or earlier when detection first needs one of its probes or checks.
+- Reading the members of a solid 7z archive in order through `open()` or `read()`
+  decompresses each solid block once, as `stream_members()` does, and no longer once per
+  member. The archive keeps one decompressor in memory between those reads. This does
+  not apply with `seekable_members=True`, or to a block whose files share one checksum
+  or whose password no checksum confirmed. `SOLID_OPEN_REDECOMPRESSES` now reports only
+  a 7z read that does start a block over.
 - With archivey-speedups installed, LHA and ARJ members of every compressed method
   archivey reads, ZIP members stored with Shrink, Reduce, Implode or DCL Implode, and
   old DMG images' ADC runs decode in Rust; a plugin asks for them as `speedup("lzh")`,
