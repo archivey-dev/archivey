@@ -13,11 +13,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { what: junction, py: "3.15" }
           - { what: soak, py: "3.15", n: auto, id: 1 }
           - { what: soak, py: "3.15", n: auto, id: 2 }
           - { what: soak, py: "3.15", n: "8", id: 3 }
-          - { what: soak, py: "3.15", n: "8", id: 4 }
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -33,6 +31,16 @@ jobs:
       - run: uv sync --python ${{ matrix.py }} --group dev --extra all
       - if: matrix.what == 'junction'
         run: uv run --python ${{ matrix.py }} --no-sync python probe/junction.py
+      - name: Turn Defender on, as on the machine that hung
+        shell: pwsh
+        run: |
+          Set-Service WinDefend -StartupType Automatic -ErrorAction Continue
+          Start-Service WinDefend -ErrorAction Continue
+          Get-MpPreference | select -ExpandProperty ExclusionPath | % { Remove-MpPreference -ExclusionPath $_ }
+          Set-MpPreference -DisableRealtimeMonitoring $false -DisableIOAVProtection $false -DisableBehaviorMonitoring $false
+          Start-Sleep 20
+          Get-MpComputerStatus | select RealTimeProtectionEnabled,BehaviorMonitorEnabled,AMRunningMode,AntivirusEnabled | fl
+          exit 0
       - if: matrix.what == 'soak'
         env: { PYTHONFAULTHANDLER: "1" }
         run: uv run --python ${{ matrix.py }} --no-sync python probe/soak.py ${{ matrix.n }} 45
