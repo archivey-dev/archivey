@@ -63,6 +63,7 @@ Topics:
   at byte 0.
 - [`stream-ownership.md`](../topics/stream-ownership.md) — which wrapper closes its
   inner.
+- [`seeking.md`](../topics/seeking.md) — seek points, seek indexes and the accelerator.
 - [`exception-handlers.md`](../topics/exception-handlers.md) — when a blind
   `except Exception` is right in `src/`, and which shape it takes.
 - [`concurrency.md`](../topics/concurrency.md) — threads, passes, closing and the

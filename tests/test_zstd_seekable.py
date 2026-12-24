@@ -1,8 +1,7 @@
 """Random access in zstd: frame starts as seek points, and the Seekable Zstandard table.
 
-``seekable-decompressor-streams`` §"zstd uses its frames and the seekable format's seek
-table". The seek table is read only on declared seek demand, and trusted like the xz and
-lzip indexes (threat-model O17).
+``dev-docs/formats/zstd-lz4.md`` §2.3. The seek table is read only on declared seek
+demand, and trusted like the xz and lzip indexes (threat-model O17).
 """
 
 from __future__ import annotations
@@ -364,7 +363,7 @@ def _mid_frame_point_file() -> bytes:
 
 def test_a_point_where_the_decode_fails_drops_the_table() -> None:
     """A decode that fails at a table point contradicts the table, as two points that
-    disagree do (``seekable-decompressor-streams``: the index is only an accelerator).
+    disagree do (``dev-docs/topics/seeking.md`` §2: the index is only an accelerator).
 
     The stream drops the table with ``SEEK_INDEX_DEGRADED``, decodes from the start,
     and the seek gets the right bytes rather than a ``CorruptionError``.
