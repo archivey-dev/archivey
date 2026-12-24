@@ -109,6 +109,8 @@ class _FakeS3(AsyncFileSystem):
             raise FileNotFoundError(sent["Key"])
         match = re.fullmatch(r"bytes=(\d+)-(\d+)", sent["Range"])
         assert match is not None
+        if int(match[1]) >= len(data):
+            raise OSError(22, "The requested range is not satisfiable")
         self.bodies.append(_Body(data[int(match[1]) : int(match[2]) + 1]))
         return {"ETag": self.stored.etag, "Body": self.bodies[-1]}
 
@@ -215,7 +217,9 @@ STORES = pytest.mark.parametrize("make", [_FakeS3, _FakeGCS], ids=["s3", "gcs"])
 
 @STORES
 @pytest.mark.parametrize(
-    "new", [NEW, NEW + b"longer", None], ids=["same-length", "longer", "deleted"]
+    "new",
+    [NEW, NEW + b"longer", NEW[:1000], None],
+    ids=["same-length", "longer", "shorter", "deleted"],
 )
 def test_a_replaced_object_raises(make: Any, new: bytes | None) -> None:
     stored = _Object(OLD)
@@ -224,15 +228,30 @@ def test_a_replaced_object_raises(make: Any, new: bytes | None) -> None:
         assert src.read(10) == OLD[:10]
         stored.replace(new)
         src.seek(300_000)
-        # A deleted S3 object answers "not found", as one deleted before the open does.
-        gone = new is None and make is _FakeS3
-        with pytest.raises(FileNotFoundError if gone else SourceChangedError):
+        with pytest.raises(SourceChangedError):
             src.read(10)
-        if not gone:
-            # Kept: every later read raises it, bytes read before it included.
-            src.seek(0)
-            with pytest.raises(SourceChangedError):
-                src.read(10)
+        # Kept: every later read raises it, bytes read before it included.
+        src.seek(0)
+        with pytest.raises(SourceChangedError):
+            src.read(10)
+
+
+@pytest.mark.parametrize("reachable", [True, False], ids=["up", "down"])
+def test_an_s3_error_on_an_unchanged_object_is_not_a_change(
+    monkeypatch: pytest.MonkeyPatch, reachable: bool
+) -> None:
+    fs = _FakeS3(_Object(OLD))
+    with _source(fs) as src:
+
+        async def refuse(*_: Any, **__: Any) -> Any:
+            raise PermissionError("Access Denied")
+
+        monkeypatch.setattr(fs, "_call_s3", refuse)
+        if not reachable:
+            monkeypatch.setattr(fs, "_info", refuse)
+        with pytest.raises(PermissionError, match="Access Denied"):
+            src.read(10)
+        assert src.change is None
 
 
 @STORES
@@ -274,7 +293,8 @@ def test_gcs_object_metadata_may_be_forbidden() -> None:
     fs = _FakeGCS(_Object(OLD))
     fs.metadata_allowed = False
     with _source(fs) as src:
-        assert src.names_versions
+        # The answer may be an old listing's, so its version is not relied on.
+        assert not src.names_versions
         assert src.readall() == OLD
 
 
@@ -372,6 +392,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, stored.data, headers)
             return
         start, end = int(match[1]), min(int(match[2]) + 1, len(stored.data))
+        if start >= len(stored.data):
+            error = b"<Error><Code>InvalidRange</Code><Message>The requested range is not satisfiable</Message></Error>"  # noqa: E501
+            self._send(416, error, {"Content-Range": f"bytes */{len(stored.data)}"})
+            return
         headers["Content-Range"] = f"bytes {start}-{end - 1}/{len(stored.data)}"
         self._send(206, stored.data[start:end], headers)
 
@@ -389,7 +413,12 @@ def server() -> Iterator[_Server]:
 
 
 @pytest.mark.parametrize("store", ["s3fs", "gcsfs"])
-def test_real_library_sees_a_replacement(server: _Server, store: str) -> None:
+@pytest.mark.parametrize(
+    "new", [NEW, NEW[:1000], None], ids=["same-length", "shorter", "deleted"]
+)
+def test_real_library_sees_a_replacement(
+    server: _Server, store: str, new: bytes | None
+) -> None:
     # Older gcsfs releases cannot read one generation.
     library = pytest.importorskip(store, "2026.7" if store == "gcsfs" else None)
     url = f"http://127.0.0.1:{server.server_address[1]}"
@@ -406,7 +435,7 @@ def test_real_library_sees_a_replacement(server: _Server, store: str) -> None:
         assert src.read(10) == OLD[:10]
         src.seek(200_000)
         assert src.read(100_000) == OLD[200_000:300_000]
-        server.stored.replace(NEW)
+        server.stored.replace(new)
         src.seek(300_000)
         with pytest.raises(SourceChangedError):
             src.read(10)

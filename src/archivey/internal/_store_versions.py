@@ -89,14 +89,33 @@ def _s3_object(s3: Any, fs: Any, path: str) -> StoredObject:
             )
             body = answer["Body"]
             try:
+                # An answer that names no version is not compared, as over HTTP:
+                # refusing it would make such a store unreadable.
                 if answer.get("ETag", etag) != etag:
                     raise ObjectReplacedError
                 return await body.read()
             finally:
                 body.close()
 
-        # Retries a connection lost in the body too, as ``cat_file`` does.
-        return await retrying(once, retries=fs.retries)
+        try:
+            # Retries a connection lost in the body too, as ``cat_file`` does.
+            return await retrying(once, retries=fs.retries)
+        except OSError as exc:
+            # The range lies inside the object seen at open, so a store that refuses it
+            # ("not satisfiable", "not found") may hold a shorter object, or none. Its
+            # error does not say; asking again does.
+            if await replaced():
+                raise ObjectReplacedError from exc
+            raise
+
+    async def replaced() -> bool:
+        try:
+            now = await fs._info(path, refresh=True)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False  # the store is out of reach: the read's own error stands
+        return now.get("ETag") != etag
 
     def cat(start: int, end: int) -> bytes:
         return cast(bytes, sync(fs.loop, read, start, end))
@@ -113,11 +132,12 @@ def _gcs_object(fs: Any, path: str) -> StoredObject:
         size = int(info["size"])
     except (OSError, KeyError):
         # Not an object, or its metadata is forbidden: gcsfs knows the ways round that,
-        # and its error is the one a caller of gcsfs expects.
-        info = fs.info(path)
-        size = info.get("size")
+        # and its error is the one a caller of gcsfs expects. Its answer may come from
+        # an old listing, so the version in it is not held against the reads.
+        return StoredObject(fs.info(path).get("size"), None)
     generation = info.get("generation")
-    # Before gcsfs 2026.7 ``cat_file`` takes any keyword and ignores this one.
+    # gcsfs 2026.7 added ``generation`` to ``url``, which its ``cat_file`` builds the
+    # request from. Before it, ``cat_file`` took the keyword and dropped it.
     if generation is None or "generation" not in inspect.signature(fs.url).parameters:
         return StoredObject(size, None)
 
