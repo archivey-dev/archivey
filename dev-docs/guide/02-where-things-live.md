@@ -98,8 +98,9 @@ Grouped by job, the rest:
 - **Passwords:** `password.py` (the candidate list and provider), `password_confirm.py`
   (the shared "is this really the right password?" ladder).
 - **Safety on the way out:** `filters.py` (the path checks every member passes), `link_watch.py`
-  (rechecking symlinks when a later member changes the tree), `bomb_tracker.py` (size,
-  ratio and count limits), `dry_run.py`, `long_paths.py`, `file_copy_pass.py`.
+  (rechecking symlinks when a later member changes the tree), `spellings.py` (which
+  names the disk makes one entry), `bomb_tracker.py` (size, ratio and count limits),
+  `dry_run.py`, `long_paths.py`, `file_copy_pass.py`.
 - **Diagnostics and errors:** `diagnostics_collector.py` (emission, counting, the policy,
   bounded retention), `logs.py` (logger names).
 - **External programs:** `external/` finds and runs command-line decompressors that are
@@ -182,7 +183,7 @@ optional dependencies.
 If you keep two lines in your head, the rest of the tree follows from them:
 
 1. **Public vs `internal/`.** Above the line, every name is a promise under the
-   [stability policy](../../docs/how-it-is-built.md#versioning-and-stability): a removal
+   [stability policy](../../docs/versioning.md): a removal
    warns for one minor release first. Below the line, anything can move. The public
    surface is pinned by `dev-docs/api-surface.txt` and `scripts/checks/api_surface.py`,
    so an accidental new public name fails a check.
