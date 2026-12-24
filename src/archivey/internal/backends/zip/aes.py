@@ -50,6 +50,7 @@ from archivey.internal.streams.streamtools.binaryio import (
     decode_to,
     read_blocking,
 )
+from archivey.internal.streams.streamtools.kept import KeptBytes, read_exact_keeping
 from archivey.internal.streams.verification import VerificationProofs
 
 # The wrong-password message of every ZIP decrypt path (ZipCrypto and WinZip AES), so
@@ -220,6 +221,8 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
         self._authenticated = False
         self._mac_failed = False
         self._mac_matched = False
+        # The part of the MAC a failed read of it took.
+        self._mac_kept = KeptBytes()
         self._cipher_len = cipher_len
         # The plaintext length, exactly (CTR adds no bytes). ``source_byte_size`` reads
         # it, so the codec layer's accelerator threshold and source bound see the true
@@ -267,6 +270,7 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
             self._authenticate()
         finally:
             if resume is not None:
+                self._mac_kept.data = b""
                 self._source.seek(resume)
 
     def _ctr_stage_at(self, offset: int) -> KeystreamStage:
@@ -313,6 +317,7 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
         if self._hashed < self._cipher_len:
             if self._source.seekable():
                 self._source.seek(self._origin + self._hashed)
+                self._mac_kept.data = b""
             else:
                 # No seek has moved it: the source is at the end of the hashed
                 # prefix, and the ciphertext read here is not decrypted.
@@ -323,7 +328,7 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
                     raise TruncatedError("Truncated WinZip AES ciphertext before HMAC")
                 self._hmac.update(chunk)
                 self._hashed += len(chunk)
-        mac = read_exact(self._source, _HMAC_LEN)
+        mac = read_exact_keeping(self._mac_kept, self._source, _HMAC_LEN)
         if len(mac) != _HMAC_LEN:
             raise TruncatedError("Truncated WinZip AES HMAC")
         self._authenticated = True
@@ -357,22 +362,23 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
             self._pull()
             if len(self._buf) == before and self._cipher_remaining <= 0:
                 break
+        if (
+            self._buf
+            and (size < 0 or len(self._buf) <= size)
+            and self._cipher_remaining <= 0
+            and not self._verdict_deferred
+        ):
+            # This read hands out the last plaintext byte: authenticate before it
+            # returns, so a consumer that knows the size and never reads past it
+            # still gets the verdict (and a mismatch withholds the last chunk). Before
+            # the bytes leave the buffer: a source that fails here has lost none.
+            self._authenticate()
         if size < 0:
             out = bytes(self._buf)
             self._buf.clear()
         else:
             out = bytes(self._buf[:size])
             del self._buf[:size]
-        if (
-            out
-            and not self._buf
-            and self._cipher_remaining <= 0
-            and not self._verdict_deferred
-        ):
-            # This read hands out the last plaintext byte: authenticate before it
-            # returns, so a consumer that knows the size and never reads past it
-            # still gets the verdict (and a mismatch withholds the last chunk).
-            self._authenticate()
         return out
 
     @override
@@ -398,6 +404,7 @@ class WinZipAesDecryptStream(ReadOnlyIOStream):
         self._buf.clear()
         self._cipher_remaining = self._cipher_len - reach
         self._ctr = self._ctr_stage_at(reach)
+        self._mac_kept.data = b""
         self._overshoot = target - reach
         return target
 
@@ -444,6 +451,9 @@ class WinZipAesCodecEnd(DelegatingStream):
     def __init__(self, decoded: BinaryIO, stage: WinZipAesDecryptStream) -> None:
         # Before anything that can raise, so close() can read it.
         self._stage = stage
+        # The bytes of a read to the end whose check the source failed: the next read
+        # checks first, then returns them.
+        self._unchecked = b""
         stage.defer_verdict()
         super().__init__(decoded)
 
@@ -456,13 +466,24 @@ class WinZipAesCodecEnd(DelegatingStream):
         self._checkClosed()
         if n is None:
             n = -1
+        if self._unchecked and n:
+            self._stage.authenticate()
+            data = self._unchecked
+            self._unchecked = b"" if n < 0 else data[n:]
+            return data if n < 0 else data[:n]
         try:
             data = read_blocking(self._inner, n)
         except (CorruptionError, UnsupportedFeatureError) as exc:
             self._authenticate_before(exc)
             raise
         if n < 0 or (n and not data):
-            self._stage.authenticate()
+            try:
+                self._stage.authenticate()
+            except CorruptionError:
+                raise
+            except BaseException:
+                self._unchecked = data
+                raise
         return data
 
     def decode_to(self, target: int) -> int:
@@ -492,6 +513,21 @@ class WinZipAesCodecEnd(DelegatingStream):
             self._stage.authenticate()
         except CorruptionError as mismatch:
             raise mismatch from exc
+
+    @override
+    def tell(self) -> int:
+        self._checkClosed()
+        return super().tell() - len(self._unchecked)
+
+    @override
+    def seek(self, offset: int, whence: int = io.SEEK_SET, /) -> int:
+        self._checkClosed()
+        if self._unchecked and whence == io.SEEK_CUR:
+            # The codec is past the bytes kept, the caller is not.
+            offset -= len(self._unchecked)
+        pos = super().seek(offset, whence)
+        self._unchecked = b""
+        return pos
 
     @override
     def close(self) -> None:

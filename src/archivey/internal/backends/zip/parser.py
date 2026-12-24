@@ -607,17 +607,34 @@ def read_zip64_locator(
     A locator that counts more than one disk names a spanned set: with one part per
     disk in ``disk_starts`` (:func:`read_end_record`), ``record_offset`` is moved into
     the join; otherwise it raises :class:`SpannedPartsError`. A locator naming a disk
-    past its own count, or a record past the place right before it, is corruption,
-    raised before any record is read.
+    past its own count is corruption, raised before any record is read, and so is one
+    naming a record past the place right before it, unless :func:`_counts_a_cut_stub`
+    explains that offset.
     """
     locator = _read_locator(read_at, eocd_offset)
     if locator is None:
         return None
-    return locator.offset, _locate_zip64_record(locator, eocd_offset, disk_starts)
+    record_offset = _locate_zip64_record(read_at, locator, eocd_offset, disk_starts)
+    return locator.offset, record_offset
+
+
+def _counts_a_cut_stub(read_at: ReadAt, locator: _Zip64Locator) -> bool:
+    """Whether the locator's record offset is past the record because it counts a stub
+    that is not in front of the archive any more.
+
+    An archive written after a stub on the same handle stores offsets that count it,
+    and detection cuts the stub off. Every stored offset is then too high by the stub's
+    length, so the record right before the locator still states a directory that ends
+    at the offset the locator stores (:func:`zip64_record_matches`)."""
+    record = read_at(locator.offset - ZIP64_EOCD_SIZE, ZIP64_EOCD_SIZE)
+    return locator.disks <= 1 and zip64_record_matches(record, locator.record_offset, 0)
 
 
 def _locate_zip64_record(
-    locator: _Zip64Locator, eocd_offset: int, disk_starts: Sequence[int]
+    read_at: ReadAt,
+    locator: _Zip64Locator,
+    eocd_offset: int,
+    disk_starts: Sequence[int],
 ) -> int:
     """Where ``locator`` places the ZIP64 record, in the join for a spanned set; the
     checks :func:`read_zip64_locator` names."""
@@ -638,7 +655,9 @@ def _locate_zip64_record(
             f"{disk_with_record + 1} of a single-disk archive"
         )
     adjacent = locator.offset - ZIP64_EOCD_SIZE
-    if adjacent < 0 or record_offset > adjacent:
+    if adjacent < 0 or (
+        record_offset > adjacent and not _counts_a_cut_stub(read_at, locator)
+    ):
         raise CorruptionError("Corrupt ZIP64 end of central directory locator")
     return record_offset
 
@@ -686,7 +705,8 @@ def _read_zip64_records(
     the position the stub offset is measured from. The checks are stdlib 3.13's: the
     locator's record offset must agree with the record's own size and directory span;
     when it does not but a record sits right before the locator, prepended data moved
-    everything and that record is read instead (with no extensible data). The
+    everything and that record is read instead (with no extensible data). So is it when
+    the stored offset is past that place (:func:`_counts_a_cut_stub`). The
     directory-span check is against the locator's offset in both cases, as stdlib's is:
     with unadjusted offsets behind a stub, the stored offsets all omit the stub. In a
     spanned set the record offset the locator stores is moved into the join
@@ -694,12 +714,12 @@ def _read_zip64_records(
     stored, from the start of its own part.
     """
     locator_offset = locator.offset
-    record_offset = _locate_zip64_record(locator, eocd_offset, disk_starts)
+    record_offset = _locate_zip64_record(read_at, locator, eocd_offset, disk_starts)
     locator_disks = locator.disks
     record_disks = disk_starts if locator_disks > 1 else ()
     adjacent = locator_offset - ZIP64_EOCD_SIZE
     extensible = adjacent - record_offset
-    record = read_at(record_offset, ZIP64_EOCD_SIZE)
+    record = read_at(record_offset, ZIP64_EOCD_SIZE) if extensible >= 0 else b""
     if not record.startswith(ZIP64_EOCD_SIGNATURE) and record_offset != adjacent:
         extensible = 0
         record = read_at(adjacent, ZIP64_EOCD_SIZE)

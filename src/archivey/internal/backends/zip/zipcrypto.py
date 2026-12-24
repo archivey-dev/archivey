@@ -26,9 +26,9 @@ from archivey.internal.kernels import ZipCryptoDecryptor
 from archivey.internal.overrides import override
 from archivey.internal.streams.streamtools import (
     ReadOnlyIOStream,
-    read_exact,
     resolve_seek,
 )
+from archivey.internal.streams.streamtools.kept import KeptBytes, read_exact_keeping
 
 #: Length of the encryption header in front of every ZipCrypto member's data.
 ZIPCRYPTO_HEADER_LEN = 12
@@ -136,15 +136,15 @@ class ZipCryptoDecryptStream(ReadOnlyIOStream):
         self._pos = 0  # bytes decrypted so far
         self._logical = 0  # the caller's position; past ``_pos`` only after a seek
         self._origin = source.tell() if source.seekable() else 0
+        # Ciphertext a failed read took: not decrypted, and not in ``_pos``.
+        self._kept = KeptBytes()
 
     @override
     def read(self, n: int = -1, /) -> bytes:
         self._checkClosed()
         if n == 0 or self._logical != self._pos:
             return b""
-        data = (
-            self._source.read() if n is None or n < 0 else read_exact(self._source, n)
-        )
+        data = read_exact_keeping(self._kept, self._source, -1 if n is None else n)
         if not data:
             return b""
         self._pos += len(data)
@@ -170,6 +170,7 @@ class ZipCryptoDecryptStream(ReadOnlyIOStream):
         if reach < self._pos:
             self._source.seek(self._origin)
             self._keys = self._start_keys.copy()
+            self._kept.data = b""
             self._pos = 0
         self._logical = self._pos
         while self._pos < reach:

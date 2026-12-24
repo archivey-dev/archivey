@@ -848,10 +848,10 @@ class ReadBackend(ABC):
     # are inert data and do not have this problem.
     SFX_HIT_VALIDATOR: ClassVar[HitValidator | None] = None
     # Whether this backend's parser finds a payload behind a stub with its own capped
-    # forward scan (``sfx.scan_for_magic``), as the RAR, 7z, LHA and ARJ parsers do. The
-    # detector applies the same rejection cap to these formats only, so detection
-    # gives up exactly where forced ``format=`` does. A format whose reader locates
-    # its directory another way (ZIP reads the end of central directory from the
+    # forward scan (``sfx.scan_for_magic``), as the RAR, 7z, LHA, ARJ and CAB parsers
+    # do. The detector applies the same rejection cap to these formats only, so
+    # detection gives up exactly where forced ``format=`` does. A format whose reader
+    # locates its directory another way (ZIP reads the end of central directory from the
     # tail) has no scan to agree with and is never capped.
     SFX_PARSER_SCANS: ClassVar[bool] = False
     # Formats this backend reads that have no exact magic and are recognized by a content
@@ -1592,7 +1592,7 @@ class BaseArchiveReader(ArchiveReader):
         """Map a raw exception (from a codec/library while reading a member) to an
         ``ArchiveyError`` subclass, or return ``None`` to let it propagate unchanged.
 
-        This is the backend's per-library translator hook (see ``error-handling`` and
+        This is the backend's per-library translator hook (see ``topics/errors.md`` and
         CONTRIBUTING). The default translates nothing; backends override it to map their
         library's known exceptions. It MUST NOT contain a catch-all that converts any
         ``Exception`` — an unrecognized error returns ``None`` so it surfaces and can be

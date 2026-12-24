@@ -892,7 +892,7 @@ def is_stream(obj: object) -> TypeGuard[BinaryIO]:
     write-only (see :func:`_is_write_only`). ``io.TextIOBase`` (``TextIOWrapper``,
     ``StringIO``) does not — ``read()`` returns ``str``, not ``bytes``. A handle that
     can no longer answer, such as a closed one, still qualifies: its first read
-    reports the closed file as the raw ``ValueError`` the error-handling spec lets
+    reports the closed file as the raw ``ValueError`` topics/errors.md lets
     escape. A closed *buffered* writer is the exception, because its ``readable()``
     still answers ``False`` while ``writable()`` raises; it passes too. Anything else
     must expose the full method set in :data:`_IO_METHODS` and a ``closed`` attribute.

@@ -51,6 +51,8 @@ Formats:
 
 Topics:
 
+- [`cli.md`](../topics/cli.md) — the `archivey` command: exit codes, where `extract`
+  puts the files, and text from outside.
 - [`detection.md`](../topics/detection.md) — how a source's format is decided, in what
   order, and at what cost.
 - [`format-support.md`](../topics/format-support.md) — what an install can read, what
@@ -59,8 +61,11 @@ Topics:
   are found, and whose code runs.
 - [`prefixed-archives.md`](../topics/prefixed-archives.md) — archives that do not start
   at byte 0.
+- [`access-modes.md`](../topics/access-modes.md) — the three ways to read, what archivey
+  does with a source, and the cost receipt.
 - [`stream-ownership.md`](../topics/stream-ownership.md) — which wrapper closes its
   inner.
+- [`seeking.md`](../topics/seeking.md) — seek points, seek indexes and the accelerator.
 - [`exception-handlers.md`](../topics/exception-handlers.md) — when a blind
   `except Exception` is right in `src/`, and which shape it takes.
 - [`concurrency.md`](../topics/concurrency.md) — threads, passes, closing and the
