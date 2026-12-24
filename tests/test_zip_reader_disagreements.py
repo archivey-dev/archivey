@@ -385,14 +385,29 @@ def test_a_directory_inside_a_member_is_reported_from_a_file() -> None:
 
 
 @pytest.mark.parametrize("pipe", [False, True])
-def test_a_header_inside_an_entry_of_the_directory_is_reported(pipe: bool) -> None:
+@pytest.mark.parametrize("place", ["extra", "signature-record"])
+def test_a_header_inside_the_directory_that_starts_no_entry_is_reported(
+    place: str, pipe: bool
+) -> None:
     hidden = _Entry(b"evil.exe", b"3").directory_bytes(0)
     extra = struct.pack("<2H", 0xCAFE, len(hidden)) + hidden
+    record = struct.pack("<4sH", b"PK\x05\x05", len(hidden)) + hidden
+    if place == "extra":
+        record = b""
+    else:
+        extra = b""
     first, second = _Entry(b"b", b"2"), _Entry(b"a", b"1", extra=extra)
     body = first.local_bytes() + second.local_bytes()
-    over = len(first.directory_bytes(0)) + 46 + 1 + 4
-    directory = first.directory_bytes(over)
-    directory += second.directory_bytes(over + len(first.local_bytes()))
+
+    def directory_moved(over: int) -> bytes:
+        return (
+            first.directory_bytes(over)
+            + second.directory_bytes(over + len(first.local_bytes()))
+            + record
+        )
+
+    over = directory_moved(0).index(hidden[:28])
+    directory = directory_moved(over)
     at = len(body) + over
     data = body + directory + _end(2, len(directory), at)
     assert data[at:].startswith(hidden)

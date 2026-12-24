@@ -203,7 +203,7 @@ from archivey.internal.backends.zip.parser import (
     DirectoryOffsetWrapped,
     EndRecord,
     EntryCountMismatch,
-    HeaderInsideEntry,
+    HeaderNoEntryStartsAt,
     LocalHeader,
     ReadAt,
     SpannedPartsError,
@@ -1408,7 +1408,7 @@ class ZipReader(BaseArchiveReader):
         first bytes has an offset too large by as many, which can meet one. A tool that
         starts there meets fewer entries than the end record declares. Only the entries
         show that, so for an offset inside the directory its walk decides
-        (``HeaderInsideEntry``), and the report comes with the listing (DR-15b)."""
+        (``HeaderNoEntryStartsAt``), and the report comes with the listing (DR-15b)."""
         end = self._end
         used, other = self._at(end.cd_start), end.cd_offset
         if other != used and read_file_at(other, 4) == CENTRAL_HEADER_SIGNATURE:
@@ -2262,7 +2262,7 @@ class ZipReader(BaseArchiveReader):
         """One disagreement between the end record and the central directory."""
         end = self._end
         archive_name = self._archive_name
-        if isinstance(finding, HeaderInsideEntry):
+        if isinstance(finding, HeaderNoEntryStartsAt):
             self._report_other_directory()
             return
         if isinstance(finding, DirectoryOffsetWrapped):

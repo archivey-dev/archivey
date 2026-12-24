@@ -1173,13 +1173,17 @@ class DirectoryOffsetWrapped:
 
 
 @dataclass(frozen=True, slots=True)
-class HeaderInsideEntry:
-    """The central header at the offset the end record stores (``stored_header_at``)
-    is inside an entry of the directory, not the start of one."""
+class HeaderNoEntryStartsAt:
+    """No entry starts at the central header that the end record's stored offset
+    (``stored_header_at``) meets inside the directory: an entry's field holds it, or
+    the signature record after the last entry."""
 
 
 WalkFinding = (
-    EntryCountMismatch | CommentCutShort | DirectoryOffsetWrapped | HeaderInsideEntry
+    EntryCountMismatch
+    | CommentCutShort
+    | DirectoryOffsetWrapped
+    | HeaderNoEntryStartsAt
 )
 
 #: The amount a 32-bit offset field wraps by.
@@ -1443,6 +1447,8 @@ class CentralDirectoryWalk:
         ensure(0, CENTRAL_HEADER_SIZE)
         at_signature_record = _is_signature_record(data, 0, cd_size)
         while pos < cd_size and not at_signature_record:
+            if pos == stored_header_at:
+                stored_header_at = None
             ensure(pos, pos + CENTRAL_HEADER_SIZE)
             off = pos - data_start
             if len(data) - off < CENTRAL_HEADER_SIZE:
@@ -1544,13 +1550,13 @@ class CentralDirectoryWalk:
                     # entry's last field, may be cut. The extra field is checked
                     # field by field where it is read.
                     entry.comment = b""
-            if stored_header_at is not None and pos < stored_header_at < entry_end:
-                self.findings.append(HeaderInsideEntry())
             yield entry
             index += 1
             pos = entry_end
 
         self.entries_read = index
+        if stored_header_at is not None:
+            self.findings.append(HeaderNoEntryStartsAt())
         if not _count_matches(end, index):
             self.findings.append(
                 EntryCountMismatch(end.entries_declared, index, end.zip64)
