@@ -1060,10 +1060,6 @@ class ProviderAwareRLock:
             self._owner = None
         self._lock.release()
 
-    def is_owned(self) -> bool:
-        """Whether the calling thread holds the lock."""
-        return self._owner == threading.get_ident()
-
 
 def _member_decodes(member: ArchiveMember) -> bool:
     """Whether reading ``member`` decodes: it is encrypted, or its listed compression

@@ -149,6 +149,15 @@ class RiscvDecoder(BranchDecoder):
 # ── LZO1X ─────────────────────────────────────────────────────────────────────────────
 
 
+def _one_size(kernel: str, out_size: int | None, max_size: int | None) -> None:
+    """Raise ``TypeError`` unless exactly one size is given, as the Python twins do.
+    Checked before the package's call, since a child's proxy passes only one on."""
+    if (out_size is None) == (max_size is None):
+        raise TypeError(
+            f"{kernel}.decompress() takes exactly one of out_size= and max_size="
+        )
+
+
 def lzo1x_decompress(module: Kernels) -> BlockDecompress:
     """The package's ``lzo1x.decompress(block, *, out_size= | max_size=)``."""
     kernel = module.lzo1x.decompress
@@ -160,11 +169,7 @@ def lzo1x_decompress(module: Kernels) -> BlockDecompress:
         out_size: int | None = None,
         max_size: int | None = None,
     ) -> bytes:
-        # Checked here, as the twin does: the child's proxy passes only one of them on.
-        if (out_size is None) == (max_size is None):
-            raise TypeError(
-                "lzo1x.decompress() takes exactly one of out_size= and max_size="
-            )
+        _one_size("lzo1x", out_size, max_size)
         with codec_errors(module, "LZO1X"):
             if out_size is not None:
                 return kernel(block, out_size=out_size)
@@ -191,10 +196,7 @@ def apple_lz_decompress(module: Kernels, kernel: str) -> BlockDecompress:
         out_size: int | None = None,
         max_size: int | None = None,
     ) -> bytes:
-        if (out_size is None) == (max_size is None):
-            raise TypeError(
-                f"{kernel}.decompress() takes exactly one of out_size= and max_size="
-            )
+        _one_size(kernel, out_size, max_size)
         with codec_errors(module, label):
             if out_size is not None:
                 return decompress(data, out_size=out_size)
