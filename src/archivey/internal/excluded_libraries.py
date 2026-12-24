@@ -98,6 +98,14 @@ def bars_provider(provider: str, off: LibrariesOff) -> bool:
     return providers is not None and provider not in providers
 
 
+def any_provider(off: LibrariesOff) -> LibrariesOff:
+    """``off`` without ``FormatPolicy.providers``, for a question about what this install
+    can read: whose code a call may run is ``FormatPolicy.allows()``'s to answer."""
+    if isinstance(off, PolicyLibraries):
+        return dataclasses.replace(off, providers=None)
+    return off
+
+
 def as_excluded(component: MissingComponent) -> MissingComponent:
     """``component`` as reported when the caller's policy turns it off."""
     return dataclasses.replace(component, reason=EXCLUDED_REASON)

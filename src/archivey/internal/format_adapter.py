@@ -5318,7 +5318,14 @@ def _backend_class(
         "MAGIC": magic,
         "INNER_MAGIC": magic if sequential else (),
         "CONTENT_PROBES": (
-            ((fmt, prefix_probe(_lazy(entry.probe, load))),)
+            (
+                (
+                    fmt,
+                    prefix_probe(
+                        _lazy(entry.probe, functools.partial(load_probe, load=load))
+                    ),
+                ),
+            )
             if entry.probe is not None
             else ()
         ),
@@ -5371,6 +5378,16 @@ def _lazy(
 
     call.__name__ = call.__qualname__ = f"lazy {path}"
     return call
+
+
+def load_probe(path: str, load: Callable[[str], object] = load) -> object:
+    """The probe that ``path`` names. A module that fails to load with an ``OSError`` (a
+    shared library it needs is not there) raises ``ImportError``: :func:`prefix_probe`
+    lets an ``OSError`` through as the source's, and this one is the package's."""
+    try:
+        return load(path)
+    except OSError as exc:
+        raise ImportError(f"importing {path} failed: {exc}") from exc
 
 
 def _refinement_check(

@@ -511,6 +511,21 @@ def test_an_extra_field_is_read_past() -> None:
         assert stream.read() == b"GOODEVIL"
 
 
+@pytest.mark.parametrize("size", [0, 4, 600, 100_000])
+def test_an_extra_field_hides_no_stored_metadata(size: int) -> None:
+    # The name, time and mode come before the field, and have a checksum of their own.
+    data = make_lzop(b"payload", name=b"orig.txt", mtime=1700000000, extra=bytes(size))
+    with open_archive(io.BytesIO(data)) as reader:
+        (member,) = reader.members()
+        assert reader.read(member) == b"payload"
+    assert member.raw_name == b"orig.txt"
+    assert member.extra["lzop.original_filename"] == "orig.txt"
+    assert member.modified == datetime.datetime.fromtimestamp(
+        1700000000, tz=datetime.UTC
+    )
+    assert member.mode == 0o644
+
+
 @pytest.mark.parametrize("damage", ["length", "checksum"])
 def test_an_extra_field_with_a_bad_checksum_is_refused(damage: str) -> None:
     # A length that grows over the first block would otherwise swallow it: the next

@@ -13,7 +13,7 @@ how archivey makes sure that only the package's own code runs. To write a packag
 | --- | --- |
 | `import archivey` imports no reader and looks for no package | It stays quick, and a broken plugin cannot break it |
 | Finding packages, listing formats and asking for availability run none of a package's code | Asking what is there must be safe |
-| **A package's code runs only when a call needs it and its `FormatPolicy` allows the package**: the reader when a file of the format is opened, the probe when a file can be recognised by it only. A probe whose format needs a library that the policy turns off does not run either | A program that reads hostile files chooses whose code runs |
+| **A package's code runs only when a call needs it and its `FormatPolicy` allows the package**: the reader when a file of the format is opened, the probe when a file can be recognised by it only. A probe whose format needs a library that the policy turns off does not run either, nor does a codec's probe while such a library is missing | A program that reads hostile files chooses whose code runs |
 | **Only files of the package itself run for it.** When another package, a directory on `sys.path` or an import hook could answer to the same name, the open is refused. For an import hook that is added while the package itself is being imported, the refusal comes after the hook's file ran ([§4](#4-running-only-the-packages-own-files)) | Otherwise a policy that allows one package would allow whatever has its name |
 | A plugin adds and takes nothing over. A format whose name or signature is taken is refused, and an extension that is taken is left out | Installing something must not change how existing files are read |
 | A fault in one package changes nothing for the others, and never makes an unrelated call fail | One bad install must not stop a program |
@@ -38,7 +38,8 @@ then from the packages in the order of their names. A first use that is interrup
 leaves nothing behind, so the next one starts again. Threads that ask at the same time
 all see the whole table.
 
-A probe whose module does not import counts as "no", with a warning in the log. A
+A probe whose module does not import counts as "no", with a warning in the log, and the
+next file that needs the probe tries the import again. A
 refinement check or a stub check of core's own that does not import raises, because
 without it a file could be taken for another format.
 

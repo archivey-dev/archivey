@@ -527,6 +527,7 @@ def _editable(
     monkeypatch: pytest.MonkeyPatch,
     pth: str,
     metadata: Mapping[str, str] = EDITABLE,
+    pth_name: str = "_zoo_alpha.pth",
 ) -> None:
     source = tmp_path / "src"
     for name, text in _package("zoo_a").items():
@@ -538,7 +539,7 @@ def _editable(
     install(
         site,
         "zoo-alpha",
-        {"_zoo_alpha.pth": pth.format(source=source)},
+        {pth_name: pth.format(source=source)},
         points="a = zoo_a",
         metadata=metadata,
     )
@@ -577,10 +578,15 @@ def test_an_editable_install_that_does_not_say_where_is_refused(
     assert ran == []
 
 
+@pytest.mark.parametrize("pth_name", ["_zoo_alpha.pth", "zoo, editable.pth"])
 def test_an_editable_install_counts_as_an_owner(
-    site: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ran: list[str]
+    site: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    ran: list[str],
+    pth_name: str,
 ) -> None:
-    _editable(site, tmp_path, monkeypatch, "{source}\n")
+    _editable(site, tmp_path, monkeypatch, "{source}\n", pth_name=pth_name)
     install(site, "zoo-beta", _package("zoo_a", manifest=None))
     with pytest.raises(PluginRefusedError, match="zoo-beta"):
         _load("zoo-alpha", "zoo_a.reader:Handler")

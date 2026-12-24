@@ -42,6 +42,7 @@ from archivey.internal.excluded_libraries import (
 )
 from archivey.internal.format_adapter import (
     check_requires,
+    load_probe,
     prefix_probe,
     source_errors_out,
     source_read,
@@ -1448,22 +1449,30 @@ def packaged_codec(
 def _lazy_content_probe(
     path: str, load: Callable[[str], object]
 ) -> Callable[..., DetectionConfidence]:
-    """:func:`handler_content_probe` for a probe that is imported at its first call."""
+    """:func:`handler_content_probe` for a probe that is imported at its first call. An
+    import that fails is no match, logged as a probe that raises is, and the next call
+    tries again. While a library the codec needs is missing, the probe is no match and
+    nothing of the package runs."""
     made: list[Callable[..., DetectionConfidence]] = []
+
+    def import_probe(prefix: bytes) -> DetectionConfidence:
+        probe = cast("Callable[..., DetectionConfidence]", load_probe(path, load))
+        made.append(handler_content_probe(probe))
+        return DetectionConfidence.REJECTED
+
+    import_probe.__name__ = import_probe.__qualname__ = f"lazy {path}"
+    # One for all the attempts, so that only the first failure is logged as a warning.
+    importing = prefix_probe(import_probe)
 
     def content_probe(
         self: StreamCodec, prefix: bytes, **kwargs: Any
     ) -> DetectionConfidence:
+        if not self.available():
+            return DetectionConfidence.REJECTED
         if not made:
-            try:
-                probe = cast("Callable[..., DetectionConfidence]", load(path))
-            except Exception as exc:  # noqa: BLE001 - as a probe that raises
-                failed = exc
-
-                def probe(prefix: bytes) -> DetectionConfidence:
-                    raise failed
-
-            made.append(handler_content_probe(probe))
+            importing(prefix)
+        if not made:
+            return DetectionConfidence.REJECTED
         return made[0](self, prefix, **kwargs)
 
     return content_probe
