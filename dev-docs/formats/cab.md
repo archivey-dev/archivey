@@ -19,14 +19,14 @@ SquashFS and ar are.
 | Encryption | None in the format |
 | Name encoding | Bytes. UTF-8 first, then `fallback_encoding`, then escaped, as in every format. The `_A_NAME_IS_UTF` attribute adds nothing: valid UTF-8 already wins |
 | Checksums | A 32-bit XOR checksum per data block, over its stored bytes, two size fields and reserve area; 0 means none |
+| Self-extracting | A cabinet inside a program, or behind other leading bytes, is found in the first 2 MiB ([§2.5](#25-a-cabinet-inside-a-program)) |
 | Volumes | A set split over several cabinets reads as one archive, from any one path of it or from a list ([Set rules](#set-rules)) |
 | Refuses | Quantum folders and unknown methods when a member is read; a pipe, with `StreamNotSeekableError` |
 | Contract | [Guarantees](#guarantees) below, with the tests in §3. No OpenSpec spec |
 
 Not here, though a reader might look for it: the header reserve area (where Authenticode
 signatures of signed cabinets are placed from) is read only to find where a signature
-sits, and the signature is not checked; a cabinet embedded in an executable is not
-searched for.
+sits, and the signature is not checked.
 
 ## Guarantees
 
@@ -49,6 +49,7 @@ rules) is not repeated here. The tests in the file §3 names explore each row's 
 | A cabinet needs a source that can seek. A pipe raises `StreamNotSeekableError` at the open | The file table points at folders anywhere in the file (§1), so no forward-only pass exists. The caller learns at once that a copy to a file or a `BytesIO` is the fix |
 | Stored, MSZIP and LZX folders (LZX windows 2^15 to 2^21 bytes) read with no optional dependency | These are the methods `makecab` and `gcab` write. Windows updates and installer payloads are read by tools that should not need an extra install |
 | A set of cabinets reads as one archive, each member once, as the [Set rules](#set-rules) say. With a cabinet missing, the members of the ones there are listed, then the listing raises `TruncatedError` naming the missing one | `makecab` splits its output for disks and downloads, and a file cut between two cabinets is in neither alone. 7-Zip and cabextract join them too (DR-6). What is there stays readable (DR-2) |
+| A cabinet stored inside a program, or after one, is found by detection and by `format=CAB`, when it starts in the first 2 MiB. When a file holds several, the archive is the one right after the program if there is one, else the first; bytes after it that are not the program's are reported as trailing data | Installers made with IExpress and WiX, and Microsoft's own, are programs with a cabinet in them, and 7-Zip opens them so (DR-6). A WiX bundle's payload is in a later cabinet than the one read, so the caller must hear that the file holds more (DR-3) |
 | A Quantum member, or one of a method archivey does not know, is listed, and reading it raises `UnsupportedFeatureError` | A valid feature archivey cannot decode is not damage (DR-4). Listing the Quantum member lets a caller see what the cabinet holds and read the members of its other folders |
 | `ArchiveInfo.is_solid` is true and the access cost is `SOLID` when any folder is compressed; otherwise the access cost is `DIRECT`. The listing comes from the file table | Reaching a member of a compressed folder decodes the folder from its start, so a caller who reads many members should read them in listed order. Callers choose between a pass and lookups by these values |
 | `windows_attrs` is the record's attribute word without the cabinet-only bits `0x40` (`_A_EXEC`) and `0x80` (`_A_NAME_IS_UTF`) | In a Windows attribute mask those two bits mean `FILE_ATTRIBUTE_DEVICE` and `FILE_ATTRIBUTE_NORMAL`, so passing them on would give a wrong value (DR-1) |
@@ -59,7 +60,7 @@ rules) is not repeated here. The tests in the file §3 names explore each row's 
 | Guarantee | Why |
 | --- | --- |
 | Members come in the order the [Member order rules](#member-order-rules) give: the table's order unless that order would decode a block twice. Reading the members in listed order, as `stream_members()` and `extract_all` do, decodes each block at most twice, and once when no name repeats | A table out of data order would otherwise make a pass decode a folder from its start for each member, a cost that grows with the square of the member count. Keeping table order whenever it costs nothing keeps the writer's order for every cabinet a known writer makes (§6) |
-| A name listed twice, compared after normalization, is reported with `MEMBER_NAME_DUPLICATE_UNEXPECTED` on each entry after the first in the table, and `DiagnosticPolicy.STRICT` refuses the cabinet. The entry the table lists last is the current one | A cabinet has no append or update, so no writer lists a name twice: the shape is a sign of a crafted or damaged table. The last entry wins as it does in every format that can repeat a name (§6) |
+| A name stored twice, byte for byte, is reported with `MEMBER_NAME_DUPLICATE_UNEXPECTED` on each entry after the first in the table, and `DiagnosticPolicy.STRICT` refuses the cabinet. Two stored names that are one only after normalization (`.\a` and `.\.\a`) are an ordinary `MEMBER_NAME_DUPLICATE`. Either way, the entry the table lists last is the current one | A cabinet has no append or update, so a name listed twice has no meaning in the format, and is most often a sign of a crafted or damaged table. A known writer lists one file under two spellings (§6). The last entry wins as it does in every format that can repeat a name (§6) |
 
 **Checksums and the file table**
 
@@ -73,7 +74,7 @@ rules) is not repeated here. The tests in the file §3 names explore each row's 
 | Guarantee | Why |
 | --- | --- |
 | A damaged or cut folder fails only the members whose bytes reach the damage: the members before it in the folder still read. A cut cabinet raises `TruncatedError` for what the cut removes | A caller keeps every intact member (DR-2) |
-| Bytes after the end the header declares are reported as `ARCHIVE_TRAILING_DATA` when one of the first 1 MiB is not zero, and `DiagnosticPolicy.STRICT` refuses the cabinet. The signature of a signed cabinet is not counted | Something was appended to the cabinet, or it was cut out of a larger file, and the caller should hear of it (DR-3). Signed cabinets are ordinary, so they must open under `STRICT` |
+| Bytes after the end the header declares are reported as `ARCHIVE_TRAILING_DATA` when one of the first 1 MiB is not zero, and `DiagnosticPolicy.STRICT` refuses the cabinet. The signature of a signed cabinet is not counted, nor is what follows a cabinet inside a program and belongs to the program: the rest of its sections and its certificate table. Bytes after the program are counted, apart from that table | Something was appended to the cabinet, or it was cut out of a larger file, and the caller should hear of it (DR-3). Signed cabinets are ordinary, so they must open under `STRICT` |
 | LZX streams decode as libmspack's `lzxd.c` decodes them (what cabextract reads), and one that `lzxd.c` refuses raises `CorruptionError` or `TruncatedError`. The one exception: a tree that overfills its code space with a code longer than `lzxd.c`'s first table level is refused, where `lzxd.c` decodes on | No other LZX reference is widely available, so agreeing with it is how a cabinet reads the same everywhere (DR-6). Past such a tree `lzxd.c`'s output is wrong, and no encoder writes one (§2.4) |
 | The block tables the reader keeps count against `ListingLimits.max_metadata_bytes` as they are read, and an LZX window larger than `DecoderLimits.max_decoder_memory` raises `ResourceLimitError` before a member of its folder opens | Folders may all name one run of block headers, so a small cabinet could otherwise ask for unbounded memory. Both costs need a public limit a caller can raise (DR-9) |
 
@@ -299,9 +300,37 @@ and damaged cabinets, including unchecked damage before a failed block,
 `tests/test_cab.py` runs with each, and the package's parity tests drive both through
 the same code.
 
+### 2.5 A cabinet inside a program
+
+Three layouts, each checked on a Microsoft installer (December 2026, archivey's members
+against 7-Zip's):
+
+| Installer | Where the cabinet is | What follows it |
+| --- | --- | --- |
+| IExpress (the DirectX web setup, Visual C++ 2005) | A resource named `CABINET` in `.rsrc`, about 60 KB in | More resources, the certificate |
+| Microsoft's update packages (Visual C++ 2008, 2010) | `.rsrc`, after the last resource and in none | A 4-byte checksum, zeros, the certificate |
+| A WiX bundle (Visual C++ 2022) | Right after the program: the setup screens | The payload's cabinet, the certificate |
+
+Detection's stub scan finds it (`cab_reader.validate_stub_hit`, [prefixed
+archives](../topics/prefixed-archives.md)), and the reader runs the same scan for a
+forced `format=`. When that finds none and the file starts with `MSCF`, a forced open
+reads from byte 0: a cabinet whose reserved field is not zero, which detection does not
+take. No checksum covers a cabinet's header, so the check is on its fields:
+version 1.3, a folder and a file at least, the first record of each inside the size the
+header gives, and a file name. A cabinet cut after the name of its first
+file is taken, since its table comes first and lists; one cut before that is not found
+by detection. The bytes after the cabinet are the program's when `ProgramResources` says
+so. The trailing-data check then goes on after the program, so bytes appended to an
+installer are reported; its certificate table is not.
+
+A WiX bundle's payload cabinets are not joined to the first one: the program's own
+`.wixburn` section says where each is, and archivey does not read it, as 7-Zip does not.
+The trailing-data report tells the caller.
+
 ## 3. Tests
 
-`tests/test_cab.py`, and `tests/test_cab_sets.py` for sets, which `7z` reads too.
+`tests/test_cab.py`, `tests/test_cab_sets.py` for sets, which `7z` reads too, and
+`tests/test_cab_sfx.py` for a cabinet inside a program.
 Cabinets are written at test time by `tests/cab_util.py`, which holds
 the only LZX encoder available here (no Linux tool writes LZX): greedy matching, the
 repeated offsets, all three block types, the E8 translation, and code-length runs.
@@ -347,11 +376,13 @@ are added.)
   order) can land on another superseded copy than `MEMBER_NAME_DUPLICATE_UNEXPECTED`
   (table order); the current copy carries both. Ordering the first group by table
   position was rejected: one name repeated many times would bring back a decode per
-  member. The listing order of such a cabinet changes; no writer makes one (next
+  member. The listing order of such a cabinet changes; one known writer makes one (next
   decision). Rejected: keeping table order (the cost above), plain data order (another
   entry becomes current), and marking the superseded entries not current in the reader
   (the generic `MEMBER_NAME_DUPLICATE` then stops, since it compares only current
-  members). Reopen if a real writer is found that repeats names in a cabinet.
+  members). The one known writer that repeats a name stores the same bytes under both
+  spellings, so either entry is right there. Reopen if a writer is found whose copies
+  differ.
 
 - **Bytes after the cabinet are reported, a signature is not.** The maintainer's call
   (davi, 2026-12-23), so that CAB follows DR-3 as ZIP, 7z, RAR, TAR and ISO do. A signed
@@ -372,17 +403,22 @@ are added.)
   the same folder, and only a cabinet of the same set. Rejected: guessing from numbers
   in the names when no file has the name in the header, since nothing then says which
   file is meant; the caller's list says it.
-- **A name listed twice is reported as unexpected, and `STRICT` refuses it.** The
-  maintainer's call (davi, 2026-11-11). A cabinet has no append, update or file
-  versions, so no writer lists a name twice, unlike TAR (`tar -r`) or cabal sdists,
-  where the generic `MEMBER_NAME_DUPLICATE` stays advisory and out of `STRICT`. The
-  reader compares each name, normalized as the listing presents it, with the earlier
-  ones (`CabReader._repeated_names`) and reports `MEMBER_NAME_DUPLICATE_UNEXPECTED` on
-  each later entry, as the **Member order and repeated names** rows of Guarantees say.
-  That code is in `ARCHIVE_INTEGRITY_CODES`, which is how `STRICT` comes to refuse the
-  cabinet; the default policy lists it. Each such entry also reports
-  `MEMBER_NAME_DUPLICATE`, from the check every format runs: accepted, since that code
-  carries the earlier member's id and a caller who already raises on it keeps working.
+- **A name stored twice is reported as unexpected, and `STRICT` refuses it.** The
+  maintainer's call (davi, 2026-11-11; narrowed to names stored with the same bytes on
+  2026-12-23). A cabinet has no append, update or file versions, so a repeat has no
+  meaning in it, unlike TAR (`tar -r`) or cabal sdists, where the generic
+  `MEMBER_NAME_DUPLICATE` stays advisory and out of `STRICT`. The reader compares the
+  stored bytes of each name with the earlier ones (`CabReader._repeated_names`) and
+  reports `MEMBER_NAME_DUPLICATE_UNEXPECTED` on each later entry, as the **Member order
+  and repeated names** rows of Guarantees say. That code is in
+  `ARCHIVE_INTEGRITY_CODES`, which is how `STRICT` comes to refuse the cabinet; the
+  default policy lists it. Each such entry also reports `MEMBER_NAME_DUPLICATE`, from
+  the check every format runs: accepted, since that code carries the earlier member's id
+  and a caller who already raises on it keeps working.
   `MEMBER_NAME_DUPLICATE_UNEXPECTED` is not CAB's own: XAR reports it too. Rejected:
   dropping the generic report for CAB (its spec says every format reports it), and
   putting `MEMBER_NAME_DUPLICATE` itself in `STRICT` (that refuses appended tarballs).
+  Until 2026-12-23 the names were compared after normalization, since no writer was
+  known to repeat one. Microsoft's Visual C++ 2010 installer does: it lists
+  `.\.\.\UiInfo.xml` and `.\.\.\.\UiInfo.xml`, with the same data, and `STRICT` refused
+  it. Such a pair still reports `MEMBER_NAME_DUPLICATE`.

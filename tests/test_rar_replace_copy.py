@@ -4,7 +4,7 @@ The RAR reader keeps per-member state for its program reads (``unrar``, ``unar``
 keyed by the reader's own member objects, so a read of a copy goes through the
 reader's own member. A late size the read fills goes on that member, never on the
 copy, which keeps the ``member_state_final`` it was copied with
-(``archive-data-model``).
+(``dev-docs/topics/member-model.md``).
 """
 
 from __future__ import annotations

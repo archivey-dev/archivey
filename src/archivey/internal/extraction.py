@@ -5677,16 +5677,19 @@ class ExtractionCoordinator:
         if os.path.isdir(long_path(named)):
             return False
         # ``lexists`` (not ``exists``) so a dangling symlink is caught here rather than
-        # surfacing as a raw FileExistsError from ``mkdir`` below.
+        # surfacing as a raw FileExistsError from ``mkdir`` below. The second ``isdir``
+        # is for another writer, such as a second reader extracting into the same new
+        # folder from another thread, that created it between the two checks.
         if os.path.lexists(long_path(named)):
+            if os.path.isdir(long_path(named)):
+                return False
             raise ExtractionError(
                 f"Destination exists and is not a directory: {display_path(named)}"
             )
         if self._dry is not None:
             self._dry.check_creatable()
-        else:
-            make_dirs(dest)
-        return True
+            return True
+        return os.fspath(dest) in make_dirs(dest)
 
     def _makedirs(self, path: Path, member: ArchiveMember) -> None:
         """``os.makedirs(path, exist_ok=True)`` for ``member``, typed when the archive

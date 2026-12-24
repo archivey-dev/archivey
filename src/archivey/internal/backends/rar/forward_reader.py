@@ -630,7 +630,6 @@ class RarForwardReader(RarReader):
                 )
         self._origin = 0
         self._end = None
-        self._program_tail = False
         self._unar_runs = None
         self._members_by_raw = None
         self._unmeasurable = set()

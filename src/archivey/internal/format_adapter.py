@@ -1666,9 +1666,14 @@ class IndexedReaderAdapter(_PluginAdapter):
     # detection's ``payload_offset`` and ``payload_end`` (``ReadBackend.open_read``).
     # The reader sees the region as its whole source.
     def __init__(
-        self, *args: Any, region: tuple[int, int | None] = (0, None), **kwargs: Any
+        self,
+        *args: Any,
+        region: tuple[int, int | None] = (0, None),
+        program: ProgramResources | None = None,
+        **kwargs: Any,
     ) -> None:
         self._origin, self._region_end = region
+        self._program = program
         super().__init__(*args, **kwargs)
 
     @override
@@ -1695,6 +1700,7 @@ class IndexedReaderAdapter(_PluginAdapter):
             self._marked_view, shared.size, source.path, shared.read_at
         )
         plugin_source._origin = self._origin
+        plugin_source._program = self._program
         # Only a remote source acts on a hint; elsewhere a reader would gather hints
         # (the ISO reader reads a path table for them) that change nothing.
         if source.is_lone_remote:
@@ -4715,7 +4721,10 @@ class _PluginBackend(ReadBackend):
                     start_offset, format, archive_name, end_offset, program_resources
                 )
             reader = IndexedReaderAdapter(
-                *common, region=(start_offset, end_offset), **options
+                *common,
+                region=(start_offset, end_offset),
+                program=program_resources,
+                **options,
             )
         # The packages the handler reads with: a plugin's ``requires``.
         for library in (self.OPTIONAL_DEPENDENCY, *self.REQUIRED_MODULES):

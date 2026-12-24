@@ -1,6 +1,6 @@
-"""Archive-data-model contract tests (phase-5 task 6.3 audit).
+"""Tests of the data records themselves (``dev-docs/topics/member-model.md``).
 
-Pure data-type behaviours required by ``archive-data-model`` that the per-format tests
+Pure data-type behaviours that the per-format tests
 don't exercise directly: ``ArchiveFormat`` identity (compositional round-trip, on-demand
 construction of uncommon container×codec pairs, ``file_extension``) and the
 ``ArchiveMember`` value-object contract (unhashable, copy-on-edit via ``replace``,

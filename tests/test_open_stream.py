@@ -172,7 +172,7 @@ def test_open_stream_peels_compressed_tar(
         expected_bytes = raw.read()
     formats: list[ArchiveFormat | str | None] = [None, tar_format]
     if hasattr(ArchiveFormat, tar_format.display_name):
-        # Only the named pairs have string spellings (backend-registry).
+        # Only the named pairs have string spellings (topics/format-support.md).
         formats.append(tar_format.file_extension())
     for fmt in formats:
         with open_stream(path, format=fmt) as stream:
