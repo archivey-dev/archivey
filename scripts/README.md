@@ -17,10 +17,10 @@ a different sort of attention.
 | `tests/` | The tests of everything here; they never import `archivey` | the reduced run (below); the lint job runs them |
 
 "Every leg" means the full run: all of the pull request set on a pull request push,
-and the whole matrix in the merge queue. A diff that stays in the last four folders (or
-on other paths off `FULL`, such as most docs) gets the reduced run instead. On a pull
-request push that is the lint job alone, which runs `scripts/tests/`. In the merge
-queue it is the pull request set, on the merged tree, without the queue-only legs.
+and all of the merge queue's set in the merge queue. A diff that stays in the last four
+folders (or on other paths off `FULL`, such as most docs) gets the reduced run instead.
+On a pull request push that is the lint job alone, which runs `scripts/tests/`. In the
+merge queue it is the queue's set, on the merged tree, without macOS and PyPy.
 `ci/ci_scope.py` holds the rule:
 `NOT_FULL` lists the last four folders, and everything else under `scripts/` counts as
 a full-run path, a new folder included. `tests/test_ci_scope.py` fails when a library
