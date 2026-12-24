@@ -78,6 +78,8 @@ line. How to write the entry: see
   `archivey.formats.ReadProgress`.
 - `ReaderContext.read_tail()` gives a format plugin read in one pass the end of the
   archive at open, where that is cheap, so it can report the listing's cost in advance.
+- `ForwardStream.read1()` gives a format plugin what has arrived on a pipe, without
+  waiting for the full count.
 - `ReaderContext` calls for a format plugin that decodes, keeps or checks data with its
   own code: `charge_retained_metadata()` counts what the reader keeps for as long as it
   is open, `charge_listing_decoded()` counts bytes decoded to list the archive,

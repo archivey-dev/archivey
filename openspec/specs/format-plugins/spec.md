@@ -36,6 +36,11 @@ first. The next `read`, `skip`, `take` or `decompress` on the `ForwardStream` SH
 what the stream left unread; a read of the stream after that SHALL raise
 `ArchiveyUsageError`.
 
+`ForwardStream.read1(n)` SHALL return at least one and at most `n` bytes of what has
+arrived, wait only while none has, and return `b""` only at the end of the archive (or
+for `n` of 0). The `read1` of a `take` stream SHALL do the same within its bytes, and an
+archive opened on that stream SHALL be decoded from what has arrived.
+
 `ReaderContext.open_nested(data, format)`, called from `SequentialReader.walk`, SHALL
 read `data` with archivey's reader for `format` (or the caller's `FormatPolicy`
 replacement for it) in one forward pass and yield one `MemberSpan` per inner member, in
@@ -73,6 +78,7 @@ that member's inner archive.
 | The same name twice across two inner archives | One `MEMBER_NAME_DUPLICATE` |
 | An inner archive shorter than its `take` | The walk resumes after the taken bytes |
 | A ZIP inside, read from a pipe | Its members |
+| A `.tar.gz` inside a `.deb`, cut after 30 KB, from a pipe its writer keeps open | The members whose bytes have arrived |
 | A 7z inside | `UnsupportedFeatureError` |
 | `open_nested` called outside `walk()` | `ArchiveyUsageError` |
 | A format that names itself as its inner format, 9 levels deep | `UnsupportedFeatureError` |

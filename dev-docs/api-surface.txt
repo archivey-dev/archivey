@@ -1484,6 +1484,7 @@ init archivey.formats.ForwardStream(read: Callable[[int], bytes], skip: Callable
 method archivey.formats.ForwardStream.decompress(self, stream_format: StreamFormat) -> ForwardStream
 property archivey.formats.ForwardStream.offset: int
 method archivey.formats.ForwardStream.read(self, n: int) -> bytes
+method archivey.formats.ForwardStream.read1(self, n: int) -> bytes
 method archivey.formats.ForwardStream.read_exact(self, n: int) -> bytes
 method archivey.formats.ForwardStream.read_struct(self, fmt: str | struct.Struct) -> tuple[Any, ...]
 method archivey.formats.ForwardStream.skip(self, n: int) -> None

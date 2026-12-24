@@ -3299,6 +3299,9 @@ class SequentialReaderAdapter(_PluginAdapter):
             skip,
             functools.partial(self._decompress_layer, walk, layer),
         )
+        layer.forward._read1_fn = lambda n: read_arrived(
+            stream, min(n, _HEADER_READ_STEP)
+        )
         shared, base = layer.shared if seekable else None, 0
         if self._walk_start is not None and not layer.drawn:
             # A streaming walk over a file: its own stream is a view of the source too.

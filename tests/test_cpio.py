@@ -500,6 +500,12 @@ _COMPRESS: dict[str, Callable[[bytes], bytes]] = {
     "bzip2": bz2.compress,
     "xz": lzma.compress,
     "lzma": lambda data: lzma.compress(data, format=lzma.FORMAT_ALONE),
+    # The third byte is the dictionary's: 0x10 here, 0 for the usual sizes.
+    "lzma-4k": lambda data: lzma.compress(
+        data,
+        format=lzma.FORMAT_ALONE,
+        filters=[{"id": lzma.FILTER_LZMA1, "dict_size": 4096}],
+    ),
     "zstd": lambda data: zstd_backend().compress(data),
     "lz4": _lz4_legacy,
     "lzop": make_lzop,
@@ -552,6 +558,7 @@ def test_archives_one_after_another_are_all_listed(tmp_path: Path) -> None:
         "bzip2",
         "xz",
         "lzma",
+        "lzma-4k",
         "lzop",
         pytest.param("zstd", marks=requires_zstd()),
         pytest.param("lz4", marks=requires("lz4")),

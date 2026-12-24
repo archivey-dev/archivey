@@ -205,6 +205,55 @@ def test_read_tail_gives_the_end_and_does_not_move_the_walk(
             assert set(tails) == {tail}
 
 
+def test_read1_gives_what_has_arrived() -> None:
+    data = build_toys(_ENTRIES)
+    got: list[bytes] = []
+
+    class Read1Reader(ToysReader):
+        def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
+            yield from super().walk(stream)
+            assert stream.read1(0) == b""
+            with pytest.raises(ValueError, match="0 or more"):
+                stream.read1(-1)
+            start = stream.offset
+            while part := stream.read1(1 << 20):
+                got.append(part)
+            assert stream.offset == start + len(b"".join(got))
+
+    class Read1Handler(ToysHandler):
+        def open_sequential(self, context: ReaderContext) -> ToysReader:
+            return Read1Reader(context)
+
+    rest = bytes(range(256)) * 1000
+    with registration_scope():
+        register_format(Read1Handler)
+        for source, pipe in (
+            (io.BytesIO(data + rest), False),
+            (io.BytesIO(gzip.compress(data + rest)), False),
+            (NonSeekableBytesIO(data + rest), True),
+        ):
+            got.clear()
+            with open_archive(source, streaming=True, pipe=pipe) as reader:
+                for _ in reader.stream_members():
+                    pass
+            assert b"".join(got) == rest
+
+
+def test_read1_on_a_hand_built_stream() -> None:
+    source = io.BytesIO(b"abcdef")
+    stream = ForwardStream(source.read, lambda offset, n: None)
+    assert (stream.read1(4), stream.read1(4), stream.read1(4)) == (b"abcd", b"ef", b"")
+    assert stream.offset == 6
+
+    stream = ForwardStream(io.BytesIO(b"abcdef").read, lambda offset, n: None)
+    taken = cast(io.BufferedIOBase, stream.take(5))
+    assert (taken.read1(2), taken.read1(9), taken.read1(9)) == (b"ab", b"cde", b"")
+    assert stream.read1(9) == b"f"
+    cut = cast(io.BufferedIOBase, stream.take(5))
+    with pytest.raises(TruncatedError, match="ends at offset 6"):
+        cut.read1(5)
+
+
 def test_read_tail_on_a_hand_built_context() -> None:
     def unused(*args: object) -> object:
         raise AssertionError("not used by this call")

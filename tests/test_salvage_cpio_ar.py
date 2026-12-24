@@ -357,6 +357,33 @@ def test_cpio_damage_in_a_later_archive(tmp_path: Path, header: int) -> None:
     assert [m[0] for m in members] == ["one", *names]
 
 
+@pytest.mark.parametrize("second", ["cut", "corrupt", "no-archive"])
+def test_cpio_damage_on_both_sides_of_a_compressed_archive(
+    tmp_path: Path, second: str
+) -> None:
+    """The pass ends in the first damage, whatever the later archive ends in."""
+    raw, offsets = _cpio("newc")
+    damaged = bytearray(raw)
+    damaged[offsets[2] + 10] = ord("z")
+    first = bytes(damaged) + bytes(100)
+    _, _, alone = _read(_write(tmp_path, first, "first.cpio"), salvage=True)
+    whole = gzip.compress(_cpio("newc", [("later/a", b"a" * 90)])[0], mtime=0)
+    after, count = {
+        "cut": (gzip.compress(raw[:50], mtime=0), 0),
+        "corrupt": (whole[:-8] + bytes(8), 1),
+        "no-archive": (gzip.compress(b"z" * 500, mtime=0), 0),
+    }[second]
+    path = _write(tmp_path, first + after, "both.cpio")
+    members, _diagnostics, error = _read(path, salvage=True)
+    names = [n for i, (n, _d) in enumerate(FILES) if i != 2]
+    assert [m[0] for m in members] == [*names, "later/a"][: len(names) + count]
+    assert alone is not None and error is not None
+    assert type(error) is type(alone) and str(error) == str(alone).replace(
+        "first.cpio", "both.cpio"
+    )
+    assert isinstance(error.__cause__, CorruptionError)
+
+
 def test_cpio_damaged_first_header(tmp_path: Path) -> None:
     """The default raises at open; salvage lists what the search finds."""
     raw, offsets = _cpio("newc")

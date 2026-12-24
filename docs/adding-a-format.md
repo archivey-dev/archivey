@@ -528,6 +528,10 @@ archive; `read_exact(n)`, `read_struct(fmt)` and `skip(n)` raise `TruncatedError
 instead. `offset` is how far the archive has been read, for messages. A walk never reads
 a member's data itself.
 
+On a pipe, `read(n)` waits until all `n` bytes have arrived. `read1(n)` returns up to `n` of
+what has arrived, waits only while there is nothing, and returns `b""` only at the end. Use
+it to feed a decoder of your own, so that members are listed as they come.
+
 archivey takes the first step of the walk when it opens the archive, so a file that is
 not your format fails to open, as a built-in one does. The end of the archive is
 `walk()`'s to check: an end marker, a trailer, or bytes after it. Raise

@@ -260,7 +260,7 @@ _VARIANT_OF_MAGIC = {
 _COMPRESSORS = (
     (b"\x1f\x8b", StreamFormat.GZIP),
     (b"BZh", StreamFormat.BZIP2),
-    (b"\x5d\x00\x00", StreamFormat.LZMA_ALONE),
+    (b"\x5d\x00", StreamFormat.LZMA_ALONE),
     (b"\xfd7zXZ\x00", StreamFormat.XZ),
     (b"\x89LZO", StreamFormat.LZOP),
     (b"\x02\x21\x4c\x18", StreamFormat.LZ4),
@@ -488,10 +488,18 @@ class CpioReader(SequentialReader):
                     base = base if aligned is None else aligned
                     continue
                 if head:
-                    for span in self._compressed_archive(stream, head, at):
-                        if damage is not None:
-                            _Scan(at, True, False).report(salvage, span.member)
-                        yield span
+                    try:
+                        for span in self._compressed_archive(stream, head, at):
+                            if damage is not None:
+                                _Scan(at, True, False).report(salvage, span.member)
+                            yield span
+                    except CorruptionError as err:
+                        # The pass ends in the first damage, here too.
+                        if damage is None or salvage is None:
+                            raise
+                        if not salvage.is_damage(err):
+                            raise
+                        raise salvage.ending(damage) from err
                 if salvage is not None:
                     if damage is not None:
                         raise salvage.ending(damage)
@@ -1005,7 +1013,7 @@ class _Rest(io.RawIOBase):
     def readinto(self, buffer: Any) -> int:
         data = self._head[: len(buffer)]
         self._head = self._head[len(data) :]
-        data = data or self._stream.read(len(buffer))
+        data = data or self._stream.read1(len(buffer))
         buffer[: len(data)] = data
         return len(data)
 
