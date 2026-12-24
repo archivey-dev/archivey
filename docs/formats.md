@@ -408,8 +408,8 @@ bzip2, xz and LZMA payloads need nothing extra, and Zstandard[\*](#overview) one
 need `[recommended]`.
 
 - **Supported:** binary and source packages, RPM 3, 4 and 6.
-- **Not supported:** delta RPMs, and payloads in a compression archivey can't decode, raise
-  `UnsupportedFeatureError`.
+- **Not supported:** delta RPMs raise `UnsupportedFeatureError`. A package whose payload is in a
+  compression archivey can't decode opens and lists, and reading a file raises it.
 - **Listing** comes from the header alone, so nothing is decompressed until you read a member.
   Members are named as `rpm2cpio | cpio -i` extracts them: `usr/bin/tool` for `/usr/bin/tool`.
 - **Reading:** one compression stream holds every file. Members are listed in the order the
