@@ -410,8 +410,8 @@ bzip2, xz and LZMA payloads need nothing extra, and Zstandard[\*](#overview) one
 need `[recommended]`.
 
 - **Supported:** binary and source packages, RPM 3, 4 and 6.
-- **Not supported:** delta RPMs, and payloads in a compression archivey can't decode, raise
-  `UnsupportedFeatureError`.
+- **Not supported:** delta RPMs raise `UnsupportedFeatureError`. A package whose payload is in a
+  compression archivey can't decode opens and lists, and reading a file raises it.
 - **Listing** comes from the header alone, so nothing is decompressed until you read a member.
   Members are named as `rpm2cpio | cpio -i` extracts them: `usr/bin/tool` for `/usr/bin/tool`.
 - **Reading:** one compression stream holds every file. Members are listed in the order the
@@ -584,7 +584,9 @@ compressor (`.cpio.gz`, …) one after another, as in a compressed TAR.
   `always_probe_content=True`.
 - **Hard links:** names that share a device and inode are one file. newc and crc store the data
   with the last name, so archivey lists that name first and the others right after it as
-  `HARDLINK` members.
+  `HARDLINK` members. binary and odc store the data with every name, but cut the inode number
+  short, so two files can share one: when their size, mode, owner or time differs, archivey lists
+  both as files.
 - **Endings:** an archive cut before its trailer raises `TruncatedError`.
 
 The [CPIO development

@@ -97,6 +97,7 @@ from archivey.internal.streams.codecs.xz_decoder import (
     _round_up_4,
     _XzBlockBounds,
     decode_one_block,
+    filter_refusal,
     xz_filters_off,
 )
 from archivey.internal.streams.decompressor_stream import (
@@ -914,7 +915,9 @@ class _XzSegments:
         What the header check and the check-type evidence read counts in ``fed``, as
         the block's own input does, and stops at ``max_input``. A block whose stored
         size ends it past the input's end cannot pass: it fails as a candidate, and
-        does not count against the search budget's limit."""
+        does not count against the search budget's limit. A block that runs a filter
+        the format policy excludes raises the refusal a read of it raises, before any
+        of it is decoded."""
         counted = _CountedReads(read_at, max_input)
         try:
             walks = _index_walks(counted, memo)
@@ -925,7 +928,9 @@ class _XzSegments:
                 head = read_at(start, STREAM_HEADER_SIZE)
                 block = start + STREAM_HEADER_SIZE
                 check = stream_check
-            parsed = _read_block_header(counted, block)
+            parsed = _read_block_header(
+                counted, block, xz_filters_off(config.excluded_methods)
+            )
             if parsed is None:
                 return Trial(None, counted.used, work=counted.used)
             header_size, compressed, _uncompressed = parsed
@@ -1173,11 +1178,15 @@ def _block_header_at(data: bytes, start: int, lzma2_at: int) -> bytes | None:
 
 
 def _read_block_header(
-    read_at: Callable[[int, int], bytes], start: int
+    read_at: Callable[[int, int], bytes],
+    start: int,
+    filters_off: frozenset[int] = frozenset(),
 ) -> tuple[int, int | None, int | None] | None:
     """The block header at ``start``: ``(its size, compressed size, uncompressed
     size)``, the sizes ``None`` where it stores none; ``None`` when there is no
-    header there whose CRC-32 passes and whose chain ends in LZMA2."""
+    header there whose CRC-32 passes and whose chain ends in LZMA2. Raises the format
+    policy's refusal when the chain runs a filter in ``filters_off``
+    (:func:`xz_filters_off`)."""
     first = read_at(start, 1)
     if not first or first[0] == 0:
         return None
@@ -1203,6 +1212,9 @@ def _read_block_header(
         return None
     if not chain or chain[-1][0] != lzma.FILTER_LZMA2:
         return None
+    for filter_id, _props in chain:
+        if filter_id in filters_off:
+            raise filter_refusal(filter_id)
     return size, sizes[0], sizes[1]
 
 
