@@ -12,7 +12,9 @@ archivey-speedups has its own version and its own releases, tagged `speedups-vX.
   revision `lzh` 2.
 - `zip_legacy.Decompressor(method, size, flags=0)`: ZIP's legacy methods Shrink (1),
   Reduce (2 to 5), Implode (6) and PKWARE DCL Implode (10), with `decompress`,
-  `end_input`, `eof`, `unused_data` and `needs_input`. Kernel revision `zip_legacy` 1.
+  `end_input`, `eof`, `unused_data` and `needs_input`. Implode also takes the
+  flags 0x8000 (the shortest match of PKZIP 1.01 and 1.02) and 0x4000 (refuse a last
+  match past the size). Kernel revision `zip_legacy` 2.
 
 ## 0.1.0 - 2026-12-10
 

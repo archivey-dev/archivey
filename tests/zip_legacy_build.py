@@ -16,6 +16,7 @@ from __future__ import annotations
 import heapq
 import struct
 import zlib
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 
@@ -193,10 +194,12 @@ def implode(
     literal_tree: bool,
     zeros_before: bool = True,
     early: bool = False,
+    after: Sequence[int] = (),
 ) -> tuple[bytes, ImplodeStats]:
     """Implode ``data``. ``zeros_before``: a match may reach before the start of the
     output, where a decoder reads zeros (Info-ZIP does). ``early``: count lengths as
-    PKZIP 1.01 and 1.02 did, from a minimum the window flag sets."""
+    PKZIP 1.01 and 1.02 did, from a minimum the window flag sets. ``after``: literals
+    coded after the data, as a ZIP writer of 1991 coded one zero."""
     stats = ImplodeStats()
     low_bits = 7 if large_window else 6
     window = 1 << (low_bits + 6)
@@ -281,6 +284,12 @@ def implode(
             out.write_msb_first(len_codes[sym], len_lengths[sym])
             if sym == 63:
                 out.write(length - min_match - 63, 8)
+    for value in after:
+        out.write(1, 1)
+        if literal_tree:
+            out.write_msb_first(lit_codes[value], lit_lengths[value])
+        else:
+            out.write(value, 8)
     stats.tokens = tokens
     return out.getvalue(), stats
 
@@ -305,9 +314,14 @@ def implode_entry(
     large_window: bool,
     literal_tree: bool,
     early: bool = False,
+    after: Sequence[int] = (),
 ) -> LegacyEntry:
     compressed, _ = implode(
-        data, large_window=large_window, literal_tree=literal_tree, early=early
+        data,
+        large_window=large_window,
+        literal_tree=literal_tree,
+        early=early,
+        after=after,
     )
     flags = (0x2 if large_window else 0) | (0x4 if literal_tree else 0)
     return LegacyEntry(name, data, 6, compressed, flags)

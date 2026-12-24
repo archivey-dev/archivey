@@ -954,9 +954,17 @@ one flag set is held until its input ends and decoded by the early rule. Unless 
 rule alone ends exactly at the declared size with all the input used, the ordinary
 decoder gets it (`EarlyImplodeDecompressor`). Of
 about 6,500 Implode members in 764 archives from CDs of 1990 to 1992, 35 have only one
-flag set, all by the APPNOTE rule, so few members pay for it. One of those archives,
-from a Unix ZIP writer of 1991, has one or two bytes left after the end of 11 of its 17
-members: refused here and by 7-Zip, where `unzip` warns. The test-only encoders in
+flag set, all by the APPNOTE rule, so few members pay for it.
+
+One of those archives, `DSKUTL11.ZIP` (`PC/UNIX` on the garbo CD, at
+`http://cd.textfiles.com/garbo/PC/UNIX/DSKUTL11.ZIP`), is from a ZIP writer of 1991 whose
+entries say Unix, version 0.7. It coded one more literal, a zero, after the last byte of
+all 17 members. In 11 of them that takes one or two whole bytes more, which `unzip` warns
+of and 7-Zip refuses. They are read as the member's end when they hold that zero literal
+and nothing after it, since nothing can hide in them. Any other byte left over is refused
+as in every method (DR-3). The CRC-32 of all 17 matches.
+
+The test-only encoders in
 `tests/zip_legacy_build.py` make the fixtures, checked with `unzip` and 7-Zip 26.05;
 Commons Compress's five PKZIP archives match it in the corpus test. A partial clear
 makes no output, so no limit sees it: the decoder keeps a child count per slot and the
@@ -1528,6 +1536,7 @@ move.
 | `max_members` refused at open from the declared count, charged by the walk when the count lies |
 | The parser against stdlib on every fixture, ZIP64, stubs, disk fields |
 | A member's input ends with its stream: LZMA without an end marker and PPMd with junk or a declared size short of their data, DEFLATE and bzip2 with junk or a second stream, accelerators off and on, are `CorruptionError`; one zero byte after marker-less LZMA reads; a Zstd member reads every frame |
+| Bytes after an Implode member's data are refused, except one more zero literal, wherever the input is split |
 | AE-1/AE-2, wrong password, tampered ciphertext |
 | Bytes after the codec's end inside a member (zero, zeros, junk) raise for DEFLATE, Deflate64, BZip2, PPMd (in process and in a child) and Zstd, also under the accelerators (for DEFLATE on a seek to the end too); `7z t` fails on the same members |
 | A Zstd member's second frame reads as content and a skippable frame as nothing, and a seekable-format table gives its seek points; the shared framed decoder refuses a second stream where the codec is one stream |

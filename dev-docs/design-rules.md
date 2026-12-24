@@ -324,7 +324,8 @@ verified (DR-1 wins).
 **Rule.**
 - Leftover compressed input inside a member's declared data is a `CorruptionError` by
   default. rapidgzip on a DEFLATE member is the one exception, for a long second stream
-  (DR-5a).
+  (DR-5a). Bytes that a known writer always left and that can hold nothing else are part
+  of the data's end: one more zero literal after an Implode member (2026-12-24).
 - Bytes after the end of an archive or stream are reported as `ARCHIVE_TRAILING_DATA`: a
   warning by default, refused under strict.
 - Zero padding is silent.
