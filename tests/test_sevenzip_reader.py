@@ -24,6 +24,7 @@ from archivey.config import (
     PasswordInput,
     PasswordRequest,
 )
+from archivey.cost import AccessCost
 from archivey.diagnostics import ARCHIVE_INTEGRITY_CODES, DiagnosticCode
 from archivey.exceptions import (
     ArchiveyUsageError,
@@ -2381,7 +2382,30 @@ def test_infer_nameless_member_name_matrix() -> None:
     assert _infer_nameless_member_name("archive.7z.002") == "archive"
     assert _infer_nameless_member_name("foo.bin") == "foo.bin.uncompressed"
     assert _infer_nameless_member_name("noext") == "noext.uncompressed"
+    # The stem left by `...7z` is `..`, which is not a member name.
+    assert _infer_nameless_member_name("...7z") == "...7z.uncompressed"
     assert _infer_nameless_member_name("") == "data"
+
+
+@requires_binary("7z")
+def test_solid_block_count_counts_only_folders_with_several_members(
+    tmp_path: Path,
+) -> None:
+    """Three files in blocks of two: one solid folder, and one with a single member."""
+    names = ["a.txt", "b.txt", "c.txt"]
+    for name in names:
+        (tmp_path / name).write_bytes(name.encode() * 10)
+    run_7z(["a", "-ms=2f", "mixed.7z", *names], cwd=tmp_path, check=True)
+    run_7z(["a", "-ms=off", "single.7z", *names], cwd=tmp_path, check=True)
+
+    with open_archive(tmp_path / "mixed.7z") as archive:
+        assert archive.info.is_solid is True
+        assert archive.cost.access_cost is AccessCost.SOLID
+        assert archive.cost.solid_block_count == 1
+    with open_archive(tmp_path / "single.7z") as archive:
+        assert archive.info.is_solid is False
+        assert archive.cost.access_cost is AccessCost.DIRECT
+        assert archive.cost.solid_block_count is None
 
 
 @requires_binary("7z")
