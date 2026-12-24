@@ -29,7 +29,7 @@ from archivey.internal.streams.codecs.lzma2_restarts import (
 )
 from archivey.internal.streams.codecs.registry import open_codec_stream
 from archivey.internal.streams.decompressor_stream import SeekPoint
-from tests.conftest import run_7z
+from tests.conftest import requires, run_7z
 from tests.sevenzip_salvage_util import (
     PASSWORD,
     SEVEN_ZIP,
@@ -389,7 +389,10 @@ def test_threads_that_walk_at_once_agree() -> None:
         ["-m0=LZMA2:d=1m", "-mmt=1"],
         ["-m0=LZMA2:d=1m:c=1m", "-mmt=4", "-mf=BCJ"],
         ["-m0=Delta:4", "-m1=LZMA2:d=1m:c=1m", "-mmt=4"],
-        ["-m0=LZMA2:d=1m:c=1m", "-mmt=4", f"-p{PASSWORD}"],
+        pytest.param(
+            ["-m0=LZMA2:d=1m:c=1m", "-mmt=4", f"-p{PASSWORD}"],
+            marks=requires("cryptography"),
+        ),
     ],
     ids=["threads", "one-thread", "bcj", "delta", "aes"],
 )
