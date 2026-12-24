@@ -220,7 +220,7 @@ def plain_tar(tmp_path: Path) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Cost / format properties (access-mode-and-cost for TAR)
+# Cost / format properties (topics/access-modes.md for TAR)
 # ---------------------------------------------------------------------------
 
 

@@ -56,7 +56,6 @@ See `openspec/schemas/library/README.md` and the `rules:` / `context:` blocks in
 |------------|---------|
 | `archive-reading` | `open_archive()`, the caller-facing `ArchiveReader` surface, iteration, random/sequential access, link following, passwords |
 | `archive-data-model` | `ArchiveMember`, `ArchiveInfo`, `ArchiveFormat`, `MemberType`, compression methods |
-| `access-mode-and-cost` | the `streaming: bool` access mode and the `CostReceipt` cost surface |
 | `safe-extraction` | `extract_all()`, extraction policies, the path-safety checks no option turns off, decompression-bomb limits, and the extraction report |
 | `format-detection` | `detect_format()`, magic table, non-seekable peek/replay |
 | `backend-registry` | How a format finds its reader, what each format can do in this install, and optional dependencies |

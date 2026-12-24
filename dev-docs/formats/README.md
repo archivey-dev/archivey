@@ -61,6 +61,8 @@ Topics:
   are found, and whose code runs.
 - [`prefixed-archives.md`](../topics/prefixed-archives.md) — archives that do not start
   at byte 0.
+- [`access-modes.md`](../topics/access-modes.md) — the three ways to read, what archivey
+  does with a source, and the cost receipt.
 - [`stream-ownership.md`](../topics/stream-ownership.md) — which wrapper closes its
   inner.
 - [`seeking.md`](../topics/seeking.md) — seek points, seek indexes and the accelerator.
