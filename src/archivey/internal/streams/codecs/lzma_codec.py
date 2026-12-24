@@ -765,8 +765,8 @@ class _RawLzmaCodec(_LzmaErrorCodec):
                 zero_padding=False,
                 collector=config.collector,
                 refuse_input_after_end=True,
-                find_points=(
-                    params.restarts.points_to if params.restarts is not None else None
+                find_point=(
+                    params.restarts.nearest if params.restarts is not None else None
                 ),
             )
         size = params.unpack_size

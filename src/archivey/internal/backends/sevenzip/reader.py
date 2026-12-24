@@ -2550,9 +2550,10 @@ class SevenZipReader(BaseArchiveReader):
             return 0
         (view,) = self._folder_pack_views(folder_index)
         try:
-            return restarts.nearest(view, prefix)
+            point = restarts.nearest(view, prefix)
         finally:
             view.close()
+        return 0 if point is None else point.decompressed_offset
 
     def _folder_start(self, folder_index: int, prefix: int) -> int:
         """Where a forward read at ``prefix`` starts decoding: where the kept decoder
