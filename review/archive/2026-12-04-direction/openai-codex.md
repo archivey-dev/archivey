@@ -313,7 +313,7 @@ shutdown. It also makes multiple workers pay for extra listings, remote requests
 handles. Measure ZIP and remote workloads with independent readers before taking
 this option. If they need shared metadata, share a read-only index keyed to a stable
 source identity and keep each reader's I/O and lifetime separate.
-[Concurrency contract](../../../openspec/specs/reader-concurrency/spec.md) · [Current state machinery](../../../src/archivey/internal/reader_state.py)
+Concurrency contract · [Current state machinery](../../../src/archivey/internal/reader_state.py)
 
 #### 3. Make member metadata immutable once it crosses the public API
 

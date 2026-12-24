@@ -2,9 +2,9 @@
 
 **In one minute.** There are two kinds of set. Some tools cut a finished file into
 slices (`x.7z.001`, `x.tar.gz.part01`), and archivey joins them and reads the result as
-the file it was. Others write volumes that know their place (RAR, ARJ, `tar -M`), and
-the format's reader walks from one to the next. Give any part, and archivey finds the
-others beside it, or give the list. A set with a part missing must never look like a
+the file it was. Others write volumes that know their place (RAR, ARJ, CAB, `tar -M`),
+and the format's reader walks from one to the next. Give any part, and archivey finds
+the others beside it, or give the list. A set with a part missing must never look like a
 whole archive. `internal/volumes.py` has the names and the joining. Users read
 [`docs/opening.md`](../../docs/opening.md#what-you-can-open).
 
@@ -12,8 +12,9 @@ whole archive. `internal/volumes.py` has the names and the joining. Users read
 
 What callers may rely on, with why each rule is worth keeping. The rows are the
 contract. Rows also stated in `docs/` change only together with it. Everything else on
-this page describes how it works today and may change. What RAR and ARJ volumes hold is
-on [`rar.md`](../formats/rar.md) and [`arj.md`](../formats/arj.md), and a set behind
+this page describes how it works today and may change. What RAR, ARJ
+and CAB volumes hold is on [`rar.md`](../formats/rar.md), [`arj.md`](../formats/arj.md)
+and [`cab.md`](../formats/cab.md), and a set behind
 URLs is on [`remote-archives.md`](remote-archives.md).
 
 | Guarantee | Why |
@@ -21,10 +22,10 @@ URLs is on [`remote-archives.md`](remote-archives.md).
 | The path of any part opens the whole set, as one archive with `info.is_multivolume` | People double-click the part they see first |
 | A list of paths, files or `OpenFile`s opens as a set in the order given | The parts can be in different folders, or have no names |
 | **A set of slices is read as the file that was cut**, in any format. A set named `.partN` is read under the name without it, so `x.tar.gz.part01` is a `.tar.gz` | `split` and download sites cut any file, and the slices mean nothing alone |
-| **Missing parts are not passed over.** A gap in the numbers, and a later part without the first, raise `TruncatedError` with the names of the missing ones before anything is read. A missing last part shows when the reading gets there, if the format can tell | Numbers say nothing about how many there should be. A `.gz` cut between two of its members ends like a whole one, and then nobody can tell |
+| **Missing parts are not passed over.** In a set of slices or a `zip -s` set, a gap in the numbers, and a later part without the first, raise `TruncatedError` with the names of the missing ones before anything is read. A set of RAR, ARJ or CAB volumes opens, lists the members of the volumes that are there, and then raises `TruncatedError`. A missing last part shows when the reading gets there, if the format can tell | A slice means nothing without the ones before it, while a volume has headers of its own. Numbers say nothing about how many there should be. A `.gz` cut between two of its members ends like a whole one, and then nobody can tell |
 | A lone first part is read as the start of its file: the members it holds, and then the error for a cut archive | It may be all that is left. A whole file that is only named like a part then just opens |
-| Parts of two sets in one list raise `ArchiveyUsageError` with both names | `alpha.zip.001` and `beta.zip.002` count 1, 2, and would give bytes of neither |
-| Streams in a list, and names that are no parts, open only as a format that has volumes (7z, RAR, ZIP, ARJ, or a `tar -M` set) | Nothing says that they are one file, and joining two archives would hide the second |
+| Parts that are named after two sets, in one list, raise `ArchiveyUsageError` with both names | `alpha.zip.001` and `beta.zip.002` count 1, 2, and would give bytes of neither |
+| Streams in a list, and names that are no parts, open only as a format that has volumes (7z, RAR, ZIP, ARJ, CAB, or a `tar -M` set) | Nothing says that they are one file, and joining two archives would hide the second |
 | **A part that archivey found by itself is not read through a symbolic link:** `OpenError`. The path that the caller gave may be one, and so may the paths in a list | In a shared folder, someone could plant `x.part2.rar` as a link to a file that only the caller can read |
 | `discover_volumes=False` opens no other file than the one named, and then `detect_format()` looks at that file only | For a folder where others can write. A hard link cannot be told from a file |
 | A self-extracting program that holds no archive itself leads to the first volume beside it (`x.exe` with `x.7z.001`). Two possible sets raise `UnsupportedFeatureError` | 7-Zip and WinRAR write them so. Choosing one would be a guess |
@@ -35,8 +36,10 @@ URLs is on [`remote-archives.md`](remote-archives.md).
 | --- | --- | --- |
 | Numbered | `x.7z.001`, `x.zip.001`, `x.exe.001` | Slices |
 | Split | `x.tar.gz.part01`, `x.iso.part1` (any extension, number at the end) | Slices |
+| `zip -s` | `x.zip` with `x.z01` | Slices, the `.zip` last |
 | RAR, new | `x.part1.rar`, `x.part1.sfx` | Volumes |
 | RAR and ARJ, old | `x.rar` with `x.r00`, `x.arj` with `x.a01`, `x.exe` with `x.r00` | Volumes |
+| CAB | Any names ending in `.cab`: each cabinet's header names its neighbours | Volumes |
 
 A numbered set must count from 1, a split one from 1 or 0 (`split -d`). A set from 0
 whose part 0 is gone looks like one that counts from 1, so it is joined, and fails as
@@ -94,5 +97,6 @@ are in [`tar.md`](../formats/tar.md) (the row on GNU `tar -M` sets).
 ```bash
 ./scripts/test.sh tests/test_volumes.py tests/test_split_parts.py \
     tests/test_tar_multivolume.py tests/test_volume_missing_part.py \
-    tests/test_rar_volume_gaps.py tests/test_rar_missing_last_volume.py
+    tests/test_rar_volume_gaps.py tests/test_rar_missing_last_volume.py \
+    tests/test_cab_sets.py
 ```
