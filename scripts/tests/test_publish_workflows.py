@@ -291,8 +291,9 @@ def test_a_change_of_base_to_main_starts_a_run_and_a_text_edit_does_not(
 @pytest.mark.parametrize("name", ["speedups-publish.yml", "python-distributions.yml"])
 def test_a_skipped_job_does_not_take_a_real_check_s_name(name: str) -> None:
     """GitHub names a skipped job by the text of its `name`, expressions unread unless
-    constant (seen on a trial pull request, 2026-12-24). A plain name would give a text edit's skipped job the name of the check that ran, and the
-    newer, skipped one would hide a failure."""
+    constant (seen on a trial pull request, 2026-12-24). A plain name would give a text
+    edit's skipped job the name of the check that ran, and the newer, skipped one would
+    hide a failure."""
     for key, job in _jobs(name).items():
         if key not in ("pypi", "testpypi", "published-files", "published-install"):
             assert re.search(r"\$\{\{ (matrix|github)\.", job["name"]), key
