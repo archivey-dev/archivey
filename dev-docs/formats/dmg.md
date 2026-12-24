@@ -26,7 +26,7 @@ The `.dmg` suffix is not registered: many files with that name are raw disks
 
 ## 1. Shape
 
-Three layers, one module each:
+The layers, one module each:
 
 ```
 udif.py             koly block (last 512 bytes, or the first in an old layout)
@@ -40,11 +40,12 @@ hfsplus.py          HFS+ volume: header at 1024, forks of 8 extents plus the ext
 apfs.py             APFS container: block 0, the checkpoint ring, the container object
                     map -> volume superblocks -> each volume's object map -> its
                     filesystem tree (inodes, directory records, xattrs, extents)
+listing.py          the members of an HFS+ volume's catalog or an APFS volume's tree
 ```
 
-`dmg.py` ties them: `DmgReader` opens the image and each volume, and lists the
-catalogs and filesystem trees. The decmpfs decoding (`hfsplus.decmpfs_reader`) is
-shared: HFS+ hands it a resource fork, APFS its `com.apple.ResourceFork` attribute.
+`dmg.py` ties them: `DmgReader` opens the image and each volume, and runs the `listing`
+walks at the first listing. The decmpfs decoding (`hfsplus.decmpfs_reader`) is shared:
+HFS+ hands it a resource fork, APFS its `com.apple.ResourceFork` attribute.
 
 A run's stored bytes start at the data fork offset plus the table's data offset plus
 the run's own offset. A raw run stores exactly its sectors; a compressed run decodes to
@@ -181,7 +182,7 @@ open stay within 64 MiB (`udif.OPEN_BUDGET`), else `ResourceLimitError`.
    refused, a run that does not decode is damaged) and for an HFS+ volume (one with a
    damaged header is damaged, one with a pending or external journal is refused).
 
-The first listing, per volume (`_VolumeWalk`):
+The first listing, per volume (`listing.HfsWalk`):
 
 - pass 1 (`read_catalog`): every folder's parent and name, the hard-link inodes in
   `\0\0\0\0HFS+ Private Data`, and the hidden folders, charged to
@@ -236,18 +237,18 @@ archive inside another, with what the outer levels keep. Unlike `charge_metadata
 charge stays across listings. A listing a source `OSError` stopped starts its step over,
 and the bytes that step had already counted are not counted again (`apfs._ChargeOnce`).
 
-Per APFS volume, at the first listing (`ApfsVolume.walk`, then `_ApfsWalk`): one walk of
-the filesystem tree in key order keeps the inodes, directory records, extended
-attributes and extents (as packed arrays). The listing starts at the root directory
-(inode 2), a directory at a time, each directory's entries sorted by name; the private
-directory (inode 3) is never reached. The mode decides the type (a directory record
-whose type disagrees is `ARCHIVE_STRUCTURE_INCONSISTENT`, `structure="member_type"`).
-The first path to an inode is the member, later ones `HARDLINK` to it. A symlink's
-target is its `com.apple.fs.symlink` attribute. Names are passed through as stored
-(APFS preserves normalization: `café.txt` is composed on the fixtures, decomposed on
-HFS+). A name holding `/` or a NUL, an empty name, `.` or `..`, an entry naming an
-inode the tree does not hold, and a directory reached twice are left out and fail the
-listing after the others.
+Per APFS volume, at the first listing (`ApfsVolume.walk`, then `listing.ApfsWalk`):
+one walk of the filesystem tree in key order keeps the inodes, directory records,
+extended attributes and extents (as packed arrays). The listing starts at the root
+directory (inode 2), a directory at a time, each directory's entries sorted by name; the
+private directory (inode 3) is never reached. The mode decides the type (a directory
+record whose type disagrees is `ARCHIVE_STRUCTURE_INCONSISTENT`,
+`structure="member_type"`). The first path to an inode is the member, later ones
+`HARDLINK` to it. A symlink's target is its `com.apple.fs.symlink` attribute. Names are
+passed through as stored (APFS preserves normalization: `café.txt` is composed on the
+fixtures, decomposed on HFS+). A name holding `/` or a NUL, an empty name, `.` or `..`,
+an entry naming an inode the tree does not hold, and a directory reached twice are left
+out and fail the listing after the others.
 
 **Damaged nodes (D7).** Every object's Fletcher-64, type, own id and transaction are
 checked. A node that fails, or does not parse, or whose keys are out of order, is
