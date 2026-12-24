@@ -1,9 +1,10 @@
 """Guard: every package pinned in a user-facing extra is used by ``src/``.
 
-The packaging contract (``packaging-and-extras``) is that an optional **extra** lists only
-libraries some ``src/`` code path actually imports for that capability — never a dead or
-test-only dependency. This test enforces it mechanically so a stray pin can't slip back in
-(as ``python-xz`` and ``pyzstd`` once had — see ``dev-docs/library-analysis.md``).
+The packaging contract (``dev-docs/topics/packaging.md``) is that an optional **extra**
+lists only libraries some ``src/`` code path actually imports for that capability —
+never a dead or test-only dependency. This test enforces it mechanically so a stray pin
+can't slip back in (as ``python-xz`` and ``pyzstd`` once had — see
+``dev-docs/library-analysis.md``).
 
 It parses ``[project.optional-dependencies]`` from ``pyproject.toml``, expands the bundle
 extras (``archivey[...]`` self-references) down to leaf third-party packages, and asserts each
@@ -86,7 +87,7 @@ def test_every_extra_package_is_used_by_src() -> None:
         f"src/ code path: {unused}. Either wire the dependency into src/, move it to the "
         "dev dependency group (if it is test-only), or remove it. If it is pinned ahead of "
         "its implementation phase, add it to _PENDING_IMPLEMENTATION with a justification. "
-        "See dev-docs/library-analysis.md and the packaging-and-extras spec."
+        "See dev-docs/library-analysis.md and dev-docs/topics/packaging.md."
     )
 
 

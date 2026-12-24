@@ -88,8 +88,8 @@ jobs:
       # PyPI *after* upload, when the filename can no longer be reused. Catch them here.
       - name: Check distribution metadata
         run: uvx twine check --strict dist/*/*
-      # Each sdist must hold only what a build needs (packaging-and-extras spec, "Source
-      # distributions"). For archivey that is the [tool.hatch.build.targets.sdist] list in
+      # Each sdist must hold only what a build needs (dev-docs/topics/packaging.md,
+      # "What is uploaded"). For archivey that is the [tool.hatch.build.targets.sdist] list in
       # pyproject.toml; tests/test_sdist_contents.py keeps that list and the expected names
       # below in step. Without the list hatch packs every tracked file, and the 0.2.0rc1
       # sdist shipped openspec/, review/, dev-docs/ and tests/ (about 7.5 MB).

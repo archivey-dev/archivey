@@ -84,7 +84,7 @@ token = secrets.token_hex(16)
 ## Dependency Security
 
 - [ ] New runtime deps are justified (core stays zero-dep)
-- [ ] Optional extras match `packaging-and-extras` / `pyproject.toml` contracts
+- [ ] Optional extras match `dev-docs/topics/packaging.md` / `pyproject.toml` contracts
 - [ ] Lock / pin story respected for CI (`uv lock` / documented extras)
 - [ ] Prefer `uv run` / project tooling over ad-hoc global installs in docs/scripts
 

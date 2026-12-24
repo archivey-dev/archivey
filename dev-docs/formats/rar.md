@@ -109,8 +109,8 @@ and RAR5, in random access and in a streaming pass.
 
 **Reading data, with and without a program**
 
-Which program runs, and what it must be, is in `packaging-and-extras` ("RAR data uses
-RARLAB unrar only").
+Which program runs, and what it must be, is in [`packaging.md`](../topics/packaging.md),
+under "Which program reads RAR data".
 
 | Guarantee | Why |
 | --- | --- |
@@ -2513,7 +2513,7 @@ need `-qo+` or live AUTO; the gap and what would close it are in
 - Specs: [`format-rar`](../../openspec/specs/format-rar/spec.md) ·
   [`access-modes.md`](../topics/access-modes.md) ·
   [`safe-extraction`](../../openspec/specs/safe-extraction/spec.md) ·
-  [`packaging-and-extras`](../../openspec/specs/packaging-and-extras/spec.md)
+  [`packaging.md`](../topics/packaging.md)
 - Code: `internal/backends/rar/parser.py` (picks the walk, volumes) · `rar/rar3.py` and
   `rar/rar5.py` (the two header walks) · `rar/headers.py` (what both walks share) ·
   `rar/crypto.py` (header crypto) · `rar/diagnostics.py` (the reader's diagnostic
