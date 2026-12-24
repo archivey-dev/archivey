@@ -51,6 +51,8 @@ Formats:
 
 Topics:
 
+- [`cli.md`](../topics/cli.md) — the `archivey` command: exit codes, where `extract`
+  puts the files, and text from outside.
 - [`detection.md`](../topics/detection.md) — how a source's format is decided, in what
   order, and at what cost.
 - [`format-support.md`](../topics/format-support.md) — what an install can read, what
