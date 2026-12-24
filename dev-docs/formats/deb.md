@@ -130,6 +130,10 @@ members, and hands each tar to `open_nested` through `stream.take(size)`:
   tar alone gives). A `FILE` whose normalized name is in the map gets
   `hashes[HashAlgorithm.MD5]`, which the read path checks as it checks any listed digest.
   A hard link's target is normalized, so it names the member the listing has.
+- **After the data tar nothing is read.** Members or other bytes there are not reported,
+  though DR-3 asks for a report: `dpkg-deb` stops at the data tar and installs the
+  package, signing tools append `_gpg` members there, and the walk reads a package
+  forward from a pipe, where looking on would mean reading what follows it.
 - **The two tars stay apart.** A member, a hard link or a symlink that would put
   something from one tar into the other's tree stops the walk with `CorruptionError`.
   [Separation rules](#separation-rules) below has the exact conditions, and [Why the
