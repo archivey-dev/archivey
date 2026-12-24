@@ -18,7 +18,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from typing import BinaryIO
 
-from archivey.internal.streams.decompressor_stream import SeekPoint
+from archivey.internal.streams.decompressor_stream import MAX_SEEK_POINTS, SeekPoint
 from archivey.internal.streams.streamtools.binaryio import read_exact
 
 # Decoded bytes that are cheaper to decode than to look for a restart in, so also the
@@ -35,7 +35,9 @@ MIN_RESTART_DISTANCE = 1 << 20
 _CHUNK_SLACK = 256
 _PACKED_PER_CHUNK = 256
 # The least packed distance between two points kept. A point takes about 140 bytes.
-# Blocks that pack smaller share a point: they hold runs, which decode fast.
+# Blocks that pack smaller share a point: they hold runs, which decode fast. The walk
+# ends at ``MAX_SEEK_POINTS`` points: the first ones, whatever the reads before it were,
+# where thinning would make them depend on how far each read went.
 _PACKED_PER_POINT = 1024
 
 _START = SeekPoint(0, 0)
@@ -51,7 +53,7 @@ class _Walk:
     decompressed: int = 0
     chunks: int = 0
     count: int = 0  # Points kept.
-    # No later chunk is looked at: the chain ended, broke, or has tiny chunks.
+    # No later chunk is looked at: the chain ended or broke, or a cap was reached.
     done: bool = False
 
 
@@ -132,6 +134,9 @@ def _walk_on(
             and decompressed - last.decompressed_offset >= MIN_RESTART_DISTANCE
             and compressed - last.compressed_offset >= _PACKED_PER_POINT
         ):
+            if walk.count + len(points) >= MAX_SEEK_POINTS:
+                done = True
+                break
             last = SeekPoint(decompressed, compressed)
             points.append(last)
         compressed += packed

@@ -344,6 +344,22 @@ def test_an_open_costs_the_same_however_many_restarts_there_are(
     assert reads < 100
 
 
+@pytest.mark.parametrize("stops", [[30], [3, 10, 11, 30], range(31)])
+def test_the_points_are_capped_whatever_was_read_before(
+    monkeypatch: pytest.MonkeyPatch, stops: list[int]
+) -> None:
+    monkeypatch.setattr(lzma2_restarts, "MAX_SEEK_POINTS", 10)
+    source = io.BytesIO(_CLAIMS * 31 + b"\x00")
+    restarts = Lzma2Restarts()
+    for stop in stops:
+        restarts.nearest(source, stop * _CLAIMED)
+    first_ten = [SeekPoint(i * _CLAIMED, i * len(_CLAIMS)) for i in range(1, 11)]
+    assert restarts._points == first_ten
+    # Past the cap the decode starts at the last point; before it nothing changes.
+    assert restarts.nearest(source, 30 * _CLAIMED) == first_ten[-1]
+    assert restarts.nearest(source, 4 * _CLAIMED) == first_ten[3]
+
+
 def test_threads_that_walk_at_once_agree() -> None:
     count = 2000
     data = _CLAIMS * count + b"\x00"
