@@ -1762,8 +1762,8 @@ checked when it is read to the end, so a change there most often raises
 may come from the new file with no error. archivey records the advisory
 `SOURCE_CHANGE_UNDETECTABLE` at open, so but for that server silence means "checked".
 Version pinning would close this for the stores that have versions; it is later work
-(fsspec-integration design §D7, tier 1). Accepted by the maintainer (2026-10-25, design
-§Decisions by the maintainer, item 3). Public: [remote.md §If the remote file
+(the archived `fsspec-integration` design, D7). Accepted by the maintainer (2026-10-25,
+design §Decisions by the maintainer, item 3). Public: [remote.md §If the remote file
 changes](../docs/remote.md#if-the-remote-file-changes).
 
 ### A file system's own error can carry a URL's credentials
@@ -1773,9 +1773,8 @@ messages it writes itself (`display_url` in `internal/remote.py`). An I/O error 
 file system raises propagates unchanged
 ([DR-15a](design-rules.md#dr-15a-translate-archive-problems-let-io-problems-through)), so
 a missing object's `FileNotFoundError` can carry the URL as given, secrets included.
-Contract: `openspec/changes/fsspec-integration/specs/archive-reading/spec.md`
-§"OpenFile facts". Accepted by the maintainer (2026-11-11): rewriting another library's
-exceptions loses information. Public:
+Contract: `docs/remote.md` §"Credentials in URLs". Accepted by the maintainer
+(2026-11-11): rewriting another library's exceptions loses information. Public:
 [remote.md §Credentials in URLs](../docs/remote.md#credentials-in-urls).
 
 ## 5. Open design gaps

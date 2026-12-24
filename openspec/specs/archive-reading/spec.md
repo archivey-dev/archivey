@@ -1537,7 +1537,7 @@ back as unset; beside a different `fallback_encoding` it SHALL raise
 
 `max_retained_diagnostic_references` SHALL be non-negative. `max_read_through` is the
 longest forward gap, in bytes, that a remote fetch planner reads through rather than
-starting a new request (`fsspec-integration`); `0` SHALL mean that only the bytes a read
+starting a new request (`remote-archives.md`); `0` SHALL mean that only the bytes a read
 needs are fetched. It SHALL be an `int` and non-negative, checked when the config is
 built as the limit fields are: a `bool`, a float, `None` or a negative value SHALL raise
 `ArchiveyUsageError`. It has no effect on a source that is not an `fsspec` `OpenFile`.
@@ -2351,7 +2351,7 @@ and `ExtractionLimits` SHALL stay per pass, decoder and call.
 `open_archive()`, `open_stream()` and `detect_format()` SHALL accept an
 `fsspec.core.OpenFile` (the unentered object `fsspec.open(url, **options)` returns) as
 `source`, and `open_archive()` SHALL also accept it as an item of a volume sequence. All
-three SHALL read it through the remote fetch planner (`fsspec-integration`), from the
+three SHALL read it through the remote fetch planner (`remote-archives.md`), from the
 `OpenFile`'s `fs` and `path`, and SHALL NOT enter it. A `str` or `PathLike` source SHALL
 stay a local path whatever it contains, and the `OpenFile` check SHALL run only when
 `fsspec` is already imported.
@@ -2433,7 +2433,7 @@ system.
 | --- | --- |
 | `detect_format(fsspec.open("memory://d/data.tar.zst"))` | The name `d/data.tar.zst` drives the name-keyed checks as a path's name does |
 | `OpenFile` path `https://u:pw@host/a.zip?X-Amz-Signature=…` | `archive_name` and archivey's own messages, diagnostics and logs show `https://host/a.zip`; every fetch uses the path as given. An I/O error the file system raises propagates unchanged (DR-15a) and can carry the URL as given |
-| Object grows after open | Reads stop at the open-time size; detecting the change is the planner's (`fsspec-integration`) |
+| Object grows after open | Reads stop at the open-time size; detecting the change is the planner's (`remote-archives.md`) |
 | RAR, compressed member, `OpenFile` source | The archive is spooled under `SpoolLimits`, with the existing cost note |
 | A bzip2 stream that ends in a UDIF `koly` block | `DMG`, as from a path |
 | A single-stream `.xz` or `.lz` file | The member's `size` from the stream index (the trailer), as from a path |
