@@ -661,9 +661,15 @@ class _RatioCheck:
             # Past the member's end there is nothing to decode.
             target = min(target, self._size)
         while target > self._pos and target > max(self._decoded, self._limit()):
+            if target - self._pos == 1:
+                # A read tells the last byte from a target one past the end. Left to the
+                # seek, a decoder that decodes there at once would decode it unjudged.
+                if read_blocking(self._inner, 1):
+                    self._pos += 1
+                    self._check(self._pos)
+                return
             # One short: ``decode_to`` may go one past what it is asked for.
-            step_to = min(target - 1, self._pos + int(self._room()))
-            if step_to <= self._pos or not self._move_to(step_to):
+            if not self._move_to(min(target - 1, self._pos + int(self._room()))):
                 return
 
     def _move_to(self, step_to: int) -> bool:

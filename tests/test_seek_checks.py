@@ -11,12 +11,14 @@ import io
 import struct
 import zipfile
 import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
 
 from archivey import ArchiveReader, ArchiveyConfig, open_archive, open_stream
-from archivey.config import PartialDataRecovery
+from archivey.config import DecoderLimits, PartialDataRecovery
 from archivey.exceptions import CorruptionError, ResourceLimitError
 from tests.conftest import requires
 from tests.zip_aes_fixture import build_aes_zip
@@ -85,6 +87,53 @@ def test_a_seek_into_a_bomb_is_refused(whence: int) -> None:
         pytest.raises(ResourceLimitError),
     ):
         stream.seek(90_000_000 if whence == io.SEEK_SET else -1, whence)
+
+
+@pytest.mark.parametrize("before", ["start", "limit"])
+@pytest.mark.parametrize(
+    ("kind", "accelerator"),
+    [
+        ("stream", "off"),
+        pytest.param("stream", "on", marks=requires("rapidgzip")),
+        # With the accelerator off a member's seek waits for the next read, which
+        # judges it.
+        pytest.param("member", "on", marks=requires("rapidgzip")),
+    ],
+)
+def test_a_seek_one_byte_past_the_ratio_limit_is_judged(
+    kind: str, before: str, accelerator: Any
+) -> None:
+    """The last byte before the target too: a decoder can decode it in the seek."""
+    limit = 100_000
+    config = ArchiveyConfig(
+        use_rapidgzip=accelerator,
+        decoder_limits=DecoderLimits(max_ratio=1, ratio_activation_threshold=limit),
+    )
+
+    @contextmanager
+    def opened(size: int) -> Iterator[Any]:
+        if kind == "stream":
+            raw = io.BytesIO(gzip.compress(bytes(size)))
+            with open_stream(raw, seekable=True, config=config) as stream:
+                yield stream
+        else:
+            with (
+                _seekable(_deflated_zip(bytes(size)), config=config) as reader,
+                reader.open("member.bin") as stream,
+            ):
+                yield stream
+
+    with opened(2 * limit) as stream:
+        if before == "limit":
+            assert stream.seek(limit) == limit
+        with pytest.raises(ResourceLimitError):
+            stream.seek(limit + 1)
+    # One past the end of the data decodes nothing over the limit.
+    with opened(limit) as stream:
+        if before == "limit":
+            assert stream.seek(limit) == limit
+        assert stream.seek(limit + 1) == limit + 1
+        assert stream.read(1) == b""
 
 
 @pytest.mark.parametrize("encryption", _ENCRYPTIONS)
