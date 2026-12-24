@@ -256,7 +256,7 @@ def test_a_short_encryption_record_costs_one_member(
 def test_a_short_encryption_record_by_random_access(tmp_path: Path) -> None:
     path = _short_crypt(tmp_path, "encryption__.rar")
     with open_archive(path, password="password") as archive:
-        assert archive.info.is_encrypted
+        assert not archive.info.is_encrypted  # the member list itself is readable
         report = archive.members_report()
         assert isinstance(report.error, CorruptionError)
         damaged, *others = report.members

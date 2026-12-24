@@ -605,7 +605,8 @@ it as an independent file, as `unrar` does. A copy with no such source SHALL rai
 `link_target` from the redirect and resolved by the format-independent link-following
 layer. The target of a Windows symlink or junction SHALL be normalized as a ZIP or 7z
 reparse buffer's is: `\` becomes `/`, a leading `\??\` or `/??/` is dropped, and
-`UNC\` after it becomes `//`. A Unix symlink's target SHALL be kept as stored.
+`UNC\` after it becomes `//`; before a name that is neither a drive path nor `UNC\` it
+is kept as `//?/`. A Unix symlink's target SHALL be kept as stored.
 Redirect members MUST NOT appear in the solid `unrar p` demux size map. A redirect of a
 type other than 0 to 5, which no RAR version writes, SHALL be `MemberType.OTHER` with no
 `size` and no `link_target`, carry no data, and be reported once at listing with
@@ -673,8 +674,7 @@ crypto backend when a valid password is supplied. The native parser derives the
 AES key and decrypts headers itself; `unrar` is not required for listing and
 remains required only for member data. Header-encrypted listing without a
 password SHALL raise `EncryptionError`; with a password but no `cryptography`
-backend (`[recommended]`), it SHALL raise `PackageNotInstalledError`. Any encrypted RAR
-SHALL set `ArchiveInfo.is_encrypted` to `True`.
+backend (`[recommended]`), it SHALL raise `PackageNotInstalledError`.
 
 #### Scenario: header encryption matrix
 
@@ -682,7 +682,7 @@ SHALL set `ArchiveInfo.is_encrypted` to `True`.
 | --- | --- |
 | Header-encrypted RAR5, no password | `EncryptionError` |
 | Header-encrypted RAR5, password but no crypto backend | `PackageNotInstalledError` |
-| Header-encrypted RAR5, valid password + crypto | Headers decrypt natively; members list; `is_encrypted` true |
+| Header-encrypted RAR5, valid password + crypto | Headers decrypt natively; members list; `ArchiveInfo.is_encrypted` true |
 | Read member data from that archive | `unrar` is still required |
 
 ### Requirement: Reject unsupported RAR variants clearly

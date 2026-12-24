@@ -107,7 +107,7 @@ from archivey.internal.backends.rar.headers import (
     _unreadable_encryption,
 )
 from archivey.internal.backends.rar.unar import walk_solid_start
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS
+from archivey.internal.excluded_libraries import NO_EXCLUSIONS, LibrariesOff
 from archivey.internal.password import wrong_password_error
 from archivey.internal.streams.streamtools import read_exact
 from archivey.internal.timestamps import (
@@ -115,7 +115,6 @@ from archivey.internal.timestamps import (
     filetime_to_datetime,
     unix32_to_datetime,
 )
-from archivey.types import OptionalLibrary
 
 if TYPE_CHECKING:
     from archivey.internal.salvage import HeaderSearch
@@ -771,7 +770,7 @@ def _parse_rar5(
     *,
     password: str | bytes | None,
     kdf_cache: RarKdfCache,
-    excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+    excluded: LibrariesOff = NO_EXCLUSIONS,
     sfx_offset: int,
     volume_index: int = 0,
     use_qo: bool = True,
@@ -841,7 +840,7 @@ class _Rar5Walk:
         *,
         password: str | bytes | None,
         kdf_cache: RarKdfCache,
-        excluded: frozenset[OptionalLibrary],
+        excluded: LibrariesOff,
         sfx_offset: int,
         volume_index: int,
         use_qo: bool,
@@ -1778,7 +1777,7 @@ def _rar5_decrypt_header(
     password: str | bytes,
     kdf_cache: RarKdfCache,
     *,
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> _HeaderDecryptStream:
     if hdr_enc.kdf_count > _RAR_MAX_KDF_SHIFT:
         raise CorruptionError(f"RAR5 kdf_count too large: {hdr_enc.kdf_count}")

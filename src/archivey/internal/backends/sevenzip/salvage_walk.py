@@ -1224,7 +1224,6 @@ def content_archive(
         comment=None,
         is_solid=False,
         is_header_encrypted=False,
-        has_encrypted_folders=False,
         end_offset=end_offset,
     )
 

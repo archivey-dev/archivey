@@ -137,8 +137,11 @@ describes each case.
 
 Archivey reads the index at the end of the file. Members are solid, so reaching one decodes the ones
 before it in its block, unless the archive was written without solid blocks (`7z -ms=off`). A
-`stream_members()` pass decodes each solid block once, and opening a member in the middle of a block
-may decode the block again from its start.
+`stream_members()` pass always decodes each solid block once. By default, opening its members one
+after another in archive order does too, and opening a member before the last one you read decodes
+the block again from its start. Every open decodes from the start with `seekable_members=True`, in a
+block whose files have only one checksum between them, and in an encrypted block with no checksum
+that confirmed the password.
 
 - **Supported:** LZMA, LZMA2, Deflate, BZip2, Delta and the executable filters, including BCJ2,
   ARM64 and RISC-V, in the core install (the filters are decoded in Python, so they're slower).
@@ -304,9 +307,11 @@ and says which in `ArchiveInfo.extra["iso.namespace"]`.
   `UnsupportedFeatureError`. When the sector addresses can't place a later session, it reads the
   first and reports `ARCHIVE_UNREAD_SESSION`.
 - **Damage:** ISO 9660 stores no checksums, so damaged data comes back without an error. A
-  truncated image still opens when its folders survive, and only the files the cut reaches raise
-  `TruncatedError`. A cut that reaches the folders, or the UDF anchor at block 256, makes
-  `open_archive` raise `TruncatedError`.
+  truncated image still opens when its folders survive, with the diagnostic
+  `ARCHIVE_EOF_MARKER_MISSING`, and only the files the cut reaches raise `TruncatedError`. The
+  diagnostic stays off for raw sector images, `.cue` sheets and UDF-only images, and when only
+  padding is missing (up to 150 blocks). A cut that reaches the folders, or the UDF anchor at block
+  256, makes `open_archive` raise `TruncatedError`.
 
 Archivey also refuses folder trees that loop back on themselves. The details, and how `.cue`
 sheets and multisession discs are read, are in the

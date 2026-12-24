@@ -839,6 +839,15 @@ def test_encrypted_header_lists_with_password(name: str) -> None:
         assert archive.read("file1.txt") == b"Hello, world!"
 
 
+@pytest.mark.parametrize("name", ["encryption__.rar", "encryption__rar4.rar"])
+def test_encrypted_data_leaves_the_archive_flag_false(name: str) -> None:
+    """Only members' data is encrypted: the list of members is not."""
+    with open_archive(_fixture(name)) as archive:
+        secret = archive.get("secret.txt")
+        assert secret is not None and secret.is_encrypted
+        assert archive.info.is_encrypted is False
+
+
 @requires_binary("unrar")
 @pytest.mark.parametrize(
     "name",
@@ -847,7 +856,8 @@ def test_encrypted_header_lists_with_password(name: str) -> None:
 def test_encrypted_data_requires_password(name: str) -> None:
     path = _fixture(name)
     with open_archive(path) as archive:
-        assert archive.info.is_encrypted is True
+        secret = archive.get("secret.txt")
+        assert secret is not None and secret.is_encrypted
         with pytest.raises((EncryptionError, CorruptionError)):
             archive.read("secret.txt")
     with open_archive(path, password="password") as archive:
@@ -4179,9 +4189,9 @@ def test_rarlab_unrar_at_or_above_floor_is_accepted(
     assert runs == [1]
     key = os.path.abspath(str(fake))
     cached = rar_unrar._cached_unrar[key]
-    assert cached.is_rarlab is True
+    assert cached.banner.is_rarlab is True
     major, minor = (int(p) for p in version_text.split("."))
-    assert cached.version == (major, minor)
+    assert cached.banner.version == (major, minor)
 
 
 def test_rarlab_unrar_below_floor_is_rejected_and_cached(
@@ -4207,8 +4217,8 @@ def test_rarlab_unrar_below_floor_is_rejected_and_cached(
     assert runs == [1]
     key = os.path.abspath(str(fake))
     cached = rar_unrar._cached_unrar[key]
-    assert cached.is_rarlab is True
-    assert cached.version == (5, 91)
+    assert cached.banner.is_rarlab is True
+    assert cached.banner.version == (5, 91)
 
 
 def test_unparseable_rarlab_banner_is_rejected_and_cached(
@@ -4239,8 +4249,8 @@ def test_unparseable_rarlab_banner_is_rejected_and_cached(
     assert runs == [1]
     key = os.path.abspath(str(fake))
     cached = rar_unrar._cached_unrar[key]
-    assert cached.is_rarlab is True
-    assert cached.version is None
+    assert cached.banner.is_rarlab is True
+    assert cached.banner.version is None
 
 
 def test_overlong_banner_version_is_package_not_installed(

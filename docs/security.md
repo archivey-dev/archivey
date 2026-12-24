@@ -124,10 +124,11 @@ to be malicious. It doesn't count on them to handle every input: when one fails,
   index at the end says which members the extraction keeps. The extraction limits count what's
   staged while it's there, so a member that's then not extracted, one your `filter` drops
   included, can still stop the extraction under `max_entries` or `max_extracted_bytes`, where the
-  same archive read from a file completes. The name checks and `on_problem="stop"` run on each
-  member's name as the pass meets it, so a hostile archive is refused before the rest of it is
-  decoded, and the extraction can stop for a member the index would have left out. A run that stops
-  before the index leaves nothing of its own in the destination.
+  same archive read from a file completes. Files that "skip" or "error" keeps out because they
+  already exist don't use up `max_entries`, up to that many of them. The name checks and
+  `on_problem="stop"` run on each member's name as the pass meets it, so a hostile archive is
+  refused before the rest of it is decoded, and the extraction can stop for a member the index would
+  have left out. A run that stops before the index leaves nothing of its own in the destination.
 - **An archive you open on its own has its own limits.** A small archive can hold archives that each
   expand up to the limit, and those can hold more, so the total grows with every level you open.
   Open an archive found inside another with `outer.open_nested(member)`, or with `parent=` set to
@@ -424,8 +425,17 @@ setting does.
 If you know which formats you accept, a [`FormatPolicy`](opening.md#configuration) with an
 `only=` list refuses the rest before any reader runs on them, including formats a later archivey
 release adds and plugin formats that another library registers. An `exclude=` list refuses only
-what it names, so a format added later opens. The policy decides which reader runs, not what
-detection reads: detection still looks for every built-in format, within `detection_budget`.
+what it names, so a format added later opens. Both lists decide which reader runs, not
+what detection reads: detection still looks for every format, within `detection_budget`, and that
+can run the detection code of each plugin, registered or installed. To keep plugin code from running
+at all, add `providers={"archivey"}`, which `FormatPolicy.COMMON` already has.
+
+A [plugin package](adding-a-format.md#a-package-archivey-finds-by-itself) is found because it's
+installed, with no call in your program. Its code is trusted like any other dependency's: archivey
+can't confine it. Three settings decide whether it runs. `providers=` decides for one call.
+`ARCHIVEY_PLUGIN_AUTOLOAD=0` turns the finding off for the whole process. And archivey runs only the
+files that belong to the package, so another package can't pass for it by using the same import
+name.
 
 An optional package that's installed is used whenever a file needs it, even one installed system-wide
 that your program doesn't depend on. If you'd rather a package didn't parse your input, for
