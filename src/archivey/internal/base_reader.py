@@ -126,6 +126,7 @@ from archivey.config import (
     DecoderLimits,
     ExtractionLimits,
     PartialDataRecovery,
+    ProcessIsolation,
     SalvageLimits,
 )
 from archivey.cost import CostReceipt
@@ -2027,6 +2028,29 @@ class BaseArchiveReader(ArchiveReader):
             open_member=_open,
             after_members=_raise_report_error,
         )
+
+    def _decode_ahead_threads(self) -> int:
+        """How many threads this pass may decode ahead on; 0 for none.
+
+        ``config.decode_threads``, unless reading ahead costs something: a source whose
+        seeks do (it reads several places in turn), or one of unknown size, whose bytes
+        read so far are the ratio guard's denominator (:meth:`_live_consumed`). A
+        pass over an archive inside another one is left alone too, since the outer
+        one's decode is the slow part, and so is one whose decoders run in a child.
+        """
+        config = self._config
+        source = self._source
+        if (
+            config.decode_threads < 2
+            or config.process_isolation is ProcessIsolation.NATIVE_DECODERS
+            or source is None
+            or not source.seekable()
+            or source.seek_is_expensive
+            or self._nest_outer is not None
+            or self._live_consumed() is not None
+        ):
+            return 0
+        return config.decode_threads
 
     def _pass_member_stream(self, member: ArchiveMember) -> ArchiveStreamImpl:
         """The stream a data pass yields for ``member``, which has data. Lazy by

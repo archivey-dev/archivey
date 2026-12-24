@@ -1323,6 +1323,25 @@ class ArchiveyConfig:
     single-file sources decode names another way and do not read it.
     """
 
+    decode_threads: int = 1
+    """How many threads decode a pass's data ahead of it. ``1``, the default, decodes
+    on the calling thread alone.
+
+    With more, ``stream_members()``, ``extract_all()`` and ``verify_all()`` decode the
+    next independent parts of the archive while your code handles this one: large
+    deflated ZIP members, and the solid blocks of a 7z archive, with one large block
+    split at its restart points. The order, the bytes and the errors are the same, and
+    every callback still runs on the thread that reads the pass. ``open()`` and
+    ``read()`` do not use it.
+
+    It holds up to about 128 MiB of decoded data, and one more decoder for each thread;
+    the threads' LZMA dictionaries together stay within
+    :attr:`DecoderLimits.max_decoder_memory`. A pass that skips members may have
+    decoded some of them already. It is ignored for other data, for archives read from
+    a remote file or from inside another archive, and with
+    ``process_isolation=ProcessIsolation.NATIVE_DECODERS``.
+    """
+
     if TYPE_CHECKING:
         # The constructor's input types, wider than the fields for the enum fields and
         # ``detection_budget``: ``__post_init__`` converts a string spelling (or a
@@ -1362,6 +1381,7 @@ class ArchiveyConfig:
             salvage: SalvageLimits | None = ...,
             format_options: Sequence[object] = ...,
             fallback_encoding: str | None = ...,
+            decode_threads: int = ...,
         ) -> None: ...
 
     def __post_init__(self) -> None:
@@ -1496,7 +1516,7 @@ def _check_guard_switches(config: ArchiveyConfig) -> None:
 
 
 def _check_scalar_fields(config: ArchiveyConfig) -> None:
-    """Check the callback, the ZIP fallback encoding and the two integer limits."""
+    """Check the callback, the ZIP fallback encoding and the integers."""
     check_callable(config.on_diagnostic, call="ArchiveyConfig(on_diagnostic=…)")
     check_limit(
         config.max_read_through,
@@ -1510,6 +1530,14 @@ def _check_scalar_fields(config: ArchiveyConfig) -> None:
         field_name="max_retained_diagnostic_references",
         allow_none=False,
     )
+    check_limit(
+        config.decode_threads,
+        cls="ArchiveyConfig",
+        field_name="decode_threads",
+        allow_none=False,
+    )
+    if config.decode_threads < 1:
+        raise _UsageValueError("ArchiveyConfig.decode_threads must be at least 1.")
 
 
 def _convert_enum_fields(config: ArchiveyConfig) -> None:

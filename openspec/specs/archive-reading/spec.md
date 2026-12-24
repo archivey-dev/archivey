@@ -1504,6 +1504,7 @@ class ArchiveyConfig:
     max_read_through: int = 2**20
     format_options: Sequence[object] = ()  # stored as a tuple
     fallback_encoding: str | None = None
+    decode_threads: int = 1
 
 @dataclass(frozen=True)
 class RarOptions:
@@ -1548,6 +1549,14 @@ starting a new request (`fsspec-integration`); `0` SHALL mean that only the byte
 needs are fetched. It SHALL be an `int` and non-negative, checked when the config is
 built as the limit fields are: a `bool`, a float, `None` or a negative value SHALL raise
 `ArchiveyUsageError`. It has no effect on a source that is not an `fsspec` `OpenFile`.
+
+`decode_threads` SHALL be an `int` of at least 1, checked the same way. Above 1, a pass
+(`stream_members()`, `extract_all()`, `verify_all()`) MAY decode independent parts of the
+archive ahead of itself on that many threads. The members, their order, their bytes, the
+errors and the diagnostics SHALL be those of a pass without them, and every callback SHALL
+run on the thread that reads the pass. The rules are on the handbook page
+(`dev-docs/topics/decode-ahead.md`).
+
 Policy/default/override mappings and the dataclasses SHALL be defensively immutable.
 `config=None` → immutable library default. No mutable global/context-local diagnostic
 policy or callback.

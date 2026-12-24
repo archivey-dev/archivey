@@ -87,6 +87,27 @@ finds the archive held, archivey runs a garbage collection and tries once more b
 They raise with [`concurrent_operations=True`](#several-members-at-once) too: a pass has the archive
 to itself. Streams from the pass never seek.
 
+### Decoding on several threads
+
+A pass over a large archive can use more than one CPU core:
+
+```python
+config = archivey.ArchiveyConfig(decode_threads=4)
+with archivey.open_archive("backup.7z", config=config) as archive:
+    archive.extract_all("out/")
+```
+
+While your code handles one member, archivey decompresses the next parts of the archive on
+other threads. Members still come one at a time, in the same order, with the same errors, and your
+callbacks still run on your own thread. On four cores, a 7z archive made with 7-Zip's defaults or
+a ZIP of large files reads about three times faster.
+
+It works for ZIP members of 1 MiB or more compressed with deflate, and for 7z archives
+compressed with LZMA2 alone. Anything else reads as it does without it, including programs in a 7z,
+encrypted members, remote files and archives inside another archive. It needs up to about 128 MiB
+more memory, plus the memory of one more decompressor for each thread. A pass that skips members may
+decompress some of them for nothing, so leave it off if you only read a few.
+
 ### Members that aren't final
 
 `member.member_state_final` is `True` once archivey has finished working out the member's

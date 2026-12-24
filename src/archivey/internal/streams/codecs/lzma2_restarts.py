@@ -47,6 +47,8 @@ class _Walk:
     spacing: int = MIN_RESTART_DISTANCE
     # No later chunk is looked at: the chain ended, broke, or has tiny chunks.
     done: bool = False
+    # It ended in its end byte, at ``compressed``.
+    ended: bool = False
 
 
 class Lzma2Restarts:
@@ -91,11 +93,34 @@ class Lzma2Restarts:
         return found
 
 
+def lzma2_segments(
+    source: BinaryIO, packed_size: int, size: int
+) -> list[tuple[int, int, int, int]] | None:
+    """The stream cut at its restarts, or ``None`` when it is not one whole chain.
+
+    Each segment is ``(compressed start, compressed end, decoded start, decoded end)``.
+    The chain must end at ``packed_size`` and hold ``size`` decoded bytes; the last
+    segment includes the end byte, and the others need one added.
+    """
+    # Past ``size``, so that the walk meets the end byte.
+    walk = _walk_on(_Walk(), source, size)
+    if (
+        not walk.ended
+        or walk.compressed + 1 != packed_size
+        or walk.decompressed != size
+    ):
+        return None
+    starts = [(0, 0)]
+    starts += [(p.compressed_offset, p.decompressed_offset) for p in walk.points]
+    ends = [*starts[1:], (packed_size, size)]
+    return [(c, ce, d, de) for (c, d), (ce, de) in zip(starts, ends, strict=True)]
+
+
 def _walk_on(walk: _Walk, source: BinaryIO, target: int) -> _Walk:
     points = list(walk.points)
     compressed, decompressed = walk.compressed, walk.decompressed
     chunks, spacing = walk.chunks, walk.spacing
-    done = False
+    done = ended = False
     while decompressed <= target:
         if chunks > _CHUNK_SLACK + decompressed // _BYTES_PER_CHUNK:
             done = True
@@ -113,6 +138,7 @@ def _walk_on(walk: _Walk, source: BinaryIO, target: int) -> _Walk:
         else:
             # The end byte, no chunk header, or the end of the source.
             done = True
+            ended = header[:1] == b"\x00"
             break
         last = points[-1].decompressed_offset if points else 0
         if (control == 1 or control >= 0xE0) and decompressed - last >= spacing:
@@ -125,4 +151,4 @@ def _walk_on(walk: _Walk, source: BinaryIO, target: int) -> _Walk:
         compressed += packed
         decompressed += unpacked
         chunks += 1
-    return _Walk(tuple(points), compressed, decompressed, chunks, spacing, done)
+    return _Walk(tuple(points), compressed, decompressed, chunks, spacing, done, ended)

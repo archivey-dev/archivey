@@ -26,7 +26,9 @@ and no member CRC emit ``DIGEST_UNVERIFIABLE`` (decryption cannot be authenticat
 
 from __future__ import annotations
 
+import functools
 import io
+import lzma
 import re
 import stat
 import threading
@@ -97,6 +99,7 @@ from archivey.internal.backends.sevenzip.pipeline import (
     folder_aes_tail,
     is_plain_lzma2,
     open_folder_pipeline,
+    plain_lzma2_filters,
 )
 from archivey.internal.backends.sevenzip.salvage import (
     EndHeaderFind,
@@ -173,11 +176,19 @@ from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
     MemberStreamParts,
 )
+from archivey.internal.streams.callers_source import from_source_callback
 from archivey.internal.streams.codecs.lzma2_restarts import (
     MIN_RESTART_DISTANCE,
     Lzma2Restarts,
+    lzma2_segments,
 )
 from archivey.internal.streams.crypto import _AesCbcTruncatedError, note_crypto_use
+from archivey.internal.streams.decode_ahead import (
+    MIN_UNIT_SIZE,
+    AheadStream,
+    AheadUnit,
+    DecodeAhead,
+)
 from archivey.internal.streams.decompressor_stream import retire_decoder_children
 from archivey.internal.streams.kept_errors import without_frames
 from archivey.internal.streams.resume import ask_resume_offset, ask_seek_resume_offset
@@ -1108,6 +1119,44 @@ class _ReadAheadStream(ReadOnlyIOStream):
             super().close()
 
 
+# What finding a folder's segments can meet. The decode without threads meets it again.
+_AHEAD_DOUBTS = (ArchiveyError, OSError, ValueError)
+
+
+class _FoldersAhead:
+    """The folders of one pass, decoded ahead of it on threads."""
+
+    def __init__(self, reader: SevenZipReader, threads: int) -> None:
+        self._reader = reader
+        self._threads = threads
+        self._segments: dict[int, list[AheadUnit] | None] = {}
+        self._ahead = DecodeAhead(self._units(), threads)
+
+    def _folder(self, index: int) -> list[AheadUnit] | None:
+        if index not in self._segments:
+            self._segments[index] = self._reader._ahead_segments(index, self._threads)
+        return self._segments[index]
+
+    def _units(self) -> Iterator[AheadUnit]:
+        for index in range(len(self._reader._archive.folders)):
+            # A pass reads folders in order, so the units of one before it are gone.
+            yield from self._folder(index) or ()
+
+    def over(self, index: int, serial: BinaryIO) -> BinaryIO:
+        """``serial``, the folder's decode without threads, read ahead if it can be."""
+        try:
+            units = self._folder(index)
+        except BaseException:
+            serial.close()
+            raise
+        if units is None:
+            return serial
+        return AheadStream(self._ahead, [unit.key for unit in units], serial)
+
+    def close(self) -> None:
+        self._ahead.close()
+
+
 class SevenZipReader(BaseArchiveReader):
     """Reads 7z archives using the native parser and shared codec streams."""
 
@@ -1869,7 +1918,8 @@ class SevenZipReader(BaseArchiveReader):
         self, copies: FileCopyPass = DEFAULT_FILE_COPY_PASS
     ) -> Iterator[tuple[ArchiveMember, ArchiveStreamImpl | None]]:
         current_folder: int | None = None
-        folder = self._lazy_folder()
+        ahead = self._pass_ahead()
+        folder = self._lazy_folder(ahead)
 
         def _enter_folder(folder_index: int) -> None:
             nonlocal current_folder
@@ -1913,6 +1963,8 @@ class SevenZipReader(BaseArchiveReader):
             # decoding the folder again. What stays is one entry per link the pass
             # walked, each bounded by the target cap, released as each link resolves
             # (or when the reader closes).
+            if ahead is not None:
+                ahead.close()
             folder.close()
 
         yield from self._drive_pass_streams(
@@ -1921,12 +1973,76 @@ class SevenZipReader(BaseArchiveReader):
             cleanup=_cleanup,
         )
 
-    def _lazy_folder(self) -> _LazyFolder:
+    def _pass_ahead(self) -> _FoldersAhead | None:
+        """The threads that decode the folders ahead of a pass, if it may have them."""
+        threads = self._decode_ahead_threads()
+        if not threads or not any(map(is_plain_lzma2, self._archive.folders)):
+            return None
+        return _FoldersAhead(self, threads)
+
+    def _ahead_segments(
+        self, folder_index: int, threads: int
+    ) -> list[AheadUnit] | None:
+        """The folder's segments between two restarts, each a unit that decodes on its
+        own (:mod:`~archivey.internal.streams.decode_ahead`).
+
+        ``None`` for a folder decoded as without threads: any but one plain LZMA2
+        stream, a small one, one whose dictionaries, one a decoder, would pass
+        ``max_decoder_memory`` together, and one whose chunk headers do not add up.
+        """
+        folder = self._archive.folders[folder_index]
+        size = folder_unpack_size(folder)
+        if size < MIN_UNIT_SIZE or not is_plain_lzma2(folder):
+            return None
+        filters = plain_lzma2_filters(folder)
+        cap = self._config.decoder_limits.max_decoder_memory
+        # The threads' and the read's decoders, and the one that stands by.
+        decoders = threads + 2
+        if cap is not None and filters[0]["dict_size"] * decoders > cap:
+            return None
+        opened: list[AheadUnit] = []
+        try:
+            (view,) = self._folder_pack_views(folder_index)
+            packed_size = self._archive.pack_sizes[
+                self._folder_pack_starts[folder_index]
+            ]
+            segments = lzma2_segments(view, packed_size, size)
+        except _AHEAD_DOUBTS as exc:
+            if from_source_callback(exc):
+                raise
+            return None
+        if segments is None:
+            return None
+        for index, (start, end, out_start, out_end) in enumerate(segments):
+            opened.append(
+                AheadUnit(
+                    key=(folder_index, index),
+                    open_packed=functools.partial(
+                        self._packed_slice, folder_index, start, end - start
+                    ),
+                    packed_size=end - start,
+                    size=out_end - out_start,
+                    new_decompressor=functools.partial(
+                        lzma.LZMADecompressor, lzma.FORMAT_RAW, filters=filters
+                    ),
+                    # The last one ends in the stream's own end byte.
+                    tail=b"" if end == packed_size else b"\x00",
+                )
+            )
+        return opened
+
+    def _packed_slice(self, folder_index: int, start: int, length: int) -> BinaryIO:
+        """Part of a one-stream folder's packed bytes."""
+        pack_index = self._folder_pack_starts[folder_index]
+        offset = self._archive.pack_pos + self._archive.pack_positions[pack_index]
+        return self._view(offset + start, length)
+
+    def _lazy_folder(self, ahead: _FoldersAhead | None = None) -> _LazyFolder:
         # Count at the folder decode layer (solid invariant); member wraps pass
         # track_output=False so sequential reads are not double-counted.
         return _LazyFolder(
             lambda index, member: self._track_decompressed(
-                self._open_folder_stream(index, member)
+                self._open_folder_stream(index, member, ahead=ahead)
             )
         )
 
@@ -2365,12 +2481,13 @@ class SevenZipReader(BaseArchiveReader):
         seekable: bool = False,
         track_output: bool = False,
         start: int = 0,
+        ahead: _FoldersAhead | None = None,
     ) -> BinaryIO:
         """Open the decoded output of one folder, from its first byte, or from ``start``,
         a restart of it (:meth:`_restart_before`).
 
         Finds the folder's password first (:meth:`_password_for_folder`). A member
-        is a slice of this stream; the caller skips to it.
+        is a slice of this stream; the caller skips to it. ``ahead`` is a pass's.
         """
         self._close_kept_folder()
         folder = self._archive.folders[folder_index]
@@ -2382,9 +2499,12 @@ class SevenZipReader(BaseArchiveReader):
             key_cache=self._key_cache,
             stream_config=self._stream_config,
             collector=self._diagnostics_collector,
-            seekable=seekable or start > 0,
+            # Under ``ahead`` it stands by, and may be entered at a restart.
+            seekable=seekable or start > 0 or ahead is not None,
             restarts=self._folder_restarts(folder_index),
         )
+        if ahead is not None:
+            stream = ahead.over(folder_index, stream)
         if start:
             # Below the counters: the bytes before it are never decoded. It decodes
             # nothing itself, since the codec has a seek point there.

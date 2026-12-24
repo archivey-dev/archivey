@@ -15,6 +15,10 @@ line. How to write the entry: see
 
 ### Added
 
+- `ArchiveyConfig(decode_threads=4)` lets `stream_members()`, `extract_all()` and
+  `verify_all()` decompress ahead on several threads: large deflated ZIP members, and 7z
+  archives compressed with LZMA2, about three times faster on four cores. The order, the
+  bytes and the errors are the same. Off by default.
 - Salvage mode reads a damaged `.bz2` or multi-block `.xz` file past the damage: each
   part that decodes again is listed as its own member (`data.txt.segment-0002`), flagged
   `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too,
