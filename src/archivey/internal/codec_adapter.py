@@ -8,6 +8,7 @@ same rules for padding, further streams and trailing data as those codecs have.
 
 from __future__ import annotations
 
+import functools
 import inspect
 import logging
 import weakref
@@ -80,7 +81,11 @@ from archivey.internal.streams.codecs.registry import (
     replace_stream_codec,
     stream_codecs,
 )
-from archivey.internal.streams.codecs.xz_decoder import XzStreamDecompressor
+from archivey.internal.streams.codecs.xz_decoder import (
+    XzStreamDecompressor,
+    report_unverifiable_check,
+    xz_filters_off,
+)
 from archivey.internal.streams.decompressor_stream import (
     BlockState,
     SeekPoint,
@@ -653,6 +658,8 @@ class HandlerCalls:
             isolation=config.process_isolation.name,
             native=_native_target(type(handler)),
             label=label,
+            excluded_methods=config.excluded_methods,
+            collector=config.collector,
         )
         self._call = codec_call(params, config, self._policy)
 
@@ -750,8 +757,9 @@ def codec_call(
 
 def core_decompressor(call: CodecCall, stream_format: StreamFormat) -> Decompressor:
     """:meth:`archivey.formats.CodecCall.core_decompressor`: core's decoder for one
-    ``stream_format`` stream, under ``call.limits`` and the caller's isolation and
-    usage record, kept in the call's lease so the stream gives back a decoder child
+    ``stream_format`` stream, under ``call.limits`` and the caller's isolation, excluded
+    methods, usage record and diagnostics (none for a detection probe), kept in the
+    call's lease so the stream gives back a decoder child
     it holds when it releases the handler's decompressor."""
     if stream_format is not StreamFormat.XZ:
         raise ArchiveyUsageError(
@@ -761,7 +769,17 @@ def core_decompressor(call: CodecCall, stream_format: StreamFormat) -> Decompres
     speedups = speedups_of(call)
     natives = ISOLATED if speedups.isolated else IN_PROCESS
     return speedups.lease.track(XzStreamDecompressor)(
-        call.limits, natives, speedups.usage
+        call.limits,
+        natives,
+        speedups.usage,
+        xz_filters_off(speedups.excluded_methods),
+        None
+        if call.probe_bound is not None
+        else functools.partial(
+            report_unverifiable_check,
+            reported=speedups.reported_checks,
+            collector=speedups.collector,
+        ),
     )
 
 

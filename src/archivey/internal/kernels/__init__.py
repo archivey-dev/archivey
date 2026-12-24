@@ -51,9 +51,10 @@ from archivey.speedups import (
     ZipLegacyDecompressor,
     ZipLegacyFactory,
 )
-from archivey.types import OptionalLibrary
+from archivey.types import CompressionAlgorithm, OptionalLibrary
 
 if TYPE_CHECKING:
+    from archivey.internal.diagnostics_collector import DiagnosticCollector
     from archivey.internal.native_codec import NativeTarget
     from archivey.internal.resource_usage import ResourceUsageRecorder
 
@@ -505,20 +506,25 @@ class CallSpeedups:
     ``decompressor(call)``: the caller's excluded libraries and isolation (the
     setting, which ``native`` weighs against the handler's floor, and whether it is
     ``NATIVE_DECODERS``, which isolates every native decoder), the handler's native
-    object (``native``, or ``None``), the usage record core's decoders note what they
-    declare to, and the lease of what it hands out. archivey passes it to the call it
+    object (``native``, or ``None``), what core's decoders refuse and report to
+    (``excluded_methods``, the usage record they note what they declare to, the
+    ``collector``, and ``reported_checks``, the xz check IDs already reported for this
+    data), and the lease of what it hands out. archivey passes it to the call it
     builds as the init-only argument
     ``CodecCall._speedups``, which ``__post_init__`` keeps on the instance, so a
     ``dataclasses.replace`` copy keeps the caller's policy and lease;
     :meth:`__reduce__` keeps the record picklable."""
 
     __slots__ = (
+        "collector",
         "excluded",
+        "excluded_methods",
         "isolated",
         "isolation",
         "label",
         "lease",
         "native",
+        "reported_checks",
         "stream",
         "usage",
     )
@@ -531,9 +537,15 @@ class CallSpeedups:
         isolation: str = "KNOWN_CRASHES",
         native: NativeTarget | None = None,
         label: str = "",
+        excluded_methods: frozenset[CompressionAlgorithm] = frozenset(),
+        collector: DiagnosticCollector | None = None,
+        reported_checks: set[int] | None = None,
         stream: object | None = None,
     ) -> None:
         self.excluded = excluded
+        self.excluded_methods = excluded_methods
+        self.collector = collector
+        self.reported_checks = set() if reported_checks is None else reported_checks
         # Stands for the stream whose units one decode's decompressors read, so their
         # decoder children count them as one decoder (``DecoderChild``'s ``stream``).
         self.stream = object() if stream is None else stream
@@ -556,16 +568,20 @@ class CallSpeedups:
             isolation=self.isolation,
             native=self.native,
             label=self.label,
+            excluded_methods=self.excluded_methods,
+            collector=self.collector,
+            reported_checks=self.reported_checks,
             stream=self.stream,
         )
 
     @override
     def __reduce__(self) -> tuple[Any, ...]:
         # A copy asks with the same policy and owns what it hands out itself. It
-        # notes to no reader's usage record: the record is the stream's, not a value.
+        # notes to no reader's usage record or diagnostics: those are the stream's, not
+        # values.
         return (
             _call_speedups,
-            (self.excluded, self.isolation, self.native),
+            (self.excluded, self.isolation, self.native, self.excluded_methods),
         )
 
 
@@ -573,8 +589,14 @@ def _call_speedups(
     excluded: LibrariesOff,
     isolation: str = "KNOWN_CRASHES",
     native: NativeTarget | None = None,
+    excluded_methods: frozenset[CompressionAlgorithm] = frozenset(),
 ) -> CallSpeedups:
-    return CallSpeedups(excluded, isolation=isolation, native=native)
+    return CallSpeedups(
+        excluded,
+        isolation=isolation,
+        native=native,
+        excluded_methods=excluded_methods,
+    )
 
 
 def speedups_of(call: object) -> CallSpeedups:

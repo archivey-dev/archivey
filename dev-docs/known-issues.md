@@ -519,3 +519,20 @@ bug (the `rzlib` cause above), not filed yet.
 it had 35 failures, 12 errors and no ENOMEM. On the runner, 800 dropped default-preset xz
 decoders hold 9 MB on CPython and 6.4 GB on PyPy; with 8 MiB of pressure each, the PyPy
 heap stays at 82 MB. The xdist worker count and `PYPY_GC_MAX` are not the cause.
+
+## A damaged xz stream can lack the last good byte (open)
+
+**Symptom.** A read of a damaged stream gives the bytes before the damage, then raises.
+In these cases it gives one byte too few:
+
+- The block's own check is wrong.
+- A good block before the damage has LZMA2 chunks that average under 4 KiB.
+
+The error is still raised.
+
+**What archivey does.** The second decode that recovers the bytes before an error feeds
+the library one byte at a time, and the library reports the damage in the call that
+would have released the last byte. So it gives liblzma one xz block at a time
+(`_BlockwiseDecompressor`), which does not help in the cases above.
+
+**Evidence.** `tests/test_decode_prefix.py` covers the xz cases that work.

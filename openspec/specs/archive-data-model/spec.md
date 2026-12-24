@@ -274,6 +274,7 @@ map to `RAR`, not `UNKNOWN`.
 | ZIP member stored with DEFLATE | `(CompressionMethod(algo=CompressionAlgorithm.DEFLATE),)` |
 | 7z member uses BCJ2 + LZMA2 | `(CompressionMethod(BCJ2), CompressionMethod(LZMA2))` |
 | Compressed RAR member (M1–M5) | `(CompressionMethod(algo=CompressionAlgorithm.RAR, level=<1-5>),)`; `extra["rar.extract_version"]` is the RAR3 `UNP_VER` byte as stored (unvalidated), or `50` for RAR5 |
+| Stored RAR member (M0) | `(CompressionMethod(algo=CompressionAlgorithm.STORED),)`; `extra["rar.extract_version"]` as for a compressed member |
 | Archive contains an unknown codec ID | `CompressionAlgorithm.UNKNOWN`; no exception |
 | Single-file `.gz` or `.xz` member | `(CompressionMethod(DEFLATE),)` or `(CompressionMethod(XZ),)`, as a ZIP member compressed the same way (`format-single-file-compressors`) |
 
@@ -368,7 +369,8 @@ whose name is not strict UTF-8 (`"surrogateescape"`; RAR5 declares UTF-8 and no
 semantics apply uniformly across ALL container formats (ZIP, TAR, 7z, RAR, ISO,
 directory); when the same name appears more than once in an archive, the **last** entry
 in archive order has `is_current=True` and all earlier same-name entries have
-`is_current=False`. RAR file-version history rows (`format-rar`) use the `;N` suffix
+`is_current=False`. RAR file-version history rows
+(`dev-docs/formats/rar.md`, Guarantees) use the `;N` suffix
 convention (unique presentation names) and MUST still set `is_current=False` on those
 rows, as plain ISO 9660 does on an older file version (`format-iso`); the shared
 last-entry-wins pass MUST NOT overwrite a backend's `is_current=False`, and counts
@@ -597,11 +599,16 @@ archive cannot supply a count: a ZIP whose central directory walk met damage or
 stopped at `ListingLimits.max_members`. A ZIP reads its count from that walk, an index
 read rather than a scan of member data; reading `member_count` before the listing has
 walked the directory runs the walk.
+`is_encrypted` SHALL be `True` only when the list of members is itself encrypted, so
+that listing the archive needs the password. It SHALL be `False` when only members' data
+is encrypted, in every format; `ArchiveMember.is_encrypted` says that for each member.
 
 #### Scenario: archive info matrix
 
 | Case | Expected |
 | --- | --- |
+| 7z or RAR with encrypted headers, opened with its password | `ar.info.is_encrypted is True` |
+| ZIP, 7z, RAR or ARJ whose members' data is encrypted, and its list of members is not | `ar.info.is_encrypted is False`; each such member has `is_encrypted=True` |
 | TAR archive opens without central directory | `ar.info.member_count is None` |
 | ZIP whose central directory is damaged at its third entry, or holds more entries than `max_members` | `ar.info.member_count is None`; `members()` raises |
 | ISO 9660 image richest namespace is Joliet | `ar.info.extra["iso.namespace"] == "joliet"` |
