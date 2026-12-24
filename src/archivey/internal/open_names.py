@@ -1,7 +1,10 @@
 """Open name types: a short string a registry gives a meaning to
 (``openspec/changes/plugin-platform`` design.md §2).
 
-:class:`~archivey.ContainerFormat` and :class:`~archivey.StreamFormat` are the two.
+:class:`~archivey.ContainerFormat`, :class:`~archivey.StreamFormat` and
+:class:`~archivey.types.OptionalLibrary` are strings (:class:`OpenName`).
+:class:`~archivey.types.CompressionAlgorithm` is not (:class:`OpenValue`):
+``FormatPolicy.exclude`` holds methods beside streams, where ``"xz"`` names one of each.
 Each has constants for the names archivey itself ships, and takes any other well-formed
 name, such as a plugin's. Building one checks the spelling only: it reads no registry,
 so a name from a config file loads where the plugin is missing. Whether anything goes by
@@ -31,7 +34,7 @@ if TYPE_CHECKING:
 
 _NAME = re.compile(r"[A-Za-z0-9._-]+")
 
-N = TypeVar("N", bound="OpenName")
+N = TypeVar("N", bound="_Named")
 
 
 class _CoreName:
@@ -42,15 +45,14 @@ class _CoreName:
 
 
 def core_name(text: str) -> Any:  # each constant declares its own type
-    """A constant of an :class:`OpenName` class, in its class body."""
+    """A constant of an open name class, in its class body."""
     return _CoreName(text)
 
 
-def _deprecated(cls: type, what: str) -> None:
+def _deprecated(cls: Any, what: str) -> None:
     warnings.warn(
         f"{cls.__name__} is no longer an enum, and {what} will stop working in the "
-        "next minor release. archivey.core.list_known_formats() lists the formats, "
-        "a plugin's included.",
+        f"next minor release. {cls._listing}.",
         DeprecationWarning,
         stacklevel=3,
     )
@@ -67,10 +69,9 @@ class _OpenNameType(type):
         mcs, name: str, bases: tuple[type, ...], namespace: dict[str, Any]
     ) -> _OpenNameType:
         texts = {k: v.text for k, v in namespace.items() if isinstance(v, _CoreName)}
-        cls = super().__new__(mcs, name, bases, namespace)
+        cls: Any = super().__new__(mcs, name, bases, namespace)
         # Not through the constructor, which looks the constants up.
-        new: Any = str.__new__
-        core = {text: new(cls, text) for text in texts.values()}
+        core = {text: cls._build(text) for text in texts.values()}
         cls._core = MappingProxyType(core)
         cls._constant_names = MappingProxyType({t: k for k, t in texts.items()})
         for constant, text in texts.items():
@@ -102,18 +103,29 @@ def _members(cls: _OpenNameType) -> dict[str, Any]:
     return {name: cls._core[text] for text, name in cls._constant_names.items()}
 
 
-class OpenName(str, metaclass=_OpenNameType):
-    """Base of the open name types; see the module docstring."""
+class _Named(metaclass=_OpenNameType):
+    """What the two bases share; see the module docstring."""
 
     __slots__ = ()
 
     _core: ClassVar[Mapping[str, Any]]
     _constant_names: ClassVar[Mapping[str, str]]
+    _listing: ClassVar[str] = (
+        "archivey.core.list_known_formats() lists the formats, a plugin's included"
+    )
+    """Where the names are listed, for the notice that the class is no enum."""
 
-    def __new__(cls, value: str) -> Self:
-        if type(value) is not cls and (
-            not isinstance(value, str) or isinstance(value, OpenName)
-        ):
+    @classmethod
+    def _build(cls, text: str) -> Self:
+        """An object of the class for ``text``, with no check and no lookup."""
+        raise NotImplementedError
+
+    @classmethod
+    def _resolve(cls, value: object) -> Self:
+        """The constant for ``value``, or a new object once its spelling is checked."""
+        if isinstance(value, cls):
+            return value
+        if not isinstance(value, str) or isinstance(value, _Named):
             raise _UsageTypeError(
                 f"{cls.__name__}() takes a name as a string, but got {value!r} "
                 f"({type(value).__name__})."
@@ -127,47 +139,101 @@ class OpenName(str, metaclass=_OpenNameType):
                 "ASCII letters, digits, '.', '_' and '-'."
             )
         # The text itself: a subclass of ``str`` may print as something else.
-        return super().__new__(cls, str.__str__(value))
+        return cls._build(str.__str__(value))
 
     @property
     def value(self) -> str:
         """The name as a plain string."""
-        return str(self)
+        raise NotImplementedError
 
     @property
     def name(self) -> str:
         """The constant's name (``SEVEN_Z`` for ``"7z"``), or the name in capitals when
         archivey has no constant for it."""
-        return self._constant_names.get(self) or self.upper()
-
-    @override
-    def __str__(self) -> str:
-        return str.__str__(self)
+        return self._constant_names.get(self.value) or self.value.upper()
 
     @override
     def __repr__(self) -> str:
-        constant = self._constant_names.get(self)
+        constant = self._constant_names.get(self.value)
         if constant is not None:
             return f"{type(self).__name__}.{constant}"
-        return f"{type(self).__name__}({str(self)!r})"
+        return f"{type(self).__name__}({self.value!r})"
 
     @override
     def __reduce__(self) -> tuple[type[Self], tuple[str]]:
-        return type(self), (str(self),)
+        return type(self), (self.value,)
 
     @override
     def __reduce_ex__(self, protocol: Any, /) -> tuple[type[Self], tuple[str]]:
         return self.__reduce__()
 
 
-def is_core_name(name: OpenName) -> bool:
+class OpenName(_Named, str):
+    """Base of the open name types that are strings, equal to the plain one."""
+
+    __slots__ = ()
+
+    def __new__(cls, value: str) -> Self:
+        return cls._resolve(value)
+
+    @classmethod
+    @override
+    def _build(cls, text: str) -> Self:
+        return str.__new__(cls, text)
+
+    @property
+    @override
+    def value(self) -> str:
+        """The name as a plain string."""
+        return str.__str__(self)
+
+    @override
+    def __str__(self) -> str:
+        return str.__str__(self)
+
+
+class OpenValue(_Named):
+    """Base of an open name type that is no string: equal only to its own type."""
+
+    __slots__ = ("_text",)
+
+    _text: str
+
+    def __new__(cls, value: str) -> Self:
+        return cls._resolve(value)
+
+    @classmethod
+    @override
+    def _build(cls, text: str) -> Self:
+        self = object.__new__(cls)
+        self._text = text
+        return self
+
+    @property
+    @override
+    def value(self) -> str:
+        """The name as a plain string."""
+        return self._text
+
+    @override
+    def __eq__(self, other: object) -> bool:
+        if type(other) is not type(self):
+            return NotImplemented
+        return self._text == other._text
+
+    @override
+    def __hash__(self) -> int:
+        return hash((type(self).__name__, self._text))
+
+
+def is_core_name(name: _Named) -> bool:
     """Whether archivey has a constant for ``name``: it is not a plugin's."""
-    return name in name._core
+    return name.value in name._core
 
 
 def is_plugin_name(name: object) -> bool:
-    """Whether ``name`` is a container or stream name archivey has no constant for."""
-    return isinstance(name, OpenName) and name not in name._core
+    """Whether ``name`` is an open name archivey has no constant for."""
+    return isinstance(name, _Named) and name.value not in name._core
 
 
 def core_names(cls: type[N]) -> tuple[N, ...]:
@@ -182,16 +248,28 @@ def core_spellings(cls: type[N]) -> Mapping[str, N]:
 
 
 @functools.cache
-def _spellings(cls: type[OpenName]) -> Mapping[str, Any]:
+def _spellings(cls: type[_Named]) -> Mapping[str, Any]:
     return spelling_table(
         fallback=((c.name, c) for c in core_names(cls)),
-        preferred=((str(c), c) for c in core_names(cls)),
+        preferred=((c.value, c) for c in core_names(cls)),
     )
 
 
-def coerce_name(value: object, cls: type[N], *, call: str, param: str) -> N:
+@functools.cache
+def _value_spellings(cls: type[_Named]) -> Mapping[str, Any]:
+    return MappingProxyType({normalize_spelling(c.value): c for c in core_names(cls)})
+
+
+def coerce_name(
+    value: object, cls: type[N], *, call: str, param: str, values_only: bool = False
+) -> N:
     """``value`` as a ``cls``: one as it is, and a string as the constant it spells in
-    any case (``"ZIP"``, ``"SEVEN_Z"``), else as the name written."""
+    any case (``"ZIP"``, ``"SEVEN_Z"``), else as the name written.
+
+    With ``values_only``, a string spells a constant by its value and not by the
+    constant's name, for a type whose names something outside archivey gives: ``bzip3``
+    is another import name than ``bz3``, which :attr:`OptionalLibrary.BZIP3` holds.
+    """
     if isinstance(value, cls):
         return value
     # An ``Enum`` member or another open name may be a string too, and is a mix-up.
@@ -200,5 +278,6 @@ def coerce_name(value: object, cls: type[N], *, call: str, param: str) -> N:
             f"{call} takes a {cls.__name__} (or its name as a string) for {param}, but "
             f"got {value!r} ({type(value).__name__})."
         )
-    constant = core_spellings(cls).get(normalize_spelling(value))
-    return constant if constant is not None else cls(value)
+    spellings = _value_spellings(cls) if values_only else core_spellings(cls)
+    constant = spellings.get(normalize_spelling(value))
+    return constant if constant is not None else cls._resolve(value)

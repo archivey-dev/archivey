@@ -16,7 +16,10 @@ import platform
 import sys
 
 from archivey.config import AcceleratorMode, ArchiveyConfig, ProcessIsolation
-from archivey.internal.excluded_libraries import as_reported
+from archivey.internal.excluded_libraries import (
+    LibrariesOff,
+    as_reported,
+)
 from archivey.internal.streams.codecs import deps
 from archivey.internal.streams.codecs.rapidgzip_select import rapidgzip_requirement
 from archivey.types import MissingComponent, OptionalLibrary
@@ -76,7 +79,7 @@ def crc32c_fallback_speedup() -> MissingComponent:
 
 
 def missing_snappy_native(
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> tuple[MissingComponent, ...]:
     """Snappy's two jobs, each faster with either of two packages: the raw-block
     decoder and the CRC-32C. Without them both run in Python."""
@@ -110,7 +113,7 @@ def accelerator_used(mode: AcceleratorMode, config: ArchiveyConfig) -> bool:
 
 
 def missing_rapidgzip(
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
     mode: AcceleratorMode,
     config: ArchiveyConfig,
 ) -> tuple[MissingComponent, ...]:
@@ -124,7 +127,7 @@ def missing_rapidgzip(
 
 
 def missing_lzo_native(
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> tuple[MissingComponent, ...]:
     """compress-utils, for ``.lzo`` files and raw LZO1X blocks. Without it, LZO1X
     decodes in Python, 20 to 30 times slower."""
@@ -135,7 +138,7 @@ def missing_lzo_native(
 
 def missing_speedup(
     options: tuple[tuple[MissingComponent, deps.LazyOptional], ...],
-    excluded: frozenset[OptionalLibrary],
+    excluded: LibrariesOff,
 ) -> tuple[MissingComponent, ...]:
     """One job's speed-up: ``()`` when any package in ``options`` is installed and
     left on by ``excluded``. Any one is enough: Snappy decodes blocks with

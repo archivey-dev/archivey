@@ -12,6 +12,7 @@ from archivey.exceptions import (
     PackageNotInstalledError,
 )
 from archivey.internal.config import AcceleratorMode, StreamConfig
+from archivey.internal.excluded_libraries import LibrariesOff
 from archivey.internal.overrides import override
 from archivey.internal.streams.archive_stream import (
     ExceptionTranslator,
@@ -44,7 +45,7 @@ from archivey.internal.streams.codecs.stdlib_takeover import (
     _SourceViews,
     _StdlibOnAcceleratorError,
 )
-from archivey.types import MissingComponent, OptionalLibrary
+from archivey.types import MissingComponent
 
 if TYPE_CHECKING:
     from archivey.config import ArchiveyConfig
@@ -69,7 +70,7 @@ class _DeflateFamilyCodec(StreamCodec):
 
     @override
     def missing_speedups(
-        self, excluded: frozenset[OptionalLibrary], config: ArchiveyConfig
+        self, excluded: LibrariesOff, config: ArchiveyConfig
     ) -> tuple[MissingComponent, ...]:
         return speedups.missing_rapidgzip(excluded, config.use_rapidgzip, config)
 
