@@ -4744,7 +4744,7 @@ class RarReader(BaseArchiveReader):
         the encrypted marker); what it actually does is refuse when a digest that
         survived the damage fails against the bytes, and hand them back unverified
         when none survived. Archivey applies the same digest test and refuses the
-        second case, which is the maintainer's ruling (see ``format-rar``).
+        second case (``dev-docs/formats/rar.md``, extra record rule 7).
 
         Which digest survives is the writer's choice, not ours: RAR5 keeps CRC32 in
         the fixed FILE header and BLAKE2sp in the extra area, so a cut area destroys

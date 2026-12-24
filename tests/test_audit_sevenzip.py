@@ -421,6 +421,44 @@ def test_rejecting_codec_upstream_of_aes_does_not_settle_the_password() -> None:
     assert _read_only_member(data, password=["wrong", "right"]) == payload
 
 
+@requires("cryptography")
+@pytest.mark.parametrize("password", ["pw", ["wrong", "pw"]], ids=["one", "list"])
+def test_too_many_key_rounds_are_unsupported_not_a_wrong_password(
+    password: str | list[str],
+) -> None:
+    # NumCyclesPower 25 (0x19) is one past what 7-Zip accepts. The archive lists, the
+    # read names the limit, and no candidate is judged on it.
+    payload = b"payload"
+    packed = _aes_encrypt(payload, "pw")
+    header = _header(
+        folders=[_linear([_coder(_AES, props=b"\x19"), _coder(_COPY)])],
+        coder_unpack_sizes=[[len(payload), len(payload)]],
+        pack_sizes=[len(packed)],
+        names=["x"],
+        folder_crcs=[_crc(payload)],
+    )
+    with open_archive(_bio(_archive(packed, header)), password=password) as reader:
+        (member,) = reader.members()
+        assert member.is_encrypted
+        with pytest.raises(UnsupportedFeatureError, match="NumCyclesPower 25"):
+            reader.read(member)
+
+
+@requires("cryptography")
+def test_too_many_key_rounds_for_the_index_are_unsupported_at_open() -> None:
+    # An encoded header (0x17) whose one coder is AES with NumCyclesPower 25.
+    packed = _aes_encrypt(b"index", "pw")
+    encoded = b"\x17\x06" + _num(0) + _num(1) + b"\x09" + _num(len(packed)) + b"\x00"
+    encoded += b"\x07\x0b\x01\x00" + _linear([_coder(_AES, props=b"\x19")])
+    encoded += b"\x0c" + _num(5) + b"\x00\x00"
+    data = _archive(packed, encoded)
+    with (
+        pytest.raises(UnsupportedFeatureError, match="NumCyclesPower 25"),
+        open_archive(_bio(data), password=["wrong", "pw"]),
+    ):
+        pass
+
+
 # ---------------------------------------------------------------------------
 # raw_name is not the stored name
 # ---------------------------------------------------------------------------
