@@ -16,7 +16,7 @@ use, free-threaded correctness, and pass ownership.
 | `access-mode-and-cost` | `streaming=True` remains forward-only; concurrency is a random-access concern |
 | `error-handling` | `ArchiveyUsageError` shapes |
 | `packaging-and-extras` | Free-threaded CI / supported-capability documentation |
-| `format-tar` / `format-iso` / `format-zip` | Per-backend handle-lock compliance |
+| `format-iso` / `format-zip`, and the TAR handbook page | Per-backend handle-lock compliance |
 | `testing-contract` | Multi-thread / `3.13t` coverage expectations |
 
 ## Requirements

@@ -673,8 +673,12 @@ The parameters covered:
 | --- | --- |
 | `ArchiveReader.extract_all()` | `policy`, `overwrite`, `on_problem`, and the deprecated `on_error`, `on_blocked`, `abort_on` |
 | `ArchiveyConfig(...)` | `use_rapidgzip`, the deprecated `use_indexed_bzip2`, `process_isolation`, `RarOptions.decompressor`, `detection_budget` (a `DetectionBudget` passes through unconverted) |
-| `ArchiveFormat(...)` | `container`, `stream` (a plugin's member passes through unconverted) |
 | `DiagnosticPolicy(...)` | `ignore`, `raise_on` |
+
+`ArchiveFormat(container=, stream=)` is not one of them: its two types are open names, not
+enums. A string there that spells a constant, in any case, gives the constant, and any
+other well-formed name is kept as written and refused with `ArchiveyUsageError` by the
+call that uses it (`archive-data-model`, *Archive format identity is compositional*).
 
 A member SHALL be reachable by its `value`, by its member **name**, in any case, and
 with `-` and `_` used interchangeably, so the dash spelling the CLI's `--help`
@@ -683,14 +687,14 @@ Accepting a string makes the enum **values** part of the public API: a value can
 afterwards be renamed without breaking callers silently.
 
 Each covered enum SHALL have a `Literal` alias beside it (`OverwritePolicyStr`,
-`AcceleratorModeStr`, `ContainerFormatStr`, …) that lists every value and the dash form
+`AcceleratorModeStr`, …) that lists every value and the dash form
 of each value holding `_`, and the parameter's declared type SHALL accept that alias as
 well as the enum, never a bare `str`. A type checker then accepts each value and its dash
 form, and still flags a misspelling. A member name, another case or surrounding
 whitespace stays valid at runtime but still gets a type-checker diagnostic, since a
 `Literal` cannot list them. The test suite SHALL fail when an alias and its enum
 disagree, or when a coerced enum has no alias and no recorded reason for its absence.
-Where the parameter is a dataclass field (`ArchiveyConfig`, `ArchiveFormat`), only the
+Where the parameter is a dataclass field (`ArchiveyConfig`), only the
 constructor's input type is widened: the field SHALL stay annotated with the type it
 holds after conversion (the enum, and `DetectionBudget` for `detection_budget`), since it
 never holds a string, and the test suite SHALL fail when the declared constructor and

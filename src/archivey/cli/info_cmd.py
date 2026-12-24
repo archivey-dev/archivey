@@ -20,6 +20,7 @@ from archivey.cli.format import (
     format_error_detail,
     format_field_value,
     format_format_label,
+    probe_content_hint,
 )
 from archivey.cli.password import resolve_password
 from archivey.cli.progress import make_progress_callback
@@ -189,5 +190,8 @@ def run_info(
             _field("open", escape_control_chars(refusal), err)
         else:
             _field("open", format_error_detail(exc), err)
+            hint = probe_content_hint(exc)
+            if hint is not None:
+                print(hint, file=err)
         return EXIT_FAIL
     return EXIT_OK

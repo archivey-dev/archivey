@@ -314,7 +314,6 @@ from archivey.types import (
     OptionalLibrary,
     OverwritePolicy,
     OverwritePolicyStr,
-    PluginStream,
     StreamFormat,
     TrailerSignature,
     Verification,
@@ -4965,7 +4964,7 @@ class BaseArchiveReader(ArchiveReader):
     def _open_outer_codec_stream(
         self,
         source: ArchiveSource,
-        stream_format: StreamFormat | PluginStream,
+        stream_format: StreamFormat,
         streaming: bool,
         *,
         member_streams: MemberStreams,
