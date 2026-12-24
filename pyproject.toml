@@ -278,6 +278,11 @@ archivey = { workspace = true }
 archivey-legacy-formats = { workspace = true }
 archivey-package-formats = { workspace = true }
 
+[tool.uv.dependency-groups]
+# Soup Sieve (through mkdocs-llmstxt) has security fixes only in versions that need
+# Python 3.11.5. Without this floor the lock keeps an old copy for 3.11.0 to 3.11.4.
+docs = { requires-python = ">=3.11.5" }
+
 # The sdist carries what a build needs, plus the changelog. Without this list hatch
 # packs every tracked file (openspec/, review/, dev-docs/, .claude/, tests/ ...), which
 # made the 0.2.0rc1 sdist about 7.5 MB. tests/ stays out on purpose: it would add about
