@@ -62,4 +62,4 @@ before `0.2.0`). Keep `rarfile` as a test oracle only.
   members, split encrypted members and RAR 2.0's cipher still go to the program
   (OpenSpec change `rar-stored-encrypted-native-read`).
 - The spec’s optional “extract-hack” (single-member temp RAR for tiny random opens) is
-  **deferred** — allowed by `format-rar` but not implemented in the native reader change.
+  **deferred** — allowed by the design but not implemented in the native reader change.
