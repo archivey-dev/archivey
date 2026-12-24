@@ -14,7 +14,7 @@ progress, and so is the process described here.
 
 The maintainer designed the building blocks and the public API: one opener, one reader and one
 member model for every format; reading as a stream, with a member's bytes decoded as you read them;
-and the modes you choose at open, such as `pipe=True` for a pipe, `seekable_members=True` and
+and the modes you choose at open, such as `seekable_members=True` and
 `concurrent_operations=True`. [Philosophy](philosophy.md) explains the thinking behind them.
 
 The maintainer also sets the scope, the architecture and the
@@ -47,7 +47,8 @@ says what callers can rely on and why.
 ## How a change gets made
 
 AI makes mistakes, so every change is reviewed before it's merged. How much review it gets depends
-on what it touches. The public API and the code every format shares get the most.
+on what it touches. The most goes to security-sensitive code, such as extraction, path checks and
+resource limits, and to new parsers and decoders, the public API and the code every format shares.
 
 1. An agent writes the change, with tests. For a bug, it also looks for the same mistake in the
    other formats.
@@ -101,8 +102,8 @@ others miss.
   them: path traversal, links that point outside the destination, decompression bombs, and forged
   sizes and counts.
 - **Other libraries as a reference.** Tests check what archivey reads against zipfile, tarfile,
-  py7zr, rarfile and `unrar`. Archivey never uses the first four to read an archive; `unrar` is also
-  the program it uses to decompress RAR data.
+  py7zr and rarfile. Archivey doesn't use them to read archives itself, so a mistake in one side
+  shows up as a difference.
 - **Test archives from outside the project.** The
   [tar-minefield](https://github.com/haampie/tar-minefield) collection has 81 tricky TAR files, each
   with a verdict on what a careful reader should do. The
@@ -125,8 +126,9 @@ others miss.
   limits archivey accepts rather than fixes. [Security](security.md) covers what you need to know as
   a user, and the [full threat
   model](https://github.com/archivey-dev/archivey/blob/main/dev-docs/threat-model.md) has the rest.
-- **Bugs found in other libraries.** Comparing decoders turned up a known issue in pyppmd, three
-  decoder bugs in pybcj and a hang in py7zr. Archivey avoids or works around each one.
+- **Problems in other libraries.** In our testing we've come across cases where other libraries
+  crash or return incorrect results. Sometimes archivey works around them, and sometimes it has its
+  own implementation instead, with the features and checks it needs.
 
 ## What this makes practical
 
