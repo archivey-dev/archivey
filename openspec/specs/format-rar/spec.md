@@ -15,11 +15,14 @@ of scope because RAR compression is proprietary and `unrar` is the reference
 implementation.
 
 An archive behind a program, encrypted headers, file versions, archives of old RAR
-versions, unknown compression methods and versions, what an archive that is cut short or
-damaged gives, and what is reported about its end are not in this spec: the Guarantees
-section of [`dev-docs/formats/rar.md`](../../../dev-docs/formats/rar.md) is the contract
-for them. A volume that is missing is here, and so is a header record of a service block
-(a comment or the quick-open index).
+versions, unknown compression methods and versions, links and file copies, volume sets,
+which data needs a program, what is done about names, passwords and the dictionary's
+memory when one runs, what `unar` is not trusted with, reading with no program, what an
+archive that is cut short or damaged gives, and what is reported about its end are not
+in this spec: the Guarantees section of
+[`dev-docs/formats/rar.md`](../../../dev-docs/formats/rar.md) is the contract for them.
+How a solid pass serves file copies is here, and so is a header record of a service
+block (a comment or the quick-open index).
 
 ## Related specs
 
@@ -231,94 +234,6 @@ it. It recomputes the total rather than reusing the walk's, which is kept per li
 | RAR 1.5-4 or RAR5 `CMT` comment the walk reads (its bytes in the file, within the 256 KiB compressed cap, not split, and plain or under encrypted headers) whose packed bytes alone are over `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` at parse, before its bytes are read |
 | Solid compressed `CMT` comments that each declare 1 byte over up to 256 KiB of packed data | Weighed by their packed bytes: `ResourceLimitError` naming `max_metadata_bytes` at parse once their sum passes it |
 
-### Requirement: Use RARLAB unrar only for member data that needs it
-
-The system SHALL read stored, uncompressed, unencrypted members directly as raw bytes
-through the shared pass-through backend, whatever the member's own solid flag says. A
-member split across volumes SHALL be read by joining its parts in order. A stored,
-encrypted member in one part SHALL be decrypted and read by archivey when
-`cryptography` is installed: AES-128-CBC under the key and IV that the password and the
-member's 8-byte salt give for RAR 2.9-4 (extract version 29 or later), AES-256-CBC
-under the PBKDF2 key and the IV of the member's encryption record for RAR5. The
-ciphertext is padded to whole 16-byte blocks; the read SHALL end at the member's
-unpacked size and SHALL be checked against its stored digest, a RAR5 tweaked digest
-included. The password SHALL be picked as for an `unrar` read: a RAR5 PswCheck rejects a
-wrong one with `EncryptionError` before any byte is returned. Without `cryptography`
-such a member SHALL be read by the selected program; when that program is missing too,
-the `PackageNotInstalledError` SHALL name both `unrar` and `cryptography`. Each part of a
-member split across volumes has its own encryption record, so a split encrypted member
-is read by the program. All other
-member data SHALL be read by invoking a system RARLAB decompressor: `unrar` if a usable
-binary is on `PATH`, otherwise `rar`, and on Windows otherwise WinRAR's `UnRAR.exe` or
-`Rar.exe` from Program Files (`packaging-and-extras`). A usable binary is identified by a RARLAB banner
-(`Alexander Roshal` or `RARLAB`, plus a standalone `UNRAR` or `RAR` token that does not
-match inside `UNRAR`) whose parsed major.minor is 6.0 or later. If a decompressor is
-required and missing or incompatible, the system SHALL raise `PackageNotInstalledError`
-naming RARLAB `unrar` or `rar`. Archivey MUST NOT use `unrar-free`, `bsdtar`, `7z`, or a
-degraded backend. The spawn SHALL be the `p` (print to stdout) command only. This
-requirement applies when `RarOptions.decompressor` is `unrar`, or `auto` (the
-default) with a usable RARLAB binary found; `unar` is covered by `Read RAR member
-data with unar`.
-
-`RarOptions.unrar_path`, when set, SHALL be the only RARLAB binary tried, in place of
-the `PATH` and WinRAR-folder search, by every read and by `format_availability(config=)`;
-`RarOptions.unar_path` SHALL do the same for `unar`. The pinned binary SHALL pass the same
-identification (banner, version floor, and for `unar` the RAR5 check), and a missing or
-refused one SHALL raise `PackageNotInstalledError` that names the setting and SHALL NOT
-fall back to `PATH`. `AUTO` SHALL resolve with the pinned paths. Each SHALL be an absolute
-`str` or `os.PathLike[str]`, stored as `str`; a relative or empty path, a NUL, or a
-non-path SHALL be refused at construction.
-
-#### Scenario: unrar dependency matrix
-
-| Case | Expected |
-| --- | --- |
-| Stored member, `unrar`/`rar` missing | Raw bytes are returned without invoking either |
-| Stored member split across volumes, `unrar`/`rar` missing | Its parts are joined and returned, checked against the member's checksum |
-| Stored member carrying its own solid flag (`rar -s -ms<ext>`), `unrar`/`rar` missing | Raw bytes are returned without invoking either |
-| Stored, encrypted RAR 2.9-4 or RAR5 member in one part, `cryptography` installed | Decrypted by archivey, byte-identical to `unrar p`, seekable with `seekable_members=True`; no process starts |
-| Same, RAR5, wrong password | `EncryptionError` from the PswCheck before any byte |
-| Same, RAR 2.9-4, wrong password | Bytes end in a CRC mismatch (`CorruptionError`), as through `unrar`; an abandoned read emits `ENCRYPTED_MEMBER_UNVERIFIED` |
-| Same, `cryptography` missing, `unrar` present | `unrar` reads it |
-| Same, `cryptography` and `unrar` both missing | `PackageNotInstalledError` names `unrar` and `cryptography` |
-| Stored, encrypted member split across volumes | Read by the program |
-| Compressed member, both missing, and no `unar` (or `RarOptions(decompressor="unrar")`) | `PackageNotInstalledError` names `unrar` or `rar` |
-| PATH `unrar` is not RARLAB `unrar`, and no usable `rar` | `PackageNotInstalledError` names RARLAB `unrar` or `rar` |
-| RARLAB `unrar` older than 6.0 and no usable `rar`, or a RARLAB banner with no parseable version | `PackageNotInstalledError` names the floor and the version found; refused at identification |
-| RARLAB `rar` 6.0+ on `PATH`, `unrar` missing | Used for compressed member data and encrypted data archivey does not decrypt; spawn is `rar p` |
-| RARLAB `unrar` 6.0+ and RARLAB `rar` both on `PATH` | `unrar` is used |
-| `RarOptions.unrar_path` names a RARLAB 6.0+ binary, another on `PATH` | The pinned one is used |
-| `RarOptions.unrar_path` names a missing file, a usable `unrar` on `PATH` | `PackageNotInstalledError` naming `RarOptions.unrar_path`; `PATH` is not searched |
-| `RarOptions(unrar_path="unrar")` | `ArchiveyUsageError` (a `ValueError`) at construction |
-| Windows, nothing usable on `PATH`, WinRAR 6.0+ in Program Files | WinRAR's `UnRAR.exe` is used |
-| Listing only, both missing | No data dependency is checked |
-| Listing only, both missing, archive has a compressed RAR 1.5-4 comment | The comment is `None`; nothing else depends on a data program |
-
-### Requirement: Constrain unrar argv by call site
-
-The system SHALL invoke RARLAB `unrar` with member path arguments only as follows:
-
-| Call site | Member path args after the archive |
-| --- | --- |
-| Solid `stream_members()` / solid `_iter_with_data` | none (unnamed `unrar p -inul <archive>`) |
-| `_open_member` for a FILE member | exactly one archive-relative member path |
-| Stored M0 unencrypted member | `unrar` not invoked |
-| Stored M0 encrypted member in one part, `cryptography` installed | `unrar` not invoked |
-
-The system MUST NOT pass multiple member paths, globs, or `@listfile` filters in this
-capability’s initial implementation. Hardlink / file-copy members are never named on the
-`unrar` command line; the shared link-following layer opens a hardlink's target FILE,
-and the RAR reader opens a file copy's source FILE.
-
-#### Scenario: unrar argv matrix
-
-| Case | Expected |
-| --- | --- |
-| Solid full or filtered `stream_members()` | One `unrar p` with no member path args |
-| Nonsolid `open()` / lazy stream of a FILE | `unrar p … <archive> <member>` |
-| `open()` on hardlink / `FILE_COPY` | `unrar` receives the target (source) FILE path only, or equivalent target open |
-| Symlink member | No `unrar` data read for the link payload |
-
 ### Requirement: Stream solid RAR archives through one unrar pipe
 
 For solid-archive `stream_members()`, the system SHALL run one
@@ -361,8 +276,9 @@ extracting members into a temporary directory and serving later reads from disk.
 caller, plus a second `stream_members()` pass when a selected hardlink's source
 was excluded and has to be re-read; on a solid archive each pass is one unnamed
 `unrar p` addressed at the whole archive, decoding only as far as the last
-member it needs. Which members a pass names on the `unrar` command line — and
-which need no spawn at all — is governed by `Constrain unrar argv by call site`.
+member it needs. Which members need no spawn at all, and that no name is read as a
+switch, a pattern or a file, is in `dev-docs/formats/rar.md` ("Reading data, with and
+without a program").
 Any temp materialization SHALL be a declared RAR strategy, not an implicit
 in-memory buffer; the only one the reader implements is copying a non-path
 archive *source* to disk so `unrar` can seek it, the deferred small-member
@@ -393,9 +309,9 @@ cannot be read directly SHALL be refused, and a member that can SHALL still read
 
 When the archive is opened from a non-path stream source, `ar.cost.notes` SHALL
 include a human-readable disk-copy caveat **at open** (path sources SHALL NOT, except
-the prefixed file that `Read RAR member data with unar` copies): a single stream source
-SHALL warn that reading a member the program has to read (such as a compressed one)
-will copy the whole archive to disk; ordered stream volumes SHALL warn that reading
+the prefixed file that `unar` rule 5 on the handbook page copies): a single stream
+source SHALL warn that reading a member the program has to read (such as a compressed
+one) will copy the whole archive to disk; ordered stream volumes SHALL warn that reading
 such a member will copy every volume to a temp directory. The caveat SHALL name the
 spool limit in force (or say there is none), so the caller reads the worst case at
 open. When the limit already rules the copy out — `max_bytes=0`, or a copy whose size
@@ -493,187 +409,6 @@ member type.
 | RAR5 `-ow` member whose ids have no names | `uid` / `gid` set; `uname` / `gname` `None` |
 | RAR4 `-ow` member (`UOW` header after it) | `uname` / `gname` set; `uid` / `gid` `None` |
 
-### Requirement: Handle RAR5 redirect link types natively
-
-The system SHALL read RAR5 link semantics from native `file_redir` metadata. Hardlinks
-(`RAR5_XREDIR_HARD_LINK`) SHALL be exposed as `MemberType.HARDLINK` with `link_target`
-set from the redirect, so `ArchiveReader` link following returns the target FILE's
-data. A RAR hardlink SHALL resolve only to a member before it, in random access as in
-a streaming pass, as `unrar` extracts it from what it has already written. A hardlink
-whose only same-named member comes after it has no `link_target_member`; opening it
-raises `LinkTargetNotFoundError`. File copies (`RAR5_XREDIR_FILE_COPY`, `rar -oi`)
-SHALL be exposed as `MemberType.FILE` with `extra["is_file_copy"] == True`,
-`link_target` set to the stored source path and `link_target_member` set to the
-source: the latest earlier `FILE` member that path names. A path that `..`-escapes the
-archive root names no source: extraction writes a copy from its source's bytes under
-the copy's own name, and does not refuse a copy of a refused member as it refuses a
-hard link. Reading a copy SHALL return the source's bytes, and extraction SHALL write
-it as an independent file, as `unrar` does. A copy with no such source SHALL raise
-`LinkTargetNotFoundError` when read. Unix symlinks and Windows symlinks/junctions
-(`RAR5_XREDIR_UNIX_SYMLINK`, `RAR5_XREDIR_WINDOWS_SYMLINK`,
-`RAR5_XREDIR_WINDOWS_JUNCTION`) SHALL be exposed as `MemberType.SYMLINK` with
-`link_target` from the redirect and resolved by the format-independent link-following
-layer. The target of a Windows symlink or junction SHALL be normalized as a ZIP or 7z
-reparse buffer's is: `\` becomes `/`, a leading `\??\` or `/??/` is dropped, and
-`UNC\` after it becomes `//`; before a name that is neither a drive path nor `UNC\` it
-is kept as `//?/`. A Unix symlink's target SHALL be kept as stored.
-Redirect members MUST NOT appear in the solid `unrar p` demux size map. A redirect of a
-type other than 0 to 5, which no RAR version writes, SHALL be `MemberType.OTHER` with no
-`size` and no `link_target`, carry no data, and be reported once at listing with
-`MEMBER_TYPE_UNKNOWN`, as `unrar` 7.00 lists it, warns "Unknown extra field", creates
-nothing for it and emits nothing for it in `unrar p`; the directory flag does not change
-this, as `unrar` creates no directory for it either. A redirect record of type 0
-(`unrar`'s `FSREDIR_NONE`) SHALL be read as no redirect: the member is what it would be
-without the record.
-
-#### Scenario: redirect matrix
-
-| Case | Expected |
-| --- | --- |
-| RAR5 hardlink `open()` | Follows to target FILE data |
-| RAR5 `FILE_COPY` | `type=FILE`, `extra["is_file_copy"]`; `open()`, `stream_members()` and extraction give the source's bytes; extracted as an independent file |
-| RAR5 Unix/Windows symlink `open()` | Link following resolves target; symlink itself has no `unrar p` payload |
-| Solid stream past a redirect member | Demux does not advance the pipe for that member |
-| Solid RAR5 with a redirect of type 6 between two files | `OTHER`, no `size`, `MEMBER_TYPE_UNKNOWN`; both files read whole in both access modes; extraction writes the two files only |
-
-### Requirement: Resolve RAR link targets when possible at list time
-
-The system SHALL set `ArchiveMember.link_target` during member registration /
-`_ensure_link_target` whenever the target is available without interactive input,
-except an encrypted RAR 2.9-4 target (below), which uses the password, and so the
-password provider, that a read of the member would use:
-
-| Variant | Source of `link_target` |
-| --- | --- |
-| RAR5 symlink | native `file_redir` target string |
-| RAR5 Windows symlink / junction | native `file_redir` target string, normalized as a reparse buffer's (`\??\C:\Windows` → `C:/Windows`, `..\up\x` → `../up/x`) |
-| RAR5 hardlink / `FILE_COPY` | native `file_redir` target string (`MemberType.HARDLINK` / `MemberType.FILE`) |
-| RAR4 Unix symlink | stored member bytes (direct read when M0 / readable without `unrar`), only while `read_link_targets` is `True` |
-
-A RAR 2.9-4 symlink whose stored target is encrypted SHALL be decrypted at listing as
-its member read would be (stored, in one part, `cryptography` installed), and its target
-set when the password decrypts it to bytes its CRC32 matches. Without a password the
-target SHALL stay unset with `SYMLINK_TARGET_UNAVAILABLE` (`reason="password_required"`);
-a password that fails the CRC SHALL leave it unset with `reason="password_or_damage"`,
-since RAR 2.9-4 records no password check and a wrong key looks like damage. A target
-archivey cannot decrypt itself (compressed, split, RAR 2.0's cipher, or no
-`cryptography`) SHALL stay unset with `reason="target_data_encrypted"`. Listing MUST
-still succeed in every case. With
-`read_link_targets=False`, listing reads no RAR4 member bytes for a link target and emits
-nothing for it; RAR5 `file_redir` targets are set as before (`archive-reading`, "Link
-targets stored as member data are read only when configured").
-
-#### Scenario: link-target resolution matrix
-
-| Case | Expected |
-| --- | --- |
-| RAR5 symlink | `type=SYMLINK`, `link_target` set from `file_redir` |
-| RAR5 hardlink | `type=HARDLINK`, `link_target` set; `open()` follows to target data |
-| RAR5 `FILE_COPY` | `type=FILE`, `link_target` and `link_target_member` name the source; `open()` reads the source's data |
-| RAR4 stored symlink | `link_target` equals stored target bytes decoded as text |
-| Encrypted stored RAR4 symlink, right password (one, or in a list) | `link_target` set; no program started |
-| Encrypted stored RAR4 symlink, no password | `link_target=None`; `reason="password_required"`; listing succeeds |
-| Encrypted stored RAR4 symlink, wrong password (one, or a list whose every entry fails) | `link_target=None`; `reason="password_or_damage"`; listing succeeds |
-| Encrypted stored RAR4 symlink, no `cryptography` | `link_target=None`; `reason="target_data_encrypted"` |
-| RAR4 stored symlink, `read_link_targets=False` | `link_target=None`; no member bytes read; RAR5 targets still set |
-
-### Requirement: Support multi-volume RAR sets
-
-The system SHALL support multi-volume RAR archives named `name.partN.rar`
-(RAR5/newer RAR4), including an SFX first volume named `name.partN.sfx` or
-`name.partN.exe` beside later `.partN.rar` parts, or `name.rar` + `name.r00`,
-`name.r01`, ... (older RAR4), including an old-scheme SFX first volume named
-`name.exe` or `name.sfx` beside those parts (prefer `.rar` when more than
-one first-volume name exists). The native parser SHALL read volume headers in
-order and stitch members that span
-volume boundaries into one logical member using continuation flags.
-`open_archive()` SHALL accept either a path inside the set, with sibling
-discovery in order, or an explicit ordered source sequence, which SHALL be used as
-given with no discovery. For a path inside the set, data reads point `unrar` at the
-first volume so it can find later volumes. An explicit sequence of paths that `unrar`
-would not find by name beside the first SHALL be linked into a temporary directory
-under the set's own names (copied within `SpoolLimits` only where the filesystem
-refuses a link) on the first data read that needs it. For
-stream sources, data reads SHALL materialize ordered volumes for `unrar` when
-needed. Out-of-order volumes SHALL raise `UnsupportedFeatureError` or a truncated
-error instead of a partial result. A set with volumes missing, at its start, in the
-middle or at its end, SHALL list the members of the volumes present and then raise
-`TruncatedError` (the requirement below). A later volume is one whose RAR5 MAIN or RAR
-3.0+ end block records a volume number above 0, or whose first member continues an
-earlier volume; a RAR 1.5 / 2.x volume records neither, so one whose first member starts
-on its boundary reads as volume 1, as in `unrar`. A part whose unpacked size is unknown
-(`rar a -v -si` writes it on every part of a member read from stdin but the last: the
-RAR5 file flag `0x0008`, or a RAR 1.5-4 size of all ones, 32 bits or with
-`FILE_LARGE` 64) SHALL NOT give the member's `size` when another source does:
-the size comes from a later part that knows it, and a plaintext stored member that no
-part sizes SHALL take its whole packed size in place of the declared value, as `unrar`
-reads such a member to the end of its packed data. A member no part sizes that is
-compressed or encrypted (no known writer leaves one) SHALL list `size=None` with
-`member_state_final` false, and a verified full read SHALL fill the size in (with no
-such read, the member stays `member_state_final` false, after the reader closes too;
-`archive-data-model`). Such a member SHALL be read by `unrar` or `unar` to the end of
-its data, a stored encrypted one included: its AES padding hides where the plaintext
-ends, and `unrar` 7.00 then prints the padding and fails the CRC, as the read does.
-
-#### Scenario: volume matrix
-
-| Case | Expected |
-| --- | --- |
-| Open `name.part1.rar` with complete siblings | Headers across all volumes parse as one archive |
-| Open `name.part1.sfx` with later `name.partN.rar` siblings | Same as partN: `.sfx` (or `.exe`) is volume 1; one logical archive |
-| Open `name.rar` with `name.r00` / `name.r01` siblings | Same as partN: one logical archive; member data spans volumes |
-| Open `name.exe` (or `name.sfx`) with `name.r00` siblings | Same as `.rar` + `.r00`: the SFX file is volume 1 |
-| Read a member spanning volumes | Returned stream reassembles the member across boundaries |
-| Open explicit ordered stream volumes | Metadata parses in order; data reads materialize volumes for `unrar` if needed |
-| Out-of-order volume | Error instead of partial or garbled output |
-| Missing volume (first, middle or last) | Members of the volumes present listed, then `TruncatedError` |
-| `rar a -v -si` set, RAR5 or RAR 2.9-4, stored or compressed | One member whose `size` is the last part's; reads, streams and extracts whole |
-| Compressed member with the size-unknown flag on every part | Lists `size=None`, `member_state_final` false; a full read returns the data and fills `size` |
-| Same, in a solid archive read by `stream_members()` | Every member reads whole; one extra `unrar` run for that member, none for the members after it |
-
-### Requirement: A set with volumes missing SHALL list what it has, then raise
-
-A volume is missing when the last volume read says another follows (a member continues
-into it, or the end block's next-volume flag) and none is supplied or discovered, or
-when discovery numbers the volumes present by name and a number is absent: volume 1, or
-one in the middle. The reader SHALL list every member whose header is in the volumes
-present, opened from any of them, and then raise `TruncatedError` naming the missing
-volumes, the same "list, then raise" channel as a file cut inside a header. Members
-wholly inside the present volumes SHALL read normally, with either decompressor. A
-member whose data runs into or out of a missing volume SHALL raise `TruncatedError` when
-read, before any decompressor runs; nothing SHALL be joined across a gap. In a solid
-archive every member past a missing volume SHALL raise `TruncatedError` too, since its
-data depends on the solid stream through it. `extract_all` SHALL write the members it
-can and raise at the first that cannot. This matches `unrar` 7.00: from before a gap,
-`t` passes every complete member and stops at the gap with "Cannot find volume"; from
-after it, it skips the member continued from the gap ("You need to start extraction
-from a previous volume") and tests the rest. A lone volume 1, as a stream or a path, is
-such a set, and so is a lone later volume opened by path. A later volume opened as a
-stream has no name to number it: alone, when its headers mark it as a later volume, it
-SHALL raise `UnsupportedFeatureError`. Its members SHALL never be joined to anything.
-Archive-level data only volume 1 carries (the archive comment, an SFX stub) is absent
-when volume 1 is.
-
-#### Scenario: Missing middle or first volume
-
-- **GIVEN** a five-volume RAR5 set of stored members with volume 3, or volume 1, deleted
-- **WHEN** it is opened from any volume present
-- **THEN** the listing SHALL be the same from each, every member with a header in a
-  present volume, and SHALL end with `TruncatedError` naming the missing volume
-- **AND** every member wholly inside present volumes SHALL read back its original
-  bytes, and each member with data in the missing volume SHALL raise `TruncatedError`
-
-#### Scenario: Missing last volume
-
-- **GIVEN** a four-volume RAR5 set, stored or solid-compressed, with its fourth volume
-  deleted
-- **WHEN** it is opened from its first volume
-- **THEN** `members_report()` SHALL list the members whose headers are in volumes 1-3,
-  with `error` a `TruncatedError` naming volume 4 as missing, and `members()` SHALL
-  raise it
-- **AND** every member but the last listed SHALL read back its original bytes, and the
-  last listed SHALL raise `TruncatedError` when read
-
 ### Requirement: A cut-short SERVICE header SHALL be reported, and its payload SHALL NOT be sliced
 
 `CMT` and `QO` are SERVICE headers with the same extra area as a FILE header, so the same
@@ -726,87 +461,7 @@ skips after its header, so no byte is read both as comment data and as a header.
 - **AND** one further `MEMBER_HEADER_RECORD_SKIPPED` SHALL report how many were not
   described individually
 
-### Requirement: A spawn gets a password only when the read needs one
-
-An `unrar` or `unar` process started to read one member SHALL receive a password only
-when that read needs one: the archive's headers are encrypted, the member is encrypted
-or its encryption is unknown, or the archive is solid and an encrypted member (or one
-whose encryption is unknown) comes before it. Otherwise the process SHALL be started
-with no password, whatever the caller supplied. A process that decodes the whole
-archive (a solid `stream_members()` pass) SHALL receive one when any member is
-encrypted.
-
-#### Scenario: Passwords per read
-
-| Case | Expected |
-| --- | --- |
-| Non-solid archive, caller password, plaintext member read with `unrar` | `unrar` gets no password |
-| The same archive, its encrypted member | `unrar` gets the password |
-| Header-encrypted archive, any member | The password |
-| Solid archive, plaintext member after an encrypted one | The password |
-| Solid archive, plaintext member before every encrypted one | No password |
-
-### Requirement: Read RAR member data with unar
-
-When `RarOptions.decompressor` is `unar`, or `auto` with no usable RARLAB
-`unrar` or `rar` found, the system SHALL read compressed member data by invoking
-`unar` 1.10 or later, identified on `PATH` by its `unar -h` banner with the same probe
-timeout and stat-keyed cache as RARLAB `unrar`. An identified `unar` SHALL also decode a
-small embedded RAR5 archive once, under the same timeout and cache, and SHALL NOT be
-used unless it writes that archive's one member exactly and exits 0: Debian and Ubuntu
-`unar` packages before 1.10.8+ds1-10 write nothing for such members, and their version
-string does not tell them apart. A refused `unar` SHALL count as absent under `auto`,
-and the refusal SHALL say what the check saw; it names the Debian patch only for exit 0
-with a short member. Stored, unencrypted members SHALL still be read directly, whatever
-their own solid flag, including a member split across volumes whose parts were all
-found, and a stored, encrypted member in one part SHALL be decrypted by archivey as
-under `unrar` (`Use RARLAB unrar only for member data that needs it`). The system MUST
-NOT use `unrar` in that mode, and MUST NOT use `unar` in any other mode; a missing,
-unidentified or refused `unar` SHALL raise
-`PackageNotInstalledError` naming `unar`. `auto` SHALL choose once per reader, when the
-archive opens; a read `unar` refuses MUST NOT be retried with `unrar`, and with neither
-program present `auto` SHALL raise the `PackageNotInstalledError` that names RARLAB
-`unrar` or `rar`. When `auto` chooses `unar`, `ar.cost.notes` SHALL say so at open,
-naming the password exposure and the `unrar` setting that avoids it.
-
-The argv SHALL be
-`unar -o - -q -nr -k skip [-p <password>] [-i] -- <absolute path> [index …]`:
-members named by decimal entry index in parse order, never by stored name. The
-password is on the command line because `unar` takes it nowhere else, so other local
-users can read it in the process list; the documentation SHALL say so. The native
-RAR5 password check SHALL reject a wrong password before `unar` runs where the archive
-stores one; otherwise, when `unar` produces no data for a non-empty encrypted member,
-the read SHALL raise `EncryptionError`. The
-system SHALL refuse with `UnsupportedFeatureError`, before spawning `unar`:
-
-- an encrypted RAR 2.x-4.x member that archivey does not decrypt itself (`unar` 1.10
-  returns no data for it, and exits 0, even with the right password), and in a solid
-  archive every compressed member its solid stream carries into. A solid pass SHALL
-  refuse those members, and also every encrypted RAR 2.x-4.x member that `open()`
-  decrypts itself (a stored one in one part: the pass has no native-decrypt branch),
-  and read the others, those before the encrypted member included, since `unar -i`
-  names entries by index and decodes nothing past the last one named; with encrypted
-  RAR 2.x-4.x headers it SHALL refuse every member;
-- a member or solid pass that needs a password that is not ASCII, or contains NUL
-  (`unar` 1.10 does not decrypt with it);
-- every member of a multi-volume RAR5 set with encrypted headers (XADMaster 1.10.8
-  returns no data for it, and exits 0);
-- in a RAR5 solid archive, a member with data that follows an empty file, a
-  directory or a junction (a symlink, hard link or file copy before it does not
-  count: XADMaster 1.10.8 decodes it);
-- a compressed member whose extract version is below 20 (RAR 1.5 algorithm);
-- any member of a multi-volume set that has a prefix before the RAR.
-
-A solid pass that includes a refused member SHALL name only the readable payload
-members, so `unar` never decodes the refused one, and SHALL name at most 4000 of
-them to stay inside `ARG_MAX`. A readable member past the 4000th SHALL be refused in
-that pass with `UnsupportedFeatureError`; opening it on its own is not affected. A
-single archive with a prefix SHALL be copied from the RAR's start before `unar`
-reads it, bounded by `ArchiveyConfig.spool_limits` for a path source too, and
-`ar.cost.notes` SHALL say so at open, naming the limit or the refusal as for a stream
-source. Every
-member read through `unar` SHALL be checked against its declared
-size and stored digest, because `unar` exits 0 on some failures.
+### Requirement: Decode RAR comments only when their checksum matches
 
 A compressed RAR 1.5-4 comment (a RAR 1.5/2.x old-style COMMENT subblock, or a
 RAR 2.9-4 `CMT` SERVICE header that is not stored) SHALL be decoded by the selected
@@ -822,76 +477,15 @@ RAR 2.9-4 (`rar a -hp -z` writes one), SHALL be decrypted with the header passwo
 read and checked as a plain one. In an archive whose headers are plain it SHALL be
 `None`: a comment SHALL NOT make the reader ask for a password.
 
-#### Scenario: unar selection matrix
+#### Scenario: comment matrix
 
 | Case | Expected |
 | --- | --- |
-| Default config (`auto`), RARLAB `unrar` present, compressed member | `unrar` is spawned; `unar` is not |
-| Default config (`auto`), only a `unar` that passes the RAR5 check, compressed member | `unar` is spawned; `ar.cost.notes` says why at open |
-| `RarOptions(decompressor="unrar")`, only `unar` present | `PackageNotInstalledError` names RARLAB `unrar` or `rar`; `unar` is not used |
-| `RarOptions(decompressor="unar")`, `unar` missing, `unrar` present | `PackageNotInstalledError` names `unar`; `unrar` is not used |
-| `RarOptions(decompressor="auto")`, RARLAB `unrar` present | `unrar` is spawned; `unar` is not |
-| `RarOptions(decompressor="auto")`, only a `unar` that passes the RAR5 check | `unar` is spawned |
-| Only a `unar` that fails the RAR5 check (`tests/test_unar_probe.py`), `auto` or `"unar"` | `auto`: as with neither present; `"unar"`: `PackageNotInstalledError` saying what the check saw |
-| `RarOptions(decompressor="auto")`, neither present | `PackageNotInstalledError` names RARLAB `unrar` or `rar` |
-| `unar` selected, member name contains `*` | Read by index |
-| `unar` selected, encrypted RAR5 member, right password | Read correctly; the password is passed with `-p` |
-| `unar` selected, encrypted RAR5 member, wrong password | `EncryptionError` |
-| `unar` selected, encrypted RAR 2.x-4.x member, compressed or split | `UnsupportedFeatureError` naming the RAR 2.x-4.x reason |
-| `unar` selected, stored encrypted RAR 2.9-4 member in one part, `open()` | Decrypted by archivey; `unar` is not spawned |
-| `unar` selected, solid RAR 2.x-4.x pass with an encrypted compressed member | That member and the compressed members after it in its solid stream refused, saying `unar` 1.10 cannot read them and naming `RarOptions(decompressor='unrar')`; the members before it read correctly |
-| `unar` selected, solid RAR 2.x-4.x pass with a stored encrypted member in one part, `cryptography` installed | Refused in the pass, though `open()` decrypts it; the members before the first encrypted one are read |
-| `unar` selected, solid RAR5 pass where a member's header stopped before encryption was ruled out, empty run | Not `EncryptionError`: the member's fail-closed flag says nothing about the run |
-| `unar` selected, non-ASCII password | `UnsupportedFeatureError` naming the password reason |
-| `unar` selected, RAR5 volume set with encrypted headers, right password | `UnsupportedFeatureError` |
-| `unar` selected, RAR5 solid, empty file first | Members with data after it are refused; listing is not |
-| `unar` selected, member before the first empty entry in a RAR5 solid pass | Read correctly from a run that names only readable members |
-| `unar` selected, RAR 1.5 compressed member | `UnsupportedFeatureError` |
-| `unar` selected, single archive after a 4 KiB prefix | Read from a copy that starts at the RAR; `ar.cost.notes` warns of the copy at open |
-| `unar` selected, solid pass with a refused member and more than 4000 readable members | Members past the 4000th refused in the pass; each still opens on its own |
 | `unar` selected, compressed RAR 1.5 archive comment | Decoded by `unar` and checked against its CRC16 |
 | `unrar` present, RAR 2.9-4 archive comment in a compressed `CMT` SERVICE header | Decoded, checked against its CRC32, and UTF-16LE when `SUBHEAD_FLAGS_CMT_UNICODE` is set |
+| No usable program, or `RarOptions(decompressor="none")`, compressed RAR 1.5-4 comment | `None`; nothing else depends on a data program |
 | Stored RAR 2.9-4 or RAR5 comment with a changed byte | `None`; the archive opens |
 | `rar a -hp -z` archive, right password | The comment, as `unrar l` prints it |
-
-### Requirement: Count the RAR dictionary against the decoder memory cap
-
-The reader SHALL refuse a member read with `ResourceLimitError` when the dictionary
-memory the decompressing program would use is over
-`DecoderLimits.max_decoder_memory`. The refusal SHALL come before `unrar` or `unar` is
-spawned and before a stream source is copied to disk. The count SHALL follow the
-program that will run, so under `RarOptions(decompressor="auto")` it is the rule of the program
-`auto` picked:
-
-- `unar`: the largest dictionary declared in the member's solid stream, up to and
-  including the member.
-- `unrar`, nonsolid: the smaller of the member's declared dictionary and its unpacked
-  size. A synthetic archive holds the member alone, and a read on the original archive
-  uses a mask that selects the member alone (a plain name).
-- `unrar`, solid: the smaller of the largest dictionary declared up to and including the
-  member and the unpacked size of those members. "Solid" here is the MAIN header's solid
-  flag, which is what `unrar` decides by; a member's own solid flag does not.
-
-A stored member, a directory and a RAR5 redirect add nothing to either count. Under
-`unar` and in a nonsolid archive they SHALL count 0; under `unrar` in a solid archive
-they SHALL count the `unrar` solid count of the members before them, because `unrar`
-decodes those members to reach them. A `stream_members()` pass that runs one process
-over the archive SHALL count, for each member, the largest count of any member up to
-and including it, and SHALL check it on that member's first read, so a pass that lists
-or skips a member is not refused for it. The message SHALL name the member whose header
-declared the dictionary behind the count when the member read does not declare it, and
-SHALL give the declared size when the count is smaller.
-
-#### Scenario: dictionary cap matrix
-
-| Case | Expected |
-| --- | --- |
-| `unar`, a small member declaring 4 GiB, default cap | `ResourceLimitError`; `unar` not spawned |
-| `unrar`, a small nonsolid member declaring 4 GiB, default cap | Reads |
-| `unrar`, a nonsolid member declaring 4 GiB and 3 GiB unpacked, default cap | `ResourceLimitError` naming 3 GiB and the declared 4 GiB; `unrar` not spawned |
-| `unrar`, a solid member behind a member declaring 4 GiB and 3 GiB unpacked | `ResourceLimitError`, for a named read and in a `stream_members()` pass |
-| `unrar`, a stored solid member behind a member declaring 4 GiB and 3 GiB unpacked | `ResourceLimitError` naming the earlier member; `unar` counts it 0 |
-| `RarOptions(decompressor="auto")` | The count of the program `auto` picked |
 
 ### Requirement: Serve a solid pass's file copies from the source it decoded
 
@@ -962,42 +556,6 @@ stream, solid or not, and a solid pass SHALL then keep no source.
 | `stream_members(file_copy_streams=False)`, solid, under `unrar` and `unar` | Copies yielded with `None`; nothing kept; one decompressor run |
 | `stream_members(file_copy_streams=False)`, nonsolid | Copies yielded with `None` |
 
-### Requirement: Read RAR without any external program
-
-When `RarOptions.decompressor` is `none`, the system MUST NOT start `unrar`,
-`rar` or `unar` for that reader: not to identify them at open, not to decode a comment,
-and not to read member data. Opening and listing SHALL work as with any other setting,
-including header-encrypted archives given the right password. A stored member that is
-not encrypted SHALL be read directly, as it is under every setting, when all of its
-parts were found, and a stored, encrypted member in one part SHALL be decrypted by
-archivey, as under every setting; without `cryptography` its read SHALL raise
-`PackageNotInstalledError` naming `cryptography`. A member with a part in a missing
-volume SHALL raise `TruncatedError`, as under every setting ("A set with volumes
-missing SHALL list what it has, then
-raise"): no program can read data that is not there. Every other member read SHALL raise
-`UnsupportedFeatureError` before any process starts or any source is copied, naming why
-the member cannot be read (compressed, or encrypted in a form archivey does not decrypt)
-and the `unrar` setting that reads it. A compressed RAR 1.5-4 comment SHALL be `None`. When
-the archive has a file member that this setting refuses, `ar.cost.notes` SHALL say so at
-open.
-
-#### Scenario: no external program matrix
-
-| Case | Expected |
-| --- | --- |
-| Non-solid archive, stored plaintext members, path or stream source | Every member reads; no process starts; `ar.cost.notes` is empty |
-| Compressed member | `UnsupportedFeatureError` naming "compressed"; no process starts |
-| Compressed encrypted member | `UnsupportedFeatureError` naming "compressed" |
-| Stored encrypted member in one part, right password | Decrypted and read; no process starts; `ar.cost.notes` is empty when nothing else is refused |
-| Stored encrypted member in one part, `cryptography` missing | `PackageNotInstalledError` naming `cryptography`; `ar.cost.notes` says reads will be refused |
-| Stored encrypted member split across volumes | `UnsupportedFeatureError` naming "encrypted" |
-| Stored member split across volumes | Its parts are joined and read; no process starts |
-| Stored member split across volumes, its first or a later part missing | `TruncatedError`, as under every setting; no process starts |
-| Stored member with its own solid flag | Read directly; no process starts |
-| Solid archive, `stream_members()` | Each member's read is refused on its own; no solid pass starts |
-| Header-encrypted archive, right password | Lists; no process starts |
-| Compressed RAR 1.5 archive comment, or a compressed RAR 2.9-4 `CMT` | `None` |
-
 ### Requirement: Password lists for data with no password check
 
 RAR3/4 file data records no password check value, and neither does a RAR5 encryption
@@ -1013,11 +571,11 @@ member's own read starts:
   its CRC, which confirms;
 - the **full check** reads the whole member and compares its CRC;
 - a **stored** RAR 2.9+ or RAR5 member in one part that records a digest SHALL be judged
-  by decrypting it natively (`Use RARLAB unrar only for member data that needs it`) and
-  comparing its CRC32 (its BLAKE2sp when it records no CRC32), a RAR5 tweaked digest
-  after the same transform under the candidate's HashKey, with no external program:
-  every wrong key decrypts a stored member to bytes of the right length, so only the
-  digest can tell. The member's own read is then also native.
+  by decrypting it natively (as it reads one: the handbook page, "Reading data, with and
+  without a program") and comparing its CRC32 (its BLAKE2sp when it records no CRC32), a
+  RAR5 tweaked digest after the same transform under the candidate's HashKey, with no
+  external program: every wrong key decrypts a stored member to bytes of the right
+  length, so only the digest can tell. The member's own read is then also native.
 
 In a non-solid archive each such member is judged on its own data. In a solid archive,
 and for the pass over a whole archive, the candidates are judged once, on the first

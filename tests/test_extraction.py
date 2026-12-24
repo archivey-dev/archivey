@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -27,7 +28,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -50,11 +51,13 @@ from archivey.internal.bomb_tracker import AlwaysStopResourceLimitError, BombTra
 from archivey.internal.extraction import _CHUNK, ExtractionCoordinator
 from archivey.internal.filters import (
     POLICY_TRANSFORMS,
+    _names_passed_on_windows,
     _resolve_with_pathlib,
     apply_name_policy,
     check_universal,
     parent_resolves_within_root,
     resolve_or_raise_on_loop,
+    resolves_through_itself,
     transform_standard,
     transform_strict,
 )
@@ -74,6 +77,7 @@ from archivey.types import (
 from tests.conftest import binary_refusal, case_sensitive
 from tests.corruption_util import raises_corruption_not_truncation
 from tests.extract_util import open_and_extract
+from tests.memory_util import collector_paused
 from tests.streams_util import NonSeekableBytesIO, SizedNonSeekable, open_mode
 
 # ---------------------------------------------------------------------------
@@ -1537,6 +1541,63 @@ def test_error_when_dest_is_a_dangling_symlink_never_deletes_it(
 
     assert dest.is_symlink()  # preserved, not unlinked
     assert not target.exists()  # never created behind the link
+
+
+def test_dest_created_by_another_writer_during_the_check_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two readers extracting into one new folder: the second one uses it.
+
+    The other writer creates the folder after this run saw no directory there and
+    before it asks whether anything else is, which used to be reported as a dest that
+    is not a directory.
+    """
+    src = tmp_path / "a.zip"
+    _write_zip(src, {"a.txt": b"new"})
+    dest = tmp_path / "out"
+    real_lexists = os.path.lexists
+
+    def created_meanwhile(path: str | os.PathLike[str]) -> bool:
+        dest.mkdir(exist_ok=True)
+        return real_lexists(path)
+
+    monkeypatch.setattr(os.path, "lexists", created_meanwhile)
+    open_and_extract(src, dest)
+
+    assert (dest / "a.txt").read_bytes() == b"new"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows folders have no POSIX mode")
+def test_dest_created_by_another_writer_keeps_its_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dest another writer creates just before this run would is not this run's.
+
+    The archive's ``./`` member gives its mode only to a folder the run created, as
+    with any folder of the caller's.
+    """
+    src = tmp_path / "a.zip"
+    root = zipfile.ZipInfo("./")
+    root.create_system = 3
+    root.external_attr = (stat.S_IFDIR | 0o700) << 16
+    with zipfile.ZipFile(src, "w") as zf:
+        zf.writestr(root, b"")
+        zf.writestr("a.txt", b"new")
+    dest = tmp_path / "out"
+    real_lexists = os.path.lexists
+
+    def created_after_the_check(path: str | os.PathLike[str]) -> bool:
+        found = real_lexists(path)
+        if not found and not dest.exists():
+            dest.mkdir()
+            dest.chmod(0o751)
+        return found
+
+    monkeypatch.setattr(os.path, "lexists", created_after_the_check)
+    open_and_extract(src, dest)
+
+    assert (dest / "a.txt").read_bytes() == b"new"
+    assert stat.S_IMODE(dest.stat().st_mode) == 0o751
 
 
 def test_dest_symlink_to_dir_is_followed_into_target(tmp_path: Path) -> None:
@@ -9226,3 +9287,392 @@ def test_a_directory_that_replaces_a_file_retires_the_file_s_claim(
         )
     assert not (dest / "x").is_file()
     assert not coordinators[0]._state.placements
+
+
+def _extraction_lstats(
+    archive: bytes, dest: Path, monkeypatch: pytest.MonkeyPatch
+) -> int:
+    calls = 0
+    real_lstat = os.lstat
+
+    def counting_lstat(*args: object, **kwargs: object) -> os.stat_result:
+        nonlocal calls
+        calls += 1
+        return real_lstat(*args, **kwargs)  # type: ignore[arg-type]
+
+    with open_archive(io.BytesIO(archive)) as reader, monkeypatch.context() as m:
+        m.setattr(os, "lstat", counting_lstat)
+        reader.extract_all(dest)
+    return calls
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows resolves each directory itself")
+def test_a_new_directory_costs_the_same_lookups_at_any_depth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One file in each of 40 new sibling directories, with no member at the top of
+    the archive. Resolving a new directory's place and looking for an entry of the
+    caller's in its way start from the directory above it, not from the destination,
+    so what is left per level is the path-safety check of the member's own parent
+    (one ``lstat`` a level, never cached)."""
+
+    def lstats(depth: int) -> int:
+        above = "/".join("abcdefghijklmnop"[:depth])
+        names = [f"{above}/d{n}/f" for n in range(40)]
+        archive = _tar_bytes([("file", name, b"x") for name in names])
+        return _extraction_lstats(archive, tmp_path / f"out{depth}", monkeypatch)
+
+    shallow, deep = lstats(2), lstats(12)
+    # 40 members, 10 more levels each, one check a level, and the levels themselves.
+    assert deep - shallow <= 40 * 10 + 60, (shallow, deep)
+
+
+@pytest.mark.parametrize("missing", [0, 1, 2])
+@pytest.mark.parametrize("above", [0, 1])
+@pytest.mark.parametrize(
+    "kind", ["file", "dangling", "link-to-file", "link-to-dir", "dir"]
+)
+@pytest.mark.parametrize(
+    "overwrite",
+    [
+        OverwritePolicy.ERROR,
+        OverwritePolicy.SKIP,
+        OverwritePolicy.REPLACE,
+        OverwritePolicy.RENAME,
+    ],
+)
+def test_a_callers_entry_on_the_way_is_found_under_missing_directories(
+    tmp_path: Path, overwrite: OverwritePolicy, kind: str, above: int, missing: int
+) -> None:
+    """The caller holds an entry where the archive needs a directory, ``missing``
+    levels above the member's own parent and ``above`` real directories deep. A
+    non-directory meets the overwrite policy; a directory, or a symlink to one inside
+    the destination, is used."""
+    dest = tmp_path / "out"
+    base = dest.joinpath(*["up"] * above)
+    base.mkdir(parents=True)
+    real = dest / "real"
+    real.mkdir()
+    (dest / "kept").write_bytes(b"kept")
+    entry = base / "e"
+    if kind == "file":
+        entry.write_bytes(b"old")
+    elif kind == "dir":
+        entry.mkdir()
+    else:
+        if os.name == "nt":
+            pytest.skip("needs POSIX symlinks")
+        target = {"dangling": "gone", "link-to-file": "kept", "link-to-dir": "real"}
+        entry.symlink_to(dest / target[kind], target_is_directory=kind == "link-to-dir")
+    name = "/".join([*["up"] * above, "e", *["m"] * missing, "f"])
+    with open_archive(io.BytesIO(_tar_bytes([("file", name, b"new")]))) as reader:
+        (result,) = reader.extract_all(
+            dest, overwrite=overwrite, on_problem="continue"
+        ).results
+    assert (dest / "kept").read_bytes() == b"kept"
+    inside = ["m"] * missing + ["f"]
+    if kind in ("dir", "link-to-dir"):
+        assert result.status is ExtractionStatus.EXTRACTED
+        holder = real if kind == "link-to-dir" else entry
+        assert holder.joinpath(*inside).read_bytes() == b"new"
+        assert entry.is_symlink() == (kind == "link-to-dir")
+    elif overwrite is OverwritePolicy.ERROR:
+        assert result.status is ExtractionStatus.FAILED
+        assert "already exists" in str(result.error)
+        assert os.path.lexists(entry)
+        assert not entry.is_dir()
+    elif overwrite is OverwritePolicy.SKIP:
+        assert result.status is ExtractionStatus.NOT_OVERWRITTEN
+        assert os.path.lexists(entry)
+        assert not entry.is_dir()
+    else:
+        assert result.status is ExtractionStatus.EXTRACTED
+        renamed = overwrite is OverwritePolicy.RENAME
+        folder = base / "e (1)" if renamed else entry
+        assert folder.joinpath(*inside).read_bytes() == b"new"
+        assert os.path.lexists(entry)
+        assert entry.is_dir() is not renamed
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows drops '..' from a path by text")
+def test_a_destination_spelled_through_an_entry_it_replaces_stays_usable(
+    tmp_path: Path,
+) -> None:
+    """The destination is spelled through a directory inside it (``out/a/..``), and the
+    member ``a`` replaces that directory under REPLACE. The next member still reaches
+    the destination."""
+    out = tmp_path / "out"
+    (out / "a").mkdir(parents=True)
+    (out / "b").write_bytes(b"old")
+    archive = _tar_bytes([("file", "a", b"1"), ("file", "b/c", b"2")])
+    with open_archive(io.BytesIO(archive)) as reader:
+        results = reader.extract_all(
+            out / "a" / "..", overwrite=OverwritePolicy.REPLACE, on_problem="continue"
+        ).results
+    assert results[1].status is ExtractionStatus.EXTRACTED
+    assert (out / "b" / "c").read_bytes() == b"2"
+
+
+def _files_and_links(root: Path) -> dict[str, str]:
+    """Each file and symlink under ``root``: its text, or ``-> target``."""
+    return {
+        p.relative_to(root).as_posix(): (
+            f"-> {os.readlink(p)}" if p.is_symlink() else p.read_text()
+        )
+        for p in root.rglob("*")
+        if p.is_symlink() or p.is_file()
+    }
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows drops '..' from a path by text")
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("spelling", ["dotdot", "symlink"])
+@pytest.mark.parametrize(
+    "names", [("x", "L", "X"), ("L", "y", "Y"), ("L", "y", "N/y"), ("x", "L", "N/x")]
+)
+def test_a_link_member_cannot_move_the_destination(
+    tmp_path: Path, names: tuple[str, ...], spelling: str, streaming: bool
+) -> None:
+    """The destination is spelled through the caller's symlink ``out/L``, which the
+    member ``L`` replaces with a link elsewhere. Every member still lands in ``out``, as
+    it does for the plain spelling, and the caller's files in the directories the old
+    spelling would reach stay as they were. ``N`` is the caller's link to ``out``."""
+
+    def make(base: Path) -> Path:
+        out = base / "out"
+        for folder in ("initial", "sub/deep", "sub/sub"):
+            (out / folder).mkdir(parents=True)
+        (out / "L").symlink_to("initial")
+        (out / "N").symlink_to(".")
+        for place in ("sub", "sub/sub"):
+            for name in ("x", "y"):
+                (out / place / name).write_text("caller")
+        return out
+
+    entries = [
+        ("sym", name, "sub/deep") if name == "L" else ("file", name, name.encode())
+        for name in names
+    ]
+    trees = []
+    statuses = []
+    for spelled in (False, True):
+        out = make(tmp_path / str(spelled))
+        dest = out
+        if spelled:
+            dest = out / "L" / ".."
+            if spelling == "symlink":
+                dest = tmp_path / "link"
+                dest.symlink_to(out / "L" / "..")
+        previews = []
+        for dry_run in (True, False):
+            with open_archive(
+                io.BytesIO(_tar_bytes(entries)), streaming=streaming
+            ) as reader:
+                results = reader.extract_all(
+                    dest, overwrite=OverwritePolicy.REPLACE, dry_run=dry_run
+                ).results
+            previews.append([(r.status, r.path) for r in results])
+        assert previews[0] == previews[1]
+        statuses.append([r.status for r in results])
+        trees.append(_files_and_links(out))
+    assert trees[0] == trees[1]
+    assert statuses[0] == statuses[1]
+    assert trees[1]["L"] == "-> sub/deep"
+    assert trees[1]["sub/x"] == trees[1]["sub/sub/y"] == "caller"
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+@pytest.mark.parametrize("chained", [False, True])
+def test_a_destination_that_is_its_own_link_inside_itself_stays_put(
+    tmp_path: Path, chained: bool
+) -> None:
+    """The destination is given as ``out/L``, a link back to ``out``, or as a link
+    outside ``out`` to that one, and the member ``L`` replaces it."""
+    out = tmp_path / "out"
+    (out / "sub").mkdir(parents=True)
+    (out / "sub" / "x").write_bytes(b"caller")
+    (out / "L").symlink_to(".", target_is_directory=True)
+    dest = out / "L"
+    if chained:
+        dest = tmp_path / "link"
+        dest.symlink_to(out / "L", target_is_directory=True)
+    archive = _tar_bytes([("sym", "L", "sub"), ("file", "x", b"1")])
+    with open_archive(io.BytesIO(archive)) as reader:
+        reader.extract_all(dest, overwrite=OverwritePolicy.REPLACE)
+    assert (out / "x").read_bytes() == b"1"
+    assert (out / "sub" / "x").read_bytes() == b"caller"
+
+
+@pytest.mark.parametrize("given", ["plain", "link", "relative", "dotdot"])
+def test_a_destination_not_spelled_through_itself_keeps_its_spelling(
+    tmp_path: Path, given: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "out"
+    (tmp_path / "other").mkdir()
+    out.mkdir()
+    dest = {"plain": out, "relative": Path("out"), "link": tmp_path / "link"}.get(
+        given, tmp_path / "other" / ".." / "out"
+    )
+    if given == "link":
+        dest.symlink_to("out", target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    with open_archive(io.BytesIO(_tar_bytes([("file", "x", b"1")]))) as reader:
+        (result,) = reader.extract_all(dest).results
+    assert str(result.path) == str(dest / "x")
+
+
+@pytest.mark.parametrize("spelled", ["o2/a/..", "o2/../o3", "o2", "O2/a/../../o2"])
+def test_a_dry_run_spells_a_missing_destination_as_the_real_run_does(
+    tmp_path: Path, spelled: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both runs settle the spelling before the real one creates the destination."""
+    monkeypatch.chdir(tmp_path)
+    archive = _tar_bytes([("file", "x", b"1")])
+    paths = []
+    for dry_run in (True, False):
+        with open_archive(io.BytesIO(archive)) as reader:
+            (result,) = reader.extract_all(spelled, dry_run=dry_run).results
+        paths.append(str(result.path))
+    assert paths[0] == paths[1]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows drops '..' from a path by text")
+@pytest.mark.parametrize("kind", ["file", "dangling", "loop", "file-above"])
+def test_a_dry_run_refuses_a_destination_spelled_through_an_unusable_entry(
+    tmp_path: Path, kind: str
+) -> None:
+    """``out/a/..`` where ``a`` cannot be entered: the real run cannot reach ``out``
+    that way, so the dry run must not report that it can."""
+    entry = tmp_path / "out" / "a"
+    entry.parent.mkdir()
+    if kind.startswith("file"):
+        entry.write_bytes(b"")
+    else:
+        entry.symlink_to("missing" if kind == "dangling" else "a")
+    dest = entry / "n" / ".." / ".." if kind == "file-above" else entry / ".."
+    raised = []
+    for dry_run in (True, False):
+        with (
+            open_archive(io.BytesIO(_tar_bytes([("file", "x", b"1")]))) as reader,
+            pytest.raises(OSError) as info,
+        ):
+            reader.extract_all(dest, dry_run=dry_run)
+        raised.append(info.value.errno)
+    if kind == "dangling":
+        # Refused by both; the dry run's prediction names it as an existing entry.
+        assert raised == [errno.EEXIST, errno.ENOENT]
+    else:
+        assert raised[0] == raised[1]
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+def test_the_windows_walk_sees_the_names_inside_link_targets(tmp_path: Path) -> None:
+    """The walk used on Windows, run here for spellings that both systems read alike."""
+    root = tmp_path.resolve()
+    out = root / "out"
+    out.mkdir()
+    (out / "L").symlink_to(".", target_is_directory=True)
+    (root / "one").symlink_to(out / "L", target_is_directory=True)
+    (root / "two").symlink_to("one", target_is_directory=True)
+    (root / "plain").symlink_to("out", target_is_directory=True)
+    walk = _names_passed_on_windows
+    inside = os.fspath(out / "L")
+    assert inside in walk(root / "two")
+    assert inside in walk(out / "L")
+    assert inside not in walk(root / "plain")
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+@pytest.mark.parametrize("dotdot", [False, True])
+def test_a_destination_spelled_in_another_case_stays_put(
+    tmp_path: Path, dotdot: bool
+) -> None:
+    """On a case-insensitive volume ``OUT/L`` passes through ``out``, so the member
+    ``L`` must not move the destination."""
+    out = tmp_path / "out"
+    (out / "sub").mkdir(parents=True)
+    if not (tmp_path / "OUT").exists():
+        pytest.skip("the filesystem is case-sensitive")
+    (out / "sub" / "x").write_bytes(b"caller")
+    (out / "L").symlink_to(out, target_is_directory=True)
+    dest = tmp_path / "OUT" / "L"
+    if dotdot:
+        dest = dest / "sub" / ".."
+    archive = _tar_bytes([("sym", "L", "sub"), ("file", "x", b"1")])
+    with open_archive(io.BytesIO(archive)) as reader:
+        reader.extract_all(dest, overwrite=OverwritePolicy.REPLACE)
+    assert (out / "x").read_bytes() == b"1"
+    assert (out / "sub" / "x").read_bytes() == b"caller"
+
+
+def _model_case_folding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every lookup of ``OUT`` finds ``out``, as on a case-insensitive volume."""
+    for name in ("lstat", "stat", "readlink", "mkdir", "open"):
+        real = getattr(os, name)
+
+        def folded(path: Any, *args: Any, _real: Any = real, **kwargs: Any) -> Any:
+            if isinstance(path, (str, os.PathLike)):
+                path = os.fspath(path).replace("OUT", "out")
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, folded)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows drops '..' from a path by text")
+def test_a_dry_run_spells_a_missing_destination_as_the_real_run_does_in_another_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only once ``out`` exists can the disk say that ``OUT`` is the same folder."""
+    monkeypatch.chdir(tmp_path)
+    _model_case_folding(monkeypatch)
+    archive = _tar_bytes([("file", "x", b"1")])
+    paths = []
+    for dry_run in (True, False):
+        with open_archive(io.BytesIO(archive)) as reader:
+            (result,) = reader.extract_all("OUT/a/../../out", dry_run=dry_run).results
+        paths.append(str(result.path))
+    assert paths == [str(tmp_path.resolve() / "out" / "x")] * 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the walk is the POSIX one")
+def test_the_destination_check_costs_the_same_per_folder_on_a_deep_path(
+    tmp_path: Path,
+) -> None:
+    deep = tmp_path.resolve().joinpath(*"d" * 200)
+    deep.mkdir(parents=True)
+    calls = 0
+
+    def count(_frame: Any, event: str, _arg: Any) -> None:
+        nonlocal calls
+        calls += event in ("call", "c_call")
+
+    with collector_paused():
+        profiler = sys.getprofile()
+        sys.setprofile(count)
+        try:
+            assert not resolves_through_itself(deep)
+        finally:
+            sys.setprofile(profiler)
+    assert calls < 60 * len(deep.parts)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the walk is the POSIX one")
+@pytest.mark.parametrize("folds", [False, True])
+def test_the_destination_check_compares_directories_not_spellings(
+    tmp_path: Path, folds: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``OUT/L`` is a link to ``out``. Where the volume folds case, ``OUT`` is ``out``
+    and the link is inside the destination; elsewhere they are two directories. The
+    folding is modeled, so both run on any system."""
+    root = tmp_path.resolve() / "case"
+    (root / "out").mkdir(parents=True)
+    holder = root / "out"
+    if not folds:
+        if (root / "OUT").exists():
+            pytest.skip("the filesystem folds case")
+        holder = root / "OUT"
+        holder.mkdir()
+    (holder / "L").symlink_to(root / "out", target_is_directory=True)
+    if folds:
+        _model_case_folding(monkeypatch)
+    assert resolves_through_itself(root / "OUT" / "L") is folds

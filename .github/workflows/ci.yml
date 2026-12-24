@@ -169,12 +169,9 @@ jobs:
     runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
     # Backstop for a hang outside a test (install/sync). A hung *test* fails much sooner via
     # pytest's per-test --timeout; this just bounds the whole job so it can't run for hours.
-    # Windows gets 30: on 2026-11-16 the 3.15 [all] job here took 15m34s in all, and
-    # the 3.11 [all] test step in `test-daily` alone took 18m47s, so that job hit a
-    # 20-minute limit. Linux gets 30 too: on 2026-12-10 the ubuntu 3.15 [all] coverage
-    # leg's test step took 16m58s on a slow runner (13 to 16 minutes for the whole job
-    # on the runs before), and the job hit a 20-minute limit in the property-safety
-    # step after every test had passed.
+    # 30: on 2026-12-10 the ubuntu 3.15 [all] coverage leg's test step took 16m58s on a
+    # slow runner (13 to 16 minutes for the whole job on the runs before), and the job hit
+    # a 20-minute limit in the property-safety step after every test had passed.
     timeout-minutes: 30
     # The full-suite pytest steps below run on all cores (`-n auto`, pytest-xdist): 4
     # vCPUs on Linux and Windows, 3 on macOS. Measured 2026-10-02 on 4 cores, 3.11: 13m15s
@@ -656,7 +653,12 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
     runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
-    timeout-minutes: 30 # see `test`
+    # 45 for Windows: between 2026-12-14 and 24 its 3.15 leg took 25 minutes (median of
+    # 122 passing runs) and up to 29.9, and on 2026-12-24 a 30-minute limit cut one off
+    # after its main test step had passed in 28. The runners differ that much: about the
+    # same tests took 16 minutes there on the same day. A merge group usually
+    # waits longer for the macOS leg in `test-queue` (36 minutes, median).
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 45 || 30 }}
     env: *test-env
     strategy:
       fail-fast: false

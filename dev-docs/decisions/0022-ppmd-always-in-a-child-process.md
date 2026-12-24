@@ -13,6 +13,11 @@
   tied it to decoding in this process, no longer fit. The text below keeps the old
   spelling where it records what existed on 2026-10-20.
 
+- **Amended (2026-12-22):** the decision is about pyppmd. Where archivey-speedups is
+  installed, its Rust PPMd decoder reads every member instead, in this process under the
+  default ([`codec-kernels.md`](../topics/codec-kernels.md) §2.6). Without it,
+  everything below still holds.
+
 ## Context
 
 pyppmd, the only PPMd decoder for Python, has a known issue that can kill the whole
