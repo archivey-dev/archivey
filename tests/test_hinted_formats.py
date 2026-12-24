@@ -574,10 +574,11 @@ def test_the_package_s_check_tells_the_narrower_format(
         assert archive.read("a") == b"package"
 
 
+@pytest.mark.parametrize("error", ["KeyError", "FileNotFoundError"])
 def test_a_check_that_fails_says_no(
-    site: Path, caplog: pytest.LogCaptureFixture
+    site: Path, caplog: pytest.LogCaptureFixture, error: str
 ) -> None:
-    _install_refining(site, PKG.replace("return peek", "raise KeyError(peek)\n    #"))
+    _install_refining(site, PKG.replace("return peek", f"raise {error}(peek)\n    #"))
     with caplog.at_level("WARNING", logger="archivey.detection"):
         assert detect_format(io.BytesIO(PACKAGE_DATA)).format == ZOO
     assert "zoo_plugin.pkg:is_package" in caplog.text
