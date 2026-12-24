@@ -72,7 +72,9 @@ class _FailsOnce(io.RawIOBase):
         if number == self.fail_at:
             self.failed = True
             raise OSError("transient")
-        return self._inner.readinto(memoryview(b)[: self._step])
+        # Released here: PyPy frees a view later, and ``b`` cannot be resized until then.
+        with memoryview(b) as view, view[: self._step] as head:
+            return self._inner.readinto(head)
 
 
 @functools.cache
