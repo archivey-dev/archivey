@@ -236,10 +236,10 @@ archive needs the members before the one read, as in any solid archive. The [RAR
 development docs](https://github.com/archivey-dev/archivey/blob/main/dev-docs/formats/rar.md) say
 what each temporary file holds.
 
-`SpoolLimits.max_bytes` (default 1 GiB) caps each copy, and a remote archive has no way around
-it: an archive opened from a local path reads a large member in place, but a remote one can't.
-So a member whose packed bytes pass the limit, or in a solid archive the part of the stream up
-to that member, raises `ResourceLimitError`. Raising the limit lets archivey read it.
+`SpoolLimits.max_bytes` (default 1 GiB) caps each copy. With `unrar` 7.00 or later, a member that
+doesn't fit is written a piece at a time instead, so it still reads. With an older `unrar`, a member
+whose packed bytes pass the limit, or in a solid archive the part of the stream up to that member,
+raises `ResourceLimitError`, and raising the limit lets archivey read it.
 
 ## If the remote file changes
 
@@ -251,14 +251,18 @@ If the new file is shorter, a request past its end comes back short, and archive
 `SourceChangedError`, a `ReadError`. It isn't damage, so it isn't a `CorruptionError`: opening the
 archive again reads the new file. Over HTTP, an answer that names the file's size and names a size
 other than the one seen at open raises `SourceChangedError` too, so a longer file is usually caught
-there. If the new file is the same length, nothing in the requests shows the change, and on other
-stores neither does a longer one. Members with a checksum are still checked as they're read, so
-changed bytes there most often raise `CorruptionError`, but bytes with no checksum, such as an
-index, may be read from the new file with no error.
+there. Most HTTP servers also send an `ETag` or a `Last-Modified` header with each answer. When both
+differ from the first ones, or the only one sent does, archivey raises `SourceChangedError`, so it
+catches a new file of the same length too. If the server redirects to another address, archivey may
+have nothing to compare, and a new file can be missed. Without those headers, and on other stores,
+nothing in the requests shows a new file of the same length, and on other stores neither does a
+longer one. Members with a checksum are still checked as they're read, so changed bytes there most
+often raise `CorruptionError`, but bytes with no checksum, such as an index, may be read from the
+new file with no error.
 
-Archivey says so at open, with the diagnostic `SOURCE_CHANGE_UNDETECTABLE`. Its context names the
-store's protocol and why the reads aren't guarded. It is advisory: it describes how the archive
-arrives, not the archive, so `DiagnosticPolicy.STRICT` doesn't turn it into an error
+Archivey says at open that it can't tell, with the diagnostic `SOURCE_CHANGE_UNDETECTABLE`. Its
+context names the store's protocol and why the reads aren't guarded. It is advisory: it describes
+how the archive arrives, not the archive, so `DiagnosticPolicy.STRICT` doesn't turn it into an error
 ([Diagnostics](errors-and-diagnostics.md#diagnostics)). If you need the guarantee, read from a
 store or a URL that can't change under you, such as an object version, or copy the file before
 opening it.

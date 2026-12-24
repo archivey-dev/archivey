@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import struct
 import zlib
 
+from archivey import open_archive
+from archivey.internal.backends.rar.headers import RarMemberInfo
 from archivey.internal.backends.rar.rar5 import load_vint
 
 
@@ -41,6 +44,37 @@ def flag_size_unknown(
         if block_type == 5:  # end of archive
             break
         pos = body_at + size + data_size
+    return bytes(out)
+
+
+def member_infos(data: bytes, password: str) -> list[RarMemberInfo]:
+    """The parsed header of each member of the archive ``data``."""
+    with open_archive(io.BytesIO(data), password=password) as reader:
+        raws = [member._raw for member in reader.members()]
+    infos = [raw for raw in raws if isinstance(raw, RarMemberInfo)]
+    assert len(infos) == len(raws)
+    return infos
+
+
+def replace_password_checks(
+    data: bytes, password: str, check: bytes | None = None, *, only: int | None = None
+) -> bytes:
+    """``data`` (RAR5, ``-p``) with the 12-byte PswCheck of each member, or only of
+    the one at index ``only``, set to ``check``, and each header CRC redone.
+
+    Without ``check``, one bit of its checksum is flipped: ``unrar`` then ignores the
+    check, as for a record that has none, and still reads the member."""
+    out = bytearray(data)
+    for index, info in enumerate(member_infos(data, password)):
+        if only not in (None, index):
+            continue
+        assert info.file_encryption is not None
+        old = info.file_encryption.check_value
+        assert old is not None and len(old) == 12
+        start, end = info.header_offset, info.header_offset + info.header_size
+        at = out.index(old, start, end)
+        out[at : at + 12] = old[:11] + bytes([old[11] ^ 1]) if check is None else check
+        out[start : start + 4] = zlib.crc32(out[start + 4 : end]).to_bytes(4, "little")
     return bytes(out)
 
 

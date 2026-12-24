@@ -11,6 +11,7 @@ pytest.importorskip("fsspec")
 
 from benchmarks.remote import (
     GATED_FORMATS,
+    OPERATIONS,
     PLANNER_MODE,
     PLANNER_TEST_CONSTANTS,
     REMOTE_BASELINE,
@@ -47,6 +48,19 @@ def test_remote_requests_match_the_baseline():
     results = run_cases()
     assert {r.format for r in results} >= GATED_FORMATS
     assert check_against_baseline(results, baseline) == []
+
+
+def test_http_asks_for_the_ranges_the_planner_asks_for():
+    """The counts above come from an in-process file system. Through fsspec's real
+    HTTP file system, a server sees the same ranges in the same order."""
+    pytest.importorskip("aiohttp")
+    from benchmarks.remote_http import compare_cases
+
+    # One format shows a range split or widened on the way; the script runs the rest,
+    # too slow here under coverage.
+    ran, failures = compare_cases(formats={"zip_stored"})
+    assert failures == []
+    assert ran == len(OPERATIONS) - 1  # all but ``threads``
 
 
 def _result(
