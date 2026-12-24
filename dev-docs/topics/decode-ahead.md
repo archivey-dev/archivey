@@ -73,7 +73,6 @@ the bytes read so far are the ratio guard's denominator there. Not under
 
 ## 4. Open questions
 
-- The name and shape of the setting.
 - Members under 1 MiB gain nothing. Several could share one unit, which decodes them in one
   step.
 - BCJ-filtered 7z folders, bzip2 members and compressed TARs have independent parts too.
