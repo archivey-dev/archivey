@@ -120,7 +120,7 @@ _SALVAGING = [
     (_bz2, "bz2"),
     (_xz, "xz"),
 ]
-_SALVAGING_IDS = [suffix for _, suffix in _SALVAGING]
+_SALVAGING_IDS = [make.__name__.strip("_") for make, _ in _SALVAGING]
 
 
 def _listing(path: Path, **kwargs: object) -> list[tuple[object, ...]]:
