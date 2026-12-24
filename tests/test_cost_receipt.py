@@ -4,8 +4,8 @@ One parametrized test that opens a small archive of every backend from a seekabl
 source and asserts the full cost receipt — the three orthogonal axes (listing / access /
 stream capability) plus ``solid_block_count`` and ``notes``. The per-format test modules
 each assert their own cost in passing; this is the single authoritative table that pins
-the values side by side so a backend can't silently drift from the ``access-mode-and-cost``
-model.
+the values side by side so a backend can't silently drift from the
+``topics/access-modes.md`` model.
 """
 
 from __future__ import annotations

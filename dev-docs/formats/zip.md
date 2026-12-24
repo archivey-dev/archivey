@@ -32,7 +32,8 @@ keeping. This section covers four topics only: the order members are listed in, 
 whose local header disagrees with its central directory entry, encrypted members, and
 damaged directories and end records (a missing end record is still in the spec). The
 contract for these is the rows and the exact rules a row links to by name: [Password
-rules](#password-rules) and [Directory rules](#directory-rules). The `format-zip` spec
+rules](#password-rules), [Directory rules](#directory-rules) and [End record
+rules](#end-record-rules). The `format-zip` spec
 holds the rest of the ZIP contract. Rows also promised in the public docs
 (`docs/opening.md` §"Members with the same name", and the `DiagnosticCode` and
 `ARCHIVE_INTEGRITY_CODES` reference; `docs/formats.md`, ZIP;
@@ -82,7 +83,8 @@ streaming read of a file, and a read from a pipe.
 | A member whose local header offset points past the file's end, before its start, or at a header that the file's end cuts, lists. Opening it raises `CorruptionError`, never `TruncatedError`. When the archive lost its first bytes, the message says how many seem to be missing | The directory comes after every local header, so the offset is wrong; the file is not cut. The other members read (DR-2) |
 | When bytes were lost from the middle of the archive, or added there, a file read and a pipe write the same members: those after the change, and those before it that [Directory rules](#directory-rules) 5 and 6 find at their stored offset. A file or link found that way reports `MEMBER_LOCAL_HEADER_DIFFERS` (`field="offset"`) at its first open, which `STRICT` refuses | The members on both sides of the change are whole. The report says that the archive is not as it was written (DR-3) |
 | An entry count in the end record that differs from the entries in the directory, or an archive comment length that runs past the file's end, is reported as `ARCHIVE_EOF_MARKER_MISSING` after the last member. The archive lists and reads, and `STRICT` refuses it. A count in a classic record is compared modulo 65 536 | unzip and 7-Zip also read every member and then complain (DR-6). Old versions of 7-Zip stored only the low 16 bits of a larger count, and those archives are whole |
-| The end record is the last end-record signature in the searched tail, also when that signature is inside the archive comment: the archive then lists as empty, with `EMPTY_ARCHIVE` | To be changed (maintainer, 2026-12-23; PR #2278 makes the change): a comment must not hide the members. Until then the row says what archivey does |
+| A comment that holds an end record does not hide the members: an end record inside the comment is not the archive's. When two records can both be read, the one not used is reported as `ARCHIVE_STRUCTURE_INCONSISTENT`, which `STRICT` refuses. The [End record rules](#end-record-rules) say how the record is found, and name two shapes that are not detected | Info-ZIP `unzip` and `zipfile` take the last one, and see an empty archive or another one (DR-3) |
+| A digital signature record (`PK\x05\x05`) between the directory and the end record is passed over. It is not checked | It belongs to the format (APPNOTE 4.3.13), and no member is behind it |
 | The archive ends where its end record's comment ends. A non-zero byte after that is reported once, as `ARCHIVE_TRAILING_DATA` with the byte's offset past the end, and `STRICT` refuses it. Zeros there, and any bytes inside the declared comment, are silent. The certificate of a signed Windows program is not data after the archive | The shared rule of DR-3 |
 | Bytes after the archive, however many, do not stop it from opening. When they hide the end record from the search in the file's tail, a file read walks the local headers to it, decoding nothing and counting each one against `max_members` | A tail costs a warning, not the archive. The walk is bounded as a listing is (DR-9) |
 | When the ZIP64 end record cannot be used and the classic one is complete, every read uses the classic one and reports `ARCHIVE_EOF_MARKER_MISSING` ([Directory rules](#directory-rules) 7). Otherwise every read gives the members that the local headers hold and then raises | The classic record holds the same facts when none of its fields defers to the ZIP64 one, so nothing is guessed |
@@ -363,6 +365,34 @@ numbered rule is a promise.
    the member's name is at the new offset, before the directory. The directory's own
    offset is corrected the same way. An offset that fails this stays as stored, and its
    member fails as it would without the rule.
+
+#### End record rules
+
+These rules are part of the guarantee about a comment that holds an end record: each
+numbered rule is a promise, outside the two shapes named after them.
+
+1. The end record is the last one in the last 65 558 bytes of the file, unless that one
+   lies in the comment that an earlier end record declares and the earlier one names a
+   directory. Then the earlier one is the archive's, also when its comment runs past the
+   end of the file.
+2. An end record that lies inside the archive that a later one names is in a member's
+   data, and does not win over the later one.
+3. Where the bytes do not show whether a record is in a comment, or is the archive's own
+   and the earlier one is in a member's data, the end record is found from the members.
+4. When both records can be read, one `ARCHIVE_STRUCTURE_INCONSISTENT` is reported
+   (`structure="end_record"`, `offset` where the one not used is). So it is when the
+   later one names no directory but its own comment ends where the file does. A file
+   read also reports a record in a member's data whose comment would hold the record
+   taken. Text in a comment that only has the signature is not reported.
+5. The search spends at most 32 reads on checking earlier records. Past that, the end
+   record is found from the members, at most 32 records of its comment are checked, and
+   a comment that holds more is reported.
+
+Two shapes are not detected today, and are read with no report. They are limits, not
+promises ([§5](#5-sharp-edges)): an archive inside the comment that ends where the
+file does and whose offsets count from the start of the file; and, when the archive's
+own record is damaged, a crafted record in a member's data, or an archive inside the
+comment.
 
 #### How the walk applies the directory rules
 
@@ -679,6 +709,34 @@ its findings after the last member. The count is the ZIP64 record's when there i
 Current 7-Zip accepts a count modulo 65 536 too, with a "16-bit overflow" note
 (`ZipIn.cpp`). Info-ZIP unzip warns or errors on each finding and 7-Zip says "Headers
 Error", after testing every member.
+
+**An end record inside the comment is the comment's** ([End record
+rules](#end-record-rules)), as in 7-Zip. Info-ZIP unzip and stdlib take the last one, so
+a comment holding 22 bytes of an empty end record hides every member from them. The
+archive's own record can be damaged too, and then a record in a member's data covers it
+as the archive's record covers one in its comment. The bytes show that a covered record
+is in a comment when an archive starts where it says, or, when it names no directory,
+when the covering record's archive starts at byte 0. Going from the members instead
+reads every member's header; an archive behind a stub whose comment holds the signature
+opens that way.
+
+The first undetected shape is the price of the cheap open: a record that ends the file
+and describes an archive that fills it is taken without reading the window, and most
+files are one, so an open costs one small read. Rule 4 reports the record in a member's
+data because the span of an archive is only what its record claims, and one in a comment
+can claim to reach back over the archive's own record. A stored ZIP is silent, because
+its record's comment ends inside the member. A read from a pipe is past the members when
+it looks, so it reports only records in the comment. 0xFFFF in a disk or count field
+with no ZIP64 record is taken as it is, in this check as in the read. A ZIP64 locator
+with no ZIP64 record right before it or where it points claims no span. Only a crafted
+comment or stub reaches the bound of rule 5 (`_MAX_RECORD_CHECK_READS`).
+
+**A digital signature record is passed over.** APPNOTE 4.3.13 puts it (`PK\x05\x05`, a
+length and the data) between the directory's headers and the end records. The
+directory's size may count it or not: the walk stops at a record that ends exactly where
+the directory does (in an archive with no members, that record is the whole directory),
+and a record the size leaves out is found from the end records when no central header is
+where the directory would start. The signature is not checked.
 
 #### 2.2.2 From a pipe: the forward pass
 
@@ -1527,7 +1585,9 @@ ours.
 | After a forward seek in a STORED ZipCrypto member, no CRC checks it, and a wrong password that passed the check byte goes unnoticed | **format** / **archivey** | The CRC is the only content check ZipCrypto has, and it covers the plaintext in order. A seek back keeps it, and so does a compressed member's forward seek, whose skipped bytes the verifier reads and hashes (ADR 0014, since 2026-10-10). A STORED member's forward seek jumps, so a read past it gives the CRC up and returns whatever the key produced. `ENCRYPTED_MEMBER_UNVERIFIED` (`reason="seek"`) says so on close when only the check byte vouched for the password (§2.3). WinZip AES keeps its HMAC across seeks |
 | A ZIP over 4 GiB written without ZIP64 (macOS Archive Utility) reads, with an `ARCHIVE_OFFSET_WRAPPED` per corrected offset (advisory: macOS writes and reads them by default, so `STRICT` reads them too) | **format** | The writer stores offsets modulo 2³². The walk adds 2³² to an offset below the furthest end of the members before it and keeps it only when a local header with the member's name is there (§3) |
 | A large deflated member of a macOS ZIP can list with `size=None` until it is read | **format** | Archive Utility stores sizes modulo 2³² and records the real size nowhere. Deflate's ratio settles it for members under about 4.16 MB compressed; for larger ones, `extra["size_mod_2_32"]` holds the stored one and a read to the end fills `size` in after the length and CRC-32 checks (§3). Members without the writer's fingerprint keep their stored sizes |
-| A ZIP with a digital signature record (`PK\x05\x05`, APPNOTE 4.3.13) between its directory and its end record is refused with `CorruptionError` ("Bad magic number") | **archivey** | The end record's directory size and offset do not count the record, so its bytes shift where the directory is taken to start, the way prepended data does. stdlib `zipfile` refuses it the same way, and a read from a pipe matches the file read. Few writers produce the record; reading past it is not planned |
+| An archive inside another ZIP's comment is the one listed when its writer moved its offsets to count from the outer file's start, and nothing reports the outer one | **archivey** | Its end record then ends the file and describes an archive that fills it, the shape of an ordinary ZIP, which opens with one small read; telling the two apart would cost every open another request on a remote source. stdlib and Info-ZIP `unzip` list the same archive, 7-Zip the outer one. No known writer makes it. With a comment of its own after it, the inner archive is still the one listed, and the outer one is reported. An end record in a comment that claims, in another way, to reach back over the archive's own record is listed too, and the archive's own is reported (§2.2.1) |
+| When the archive's own end record has a damaged directory size and a comment that does not end where the file does, a crafted end record in a member's data that claims an archive from the start of the file, or an archive inside the comment, is the one read, and nothing reports it | **archivey** | The bytes at the end of the file then look the same as an archive whose comment holds the text `PK\x05\x06`, or as a self-extractor whose program holds it. Both are ordinary, and going over the members for each of them would be the only way to tell |
+| A digital signature record that the directory's size does not count, in an archive with ZIP64 end records, is `CorruptionError` | **archivey** | The ZIP64 record is checked, as stdlib checks it, to sit where the directory's size and offset end, and the signature lies between. With the record counted in the size, or without ZIP64, the archive reads (§2.2.1). The signature is never verified |
 | A prefixed ZIP behind bytes that look like neither an executable nor a script is not detected, though it opens with `format=ZIP` | **archivey** | The tail probe is designed and unshipped (§2.1) |
 | An LZMA member 7-Zip wrote with `-mm=LZMA:lc=8` (any `lc + lp` over 4) raises `UnsupportedFeatureError`, though 7-Zip reads it | **library** | The member is valid: the format allows `lc + lp` up to 12 and 7-Zip decodes it. liblzma, which stdlib `lzma` wraps, decodes `lc + lp` up to 4 only (`LZMA_LCLP_MAX`) and fails the rest with `LZMAError: Internal error`. Left unsupported by maintainer decision, 2026-10-08, revisited 2026-11-11: an own decoder after 0.4.0 (§6). 7z members behave the same ([`7z.md`](7z.md) §5) |
 | A ZIP missing its first bytes lists every member, reads the members whose local headers survive, and raises `CorruptionError` for each member whose header was cut, saying how many bytes the archive seems to be missing | **format** | The central directory still names every member, but its offsets count from the lost start, so the first local headers fall before byte 0; the directory holds no copy of the lost bytes, so nothing recovers them. The number is `-EndRecord.base`, one for the whole archive. A directory offset or size field that is too large gives the same shape with nothing missing, so the message says "seems". Found in real files (a backup-drive scan, [§4](../investigations/2026-10-backup-scan.md)); `unzip` reports "missing N bytes in zipfile" and then fails every member |
