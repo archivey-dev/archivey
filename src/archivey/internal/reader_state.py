@@ -530,11 +530,6 @@ class ReaderState:
         """The active reader-wide pass, as a tuple of zero or one."""
         return () if self._root is None else (self._root,)
 
-    def _executing_pass_locked(self) -> OperationToken | None:
-        """The active pass if it is not suspended at a yield."""
-        root = self._root
-        return root if root is not None and not root.suspended else None
-
     def set_suspended(self, token: OperationToken, suspended: bool) -> None:
         """Mark a generator-held pass as suspended at a yield, or running again.
 

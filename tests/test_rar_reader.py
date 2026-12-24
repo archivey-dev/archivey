@@ -4177,9 +4177,9 @@ def test_rarlab_unrar_at_or_above_floor_is_accepted(
     assert runs == [1]
     key = os.path.abspath(str(fake))
     cached = rar_unrar._cached_unrar[key]
-    assert cached.is_rarlab is True
+    assert cached.banner.is_rarlab is True
     major, minor = (int(p) for p in version_text.split("."))
-    assert cached.version == (major, minor)
+    assert cached.banner.version == (major, minor)
 
 
 def test_rarlab_unrar_below_floor_is_rejected_and_cached(
@@ -4205,8 +4205,8 @@ def test_rarlab_unrar_below_floor_is_rejected_and_cached(
     assert runs == [1]
     key = os.path.abspath(str(fake))
     cached = rar_unrar._cached_unrar[key]
-    assert cached.is_rarlab is True
-    assert cached.version == (5, 91)
+    assert cached.banner.is_rarlab is True
+    assert cached.banner.version == (5, 91)
 
 
 def test_unparseable_rarlab_banner_is_rejected_and_cached(
@@ -4237,8 +4237,8 @@ def test_unparseable_rarlab_banner_is_rejected_and_cached(
     assert runs == [1]
     key = os.path.abspath(str(fake))
     cached = rar_unrar._cached_unrar[key]
-    assert cached.is_rarlab is True
-    assert cached.version is None
+    assert cached.banner.is_rarlab is True
+    assert cached.banner.version is None
 
 
 def test_overlong_banner_version_is_package_not_installed(
