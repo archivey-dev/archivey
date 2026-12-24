@@ -15,7 +15,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from hypothesis import given, settings, strategies as st
 
 from archivey.internal import spellings
 from archivey.internal.filters import folded_name
@@ -93,28 +92,33 @@ _NAMES = [
 ]
 
 
-@settings(max_examples=300, deadline=None)
-@given(
-    rule=st.sampled_from(sorted(_RULES)),
-    steps=st.lists(
-        st.tuples(st.sampled_from(["write", "remove"]), st.sampled_from(_NAMES)),
-        max_size=25,
-    ),
-)
-def test_every_name_of_an_entry_gets_the_spelling_it_was_written_under(
-    rule: str, steps: list[tuple[str, str]]
-) -> None:
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        disk = _Disk(monkeypatch, rule)
-        for step, name in steps:
-            if step == "remove":
-                disk.entries.pop(disk.rule(name), None)
-                continue
-            settled = disk.write(name)
-            # The run's spelling reaches the entry the member asked for ...
-            assert disk.rule(settled) == disk.rule(name)
-            # ... and is the one the entry was written under.
-            assert settled == disk.entries[disk.rule(name)]
+def test_every_name_of_an_entry_gets_the_spelling_it_was_written_under() -> None:
+    # A dev dependency, and the free-threaded legs run without it.
+    pytest.importorskip("hypothesis")
+    from hypothesis import given, settings, strategies as st
+
+    @settings(max_examples=300, deadline=None)
+    @given(
+        rule=st.sampled_from(sorted(_RULES)),
+        steps=st.lists(
+            st.tuples(st.sampled_from(["write", "remove"]), st.sampled_from(_NAMES)),
+            max_size=25,
+        ),
+    )
+    def check(rule: str, steps: list[tuple[str, str]]) -> None:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            disk = _Disk(monkeypatch, rule)
+            for step, name in steps:
+                if step == "remove":
+                    disk.entries.pop(disk.rule(name), None)
+                    continue
+                settled = disk.write(name)
+                # The run's spelling reaches the entry the member asked for ...
+                assert disk.rule(settled) == disk.rule(name)
+                # ... and is the one the entry was written under.
+                assert settled == disk.entries[disk.rule(name)]
+
+    check()
 
 
 def test_an_accent_is_joined_beside_a_name_kept_apart_by_case(
