@@ -207,8 +207,7 @@ def test_dry_run_changes_nothing(capsys: pytest.CaptureFixture[str]) -> None:
 def test_the_pull_requests_have_titles_the_title_check_accepts(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The commit subject too: GitHub's squash takes it when a pull request has one
-    commit."""
+    """The commit subject too, so that it reads like its pull request."""
     title_check = ROOT / "scripts" / "review" / "pr_title.py"
     for args in (["start", "0.9.9"], ["finish", "0.9.9.dev0"]):
         capsys.readouterr()

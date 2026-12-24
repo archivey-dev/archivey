@@ -837,7 +837,8 @@ class ArchiveEofContext(_JsonSafeContext):
       CPIO trailer, ``"lha"`` for an LHA archive's end byte, ``"arj"`` for an ARJ
       archive's end header (where the scan covers 64 KiB and also allows the DOS
       end-of-file byte 0x1A), ``"cab"`` for the end a cabinet's header declares (a
-      signature the header places after it is skipped), ``"xar"`` for the furthest byte
+      signature the header places after it is skipped, and so is the rest of a Windows
+      program the cabinet is stored in), ``"xar"`` for the furthest byte
       a XAR or ``.pkg`` table of contents names (a stapled notarization ticket is
       skipped) and ``"dmg"`` for the end of an encrypted DMG image's last
       encrypted block; a format plugin names its own format. ``observed_bytes`` is that
@@ -1549,10 +1550,11 @@ class NameDuplicateContext(_JsonSafeContext):
 @dataclass(frozen=True)
 class UnexpectedNameDuplicateContext(_JsonSafeContext):
     """A member has the name of an earlier member in a format whose layout gives no
-    way to repeat a name, so no writer produced it (``MEMBER_NAME_DUPLICATE_UNEXPECTED``).
+    meaning to a repeated name (``MEMBER_NAME_DUPLICATE_UNEXPECTED``).
 
-    ``format`` names the format whose rule it breaks (``"cab"`` or ``"xar"``). Names are
-    compared after normalization, as the listing presents them. The member also reports
+    ``format`` names the format whose rule it breaks (``"cab"`` or ``"xar"``). A XAR's
+    names are compared after normalization, as the listing presents them, and a
+    cabinet's by their stored bytes. The member also reports
     ``MEMBER_NAME_DUPLICATE`` with :class:`NameDuplicateContext`, which names the
     earlier member; this code adds that the format allows no repeat, and
     ``DiagnosticPolicy.STRICT`` raises on it.
@@ -2051,8 +2053,8 @@ The ``raise_on`` set of ``DiagnosticPolicy.STRICT``. Twenty-seven codes are deli
   another tool will extract: ``DiagnosticPolicy(raise_on=...)`` with them, or
   ``DiagnosticPolicy.PEDANTIC``, refuses what other readers may read otherwise.
   Their sibling ``MEMBER_NAME_DUPLICATE_UNEXPECTED`` is **in** the set: it reports a
-  repeated name only in a format with no way to repeat one (CAB), where no writer
-  makes the shape (maintainer, 2026-11-11).
+  repeated name only in a format that gives one no meaning (CAB, XAR), where no known
+  writer makes the shape (maintainer, 2026-11-11).
 - ``MEMBER_FOUND_BY_SCAN``, ``MEMBER_NAME_UNKNOWN``, ``MEMBER_HIDDEN``,
   ``ARCHIVE_REGION_SKIPPED`` and ``SALVAGE_UNAVAILABLE`` — recorded only when the caller
   turned salvage on, which lists past damage, and what an index leaves out, on purpose.
