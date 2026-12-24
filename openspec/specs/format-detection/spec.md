@@ -1060,10 +1060,10 @@ it holds.
 No decompression beyond today's bounded prefix is required for the first-block check.
 
 This requirement is about *soundness*, not tuning: it MUST NOT reject any complete valid
-stream, so the real-stream corpus in `testing-contract` is the binding constraint.
-Probe-parameter tuning (larger prefix, minimum decoded output, WBITS whitelists) SHALL
-NOT be used in its place — each was measured to trade false positives for false negatives
-roughly one-for-one, or to reject real `.br` files.
+stream, so the real-stream corpus in `dev-docs/topics/testing.md` is the binding
+constraint. Probe-parameter tuning (larger prefix, minimum decoded output, WBITS
+whitelists) SHALL NOT be used in its place — each was measured to trade false positives
+for false negatives roughly one-for-one, or to reject real `.br` files.
 
 That distinction — a threshold traded against a false-positive rate, versus a check the
 format's own framing already implies — is what *Executable-looking prefixes must not

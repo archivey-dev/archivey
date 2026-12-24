@@ -1,7 +1,7 @@
 """Safe-extraction tests: universal filters, policy transforms, BombTracker, and the
 ExtractionCoordinator across ZIP / TAR / directory backends.
 
-Covers the ``safe-extraction`` capability and the ``testing-contract`` adversarial
+Covers the ``safe-extraction`` capability and the ``topics/testing.md`` adversarial
 scenarios (path traversal, symlink escape, zip bomb, entry-count bomb).
 """
 
@@ -153,7 +153,7 @@ def _write_zip(path: Path, entries: dict[str, bytes], mode: int | None = None) -
 
 
 # ---------------------------------------------------------------------------
-# check_universal — universal path-safety (task 1.4 / testing-contract)
+# check_universal — universal path-safety (task 1.4 / topics/testing.md)
 # ---------------------------------------------------------------------------
 
 

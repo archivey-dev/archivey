@@ -4,7 +4,7 @@ Each :class:`CorpusEntry` describes an archive's contents *independently of any
 format*: the members with their expected properties, plus which formats the entry is
 built in. The conformance sweep (``test_corpus_sweep.py``) parametrizes over
 (entry × format) and asserts the open/list/extract contract for every implemented
-backend — the cross-format regression net (see ``testing-contract``: corpus
+backend — the cross-format regression net (see ``topics/testing.md``: corpus
 conformance sweep).
 
 The shapes are ported from the DEV declarative corpus (``archivey-dev``

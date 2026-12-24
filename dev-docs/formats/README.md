@@ -60,6 +60,8 @@ Topics:
   `except Exception` is right in `src/`, and which shape it takes.
 - [`process-isolation.md`](../topics/process-isolation.md) — which native decoders run
   in a child process, how the children are reused, and what a caller sees when one dies.
+- [`testing.md`](../topics/testing.md) — what the test suite must cover, layer by layer.
+- [`docs-site.md`](../topics/docs-site.md) — the rules and checks of the user docs site.
 - [`verification.md`](../topics/verification.md) — what `verified` and `verifiable` mean,
   which check raises them in each format, and how `verify()` and `verify_all()` behave.
 - [`codec-kernels.md`](../topics/codec-kernels.md) — the archivey-speedups Rust kernels,

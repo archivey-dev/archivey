@@ -1484,7 +1484,7 @@ def test_padded_tar_eof_no_false_positive(caplog: pytest.LogCaptureFixture) -> N
 
 
 # ---------------------------------------------------------------------------
-# Corrupt / truncated input (per-format slice of testing-contract).
+# Corrupt / truncated input (per-format slice of topics/testing.md).
 # ---------------------------------------------------------------------------
 
 
