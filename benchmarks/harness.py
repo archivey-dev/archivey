@@ -965,10 +965,10 @@ def run_cases(
     )
 
     # --- unix-compress (.Z) single-file: the Python LZW decoder of
-    # archivey-legacy-formats ---
-    # No stdlib peer, and a C decoder (ncompress) would sit far past the wall ceiling,
-    # so these rows carry wall time and structure only. The zero run builds dictionary
-    # entries longer than the flat-entry cap, so it times the linked-entry path.
+    # archivey-legacy-formats --- No stdlib peer, and a C decoder (ncompress) would sit
+    # far past the wall ceiling, so these rows carry wall time and structure only. The
+    # zero run builds dictionary entries longer than the flat-entry cap, so it times the
+    # linked-entry path.
     for z_case, z_path in (
         ("z_text_read_all", fixtures.unix_compress_text_path),
         ("z_zeros_read_all", fixtures.unix_compress_zeros_path),

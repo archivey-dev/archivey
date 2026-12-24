@@ -138,7 +138,8 @@ def test_every_hinted_format_has_a_package_here() -> None:
 
 def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
     """The format table is that place, with the deprecated constants and the ``Codec``
-    keys of its codec rows (``base.py``). A second one (a list of containers, a check
+    keys of its codec rows (``base.py``). ``core.py`` knows that a CAB can be a set of
+    cabinets, which no package can say yet. Any other (a list of containers, a check
     on a name) would be a rule no other plugin gets."""
     names = {hint.format.container.value for hint in HINTED_FORMATS}
     names |= {row.stream.value for row in CORE_CODECS if row.package and row.stream}
@@ -152,7 +153,12 @@ def test_archiveys_source_names_a_moved_format_in_one_place() -> None:
                 and node.attr in {name.upper() for name in names}
             ):
                 found.append(path.name)
-    assert sorted(set(found)) == ["base.py", "format_table.py", "types.py"]
+    assert sorted(set(found)) == [
+        "base.py",
+        "core.py",
+        "format_table.py",
+        "types.py",
+    ]
 
 
 # -- an archivey without the package ---------------------------------------------------

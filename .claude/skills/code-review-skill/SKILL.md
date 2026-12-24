@@ -88,7 +88,7 @@ arm (`dev-docs/review-eval/results.md`):
 |---|---|---|
 | A code PR, first look (round 1, or a reviewer new to the PR) | [`reference/code-pr.md`](reference/code-pr.md) | Two passes — code cold, then context — and the archivey checklists |
 | A code PR again, after fixes (round 2 on) | [`reference/fix-round.md`](reference/fix-round.md) | Scope is the fix-diff, not the PR: almost every finding after round 1 comes from the previous round's fix |
-| An OpenSpec proposal, delta spec or `design.md` | [`reference/reviewing-proposals.md`](reference/reviewing-proposals.md) | No code tree to read cold, so values first |
+| An OpenSpec proposal or `design.md` | [`reference/reviewing-proposals.md`](reference/reviewing-proposals.md) | No code tree to read cold, so values first |
 | Whole files rather than a diff (a sweep batch) | [`reference/whole-file-sweep.md`](reference/whole-file-sweep.md) | One `SWEPT` marker per file, findings or not |
 | A commissioned `review/` brief | [`reference/deep-reviews.md`](reference/deep-reviews.md) | A different deliverable and a baseline you record yourself |
 
@@ -194,12 +194,14 @@ public API change the body does not declare is 🟡, and a wrong tier line is �
 
 **Authoritative sources — open when a finding touches them:**
 [`VISION.md`](../../../VISION.md) (product tie-breaker),
-[`openspec/specs/`](../../../openspec/specs/) (capability contracts, revisable when wrong),
-[`dev-docs/design-rules.md`](../../../dev-docs/design-rules.md) (the maintainer's recurring
-rulings, written as rules — check one before calling something a maintainer decision),
-[`dev-docs/threat-model.md`](../../../dev-docs/threat-model.md) (the security design: trust
-boundaries and open design gaps), [`review/README.md`](../../../review/README.md)
-(deep-review conventions; open reviews are the top level of `review/`).
+the Guarantees of the [handbook pages](../../../dev-docs/formats/README.md) (the
+contract, revisable when wrong), and `openspec/specs/` for the rules not moved there
+yet, [`dev-docs/design-rules.md`](../../../dev-docs/design-rules.md) (the maintainer's
+recurring rulings, written as rules — check one before calling something a maintainer
+decision), [`dev-docs/threat-model.md`](../../../dev-docs/threat-model.md) (the security
+design: trust boundaries and open design gaps),
+[`review/README.md`](../../../review/README.md) (deep-review conventions; open reviews
+are the top level of `review/`).
 
 **Lessons already written down — read for every format the change touches:** its
 handbook page in [`dev-docs/formats/`](../../../dev-docs/formats/) (§5 Sharp edges,
@@ -406,16 +408,29 @@ index; a thread is ranked by where it sits in the file.
 mail for whoever addresses the PR. Use the canonical decision packet in
 [`dev-docs/pair-workflow.md`](../../../dev-docs/pair-workflow.md) §Decision packet —
 same six fields, same cold-start test. Do not invent a shorter parallel list. List here
-what makes the maintainer merge that the tier script cannot see, which since 2026-12-16
-is: a behaviour or default change users would see, a public concept no merged plan
-settled, a reversed ruling of theirs, a weakened defence the threat model still claims,
-a weakened gate (a job dropped from `CI gate`'s `needs:`), or any other call `AGENTS.md`
-§Decide or ask keeps for the maintainer. A new internal subsystem, a refactor, a process
-or review-rule change is not one: an agent merges those. Put a question here only when
-`AGENTS.md` §Decide or ask keeps it for the maintainer; any other call goes in block 2
-with your recommendation, for the implementer to make and record. Routine
-"please add a test for X" fixes belong in block 2. Nothing to decide → `None.` Do not
-invent filler questions, and do not drop a real decision gap to keep the section empty.
+what needs the maintainer's approval and the tier script cannot see: a behaviour or
+default change users would see, a public concept no merged plan settled, a reversed
+ruling of theirs, a weakened defence the threat model still claims, a weakened gate (a
+job dropped from `CI gate`'s `needs:`), or any other call `AGENTS.md` §Decide or ask
+keeps for the maintainer. A new internal subsystem, a refactor, a process or review-rule
+change is not one: an agent merges those. **A public name, a config default, a behaviour
+change users would notice or a reversed ruling that the maintainer has already approved
+is not one either** (maintainer, 2026-12-22), once the approval has been read at its
+source and covers the change. You read it when it is a comment or review of theirs on
+GitHub with no agent header or footer (`address-review-findings` §1, "Who actually said
+this"), or a plan merged in the repo; name it in block 1. An approval in a chat or on a
+card you cannot open: list the change here in one line instead of the six fields, as
+"approved on <date> in <place>, not opened from here: can an agent that can open it
+confirm on the PR that it covers <change>?" The verdict is `decision`, so the PR stops,
+and that is its question. The maintainer has nothing to answer when an agent does: an
+agent that can open the approval reads it and replies on the PR
+(`address-review-findings` §7), and the next round accepts that reply. A weakened
+defence, a weakened gate and everything else `AGENTS.md` has the maintainer merge stay
+here even when approved. Put a question here only when `AGENTS.md` §Decide or ask keeps
+it for the maintainer; any other call goes in block 2 with your recommendation, for the
+implementer to make and record. Routine "please add a test for X" fixes belong in
+block 2. Nothing to decide → `None.` Do not invent filler questions, and do not drop a
+real decision gap to keep the section empty.
 
 Posting for a split implementor/maintainer workflow: blocks 1–2 go on the PR; if you also
 chat with the maintainer, send **block 3 packets only** unless they ask for the full
@@ -461,8 +476,8 @@ so use these meanings and no others:
 - **✅ Approve** — nothing left to change. Every finding is `DISPROVEN`, already fixed in a
   later commit, or a 💡 / 📚 / 🎉 annotation that carries no action.
 - **✅ Approve, conditional on the listed fixes** — no 🔴 stands, and every remaining 🟡
-  fix is either behaviour-neutral (a docstring, a comment, a spec or doc line, the PR
-  body, a test, a name, a line wrap) or a **local behaviour fix**: you can write the
+  fix is either behaviour-neutral (a docstring, a comment, a handbook or doc line, the
+  PR body, a test, a name, a line wrap) or a **local behaviour fix**: you can write the
   exact change ("raise `X` instead of `Y` at line N", "add `if x is None: raise …`"),
   it stays inside one function, and none of the 🔄 triggers below applies. Any 🟢
   qualifies. Say which IDs the approval is conditioned on, in the heading itself.
@@ -509,7 +524,7 @@ every open thread does (`address-review-findings` §7).
 "✅ Approve, conditional on the listed fixes" and you stop reviewing.** Do not open a
 fourth round to confirm wording changes you already described. Whether it then merges
 follows `AGENTS.md` §Working with the maintainer: an agent merges it once the reviews
-approve and CI is green, unless it makes a change the maintainer keeps. This
+approve and CI is green, unless it needs the maintainer's approval or merge. This
 bounds re-reading, not merging.
 
 This is not a relaxation of the nit rule — the conditioned findings are still posted in
@@ -539,7 +554,7 @@ Pair each finding with a confidence tag — `CONFIRMED` / `PLAUSIBLE` / `DISPROV
 | Label | Archivey examples |
 |-------|-------------------|
 | 🔴 `[blocking]` | Path escape on default extract; catch-all exception translation; core grows a hard dep; unjustified type suppressions; silent solid O(n²) on a common API; deliberate new debt with no recorded decision; public contract change left undocumented *and* undiscussed |
-| 🟡 `[important]` | Dishonest cost signal; format parity hole without docs; missing red-green test for a bugfix; threat-model gap touched but unaddressed; CLI forced to import `internal/`; code contorted to match a questionable spec without raising a revision; non-obvious logic that only makes sense after reading OpenSpec/`design.md`/long PR prose (pass-1 doc debt, `code-pr.md`) |
+| 🟡 `[important]` | Dishonest cost signal; format parity hole without docs; missing red-green test for a bugfix; threat-model gap touched but unaddressed; CLI forced to import `internal/`; code contorted to match a questionable guarantee without raising a revision; non-obvious logic that only makes sense after reading OpenSpec/`design.md`/long PR prose (pass-1 doc debt, `code-pr.md`) |
 | 🟢 `[nit]` | Naming, comment polish, non-user-facing refactor suggestions — *small*, not *optional*: still fixed on this PR (§4) |
 | 💡 / 📚 / 🎉 | Alternatives, teaching notes, praise — non-blocking |
 

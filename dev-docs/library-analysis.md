@@ -369,7 +369,11 @@ last complete code (`TruncatedError` on the next empty `read()`). `ncompress` re
 Deflate64 (a.k.a. Enhanced Deflate, used by some ZIP/7z members) via `inflate64`. The de-facto
 Python implementation (same author as `pyppmd`/`py7zr`); no real alternative. `[recommended]` extra.
 
-### PPMd (var.H) — `pyppmd`
+### PPMd (var.H) — archivey-speedups, else `pyppmd`
+
+archivey-speedups' kernel wraps `ppmd-rust` 1.6.0 (CC0-1.0 or MIT-0, a port of 7-Zip's
+decoder, also used by the `zip` and `sevenz-rust2` crates). It is used when the package
+is installed ([`topics/codec-kernels.md`](topics/codec-kernels.md) §2.6).
 
 PPMd variant H (7z) via `pyppmd`. The only maintained Python PPMd binding. `[recommended]` extra.
 (Concrete construction lands with the native 7z reader in Phase 6; the backend selection and
