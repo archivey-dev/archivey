@@ -1,6 +1,7 @@
 """Universal path-safety checks and policy permission transforms for extraction.
 
-Two independent stages sit in front of every on-disk write (see ``safe-extraction``):
+Two independent stages sit in front of every on-disk write (see
+``dev-docs/topics/extraction.md``):
 
 * :func:`check_universal` — the non-bypassable path/link/special-file constraints,
   enforced under **every** :class:`ExtractionPolicy` (including ``TRUSTED``). Run on the
@@ -897,7 +898,7 @@ def extraction_view(member: ArchiveMember, policy: ExtractionPolicy) -> ArchiveM
     return disk_spelled(portable)
 
 
-# --- Cross-platform portable-name policy (safe-extraction O3/O4/O7) ------------------
+# --- Cross-platform portable-name policy (dev-docs/topics/extraction.md §2) ------------------
 #
 # These rules are keyed on ``ExtractionPolicy`` and applied to the FINAL member name (after
 # the policy permission transform and any user filter). They make destination-name handling

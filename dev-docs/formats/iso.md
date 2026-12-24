@@ -317,7 +317,7 @@ What is ISO-specific in turning a record into a member:
   Joliet decodes as UTF-16BE with `surrogatepass` (`_decode_joliet`), as 7z names do: a
   lone surrogate stays in the name, for the Joliet namespace and for a Rock Ridge name
   that borrows it, and extraction writes it by the cross-format rule in
-  `safe-extraction` ("Lone surrogates in a member name"); 7-Zip 23.01 writes it as it
+  [`extraction.md`](../topics/extraction.md) §2; 7-Zip 23.01 writes it as it
   does a 7z name. Only an odd trailing byte becomes U+FFFD. Joliet ignores
   `fallback_encoding`.
   Neither shape emits `MEMBER_NAME_ENCODING_MISMATCH`, though Joliet declares UCS-2 and
@@ -503,7 +503,7 @@ only: the lock serialises parallel reads of one image.
 
 Nothing here is ISO-specific. Path safety, link handling, collisions and limits are the
 shared extraction machinery
-([`safe-extraction`](../../openspec/specs/safe-extraction/spec.md)). Three ISO facts reach
+([`extraction.md`](../topics/extraction.md)). Three ISO facts reach
 it through member fields rather than code: `OTHER` members (device nodes, FIFOs, sockets)
 are skipped; superseded plain-ISO versions are not current and are not written; and
 records that share an extent are written once each, as separate files.

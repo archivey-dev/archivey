@@ -4,7 +4,7 @@ Used for:
 
 - *Compressed input pressure* (:class:`CountingReader`) — how many compressed bytes a
   decompressor has pulled from a source whose total size is not knowable (live
-  decompression-ratio guard in ``safe-extraction``).
+  decompression-ratio guard in ``dev-docs/topics/extraction.md``).
 - *Decompressed output volume* (:class:`OutputCountingStream`) — bytes leaving a
   decode stage, for the benchmark solid-block invariant.
 - *Source seek storms* (:class:`SeekCountingStream`) — ``seek`` calls on the

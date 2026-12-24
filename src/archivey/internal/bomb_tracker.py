@@ -262,11 +262,11 @@ class BombTracker:
 
         Two passes do this. A streaming pass takes back a member as superseded: random
         access never writes a shadowed duplicate, so it never counts one
-        (``safe-extraction``: no bomb-limit counting for the skip). A pass that stages
-        its members (a ZIP from a pipe) removes the staged data of a member it does
-        not place. Either way the entry is gone from the destination, so the entry
-        count stops counting it, unless the member still has one (``entry=False``: a
-        link placed without its staged data). Its bytes are gone too unless a hardlink
+        (``dev-docs/topics/extraction.md``: no bomb-limit counting for the skip). A pass
+        that stages its members (a ZIP from a pipe) removes the staged data of a member
+        it does not place. Either way the entry is gone from the destination, so the
+        entry count stops counting it, unless the member still has one (``entry=False``:
+        a link placed without its staged data). Its bytes are gone too unless a hardlink
         made to it still holds them, so the caller passes ``member_bytes`` as 0 in that
         case and the byte cap keeps them. The archive-wide ratio counts them either
         way: those bytes were decoded, and a name repeated many times must not decode
