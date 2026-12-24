@@ -1591,7 +1591,7 @@ class _PluginAdapter(BaseArchiveReader):
         with self._translated_errors(), self._handle_guard():
             info = self._reader.archive_info()
         cost = self._cost(info)
-        # A plugin's keys are its own, namespaced by its format (``"zoo.method"``), so
+        # A plugin's keys are its own, namespaced by its format (``"ace.method"``), so
         # they are not in the inventory of built-in keys and are copied in as data. A
         # built-in format-API reader's keys (``"cpio.variant"``) are in that inventory.
         extra = ArchiveInfoExtra()
@@ -5117,7 +5117,7 @@ def register_found(
         )
     left_out: dict[str, ArchiveFormat] = {}
     for ext in entry.extensions:
-        # ``.zoo``, or a pair made from it (``.zoo.gz``).
+        # ``.ace``, or a pair made from it (``.ace.gz``).
         for owner in _taken_extensions(replace(entry, extensions=(ext,))).values():
             left_out.setdefault(ext, owner)
     entry = replace(

@@ -9,14 +9,14 @@ what went wrong. An error the reader raises on the undamaged sample may also com
 it is. They need no test framework. With pytest, each check of
 :data:`SAMPLE_CHECKS` can be a test of its own::
 
-    SAMPLE = FormatSample(DATA, "zoo", {"a.txt": b"hello"})
+    SAMPLE = FormatSample(DATA, "ace", {"a.txt": b"hello"})
 
     @pytest.mark.parametrize("check", SAMPLE_CHECKS.values(), ids=SAMPLE_CHECKS)
     def test_sample(check):
         check(SAMPLE)
 
     def test_probe():
-        check_not_detected("zoo")
+        check_not_detected("ace")
 
 They say nothing about whether the reader understands the format: that takes archives
 from the format's own tools, and tests of what they hold.

@@ -697,8 +697,8 @@ def walk(self, stream: ForwardStream) -> Iterator[MemberSpan]:
 
 ### Data a library decodes
 
-Some formats compress each member on its own, with a method only a library decodes (ACE,
-Zoo), or are read through a library that decodes as it walks (a libarchive wrapper).
+Some formats compress each member on its own, with a method only a library decodes (ACE),
+or are read through a library that decodes as it walks (a libarchive wrapper).
 There are no stored bytes to describe with `data_length`. Hand archivey the decoded
 data instead, as a stream in `MemberSpan.data`, and leave `data_length` at 0:
 
@@ -1801,7 +1801,7 @@ checksum checks on member data. They cannot cover the plugin's own parser, which
 unbounded memory or crash on a crafted file; [Reading untrusted bytes](#reading-untrusted-bytes)
 lists what a plugin's author can do about that. A program that reads untrusted archives
 can choose whose code runs in a call with
-`ArchiveyConfig(formats=FormatPolicy(providers={"archivey", "archivey-zoo"}))`, or keep every plugin
+`ArchiveyConfig(formats=FormatPolicy(providers={"archivey", "archivey-ace"}))`, or keep every plugin
 out with `providers={"archivey"}`, as `FormatPolicy.COMMON` does. A format whose provider is not
 listed is not detected either, so its code does not run. The rule holds inside an archive too: a
 `ReaderContext.decompress` or `ForwardStream.decompress` call that asks for such a codec raises
@@ -1812,7 +1812,7 @@ whose config names it in `replace=`.
 Give your package's name when you register, so that a program can list it:
 
 ```python
-register_format(ZooHandler, provider="archivey-zoo")
+register_format(AceHandler, provider="archivey-ace")
 ```
 
 A handler registered without `provider=` opens files under the default policy only: every value of
@@ -1894,7 +1894,7 @@ The other keys of a format are optional:
 | `salvage` | boolean | No attribute. For archivey's own packages only: the reader searches past damage |
 
 `refines` is for a narrower format, whose files another format of your package would also match: a
-`.zoopkg` that is a `.zoo` archive with a certain first member. `format` names the wider one, which
+`.acepkg` that is a `.ace` archive with a certain first member. `format` names the wider one, which
 has to come before it in the same manifest, and `check` is the path of a function
 `(peek, name) -> bool`. `peek(end)` returns the first `end` bytes of the file, or fewer if it is
 short or can't seek, and `name` is the file's name or `None`. It runs every time the wider format's
@@ -1946,7 +1946,7 @@ neither one's code runs.
 
 To load only the packages your program names, set `ARCHIVEY_PLUGIN_AUTOLOAD=0` in the environment or
 call `archivey.formats.disable_autoload()` before anything else, then
-`archivey.formats.load_provider("archivey-zoo")` for each one.
+`archivey.formats.load_provider("archivey-ace")` for each one.
 
 ## What is not supported yet
 

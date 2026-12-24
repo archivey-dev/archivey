@@ -323,7 +323,7 @@ def test_an_extra_key_is_its_string() -> None:
     assert json.dumps({key: 8}) == '{"zip.compress_type": 8}'
     # Not a subclass: ``orjson`` and ``yaml.safe_dump`` refuse one as a key.
     assert type(key) is str
-    assert type(ExtraKey[int]("zoo.generation")) is str
+    assert type(ExtraKey[int]("ace.generation")) is str
     # A type checker allows any argument, as for ``str`` itself.
     assert ExtraKey[int](5) == "5"
     assert pickle.loads(pickle.dumps(key)) == key

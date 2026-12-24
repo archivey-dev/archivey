@@ -59,16 +59,16 @@ from archivey.testing import (
 )
 from archivey.types import FormatSupport
 from tests.plugin_packages import (
+    ACE_MAGIC,
+    ACE_MANIFEST,
     RECORD_RUN,
-    ZOO_MAGIC,
-    ZOO_MANIFEST,
+    ace_package,
     install,
-    zoo_package,
 )
 
-ZOO = ArchiveFormat("zoo")
-DATA = ZOO_MAGIC + b"hello"
-POINT = "zoo = zoo_plugin"
+ACE = ArchiveFormat("ace")
+DATA = ACE_MAGIC + b"hello"
+POINT = "ace = ace_plugin"
 
 
 def _config(**policy: Any) -> ArchiveyConfig:
@@ -91,7 +91,7 @@ def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
         yield path
     exposing.cache_clear()
     for name in set(sys.modules) - before:
-        if name.startswith(("zoo_", "archivey_toya")):
+        if name.startswith(("ace_", "archivey_toya")):
             del sys.modules[name]
 
 
@@ -106,7 +106,7 @@ def _format(data: bytes, config: ArchiveyConfig | None = None) -> ArchiveFormat 
         return None
 
 
-def _provider(name: str = "archivey-zoo") -> ProviderInfo:
+def _provider(name: str = "archivey-ace") -> ProviderInfo:
     (info,) = [p for p in list_providers() if p.name == name]
     return info
 
@@ -115,30 +115,30 @@ def _provider(name: str = "archivey-zoo") -> ProviderInfo:
 
 
 def test_an_installed_package_s_format_reads_like_any_other(site: Path) -> None:
-    install(site, "archivey-zoo", zoo_package(), points=POINT)
+    install(site, "archivey-ace", ace_package(), points=POINT)
     _load()
-    assert ZOO in list_known_formats()
-    assert ZOO in list_supported_formats()
+    assert ACE in list_known_formats()
+    assert ACE in list_supported_formats()
     found = detect_format(io.BytesIO(DATA))
-    assert (found.format, found.provider) == (ZOO, "archivey-zoo")
+    assert (found.format, found.provider) == (ACE, "archivey-ace")
     with open_archive(io.BytesIO(DATA)) as archive:
-        assert archive.format == ZOO
+        assert archive.format == ACE
         assert [m.name for m in archive] == ["a"]
         assert archive.read("a") == b"hello"
-    with open_archive(io.BytesIO(DATA), format="zoo") as archive:
+    with open_archive(io.BytesIO(DATA), format="ace") as archive:
         assert archive.read("a") == b"hello"
     assert _provider() == ProviderInfo(
-        "archivey-zoo", "1.2", ProviderStatus.LOADED, (ZOO,)
+        "archivey-ace", "1.2", ProviderStatus.LOADED, (ACE,)
     )
 
 
 def test_building_a_policy_runs_no_code_of_a_format_it_lists(site: Path) -> None:
-    manifest = ZOO_MANIFEST + 'requires = ["lz4"]\n'
-    install(site, "archivey-zoo", zoo_package(manifest), points=POINT)
+    manifest = ACE_MANIFEST + 'requires = ["lz4"]\n'
+    install(site, "archivey-ace", ace_package(manifest), points=POINT)
     _load()
-    with pytest.raises(ArchiveyUsageError, match="ZooHandler, which requires lz4"):
-        FormatPolicy(only={ZOO.container}, exclude_libraries={"lz4"})
-    assert "zoo_plugin" not in sys.modules
+    with pytest.raises(ArchiveyUsageError, match="AceHandler, which requires lz4"):
+        FormatPolicy(only={ACE.container}, exclude_libraries={"lz4"})
+    assert "ace_plugin" not in sys.modules
 
 
 # -- which calls run its code ----------------------------------------------------------
@@ -158,13 +158,13 @@ from archivey.formats import list_providers
 z = io.BytesIO()
 with zipfile.ZipFile(z, "w") as f:
     f.writestr("a", b"x")
-files = {"zip": z.getvalue(), "zoo": b"ZOOP\\0\\1hello", "guess": b"zoo by probe" * 9}
+files = {"zip": z.getvalue(), "ace": b"ACEP\\0\\1hello", "guess": b"ace by probe" * 9}
 policies = {
     "default": FormatPolicy(),
     "barred": FormatPolicy(providers={"archivey"}),
     "common": FormatPolicy.COMMON,
-    "named": FormatPolicy(providers={"archivey", "archivey-zoo"}),
-    "excluded": FormatPolicy(exclude={ContainerFormat("zoo")}),
+    "named": FormatPolicy(providers={"archivey", "archivey-ace"}),
+    "excluded": FormatPolicy(exclude={ContainerFormat("ace")}),
 }
 
 
@@ -173,10 +173,10 @@ def step(name):
     # A probe runs only for its own extension otherwise.
     config = ArchiveyConfig(formats=policies[policy], always_probe_content=True)
     if what == "query":
-        for fmt in ("zip", "zoo"):
+        for fmt in ("zip", "ace"):
             format_availability(fmt, config=config)
         list_supported_formats(config=config)
-        assert "archivey-zoo" in [p.name for p in list_providers()]
+        assert "archivey-ace" in [p.name for p in list_providers()]
         return "ok"
     if what == "detect":
         for data in files.values():
@@ -233,8 +233,8 @@ _PROBE = """
 from archivey.detection import DetectionConfidence as C
 
 
-def is_zoo(prefix):
-    return C.PROBABLE if prefix.startswith(b"zoo by probe") else C.REJECTED
+def is_ace(prefix):
+    return C.PROBABLE if prefix.startswith(b"ace by probe") else C.REJECTED
 """
 
 
@@ -242,15 +242,15 @@ def is_zoo(prefix):
 def probing_site(site: Path) -> Path:
     install(
         site,
-        "archivey-zoo",
-        zoo_package(
+        "archivey-ace",
+        ace_package(
             # The second module is the package's own code too.
-            ZOO_MANIFEST
-            + 'probe = "zoo_plugin.probe:is_zoo"\nrequires = ["zoo_helpers.fast"]\n',
+            ACE_MANIFEST
+            + 'probe = "ace_plugin.probe:is_ace"\nrequires = ["ace_helpers.fast"]\n',
             {
-                "zoo_plugin/probe.py": _PROBE,
-                "zoo_helpers/__init__.py": "",
-                "zoo_helpers/fast.py": "",
+                "ace_plugin/probe.py": _PROBE,
+                "ace_helpers/__init__.py": "",
+                "ace_helpers/fast.py": "",
             },
         ),
         points=POINT,
@@ -265,10 +265,10 @@ _NO_CODE = [
     "barred:detect",
     "common:detect",
     "barred:zip",
-    "barred:zoo",
+    "barred:ace",
     "barred:guess",
     "common:zip",
-    "common:zoo",
+    "common:ace",
     "common:guess",
     "default:zip",
 ]
@@ -287,73 +287,73 @@ def test_no_code_runs_before_a_policy_allows_it(probing_site: Path, order: int) 
 
 def test_an_allowed_package_runs_only_what_the_call_needs(probing_site: Path) -> None:
     # A signature identifies it, so the probe is not asked.
-    assert _record(probing_site, "named:zoo", "barred:zoo", "default:zoo") == [
-        ("named:zoo", "read", ["zoo_plugin", "zoo_plugin.reader"]),
-        ("barred:zoo", "FormatDetectionError", []),
-        ("default:zoo", "read", []),
+    assert _record(probing_site, "named:ace", "barred:ace", "default:ace") == [
+        ("named:ace", "read", ["ace_plugin", "ace_plugin.reader"]),
+        ("barred:ace", "FormatDetectionError", []),
+        ("default:ace", "read", []),
     ]
     # The package's check is needed to name the file, whatever the format policy says
     # of the format it finds.
     ((_, result, ran),) = _record(probing_site, "excluded:guess")
     assert result != "read"
-    assert ran == ["zoo_plugin", "zoo_plugin.probe"]
+    assert ran == ["ace_plugin", "ace_plugin.probe"]
 
 
 def test_a_library_a_package_needs_is_found_without_running_it(site: Path) -> None:
-    manifest = ZOO_MANIFEST + 'requires = ["zoo_library"]\n'
-    install(site, "archivey-zoo", zoo_package(manifest), points=POINT)
+    manifest = ACE_MANIFEST + 'requires = ["ace_library"]\n'
+    install(site, "archivey-ace", ace_package(manifest), points=POINT)
     _load()
-    availability = format_availability("zoo")
+    availability = format_availability("ace")
     assert availability.support is FormatSupport.NONE
-    assert [m.name for m in availability.missing] == ["zoo_library"]
+    assert [m.name for m in availability.missing] == ["ace_library"]
 
 
 def test_a_probe_does_not_run_when_a_library_it_needs_is_barred(site: Path) -> None:
     install(
         site,
-        "archivey-zoo",
-        zoo_package(
-            ZOO_MANIFEST
-            + 'probe = "zoo_plugin.probe:is_zoo"\nrequires = ["zoo_library"]\n',
-            {"zoo_plugin/probe.py": _PROBE},
+        "archivey-ace",
+        ace_package(
+            ACE_MANIFEST
+            + 'probe = "ace_plugin.probe:is_ace"\nrequires = ["ace_library"]\n',
+            {"ace_plugin/probe.py": _PROBE},
         ),
         points=POINT,
     )
-    install(site, "zoo-library", {"zoo_library.py": ""})
+    install(site, "ace-library", {"ace_library.py": ""})
     _load()
-    guess = b"zoo by probe" * 9
-    for policy in ({"exclude_libraries": {"zoo_library"}}, {"only_libraries": set()}):
+    guess = b"ace by probe" * 9
+    for policy in ({"exclude_libraries": {"ace_library"}}, {"only_libraries": set()}):
         assert _format(guess, _config(**policy)) is None
-        assert "zoo_plugin" not in sys.modules
-        assert "zoo_library" not in sys.modules
-    assert _format(guess, _config()) == ZOO
+        assert "ace_plugin" not in sys.modules
+        assert "ace_library" not in sys.modules
+    assert _format(guess, _config()) == ACE
 
 
 # -- a plugin adds, and takes nothing over ---------------------------------------------
 
 
-def _zoo_with(old: str, new: str) -> dict[str, str]:
-    assert old in ZOO_MANIFEST
-    return zoo_package(ZOO_MANIFEST.replace(old, new))
+def _ace_with(old: str, new: str) -> dict[str, str]:
+    assert old in ACE_MANIFEST
+    return ace_package(ACE_MANIFEST.replace(old, new))
 
 
 @pytest.mark.parametrize(
     ("old", "new", "problem"),
     [
-        ('"zoo"', '"zip"', "built-in"),
-        ('"zoo"', '"gz"', "built-in"),
-        ('"zoo"', '"seven_z"', "built-in"),
-        ('"zoo"', '"tar.gz"', "already names"),
-        ('"5a4f4f500001"', '"504b0304"', "ZIP's"),
-        ('"5a4f4f500001"', '"1f8b"', "GZ's"),
-        ('"zoo"', '"zoo"\nsalvage = true', "archivey's own packages"),
+        ('"ace"', '"zip"', "built-in"),
+        ('"ace"', '"gz"', "built-in"),
+        ('"ace"', '"seven_z"', "built-in"),
+        ('"ace"', '"tar.gz"', "already names"),
+        ('"414345500001"', '"504b0304"', "ZIP's"),
+        ('"414345500001"', '"1f8b"', "GZ's"),
+        ('"ace"', '"ace"\nsalvage = true', "archivey's own packages"),
     ],
 )
 def test_what_a_plugin_cannot_have_refuses_the_format(
     site: Path, old: str, new: str, problem: str
 ) -> None:
     before = list_known_formats()
-    install(site, "archivey-zoo", _zoo_with(old, new), points=POINT)
+    install(site, "archivey-ace", _ace_with(old, new), points=POINT)
     _load()
     info = _provider()
     assert (info.status, info.formats) == (ProviderStatus.REFUSED, ())
@@ -362,44 +362,44 @@ def test_what_a_plugin_cannot_have_refuses_the_format(
 
 
 def test_a_taken_extension_is_left_out_alone(site: Path) -> None:
-    files = _zoo_with('[".zoo"]', '[".ISO", ".zoo"]')
-    install(site, "archivey-zoo", files, points=POINT)
+    files = _ace_with('[".ace"]', '[".ISO", ".ace"]')
+    install(site, "archivey-ace", files, points=POINT)
     _load()
     info = _provider()
     assert info.status is ProviderStatus.LOADED
     assert len(info.problems) == 1
     assert "'.ISO'" in info.problems[0]
     assert get_registry().extension_map()[".iso"] == ArchiveFormat("iso")
-    assert get_registry().extension_map()[".zoo"] == ZOO
+    assert get_registry().extension_map()[".ace"] == ACE
 
 
 def test_a_sequential_format_s_taken_pair_leaves_its_extension_out(site: Path) -> None:
-    files = zoo_package(
-        ZOO_MANIFEST.replace('[".zoo"]', '[".tar", ".zoo"]') + "sequential = true\n"
+    files = ace_package(
+        ACE_MANIFEST.replace('[".ace"]', '[".tar", ".ace"]') + "sequential = true\n"
     )
-    install(site, "archivey-zoo", files, points=POINT)
+    install(site, "archivey-ace", files, points=POINT)
     _load()
     extensions = get_registry().extension_map()
     assert extensions[".tar.gz"] == ArchiveFormat.TAR_GZ
-    assert extensions[".zoo.gz"] == ArchiveFormat("zoo", "gz")
+    assert extensions[".ace.gz"] == ArchiveFormat("ace", "gz")
     assert len(_provider().problems) == 1
 
 
 def test_an_extension_with_a_taken_one_s_start_is_kept(site: Path) -> None:
     """``.thing.part`` is no pair made from ``.thing``, whoever has it."""
     other = {
-        name.replace("zoo_plugin", "zoo_other"): text.replace("zoo_plugin", "zoo_other")
-        .replace('name = "zoo"', 'name = "thing"')
-        .replace("5a4f4f500001", "5448494e47")
-        .replace('[".zoo"]', '[".thing.part"]')
-        for name, text in zoo_package().items()
+        name.replace("ace_plugin", "ace_other"): text.replace("ace_plugin", "ace_other")
+        .replace('name = "ace"', 'name = "thing"')
+        .replace("414345500001", "5448494e47")
+        .replace('[".ace"]', '[".thing.part"]')
+        for name, text in ace_package().items()
     }
-    install(site, "archivey-aaa", other, points="zoo = zoo_other")
-    files = _zoo_with('[".zoo"]', '[".thing", ".thing.part"]')
-    install(site, "archivey-zoo", files, points=POINT)
+    install(site, "archivey-aaa", other, points="ace = ace_other")
+    files = _ace_with('[".ace"]', '[".thing", ".thing.part"]')
+    install(site, "archivey-ace", files, points=POINT)
     _load()
     extensions = get_registry().extension_map()
-    assert extensions[".thing"] == ZOO
+    assert extensions[".thing"] == ACE
     assert extensions[".thing.part"] == ArchiveFormat("thing")
     assert len(_provider().problems) == 1
 
@@ -409,11 +409,11 @@ def test_a_core_signature_at_another_offset_comes_first(site: Path) -> None:
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as archive:
         archive.writestr("mimetype", b"application/epub+zip")
-    files = _zoo_with(
-        'offset = 0, hex = "5a4f4f500001"',
+    files = _ace_with(
+        'offset = 0, hex = "414345500001"',
         f'offset = 30, hex = "{b"mimetypeapplication/epub+zip".hex()}"',
     )
-    install(site, "archivey-zoo", files, points=POINT)
+    install(site, "archivey-ace", files, points=POINT)
     _load()
     assert data.getvalue()[30:58] == b"mimetypeapplication/epub+zip"
     assert _format(data.getvalue()) == ArchiveFormat.ZIP
@@ -421,13 +421,13 @@ def test_a_core_signature_at_another_offset_comes_first(site: Path) -> None:
 
 def test_the_first_package_by_name_keeps_a_name_both_add(site: Path) -> None:
     other = {
-        name.replace("zoo_plugin", "zoo_other"): text.replace("zoo_plugin", "zoo_other")
-        for name, text in zoo_package().items()
+        name.replace("ace_plugin", "ace_other"): text.replace("ace_plugin", "ace_other")
+        for name, text in ace_package().items()
     }
-    install(site, "archivey-zoo", zoo_package(), points=POINT)
-    install(site, "archivey-aaa", other, points="zoo = zoo_other")
+    install(site, "archivey-ace", ace_package(), points=POINT)
+    install(site, "archivey-aaa", other, points="ace = ace_other")
     _load()
-    assert _provider("archivey-aaa").formats == (ZOO,)
+    assert _provider("archivey-aaa").formats == (ACE,)
     assert _provider().status is ProviderStatus.REFUSED
     assert "already registered" in _provider().problems[0]
     assert detect_format(io.BytesIO(DATA)).provider == "archivey-aaa"
@@ -439,37 +439,37 @@ def test_a_longer_signature_goes_first_within_one_package(
 ) -> None:
     kind = "sequential = true\n" if sequential else ""
     more = (
-        ZOO_MANIFEST
+        ACE_MANIFEST
         + kind
-        + '\n[[format]]\nname = "zoo-long"\nhandler = "zoo_plugin.reader:ZooHandler"\n'
-        'signatures = [{ offset = 0, hex = "5a4f4f50000177" }]\n' + kind
+        + '\n[[format]]\nname = "ace-long"\nhandler = "ace_plugin.reader:AceHandler"\n'
+        'signatures = [{ offset = 0, hex = "41434550000177" }]\n' + kind
     )
-    install(site, "archivey-zoo", zoo_package(more), points=POINT)
+    install(site, "archivey-ace", ace_package(more), points=POINT)
     _load()
     if sequential:
-        for data, name in ((DATA, "zoo"), (ZOO_MAGIC + b"w" * 9, "zoo-long")):
+        for data, name in ((DATA, "ace"), (ACE_MAGIC + b"w" * 9, "ace-long")):
             packed = io.BytesIO(gzip.compress(data))
             assert detect_format(packed).format == ArchiveFormat(name, "gz")
-    assert detect_format(io.BytesIO(DATA)).format == ZOO
-    assert detect_format(io.BytesIO(ZOO_MAGIC + b"w" * 9)).format == ArchiveFormat(
-        "zoo-long"
+    assert detect_format(io.BytesIO(DATA)).format == ACE
+    assert detect_format(io.BytesIO(ACE_MAGIC + b"w" * 9)).format == ArchiveFormat(
+        "ace-long"
     )
 
 
-class _Zoo(IndexedFormatHandler):
-    format = ZOO
+class _Ace(IndexedFormatHandler):
+    format = ACE
 
     def open(self, source: Any, context: Any) -> Any:
         raise NotImplementedError
 
 
 def test_a_program_cannot_pass_its_code_for_a_package_s(site: Path) -> None:
-    install(site, "archivey-zoo", zoo_package(), points=POINT)
+    install(site, "archivey-ace", ace_package(), points=POINT)
     _load()
     with pytest.raises(ArchiveyUsageError, match="installed package"):
-        register_format(_Zoo, provider="archivey_zoo")
+        register_format(_Ace, provider="archivey_ace")
     with pytest.raises(ArchiveyUsageError, match="already registered"):
-        register_format(_Zoo, provider="mine")
+        register_format(_Ace, provider="mine")
 
 
 _CLAIM_FIRST = """
@@ -500,7 +500,7 @@ register, handler = {
     "codec": (register_codec, MineCodec),
 }[sys.argv[1]]
 try:
-    register(handler, provider="archivey-zoo")
+    register(handler, provider="archivey-ace")
 except ArchiveyUsageError as exc:
     print(exc)
 else:
@@ -512,7 +512,7 @@ else:
 def test_a_registration_that_comes_first_does_not_pass_for_a_package_either(
     site: Path, what: str
 ) -> None:
-    install(site, "archivey-zoo", zoo_package(), points=POINT)
+    install(site, "archivey-ace", ace_package(), points=POINT)
     assert "an installed package that adds" in _run(site, _CLAIM_FIRST, what)
 
 
@@ -522,50 +522,50 @@ def test_a_registration_that_comes_first_does_not_pass_for_a_package_either(
 def _refused_by_name() -> PackageNotInstalledError:
     """The error of an open by name, the same however the name is given."""
     errors: list[PackageNotInstalledError] = []
-    for fmt in ("zoo", "ZOO", ZOO):
+    for fmt in ("ace", "ACE", ACE):
         with pytest.raises(PackageNotInstalledError) as caught:
             open_archive(io.BytesIO(DATA), format=fmt)
         errors.append(caught.value)
     assert len({str(e) for e in errors}) == 1
-    availability = format_availability("zoo")
+    availability = format_availability("ace")
     assert availability.support is FormatSupport.NONE
     assert availability.missing == errors[0].missing
     return errors[0]
 
 
 def test_an_incompatible_package_is_named_with_both_versions(site: Path) -> None:
-    install(site, "archivey-zoo", _zoo_with('"1.0"', '"7.2"'), points=POINT)
+    install(site, "archivey-ace", _ace_with('"1.0"', '"7.2"'), points=POINT)
     _load()
     assert _provider().status is ProviderStatus.INCOMPATIBLE
     error = _refused_by_name()
-    for part in ("archivey-zoo 1.2", "7.2", "1.0"):
+    for part in ("archivey-ace 1.2", "7.2", "1.0"):
         assert part in str(error)
     # A policy may name the format, as one written where the package works does.
-    config = _config(exclude={ZOO.container})
+    config = _config(exclude={ACE.container})
     assert _format(DATA, config) is None
     # The name is free for a program that reads the format itself.
-    register_format(_Zoo)
-    assert format_availability("zoo").support is FormatSupport.FULL
+    register_format(_Ace)
+    assert format_availability("ace").support is FormatSupport.FULL
 
 
 def test_a_package_in_use_without_one_of_its_formats_says_which(site: Path) -> None:
     second = """
 [[format]]
-name = "zootwo"
-extensions = [".zoo2"]
+name = "acetwo"
+extensions = [".ace2"]
 signatures = [{ offset = 0, hex = "504b0304" }]
-handler = "zoo_plugin.reader:ZooHandler"
+handler = "ace_plugin.reader:AceHandler"
 """
-    manifest = ZOO_MANIFEST.replace('[".zoo"]', '[".zoo", ".iso"]') + second
-    install(site, "archivey-zoo", zoo_package(manifest), points=POINT)
+    manifest = ACE_MANIFEST.replace('[".ace"]', '[".ace", ".iso"]') + second
+    install(site, "archivey-ace", ace_package(manifest), points=POINT)
     _load()
     info = _provider()
-    assert (info.status, info.formats) == (ProviderStatus.LOADED, (ZOO,))
+    assert (info.status, info.formats) == (ProviderStatus.LOADED, (ACE,))
     assert len(info.problems) == 2
     with pytest.raises(PackageNotInstalledError) as caught:
-        open_archive(io.BytesIO(DATA), format="zootwo")
+        open_archive(io.BytesIO(DATA), format="acetwo")
     (missing,) = caught.value.missing
-    assert missing == format_availability("zootwo").missing[0]
+    assert missing == format_availability("acetwo").missing[0]
     assert missing.install_hint == ""
     assert "is loaded without this format" in missing.advice
     assert "ZIP's" in missing.advice
@@ -577,10 +577,10 @@ handler = "zoo_plugin.reader:ZooHandler"
 def test_a_spelling_of_a_format_in_use_is_an_unknown_name(
     site: Path, name: str
 ) -> None:
-    files = _zoo_with('"zoo"', '"foo-bar"')
-    reader = files["zoo_plugin/reader.py"]
-    files["zoo_plugin/reader.py"] = reader.replace('Format("zoo")', 'Format("foo-bar")')
-    install(site, "archivey-zoo", files, points=POINT)
+    files = _ace_with('"ace"', '"foo-bar"')
+    reader = files["ace_plugin/reader.py"]
+    files["ace_plugin/reader.py"] = reader.replace('Format("ace")', 'Format("foo-bar")')
+    install(site, "archivey-ace", files, points=POINT)
     _load()
     with open_archive(io.BytesIO(DATA), format="foo_bar") as archive:
         assert archive.read("a") == b"hello"
@@ -606,12 +606,12 @@ try:
 except KeyboardInterrupt:
     autoload.find_plugins = find
 disable_autoload()
-print([p.status.value for p in list_providers() if p.name == "archivey-zoo"])
+print([p.status.value for p in list_providers() if p.name == "archivey-ace"])
 """
 
 
 def test_an_interrupted_first_use_does_not_undo_the_switch(site: Path) -> None:
-    install(site, "archivey-zoo", zoo_package(), points=POINT)
+    install(site, "archivey-ace", ace_package(), points=POINT)
     assert _run(site, _INTERRUPTED, "") == "['not loaded']\n"
 
 
@@ -621,12 +621,12 @@ import sys
 from archivey.formats import disable_autoload, list_providers
 
 
-def zoo():
-    return [p.status.value for p in list_providers() if p.name == "archivey-zoo"]
+def ace():
+    return [p.status.value for p in list_providers() if p.name == "archivey-ace"]
 
-seen = zoo()
+seen = ace()
 os.environ["ARCHIVEY_PLUGIN_AUTOLOAD"] = sys.argv[1]
-seen += zoo()
+seen += ace()
 try:
     disable_autoload()
     seen.append("off")
@@ -643,30 +643,30 @@ print(seen)
 def test_the_first_use_decides_for_the_process(
     site: Path, before: str, after: str, status: str, said: str
 ) -> None:
-    install(site, "archivey-zoo", zoo_package(), points=POINT)
+    install(site, "archivey-ace", ace_package(), points=POINT)
     out = _run(site, _CHANGED, after, {autoload.SWITCH: before})
     assert out == f"{[status, status, said]}\n"
 
 
 def test_an_unknown_name_stays_a_usage_error(site: Path) -> None:
-    install(site, "archivey-zoo", _zoo_with('"1.0"', '"7.2"'), points=POINT)
+    install(site, "archivey-ace", _ace_with('"1.0"', '"7.2"'), points=POINT)
     _load()
-    for fmt in ("zooo", ArchiveFormat("zooo")):
+    for fmt in ("aceo", ArchiveFormat("aceo")):
         with pytest.raises(ArchiveyUsageError):
             open_archive(io.BytesIO(DATA), format=fmt)
 
 
 def test_a_package_whose_name_another_has_is_refused_at_the_open(site: Path) -> None:
-    install(site, "archivey-zoo", zoo_package(), points=POINT)
+    install(site, "archivey-ace", ace_package(), points=POINT)
     other = site.parent / "other"
     other.mkdir()
     sys.path.append(str(other))
-    install(other, "rival", {"zoo_plugin.py": RECORD_RUN})
+    install(other, "rival", {"ace_plugin.py": RECORD_RUN})
     _load()
     with pytest.raises(PackageNotInstalledError, match="rival") as caught:
         open_archive(io.BytesIO(DATA))
-    assert caught.value.missing[0].name == "archivey-zoo"
-    assert "zoo_plugin" not in sys.modules
+    assert caught.value.missing[0].name == "archivey-ace"
+    assert "ace_plugin" not in sys.modules
     # The query says it without an open.
     assert _provider().status is ProviderStatus.REFUSED
     assert "rival" in _provider().problems[-1]
@@ -675,15 +675,15 @@ def test_a_package_whose_name_another_has_is_refused_at_the_open(site: Path) -> 
 def test_a_reader_whose_module_registers_it_too_is_told_so(site: Path) -> None:
     module = (
         "from archivey.formats import register_format\n"
-        "from zoo_plugin.reader import ZooHandler\n"
-        "register_format(ZooHandler)\n"
+        "from ace_plugin.reader import AceHandler\n"
+        "register_format(AceHandler)\n"
     )
-    manifest = ZOO_MANIFEST.replace("zoo_plugin.reader:", "zoo_plugin.both:")
-    files = zoo_package(manifest, {"zoo_plugin/both.py": module})
-    install(site, "archivey-zoo", files, points=POINT)
+    manifest = ACE_MANIFEST.replace("ace_plugin.reader:", "ace_plugin.both:")
+    files = ace_package(manifest, {"ace_plugin/both.py": module})
+    install(site, "archivey-ace", files, points=POINT)
     _load()
     with pytest.raises(
-        ArchiveyUsageError, match="by the manifest of the .* archivey-zoo"
+        ArchiveyUsageError, match="by the manifest of the .* archivey-ace"
     ):
         open_archive(io.BytesIO(DATA))
 
@@ -693,9 +693,9 @@ def test_a_reader_whose_module_registers_it_too_is_told_so(site: Path) -> None:
     [
         ("uses_encoding = True", "encoding"),
         ("supports_password = True", "password"),
-        ('extensions = (".zoo", ".ark")', "extensions"),
-        ('magic = (Magic(0, b"ZOOP\\0\\1"), Magic(0, b"ARK!"))', "signatures"),
-        ('requires = ("zoo_library",)', "requires"),
+        ('extensions = (".ace", ".ark")', "extensions"),
+        ('magic = (Magic(0, b"ACEP\\0\\1"), Magic(0, b"ARK!"))', "signatures"),
+        ('requires = ("ace_library",)', "requires"),
         ("probe = staticmethod(lambda prefix: None)", "probe"),
         ('non_seekable_reason = "its index is at the end"', "non_seekable_reason"),
     ],
@@ -703,44 +703,44 @@ def test_a_reader_whose_module_registers_it_too_is_told_so(site: Path) -> None:
 def test_a_handler_s_setting_the_manifest_leaves_out_is_refused(
     site: Path, line: str, key: str
 ) -> None:
-    more = f"\n\nclass More(ZooHandler):\n    {line}\n"
-    base = zoo_package()["zoo_plugin/reader.py"].removeprefix(RECORD_RUN)
-    manifest = ZOO_MANIFEST.replace(":ZooHandler", ":More")
-    files = zoo_package(manifest, {"zoo_plugin/reader.py": base + more})
-    install(site, "archivey-zoo", files, points=POINT)
+    more = f"\n\nclass More(AceHandler):\n    {line}\n"
+    base = ace_package()["ace_plugin/reader.py"].removeprefix(RECORD_RUN)
+    manifest = ACE_MANIFEST.replace(":AceHandler", ":More")
+    files = ace_package(manifest, {"ace_plugin/reader.py": base + more})
+    install(site, "archivey-ace", files, points=POINT)
     _load()
     with pytest.raises(PackageNotInstalledError, match=rf"\({key} in the manifest\)"):
         open_archive(io.BytesIO(DATA))
 
 
 @pytest.mark.parametrize(
-    "line", ['magic = (b"ZOOP",)', "requires = None", "extensions = ([],)"]
+    "line", ['magic = (b"ACEP",)', "requires = None", "extensions = ([],)"]
 )
 def test_a_handler_s_setting_of_a_wrong_type_is_refused(site: Path, line: str) -> None:
-    more = f"\n\nclass More(ZooHandler):\n    {line}\n"
-    base = zoo_package()["zoo_plugin/reader.py"].removeprefix(RECORD_RUN)
-    manifest = ZOO_MANIFEST.replace(":ZooHandler", ":More")
-    files = zoo_package(manifest, {"zoo_plugin/reader.py": base + more})
-    install(site, "archivey-zoo", files, points=POINT)
+    more = f"\n\nclass More(AceHandler):\n    {line}\n"
+    base = ace_package()["ace_plugin/reader.py"].removeprefix(RECORD_RUN)
+    manifest = ACE_MANIFEST.replace(":AceHandler", ":More")
+    files = ace_package(manifest, {"ace_plugin/reader.py": base + more})
+    install(site, "archivey-ace", files, points=POINT)
     _load()
-    with pytest.raises(PackageNotInstalledError, match="archivey-zoo.*cannot read"):
+    with pytest.raises(PackageNotInstalledError, match="archivey-ace.*cannot read"):
         open_archive(io.BytesIO(DATA))
 
 
 def test_the_manifest_may_say_more_than_the_handler(site: Path) -> None:
     manifest = (
-        ZOO_MANIFEST.replace('[".zoo"]', '[".zoo", ".ark"]') + "encoding = true\n"
+        ACE_MANIFEST.replace('[".ace"]', '[".ace", ".ark"]') + "encoding = true\n"
     )
-    install(site, "archivey-zoo", zoo_package(manifest), points=POINT)
+    install(site, "archivey-ace", ace_package(manifest), points=POINT)
     _load()
     with open_archive(io.BytesIO(DATA)) as archive:
         assert archive.read("a") == b"hello"
 
 
 def test_a_file_nothing_reads_points_at_a_package_with_a_problem(site: Path) -> None:
-    install(site, "archivey-zoo", zoo_package(None), points=POINT)
+    install(site, "archivey-ace", ace_package(None), points=POINT)
     _load()
-    with pytest.raises(FormatDetectionError, match=r"archivey-zoo ha.*list_providers"):
+    with pytest.raises(FormatDetectionError, match=r"archivey-ace\b.* ha.*list_providers"):
         open_archive(io.BytesIO(DATA))
 
 
@@ -759,15 +759,15 @@ def test_the_packages_with_a_problem_are_counted(
 @pytest.mark.parametrize(
     ("reader", "message"),
     [
-        ("import zoo_missing\n", "zoo_missing"),
-        ("class ZooHandler: pass\n", "IndexedFormatHandler"),
+        ("import ace_missing\n", "ace_missing"),
+        ("class AceHandler: pass\n", "IndexedFormatHandler"),
         (
             """
 from archivey.formats import IndexedFormatHandler
 from archivey.types import ArchiveFormat
 
-class ZooHandler(IndexedFormatHandler):
-    format = ArchiveFormat("zoo2")
+class AceHandler(IndexedFormatHandler):
+    format = ArchiveFormat("ace2")
     def open(self, source, context): pass
 """,
             "does not read",
@@ -777,8 +777,8 @@ class ZooHandler(IndexedFormatHandler):
 def test_a_reader_that_is_not_what_the_manifest_says_does_not_open(
     site: Path, reader: str, message: str
 ) -> None:
-    files = zoo_package(more={"zoo_plugin/reader.py": reader})
-    install(site, "archivey-zoo", files, points=POINT)
+    files = ace_package(more={"ace_plugin/reader.py": reader})
+    install(site, "archivey-ace", files, points=POINT)
     _load()
     with pytest.raises(PackageNotInstalledError, match=message):
         open_archive(io.BytesIO(DATA))
@@ -790,20 +790,20 @@ def test_a_reader_that_is_not_what_the_manifest_says_does_not_open(
 def test_the_switch_leaves_the_package_out_until_it_is_named(
     site: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    install(site, "archivey-zoo", zoo_package(), points=POINT)
+    install(site, "archivey-ace", ace_package(), points=POINT)
     monkeypatch.setenv(autoload.SWITCH, "0")
     _load()
-    assert ZOO not in list_known_formats()
+    assert ACE not in list_known_formats()
     assert _format(DATA) is None
     info = _provider()
     assert (info.status, info.formats) == (ProviderStatus.NOT_LOADED, ())
     # Not the hint to install it.
     message = str(_refused_by_name())
-    assert "load_provider('archivey-zoo')" in message
+    assert "load_provider('archivey-ace')" in message
     assert "pip install" not in message
 
-    load_provider("archivey_zoo")
-    load_provider("archivey-zoo")
+    load_provider("archivey_ace")
+    load_provider("archivey-ace")
     assert _provider().status is ProviderStatus.LOADED
     with open_archive(io.BytesIO(DATA)) as archive:
         assert archive.read("a") == b"hello"
@@ -822,9 +822,9 @@ def test_the_environment_variable(
 
 
 def test_load_provider_says_why_it_cannot(site: Path) -> None:
-    install(site, "archivey-zoo", _zoo_with('"1.0"', '"7.2"'), points=POINT)
+    install(site, "archivey-ace", _ace_with('"1.0"', '"7.2"'), points=POINT)
     with pytest.raises(PackageNotInstalledError, match=r"7\.2"):
-        load_provider("archivey-zoo")
+        load_provider("archivey-ace")
     with pytest.raises(
         PackageNotInstalledError, match="no installed package"
     ) as caught:
@@ -839,7 +839,7 @@ def test_turning_it_off_works_before_the_first_use_only(probing_site: Path) -> N
         "import archivey, archivey.core, archivey.formats as f\n"
         "from archivey import ArchiveyUsageError\n"
         "{first}\n"
-        "print(f.ArchiveFormat('zoo') in archivey.core.list_known_formats())\n"
+        "print(f.ArchiveFormat('ace') in archivey.core.list_known_formats())\n"
         "try:\n    f.disable_autoload(); print('off')\n"
         "except ArchiveyUsageError: print('late')\n"
     )
@@ -870,17 +870,17 @@ def test_the_version_report_lists_the_packages(
     monkeypatch.setattr(version_report, "unimportable_packages", lambda skip=(): {})
     main(["--version", "-v"])
     assert "plugin packages" not in capsys.readouterr().out
-    install(site, "archivey-zoo", zoo_package(), points=POINT)
+    install(site, "archivey-ace", ace_package(), points=POINT)
     newer = {
-        name.replace("zoo_plugin", "zoo_newer"): text.replace('"1.0"', '"7.2"')
-        for name, text in zoo_package().items()
+        name.replace("ace_plugin", "ace_newer"): text.replace('"1.0"', '"7.2"')
+        for name, text in ace_package().items()
     }
-    install(site, "zoo-newer", newer, points="zoo = zoo_newer")
+    install(site, "ace-newer", newer, points="ace = ace_newer")
     _load()
     main(["--version", "-v"])
     out = capsys.readouterr().out.split("\nplugin packages\n")[1].split("\n\n")[0]
-    assert "  archivey-zoo 1.2: zoo\n" in out
-    assert "  zoo-newer 1.2: incompatible\n" in out
+    assert "  archivey-ace 1.2: ace\n" in out
+    assert "  ace-newer 1.2: incompatible\n" in out
     assert "7.2" in out
 
 

@@ -11,15 +11,15 @@ path.
     api = "1.0"
 
     [[format]]
-    name = "zoo"
-    extensions = [".zoo"]
+    name = "ace"
+    extensions = [".ace"]
     signatures = [{ offset = 20, hex = "dca7c4fd" }]
-    handler = "archivey_zoo.reader:ZooHandler"
+    handler = "archivey_ace.reader:AceHandler"
 
     [[codec]]
     name = "zoz"
     signatures = [{ offset = 0, hex = "5a4f5a" }]
-    handler = "archivey_zoo.zoz:ZozHandler"
+    handler = "archivey_ace.zoz:ZozHandler"
 
 A ``[[codec]]`` is a compressed file type, which a ``CodecHandler`` decodes, and a
 ``[[method]]`` is a compression method that only containers use, such as ZIP's Shrink.

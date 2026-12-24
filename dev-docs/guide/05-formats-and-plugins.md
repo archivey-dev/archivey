@@ -184,7 +184,7 @@ registration (2026-10-25). After the call, `open_archive`, `detect_format`,
 
 A plugin's format is a name like any other: `ContainerFormat` and `StreamFormat` are
 open string types with a constant for each name archivey ships, and
-`ArchiveFormat("zoo")` is a plugin's. Building a name checks its spelling only;
+`ArchiveFormat("ace")` is a plugin's. Building a name checks its spelling only;
 `open_archive` and the other calls refuse one no format goes by.
 `FormatInfo.provider` names the package that ships a format's code: `"archivey"`, or the
 `provider=` its registration gave.

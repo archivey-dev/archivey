@@ -233,8 +233,8 @@ from archivey.types import (
 )
 
 
-class ZooExtra:
-    GENERATION = ExtraKey[int]("zoo.generation")
+class AceExtra:
+    GENERATION = ExtraKey[int]("ace.generation")
 
 
 def check(member: ArchiveMember, info: ArchiveInfo) -> None:
@@ -242,7 +242,7 @@ def check(member: ArchiveMember, info: ArchiveInfo) -> None:
     assert_type(member.extra[TarExtra.PAX_HEADERS], Mapping[str, str])
     assert_type(member.extra[EXTRA_IS_JUNCTION], bool)
     assert_type(member.extra[EXTRA_SPECIAL_FILE_TYPE], SpecialFileType)
-    assert_type(member.extra[ZooExtra.GENERATION], int)
+    assert_type(member.extra[AceExtra.GENERATION], int)
     assert_type(info.extra[DebExtra.PACKAGE], str)
     assert_type(info.extra.get(DebExtra.PACKAGE), str | None)
     name: str = info.extra.get(DebExtra.PACKAGE, "")
@@ -250,7 +250,7 @@ def check(member: ArchiveMember, info: ArchiveInfo) -> None:
     assert_type(member.extra["zip.compress_type"], object)
     assert_type(member.extra.get("zip.compress_type"), object)
     assert_type(member.extra.get("zip.compress_type", either), object)
-    member.extra["zoo.generation"] = 3
+    member.extra["ace.generation"] = 3
     plain: dict[str, object] = member.extra
     plain.clear()
 """
@@ -286,7 +286,7 @@ def check() -> None:
     assert_type(config.detection_budget, DetectionBudget)
     fmt = ArchiveFormat("raw_stream", "gz")
     ArchiveFormat("tar", "Z")
-    assert_type(ArchiveFormat("zoo"), ArchiveFormat)
+    assert_type(ArchiveFormat("ace"), ArchiveFormat)
     assert_type(ContainerFormat.ZIP, ContainerFormat)
     assert_type(StreamFormat("lzham"), StreamFormat)
     assert_type(fmt.container, ContainerFormat)

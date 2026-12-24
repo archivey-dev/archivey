@@ -1731,7 +1731,7 @@ def _add_spellings(registry: BackendRegistry, stream: StreamFormat) -> None:
 
 
 def _spelled(pair: ArchiveFormat) -> bool:
-    """Whether a codec's pair with ``pair.container`` takes a spelling (``zoo.toy``,
+    """Whether a codec's pair with ``pair.container`` takes a spelling (``ace.toy``,
     ``ar.toy``): a plugin container's does, and a built-in's only when its pairs are
     spelled that way already (``PAIR_SPELLED_CONTAINERS``), which TAR's are not."""
     return is_plugin_name(pair.container) or pair.container in PAIR_SPELLED_CONTAINERS
