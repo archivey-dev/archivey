@@ -592,5 +592,21 @@ gh api -X POST repos/archivey-dev/archivey/pulls/<PR>/ccr/comments/<comment id>/
 gh api -X PUT repos/archivey-dev/archivey/pulls/<PR>/ccr/auto_merge -f merge_method=squash
 ```
 
+Those `ccr` paths exist only behind that session's proxy; anywhere else they answer 404.
+Any other session (Codex, Cursor, a GitHub Actions job) uses GitHub's GraphQL API, which
+the cloud session's proxy refuses in turn. The first call lists the thread ids:
+
+```bash
+gh api graphql -F n=<PR> -f query='query($n: Int!) {
+  repository(owner: "archivey-dev", name: "archivey") { pullRequest(number: $n) {
+    id reviewThreads(first: 100) { nodes {
+      id isResolved path comments(first: 1) { nodes { body } } } } } } }'
+gh api graphql -f id=<thread id> -f query='mutation($id: ID!) {
+  resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }'
+gh api graphql -f id=<pull request id> -f query='mutation($id: ID!) {
+  enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) {
+    pullRequest { number } } }'
+```
+
 What you may resolve, and which pull requests you may queue, does not change with the
 tool.

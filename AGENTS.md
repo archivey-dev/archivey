@@ -295,9 +295,9 @@ on the handbook page, and general ones in `dev-docs/design-rules.md`.
   at `next: merge`), never on a PR labelled `hold`, which waits for a later release
   until the maintainer takes the label off. Use the GitHub connector tools
   (`resolve_review_thread`, `enable_pr_auto_merge`); a session without them does these
-  two steps with `gh api` (maintainer, 2026-12-24; the calls are in
-  `address-review-findings` §7), and what it may resolve or merge is the same. The agent
-  resolves what it fixed, the 💡/📚/🎉 annotations, a split-off once its PR or issue is
+  two steps with `gh api` (maintainer, 2026-12-24). `address-review-findings` §7 has the
+  calls, one set for a Claude Code cloud session and one for any other; what may be
+  resolved or merged is the same. The agent resolves what it fixed, the 💡/📚/🎉 annotations, a split-off once its PR or issue is
   linked, and anything the maintainer settled on the thread. Everything else, a finding
   answered as disproven, not reproduced or won't-fix included, stays open: list it for
   the maintainer, who reads those and resolves them (a false finding can hint at another
