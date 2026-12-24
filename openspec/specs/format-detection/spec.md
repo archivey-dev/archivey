@@ -43,8 +43,8 @@ class FormatInfo:
     detected_by: Literal["magic", "extension", "content_probe", "sfx_scan", "directory"]
     payload_offset: int = 0
     diagnostics: DiagnosticSummary = DiagnosticSummary.empty()
-    cost_receipt: DetectionCostReceipt | None = None   # compare=False; see detection-cost
-    unavailable_tiers: tuple[TierSkip, ...] = ()       # compare=False; see detection-cost
+    cost_receipt: DetectionCostReceipt | None = None   # compare=False; see detection.md
+    unavailable_tiers: tuple[TierSkip, ...] = ()       # compare=False; see detection.md
     prefixed: bool = False
     payload_end: int | None = None
 ```
@@ -73,7 +73,7 @@ non-seekable source that states a size: the size counts from the object's offset
 detection cannot tell where such a stream starts in it. `None`,
 the common case, means the region runs to the end of the source. `open_archive` passes both bounds to the reader
 (`archive-reading`). `cost_receipt` and
-`unavailable_tiers` are part of this contract; `detection-cost` defines what they hold.
+`unavailable_tiers` are part of this contract; `detection.md` defines what they hold.
 `FormatInfo` also carries a provisional `corroborated: bool` for `open_archive`'s own use,
 which SHALL NOT be part of this contract: its `False` cannot tell an uncorroborated probe
 from a result that was not a probe.
@@ -947,7 +947,7 @@ not asked for the trailer, because a rewind would re-decode, and it decodes the 
 forward once. That holds whether the member stream reaches detection bare, under a
 pass-through buffer, wrapped in the `ArchiveSource` that `open_archive` builds, or as a
 volume in a list passed to `open_archive`. A source that is not asked records `trailer`
-as *capability unavailable* (detection-cost), unless it is shorter than the 512-byte
+as *capability unavailable* (`detection.md`), unless it is shorter than the 512-byte
 block: then there is no block to miss and nothing is recorded. The rule is stated flatly rather than
 derived from a cost model because `StreamCapability` cannot distinguish a cheap seek
 from an expensive one.
@@ -1060,10 +1060,10 @@ it holds.
 No decompression beyond today's bounded prefix is required for the first-block check.
 
 This requirement is about *soundness*, not tuning: it MUST NOT reject any complete valid
-stream, so the real streams in `tests/test_brotli_chain_decode.py` are the binding
-constraint. Probe-parameter tuning (larger prefix, minimum decoded output, WBITS
-whitelists) SHALL NOT be used in its place — each was measured to trade false positives
-for false negatives roughly one-for-one, or to reject real `.br` files.
+stream, so the real-stream corpus in `testing-contract` is the binding constraint.
+Probe-parameter tuning (larger prefix, minimum decoded output, WBITS whitelists) SHALL
+NOT be used in its place — each was measured to trade false positives for false negatives
+roughly one-for-one, or to reject real `.br` files.
 
 That distinction — a threshold traded against a false-positive rate, versus a check the
 format's own framing already implies — is what *Executable-looking prefixes must not
@@ -1183,7 +1183,7 @@ The walk SHALL be **bounded by a declared link count** (today: 8). Cheap random
 access SHALL retain header seeks at any offset, without buffering literal bodies.
 Sources requiring buffer growth SHALL retain the existing 1 MiB/read-ceiling limit.
 On forward-only sources, additional buffering SHALL also obey
-`max_probe_forward_bytes` (`detection-cost`); with a zero allowance, only bytes already
+`max_probe_forward_bytes` (`detection.md`); with a zero allowance, only bytes already
 buffered may be inspected. Exhausting a limit means *cannot disprove*: the probe
 SHALL keep the verdict the earlier rules reached and MUST NOT reject on that basis.
 Absence of evidence is not evidence against, so budget exhaustion cannot manufacture
@@ -1210,7 +1210,7 @@ decode is a sequential read of `[0, end)`, mostly a copy of the declared bytes. 
 stay within its own input cap (`end` at most 1 MiB, applied to every source),
 independently of cheap header-seek offsets, and inside the detection budget: it is
 charged to `max_decode_input` and SHALL NOT read past the budget's prefix/far/scan
-ceiling (see `detection-cost`). When `end` is out of reach, the budget cannot cover it,
+ceiling (see `detection.md`). When `end` is out of reach, the budget cannot cover it,
 or the read is declined, the walk's verdict stands (*cannot disprove*). A real stream
 decodes cleanly or runs out of input there, and both SHALL be accepted.
 

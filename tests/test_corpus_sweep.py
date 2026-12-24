@@ -44,7 +44,7 @@ _MODE_FORMATS = {
     "zip",
 }
 # Single-member formats: the member name is inferred from the archive filename, so the
-# listing check differs (see format-single-file-compressors).
+# listing check differs (see dev-docs/formats/single-file.md).
 _SINGLE_FILE_KEYS = {
     "gz",
     "gz-meta",
