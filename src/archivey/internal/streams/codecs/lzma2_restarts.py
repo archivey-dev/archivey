@@ -27,12 +27,20 @@ from archivey.internal.streams.streamtools.binaryio import read_exact
 # least distance between two points kept. 7-Zip's smallest LZMA2 block is 1 MiB.
 MIN_RESTART_DISTANCE = 1 << 20
 
+# What a chunk unpacks to is only its header's claim: seven bytes can claim 2 MiB. So the
+# work and the memory below are bounded by packed bytes, which the archive has to hold.
+#
 # The walk gives up on chunks far smaller than an encoder writes (up to 64 KiB packed or
-# 2 MiB unpacked): each is a Python step, which must stay much cheaper than decoding.
-# Chunks allowed: this many, and one more for each ``_BYTES_PER_CHUNK`` decoded.
-_CHUNK_SLACK = 1024
-_BYTES_PER_CHUNK = 4096
+# 2 MiB unpacked; 2 MiB of zeros packs to 383 bytes): each is a Python step, which must
+# not cost more than decoding. Chunks allowed: this many, and one more for each
+# ``_PACKED_PER_CHUNK`` packed bytes.
+_CHUNK_SLACK = 256
+_PACKED_PER_CHUNK = 256
+# The least packed distance between two points kept. A point takes about 140 bytes.
+# Blocks that pack smaller share a point: they hold runs, which decode fast.
+_PACKED_PER_POINT = 1024
 
+_START = SeekPoint(0, 0)
 _LONGEST_HEADER = 5  # The bytes with sizes in them; a properties byte may follow.
 
 
@@ -122,7 +130,7 @@ def _walk_on(walk: _Walk, source: BinaryIO, target: int) -> _Walk:
     chunks, spacing = walk.chunks, walk.spacing
     done = ended = False
     while decompressed <= target:
-        if chunks > _CHUNK_SLACK + decompressed // _BYTES_PER_CHUNK:
+        if chunks > _CHUNK_SLACK + compressed // _PACKED_PER_CHUNK:
             done = True
             break
         source.seek(compressed)
@@ -140,8 +148,12 @@ def _walk_on(walk: _Walk, source: BinaryIO, target: int) -> _Walk:
             done = True
             ended = header[:1] == b"\x00"
             break
-        last = points[-1].decompressed_offset if points else 0
-        if (control == 1 or control >= 0xE0) and decompressed - last >= spacing:
+        last = points[-1] if points else _START
+        if (
+            (control == 1 or control >= 0xE0)
+            and decompressed - last.decompressed_offset >= spacing
+            and compressed - last.compressed_offset >= _PACKED_PER_POINT
+        ):
             points.append(SeekPoint(decompressed, compressed))
             if len(points) > MAX_SEEK_POINTS:
                 spacing *= 2

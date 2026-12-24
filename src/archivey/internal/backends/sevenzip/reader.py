@@ -2558,17 +2558,11 @@ class SevenZipReader(BaseArchiveReader):
         """Where a forward read at ``prefix`` starts decoding: where the kept decoder
         stands, or at a restart after it, or at the folder's start.
 
-        A read shortly after the kept decoder looks for no restart, so reading in
-        archive order never walks the chunk headers.
+        A restart after the kept decoder wins however close they are, so that damage
+        before the restart fails the read whatever was read before, or never.
         """
-        kept = self._kept_folder
-        if (
-            kept is not None
-            and kept.index == folder_index
-            and prefix - MIN_RESTART_DISTANCE < kept.position <= prefix
-        ):
-            return kept.position
         start = self._restart_before(folder_index, prefix)
+        kept = self._kept_folder
         if (
             kept is not None
             and kept.index == folder_index
@@ -3136,12 +3130,12 @@ class SevenZipReader(BaseArchiveReader):
             # before this one does (``_take_kept_folder``). This open then decodes from
             # further back unreported: a lost advisory.
             start = self._folder_start(raw.folder_index, raw.folder_prefix)
-        elif self._nest.max_decoded_bytes is None:
-            start = self._restart_before(raw.folder_index, raw.folder_prefix)
-        else:
+        elif self._seek_declared() and self._nest.max_decoded_bytes is not None:
             # The seek to the member draws the bytes it passes from the nest's limit,
             # which reads them (``BudgetDrawStream``).
             start = 0
+        else:
+            start = self._restart_before(raw.folder_index, raw.folder_prefix)
         return SolidRun(
             raw.folder_index,
             raw.folder_prefix,
