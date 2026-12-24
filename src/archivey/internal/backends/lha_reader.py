@@ -822,7 +822,6 @@ class LhaReader(_Headers, IndexedReader[_Location]):
         elif method == _DIRECTORY:
             member_type = MemberType.DIRECTORY
         else:
-            special = None
             if mode is not None and file_type not in _NOT_SPECIAL:
                 _, special = unix_member_type(mode, has_data=True)
             if special is not None and not header.size:
