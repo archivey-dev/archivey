@@ -47,6 +47,7 @@ from typing import BinaryIO, cast
 
 from archivey.exceptions import (
     ArchiveyError,
+    CorruptionError,
     ReadError,
     ResourceLimitError,
     TruncatedError,
@@ -211,17 +212,27 @@ def _rar5_fields_without_crc(fields: bytes) -> bytes:
 
 
 def _rar5_extra_without_hash(extra: bytes) -> bytes:
-    """A RAR5 extra area with its hash record (BLAKE2sp) taken out."""
+    """A RAR5 extra area with its hash record (BLAKE2sp) taken out.
+
+    What does not read as a record is copied as it is, one byte of padding at the end
+    included: the header walk and unrar judge the area, and both read the member.
+    """
     out = bytearray()
     q = 0
     while q < len(extra):
-        size, body = load_vint(extra, q)
+        try:
+            size, body = load_vint(extra, q)
+        except CorruptionError:
+            break  # no size, so no next record
         end = body + size
-        kind, _ = load_vint(extra, body)
+        try:
+            kind, _ = load_vint(extra[body:end], 0)
+        except CorruptionError:
+            kind = None
         if kind != _RAR5_EXTRA_HASH:
             out += extra[q:end]
         q = end
-    return bytes(out)
+    return bytes(out + extra[q:])
 
 
 def _part_rar3(raw: bytes, data_size: int, before: bool, after: bool) -> bytes:
