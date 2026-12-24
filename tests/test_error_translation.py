@@ -123,7 +123,13 @@ def test_archive_stream_close_failure_still_closes_wrapper() -> None:
     from archivey.internal.streams.archive_stream import ArchiveStreamImpl
 
     class _FailingClose(io.BytesIO):
+        failed = False
+
         def close(self) -> None:
+            # Once: the finalizer closes it again, whenever it is collected.
+            if self.failed:
+                return super().close()
+            self.failed = True
             raise RuntimeError("simulated close failure")
 
     def _translate(exc: Exception) -> ArchiveyError | None:

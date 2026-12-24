@@ -2041,6 +2041,60 @@ def test_every_cut_of_an_image_is_truncated_or_opens() -> None:
             raise AssertionError(f"udf={udf}: the image cut at {cut} read whole")
 
 
+def _cut_report(image: bytes, **kwargs: Any) -> list[ArchiveEofContext]:
+    with open_archive(io.BytesIO(image), **kwargs) as ar:
+        found = []
+        for diagnostic in ar.diagnostics.retained:
+            if diagnostic.code is DiagnosticCode.ARCHIVE_EOF_MARKER_MISSING:
+                assert isinstance(diagnostic.context, ArchiveEofContext)
+                found.append(diagnostic.context)
+        return found
+
+
+def _padded_image(blocks: int) -> bytes:
+    """An image whose volume space counts ``blocks`` of zeros after its last file."""
+    image = bytearray(_three_file_image(udf=False))
+    end = len(image)
+    assert end % 2048 == 0
+    space = struct.unpack_from("<I", image, 16 * 2048 + 80)[0]
+    assert space * 2048 == end
+    _set_extent(image, 16 * 2048 + 80, space + blocks)
+    return bytes(image) + bytes(blocks * 2048)
+
+
+def test_an_image_cut_inside_a_file_reports_the_cut() -> None:
+    from archivey.exceptions import TruncatedError
+
+    image = _three_file_image(udf=False)
+    cut = image[: image.index(b"C" * 5000) + 4999]
+    (context,) = _cut_report(cut)
+    assert context.format == "iso"
+    assert context.expected_marker == "end_of_volume_space"
+    assert context.observed_kind == "short"
+    assert context.expected_bytes == len(image)
+    assert context.observed_bytes == len(cut)
+    with open_archive(io.BytesIO(cut)) as ar:
+        assert ar.read("d/f1") == b"B" * 5000
+        with pytest.raises(TruncatedError):
+            ar.read("d/f2")
+    with pytest.raises(DiagnosticRaisedError):
+        open_archive(
+            io.BytesIO(cut),
+            config=ArchiveyConfig(diagnostic_policy=DiagnosticPolicy.STRICT),
+        )
+
+
+@pytest.mark.parametrize(
+    ("missing", "reported"), [(0, False), (1, False), (150, False), (151, True)]
+)
+def test_missing_padding_is_silent_up_to_what_mkisofs_adds(
+    missing: int, reported: bool
+) -> None:
+    image = _padded_image(200)
+    cut = image[: len(image) - missing * 2048]
+    assert bool(_cut_report(cut)) is reported
+
+
 def _set_extent(image: bytearray, at: int, value: int) -> None:
     """Write a both-endian 32-bit field: little-endian at ``at``, big at ``at + 4``."""
     struct.pack_into("<I", image, at, value)

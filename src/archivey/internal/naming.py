@@ -539,9 +539,11 @@ def resolve_link_target_name(
     if member_type == MemberType.SYMLINK:
         if target.startswith("/"):
             return None  # absolute: outside the archive namespace
-        base_dir = posixpath.dirname(link_name.rstrip("/"))
+        # The link's own name can start with "/" too (``tar -P``). Its target then
+        # names a member that does, and the ".." rule below runs on the rest.
+        root = "/" if link_name.startswith("/") else ""
+        base_dir = posixpath.dirname(link_name.strip("/"))
         joined = posixpath.join(base_dir, target)
-        root = ""
     else:
         # A hardlink's leading "/" is part of the member name it refers to.
         root = "/" if target.startswith("/") else ""
@@ -557,7 +559,7 @@ def resolve_link_target_name(
     if resolved in (".", "/") or resolved.startswith(("../", "/")) or resolved == "..":
         return None  # escapes the archive root (or names the root itself)
     if member_type == MemberType.SYMLINK:
-        return resolved
+        return root + resolved
     return root + "/".join(seg for seg in joined.split("/") if seg not in ("", "."))
 
 
