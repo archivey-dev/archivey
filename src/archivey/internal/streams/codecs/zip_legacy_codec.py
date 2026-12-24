@@ -16,15 +16,18 @@ from archivey.internal.streams.codecs.base import Codec, CodecParams, StreamCode
 from archivey.internal.streams.codecs.zip_legacy_decoder import (
     IMPLODE_LARGE_WINDOW,
     IMPLODE_LITERAL_TREE,
+    MAX_EARLY_IMPLODE,
+    EarlyImplodeDecompressor,
 )
 
 if TYPE_CHECKING:
     from archivey.formats import Decompressor
+    from archivey.speedups import ZipLegacyDecompressor
 
 
 def _decompressor(
     config: StreamConfig, method: int, size: int | None, flags: int = 0
-) -> Decompressor:
+) -> ZipLegacyDecompressor:
     """ZIP ``method``'s decoder: the kernel when it can run, else the Python one."""
     # Imported here: archivey.config and the kernels import the codecs package.
     from archivey.config import ProcessIsolation
@@ -63,7 +66,9 @@ class ImplodeCodec(StreamCodec):
 
     Needs ``params.unpack_size`` (the data has no end marker), and the two settings ZIP
     keeps in general-purpose bits 1 and 2: ``implode_large_window`` (an 8 KiB window,
-    else 4 KiB) and ``implode_literal_tree`` (three trees, else two).
+    else 4 KiB) and ``implode_literal_tree`` (three trees, else two). With only one of
+    them set, PKZIP 1.01 and 1.02 wrote other data than the rest of the writers, so such
+    a member is held whole, up to 8 MiB, to tell which (``EarlyImplodeDecompressor``).
     """
 
     codec = Codec.IMPLODE
@@ -72,14 +77,31 @@ class ImplodeCodec(StreamCodec):
 
     @override
     def decompressor(self, params: CodecParams, config: StreamConfig) -> Decompressor:
-        if params.unpack_size is None:
+        size = params.unpack_size
+        if size is None:
             raise UnsupportedFeatureError(
                 "Implode data has no end marker: it cannot be read without its size"
             )
         flags = (IMPLODE_LARGE_WINDOW if params.implode_large_window else 0) | (
             IMPLODE_LITERAL_TREE if params.implode_literal_tree else 0
         )
-        return _decompressor(config, 6, params.unpack_size, flags)
+        # The input held and a copy of it, and the output of each rule.
+        cap = config.decoder_limits.max_decoder_memory
+        max_held = (
+            MAX_EARLY_IMPLODE if cap is None else min(MAX_EARLY_IMPLODE, cap // 4)
+        )
+        if (
+            params.implode_large_window != params.implode_literal_tree
+            and size <= max_held
+        ):
+            return EarlyImplodeDecompressor(
+                size,
+                large_window=params.implode_large_window,
+                literal_tree=params.implode_literal_tree,
+                standard=lambda: _decompressor(config, 6, size, flags),
+                max_held=max_held,
+            )
+        return _decompressor(config, 6, size, flags)
 
 
 class ReduceCodec(StreamCodec):
