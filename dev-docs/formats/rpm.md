@@ -304,6 +304,11 @@ surface is memory a header can ask for:
 - **Members come in the order rpm writes the payload** (§1), so a pass reads it forward
   once. Header order would put a hard-link set's data before the files rpm writes ahead
   of it.
+- **Bytes after the payload are not reported.** Nothing past the last file a read needs
+  is decoded, and a listing does not read the payload at all, so finding its end would
+  cost every caller a full decode. `rpm2cpio | cpio` and bsdtar accept such bytes
+  silently; `rpm -K` catches them through the payload digest, which is the check that
+  belongs here (§7).
 - **No content probe:** the lead's magic is four bytes at offset 0.
 
 ## 7. Open questions
