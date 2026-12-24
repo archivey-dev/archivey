@@ -34,7 +34,7 @@ import functools
 import importlib
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -46,11 +46,13 @@ from archivey.config import (
 )
 from archivey.cost import StreamCapability
 from archivey.exceptions import (
+    ArchiveyUsageError,
     PackageNotInstalledError,
     UnsupportedFeatureError,
 )
 from archivey.internal.arg_checks import check_bool, check_config
 from archivey.internal.base_reader import ReadBackend
+from archivey.internal.enum_args import normalize_spelling
 from archivey.internal.excluded_libraries import (
     NO_EXCLUSIONS,
     as_excluded,
@@ -58,6 +60,12 @@ from archivey.internal.excluded_libraries import (
 )
 from archivey.internal.format_args import coerce_archive_format
 from archivey.internal.format_table import container_speedup_codecs
+from archivey.internal.open_names import (
+    OpenName,
+    core_spellings,
+    is_core_name,
+    is_plugin_name,
+)
 from archivey.internal.probe_verdict import ProbeVerdict
 from archivey.internal.sfx import HitValidator
 from archivey.internal.streams.codecs import (
@@ -80,8 +88,6 @@ from archivey.types import (
     MagicSignature,
     MissingComponent,
     OptionalLibrary,
-    PluginContainer,
-    PluginStream,
     StreamFormat,
     TrailerSignature,
 )
@@ -138,9 +144,7 @@ __all__ = [
 # multi-codec container still opens and lists). Single-codec formats (bare RAW_STREAM
 # compressors and compressed tars) are handled separately: their sole stream codec
 # missing makes them NONE, not PARTIAL.
-_CONTAINER_OPTIONAL_CODECS: dict[
-    ContainerFormat | PluginContainer, tuple[Codec, ...]
-] = {
+_CONTAINER_OPTIONAL_CODECS: dict[ContainerFormat, tuple[Codec, ...]] = {
     ContainerFormat.SEVEN_Z: (
         Codec.PPMD,
         Codec.DEFLATE64,
@@ -316,6 +320,47 @@ class BackendRegistry:
                     )
         return list(known)
 
+    def knows_name(self, name: ContainerFormat | StreamFormat) -> bool:
+        """Whether archivey or a registered plugin has a container (a stream, for a
+        :class:`~archivey.StreamFormat`) of this name."""
+        return is_core_name(name) or name in self.plugin_names(type(name))
+
+    def plugin_names(self, role: type[OpenName]) -> set[OpenName]:
+        """The container or stream names registered beside archivey's constants."""
+        names: Iterable[OpenName | None] = (
+            (fmt.container for fmt in self._readers)
+            if role is ContainerFormat
+            else (codec.stream_format for codec in stream_codecs())
+        )
+        return {n for n in names if n is not None and not is_core_name(n)}
+
+    def check_new_name(self, handler: str, new: ContainerFormat | StreamFormat) -> None:
+        """Refuse a name a handler registers when another format goes by it.
+
+        Containers and streams share one namespace, as ``FormatPolicy`` holds both in
+        one set. Another spelling does not make a name new: case, ``-`` for ``_`` and a
+        constant's own name (``seven_z``) all read as the constant in
+        ``ArchiveFormat()`` (``open_names.coerce_name``).
+        """
+        key = normalize_spelling(new)
+        for role in (ContainerFormat, StreamFormat):
+            other = core_spellings(role).get(key)
+            if other is not None:
+                raise ArchiveyUsageError(
+                    f"{handler}: {new!r} is a built-in format's name ({other!r})"
+                )
+        for role in (ContainerFormat, StreamFormat):
+            for taken in self.plugin_names(role):
+                if taken == new and role is type(new):
+                    raise ArchiveyUsageError(
+                        f"{handler}: {new!r} is already registered"
+                    )
+                if normalize_spelling(taken) == key:
+                    raise ArchiveyUsageError(
+                        f"{handler}: {new!r} is already used by another plugin "
+                        f"({taken!r})"
+                    )
+
     def save_builtin_state(self) -> Callable[[], None]:
         """Snapshot the built-in backends; the returned callable restores it, as many
         times as it is called.
@@ -380,11 +425,7 @@ class BackendRegistry:
         for cls in self._reader_classes:
             builtin.extend(cls.MAGIC)
         for codec in stream_codecs():
-            into = (
-                plugin_codecs
-                if isinstance(codec.stream_format, PluginStream)
-                else builtin
-            )
+            into = plugin_codecs if is_plugin_name(codec.stream_format) else builtin
             into.extend(codec.magic)
         entries = _longer_signatures_first(builtin)
         entries.extend(plugin_codecs)
@@ -951,7 +992,7 @@ def _core_lock_holds() -> int:
 
 
 def _hold_core_lock_for_fork() -> None:
-    """``os.fork``'s ``before`` hook: take ``_core_lock``, whatever interrupts it.
+    """``os.fork``'s ``before`` hook: take ``_core_lock``, also when interrupted.
 
     ``os.fork()`` ignores an exception from this hook and forks anyway, so an interrupt
     that left the lock untaken would give the child a copy held by a thread it does
@@ -959,13 +1000,19 @@ def _hold_core_lock_for_fork() -> None:
     way, since ``os.fork()`` discards it. An interrupt can also arrive just after
     ``acquire()`` has taken the lock; the hold count tells that case apart, so the
     lock is taken exactly once (``after_in_parent`` releases it once).
+
+    Two instants stay open, because Python code cannot hold signals off its own
+    bytecode: an interrupt before the ``try`` is entered, and a second one while the
+    ``except`` clause handles the first. Either can leave the lock untaken.
     """
-    count = _core_lock_holds()
+    count: int | None = None
     while True:
         try:
+            if count is None:
+                count = _core_lock_holds()
             _core_lock.acquire()
         except BaseException:  # noqa: BLE001 - see the docstring
-            if _core_lock_holds() > count:
+            if count is not None and _core_lock_holds() > count:
                 return
             continue
         return

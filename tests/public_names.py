@@ -58,8 +58,8 @@ def assert_only_public_archivey(
 ) -> None:
     """Every archivey name the module imports is public, comes from one of
     ``siblings``, the modules that leave core in the same package, or is one of the
-    salvage search's three names or one of the stub scan's (:data:`_SFX_NAMES`), which
-    have no plugin hook yet. Core registers the
+    salvage search's three names or one of the stub scan's (:data:`_SFX_NAMES`), or
+    ``take_watched``, which have no plugin hook yet. Core registers the
     module's handler from its table (``internal/format_table.py``), and the module
     carries its own ``override`` shim, as a format from outside would."""
     assert module_file is not None
@@ -82,6 +82,10 @@ def assert_only_public_archivey(
             # 4.8). Until then a reader that may sit behind a stub (LHA) runs the
             # scan for a forced ``format=`` and validates a hit with these names.
             assert name in _SFX_NAMES, name
+            continue
+        if module == "archivey.internal.watched_take":
+            # makeself's digests over an inner archive's stored bytes.
+            assert name == "take_watched", name
             continue
         assert module in public, module
         assert name in public[module], (module, name)
