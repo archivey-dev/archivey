@@ -291,10 +291,11 @@ header can ask for:
 - Held newc and crc links are charged to the listing's limits as they are held
   (Guarantees, Limits). Each name can be 64 KiB, so a count alone would let a small
   compressed archive hold gigabytes.
-- The check for bytes after a trailer reads at most 1 MiB, 76 bytes (the smallest ASCII
-  header) at a time, since nothing read can be given back. It runs again after each
-  archive in the file, so a file of nothing but trailers and padding pays it for every
-  byte ([No CPU or wall-clock bound](../threat-model.md#no-cpu-or-wall-clock-bound)).
+- The check for bytes after a trailer reads at most 1 MiB, at most 76 bytes (the
+  smallest ASCII header) at a time, fewer when fewer have arrived, since nothing read
+  can be given back. It runs again after each archive in the file, so a file of nothing
+  but trailers and padding pays it for every byte
+  ([No CPU or wall-clock bound](../threat-model.md#no-cpu-or-wall-clock-bound)).
 - A file of many archives is read once, forward. Compressed archives inside one another
   stop at the nesting limit every format shares.
 
