@@ -947,14 +947,27 @@ clear can free the code just read, which stays the parent of the next entry (7-Z
 "orphan"), and a Shrink table that fills with no clear is refused, as both tools refuse
 it; where the two differ (an unknown control code, a code that names a free slot) the
 decoder refuses as 7-Zip does, and `unshrink` would leave it to the CRC-32. An Implode
-copy from before the start of the output reads zeros, as both read it. The test-only
-encoders in `tests/zip_legacy_build.py` make the fixtures, checked with `unzip` and
-7-Zip 26.05; Commons Compress's five PKZIP archives match it in the corpus test. A
-partial clear makes no output, so no limit sees it: the decoder keeps a child count per
-slot and the set of leaves, and a clear costs the slots it frees, not a walk over the
-table. Shrink stores each slot's string as unix-compress's LZW decoder does (flat up to
-256 bytes, then links with 128-byte tails, its `_expand`), so a code is one lookup, not
-a walk up its parents; only a slot added under a free parent (an orphan) and the slots
+copy from before the start of the output reads zeros, as both read it. PKZIP 1.01 and
+1.02 counted match lengths from the window flag (3 bytes with the 8 KiB window, else 2)
+where APPNOTE and every later writer use the literal-tree flag, so a member of theirs
+with only one of the two flags set reads wrong by the APPNOTE rule. Three of the 13
+members of PKZIP 1.01's own archive (`pkz101.exe`) are like that, and 7-Zip 23.01 and
+later PKUNZIPs refuse them. A local header has the same version fields for both rules,
+so the decoder tells them apart by the data: a member of up to 8 MiB (or a quarter of
+`max_decoder_memory`) with only one flag set is held until its input ends and decoded by
+the early rule. Unless that rule alone ends exactly at the declared size with all the
+input used, the ordinary decoder gets it (`EarlyImplodeDecompressor`). Of about 6,500
+Implode members in 764 archives from CDs of 1990 to 1992, 35 have only one flag set, all
+by the APPNOTE rule, so few members pay for it. One of those archives, from a Unix ZIP
+writer of 1991, has one or two bytes left after the end of 11 of its 17 members: refused
+here and by 7-Zip, where `unzip` warns. The test-only encoders in
+`tests/zip_legacy_build.py` make the fixtures, checked with `unzip` and 7-Zip 26.05;
+Commons Compress's five PKZIP archives match it in the corpus test. A partial clear
+makes no output, so no limit sees it: the decoder keeps a child count per slot and the
+set of leaves, and a clear costs the slots it frees, not a walk over the table.
+Shrink stores each slot's string as unix-compress's LZW decoder does (flat up to 256
+bytes, then links with 128-byte tails, its `_expand`), so a code is one lookup, not a
+walk up its parents; only a slot added under a free parent (an orphan) and the slots
 below it walk, since that parent slot can be taken over. That and an inline bit loop
 made it 1.5 to 1.9x faster on text and about 36x on long runs (3 to 6 MB/s on text, about
 half the unix-compress decoder's speed). The caps bound the memory: a full 13-bit table
