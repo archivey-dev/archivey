@@ -205,7 +205,7 @@ def test_a_single_file_is_detected_and_read(toy: ArchiveFormat, tmp_path: Path) 
     path.write_bytes(toy_compress(_TEXT))
     info = detect_format(path)
     assert info.format == toy
-    assert info.from_plugin
+    assert info.provider is None
     with open_archive(path) as reader:
         assert reader.format == toy
         assert reader.format.display_name == "TOY"
@@ -811,8 +811,8 @@ def test_a_missing_module_makes_the_formats_unavailable() -> None:
             open_archive(io.BytesIO(toy_compress(b"x")), format=TOY)
 
 
-def test_plugins_false_turns_the_codec_off(toy: ArchiveFormat) -> None:
-    config = ArchiveyConfig(formats=FormatPolicy(plugins=False))
+def test_a_barred_provider_turns_the_codec_off(toy: ArchiveFormat) -> None:
+    config = ArchiveyConfig(formats=FormatPolicy(providers={"archivey"}))
     with pytest.raises(ArchiveyError):
         open_archive(io.BytesIO(toy_compress(b"x")), format=TOY, config=config)
     excluded = ArchiveyConfig(formats=FormatPolicy(exclude={StreamFormat("toy")}))
@@ -822,7 +822,7 @@ def test_plugins_false_turns_the_codec_off(toy: ArchiveFormat) -> None:
 
 # --- nested decodes under FormatPolicy ---------------------------------------------------
 #
-# ``plugins`` and ``exclude_libraries`` hold for every decode in the call, a member's
+# ``providers`` and ``exclude_libraries`` hold for every decode in the call, a member's
 # data included; ``only`` and ``exclude`` choose the file opened, so they do not.
 
 
@@ -859,13 +859,15 @@ def _read_nested(stored: bytes, method: StreamFormat, **policy: object) -> bytes
         return reader.read("m")
 
 
-def test_plugins_false_turns_the_codec_off_inside_an_archive(
+def test_a_barred_provider_turns_the_codec_off_inside_an_archive(
     toy: ArchiveFormat,
 ) -> None:
     assert _read_nested(toy_compress(b"hello"), StreamFormat("toy")) == b"hello"
     ToyHandler.calls.clear()
-    with pytest.raises(UnsupportedFeatureError, match="plugins=False") as exc_info:
-        _read_nested(toy_compress(b"hello"), StreamFormat("toy"), plugins=False)
+    with pytest.raises(UnsupportedFeatureError, match="providers=") as exc_info:
+        _read_nested(
+            toy_compress(b"hello"), StreamFormat("toy"), providers={"archivey"}
+        )
     assert "StreamFormat('toy')" in str(exc_info.value)
     # Refused before the plugin's code runs.
     assert ToyHandler.calls == []
@@ -928,7 +930,8 @@ def test_a_walk_asks_the_policy_before_it_hands_on_to_a_codec(
     toy: ArchiveFormat, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``ForwardStream.decompress`` refuses a codec the policy turns off. Only a plugin
-    format walks, so ``plugins=False`` cannot reach it through the public API today; the
+    format walks, so ``providers={"archivey"}`` cannot reach it through the public API
+    today; the
     policy's answer is patched in to keep the guard honest if that changes."""
 
     class ToyRpmishReader(_RpmishReader):

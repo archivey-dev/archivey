@@ -3,14 +3,12 @@
 A public enum whose members are strings is a ``StrEnum``. ``str()`` and
 f-strings then return the value, and the member still compares equal to that
 value. An enum that does not subclass ``str`` stays a plain ``Enum``, and
-``str()`` of a member is ``Class.NAME``. ``MemberType`` and
-``CompressionAlgorithm`` are that case. On Python 3.11 and later a
-``(str, Enum)`` base also renders as ``Class.NAME``, so the source scan
+``str()`` of a member is ``Class.NAME``. ``MemberType`` is that case. On Python 3.11 and
+later a ``(str, Enum)`` base also renders as ``Class.NAME``, so the source scan
 rejects it.
 
 The ``StrEnum`` classes are ``HashAlgorithm``, ``DiagnosticCode``, ``AbortOn``,
-``ExtractionStatus``, ``NameRewrite``, ``LinkTargetNotFoundReason`` and
-``OptionalLibrary``.
+``ExtractionStatus``, ``NameRewrite`` and ``LinkTargetNotFoundReason``.
 """
 
 from __future__ import annotations
@@ -33,7 +31,6 @@ from archivey.types import (
     NameRewrite,
     OnBlocked,
     OnProblem,
-    OptionalLibrary,
 )
 
 _SRC = Path(__file__).resolve().parents[1] / "src" / "archivey"
@@ -48,7 +45,6 @@ STR_VALUE_ENUMS: tuple[type[StrEnum], ...] = (
     ExtractionStatus,
     NameRewrite,
     LinkTargetNotFoundReason,
-    OptionalLibrary,
     OnBlocked,
     OnProblem,
 )

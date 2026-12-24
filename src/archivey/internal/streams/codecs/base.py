@@ -35,7 +35,11 @@ from archivey.internal.config import (
     StreamConfig,
 )
 from archivey.internal.detection_workspace import DETECTION_LIMIT
-from archivey.internal.excluded_libraries import NO_EXCLUSIONS, as_excluded
+from archivey.internal.excluded_libraries import (
+    NO_EXCLUSIONS,
+    LibrariesOff,
+    as_excluded,
+)
 from archivey.internal.overrides import override
 from archivey.internal.probe_verdict import PROBE_REJECTED, ProbeVerdict
 from archivey.internal.streams.archive_stream import (
@@ -824,7 +828,7 @@ class StreamCodec:
 
     # --- availability ---
 
-    def available(self, excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS) -> bool:
+    def available(self, excluded: LibrariesOff = NO_EXCLUSIONS) -> bool:
         """Whether this codec's decompression backend is importable right now, and
         ``excluded`` (a call's ``FormatPolicy._libraries_off``) does not turn it
         off."""
@@ -857,14 +861,12 @@ class StreamCodec:
             return None
         return self._library() or self.requirement.name
 
-    def excluded_by(self, excluded: frozenset[OptionalLibrary]) -> bool:
+    def excluded_by(self, excluded: LibrariesOff) -> bool:
         """Whether ``excluded`` names the package this codec decodes with."""
         library = self._excludable()
         return library is not None and library in excluded
 
-    def requirement_under(
-        self, excluded: frozenset[OptionalLibrary]
-    ) -> MissingComponent | None:
+    def requirement_under(self, excluded: LibrariesOff) -> MissingComponent | None:
         """The ``requirement`` as a call with ``excluded`` reports it: with the policy as
         its ``reason``, and the package in use as its name, when ``excluded`` turns the
         package off."""
@@ -876,7 +878,7 @@ class StreamCodec:
         return as_excluded(replace(requirement, name=library))
 
     def missing_speedups(
-        self, excluded: frozenset[OptionalLibrary], config: ArchiveyConfig
+        self, excluded: LibrariesOff, config: ArchiveyConfig
     ) -> tuple[MissingComponent, ...]:
         """The optional packages this codec decodes faster with that are absent, or
         that ``excluded`` turns off (``codecs/speedups.py``).
@@ -895,7 +897,7 @@ class StreamCodec:
         purpose: str,
         *,
         note: str = "",
-        excluded: frozenset[OptionalLibrary] = NO_EXCLUSIONS,
+        excluded: LibrariesOff = NO_EXCLUSIONS,
     ) -> PackageNotInstalledError:
         """The error to raise from ``open()`` when this codec's backend is absent, or
         ``excluded`` turns it off.

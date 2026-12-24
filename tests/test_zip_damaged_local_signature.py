@@ -37,7 +37,10 @@ class _Pipe(io.RawIOBase):
 
     def readinto(self, buffer: bytearray | memoryview) -> int:  # type: ignore[override]
         data = self._data.read(min(len(buffer), 4093))
-        memoryview(buffer).cast("B")[: len(data)] = data
+        # Released before returning: RawIOBase.read resizes the buffer next, and PyPy
+        # frees a dropped view only at a collection.
+        with memoryview(buffer) as outer, outer.cast("B") as view:
+            view[: len(data)] = data
         return len(data)
 
 
