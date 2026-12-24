@@ -1596,7 +1596,7 @@ def test_read_after_source_close_raises_typed_error() -> None:
 
 # ---------------------------------------------------------------------------
 # Corrupt / truncated input -> CorruptionError (with the original cause attached).
-# (Per-format slice of testing-contract's adversarial-corpus requirement, pulled
+# (Per-format slice of the "Mutation" layer in topics/testing.md, pulled
 # forward to lock down the backend's exception translation as it lands.)
 # ---------------------------------------------------------------------------
 

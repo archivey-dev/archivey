@@ -292,7 +292,7 @@ tests; do not re-run the suite (`SKILL.md` §6).
 - [ ] Corrupt, truncated, encrypted, wrong-password, empty, weird-named and non-seekable
   cases, especially when the change touches readers or translators
 - [ ] The declarative corpus / conformance sweep where format×shape coverage matters
-  (`testing-contract`)
+  (`dev-docs/topics/testing.md`)
 - [ ] A bug fix has a red–green repro
 - [ ] **A parity promise has its comparison test** (a dry run against a real run, say),
   over every entry point and input spelling it covers, with each stated exception asserted

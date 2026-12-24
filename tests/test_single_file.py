@@ -935,7 +935,7 @@ def test_explicit_format_bypasses_detection() -> None:
 
 # ---------------------------------------------------------------------------
 # Corrupt / truncated input -> CorruptionError / TruncatedError end-to-end.
-# (Per-format slice of testing-contract's adversarial-corpus requirement, pulled
+# (Per-format slice of the "Mutation" layer in topics/testing.md, pulled
 # forward so the backend wires the codec layer's translation through correctly.
 # gzip is used because it is always available: zero-dep stdlib.)
 # ---------------------------------------------------------------------------
