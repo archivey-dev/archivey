@@ -74,9 +74,11 @@ new folder is always new: if something named `photos` is already there, archivey
 To choose the folder yourself, pass `-d out/`, or `-d .` for the current directory.
 
 ??? note "When does a single folder stay inside `photos/`?"
-    Without `-d`, archivey never replaces or deletes anything in the current directory. If a name it
-    needs is already taken, the default `--overwrite rename` gives the new entry a free name, such
-    as `notes (1).txt`; with `error`, `skip` or `replace`, the folder stays in `photos/` instead.
+    Without `-d`, archivey never replaces or deletes anything in the current directory, except that
+    `--overwrite replace` on a single compressed file such as `notes.txt.gz` replaces `notes.txt`.
+    If a name it needs is already taken, the default `--overwrite rename` gives the new entry a free
+    name, such as `notes (1).txt`; with `error`, `skip` or `replace`, the folder stays in `photos/`
+    instead.
 
     For an archive that doesn't list its members up front, such as a TAR, archivey extracts into
     `photos/` first and moves the folder out at the end. It does the same for any archive whose
