@@ -138,7 +138,7 @@ from archivey.internal.overrides import override
 from archivey.internal.password import _PasswordCandidates
 from archivey.internal.pe_resources import ProgramResources
 from archivey.internal.salvage import ARCHIVE_LAYER, noting_search_limit
-from archivey.internal.salvage_segments import SalvageSegments
+from archivey.internal.salvage_segments import SalvageSegments, counts_exactly
 from archivey.internal.source import ArchiveSource
 from archivey.internal.streams.archive_stream import (
     ArchiveStreamImpl,
@@ -1201,6 +1201,7 @@ class TarReader(BaseArchiveReader):
             end=end,
             restarts=restarts,
             owner=self._nest.refusal_stamp,
+            counts_exactly=counts_exactly(self._format.stream),
         )
         if self._segments is not None:
             walker.spaces = self._space_of
@@ -1676,7 +1677,7 @@ class TarReader(BaseArchiveReader):
 
         A found header whose chain does not make a member (it does not parse, or
         names data past the end) is passed over: the search goes on at the block
-        after it, or at the next byte where the walk's phase is not proven. Each
+        after it, or at the next byte where the search runs at every byte. Each
         search first puts back what the found chain before it changed
         (:meth:`_SalvageWalk.search_starts`). Damage to a codec stream around the
         tar ends the search, as it ends the default walk, except where the stream
@@ -1748,7 +1749,7 @@ class TarReader(BaseArchiveReader):
                 self._realign(walker, found)
                 salvage.found_at = found
                 return entry
-            start = found + (1 if walker.space(found).phase is None else BLOCKSIZE)
+            start = found + walker.search_step(found)
 
     # Salvage over stream segments (salvage step 6) ---------------------------------
 
@@ -1757,8 +1758,8 @@ class TarReader(BaseArchiveReader):
     ) -> SegmentedStream | None:
         """The random-access walk's stream over a compressed tar's codec stream
         ``stream``, in salvage mode on a seekable source whose codec has a segment
-        search (bzip2, xz): a :class:`SegmentedStream`, which reads segment 1 as
-        ``stream`` and each later segment the walk finds at an origin of its own.
+        search (gzip, lzip, bzip2, xz): a :class:`SegmentedStream`, which reads segment
+        1 as ``stream`` and each later segment the walk finds at an origin of its own.
         ``None`` otherwise: the walk reads ``stream`` as on main."""
         found = SalvageSegments.open(self, source, stream, self._member_streams)
         if found is None:

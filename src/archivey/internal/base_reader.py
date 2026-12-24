@@ -3234,7 +3234,7 @@ class BaseArchiveReader(ArchiveReader):
 
     def _raise_source_change(self, cause: BaseException | None = None) -> None:
         """Raise ``SourceChangedError`` when the remote object this reader reads has
-        changed (``fsspec-integration`` design D7), with ``cause`` as its cause.
+        changed (``dev-docs/topics/remote-archives.md``), with ``cause`` as its cause.
 
         The walk ends here, in place of a clean end, an incomplete listing or another
         error. A backend handler built for damage (TAR's scan past the end-of-archive
@@ -5343,11 +5343,13 @@ class BaseArchiveReader(ArchiveReader):
             key=key,
         )
 
-    def _draw_stage_bytes(self, count: int, tally: ReadRatioTally, key: int) -> None:
+    def _draw_stage_bytes(
+        self, count: int, tally: ReadRatioTally, key: int, *, position: int
+    ) -> None:
         """Count ``count`` bytes a listing decode produced outside any stream (a
         salvage search's trial decode) as :meth:`_codec_stage` counts a stream's:
         toward ``ListingLimits.max_decoded_bytes`` and, under ``tally`` and ``key``,
-        the archive-wide ratio."""
+        which they bring to ``position``, the archive-wide ratio."""
         from archivey.internal.bomb_tracker import refuse_past_archive_ratio
 
         budget = self._stage_draws
@@ -5360,7 +5362,7 @@ class BaseArchiveReader(ArchiveReader):
         if limits.max_ratio is None:
             return
         refuse_past_archive_ratio(
-            tally.advance(key, count),
+            tally.advance(key, position),
             limits=limits,
             static_size=self._trusted_source_size(),
             consumed=self._live_consumed(),

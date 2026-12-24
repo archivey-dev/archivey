@@ -15,6 +15,8 @@ import logging
 import os
 import re
 import stat
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unicodedata
@@ -31,6 +33,7 @@ from archivey.cli.main import main
 from archivey.config import ExtractionLimits
 from archivey.exceptions import ExtractionError, NameCollisionError
 from archivey.internal import dry_run as dry_run_module
+from archivey.internal.windows_reparse import is_junction
 from archivey.terminal import display_path
 from archivey.types import AbortOn, ExtractionStatus, OverwritePolicy
 from tests.conftest import CPYTHON, case_sensitive
@@ -197,7 +200,7 @@ def _snapshot(root: Path) -> dict[str, tuple[object, ...]] | None:
         for name in (*dirnames, *filenames):
             path = Path(parent) / name
             st = path.lstat()
-            if path.is_symlink():
+            if path.is_symlink() or is_junction(st):
                 detail: object = os.readlink(path)
             elif path.is_dir():
                 detail = None
@@ -582,7 +585,9 @@ def _zip_blob(entries: dict[str, bytes]) -> bytes:
 
 def _put(dest: Path, entries: dict[str, object]) -> None:
     """Create ``entries`` under ``dest``: bytes for a file, ``None`` for a directory,
-    ``("sym", target)`` for a symlink, an int for a directory with that mode. A
+    ``("sym", target)`` for a symlink, ``("junction", target)`` for a Windows junction
+    to ``target`` under ``dest``, ``("dangling", target)`` for one whose target is then
+    removed, an int for a directory with that mode. A
     target's ``{dest}`` and ``{parent}`` name ``dest`` and the directory holding it."""
     dest.mkdir(parents=True, exist_ok=True)
     for name, what in entries.items():
@@ -595,9 +600,25 @@ def _put(dest: Path, entries: dict[str, object]) -> None:
         elif isinstance(what, int):
             path.mkdir()
             path.chmod(what)
+        elif what[0] == "junction":  # type: ignore[index]
+            _junction(path, dest / what[1])  # type: ignore[index]
+        elif what[0] == "dangling":  # type: ignore[index]
+            _junction(path, dest / what[1])  # type: ignore[index]
+            (dest / what[1]).rmdir()  # type: ignore[index]
         else:
             _, target = what  # type: ignore[misc]
             os.symlink(_expand(str(target), dest), path)
+
+
+def _junction(path: Path, target: Path) -> None:
+    target = target.resolve()
+    target.mkdir(exist_ok=True)
+    # Needs no privilege, unlike a symlink.
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(path), str(target)],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
 
 
 def _expand(text: str, dest: Path) -> str:
@@ -850,6 +871,120 @@ def test_existing_symlinks_are_met_alike(
 ) -> None:
     held, members = _EXISTING_LINK_CASES[case]
     _run_existing_case(held, members, overwrite, streaming, tmp_path)
+
+
+# A junction of the caller's, to a directory of dest that holds a file or to an empty
+# one, out of dest, or to a directory that is gone.
+_JUNCTION_CASES: dict[str, tuple[dict[str, object], list[tuple[str, str, object]]]] = {
+    f"{kind}-over-junction-to-{where}": (
+        {"real/keep.txt": b"mine", "empty": None, "ln": ("junction", target)},
+        [("f", "file", b"f"), ("ln", kind, extra), ("after", "file", b"after")],
+    )
+    for kind, extra in (
+        ("file", b"theirs"),
+        ("sym", "real"),
+        ("hard", "f"),
+        ("dir", None),
+    )
+    for where, target in (
+        ("full", "real"),
+        ("empty", "empty"),
+        ("outside", "../elsewhere"),
+    )
+} | {
+    f"through-junction-to-{where}": (
+        {"real/keep.txt": b"mine", "ln": ("junction", target)},
+        [("ln/keep.txt", "file", b"theirs"), ("ln/new", "file", b"n")],
+    )
+    for where, target in (("inside", "real"), ("outside", "../elsewhere"))
+}
+_JUNCTION_CASES |= {
+    f"{kind}-over-dangling-junction": (
+        {"ln": ("dangling", "gone")},
+        [("f", "file", b"f"), ("ln", kind, extra), ("after", "file", b"after")],
+    )
+    for kind, extra in (("file", b"theirs"), ("sym", "f"), ("hard", "f"), ("dir", None))
+} | {
+    "through-dangling-junction": (
+        {"ln": ("dangling", "gone")},
+        [("ln/x", "file", b"x"), ("ln/sub/y", "file", b"y")],
+    )
+}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+@pytest.mark.parametrize("streaming", [False, True], ids=["random", "streaming"])
+@pytest.mark.parametrize("overwrite", list(OverwritePolicy))
+@pytest.mark.parametrize("case", _existing_case_params(_JUNCTION_CASES))
+def test_existing_junctions_are_met_alike(
+    case: str, overwrite: OverwritePolicy, streaming: bool, tmp_path: Path
+) -> None:
+    held, members = _JUNCTION_CASES[case]
+    _run_existing_case(held, members, overwrite, streaming, tmp_path)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+@pytest.mark.parametrize("overwrite", list(OverwritePolicy))
+@pytest.mark.parametrize("case", _existing_case_params(_JUNCTION_CASES))
+def test_existing_junctions_are_met_alike_without_the_symlink_privilege(
+    case: str,
+    overwrite: OverwritePolicy,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An ordinary Windows user can make a junction and not a symlink. A junction copied
+    # in as a file failed every member with it on its path, which a real run extracts.
+    def no_symlinks(src: object, dst: object, **_kwargs: object) -> None:
+        raise OSError(None, "A required privilege is not held", src, 1314, dst)
+
+    monkeypatch.setattr(os, "symlink", no_symlinks)
+    held, members = _JUNCTION_CASES[case]
+    _run_existing_case(held, members, overwrite, False, tmp_path)
+
+
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry", "real"])
+@pytest.mark.parametrize("overwrite", list(OverwritePolicy))
+@pytest.mark.parametrize(
+    "link",
+    [
+        pytest.param(
+            "sym",
+            marks=pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks"),
+        ),
+        pytest.param(
+            "junction",
+            marks=pytest.mark.skipif(
+                sys.platform != "win32", reason="junctions are Windows-only"
+            ),
+        ),
+    ],
+)
+def test_a_dot_member_merges_into_a_dest_that_is_a_link(
+    link: str, overwrite: OverwritePolicy, dry_run: bool, tmp_path: Path
+) -> None:
+    # ``tar -C dir -cf a.tar .`` writes a ``./`` member. A link inside dest is a clash
+    # for a directory member; dest itself is the caller's choice of where to extract.
+    parent = tmp_path / "parent"
+    target = parent / "real"
+    dest = parent / "out"
+    _put(target, {"mine": b"mine"})
+    if link == "junction":
+        _junction(dest, target)
+    else:
+        os.symlink("real", dest)
+    before = os.readlink(dest)
+    blob = _tar([("./", "dir", None), ("./f", "file", b"f")])
+    with open_archive(io.BytesIO(blob)) as reader:
+        report = reader.extract_all(
+            dest, overwrite=overwrite, on_problem="continue", dry_run=dry_run
+        )
+    assert [result.status for result in report.results] == [
+        ExtractionStatus.EXTRACTED,
+        ExtractionStatus.EXTRACTED,
+    ]
+    assert os.readlink(dest) == before
+    assert sorted(os.listdir(parent)) == ["out", "real"]
+    assert sorted(os.listdir(target)) == (["mine"] if dry_run else ["f", "mine"])
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs POSIX symlinks")
@@ -1187,7 +1322,7 @@ def test_symlink_the_os_will_not_create_is_an_exemption(
     # scratch tree (Windows without the privilege) is copied as an empty file, so
     # a member under it meets a file where a real run writes through the link.
     monkeypatch.setattr(
-        dry_run_module.DryRun, "_copy_link", lambda self, source, path: False
+        dry_run_module.DryRun, "_copy_link", lambda self, source, st, path: False
     )
     blob = _tar([("ln/x", "file", b"theirs")])
     real, dry = _both(
@@ -1707,7 +1842,8 @@ def test_a_junction_of_dest_is_copied_in_as_a_link_without_os_path_isjunction(
 ) -> None:
     # Python 3.11 on Windows has no ``os.path.isjunction``, and ``lstat`` reports a
     # junction as a directory: its reparse tag says what it is. Simulated here: the
-    # entry is a plain directory whose ``lstat`` carries the junction's tag.
+    # entry is a plain directory whose ``lstat`` carries the junction's tag, and which
+    # has a target to read.
     from archivey.internal.windows_reparse import IO_REPARSE_TAG_MOUNT_POINT
 
     dest = tmp_path / "out"
@@ -1729,7 +1865,9 @@ def test_a_junction_of_dest_is_copied_in_as_a_link_without_os_path_isjunction(
 
     copied: list[str] = []
 
-    def copy_link(self: dry_run_module.DryRun, source: Path, path: Path) -> bool:
+    def copy_link(
+        self: dry_run_module.DryRun, source: Path, st: os.stat_result, path: Path
+    ) -> bool:
         copied.append(source.name)
         return False
 
@@ -1737,6 +1875,7 @@ def test_a_junction_of_dest_is_copied_in_as_a_link_without_os_path_isjunction(
     monkeypatch.setattr(dry_run_module.DryRun, "_copy_link", copy_link)
     with dry_run_module.scratch_for(dest) as dry:
         monkeypatch.setattr(os, "lstat", lstat)
+        monkeypatch.setattr(os, "readlink", lambda path: "\\\\?\\C:\\elsewhere")
         dry._copy_in(dest / "j", dry.scratch / "j")
         monkeypatch.setattr(os, "lstat", real_lstat)
         assert copied == ["j"]

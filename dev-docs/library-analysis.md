@@ -345,7 +345,12 @@ Seeks resume at frame starts only, since a frame's blocks are not used as points
 (`dev-docs/formats/zstd-lz4.md` §2.3). No compelling alternative for the LZ4 frame
 format in Python.
 
-### brotli — `brotli`
+### brotli — archivey-speedups, else `brotli`
+
+archivey-speedups' kernel wraps `brotli-decompressor` 6.4.2 (BSD-3-Clause or MIT, a port
+of Google's decoder, also used by the `brotli` crate). It is used when the package is
+installed, because it says where a stream ends, which `brotli` does not
+([`formats/brotli.md`](formats/brotli.md) §2.3).
 
 Google's `brotli` package, used via its incremental `Decompressor` (it exposes no file-like
 `open()`, so Archivey wraps it in `BrotliDecompressorStream`). Brotli has no magic and no

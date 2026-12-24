@@ -115,7 +115,9 @@ class StreamSegment:                 # internal/streams/codecs/segments.py, inte
   before the target; nothing is copied.
 - A later segment is decoded the way the default decodes from offset 0: it hands out
   what the codec hands out, and its read raises where the codec raises. A unit that
-  fails ends the segment. The next segment starts at the next unit that passes.
+  fails ends the segment. The next segment starts at the next unit that passes. After
+  segment 1, a unit archivey does not support counts as failed: a damaged header reads
+  the same way. In segment 1 it ends the listing or the read as without salvage.
 
 ### 2. Finding the next segment
 
@@ -132,6 +134,14 @@ the design's S2:
    jump would have stepped over are searched like any other (they were not examined
    before, so this stays within Q7). The same structure may give a hint of the lost
    unit's decoded size (§4).
+   A size with no check (BSIZE, `MZ`, a zstd seek table entry) can be forged to land on
+   a later unit, and the intact units between are then not listed: the region record
+   covers them, though its reason, that no unit in it passes its check, is then not
+   true. That needs a size that lands exactly on a unit that decodes whole, so damage
+   alone does not do it, and whoever writes such a file can hide the units anyway.
+   Searching the bytes jumped over would catch it, but would also spend
+   `max_search_bytes` on every lost mgzip member (100 MB of input each by default) and
+   find less within a budget.
 2. **A search** (S2.3). The codec's finder scans forward from `u + 1` (the next bit for
    bzip2) for the first candidate whose header passes. The driver then trial-decodes
    the candidate's first unit to its end.
@@ -433,6 +443,10 @@ under it as follows:
   the TAR walk's decode of later segments) counts toward `max_decoded_bytes` and the
   archive-wide `max_ratio` as one running total over the listing, across segments and
   trials, not one count per trial. Only the per-member ratio check may run per segment.
+  A segment's first unit is decoded twice, by its trial and by the read. The ratio is
+  about what the archive holds, so it counts that unit once: a gzip member has no size
+  bound, and counting it twice would refuse a file at half the caller's ratio.
+  `max_decoded_bytes` caps the decode work of one listing, so it counts both decodes.
   So a crafted file of many small high-ratio units whose checks fail (94 bytes of bzip2
   decode to 44.8 MB) stops at `max_decoded_bytes`, uncapped `max_search_bytes` or not.
 - When the budget runs out in either layer, step 3's rule applies: one
@@ -521,7 +535,8 @@ container. `detect_format(config=)` with the same config agrees; without salvage
   codec (§10.1 of the design).
 - `DecoderLimits` apply to every segment read and trial decode, and their totals run
   over the whole listing (§7): a trial's output counts toward `max_decoded_bytes` and
-  the archive-wide ratio. A limit error inside a trial ends the segment search with that
+  the archive-wide ratio, where the segment it finds adds only what follows that
+  output. A limit error inside a trial ends the segment search with that
   error, as any limit ends a listing; it is not a failed candidate. An intact
   single-file stream larger than `max_decoded_bytes` with `salvage=True` lists member 1,
   and `members_report()` then ends in the limit error, since the listing decodes the

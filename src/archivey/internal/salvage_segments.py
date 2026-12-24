@@ -40,6 +40,7 @@ from archivey.internal.streams.codecs.segments import (
 )
 from archivey.internal.streams.streamtools import SharedView
 from archivey.internal.streams.streamtools.binaryio import read_blocking
+from archivey.types import StreamFormat
 
 if TYPE_CHECKING:
     from archivey.internal.base_reader import BaseArchiveReader
@@ -55,6 +56,33 @@ if TYPE_CHECKING:
 # about twice that on free-threaded 3.13. Charged to ``max_metadata_bytes``, so a file
 # of many tiny segments cannot grow memory the listing limits do not see.
 SEGMENT_BYTES = 32 << 10
+
+
+# The compression formats whose decoders hand out bytes before the check of the unit
+# that holds them, from a stream that does not state how many there are: a damaged byte
+# can change the count, and shifts every byte after it until the check fails. bzip2
+# hands a block out only once its CRC passes, and xz's LZMA2 chunk headers state each
+# chunk's size.
+_INEXACT_COUNTS = frozenset(
+    {
+        StreamFormat.GZIP,
+        StreamFormat.ZLIB,
+        StreamFormat.LZIP,
+        StreamFormat.LZMA_ALONE,
+        StreamFormat.ZSTD,
+        StreamFormat.LZ4,
+        StreamFormat.BROTLI,
+        StreamFormat.UNIX_COMPRESS,
+    }
+)
+
+
+def counts_exactly(stream_format: object) -> bool:
+    """Whether every byte ``stream_format``'s decoder hands out stands at its own
+    offset in the decoded stream, whatever the damage. Where it does not, a container's
+    headers after damage may lie at any offset, so a salvage walk searches every byte
+    (design §5 of ``openspec/changes/salvage-stream-segments``, "the phase")."""
+    return stream_format not in _INEXACT_COUNTS
 
 
 class SegmentSearch:
@@ -74,7 +102,9 @@ class SegmentSearch:
         self._codec = codec
         self._read_at = read_at
         self._tally: ReadRatioTally | None = None
-        self._trials = 0
+        # The searches so far, and the output of the last one's trials.
+        self._searches = 0
+        self._trial_output = 0
 
     @property
     def tally(self) -> ReadRatioTally:
@@ -89,7 +119,7 @@ class SegmentSearch:
     def restart(self) -> None:
         """Count from zero again, for a walk started over."""
         self._tally = None
-        self._trials = 0
+        self._searches = 0
 
     def find(
         self,
@@ -101,7 +131,9 @@ class SegmentSearch:
     ) -> StreamSegment | None:
         """Segment ``number``, after the unit that failed at ``after_bit``
         (:func:`~.streams.codecs.segments.find_next_segment`)."""
-        return find_next_segment(
+        self._searches += 1
+        self._trial_output = 0
+        segment = find_next_segment(
             self._reader._salvage_mode,
             self._codec,
             self._read_at,
@@ -112,6 +144,11 @@ class SegmentSearch:
             config=config,
             failed_decoded=failed_decoded,
         )
+        if segment is not None and segment.trial_output:
+            # A read of the segment decodes its first unit again: the ratio is about
+            # what the archive holds, so it counts that output once.
+            self.tally.move(segment.trial_output, -self._searches, number)
+        return segment
 
     def sizes_stored(self) -> bool:
         """Whether the stream's structure gives each unit's decoded size
@@ -126,8 +163,10 @@ class SegmentSearch:
     def _draw_trial(self, count: int) -> None:
         """Count a trial decode's output toward the listing's decoded bytes and the
         archive-wide ratio, as a segment's read counts (design §7)."""
-        self._trials += 1
-        self._reader._draw_stage_bytes(count, self.tally, -self._trials)
+        self._trial_output += count
+        self._reader._draw_stage_bytes(
+            count, self.tally, -self._searches, position=self._trial_output
+        )
 
 
 def read_view_at(view: BinaryIO, size: int) -> bytes:
@@ -177,7 +216,8 @@ class SalvageSegments:
     ) -> SalvageSegments | None:
         """The segments of ``stream``, the decoded bytes of ``reader``'s own codec
         stream, in salvage mode on a seekable source whose codec has a segment search
-        (bzip2, xz). ``None`` otherwise: the walk reads ``stream`` as without
+        (gzip, lzip, bzip2, xz). ``None`` otherwise: the walk reads ``stream`` as
+        without
         segments."""
         from archivey.internal.streams.codecs import codec_for_stream_format
 

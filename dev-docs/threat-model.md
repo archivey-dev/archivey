@@ -1430,15 +1430,17 @@ still bounds the amount, only the rate is lower. Detection of an unrecognised fi
 no known extension scans up to 2 MiB for an archive behind leading bytes, and 2 MiB of
 back-to-back ZIP local-header signatures costs about 2.4 s to reject, one validation each
 ([prefixed archives §3](topics/prefixed-archives.md#3-cost-is-what-tiers-this-not-false-positives)).
-In salvage mode, the search for a TAR header in a later segment of a damaged `.tar.bz2`
-runs at every byte offset (`tar_unaligned_header_search`) and checks the header at each
-`ustar` it meets. Bytes made of nothing but `ustar\0` repeated hold about 85 of them in
-512 bytes, so they search at about 5 MB/s (CPython 3.11), against about 1.5 GB/s on
-random bytes or in the search at the walk's phase. bzip2 compresses such bytes to almost
-nothing: a 125 KB file that decodes to 100 MB of them lists in about 12 s before the
-default `max_ratio` refuses it, about 93 µs an input byte. The search counts one byte
-for each offset it examines against `max_search_bytes`, not one block for each header
-it checks. A CPIO or ar walk over such a segment searches at every byte too
+In salvage mode, the search for a TAR header in a later segment of a damaged compressed
+tar runs at every byte offset (`tar_unaligned_header_search`), and so does every search
+over a codec whose damage can shift the bytes after it, gzip first among them
+(`salvage_segments.counts_exactly`, `tar_shifted_header_search`). It checks the header
+at each `ustar` it meets. Bytes made of nothing but `ustar\0` repeated hold about 85 of
+them in 512 bytes, so they search at about 5 MB/s (CPython 3.11), against about 1.5 GB/s
+on random bytes or in the search at the walk's phase. bzip2 compresses such bytes to
+almost nothing: a 125 KB file that decodes to 100 MB of them lists in about 12 s before
+the default `max_ratio` refuses it, about 93 µs an input byte. The search counts one
+byte for each offset it examines against `max_search_bytes`, not one block for each
+header it checks. A CPIO or ar walk over such a stream searches at every byte too
 (`HeaderSearch.unaligned`), as an `odc` CPIO and a lost start already do on a plain
 file: bytes of nothing but `0707` (CPIO's magic prefix) or `` `\n `` (ar's header end)
 search at about 6 to 8 MB/s (CPython 3.11), against about 70 MB/s on bytes that hold
@@ -1776,8 +1778,8 @@ checked when it is read to the end, so a change there most often raises
 may come from the new file with no error. archivey records the advisory
 `SOURCE_CHANGE_UNDETECTABLE` at open, so but for that server silence means "checked".
 Version pinning would close this for the stores that have versions; it is later work
-(fsspec-integration design §D7, tier 1). Accepted by the maintainer (2026-10-25, design
-§Decisions by the maintainer, item 3). Public: [remote.md §If the remote file
+(the archived `fsspec-integration` design, D7). Accepted by the maintainer (2026-10-25,
+design §Decisions by the maintainer, item 3). Public: [remote.md §If the remote file
 changes](../docs/remote.md#if-the-remote-file-changes).
 
 ### A file system's own error can carry a URL's credentials
@@ -1787,9 +1789,8 @@ messages it writes itself (`display_url` in `internal/remote.py`). An I/O error 
 file system raises propagates unchanged
 ([DR-15a](design-rules.md#dr-15a-translate-archive-problems-let-io-problems-through)), so
 a missing object's `FileNotFoundError` can carry the URL as given, secrets included.
-Contract: `openspec/changes/fsspec-integration/specs/archive-reading/spec.md`
-§"OpenFile facts". Accepted by the maintainer (2026-11-11): rewriting another library's
-exceptions loses information. Public:
+Contract: `docs/remote.md` §"Credentials in URLs". Accepted by the maintainer
+(2026-11-11): rewriting another library's exceptions loses information. Public:
 [remote.md §Credentials in URLs](../docs/remote.md#credentials-in-urls).
 
 ## 5. Open design gaps

@@ -26,10 +26,13 @@ line. How to write the entry: see
   carry `MEMBER_FOUND_BY_SCAN`, as for the other formats.
   Where a member's own header disagrees with the index on its name, size or CRC-32, both
   are listed.
-- Salvage mode reads a damaged `.bz2` or multi-block `.xz` file past the damage: each
-  part that decodes again is listed as its own member (`data.txt.segment-0002`), flagged
-  `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too,
-  as the format its name gives (`.tar.bz2`).
+- Salvage mode reads a damaged `.bz2`, multi-block `.xz` or multi-member `.gz` or `.lz`
+  file (joined `.gz` files, BGZF, mgzip, `plzip`) past the damage: each part that
+  decodes again is listed as its own member (`data.txt.segment-0002`), flagged
+  `MEMBER_NAME_UNKNOWN`. A file whose first block is damaged or lost opens too, as the
+  format its name gives (`.tar.bz2`). A damaged `.tar.gz` or `.tar.lz` of several
+  members lists the files after the damage, and one of a single member is searched at
+  every byte, so damage that shifts the data no longer hides what follows.
 - `ArchiveReader.open_nested(member)` opens a member as an archive in the reader's nest
   (the totals of `parent=`), with no `seekable_members` at any level and no copy up
   front. When the inner archive seeks back in a member that has to be decoded (a
@@ -160,6 +163,10 @@ line. How to write the entry: see
 - **Breaking:** `only=` and `exclude=` no longer take a plugin's format out of
   detection, so a file it recognises is refused at open instead of being read as another
   plugin's format. Use `providers=` to keep a plugin's code from running at all.
+- On Windows, extraction treats a junction already in the destination as a symlink to a
+  folder, in a real run and in a dry run. `overwrite="replace"` replaces the junction
+  itself, where it failed unless the folder it points to was empty. A directory member
+  of the same name is a clash too, where it went into that folder.
 - `ArchiveFormat`'s `stream` defaults to `StreamFormat.UNCOMPRESSED`.
 - With `seekable_members=True`, a stream over a compressed or encrypted member keeps
   what it decodes after its first backward seek that decodes again: the first 8 MiB in
@@ -286,6 +293,9 @@ line. How to write the entry: see
   it would replace and then fail. Its checks run before anything is removed, so a link
   refused as a loop (`A -> a` over `a` on a case-insensitive disk) or one Windows will
   not create without Developer Mode leaves the old file there, still `EXTRACTED`.
+- When the destination itself is a symlink to a folder, a `./` member merges into that
+  folder and no longer clashes with the symlink. With `OverwritePolicy.REPLACE` the
+  symlink was deleted, and the files went into a new folder in its place.
 - `extract_all()` with a `members=` predicate on a solid RAR no longer keeps the data of
   files whose copies the predicate did not select (since 0.6.2).
 
@@ -305,6 +315,12 @@ line. How to write the entry: see
   pyppmd. `backends_used` then names `archivey_speedups`, and
   `exclude_libraries={"pyppmd"}` alone no longer refuses PPMd: list both packages to do
   that.
+- With archivey-speedups installed, Brotli decodes with its Rust decoder, at about the
+  speed of the `brotli` package, which is no longer needed then. It finds where the
+  Brotli data ends, so a `.br` file with other bytes after it reads from a pipe too, and
+  those bytes are reported as `ARCHIVE_TRAILING_DATA`; the `brotli` package still raises
+  `CorruptionError` there. List both packages in `exclude_libraries` to refuse Brotli. A
+  plugin asks for the decoder as `speedup("brotli")`.
 - Reading the members of a solid 7z archive in order through `open()` or `read()`
   decompresses each solid block once, as `stream_members()` does, and no longer once per
   member. The archive keeps one decompressor in memory between those reads. This does

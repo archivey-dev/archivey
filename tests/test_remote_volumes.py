@@ -1,4 +1,4 @@
-"""Volume sets over ``fsspec`` (``fsspec-integration`` §volumes).
+"""Volume sets over ``fsspec`` (``dev-docs/topics/remote-archives.md``).
 
 An ``OpenFile`` is never searched for the other parts of its set, whatever
 ``discover_volumes`` says (maintainer ruling, 2026-11-11): archivey lists no remote
