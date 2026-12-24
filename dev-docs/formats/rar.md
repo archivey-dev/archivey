@@ -852,7 +852,8 @@ rule is a promise.
    program runs. In a solid archive so does every member after the missing volume. No
    data is joined across a gap.
 4. `extract_all()` writes the members that read, and ends in `TruncatedError` whatever
-   `on_problem` says. By default it stops at the first member that does not read.
+   `on_problem` says. With `"stop"` it stops at the first member that does not read;
+   otherwise, by default too, it goes on past the gap.
 5. One volume of a set, opened alone, is such a set. The exception is a later volume
    passed as a stream, which has no name to number it: it raises
    `UnsupportedFeatureError` when its headers mark it as a later one. In RAR 1.5 and 2.x
@@ -1156,7 +1157,8 @@ promise.
    path that climbs out of the root with `..` names no source.
 2. A copy with no source lists. Reading it raises `LinkTargetNotFoundError`.
 3. Extraction writes the copy under its own name from its source's bytes, also when the
-   source itself was refused. A hard link is not written then (`safe-extraction`).
+   source itself was refused. A hard link is not written then (`safe-extraction`). Under
+   `on_problem="stop"` the refusal of the source ends the run before the copy.
 4. From a pipe a copy lists, and reading it raises `UnsupportedFeatureError`: its source
    has gone by.
 

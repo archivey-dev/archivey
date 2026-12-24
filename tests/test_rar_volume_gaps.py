@@ -163,9 +163,9 @@ def test_a_solid_set_refuses_every_member_past_the_gap(tmp_path: Path) -> None:
     assert "volume 3 is missing" in end
 
 
-@pytest.mark.parametrize("on_problem", ["stop", "continue"])
+@pytest.mark.parametrize("on_problem", [None, "stop", "continue"])
 def test_extraction_across_a_gap_writes_what_reads_and_raises(
-    tmp_path: Path, on_problem: Literal["stop", "continue"]
+    tmp_path: Path, on_problem: Literal["stop", "continue"] | None
 ) -> None:
     config = _config("unrar")
     volumes = _write_set(tmp_path, "-m0", "-v51200b")
