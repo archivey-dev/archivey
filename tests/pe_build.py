@@ -96,6 +96,7 @@ def pe_with_resources(
     resources: Sequence[bytes],
     *,
     after_resources: bytes = b"",
+    in_section: bytes = b"",
     overlay: bytes = b"",
     certificate_size: int | None = None,
 ) -> tuple[bytes, list[tuple[int, int]]]:
@@ -104,8 +105,10 @@ def pe_with_resources(
 
     The tree is the usual three levels (type, name, language) with one data entry per
     resource. The data follow the tables in order, each starting on an 8-byte
-    boundary. A ``.reloc`` section of ``after_resources`` bytes follows ``.rsrc``,
-    then ``overlay`` and a certificate table of ``certificate_size`` bytes.
+    boundary, and ``in_section`` follows them, in the section but in no resource, the
+    way Microsoft's update packages hold their cabinet. A ``.reloc`` section of
+    ``after_resources`` bytes follows ``.rsrc``, then ``overlay`` and a certificate
+    table of ``certificate_size`` bytes.
     """
     rsrc_offset = FILE_ALIGNMENT * 2
     rsrc_rva = 0x2000
@@ -136,7 +139,7 @@ def pe_with_resources(
         struct.pack_into("<IIII", tables, entry, rsrc_rva + start, len(data), 0, 0)
         extents.append((rsrc_offset + start, rsrc_offset + start + len(data)))
         body += data
-    rsrc = bytes(tables) + bytes(body)
+    rsrc = bytes(tables) + bytes(body) + in_section
     rsrc += b"\0" * (-len(rsrc) % FILE_ALIGNMENT)
     reloc = after_resources + b"\0" * (-len(after_resources) % FILE_ALIGNMENT)
     text_size = FILE_ALIGNMENT

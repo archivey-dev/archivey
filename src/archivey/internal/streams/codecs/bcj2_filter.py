@@ -69,6 +69,9 @@ class Bcj2DecoderStream(ReadOnlyIOStream):
         self._inputs = (main, call, jump, rc)
         self._seekable = all(is_seekable(stream) for stream in self._inputs)
         self._size = unpack_size
+        # A rewind of the inputs raised part way: some are at their start, the decoder
+        # is not. The next read or seek that needs them starts over.
+        self._rewind_due = False
         self._start_decoding()
 
     def decoder_layers_below(self) -> tuple[BinaryIO, ...]:
@@ -93,6 +96,8 @@ class Bcj2DecoderStream(ReadOnlyIOStream):
             raise ValueError("I/O operation on closed file.")
         if self._past_end is not None:
             return b""
+        if self._rewind_due:
+            self._rewind()
         if n is None or n < 0:
             # The rest of the output, and one byte past it: a full count that
             # reaches the end, so the end check runs as for any read that does.
@@ -161,6 +166,8 @@ class Bcj2DecoderStream(ReadOnlyIOStream):
             raise ValueError("I/O operation on closed file.")
         if self._past_end is not None:
             return self._past_end
+        if self._rewind_due:
+            return 0
         return self._d.total_out - len(self._held)
 
     @override
@@ -180,15 +187,21 @@ class Bcj2DecoderStream(ReadOnlyIOStream):
             return target
         # A seek to the end decoded nothing, so the decoder is still where it was.
         self._past_end = None
-        if target < self.tell():
-            for stream in self._inputs:
-                stream.seek(0)
-            self._start_decoding()
+        if self._rewind_due or target < self.tell():
+            self._rewind()
         # Decode and discard up to ``target``, a block at a time at most.
         while (skip := target - self.tell()) > 0:
             if not self.read(min(skip, _BLOCK)):
                 break
         return target
+
+    def _rewind(self) -> None:
+        """Send every input to its start and decode from there."""
+        self._rewind_due = True
+        for stream in self._inputs:
+            stream.seek(0)
+        self._start_decoding()
+        self._rewind_due = False
 
     def nearest_resume_offset(self, target: int) -> int:
         """Decoding can only start at offset 0: BCJ2 keeps no seek points."""
