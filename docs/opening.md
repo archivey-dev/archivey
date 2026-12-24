@@ -68,9 +68,11 @@ detection found, so `False` is not proof that nothing comes first: a file named 
 whose first bytes are neither an archive signature nor a program or `#!` header is taken at its
 name's word, with no search for leading bytes. For a signed Windows
 program, `payload_end` is where its signature starts, and archivey reads the archive only up to
-there. A file in no format archivey knows raises `FormatDetectionError`. The confidence grade is
-for a person reading it and may change between releases, so decide what to do from the format,
-not the grade.
+there. A file in no format archivey knows raises `FormatDetectionError`. If you lowered
+`detection_budget`, look at the error's `unavailable_tiers`: a step with the reason
+`TierSkipReason.BUDGET_EXHAUSTED` means a larger budget may still find a format. The confidence
+grade is for a person reading it and may change between releases, so decide what to do from the
+format, not the grade.
 
 ## Single compressed files
 

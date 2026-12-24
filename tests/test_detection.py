@@ -10,6 +10,7 @@ import gzip
 import io
 import logging
 import lzma
+import pickle
 import random
 import struct
 import subprocess
@@ -21,7 +22,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 import pytest
 
-from archivey import ArchiveFormat, detect_format, open_archive
+from archivey import ArchiveFormat, detect_format, open_archive, open_stream
 from archivey.config import ArchiveyConfig
 from archivey.detection import DetectionConfidence, FormatInfo
 from archivey.exceptions import FormatDetectionError
@@ -1312,6 +1313,41 @@ def test_far_budget_below_the_iso_span_records_the_far_tier_as_cut_short(
     # The unmatchable window is not peeked at all.
     assert info.cost_receipt is not None
     assert info.cost_receipt.far_bytes == 0
+
+
+@pytest.mark.parametrize("call", [detect_format, open_archive, open_stream])
+def test_a_failed_detection_lists_the_steps_that_the_budget_cut_short(
+    call: Callable[..., object],
+) -> None:
+    # A ZIP behind 300 KiB of a photo: FAST scans 256 KiB, BALANCED 2 MiB.
+    from archivey.detection_cost import TierSkip, TierSkipReason
+
+    data = b"\xff\xd8\xff\xe0" + b"\x01" * 300 * 1024 + _zip_bytes()
+    with pytest.raises(FormatDetectionError) as caught:
+        call(io.BytesIO(data), config=ArchiveyConfig(detection_budget="fast"))
+    cut = TierSkip("sfx_scan", TierSkipReason.BUDGET_EXHAUSTED)
+    assert cut in caught.value.unavailable_tiers
+    # A worker process hands the error to its parent whole.
+    copied = pickle.loads(pickle.dumps(caught.value))
+    assert copied.unavailable_tiers == caught.value.unavailable_tiers
+    assert detect_format(io.BytesIO(data)).format == ArchiveFormat.ZIP
+
+
+def test_a_failed_detection_that_a_larger_budget_would_not_change_says_so() -> None:
+    from archivey.detection_cost import TierSkipReason
+
+    with pytest.raises(FormatDetectionError) as caught:
+        detect_format(
+            io.BytesIO(b"just text"), config=ArchiveyConfig(detection_budget="fast")
+        )
+    reasons = {skip.reason for skip in caught.value.unavailable_tiers}
+    assert reasons <= {TierSkipReason.NOT_ENABLED_BY_POLICY}
+
+
+def test_the_error_for_a_format_that_was_detected_lists_no_skipped_steps() -> None:
+    with pytest.raises(FormatDetectionError) as caught:
+        open_stream(io.BytesIO(_zip_bytes()))
+    assert caught.value.unavailable_tiers == ()
 
 
 def test_far_budget_skip_is_not_recorded_for_a_source_too_short_for_the_iso_span() -> (

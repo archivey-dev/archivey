@@ -330,9 +330,11 @@ refuses a file, so the bytes did not confirm the choice. Two things follow from 
   would say that the bytes never confirmed it. The open is not refused, because an empty tar
   is byte-for-byte the same file.
 
-When no step matches, `FormatDetectionError` says so. A source with no bytes left at its
-current position gets a different message, saying it is empty or already at its end. The
-general message would tell the caller that some magic byte was wrong.
+When no step matches, `FormatDetectionError` says so, and its `unavailable_tiers` lists
+the steps that were skipped or cut short (§4), so a caller can tell whether a larger
+budget may help. A source with no bytes left at its current position gets a different
+message, saying it is empty or already at its end. The general message would tell the
+caller that some magic byte was wrong.
 
 ### 2.8 Special sources
 
