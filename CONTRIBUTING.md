@@ -139,23 +139,25 @@ macOS/Windows, plus an allowed-to-fail 3.16 prerelease leg). A pull request push
 reduced set (Linux 3.11 and 3.15, one core-only leg, Windows 3.15, free-threaded 3.13t,
 the benchmark and plugin jobs); a stacked pull request, whose base is another pull
 request's branch, runs only lint, Linux 3.15, the benchmark job and the format packages,
-and gets no new run when its base becomes `main`. The merge queue adds macOS 3.15, 3.15
-core-only, the 3.16 prerelease, 3.15t, PyPy and the distribution unar packages, plus the
+and gets no new run when its base becomes `main`. The merge queue runs lint, Linux 3.15,
+one core-only leg (3.11), Windows 3.15, macOS 3.15, free-threaded 3.13t (core-only) and
+3.15t (with extras), PyPy, the benchmark job and the format packages, plus the
 minimum-versions leg when the change touches `pyproject.toml`, `uv.lock`,
 `.python-version` or `ci.yml`, and a failure there takes the pull request out of the
-queue. Linux 3.12–3.14 and macOS
-and Windows 3.11 run only on the daily run and a dispatched run, so the release gate's
-dispatch is their last run before a release; Atheris runs nightly and in the release
-gates. `python-distributions.yml` runs the suite daily on python.org, Ubuntu 22.04,
-Fedora and conda-forge Pythons, whose liblzma, zlib and bzip2 differ from the ones uv's
-Pythons bundle. A queued change that touches no path on `FULL` in
+queue. Linux 3.11 with every optional package runs on pull requests to `main` but not in
+the queue, so a stacked pull request first meets it in the daily run. Linux 3.12–3.14,
+macOS and Windows 3.11, 3.15 core-only, the 3.16 prerelease, 3.15t core-only and the
+distribution unar packages run only on the daily run and a dispatched run, so the
+release gate's dispatch is their last run before a release; Atheris runs nightly and in
+the release gates. `python-distributions.yml` runs the suite daily on python.org, Ubuntu
+22.04, Fedora and conda-forge Pythons, whose liblzma, zlib and bzip2 differ from the
+ones uv's Pythons bundle. A queued change that touches no path on `FULL` in
 `scripts/ci/ci_scope.py` (the library, the library tests and the files they read, the
 benchmarks, the dependencies, the CI, and every script outside the folders its
-`NOT_FULL` lists, [`scripts/README.md`](scripts/README.md)) runs only the pull request
-set plus the free-threaded 3.15t leg there. On a pull request
-push, such a change runs the lint job alone (it runs the script tests); the library
-legs wait for the queue. `ci.yml` does not
-run again after the merge; a daily run tests `main` with every job. To run the whole set
+`NOT_FULL` lists, [`scripts/README.md`](scripts/README.md)) skips macOS and PyPy there.
+On a pull request push, such a change runs the lint job alone (it runs the script
+tests); the library legs wait for the queue. `ci.yml` does not run again after the
+merge; a daily run tests `main` with every job. To run the whole set
 before queueing, dispatch `ci.yml` on your branch. The note at the top of `ci.yml` lists
 which job runs where. Repo `.python-version` pins the default local env to 3.11, so a
 matrix job must pin its Python on every `uv sync` / `uv run`, or newer-version legs
@@ -430,7 +432,7 @@ maintainer.
   legs run `tests/` on every platform and Python; `scripts/tests/` runs once, in the
   lint job. A library test that reads a script, such as a fixture generator, stays in
   `tests/`. [`scripts/README.md`](scripts/README.md) says which script folders make the
-  merge queue run every leg. A bare `uv run pytest` runs both test folders.
+  merge queue run macOS and PyPy too. A bare `uv run pytest` runs both test folders.
 - **A test goes in the file of the feature it pins.** Name a file after what it tests,
   never after the sweep, review or bug that found the case: a reader looks for the
   RAR pipe tests in `test_rar_forward.py`, not in a file named after an audit. Add to
