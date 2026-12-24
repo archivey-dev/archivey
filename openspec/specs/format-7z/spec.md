@@ -12,11 +12,11 @@ The native-first strategy preserves true pull-based streaming and avoids
 background thread/queue or per-folder spooling behavior from push-based library
 readers. It follows the `archivey-dev` `sevenzip-native-reader` exploration.
 
-This spec covers the limits on the header's counts, folder coder chains, and how often a
-folder is decoded, for a pass and for link targets. The open change `salvage-7z` adds a
-start header left as zeros, and salvage mode. Opening and listing, volumes, names,
-member metadata, encryption, and the BCJ and BCJ2 filters have their contract on the
-handbook page (`dev-docs/formats/7z.md`, Guarantees).
+This spec covers folder coder chains. The open change `salvage-7z` adds a start header
+left as zeros, and salvage mode. Opening and listing, the limits on the header's counts,
+volumes, names, member metadata, encryption, how often a folder is decoded, for a pass,
+for an `open()` and for link targets, and the BCJ and BCJ2 filters have their contract
+on the handbook page (`dev-docs/formats/7z.md`, Guarantees).
 
 ## Related specs
 
@@ -29,61 +29,6 @@ handbook page (`dev-docs/formats/7z.md`, Guarantees).
 | `testing-contract` | Native parser coverage and `py7zr` oracle checks |
 
 ## Requirements
-
-### Requirement: Bound 7z header count fields before allocation
-
-The system SHALL bound count fields read from the 7z header (including
-`num_files` and other pre-allocated tables) against the already size-bounded,
-CRC-checked header buffer before allocating per-entry structures. A count that
-cannot fit in the remaining header semantics SHALL raise `CorruptionError`
-(hostile/nonsensical header), independent of `ListingLimits`.
-
-The header buffer is fully resident in memory before parsing, and bounds
-enforcement SHALL be independent of how that buffer is walked (byte-cursor or
-stream): any field or property read whose length exceeds the bytes remaining in
-the header SHALL raise `CorruptionError` at parse, never read past the buffer or
-return a short value.
-
-Spine `ListingLimits` (`archive-reading`) still apply. For 7z they are
-enforced at header parse — folders, unpack streams, and `num_files` —
-because the whole index is resident at `open_archive`. Pack streams are a
-coder-graph quantity (a BCJ2 folder has four) and keep the header-size
-bound only. A folder, unpack-stream, or file count over
-`listing_limits.max_members` (when not `None`) SHALL raise
-`ResourceLimitError` at parse, before per-entry allocation. `None`
-(`ListingLimits.UNLIMITED`) disables that bound; header-size
-`CorruptionError` remains. Parser bounds MUST NOT be implemented by reusing
-`ExtractionLimits.max_entries`.
-
-Once the header has parsed (a plain header, or the header an encoded or encrypted
-header decodes to), the names it holds (each as `name` and as `raw_name`, two
-bytes per character for the stored UTF-16) and the archive comment SHALL be weighed
-against `listing_limits.max_metadata_bytes`, by the weights of `archive-reading`;
-over it SHALL raise `ResourceLimitError` naming `max_metadata_bytes` at
-`open_archive`. The header's own size bound (64 MiB, stored or decoded) is a fixed
-parser limit, separate from this budget.
-
-#### Scenario: 7z header bound matrix
-
-| Case | Expected |
-| --- | --- |
-| `num_files` greater than header buffer size | `CorruptionError` at parse; no giant pre-allocation |
-| `NumUnpackStreams` (or the sum across folders) greater than the header buffer size | `CorruptionError` at parse; no giant `* count` allocation |
-| Pack-stream, folder, unpack-stream, or file count greater than the header buffer size | `CorruptionError` at parse |
-| Legitimate archive whose header is large enough for its file count | Parse succeeds; listing still subject to `ListingLimits` |
-| A header section that holds more than 4096 properties | `CorruptionError` at parse |
-| Folder, unpack-stream, or file count over `listing_limits.max_members` | `ResourceLimitError` at parse (`open_archive`), including `stream_members()` |
-| `listing_limits.max_members is None` (`UNLIMITED`) | Header-size bound only; a large honest archive opens |
-| Plain, encoded or encrypted header, under `max_members`, whose names weigh more than `max_metadata_bytes` | `ResourceLimitError` naming `max_metadata_bytes` at `open_archive`, including `stream_members()` |
-| The same archive with `max_metadata_bytes` at exactly what registration weighs | Opens and lists |
-
-#### Scenario: in-header read stays within the buffer
-
-| Case | Expected |
-| --- | --- |
-| Property payload claims more bytes than remain in the header | `CorruptionError`; no read past the buffer |
-| A fixed-width field (uint32 / real-uint64 / byte) read at end-of-buffer | `CorruptionError`; never a short/zero-padded value |
-| Well-formed header exactly consumed to its end | Parse succeeds; no residual-bytes error |
 
 ### Requirement: Decode folder coder chains through compressed-streams
 
@@ -238,96 +183,6 @@ where a further stream starts, so the verdict is the standard library's.
 | Two BZip2 streams under rapidgzip (`use_rapidgzip` `ON`), whatever the size and CRC count | `CorruptionError`, as with the accelerator off |
 | Two Deflate streams under `use_rapidgzip=ON`, the unpack size covering the first only, or the last index point in the first | `CorruptionError`, as with the accelerator off |
 | Two Deflate streams under `use_rapidgzip=ON`, the last index point in the second, the unpack size covering both | Decodes both streams |
-
-### Requirement: Stream solid folders with bounded memory
-
-The system SHALL implement `stream_members()` as a pull stream: each folder is
-decoded once, members are yielded in archive order as bytes become available, and
-peak memory is bounded by decoder working set plus in-flight output. The reader
-MUST NOT buffer an entire solid folder in memory or keep a growing decompressed
-cache until close.
-
-#### Scenario: streaming and random access matrix
-
-| Case | Expected |
-| --- | --- |
-| `stream_members()` over a solid 7z | Each folder decodes once; peak memory is not proportional to folder size |
-
-### Requirement: Keep the last folder's decoder between opens
-
-When a member stream from random `open()` or `read()` closes, the reader SHALL keep the
-folder's decoder at the position it reached, and a later `open()` of a member in that
-folder at or after the position SHALL go on from it. Any other `open()` decodes the
-folder from its start. The bytes, errors and verification levels of each member SHALL be
-those of a decode from the folder's start.
-
-The reader SHALL keep at most one decoder, only while a member starts at or after its
-position, and SHALL close it before it starts another folder decode and when it closes.
-A decoder whose read raised, or met the end of its data, SHALL NOT be kept. Nor SHALL
-one opened under `seekable_members=True`, for listing work, or in a folder whose digest
-spans members or whose password no checksum has confirmed. Under `concurrent_operations`
-an `open()` that finds the decoder taken SHALL decode from the folder's start and not
-wait, and the kept decoder MAY exist beside one decoder for each stream still open.
-
-#### Scenario: kept decoder matrix
-
-| Case | Expected |
-| --- | --- |
-| Members of a solid folder read in order, each by its own `read()`; some skipped or half read | The folder is decoded once |
-| A member read twice, or one before the last read | The folder is decoded again from its start |
-| A pass, or an `open()` in another folder, after a read | The kept decoder is closed first |
-| A read raises on damage, then a member further on is opened | Decoded from the folder's start; the same outcome as with no earlier read |
-| The last member read to its end; a folder of one member | No decoder is kept |
-| `seekable_members=True` | Every `open()` decodes its folder afresh |
-
-### Requirement: A 7z folder is decoded at most once for its link targets
-
-A 7z symlink's target is stored as the member's data, often in the middle of a solid
-folder. This refines the folder-decode budget of "Stream solid folders with bounded
-memory" for link targets. For its link targets, a 7z folder SHALL be decoded at most once
-per reader, and not past the end of its last link member. The one exception is each pass
-the caller abandons before the folder's last link, as the abandoned-pass bullet says. The
-consumer's own reads are covered by the bullets below.
-
-- Random-access listing (`members()`, `members_report()`) SHALL decode no more of the
-  folder for link targets than the end of its last link member.
-- A `stream_members()` pass, in either access mode, SHALL read link targets through its
-  own folder decode, and a pass that reaches its end SHALL leave every link target it
-  read set on the members it yielded. Per folder,
-  the pass SHALL decode from the start to the later of the end of the consumer's reads and
-  the end of the last link member it reads, and SHALL decode nothing more at EOF. This
-  holds when the consumer reads no data, when a link is the last member with data in its
-  folder, and when a link is alone in its folder.
-- A pass the caller abandons SHALL keep the link bytes it has read and SHALL NOT set
-  their targets. A later listing or pass SHALL resolve those links from the kept bytes
-  and SHALL decode the folder only for the links the abandoned pass did not reach. A solid
-  decode cannot resume, so when such a link exists the folder is decoded again from its
-  start to the last of those links. The cost is per pass, not per reader: each abandoned
-  pass that reaches a link no earlier pass reached pays that folder's prefix again, so
-  the folder can be decoded once per such pass. A pass abandoned after the folder's last
-  link costs nothing more.
-- Which links a pass reads when the caller's selector excludes them is set by
-  `archive-reading`, "Bounded-memory sequential streaming via stream_members".
-- With `read_link_targets=False`, listing and a pass advancing SHALL decode nothing for
-  link targets. `extract_all` still reads the targets of the links it accepts. It always
-  drives a pass, in both access modes, so it SHALL read them through that pass's own
-  folder decoder, within the streaming bullet's bound, counting only accepted links.
-  `open()` following a link is an ordinary member read, which MAY re-decode from the folder
-  start as "Stream solid folders with bounded memory" allows.
-
-#### Scenario: 7z link-target decode matrix
-
-| Case | Expected |
-| --- | --- |
-| `members()` on a solid 7z with links before, between and after its file members | Decoded bytes equal each folder's last-link end offset, not the sum of every link's end offset |
-| Streaming pass over the same 7z, reading every stream | Every link target resolved; decoded bytes equal the folder sizes, each folder decoded once |
-| Streaming pass over the same 7z, reading no stream | Every link target resolved; decoded bytes equal each folder's last-link end offset |
-| Random-access pass over the same 7z, no `members()` call, reading every stream or none | As the two streaming rows: every link target resolved on the yielded members, same decoded bytes |
-| Random-access pass over the same 7z reading no stream, abandoned after the last link, then `members()` | Every link target resolved; decoded bytes equal the folder's last-link end offset, nothing decoded by `members()` |
-| Random-access pass over the same 7z, abandoned after the second of three links, then `members()` | Every link target resolved; decoded bytes equal the second link's end offset plus the last link's end offset |
-| Non-solid 7z (`-ms=off`) with links | Each link's own folder decoded once, in both modes |
-| `read_link_targets=False`, `members()` then a pass reading no stream | No bytes decoded for link targets |
-| `read_link_targets=False`, `extract_all()` accepting every member, either mode | Each folder decoded once; accepted links resolved; no second decode for their targets |
 
 ### Requirement: Open a 7z whose start header is zero, as 7-Zip does
 

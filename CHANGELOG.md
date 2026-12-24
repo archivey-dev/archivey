@@ -105,6 +105,15 @@ line. How to write the entry: see
 
 ### Changed
 
+- Bytes after the end of a cabinet, a XAR or a macOS `.pkg` are reported as
+  `ARCHIVE_TRAILING_DATA`, so `DiagnosticPolicy.STRICT` refuses such a file. The
+  signature of a signed cabinet and the ticket stapled to a notarized package are not
+  counted.
+- A XAR that lists one name twice reports `MEMBER_NAME_DUPLICATE_UNEXPECTED`, as a
+  cabinet does, and `STRICT` refuses it. Two directories with one name are not reported.
+- In a binary or odc CPIO, a file that shares its inode number with an earlier one but
+  has another size, mode, owner or time is listed as a file with its own data. It was
+  listed as a hard link to the earlier file, whose data it then gave.
 - A macOS package (`.pkg`, `.xip`) reports `ListingCost.REQUIRES_DECOMPRESSION`, where
   it reported `REQUIRES_SCANNING`: its files are listed from inside its payloads, which
   are normally compressed. A package with uncompressed payloads, or with none, reports it
