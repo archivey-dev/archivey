@@ -168,7 +168,15 @@ test right after a child-death test on the same worker.
 
 **Interrupts.** A `KeyboardInterrupt` part-way through a request or reply leaves the pipe
 out of step. Every later call on that decoder raises `ArchiveyUsageError`, and the child is
-ended at close, not inside the interrupt.
+ended at close, not inside the interrupt. One that lands after the reply, before the
+position is updated, does the same to a rapidgzip stream.
+
+The rule is the same for a decoder in this process, whose state an interrupt can leave
+half written: it is never called again. `DecompressorStream` owns the seek points, so it
+replaces such a decoder at the next read and decodes back to the position, when its
+source can seek. On a pipe the bytes are gone, and every later read raises
+`ArchiveyUsageError`. A decoder used without that stream (LZX, LZH) refuses, and so does
+the rapidgzip stream itself.
 
 ### 2.3 The rapidgzip child
 
