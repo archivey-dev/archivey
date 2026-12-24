@@ -2297,76 +2297,36 @@ class ExtractionCoordinator:
         state = self._state
         prior = state.results[index]
         path = prior.path
-        if _wrote_at_path(prior) and path is not None and path in state.written_paths:
+        if not _wrote_at_path(prior) or path is None:
+            pass
+        elif prior.member.type == MemberType.DIRECTORY:
+            self._take_back_directory(index, path)
+        elif path in state.written_paths:
             claim = state.placements.at_path(path, self._claimed_key(path))
             # Where the copy was written: ``path`` no longer leads there once a later
             # member replaced a caller's symlink on its way.
             physical = claim.physical if claim is not None else path
             self._release_claim(path)
             self._forget_source_path(path)
-            if prior.member.type == MemberType.DIRECTORY:
-                # Removed where it was written, and only while that is still this
-                # run's directory: ``path`` may lead somewhere else by now, through
-                # a caller's symlink a later member re-pointed.
-                place = state.written_dir_places.get(index, path)
-                sharing = state.written_dirs.get(os.fspath(place), {})
-                sharing.pop(index, None)
-                # Random access never writes the superseded copy, so its metadata
-                # is not applied, whether or not the directory stays as a parent.
-                # Found from where it was written too: the directory ``path`` leads
-                # to now keeps its own. The last of the members that still report the
-                # directory gives it theirs.
-                if sharing:
-                    self._hand_pending_dir_to(place, next(reversed(sharing.values())))
-                else:
-                    self._drop_pending_dir(place)
-                on_disk = long_path(place)
-                try:
-                    st = os.lstat(on_disk)
-                except OSError:
-                    st = None
-                # No archive input makes ``place`` a directory the run did not write:
-                # every later member that changes it leaves a file, a symlink or
-                # the run's own directory. Asking ``_is_run_directory`` (``place``
-                # is recorded in ``run_dirs``) only guards against a later change to
-                # this code; it does not see another process replacing the
-                # directory at that path, which threat model §1 leaves out of scope.
-                if sharing:
-                    pass
-                elif (
-                    st is not None
-                    and stat.S_ISDIR(st.st_mode)
-                    and self._is_run_directory(place, st)
-                ):
-                    with contextlib.suppress(OSError):  # not empty: members under it
-                        os.rmdir(on_disk)
-                        state.written_paths.discard(path)
-                        # A later link may take the name (``_record_run_symlink``).
-                        self._resolutions_changed()
-                else:
-                    # Gone, or no longer the directory this run wrote: nothing of
-                    # this copy is left there to take back.
-                    state.written_paths.discard(path)
+            state.written_paths.discard(path)
+            if claim is None or claim.result_index != index:
+                # Parked only while the entry still holds this copy's claim.
+                # A later member replaced it otherwise, and its claim is
+                # retired or that member's: a file under another spelling
+                # (``A`` over ``a`` on a case-insensitive filesystem), or a
+                # directory that landed over it. Parked, that member's entry
+                # would count as free for the next copy (a file swapped over a
+                # directory), and a link to this copy would take it for this
+                # copy's bytes (``_parked_copy_of``).
+                pass
             else:
-                state.written_paths.discard(path)
-                if claim is None or claim.result_index != index:
-                    # Parked only while the entry still holds this copy's claim.
-                    # A later member replaced it otherwise, and its claim is
-                    # retired or that member's: a file under another spelling
-                    # (``A`` over ``a`` on a case-insensitive filesystem), or a
-                    # directory that landed over it. Parked, that member's entry
-                    # would count as free for the next copy (a file swapped over a
-                    # directory), and a link to this copy would take it for this
-                    # copy's bytes (``_parked_copy_of``).
-                    pass
-                else:
-                    if physical != path and physical != self._physical_path(path):
-                        # The later copy lands where ``path`` leads now, so it does
-                        # not replace this one: the copy is parked where it is, and
-                        # removed with the other parked copies
-                        # (``_drop_parked_copies``).
-                        path = physical
-                    self._current.parked[path] = index
+                if physical != path and physical != self._physical_path(path):
+                    # The later copy lands where ``path`` leads now, so it does
+                    # not replace this one: the copy is parked where it is, and
+                    # removed with the other parked copies
+                    # (``_drop_parked_copies``).
+                    path = physical
+                self._current.parked[path] = index
         if index in state.counted:
             member_bytes = state.counted.pop(index)
             source_id = prior.member.member_id
@@ -2378,6 +2338,47 @@ class ExtractionCoordinator:
             if prior.member.type is MemberType.FILE:
                 state.superseded_bytes[source_id] = _SupersededBytes(member_bytes, kept)
             state.tracker.refund(0 if kept else member_bytes)
+
+    def _take_back_directory(self, index: int, path: Path) -> None:
+        """``_take_back_written`` for the directory that result ``index`` reports at
+        ``path``, whether that member made it or merged into one another member made
+        (``a/`` after ``s/a/``, through a caller's symlink ``s`` to the same place)."""
+        state = self._state
+        # Where it was written, and removed only while that is still this run's
+        # directory: ``path`` may lead somewhere else by now, through a caller's
+        # symlink a later member re-pointed.
+        place = state.written_dir_places.get(index, path)
+        sharing = state.written_dirs.get(os.fspath(place), {})
+        sharing.pop(index, None)
+        # Random access never writes the superseded copy, so its metadata is not
+        # applied, whether or not the directory stays as a parent. The last of the
+        # members that still report the directory gives it theirs.
+        if sharing:
+            self._hand_pending_dir_to(place, next(reversed(sharing.values())))
+            return
+        self._drop_pending_dir(place)
+        try:
+            st = os.lstat(long_path(place))
+        except OSError:
+            st = None
+        # A directory the caller had is not this run's, and stays. No archive input
+        # makes any other ``place`` a directory the run did not write: every later
+        # member that changes it leaves a file, a symlink or the run's own directory.
+        # Another process replacing it is out of scope (threat model §1).
+        if (
+            st is not None
+            and stat.S_ISDIR(st.st_mode)
+            and self._is_run_directory(place, st)
+        ):
+            with contextlib.suppress(OSError):  # not empty: members under it
+                os.rmdir(long_path(place))
+                state.written_paths.discard(path)
+                # A later link may take the name (``_record_run_symlink``).
+                self._resolutions_changed()
+        else:
+            # Gone, or no longer the directory this run wrote: nothing of this copy
+            # is left there to take back.
+            state.written_paths.discard(path)
 
     def _drop_parked_copies(self, name: str, result_index: int | None) -> None:
         """Remove each parked copy of ``name`` unless the member just handled, recorded

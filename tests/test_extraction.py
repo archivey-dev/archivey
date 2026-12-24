@@ -4763,6 +4763,56 @@ def test_a_folder_taken_back_for_one_member_gets_the_metadata_of_the_other(
 
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
 @pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("policy", list(ExtractionPolicy))
+@pytest.mark.parametrize(
+    ("names", "refused", "kept"),
+    [
+        (["s/a/", "a/", "a/"], {2}, "s/a/"),
+        (["a/", "s/a/", "a/"], {2}, "s/a/"),
+        (["s/a/", "a/", "s/a/", "a/"], {2, 3}, None),
+    ],
+)
+def test_a_folder_reported_through_the_callers_link_is_taken_back_for_each_member(
+    tmp_path: Path,
+    policy: ExtractionPolicy,
+    streaming: bool,
+    names: list[str],
+    refused: set[int],
+    kept: str | None,
+) -> None:
+    """The caller's ``s -> .`` makes ``s/a/`` and ``a/`` one folder. A member taken back
+    leaves it to the other one, with that one's times, whichever of them made it; with
+    none left the folder goes."""
+    dest = tmp_path / "out"
+    dest.mkdir()
+    (dest / "s").symlink_to(".", target_is_directory=True)
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name in names:
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.DIRTYPE
+            info.mode = 0o755
+            info.mtime = 1_200_000_000 if name == kept else 1_000_000_000
+            tar.addfile(info)
+    with open_archive(io.BytesIO(buf.getvalue()), streaming=streaming) as reader:
+        results = reader.extract_all(
+            dest,
+            policy=policy,
+            filter=lambda m: None if m.member_id in refused else m,
+        ).results
+    extracted = [
+        r.member.name for r in results if r.status is ExtractionStatus.EXTRACTED
+    ]
+    if kept is None:
+        assert extracted == []
+        assert not (dest / "a").exists()
+    else:
+        assert extracted == [kept]
+        assert (dest / "a").stat().st_mtime == 1_200_000_000
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+@pytest.mark.parametrize("streaming", [False, True])
 def test_a_folder_reached_by_the_callers_link_is_the_one_the_archive_names(
     tmp_path: Path, streaming: bool
 ) -> None:
