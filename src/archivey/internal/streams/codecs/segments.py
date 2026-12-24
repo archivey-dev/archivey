@@ -487,7 +487,9 @@ def find_next_segment(
                 # What the failed unit gave whole before this one was read.
                 failed_byte = trial.failed
                 counted_to = max(counted_to, failed_byte)
-                cursor = max(cursor, 8 * (failed_byte + 1))
+                # Its first byte too: it may be the next unit's header, read as a part
+                # of the failed one that lost bytes.
+                cursor = max(cursor, 8 * failed_byte)
             if trial.start is not None:
                 return found(trial, decoded)
             if trial.limit_reached:

@@ -1013,3 +1013,20 @@ class TestLz4:
         assert segment.compressed_start == file.blocks[4]
         # Without the count, from the frame's first block.
         assert _search(LZ4, blob, 0)[0].compressed_start == file.blocks[4]
+
+
+@requires("lz4")
+def test_the_next_lz4_frame_is_found_after_bytes_lost_in_a_block(
+    tmp_path: Path,
+) -> None:
+    """A stored block that lost its last 8 bytes takes 8 from the end of its frame, so
+    the block whose size does not read is the next frame's magic. That frame is
+    intact."""
+    parts = [random.Random(seed).randbytes(PART) for seed in range(3)]
+    frames = [_lz4(part) for part in parts]
+    blob = frames[0] + frames[1][:-40] + frames[1][-32:] + frames[2]
+    path = _write(tmp_path, LZ4, blob)
+    with open_archive(path, config=SALVAGE) as reader:
+        members = reader.members_report().members
+        assert len(members) == 2
+        assert reader.read(members[-1]) == parts[2]
