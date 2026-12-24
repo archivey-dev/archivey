@@ -625,7 +625,12 @@ jobs:
     needs: scope
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.scope.outputs.full != 'false' && github.event.pull_request.base.ref == 'main')) }}
     runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && 'ubuntu-26.04' || matrix.os }}
-    timeout-minutes: 30 # see `test`
+    # 45 for Windows: between 2026-12-14 and 24 its 3.15 leg took 25 minutes (median of
+    # 122 passing runs) and up to 29.9, and on 2026-12-24 a 30-minute limit cut one off
+    # after its main test step had passed in 28. The runners differ that much: about the
+    # same tests took 16 minutes there on the same day. A merge group usually
+    # waits longer for the macOS leg in `test-queue` (36 minutes, median).
+    timeout-minutes: 45
     env: *test-env
     strategy:
       fail-fast: false
