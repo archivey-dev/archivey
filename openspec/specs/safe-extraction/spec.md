@@ -12,7 +12,7 @@ results. It is the caller-facing path for putting archive contents on disk.
 | Spec | Relationship |
 | --- | --- |
 | `archive-reading` | `open_archive()`, `ArchiveReader`, selectors, reader diagnostics, access methods |
-| `dev-docs/topics/access-modes.md` | `extract_all()` as a forward-pass method and streaming legality |
+| `access-mode-and-cost` | `extract_all()` as a forward-pass method and streaming legality |
 | `diagnostics` | Diagnostic values, retention budgets, watermarks, extraction outcome codes |
 | `error-handling` | Exception classes and ordered diagnostic/exception behavior |
 | TAR handbook page (`dev-docs/formats/tar.md`, Guarantees) | How many passes over a TAR the hardlinks of an extraction cost |
@@ -936,7 +936,7 @@ not detach streamed members from backend updates.
 | Case | Expected |
 | --- | --- |
 | `extract_all()` in random-access mode | Uses `ExtractionCoordinator.run()` forward pass |
-| `extract_all()` in streaming mode | Uses the same coordinator pass and consumes the streaming pass per `dev-docs/topics/access-modes.md` |
+| `extract_all()` in streaming mode | Uses the same coordinator pass and consumes the streaming pass per `access-mode-and-cost` |
 | Backend fills late-bound fields while streaming | Original member in `ExtractionResult` and `BombTracker` sees the final source metadata |
 
 ### Requirement: Enforce Cumulative Max-Extracted-Bytes Limit

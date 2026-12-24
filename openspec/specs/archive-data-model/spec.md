@@ -13,7 +13,7 @@ mutable `ArchiveMember` records, and frozen archive-level `ArchiveInfo`.
 | `archive-reading` | Reader methods that return and mutate members in place |
 | `diagnostics` | Diagnostic values, budgets, and member attachment rules |
 | `safe-extraction` | Path safety and rejection of special files |
-| `dev-docs/topics/access-modes.md` | `CostReceipt` carried by `ArchiveInfo` |
+| `access-mode-and-cost` | `CostReceipt` carried by `ArchiveInfo` |
 | `format-detection` | `ArchiveFormat` detection and detection diagnostics |
 
 ## Requirements

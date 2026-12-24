@@ -11,10 +11,10 @@ machinery lives elsewhere:
 
 | Concern | Spec |
 | --- | --- |
-| What each access mode allows, cost receipts | `dev-docs/topics/access-modes.md` |
+| `streaming` legality × method table, cost receipts | `access-mode-and-cost` |
 | Diagnostic values, retention budget, watermarks | `diagnostics` |
 | Detection → reader diagnostic handoff | `format-detection` |
-| `MemberStreams.CONCURRENT`, ownership, free-threaded opens | `reader-concurrency` |
+| `MemberStreams.CONCURRENT`, ownership, free-threaded opens | `dev-docs/topics/concurrency.md` |
 | Extraction filters / bomb limits | `safe-extraction` |
 
 ## Requirements
@@ -131,7 +131,7 @@ Handoff mechanics (one shared collector/budget, no copy/re-seed): see
 - `concurrent_operations=True` — random-access operations may overlap: any number of
   member streams may be open simultaneously, and lookup calls may run from several
   threads. A pass (`stream_members()`, `extract_all()`, `verify_all()`) still has the
-  reader to itself in both modes (full contract: `reader-concurrency`)
+  reader to itself in both modes (full contract: `dev-docs/topics/concurrency.md`)
 - `seekable_members=True` — every member stream from random `open()` is seekable;
   `stream_members()` yields stay forward-only (below)
 
@@ -236,7 +236,8 @@ logical `ArchiveReader`:
 
 - **Single path in a volume set** (e.g. `name.7z.001`, `name.exe.001`,
   `name.tar.gz.part01`, `name.part1.rar`, `name.part1.sfx`, `name.rar` + `name.r00`…,
-  `name.arj` + `name.a01`… (`dev-docs/formats/arj.md`, Volume rules), or
+  `name.arj` + `name.a01`… (`dev-docs/formats/arj.md`, Volume rules), the
+  cabinets a CAB header names (`dev-docs/formats/cab.md`, Set rules), or
   an old-scheme SFX first volume `name.exe` / `name.sfx` + `name.r00`): discover
   siblings in natural order. When two files carry the same part number in different zero
   padding (`q.part2.rar` and `q.part02.rar`, `x.7z.002` and `x.7z.0002`, `x.tar.part2`
@@ -324,8 +325,8 @@ headers (in a list with no `M` header and no label anywhere it SHALL raise
 tar's POSIX format (`g` headers with `GNU.volume.*` records) SHALL raise
 `UnsupportedFeatureError`. Any other list of two or more sources that are not named
 parts of one byte-slice set SHALL be read only as a multi-volume format (7z, RAR, ZIP,
-ARJ), and any other detected format SHALL raise `UnsupportedFeatureError`, since nothing says
-the sources are one file. RAR parses self-describing volumes in order and stitches
+ARJ, CAB), and any other detected format SHALL raise `UnsupportedFeatureError`, since
+nothing says the sources are one file. RAR parses self-describing volumes in order and stitches
 boundary-spanning members. Incomplete/out-of-order sets SHALL raise
 `UnsupportedFeatureError` or a truncated/corrupt error — never a partial result
 presented as complete. A RAR set with volumes missing (first, middle or last) lists
@@ -510,8 +511,8 @@ via `error` and those methods still raise.
 
 `members_report_if_available()` SHALL give the same answer before a pass and at any
 point during it: the report published when the pass started, or `None`. Inside a pass
-it reads nothing and takes no token (`reader-concurrency`, "A pass has the reader to
-itself"). After a pass that reached its end it returns the full report: every member
+it reads nothing and takes no token (`dev-docs/topics/concurrency.md`,
+"Passes"). After a pass that reached its end it returns the full report: every member
 (`error is None`), or, on a damaged archive, the members before the damage with the
 `error`. After a pass left part-way (a `break`) it returns what it returned before the
 pass: the full report on a format with an upfront index, `None` on one without (TAR, a
@@ -570,7 +571,7 @@ listing error SHALL propagate (yield-then-raise). In **random-access**,
 `members()` MAY scan formats without a central directory; after **successful
 complete** materialization, later `__iter__` calls MUST use the cache. In
 **streaming**, no cache-replay: `__iter__` is part of the single forward pass (see
-`dev-docs/topics/access-modes.md`).
+`access-mode-and-cost`).
 
 `members()` SHALL remain **complete-or-raise**: it returns a fully-resolved
 `list[ArchiveMember]` only when the listing completes; on a terminal
@@ -608,16 +609,15 @@ the upfront index as a complete report for backends that carry one, else `None`.
 It never scans, reads member data, or starts/consumes the forward pass — an
 incomplete report is only returned when a prior pass already stored it, so the
 never-scan promise holds. Report members may have unresolved links when targets
-live in member data (see `dev-docs/topics/access-modes.md`); link resolution is
-independent of `error` (completeness).
+live in member data (see `access-mode-and-cost`); link resolution is independent
+of `error` (completeness).
 
 With `streaming=True`, `members()` / `get()` / `open()` / `read()` SHALL raise
 `ArchiveyUsageError` uniformly. Only one forward pass
 (`__iter__`/`stream_members` or one `extract_all`) is allowed, with
 `members_report()` to finish/return it and `members_report_if_available()`
 anytime.
-What each access mode allows: `dev-docs/topics/access-modes.md`, Guarantees, "The three
-ways to read".
+Canonical access-mode × method table: `access-mode-and-cost`.
 
 #### Scenario: iteration / access-mode matrix
 
@@ -1018,11 +1018,11 @@ both modes, with or without `concurrent_operations=True`. It SHALL NOT overlap r
 `open()`, `read()`, `get()`, `members()`, iteration, another pass or extraction: the
 later op SHALL raise `ArchiveyUsageError` and leave the active pass/stream valid, and
 the pass SHALL raise when it starts if a stream from `open()` is still open
-(`reader-concurrency`, "A pass has the reader to itself"). An `extract_all()` owner MAY
+(`dev-docs/topics/concurrency.md`, "Passes"). An `extract_all()` owner MAY
 invoke it as a child pass and MAY read/close the yielded child stream.
 
-Reader close is never refused (`reader-concurrency`, "Reader close marks the reader
-closed"). While the pass is suspended at a yield (the caller holds the iterator and is
+Reader close is never refused (`dev-docs/topics/concurrency.md`,
+"Closing"). While the pass is suspended at a yield (the caller holds the iterator and is
 not inside a `next()` call), `close()` and `with`-exit close the reader, as
 `zipfile.ZipFile.close()` does with member handles open, in this order: the backend's
 pass is wound down (its last yielded stream closed, then its pass-scoped resources
@@ -1154,7 +1154,7 @@ be idempotent.
   `close()` / `__exit__` are no-ops.
 - `close()` SHALL mark the reader closed and return, in both modes, without
   waiting for or raising because of a call running on another thread
-  (`reader-concurrency`, "Reader close marks the reader closed"). A call already
+  (`dev-docs/topics/concurrency.md`, "Closing"). A call already
   running stops at its next checkpoint with `ArchiveyUsageError`.
 - `close()` SHALL close every member stream still open on that reader, in the
   order they were opened: each reports `closed` at once, and the inner close runs
@@ -1187,7 +1187,7 @@ callback returns and raises `ArchiveyUsageError`. A member stream's own `close()
 such a callback raises `ArchiveyUsageError`.
 
 Lease/token/teardown once-guards and dual-failure `ExceptionGroup` rules:
-`reader-concurrency`.
+`dev-docs/topics/concurrency.md`.
 
 #### Scenario: lifecycle matrix
 
@@ -1239,7 +1239,7 @@ provider callbacks are serialized, and a worker that needs the provider while
 another worker's call runs waits for it. Reentry from inside a provider into a
 password-requiring operation on the same reader raises `ArchiveyUsageError` where
 it can be recognized; which reentry that is, and what a provider that blocks on a
-helper thread gets, is in `reader-concurrency`.
+helper thread gets, is in `dev-docs/topics/concurrency.md`.
 
 #### Scenario: password matrix
 
@@ -1570,7 +1570,8 @@ password, salt and cost SHALL cost nothing, and every candidate password tried S
 count. The check SHALL run before the derivation that would cross the cap, and SHALL
 raise `ResourceLimitError`, which SHALL NOT be treated as a wrong password by candidate
 iteration. Under `process_isolation=KNOWN_CRASHES` (the default) and `NATIVE_DECODERS`,
-every PPMd member SHALL decode in a child process (`compressed-streams`, "Native
+every PPMd member that `pyppmd` decodes (`archivey-speedups` is not installed, or cannot
+run) SHALL decode in a child process (`compressed-streams`, "Native
 decoders run where process_isolation puts them"), where a crash of the native decoder (a
 fault signal such as SIGSEGV, or the Windows status for the same fault) SHALL surface as
 `CorruptionError`. A child killed by SIGKILL, or one that dies allocating the member's
@@ -1622,7 +1623,7 @@ operation on the same emitting reader/stream SHALL be rejected: the reader's ope
 gate raises `ArchiveyUsageError`, and a re-entrant call that gets as far as emitting a
 diagnostic of its own raises `ArchiveyUsageError` from the collector; other readers OK.
 Callbacks hold no Archivey collector/reader/stream/backend/registry lock
-(`diagnostics` / `reader-concurrency`).
+(`diagnostics` / `dev-docs/topics/concurrency.md`).
 
 `ArchiveyConfig.UNTRUSTED` SHALL be the default config with these fields changed, and
 no others: `formats=FormatPolicy.COMMON`, `diagnostic_policy=DiagnosticPolicy.STRICT`,

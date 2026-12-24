@@ -572,6 +572,15 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 @pytest.fixture
+def ppmd_through_pyppmd(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Decode PPMd with pyppmd (or refuse it, where that is absent or turned off) also
+    where archivey-speedups, which is tried first, is installed."""
+    from archivey.internal import kernels
+
+    monkeypatch.setattr(kernels, "ppmd", lambda excluded, *, isolated: None)
+
+
+@pytest.fixture
 def zip_general_path(monkeypatch: pytest.MonkeyPatch) -> None:
     """Open every ZIP member through the codec layer: no small member is read whole at
     open (``ZipReader._speculative_small_member``, or the pipe reader's ``_decode``).

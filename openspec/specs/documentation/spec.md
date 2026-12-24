@@ -12,7 +12,7 @@ types, docstrings, field docs, enum-member docs, and properties from code.
 | `archive-data-model` | Dataclasses, enums, field docs rendered in the API reference |
 | `packaging-and-extras` | Docs dependency group is separate from runtime extras |
 | `archive-reading` | Public reader API included in generated reference |
-| `dev-docs/topics/access-modes.md` | Public cost enums and receipts documented from source |
+| `access-mode-and-cost` | Public cost enums and receipts documented from source |
 
 ## Requirements
 

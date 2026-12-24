@@ -12,7 +12,7 @@ filters and optional I/O instrumentation; CLI-only deps stay out of core.
 | `archive-reading` | Listing, member filtering, digest verification reads |
 | `safe-extraction` | Default safe extraction policy used by `extract` |
 | `packaging-and-extras` | `[recommended]` extra supplies `tqdm`; core remains importable without it |
-| `dev-docs/topics/access-modes.md` | Optional I/O instrumentation/cost reporting |
+| `access-mode-and-cost` | Optional I/O instrumentation/cost reporting |
 
 ## Requirements
 

@@ -203,10 +203,11 @@ def test_gzip_reports_no_crc32_on_either_decoder(tmp_path: Path) -> None:
 def test_directory_report_peek_returns_none(streaming: bool, tmp_path: Path) -> None:
     """F6 (fixed, spec side): the directory backend has no upfront index to peek at.
 
-    The `access-mode-and-cost` spec, now removed, used to list "Leading (directory, ISO)"
-    as offering a complete report in both modes, which the directory backend never did.
-    The **spec** was the thing that was wrong: the filesystem walk is lazy, so before it
-    there is nothing to peek at. `dev-docs/topics/access-modes.md` §1 has the rule.
+    The `access-mode-and-cost` spec, now removed, used to list "Leading (directory,
+    ISO)" as offering a complete report in both modes, which the directory backend never
+    did. The **spec** was the thing that was wrong: the filesystem walk is lazy, so
+    before it there is nothing to peek at. `dev-docs/topics/access-modes.md` §1 has the
+    rule.
     """
     from archivey.cost import ListingCost
 
